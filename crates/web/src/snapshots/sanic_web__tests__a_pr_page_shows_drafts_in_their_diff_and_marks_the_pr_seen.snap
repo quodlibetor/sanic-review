@@ -52,7 +52,7 @@ expression: "readable(&f, &page.body)"
 <button class="btn" type="submit">Save</button>
 </noscript>
 </form>
-<form class="archive" method="post" action="/pr/org/repo/7/archive">
+<form class="archive" method="post" action="/pr/org/repo/7/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="pr">
@@ -137,7 +137,7 @@ expression: "readable(&f, &page.body)"
 <details class="revise">
 <summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
 </summary>
-<form method="post" action="/drafts/1/revise">
+<form method="post" action="/drafts/1/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
@@ -217,7 +217,7 @@ expression: "readable(&f, &page.body)"
 <details class="revise">
 <summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
 </summary>
-<form method="post" action="/drafts/2/revise">
+<form method="post" action="/drafts/2/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
@@ -257,7 +257,7 @@ expression: "readable(&f, &page.body)"
 <details class="revise">
 <summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
 </summary>
-<form method="post" action="/drafts/3/revise">
+<form method="post" action="/drafts/3/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
