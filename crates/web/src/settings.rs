@@ -113,6 +113,50 @@ fn other_authors(manual: &sanic_core::manual::ManualReviews) -> Markup {
     }
 }
 
+/// What turns manual reviews off, given `held` reviews that starts: a link
+/// to the card that says so, or, with `dashboard.confirm_local_actions`
+/// off, a button saying so that posts the count.
+fn turn_off(app: &App, held: u32) -> Markup {
+    if held == 0 {
+        return switch(app, false, 0, None, &html! { "Turn off" });
+    }
+    if app.confirm_local_actions() {
+        return html! { a.btn href="/settings/manual-reviews" { "Turn off…" } };
+    }
+    let label = html! { "Turn off and start " (held_reviews(held)) };
+    switch(app, false, held, None, &label)
+}
+
+/// The setting for skipping the confirm cards of local actions, and a
+/// post to switch it.
+fn confirmations(app: &App) -> Markup {
+    let confirm = app.confirm_local_actions();
+    html! {
+        h2 #confirmations {
+            "Confirmations: "
+            @if confirm { span.held { "on" } } @else { "off" }
+        }
+        p {
+            code { "dashboard.confirm_local_actions" } ". While it's on, the dashboard asks "
+            "before an action that changes only sanic-review's own state: Review now, "
+            "cancelling a run, clearing stale reviews, and turning manual reviews off. "
+            "Off, those act on the click or key, and say afterwards what the card would "
+            "have said."
+        }
+        p {
+            "Always asked, whatever this says: anything that posts to GitHub, the approval "
+            "pick, and a review of a PR with " code { ".claude" } " changes."
+        }
+        form method="post" action="/settings/confirm-local-actions" {
+            (csrf_field(app))
+            input type="hidden" name="on" value=(!confirm);
+            button.btn type="submit" {
+                @if confirm { "Stop asking" } @else { "Ask first again" }
+            }
+        }
+    }
+}
+
 pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
     let manual = app.manual_reviews();
     let on = manual.runner;
@@ -139,11 +183,7 @@ pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
                 (held_reviews(held)) " now. Turning it off starts them, "
                 code { "runner.max_concurrent" } " at a time."
             }
-            @if held > 0 {
-                a.btn href="/settings/manual-reviews" { "Turn off…" }
-            } @else {
-                (switch(&app, false, 0, None, &html! { "Turn off" }))
-            }
+            (turn_off(&app, held))
         } @else {
             p {
                 "Queued reviews run by themselves, " code { "runner.max_concurrent" }
@@ -169,6 +209,7 @@ pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
         }
         (auto_review_authors(&manual))
         (other_authors(&manual))
+        (confirmations(&app))
     };
     Ok(page::layout_in(
         &app,
@@ -250,6 +291,8 @@ pub async fn set_manual_reviews(
             return Ok(confirm(&app, held));
         }
     }
+    // What turning them off starts, as just checked: the card says so after.
+    let starts = if form.on { 0 } else { held(&app)? };
     // The control edits the config file.
     let changed = {
         let control = Arc::clone(&app.control);
@@ -278,8 +321,10 @@ pub async fn set_manual_reviews(
                 } @else if form.on {
                     "serve holds what's queued from the moment it reloads the config; "
                     "reviews already running carry on."
+                } @else if starts == 0 {
+                    "No reviews were held. Reviews queued from now on run by themselves."
                 } @else {
-                    "serve starts the held reviews as it reloads the config, "
+                    "serve starts the " (held_reviews(starts)) " as it reloads the config, "
                     code { "runner.max_concurrent" } " at a time."
                 }
             }
@@ -293,6 +338,71 @@ pub async fn set_manual_reviews(
         &app,
         Kind::Other,
         "Manual reviews",
+        &crumbs(),
+        &content,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ConfirmForm {
+    on: bool,
+}
+
+/// Switches `dashboard.confirm_local_actions`. Only a post, as every
+/// change is: no link turns it on or off.
+pub async fn set_confirm_local_actions(
+    State(app): State<Shared>,
+    Form(form): Form<ConfirmForm>,
+) -> Result<Markup, Error> {
+    // The control edits the config file.
+    let changed = {
+        let control = Arc::clone(&app.control);
+        tokio::task::spawn_blocking(move || control.set_confirm_local_actions(form.on))
+            .await
+            .wrap_err("switching the confirmation setting")??
+            .map_err(|why| {
+                Error::Refused(format!(
+                    "Confirmations weren't switched: the config doesn't load, so it's left as \
+                     it is. {why}"
+                ))
+            })?
+    };
+    if changed {
+        info!(
+            on = form.on,
+            "confirming local actions switched from the dashboard"
+        );
+    }
+    let content = page::card(&Card {
+        kind: "Settings",
+        heading: html! { "Confirmations " @if form.on { "on" } @else { "off" } },
+        title: "dashboard.confirm_local_actions",
+        meta: html! { code { (app.config_path.display()) } },
+        extra: html! {
+            p {
+                @if !changed {
+                    "The config already said so. "
+                }
+                "It applies once serve reloads the config. "
+                @if form.on {
+                    "Review now, cancelling a run, clearing stale reviews and turning "
+                    "manual reviews off ask first."
+                } @else {
+                    "Review now, cancelling a run, clearing stale reviews and turning "
+                    "manual reviews off act on the click or key. Anything that posts to "
+                    "GitHub still asks."
+                }
+            }
+        },
+        cost: None,
+        go: html! { a.btn.go href="/settings" { "Back to settings" } },
+        back: ("/", "The index"),
+        tone: Tone::Done,
+    });
+    Ok(page::layout_in(
+        &app,
+        Kind::Other,
+        "Confirmations",
         &crumbs(),
         &content,
     ))

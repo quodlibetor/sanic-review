@@ -229,6 +229,13 @@ pub async fn confirm_cancel(
         .find(|e| e.run_id == run)
         .ok_or_else(|| Error::NotFound(format!("run {run} isn't queued or running")))?;
     let running = entry.is_running();
+    let direct = page::direct(&app, || {
+        if running {
+            format!("Stopped the review of {}; its drafts are lost.", entry.key)
+        } else {
+            format!("Took the review of {} out of the queue.", entry.key)
+        }
+    });
     let card = page::Card {
         kind: "Cancel run",
         heading: if running {
@@ -254,15 +261,17 @@ pub async fn confirm_cancel(
             "Nothing is posted to GitHub. "
             (keycap("r")) " reviews it again later."
         }),
-        go: html! {
-            form #confirm method="post" action={ "/queue/" (run) "/cancel" } data-in-place {
-                (csrf_field(&app))
+        go: page::confirm_form(
+            &app,
+            &format!("/queue/{run}/cancel"),
+            direct.as_deref(),
+            &html! {
                 button.btn.go type="submit" {
                     @if running { "Stop the review " } @else { "Take it out of the queue " }
                     (keycap("y"))
                 }
-            }
-        },
+            },
+        ),
         back: ("/queue", "Keep it"),
         tone: page::Tone::Ask,
     };
@@ -282,8 +291,10 @@ fn stale_reviews(n: u32) -> String {
 }
 
 /// Asks before dropping the queued reviews of PRs that no longer need one,
-/// saying how many.
-fn confirm_stale(app: &App, stale: u32) -> Markup {
+/// saying how many. A `direct` one is posted without the card being shown,
+/// so it's only for the count the page was opened from: a changed count is
+/// asked again, as a card.
+fn confirm_stale(app: &App, stale: u32, direct: bool) -> Markup {
     let card = page::Card {
         kind: "Clear stale",
         heading: html! { "Drop " (stale_reviews(stale)) "?" },
@@ -301,13 +312,16 @@ fn confirm_stale(app: &App, stale: u32) -> Markup {
         cost: Some(html! {
             "Nothing is posted to GitHub. A new push or request reviews them again."
         }),
-        go: html! {
-            form #confirm method="post" action="/queue/clear-stale" data-in-place {
-                (csrf_field(app))
+        // The result card lists what was dropped, so there's no notice.
+        go: page::confirm_form(
+            app,
+            "/queue/clear-stale",
+            direct.then_some(""),
+            &html! {
                 input type="hidden" name="stale" value=(stale);
                 button.btn.go type="submit" { "Drop them " (keycap("y")) }
-            }
-        },
+            },
+        ),
         back: ("/queue", "Keep them"),
         tone: page::Tone::Ask,
     };
@@ -353,7 +367,8 @@ pub async fn confirm_clear_stale(State(app): State<Shared>) -> Result<Markup, Er
     if stale == 0 {
         return Ok(stale_done(&app, &[]));
     }
-    Ok(confirm_stale(&app, stale))
+    let direct = !app.confirm_local_actions();
+    Ok(confirm_stale(&app, stale, direct))
 }
 
 #[derive(Debug, Deserialize)]
@@ -373,7 +388,7 @@ pub async fn clear_stale(
     let stale = store.stale_review_count(&app.me).map_err(Error::internal)?;
     if stale > form.stale {
         drop(store);
-        return Ok(confirm_stale(&app, stale));
+        return Ok(confirm_stale(&app, stale, false));
     }
     let dropped = store
         .supersede_stale_reviews(&app.me, None)

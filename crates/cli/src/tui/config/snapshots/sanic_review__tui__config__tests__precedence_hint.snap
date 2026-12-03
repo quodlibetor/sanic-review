@@ -3,10 +3,6 @@ source: crates/cli/src/tui/config/tests.rs
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────┐"
-"│ # the review model; `auto` is your own Claude default                        │"
-"│ # model = "auto"                                                   (default) │"
-"│ # hold queued reviews until you start them                                   │"
-"│ manual_reviews = true                                                        │"
 "│ # logins and `org/team`s whose PRs are reviewed without waiting for you      │"
 "│ # auto_review_authors = []                                         (default) │"
 "│ # `hold` queues others' PRs, held; `list` only lists them, to start by hand  │"
@@ -19,6 +15,10 @@ expression: draw(&editor).backend()
 "│ [tui]                                                                        │"
 "│ # `emacs` or `vi` keys in text fields; unset, guessed from readline and $EDI │"
 "│ # keys = "emacs"                                                   (guessed) │"
+"│                                                                              │"
+"│ [dashboard]                                                                  │"
+"│ # ask before dashboard actions that change only sanic-review's own state (Re │"
+"│ # confirm_local_actions = true                                     (default) │"
 "│                                                                              │"
 "│ [profile.ring]                                                               │"
 "│ What this config does ───────────────────────────────────────────────────────│"

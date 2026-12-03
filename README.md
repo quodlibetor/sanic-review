@@ -217,6 +217,13 @@ activity and the log, plus a config editor. Its keys:
 The dashboard uses the same keys where they make sense in a browser; `?`
 lists them.
 
+The dashboard asks before its Review now, cancel, clear stale and
+turning-manual-reviews-off actions, which change only its own state. If
+those cards get in the way, set `confirm_local_actions = false` under
+`[dashboard]`, or switch it on the Settings page, and they act on the
+click or key and say afterwards what the card would have. Anything that
+posts to GitHub, and a review of a PR with `.claude` changes, always asks.
+
 **The config editor** (`e`, `setup`, or a first `serve`) reads as the config
 file, each key commented with what it does, unset ones commented out with
 their default, and says under it what the config does: the repos it

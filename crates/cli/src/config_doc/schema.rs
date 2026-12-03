@@ -2,10 +2,10 @@
 //! editor can list them all and show a default in place of a missing one.
 
 use sanic_core::config::{
-    AUTO_MODEL, DEFAULT_API_URL, DEFAULT_AUTHORS, DEFAULT_CLAUDE, DEFAULT_GIT_URL,
-    DEFAULT_MANUAL_REVIEWS, DEFAULT_MAX_RUNS, DEFAULT_MIN_NOTIFICATION_POLL, DEFAULT_QUIET,
-    DEFAULT_RECONCILE, DEFAULT_RUN_TIMEOUT, DEFAULT_SKIP_DRAFTS, DEFAULT_TEAMS, DEFAULT_TOOLS,
-    DEFAULT_UPDATED_WITHIN_DAYS, Effort, SAFE_TOOLS,
+    AUTO_MODEL, DEFAULT_API_URL, DEFAULT_AUTHORS, DEFAULT_CLAUDE, DEFAULT_CONFIRM_LOCAL_ACTIONS,
+    DEFAULT_GIT_URL, DEFAULT_MANUAL_REVIEWS, DEFAULT_MAX_RUNS, DEFAULT_MIN_NOTIFICATION_POLL,
+    DEFAULT_QUIET, DEFAULT_RECONCILE, DEFAULT_RUN_TIMEOUT, DEFAULT_SKIP_DRAFTS, DEFAULT_TEAMS,
+    DEFAULT_TOOLS, DEFAULT_UPDATED_WITHIN_DAYS, Effort, SAFE_TOOLS,
 };
 
 use sanic_core::manual::OtherAuthors;
@@ -218,6 +218,14 @@ pub const TUI: &[Field] = &[Field::new(
     "`emacs` or `vi` keys in text fields; unset, guessed from readline and $EDITOR",
 )
 .choices(&["emacs", "vi"])];
+
+pub const DASHBOARD: &[Field] = &[Field::new(
+    "confirm_local_actions",
+    Kind::Bool,
+    Fallback::Value(|| DEFAULT_CONFIRM_LOCAL_ACTIONS.to_string()),
+    "ask before dashboard actions that change only sanic-review's own state (Review now, \
+     cancel, clear stale, manual reviews off); never before a post to GitHub",
+)];
 
 pub const PROFILE: &[Field] = &[
     Field::new(

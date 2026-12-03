@@ -349,6 +349,9 @@ struct Live {
     manual_reviews: watch::Sender<ManualReviews>,
     /// `tui.keys`, for the TUI's text fields.
     keys: watch::Sender<Option<Keys>>,
+    /// `dashboard.confirm_local_actions`, which the dashboard reads on each
+    /// request. Sent only when it changes.
+    confirm_local_actions: watch::Sender<bool>,
     /// The recency window in force, in days, for the TUI.
     window: watch::Sender<Option<u32>>,
     /// The same, with where it comes from, for the dashboard.
@@ -371,6 +374,7 @@ impl Live {
             skips: watch::Sender::new(config.skip_rules()),
             manual_reviews: watch::Sender::new(config.manual_reviews()),
             keys: watch::Sender::new(config.tui.keys),
+            confirm_local_actions: watch::Sender::new(config.dashboard.confirm_local_actions),
             window: watch::Sender::new(recency.days()),
             recency: watch::Sender::new(recency),
             progress: watch::Sender::new(None),
@@ -385,6 +389,10 @@ impl Live {
         self.manual_reviews
             .send_if_modified(|was| std::mem::replace(was, manual.clone()) != manual);
         self.keys.send_replace(config.tui.keys);
+        self.confirm_local_actions.send_if_modified(|was| {
+            std::mem::replace(was, config.dashboard.confirm_local_actions)
+                != config.dashboard.confirm_local_actions
+        });
         self.set_recency(|w| w.configured = config.poll.updated_within_days);
     }
 
@@ -427,6 +435,7 @@ impl Live {
         Dashboard::new(sanic_web::Context {
             me: me.to_owned(),
             manual_reviews: self.manual_reviews.subscribe(),
+            confirm_local_actions: self.confirm_local_actions.subscribe(),
             data_dir: data_dir.to_owned(),
             config_path: control.config_path.clone(),
             store: Store::open(&data_dir.join("state.db"))?,
@@ -480,6 +489,10 @@ impl sanic_web::Control for DashboardControl {
 
     fn set_manual_reviews(&self, on: bool) -> Result<Result<bool, Unloadable>> {
         config_edit::set_manual_reviews_in_file(&self.config_path, on, &VcsResolver)
+    }
+
+    fn set_confirm_local_actions(&self, on: bool) -> Result<Result<bool, Unloadable>> {
+        config_edit::set_confirm_local_actions_in_file(&self.config_path, on, &VcsResolver)
     }
 
     fn run_settings(&self, profile: &str) -> Result<RunSettings> {
@@ -2204,7 +2217,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dashboard_adds_skip_titles_and_picks_windows() {
+    fn the_dashboard_adds_skip_titles_and_picks_windows_and_local_actions() {
         use sanic_web::Control as _;
 
         let dir = tempfile::TempDir::new().unwrap();
@@ -2271,6 +2284,25 @@ mod tests {
         // A reload that leaves it as it was doesn't say it changed.
         control.live.publish(&reloaded);
         assert!(!manual.has_changed().unwrap());
+
+        // The confirmation setting is switched in `[dashboard]`, and the
+        // reload publishes it, once.
+        assert!(control.set_confirm_local_actions(false).unwrap().unwrap());
+        assert!(!control.set_confirm_local_actions(false).unwrap().unwrap());
+        let edited = std::fs::read_to_string(&config_path).unwrap();
+        assert!(
+            edited.ends_with("\n[dashboard]\nconfirm_local_actions = false\n"),
+            "{edited}"
+        );
+        let mut confirm = control.live.confirm_local_actions.subscribe();
+        assert!(*confirm.borrow_and_update());
+        let reloaded = Config::parse(&edited, dir.path(), &VcsResolver).unwrap();
+        control.live.publish(&reloaded);
+        assert!(confirm.has_changed().unwrap());
+        assert!(!*confirm.borrow_and_update());
+        control.live.publish(&reloaded);
+        assert!(!confirm.has_changed().unwrap());
+        std::fs::write(&config_path, &text).unwrap();
 
         // A recency window picked there is stored, and followed by the
         // lists and the poller, until it's reset; the config is untouched.

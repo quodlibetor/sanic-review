@@ -427,6 +427,37 @@ pub fn set_manual_reviews_in_file(
     edit_text(path, &text, |doc| set_manual_reviews(doc, on)).map(Ok)
 }
 
+/// Sets `dashboard.confirm_local_actions` to `on`, in a config that loads.
+/// `false` if the file already says so; left unset, it's on, but turning it
+/// on still writes it.
+fn set_confirm_local_actions(doc: &mut DocumentMut, on: bool) -> Result<bool> {
+    let now = doc
+        .get("dashboard")
+        .and_then(|dashboard| dashboard.get("confirm_local_actions"))
+        .and_then(Item::as_bool);
+    if now == Some(on) {
+        return Ok(false);
+    }
+    set_value(doc, "dashboard", "confirm_local_actions", on.into())?;
+    Ok(true)
+}
+
+/// [`set_confirm_local_actions`] on the config file at `path`, if it loads
+/// as `serve` would load it; if it doesn't, the file is left alone and the
+/// error says why.
+pub fn set_confirm_local_actions_in_file(
+    path: &Path,
+    on: bool,
+    resolver: &dyn CheckoutResolver,
+) -> Result<Result<bool, Unloadable>> {
+    let _turn = take_turn();
+    let text = match Config::load_with_text(path, resolver) {
+        Ok((_, text)) => text,
+        Err(err) => return Ok(Err(Unloadable(err))),
+    };
+    edit_text(path, &text, |doc| set_confirm_local_actions(doc, on)).map(Ok)
+}
+
 /// Applies `edit` to the config file at `path`, writing it back if `edit`
 /// says it changed anything.
 fn edit_file(path: &Path, edit: impl FnOnce(&mut DocumentMut) -> Result<bool>) -> Result<bool> {
@@ -793,6 +824,41 @@ skip_titles = ["wip*"]
             }
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
+    }
+
+    #[test]
+    fn set_confirm_local_actions_in_file_keeps_comments_local_actions() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, CONFIG).unwrap();
+
+        let switch = |on| set_confirm_local_actions_in_file(&path, on, &NoCheckouts).unwrap();
+        assert!(switch(false).unwrap());
+        assert!(!switch(false).unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# My config.\n"), "{text}");
+        assert!(text.contains("teams = [\"*\"] # every team"), "{text}");
+        assert!(
+            text.ends_with("\n[dashboard]\nconfirm_local_actions = false\n"),
+            "{text}"
+        );
+        assert!(switch(true).unwrap());
+
+        let mut doc: DocumentMut = "[dashboard]\nconfirm_local_actions = true # ask first\n"
+            .parse()
+            .unwrap();
+        assert!(set_confirm_local_actions(&mut doc, false).unwrap());
+        assert_eq!(
+            doc.to_string(),
+            "[dashboard]\nconfirm_local_actions = false # ask first\n"
+        );
+
+        // A config that doesn't load is left as it is.
+        let broken = format!("[dashboard]\nconfirm_local_actions = \"no\"\n{CONFIG}");
+        std::fs::write(&path, &broken).unwrap();
+        let err = switch(false).unwrap_err();
+        assert!(err.to_string().contains("confirm_local_actions"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
     }
 
     #[test]
