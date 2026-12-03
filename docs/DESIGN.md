@@ -1453,6 +1453,9 @@ fonttools (run through `uv`, which only this task needs) to
   was cut. Below it is one section per agent session: `transcript.jsonl`,
   and `transcript.2.jsonl` when the procedure check made the agent retry,
   which starts only after the first has ended.
+  A requeued run keeps its earlier attempt's retry files, so
+  `transcript.2.jsonl` and `prompt.2.md` count only when written no
+  earlier than the run's `started_at`.
 
   Each `stream-json` event is read leniently and rendered as one block:
   assistant text as Markdown through the same sanitising renderer as

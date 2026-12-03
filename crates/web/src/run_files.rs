@@ -7,6 +7,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 /// The most line bytes one response renders; it always includes one whole
@@ -107,9 +108,13 @@ fn run_dir(data_dir: &Path, run: i64) -> PathBuf {
     data_dir.join("runs").join(run.to_string())
 }
 
-/// Whether `name` exists in the run's directory, whatever it is.
-pub fn exists(data_dir: &Path, run: i64, name: &str) -> bool {
-    fs::symlink_metadata(run_dir(data_dir, run).join(name)).is_ok()
+/// Whether `name` exists in the run's directory and was last written no
+/// earlier than `since`: a requeued run keeps its earlier attempt's retry
+/// files, which aren't this attempt's.
+pub fn exists_since(data_dir: &Path, run: i64, name: &str, since: SystemTime) -> bool {
+    fs::symlink_metadata(run_dir(data_dir, run).join(name))
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|written| written >= since)
 }
 
 /// Opens run `run`'s file `name`, a constant, refusing a symlink for the
