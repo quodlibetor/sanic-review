@@ -458,6 +458,17 @@
         button.click();
         break;
       }
+      case "Y": {
+        // Accepts every pending draft, as the bar's button does.
+        if (page !== "pr") return;
+        const all = document.getElementById("accept-all");
+        if (!all || all.hidden) {
+          say("Y accepts every pending draft, when there are some");
+          return;
+        }
+        all.click();
+        break;
+      }
       case "a": {
         // Opens the selected draft's Revise box, ready for your note.
         const row = page === "pr" && currentRow();
@@ -1330,6 +1341,15 @@
     document.querySelectorAll("#review-bar [data-count]").forEach(function (b) {
       b.textContent = document.querySelectorAll("#drafts .draft." + b.dataset.count).length;
     });
+    // Accept all leaves a draft the agent flags obsolete, so the count does.
+    const all = document.getElementById("accept-all");
+    if (all) {
+      const n = Array.from(document.querySelectorAll("#drafts .draft.pending")).filter(function (d) {
+        return !d.querySelector(".obsolete.flagged");
+      }).length;
+      all.querySelector("[data-accept-count]").textContent = n;
+      all.hidden = n === 0;
+    }
   }
 
   // A run's output, followed live: stay at the bottom while you were

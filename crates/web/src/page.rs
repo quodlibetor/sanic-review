@@ -74,6 +74,10 @@ const KEYS: &[(&str, &str)] = &[
     ("s", "in the files changed: one column, or old beside new"),
     ("t", "on a PR page: jump to its review threads"),
     (
+        "Y",
+        "on a PR page: accept every pending draft (Undo puts them back)",
+    ),
+    (
         "a",
         "on a PR page: revise the selected draft with the agent, from a note",
     ),

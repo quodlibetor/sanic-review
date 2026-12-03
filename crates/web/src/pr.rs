@@ -43,6 +43,10 @@ pub struct PageQuery {
     view: Option<String>,
     /// `split` for the files view's side-by-side layout; see [`Layout`].
     layout: Option<String>,
+    /// The ids Accept all just accepted, for the line saying so.
+    accepted: Option<String>,
+    /// How many drafts Accept all's Undo just put back.
+    unaccepted: Option<usize>,
 }
 
 pub async fn page(
@@ -406,6 +410,8 @@ struct Views {
     layout: Layout,
     /// The files view can show the lines its diff leaves out.
     expandable: bool,
+    /// What the line about Accept all says, if the page was asked for it.
+    accept: Option<AcceptNote>,
 }
 
 impl Views {
@@ -429,6 +435,7 @@ impl Views {
             run: query.run,
             layout: Layout::parse(query.layout.as_deref()),
             expandable,
+            accept: AcceptNote::new(query),
         }
     }
 
@@ -508,7 +515,7 @@ fn keys_foot() -> Markup {
     html! {
         p.help-foot {
             (keycap("j")) (keycap("k")) " draft · " (keycap("e")) " edit ("
-            (keycap("Esc")) " saves) · " (keycap("y")) " accept · " (keycap("n"))
+            (keycap("Esc")) " saves) · " (keycap("y")) " accept · " (keycap("Y")) " accept all · " (keycap("n"))
             " reject · " (keycap("u")) " undo · " (keycap("a")) " revise · "
             (keycap("f")) " files · "
             (keycap("p")) " preview · "
@@ -594,6 +601,7 @@ fn drafts_section(
     let preselect = suggested.filter(|&s| s != "APPROVE").unwrap_or("COMMENT");
     let preview = format!("{}/runs/{}/preview", pr_href(&pr.key), run.id);
     let count = |status: &str| drafts.iter().filter(|d| d.status == status).count();
+    let acceptable = drafts.iter().filter(|d| acceptable(d)).count();
     html! {
         // The verdict and Preview stay in view over the drafts.
         // A post, so picking Approve here is something only this page
@@ -608,6 +616,7 @@ fn drafts_section(
                     " · " b data-count="dismissed" { (count("dismissed")) } " dismissed by the agent"
                 }
             }
+            (accept_all_button(acceptable))
             span.sp {
                 span.seg {
                     @for (value, label) in [
@@ -630,6 +639,7 @@ fn drafts_section(
                 button.btn.go #preview type="submit" { "Preview the review" (keycap("p")) }
             }
         }
+        (accept_all_after_bar(app, &pr.key, run, drafts, views))
         (strip::strip(drift, threads::summary(existing, drafts)))
         @if let Some(n) = run.in_progress_comments.filter(|&n| n > 0) {
             p.seen {
@@ -671,6 +681,170 @@ fn drafts_section(
             }
         }
     }
+}
+
+/// Whether Accept all would accept `draft`: it's pending, and the agent
+/// doesn't flag it obsolete.
+fn acceptable(draft: &DraftRow) -> bool {
+    draft.status == "pending" && draft.obsolete.is_none()
+}
+
+/// Accept all's button, for the review bar; none if `n`, how many it
+/// would accept, is 0. Its form is [`accept_all_after_bar`]'s: forms don't
+/// nest, and the bar is one.
+fn accept_all_button(n: usize) -> Markup {
+    html! {
+        @if n > 0 {
+            button.btn #accept-all type="submit" form="accept-all-form"
+                title="Accept every pending draft; nothing is posted until you submit. Undo follows." {
+                "Accept all (" span data-accept-count { (n) } ")" (keycap("Y"))
+            }
+        }
+    }
+}
+
+/// What follows the review bar: the form Accept all's button submits, if
+/// there's one, and the line about an Accept all just done. The form is
+/// posted with htmx when the script is here, redrawing the page's `main`
+/// so every card and the tally change at once, and as a plain form
+/// otherwise.
+fn accept_all_after_bar(
+    app: &App,
+    key: &PrKey,
+    run: &ReviewRun,
+    drafts: &[DraftRow],
+    views: &Views,
+) -> Markup {
+    let action = format!("{}/runs/{}/accept-all", pr_href(key), run.id);
+    html! {
+        @if drafts.iter().any(acceptable) {
+            form #accept-all-form method="post" action=(action) hidden
+                hx-post=(action) hx-target="main" hx-select="main" hx-swap="outerHTML" {
+                (csrf_field(app))
+                (view_fields(views))
+            }
+        }
+        @if let Some(note) = &views.accept {
+            (note.line(app, key, run, drafts, views))
+        }
+    }
+}
+
+/// Which view the page shows, for a form that comes back to it.
+fn view_fields(views: &Views) -> Markup {
+    html! {
+        @if views.shown == View::Files {
+            input type="hidden" name="view" value=(views.shown.as_str());
+            input type="hidden" name="layout" value=(views.layout.as_str());
+        }
+    }
+}
+
+/// What the page says about an Accept all or its Undo that has just
+/// happened, as the query it was redirected with has it. The query only
+/// picks the words and the Undo offered; it changes nothing.
+enum AcceptNote {
+    /// The drafts Accept all accepted.
+    Accepted(Vec<i64>),
+    /// How many drafts Undo put back.
+    Undone(usize),
+}
+
+impl AcceptNote {
+    fn new(query: &PageQuery) -> Option<Self> {
+        match (&query.accepted, query.unaccepted) {
+            (Some(ids), _) => Some(Self::Accepted(parse_ids(ids).ok()?)),
+            (None, Some(n)) => Some(Self::Undone(n)),
+            (None, None) => None,
+        }
+    }
+
+    fn line(
+        &self,
+        app: &App,
+        key: &PrKey,
+        run: &ReviewRun,
+        drafts: &[DraftRow],
+        views: &Views,
+    ) -> Markup {
+        let flagged = drafts
+            .iter()
+            .filter(|d| d.status == "pending" && d.obsolete.is_some())
+            .count();
+        let (said, undo) = match self {
+            Self::Undone(n) => (
+                format!("Put {} back to pending.", count_drafts(*n)),
+                Vec::new(),
+            ),
+            Self::Accepted(ids) => {
+                // Only the run's own: a made-up URL can't claim another's.
+                let mine: Vec<_> = drafts.iter().filter(|d| ids.contains(&d.id)).collect();
+                let said = if mine.is_empty() {
+                    String::from("Nothing to accept.")
+                } else {
+                    format!("Accepted {}.", count_drafts(mine.len()))
+                };
+                let undo = mine
+                    .iter()
+                    .filter(|d| d.status == "accepted" && d.choice.is_none())
+                    .map(|d| d.id)
+                    .collect();
+                (said, undo)
+            }
+        };
+        let action = format!("{}/runs/{}/accept-all/undo", pr_href(key), run.id);
+        html! {
+            div.note #accept-note role="status" {
+                (said)
+                @if matches!(self, Self::Accepted(_)) && flagged > 0 {
+                    " " (flagged) " flagged probably obsolete left pending."
+                }
+                @if !undo.is_empty() {
+                    " "
+                    form method="post" action=(action)
+                        hx-post=(action) hx-target="main" hx-select="main" hx-swap="outerHTML" {
+                        (csrf_field(app))
+                        (view_fields(views))
+                        input type="hidden" name="ids" value=(join_ids(&undo));
+                        button.btn type="submit" { "Undo" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn count_drafts(n: usize) -> String {
+    if n == 1 {
+        "1 draft".into()
+    } else {
+        format!("{n} drafts")
+    }
+}
+
+fn join_ids(ids: &[i64]) -> String {
+    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// The most ids one Undo names: far more than a run has drafts.
+const MOST_IDS: usize = 5000;
+
+/// Draft ids as a comma-separated list; nothing else is accepted.
+fn parse_ids(text: &str) -> Result<Vec<i64>, Error> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = text
+        .split(',')
+        .map(|id| id.trim().parse::<i64>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| Error::Refused("`ids` must be draft ids separated by commas".into()))?;
+    if ids.len() > MOST_IDS {
+        return Err(Error::Refused(format!(
+            "`ids` names more than {MOST_IDS} drafts"
+        )));
+    }
+    Ok(ids)
 }
 
 /// One draft: its anchor and decision, the diff around it, the existing
@@ -1210,6 +1384,103 @@ pub async fn set_draft_status(
     decided(&app, id, &headers, |store| {
         store.set_draft_status(id, status)
     })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AcceptAllForm {
+    /// The view the page was in; see [`View`].
+    view: Option<String>,
+    layout: Option<String>,
+}
+
+/// Where Accept all and its Undo go back to: the run's page, as the form
+/// was on it, with `result` for the line saying what happened.
+fn back_to(key: &PrKey, run: i64, form: &AcceptAllForm, result: &str) -> Response {
+    let view = match View::parse(form.view.as_deref()) {
+        View::Files => format!(
+            "&view=files{}",
+            match Layout::parse(form.layout.as_deref()) {
+                Layout::Split => "&layout=split",
+                Layout::Unified => "",
+            }
+        ),
+        View::Drafts => String::new(),
+    };
+    Redirect::to(&format!("{}?run={run}{view}&{result}", pr_href(key))).into_response()
+}
+
+/// The PR `path` names, if it has that run.
+fn run_of(app: &App, path: &submit::RunPath) -> Result<PrKey, Error> {
+    let key = path.pr().key()?;
+    let known = app
+        .store()
+        .review_runs(&key)
+        .map_err(Error::pr(&key))?
+        .iter()
+        .any(|run| run.id == path.run);
+    if known {
+        Ok(key)
+    } else {
+        Err(Error::NotFound(format!(
+            "{} has no run {}",
+            key.url(),
+            path.run
+        )))
+    }
+}
+
+/// Accepts every pending draft of the run that the agent doesn't flag
+/// obsolete, then goes back to the page, which says how many. It only
+/// writes the store: posting stays Submit's, behind its preview.
+pub async fn accept_all(
+    State(app): State<Shared>,
+    Path(path): Path<submit::RunPath>,
+    Form(form): Form<AcceptAllForm>,
+) -> Result<Response, Error> {
+    let key = run_of(&app, &path)?;
+    // As a status change is: not while a submit is reading the drafts.
+    let _posting = app.posting.lock().await;
+    let ids = app
+        .store()
+        .accept_pending(path.run)
+        .map_err(Error::pr(&key))?;
+    info!(url = %key.url(), run = path.run, accepted = ids.len(), "all pending drafts accepted from the dashboard");
+    Ok(back_to(
+        &key,
+        path.run,
+        &form,
+        &format!("accepted={}", join_ids(&ids)),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UndoAcceptAllForm {
+    ids: String,
+    #[serde(flatten)]
+    back: AcceptAllForm,
+}
+
+/// Puts back to pending the named drafts of the run that are still
+/// accepted as they were: not posted, and with no thread chosen since.
+pub async fn undo_accept_all(
+    State(app): State<Shared>,
+    Path(path): Path<submit::RunPath>,
+    Form(form): Form<UndoAcceptAllForm>,
+) -> Result<Response, Error> {
+    let key = run_of(&app, &path)?;
+    let ids = parse_ids(&form.ids)?;
+    let _posting = app.posting.lock().await;
+    let undone = app
+        .store()
+        .unaccept(path.run, &ids)
+        .map_err(Error::pr(&key))?;
+    info!(url = %key.url(), run = path.run, undone = undone.len(), "accept all undone from the dashboard");
+    Ok(back_to(
+        &key,
+        path.run,
+        &form.back,
+        &format!("unaccepted={}", undone.len()),
+    ))
 }
 
 /// Clears the agent's flag that draft `id` is probably obsolete.

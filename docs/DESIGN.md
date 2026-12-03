@@ -1620,7 +1620,46 @@ fonttools (run through `uv`, which only this task needs) to
   saves on change, or a Save button without the script; a box you leave
   by clicking another draft folds, and its save swaps in, only after that
   click, so the drafts don't move under it), accept (`y`),
-  reject (`n`), and undo back to pending (`u`). The PR's own actions are
+  reject (`n`), and undo back to pending (`u`).
+  **Accept all** (`Y`) is in the review bar beside the tally, "Accept all
+  (N)", and shows only while the shown run has a pending draft it would
+  take. It accepts every pending draft of that run, summary, inline
+  comments and replies alike, as each one's own Accept does, in one
+  statement (`Store::accept_pending`). It leaves every other draft as it
+  is: rejected, posted, dismissed, already accepted, and a pending draft
+  the agent flags probably obsolete, which it no longer stands behind and
+  which stays yours to read, clear or reject. Your edits, and a draft's
+  private note, are untouched. The agent never suggests a thread choice
+  (its output has no such field, so `drafts.thread_choice` is only ever
+  yours, or carried from an earlier draft of yours), and a pending draft
+  has none. So a draft that overlaps an existing thread is accepted as its
+  Accept button would, "Post separately", the comment the agent drafted:
+  that never posts more than it suggested, where a reply or a 👍 would be
+  a choice made for you, and a 👍 would throw its text away. The preview
+  lists every inline comment, so you see where each goes before anything
+  is posted. It posts nothing and doesn't touch Submit: its preview,
+  confirm and approval pick are as they were; it only moves drafts into
+  the set the preview would show. It's one POST,
+  `/pr/{owner}/{name}/{number}/runs/{run}/accept-all`, under the same lock
+  as a status change, so it can't interleave with a submit; the run must
+  be one of that PR's. Its answer, for a form post and htmx alike, is a
+  303 back to the page with `accepted=` the ids it took, and the page
+  says "Accepted N drafts." counting only those listed ids that are
+  drafts of the shown run, plus how many probably-obsolete drafts it left
+  pending, or "Nothing to accept." The files view comes back to itself.
+  Beside that line, Undo posts those ids to `.../accept-all/undo`, which
+  puts back to pending only drafts of that run that are still accepted,
+  with no thread chosen and not sent to GitHub (`Store::unaccept`), so it
+  can't reach a draft you decided on since, or a posted one; it says "Put
+  N drafts back to pending." The query can only choose those words and
+  offer Undo, which still needs the token; it can't change anything. The
+  line is gone after a reload, and per-draft undo (`u`) is the way back
+  then. With the script, the form swaps the page's `main`, so each card
+  and the tally change together and the selected draft is kept; `retally`
+  keeps N current as you decide drafts one by one, hiding the button at
+  0. It's drawn only if something is pending when the page loads, so a
+  draft put back to pending while none was waits for a reload to bring it
+  back. The PR's own actions are
   the TUI's: a review now, with a confirm, ignore by title, chat, and
   archive or unarchive, which writes the store as `sanic-review archive`
   does. Beside them, an effort select sets the PR's effort (see Effort
@@ -2394,6 +2433,12 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   URL from history, or a second `y`, can't post an approval again: an
   unknown, used or expired pick is refused, before anything is loaded,
   with a note to pick Approve again on the PR page.
+- Accept all and its Undo are POSTs behind the same token and origin
+  checks. They write only the store: neither reaches the GitHub client, so
+  neither posts anything, and Submit's preview, confirm and approval pick
+  are unchanged. The `accepted=` and `unaccepted=` parameters of the page
+  they redirect to only change the words it shows and whether it offers
+  Undo. The security model itself is unchanged.
 - Responses forbid framing, so another page can't trick you into clicking
   Confirm, and the CSP allows only the dashboard's own scripts, styles and
   font. It lets
