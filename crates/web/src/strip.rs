@@ -19,6 +19,7 @@ use sanic_store::ReviewRun;
 use crate::{
     App, Error, Shared,
     index::{Overview, owed_now},
+    output,
     page::countdown,
     pr::short,
     pr_href,
@@ -207,9 +208,11 @@ impl<'a> Drift<'a> {
                     }
                     Next::Queued(run) => {
                         span.held { "⟳ " (new) " queued" (self.since(Some(&run.queued_at))) }
+                        (watch(self.key, run))
                     }
                     Next::Running(run) => {
                         span.running { "⟳ " (new) " running" (self.since(run.started_at.as_deref())) }
+                        (watch(self.key, run))
                     }
                     Next::Checking => {
                         span.held {
@@ -248,6 +251,11 @@ impl<'a> Drift<'a> {
             }
         }
     }
+}
+
+/// A link to a run's output, while it's going.
+fn watch(key: &PrKey, run: &ReviewRun) -> Markup {
+    html! { " · " a href=(output::href(key, run.id)) { "watch" } }
 }
 
 /// The strip: the `drift` part while the PR has moved past the shown

@@ -3050,3 +3050,142 @@ form.qmove {
   grid-column: 2 / -1;
   font-size: 13px;
 }
+
+/* A run's agent output: the transcript as a column of events. */
+.outhead h1 {
+  margin-bottom: 0.2rem;
+}
+
+.outhead .meta {
+  margin: 0.2rem 0;
+}
+
+#output .session {
+  margin: 1.4rem 0 0.4rem;
+  font-size: 15px;
+  border-bottom: 1px solid var(--line);
+}
+
+#output .ev {
+  margin: 0.45rem 0;
+  min-width: 0;
+}
+
+#output .ev.dim {
+  font-size: 13px;
+}
+
+#output .ev pre {
+  margin: 0.2rem 0;
+  padding: 0.35rem 0.5rem;
+  background: var(--raise);
+  border-radius: 3px;
+  max-height: 28rem;
+  overflow: auto;
+}
+
+#output .ev.init {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#output .ev.text {
+  border-left: 3px solid var(--line);
+  padding-left: 0.7rem;
+}
+
+#output .ev.usertext {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.7rem;
+}
+
+#output .call > details > summary,
+#output .result > summary {
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#output .tool {
+  font-weight: 600;
+}
+
+#output .gist {
+  color: var(--dim);
+  font-weight: normal;
+}
+
+#output .call.skill {
+  border-left: 3px solid var(--drafts);
+  padding-left: 0.6rem;
+}
+
+#output .call.subagent {
+  border-left: 3px solid var(--held);
+  padding-left: 0.6rem;
+}
+
+#output .call.answer {
+  border-left: 3px solid var(--ok);
+  padding-left: 0.6rem;
+}
+
+#output .result.error {
+  border-left: 3px solid var(--bad);
+  padding-left: 0.6rem;
+}
+
+#output .sidechain {
+  margin-left: 1.2rem;
+  padding-left: 0.7rem;
+  border-left: 2px dotted var(--line);
+}
+
+#output .sidechain > .side {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+#output .resultbox {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.4rem 0.8rem;
+  background: var(--raise);
+}
+
+#output .resultbox.bad {
+  border-color: var(--bad);
+}
+
+#output .resultbox h3 {
+  margin: 0.2rem 0;
+  font-size: 14px;
+}
+
+#output .resultbox .stats {
+  margin: 0.2rem 0;
+  color: var(--dim);
+}
+
+#output .tail {
+  display: block;
+  margin: 0.6rem 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+#output button.tail {
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0.2rem 0.6rem;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+#output .tail.live::before {
+  content: "● ";
+  color: var(--accent);
+}

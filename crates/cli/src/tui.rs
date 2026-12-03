@@ -2013,6 +2013,7 @@ mod tests {
 
     fn latest(status: &str, error: Option<&str>) -> LatestRun {
         LatestRun {
+            id: 1,
             status: status.into(),
             profile: "default".into(),
             head_sha: "h1".into(),

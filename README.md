@@ -9,7 +9,9 @@ approvals. When someone requests your review, pushes to a PR you've reviewed,
 or marks a draft ready, it checks the PR out and runs a read-only `claude -p`
 agent over it. The agent drafts review comments. You
 read them, edit them, accept or reject them, and then, if you click the
-button, they're posted as a normal GitHub review under your name.
+button, they're posted as a normal GitHub review under your name. Each
+run's agent output, its transcript, can be read on the dashboard, live
+while the run runs.
 
 Nothing is posted until you click.
 

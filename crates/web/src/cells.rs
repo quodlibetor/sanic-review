@@ -74,6 +74,9 @@ pub struct LeadPop<'a> {
     /// Its PR's `.claude` hold, which holds that run whatever manual
     /// reviews say: for good, or while its head is checked.
     pub claude_hold: Option<&'a ClaudeHold>,
+    /// Where to watch the latest run's agent, when the lead is that run's
+    /// queued or running word.
+    pub output: Option<String>,
     pub now: SystemTime,
 }
 
@@ -126,7 +129,13 @@ impl LeadPop<'_> {
         let decided = facts.and_then(|f| f.decided.as_ref());
         html! {
             span.pp tabindex="0" aria-describedby=(pid) {
-                span.(self.class) { (self.text) }
+                span.(self.class) {
+                    @if let Some(output) = &self.output {
+                        a href=(output) title="watch the agent's output" { (self.text) }
+                    } @else {
+                        (self.text)
+                    }
+                }
                 span.pop role="tooltip" id=(pid) {
                     table {
                         @if let Some(skip) = self.skip {

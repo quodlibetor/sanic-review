@@ -21,17 +21,20 @@ mod ignore;
 mod index;
 mod links;
 mod markdown;
+mod output;
 mod page;
 mod pr;
 mod queue;
 mod regenerate;
 mod review_now;
+mod run_files;
 mod settings;
 mod strip;
 mod submit;
 #[cfg(test)]
 mod tests;
 mod threads;
+mod transcript;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -289,6 +292,18 @@ impl Dashboard {
             .route(
                 "/pr/{owner}/{name}/{number}/runs/{run}/strip",
                 get(strip::poll),
+            )
+            .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/output",
+                get(output::page),
+            )
+            .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/output/{session}",
+                get(output::fragment),
+            )
+            .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/text/{file}",
+                get(output::text),
             )
             .route(
                 "/pr/{owner}/{name}/{number}/runs/{run}/file",

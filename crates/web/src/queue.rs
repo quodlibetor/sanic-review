@@ -14,7 +14,7 @@ use serde::Deserialize;
 use tracing::info;
 
 use crate::{
-    App, Error, Shared, cells,
+    App, Error, Shared, cells, output,
     page::{self, Kind, csrf_field, first_line, keycap, pr_ref},
     pr::short,
     pr_href,
@@ -121,6 +121,7 @@ fn row(
                     }
                     " · " code { (short(&entry.head_sha)) } " · " (entry.profile)
                     @if entry.archived { " · archived" }
+                    " · " a href=(output::href(&entry.key, entry.run_id)) { "output" }
                 }
                 @if let Some(note) = &entry.instruction {
                     div.dim { (first_line(note)) }
