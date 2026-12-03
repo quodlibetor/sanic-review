@@ -1493,7 +1493,8 @@ fieldset label {
   border-radius: var(--radius-md);
 }
 
-#notice[hidden] {
+#notice[hidden],
+#notify-toggle[hidden] {
   display: none;
 }
 
