@@ -57,6 +57,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0030_pr_effort.sql"),
     include_str!("migrations/0031_procedure_check.sql"),
     include_str!("migrations/0032_run_hand_started.sql"),
+    include_str!("migrations/0033_pr_asked_at.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -550,9 +551,9 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
             "INSERT INTO prs (repo, number, title, url, author, head_sha, base_sha, is_draft,
                               review_requested, reviewer, profile, body, open,
                               github_updated_at, review_decision, merge_state, checks,
-                              first_seen_at, updated_at)
+                              asked_at, first_seen_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16,
-                     {NOW}, {NOW})
+                     ?17, {NOW}, {NOW})
              ON CONFLICT (repo, number) DO UPDATE SET
                  title = excluded.title, body = excluded.body, url = excluded.url,
                  author = excluded.author,
@@ -562,6 +563,7 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
                  github_updated_at = excluded.github_updated_at,
                  review_decision = excluded.review_decision,
                  merge_state = excluded.merge_state, checks = excluded.checks,
+                 asked_at = excluded.asked_at,
                  updated_at = excluded.updated_at"
         ),
         params![
@@ -580,7 +582,8 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
             snap.updated_at,
             snap.review_decision,
             snap.merge_state,
-            snap.checks
+            snap.checks,
+            snap.asked_at
         ],
     )?;
     tx.execute(
@@ -727,6 +730,8 @@ mod tests {
             is_draft: false,
             review_requested: true,
             requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
             reviews: vec![Review {
                 id: "r1".into(),
                 author: "bob".into(),

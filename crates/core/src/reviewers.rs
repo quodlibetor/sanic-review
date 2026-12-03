@@ -122,6 +122,53 @@ pub fn reviewers(
         .collect()
 }
 
+/// The lead for a PR whose request your review cleared.
+pub const REQUEST_CLEARED_LEAD: &str = "not approved";
+
+/// What the dashboard says about such a PR, in its popover and page.
+pub const REQUEST_CLEARED_NOTE: &str =
+    "Not approved: your review cleared the request for it, and nobody has approved it yet.";
+
+/// What [`request_cleared`] reads of a PR.
+#[derive(Debug, Clone, Copy)]
+pub struct ClearedFacts<'a> {
+    /// When a request to you that wasn't withdrawn was last made; see
+    /// `PrSnapshot::asked_at`.
+    pub asked_at: Option<&'a str>,
+    /// A request to you is pending now.
+    pub review_requested: bool,
+    /// GitHub's `reviewDecision`.
+    pub review_decision: Option<&'a str>,
+    /// Everyone who reviewed, as [`reviewers`] lists them.
+    pub reviewers: &'a [Reviewer],
+    pub me: &'a str,
+}
+
+/// Whether your review cleared a request that brought the PR to you and
+/// nobody has approved it, so it still needs review: a request to you was
+/// made and not withdrawn, none is pending, your latest review came after
+/// it and stands at commenting, and no one has approved. A change request
+/// of yours waits for a push instead.
+#[must_use]
+pub fn request_cleared(facts: &ClearedFacts<'_>) -> bool {
+    let Some(asked_at) = facts.asked_at else {
+        return false;
+    };
+    if facts.review_requested || facts.review_decision == Some("APPROVED") {
+        return false;
+    }
+    if facts.reviewers.iter().any(|r| r.stance == Stance::Approved) {
+        return false;
+    }
+    facts
+        .reviewers
+        .iter()
+        .find(|r| is_login(&r.login, facts.me))
+        .is_some_and(|mine| {
+            mine.stance == Stance::Commented && mine.submitted_at.as_str() >= asked_at
+        })
+}
+
 /// Heads seen after the one `review` is on, and at least one if that
 /// isn't the head. A commit the poller never saw as a head counts from
 /// when the review was submitted.
@@ -246,5 +293,78 @@ mod tests {
             ..review("bob", "APPROVED", "2026-01-03T12:00:00Z", "")
         }];
         assert!(reviewers(&unknown, HEADS, "h3")[0].on_head());
+    }
+
+    fn standing(login: &str, stance: Stance, at: &str) -> Reviewer {
+        Reviewer {
+            login: login.into(),
+            stance,
+            submitted_at: at.into(),
+            pushes_since: 0,
+        }
+    }
+
+    fn cleared(
+        asked_at: Option<&str>,
+        review_requested: bool,
+        decision: Option<&str>,
+        reviewers: &[Reviewer],
+    ) -> bool {
+        request_cleared(&ClearedFacts {
+            asked_at,
+            review_requested,
+            review_decision: decision,
+            reviewers,
+            me: "Me",
+        })
+    }
+
+    const ASKED: Option<&str> = Some("2026-01-01T00:00:00Z");
+    const AFTER: &str = "2026-01-01T01:00:00Z";
+
+    #[test]
+    fn a_comment_after_a_request_that_is_gone_clears_it() {
+        let mine = [standing("me", Stance::Commented, AFTER)];
+        assert!(cleared(ASKED, false, Some("REVIEW_REQUIRED"), &mine));
+        assert!(cleared(ASKED, false, None, &mine));
+        // Reviewed in the same second it was asked.
+        let same = [standing("me", Stance::Commented, "2026-01-01T00:00:00Z")];
+        assert!(cleared(ASKED, false, None, &same));
+    }
+
+    #[test]
+    fn it_needs_a_request_and_none_pending() {
+        let mine = [standing("me", Stance::Commented, AFTER)];
+        assert!(!cleared(None, false, None, &mine));
+        assert!(!cleared(ASKED, true, None, &mine));
+    }
+
+    #[test]
+    fn it_needs_your_review_after_the_request() {
+        let before = [standing("me", Stance::Commented, "2025-12-31T00:00:00Z")];
+        assert!(!cleared(ASKED, false, None, &before));
+        let someone_else = [standing("bob", Stance::Commented, AFTER)];
+        assert!(!cleared(ASKED, false, None, &someone_else));
+        assert!(!cleared(ASKED, false, None, &[]));
+    }
+
+    #[test]
+    fn only_a_standing_comment_qualifies() {
+        let changes = [standing("me", Stance::ChangesRequested, AFTER)];
+        assert!(!cleared(ASKED, false, None, &changes));
+        let approved = [standing("me", Stance::Approved, AFTER)];
+        assert!(!cleared(ASKED, false, None, &approved));
+    }
+
+    #[test]
+    fn anyones_approval_ends_it() {
+        let mut people = vec![
+            standing("me", Stance::Commented, AFTER),
+            standing("bob", Stance::Approved, AFTER),
+        ];
+        assert!(!cleared(ASKED, false, None, &people));
+        people.pop();
+        assert!(!cleared(ASKED, false, Some("APPROVED"), &people));
+        assert!(cleared(ASKED, false, Some("CHANGES_REQUESTED"), &people));
     }
 }

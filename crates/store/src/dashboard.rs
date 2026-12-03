@@ -671,6 +671,8 @@ mod tests {
             is_draft: false,
             review_requested: true,
             requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
             reviews: vec![],
             threads: vec![],
             files: None,

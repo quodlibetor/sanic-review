@@ -442,6 +442,19 @@ against stored state, never from notification payloads.
   wins and `!` excludes. A glob with a `/` matches `org/slug`, otherwise it
   matches the slug. The default is `["*"]`. If the team lookup fails, the
   last known teams are kept and discovery carries on.
+- **Request history.** `reviewRequests` only says who is asked now, and
+  GitHub empties it of a request your review satisfied. The PR query also
+  fetches the newest 50 `ReviewRequestedEvent` and
+  `ReviewRequestRemovedEvent` timeline items (user and team reviewers,
+  with their times; bot and mannequin reviewers are dropped), and warns
+  when older ones were cut off. GitHub records a removal only when someone
+  withdraws a request; a review that satisfies one leaves no event, so a
+  request with no removal after it was cleared by a review. The poller
+  reduces the events to **asked-at**: the time of the newest request to
+  you, direct or through a team you're in that `review_requests.teams`
+  allows, whose reviewer's latest event isn't a removal. It's stored on
+  the PR, and is empty when there's none, so it follows a membership or
+  filter change at the PR's next refresh.
 - **Reactions.** A reaction answers a comment: yours answer others', and
   the PR author's answer yours. The conversation's comments come with
   their newest reactions and who left them. Review-thread comments only
@@ -534,6 +547,9 @@ Rules:
   Such a head isn't debounced at all, so a review manual reviews hold
   still shows as held after a restart rather than as waiting. A
   reloaded `quiet_secs` applies from the next trigger on.
+- **Coming back raises no trigger.** A PR whose request your commenting
+  review cleared returns to Needs you (see Dashboard) without queueing
+  anything; the triggers above are unchanged.
 - **Skips.** These PRs are never reviewed automatically:
   - archived ones (see Archive);
   - ones whose author `authors` excludes. It works as `teams` does: globs,
@@ -1126,7 +1142,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, matched profile |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, matched profile |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |
@@ -1193,7 +1209,8 @@ fonttools (run through `uv`, which only this task needs) to
   - reviews you owe: **Needs you** (pending drafts, accepted drafts not
     yet posted, every draft rejected with no review of yours on that
     commit, a review you haven't looked at, comments to answer, or a run
-    that failed, crashed or is held by manual reviews), **In flight**
+    that failed, crashed or is held by manual reviews, or a request your
+    commenting review cleared that nobody has approved), **In flight**
     (waiting out the quiet period, queued or running), **Not queued**
     (list-only PRs; see `other_authors` under Process model) and **Nothing
     to do now**, folded (skipped, archived, posted, or reviewed with
@@ -1205,7 +1222,38 @@ fonttools (run through `uv`, which only this task needs) to
     review, drafts, unanswered comments) is still Needs you, and a skipped
     or archived one stays under Nothing to do now. Drafts count from the
     latest review or regeneration that succeeded, the one the PR page
-    shows;
+    shows.
+
+    A PR whose request your review cleared is Needs you while nobody has
+    approved it: it would otherwise fold into Nothing to do now as
+    reviewed, though it still needs review. It leads with `not approved`
+    (after the other Needs-you leads, before `posted` and the run's
+    status); its popover and the PR page, under the meta line, say "Not
+    approved: your review cleared the request for it, and nobody has
+    approved it yet." The popover shows that in place of a skip's reason,
+    since the skip (reviewed by you) is why no agent runs, not what the PR
+    needs. It holds when, as last polled, all of these do
+    (`sanic_core::reviewers::request_cleared`): a request to you, direct or
+    through a team you're in that `teams` allows, was made and not
+    withdrawn (the PR's asked-at, see GitHub ingestion); none is pending
+    now; your latest review came at or after it; you stand at commenting,
+    which is what `reviewers` says of you, so an approval or a standing
+    change request doesn't qualify (a dismissed change request no longer
+    stands, so it does); and nobody approved: GitHub's review decision
+    isn't `APPROVED` and no reviewer's stance is approved, on any head.
+    It ends when someone approves (a stale approval GitHub dismisses on a
+    push stops counting, which brings the PR back), you approve or request
+    changes, the PR closes, you archive it, or a request returns it to the
+    normal path: a re-request makes it pending. A change request of yours
+    waits for a push instead, as before. PRs you only commented on, with no
+    request to you on record, aren't affected, and neither is a request a
+    teammate's review satisfied before yours. It's not a trigger and queues
+    nothing: a push still triggers the push review, and Review now works
+    as before. Draft PRs aren't excluded, and `authors`, archiving, the
+    recency window and list-only PRs apply as they do to any other Needs-you
+    signal. It reads only stored state, so it survives restarts; a PR
+    stored before asked-at existed shows it from its next refresh, which
+    `serve`'s first reconcile makes;
   - your PRs: **Needs you** (comments to answer, changes requested,
     drafts to decide on or post, or an approval held up by failing CI or
     conflicts), **Ready** (mergeable, or approved and waiting only on CI
@@ -1216,7 +1264,7 @@ fonttools (run through `uv`, which only this task needs) to
   Within a group, PRs with a review you haven't looked at come first, marked
   with a dot. Each row has three cells, and says each fact once:
   - **The lead**: its one next thing (`3 drafts`, `failed`, `held`,
-    `2 to answer`, `2 to post`, `submit review`, `posted`, `skipped`,
+    `2 to answer`, `2 to post`, `submit review`, `not approved`, `posted`, `skipped`,
     `mergeable`, `conflicts`). It's underlined dotted: hovering or
     focusing it, or `d`, opens a popover with the latest run's status and
     when, why it's skipped, the latest succeeded review's drafts by status
@@ -1851,7 +1899,11 @@ fonttools (run through `uv`, which only this task needs) to
     queued; the scheduler shares those due times with the TUI in memory.
     `waiting` without a countdown means no run and no known due time.
     A list-only PR shows `not queued`, dim and with no countdown, in
-    place of `waiting`; its `r` card says what the dashboard's does. A PR that isn't reviewed automatically shows why instead: `archived`,
+    place of `waiting`; its `r` card says what the dashboard's does. A PR
+    whose request your review cleared, with no approval, shows
+    `not approved` in yellow, after `archived` and before the skip, wait
+    and run labels; the TUI has no groups, so that label is where it says
+    what the PR needs. A PR that isn't reviewed automatically shows why instead: `archived`,
     `skipped: draft`, `reviewed by you, alice` (you first, then others,
     two names at most and `+N` for the rest) or `skipped: title`.
     `sanic_core::skip::SkipRules::decide` makes that decision and

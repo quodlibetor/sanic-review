@@ -62,6 +62,13 @@ pub struct PrSnapshot {
     pub review_requested: bool,
     /// Teams whose review is requested, whether or not you're a member.
     pub requested_teams: Vec<TeamRef>,
+    /// Review requests made and withdrawn, among the newest GitHub returned,
+    /// oldest first. A request a review satisfied leaves no withdrawal.
+    pub request_events: Vec<RequestEvent>,
+    /// When a request to you that wasn't withdrawn was last made, through
+    /// you or a team of yours the config allows; the poller fills it from
+    /// [`PrSnapshot::asked_at`].
+    pub asked_at: Option<String>,
     pub reviews: Vec<Review>,
     /// Inline review threads, plus the PR conversation as a thread with id
     /// [`CONVERSATION_THREAD`].
@@ -105,6 +112,23 @@ pub struct InProgressComment {
     #[serde(default)]
     pub outdated: bool,
     pub body: String,
+}
+
+/// A review request made or withdrawn, from the PR's timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestEvent {
+    /// When, as GitHub writes timestamps.
+    pub at: String,
+    pub reviewer: RequestedReviewer,
+    /// The request was withdrawn rather than made.
+    pub removed: bool,
+}
+
+/// Who a [`RequestEvent`] asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestedReviewer {
+    User(String),
+    Team(TeamRef),
 }
 
 /// A GitHub team, lowercased.
@@ -284,6 +308,35 @@ impl PrSnapshot {
     pub fn is_reviewer(&self, login: &str) -> bool {
         self.review_requested || self.reviews.iter().any(|r| is_login(&r.author, login))
     }
+
+    /// When a request to `me` was last made and not withdrawn, directly or
+    /// through a team `mine` accepts. Each reviewer's latest event decides
+    /// whether their request stands; the newest standing one's time wins.
+    /// GitHub drops a request a review satisfies without an event, so this
+    /// still holds after you've reviewed.
+    #[must_use]
+    pub fn asked_at(&self, me: &str, mine: impl Fn(&TeamRef) -> bool) -> Option<String> {
+        let mut latest: Vec<(&RequestedReviewer, &RequestEvent)> = Vec::new();
+        for event in &self.request_events {
+            let ours = match &event.reviewer {
+                RequestedReviewer::User(login) => is_login(login, me),
+                RequestedReviewer::Team(team) => mine(team),
+            };
+            if !ours {
+                continue;
+            }
+            match latest.iter_mut().find(|(who, _)| **who == event.reviewer) {
+                Some(slot) if event.at >= slot.1.at => slot.1 = event,
+                Some(_) => {}
+                None => latest.push((&event.reviewer, event)),
+            }
+        }
+        latest
+            .into_iter()
+            .filter(|(_, event)| !event.removed)
+            .map(|(_, event)| event.at.clone())
+            .max()
+    }
 }
 
 /// Whether `login` and `other` name the same GitHub account: logins
@@ -329,6 +382,101 @@ mod tests {
         ] {
             assert!(PrKey::parse_url(bad).is_err(), "{bad}");
         }
+    }
+
+    fn event(at: &str, reviewer: RequestedReviewer, removed: bool) -> RequestEvent {
+        RequestEvent {
+            at: at.into(),
+            reviewer,
+            removed,
+        }
+    }
+
+    fn user(login: &str) -> RequestedReviewer {
+        RequestedReviewer::User(login.into())
+    }
+
+    fn team(slug: &str) -> RequestedReviewer {
+        RequestedReviewer::Team(TeamRef::new("org", slug))
+    }
+
+    fn asked(events: Vec<RequestEvent>, mine: &[&str]) -> Option<String> {
+        let mut snap = bare();
+        snap.request_events = events;
+        snap.asked_at("Me", |t| t.org == "org" && mine.contains(&t.slug.as_str()))
+    }
+
+    fn bare() -> PrSnapshot {
+        PrSnapshot {
+            key: PrKey {
+                repo: RepoName::new("org", "repo"),
+                number: 1,
+            },
+            title: String::new(),
+            body: String::new(),
+            url: String::new(),
+            author: "al".into(),
+            head_sha: "h".into(),
+            base_sha: "b".into(),
+            is_draft: false,
+            review_requested: false,
+            requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
+            reviews: vec![],
+            threads: vec![],
+            files: None,
+            review_decision: None,
+            merge_state: None,
+            checks: None,
+            updated_at: None,
+            in_progress: None,
+        }
+    }
+
+    #[test]
+    fn a_direct_request_is_asked_when_it_was_made() {
+        let got = asked(vec![event("2026-01-01T00:00:00Z", user("me"), false)], &[]);
+        assert_eq!(got.as_deref(), Some("2026-01-01T00:00:00Z"));
+        // Someone else's request isn't yours.
+        assert_eq!(
+            asked(vec![event("2026-01-01T00:00:00Z", user("bob"), false)], &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_team_request_counts_only_for_teams_that_are_mine() {
+        let events = vec![event("2026-01-01T00:00:00Z", team("backend"), false)];
+        assert!(asked(events.clone(), &["backend"]).is_some());
+        assert_eq!(asked(events, &["frontend"]), None);
+    }
+
+    #[test]
+    fn a_withdrawn_request_isnt_asked_until_it_is_made_again() {
+        let made = event("2026-01-01T00:00:00Z", user("me"), false);
+        let withdrawn = event("2026-01-02T00:00:00Z", user("me"), true);
+        assert_eq!(asked(vec![made.clone(), withdrawn.clone()], &[]), None);
+        let again = event("2026-01-03T00:00:00Z", user("me"), false);
+        assert_eq!(
+            asked(vec![made, withdrawn, again], &[]).as_deref(),
+            Some("2026-01-03T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn the_newest_standing_request_of_several_is_asked() {
+        let events = vec![
+            event("2026-01-01T00:00:00Z", team("backend"), false),
+            event("2026-01-03T00:00:00Z", user("me"), false),
+            // Withdrawn after: it no longer counts, whatever its time.
+            event("2026-01-04T00:00:00Z", team("backend"), true),
+            event("2026-01-02T00:00:00Z", team("infra"), false),
+        ];
+        assert_eq!(
+            asked(events, &["backend", "infra"]).as_deref(),
+            Some("2026-01-03T00:00:00Z")
+        );
     }
 
     fn thread(path: &str, line: Option<u32>, place: Placement) -> Thread {

@@ -8,7 +8,7 @@ use sanic_core::{
     clock::{ago, parse_rfc3339},
     hold::ClaudeHold,
     pr::{PrKey, is_login},
-    reviewers::{Reviewer, Stance},
+    reviewers::{REQUEST_CLEARED_NOTE, Reviewer, Stance},
     skip::Skip,
 };
 use sanic_store::{Decided, RowFacts};
@@ -68,6 +68,9 @@ pub struct LeadPop<'a> {
     /// Nothing is queued for it, as its author isn't in
     /// `auto_review_authors`: the author.
     pub not_queued: Option<&'a str>,
+    /// Your review cleared the request for it and nobody has approved it;
+    /// the note says so in place of why no review runs.
+    pub request_cleared: bool,
     /// Manual reviews hold its latest run, queued, by the profile it was
     /// queued under.
     pub manual_reviews: bool,
@@ -129,7 +132,9 @@ impl LeadPop<'_> {
                 span.(self.class) { (self.text) }
                 span.pop role="tooltip" id=(pid) {
                     table {
-                        @if let Some(skip) = self.skip {
+                        @if self.request_cleared {
+                            tr { td.when { "status" } td { (REQUEST_CLEARED_NOTE) } }
+                        } @else if let Some(skip) = self.skip {
                             tr { td.when { "status" } td { (skip_words(skip)) } }
                         } @else if let Some(author) = self.not_queued {
                             tr {
