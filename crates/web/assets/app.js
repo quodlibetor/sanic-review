@@ -1349,4 +1349,201 @@
       following = false;
     });
   }
+
+  // Desktop notifications when a run finishes, on only if this browser
+  // chose them in settings. One tab, the Web Locks holder, polls
+  // /runs/ended and shows what the server built; the rest wait their
+  // turn. The server's answer is shown as notification text, never as
+  // markup.
+  const NOTIFY_KEY = "sanic-review.notify";
+  const NOTIFY_AT_KEY = "sanic-review.notify-at";
+  const NOTIFY_EVERY = 5000;
+  // A cursor this fresh is a tab handing over to the next one; an older
+  // one is from a time nothing was watching, so its runs stay quiet.
+  const NOTIFY_HANDOFF = 15000;
+  // Before every run that has ended, for a store where none has.
+  const NOTIFY_ORIGIN = "0~0";
+
+  // The choice lives in this page alone when storage refuses it.
+  let notifyHeld = false;
+  let notifyKept = true;
+  function notifyWanted() {
+    return notifyKept ? remembered(NOTIFY_KEY) === "on" : notifyHeld;
+  }
+  function notifyWant(on) {
+    notifyHeld = on;
+    remember(NOTIFY_KEY, on ? "on" : "off");
+    notifyKept = remembered(NOTIFY_KEY) === (on ? "on" : "off");
+    // A turned-off, or newly turned-on, tab starts from now.
+    remember(NOTIFY_AT_KEY, "");
+  }
+
+  function notifyState() {
+    if (!("Notification" in window)) return "unsupported";
+    if (Notification.permission === "denied") return "blocked";
+    return notifyWanted() && Notification.permission === "granted" ? "on" : "off";
+  }
+
+  const NOTIFY_WORDS = {
+    on: "on",
+    off: "off",
+    blocked: "blocked by the browser: allow notifications for this site in its settings",
+    unsupported: "not supported by this browser",
+  };
+  const notifyText = document.getElementById("notify-state");
+  const notifyToggle = document.getElementById("notify-toggle");
+  function notifyDraw() {
+    if (!notifyText || !notifyToggle) return;
+    const state = notifyState();
+    document.getElementById("notify-nojs").hidden = true;
+    document.getElementById("notify-line").hidden = false;
+    notifyText.textContent =
+      NOTIFY_WORDS[state] + (notifyKept ? "" : " (won't be remembered in this browser)");
+    notifyToggle.hidden = state === "blocked" || state === "unsupported";
+    notifyToggle.textContent = state === "on" ? "Turn off" : "Turn on";
+  }
+
+  // "<finished_at>~<id>" in the order runs end.
+  function notifyCompare(a, b) {
+    const [stampA, idA] = a.split("~");
+    const [stampB, idB] = b.split("~");
+    if (stampA !== stampB) return stampA < stampB ? -1 : 1;
+    return Number(idA) - Number(idB);
+  }
+
+  function notifySaved() {
+    try {
+      const saved = JSON.parse(remembered(NOTIFY_AT_KEY) || "null");
+      if (saved && typeof saved.cursor === "string" && typeof saved.at === "number") return saved;
+    } catch (err) {
+      // A cursor that doesn't parse is none.
+    }
+    return null;
+  }
+
+  // Where to poll from on taking over: the last cursor if it's fresh,
+  // else none, which asks the server for where things stand now.
+  function notifyStart() {
+    const saved = notifySaved();
+    return saved && Math.abs(Date.now() - saved.at) < NOTIFY_HANDOFF ? saved.cursor : null;
+  }
+
+  function notifyShow(runs) {
+    if (Notification.permission !== "granted") return;
+    runs.forEach(function (run) {
+      try {
+        const n = new Notification(String(run.title), {
+          body: String(run.body),
+          tag: String(run.tag),
+        });
+        n.onclick = function (e) {
+          e.preventDefault();
+          window.focus();
+          n.close();
+          // Only a path on this dashboard, whatever the answer said.
+          if (typeof run.href === "string" && /^\/(?![\/\\])/.test(run.href)) {
+            window.location.assign(run.href);
+          }
+        };
+      } catch (err) {
+        // Some browsers refuse a page's notifications without a worker.
+      }
+    });
+  }
+
+  // One poll from `cursor`; resolves to the cursor to ask from next, or
+  // nothing when the answer is unusable and the same one is asked again.
+  function notifyPoll(cursor, signal) {
+    const url = "/runs/ended" + (cursor ? "?after=" + encodeURIComponent(cursor) : "");
+    return fetch(url, { credentials: "same-origin", signal: signal })
+      .then(function (resp) {
+        return resp.ok ? resp.json() : null;
+      })
+      .then(function (answer) {
+        if (!answer || !Array.isArray(answer.runs) || signal.aborted) return undefined;
+        const next = typeof answer.cursor === "string" ? answer.cursor : NOTIFY_ORIGIN;
+        // Another tab, if there's no lock to keep us apart, may have shown
+        // these already.
+        const saved = notifySaved();
+        const seen = saved !== null && notifyCompare(saved.cursor, next) >= 0;
+        if (cursor !== null && !seen) notifyShow(answer.runs);
+        const keep = seen ? saved.cursor : next;
+        remember(NOTIFY_AT_KEY, JSON.stringify({ cursor: keep, at: Date.now() }));
+        return keep;
+      })
+      .catch(function () {
+        // serve restarting, or the network: ask again next time.
+        return undefined;
+      });
+  }
+
+  function notifyLead(ctl) {
+    return new Promise(function (release) {
+      let cursor = notifyStart();
+      let timer = null;
+      ctl.signal.addEventListener("abort", function () {
+        clearTimeout(timer);
+        release();
+      });
+      const tick = function () {
+        if (ctl.signal.aborted) return;
+        notifyPoll(cursor, ctl.signal).then(function (next) {
+          if (next !== undefined) cursor = next;
+          if (!ctl.signal.aborted) timer = setTimeout(tick, NOTIFY_EVERY);
+        });
+      };
+      tick();
+    });
+  }
+
+  let notifyWatch = null;
+  function notifySync() {
+    if (notifyState() !== "on") {
+      if (notifyWatch) notifyWatch.abort();
+      notifyWatch = null;
+    } else if (!notifyWatch) {
+      const ctl = new AbortController();
+      notifyWatch = ctl;
+      if (navigator.locks && navigator.locks.request) {
+        navigator.locks
+          .request("sanic-review.notify", { signal: ctl.signal }, function () {
+            return notifyLead(ctl);
+          })
+          .catch(function () {
+            // Aborted while waiting its turn.
+          });
+      } else {
+        notifyLead(ctl);
+      }
+    }
+  }
+  function notifyChanged() {
+    notifyDraw();
+    notifySync();
+  }
+
+  if (notifyToggle) {
+    notifyToggle.addEventListener("click", function () {
+      const state = notifyState();
+      if (state === "on") {
+        notifyWant(false);
+        notifyChanged();
+      } else if (state === "off" && Notification.permission === "granted") {
+        notifyWant(true);
+        notifyChanged();
+      } else if (state === "off") {
+        // The one place the browser's permission prompt is asked for, and
+        // only from this click.
+        const done = function () {
+          if (Notification.permission === "granted") notifyWant(true);
+          notifyChanged();
+        };
+        Promise.resolve(Notification.requestPermission()).then(done, done);
+      }
+    });
+  }
+  window.addEventListener("storage", function (e) {
+    if (e.key === NOTIFY_KEY || e.key === null) notifyChanged();
+  });
+  notifyChanged();
 })();

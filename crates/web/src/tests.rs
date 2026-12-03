@@ -7002,3 +7002,251 @@ async fn output_session_two_restarts_when_its_file_is_an_earlier_attempts() {
         "{poll}"
     );
 }
+
+/// `/runs/ended`'s answer, as JSON.
+async fn ended_json(f: &Fixture, query: &str) -> serde_json::Value {
+    let reply = f.get(&format!("/runs/ended{query}")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    serde_json::from_str(&reply.body).unwrap()
+}
+
+const LONG_AGO: &str = "2020-01-01T00:00:00.000Z~0";
+
+#[tokio::test]
+async fn ended_runs_without_a_cursor_returns_a_baseline_and_no_runs() {
+    let f = fixture(false).await;
+    let reply = f.get("/runs/ended").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.headers[header::CONTENT_TYPE], "application/json");
+    let answer: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(answer["runs"], json!([]));
+    let cursor = answer["cursor"].as_str().unwrap();
+    // Where the latest run, the failed one of PR 8, ended.
+    let failed = f.store().review_runs(&key(8)).unwrap()[0].clone();
+    assert_eq!(
+        cursor,
+        format!("{}~{}", failed.finished_at.unwrap(), failed.id)
+    );
+    // And from it, nothing has ended since.
+    let next = ended_json(&f, &format!("?after={cursor}")).await;
+    assert_eq!(next, json!({"cursor": cursor, "runs": []}));
+}
+
+#[tokio::test]
+async fn ended_runs_after_a_cursor_builds_title_body_href_and_tag() {
+    let f = fixture(false).await;
+    let first = ended_json(&f, &format!("?after={LONG_AGO}")).await;
+    let failed = f.store().review_runs(&key(8)).unwrap()[0].clone();
+    let runs = first["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "{first}");
+    assert_eq!(runs[0]["title"], "Add the thing");
+    assert_eq!(runs[0]["body"], "Ready: 3 drafts to decide on · org/repo#7");
+    assert_eq!(runs[0]["href"], format!("/pr/org/repo/7?run={}", f.run));
+    assert!(
+        runs[0]["tag"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("sanic-review-run-{}-20", f.run))
+    );
+    // The PR's title as text, and the transcript where a failure is read;
+    // the error itself stays on that page.
+    assert_eq!(runs[1]["title"], "Fix <script> escaping");
+    assert_eq!(runs[1]["body"], "Failed · org/repo#8");
+    assert_eq!(
+        runs[1]["href"],
+        format!("/pr/org/repo/8/runs/{}/output", failed.id)
+    );
+    assert!(!first.to_string().contains("claude exited"));
+
+    // A resumed review that found nothing new, a revision, and a failed one.
+    let (nothing, revised, revision_failed) = {
+        let mut store = f.store();
+        let request = ReviewRequest {
+            key: key(7),
+            author: "alice".into(),
+            profile: "default".into(),
+            head_sha: "head7b".into(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Push {
+                from_sha: "head7".into(),
+            },
+        };
+        let nothing = store.queue_review(&request).unwrap().unwrap().id;
+        store.claim_run(nothing).unwrap();
+        let result = ReviewResult {
+            summary: "Only a rebase.".into(),
+            summary_note: None,
+            verdict: Verdict::None,
+            comments: vec![],
+            session_id: None,
+            transcript_path: "t".into(),
+            resumed_from: Some(f.run),
+        };
+        store.finish_no_update(nothing, &result, &[], &[]).unwrap();
+        drop(store);
+        let (revised, _) = regenerate(&f);
+        let mut store = f.store();
+        let sanic_store::Regeneration::Queued(run) = store
+            .queue_regeneration(f.run, "Again.", |_| false)
+            .unwrap()
+        else {
+            panic!("refused");
+        };
+        store.claim_run(run.id).unwrap();
+        store.fail_run(run.id, "boom").unwrap();
+        (nothing, revised, run.id)
+    };
+    let drafts = f
+        .store()
+        .draft_rows(revised)
+        .unwrap()
+        .iter()
+        .filter(|d| d.status == "pending")
+        .count();
+    let next = ended_json(&f, &format!("?after={}", first["cursor"].as_str().unwrap())).await;
+    let bodies: Vec<_> = next["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["body"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            "Ready: nothing new · org/repo#7".to_owned(),
+            format!("Revision ready: {drafts} drafts to decide on · org/repo#7"),
+            "Revision failed · org/repo#7".to_owned(),
+        ]
+    );
+    let hrefs: Vec<_> = next["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["href"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        hrefs,
+        [
+            format!("/pr/org/repo/7?run={nothing}"),
+            format!("/pr/org/repo/7?run={revised}"),
+            format!("/pr/org/repo/7/runs/{revision_failed}/output"),
+        ]
+    );
+    // Asked again from where it left off, there's nothing more.
+    let cursor = next["cursor"].as_str().unwrap();
+    let last = ended_json(&f, &format!("?after={cursor}")).await;
+    assert_eq!(last, json!({"cursor": cursor, "runs": []}));
+}
+
+#[tokio::test]
+async fn ended_runs_bounds_and_cleans_the_title() {
+    let f = fixture(false).await;
+    // PR 7's title, as its author may write it: long, with a control
+    // character, a right-to-left override and runs of whitespace.
+    let hostile = format!("Add\u{7}  the\u{202e}\n\tthing {}", "x".repeat(500));
+    let mut snap = snapshot(7, "alice", &hostile);
+    snap.review_requested = true;
+    f.store().record(&snap, "me", "default", &[]).unwrap();
+    let answer = ended_json(&f, &format!("?after={LONG_AGO}")).await;
+    let title = answer["runs"][0]["title"].as_str().unwrap();
+    assert!(title.chars().count() <= 101, "{title}");
+    assert!(title.ends_with('…'), "{title}");
+    assert!(title.starts_with("Add the thing xxx"), "{title}");
+    assert!(
+        !title.chars().any(|c| c.is_control() || c == '\u{202e}'),
+        "{title:?}"
+    );
+}
+
+#[tokio::test]
+async fn ended_runs_names_the_pr_when_its_title_cleans_to_nothing() {
+    let f = fixture(false).await;
+    let mut snap = snapshot(7, "alice", "\u{202e}\u{7}");
+    snap.review_requested = true;
+    f.store().record(&snap, "me", "default", &[]).unwrap();
+    let answer = ended_json(&f, &format!("?after={LONG_AGO}")).await;
+    assert_eq!(answer["runs"][0]["title"], "org/repo#7");
+}
+
+#[tokio::test]
+async fn ended_runs_treats_a_malformed_cursor_as_a_baseline() {
+    let f = fixture(false).await;
+    let baseline = ended_json(&f, "").await;
+    assert!(baseline["cursor"].is_string());
+    let overlong = format!("?after={}~1", "1".repeat(40));
+    for query in [
+        "?after=2020-01-01T00:00:00.000Z~abc",
+        "?after=2020-01-01T00:00:00.000Z~",
+        "?after=2020-01-01T00:00:00.000Z~-1",
+        "?after=2020-01-01T00:00:00.000Z~99999999999999999999",
+        "?after=2020-01-01T00:00:00.000Z",
+        "?after=~5",
+        "?after=",
+        "?after=%22%3E%3Cscript%3Ealert(1)%3C/script%3E~1",
+        "?after=2020-01-01%2000:00:00~1",
+        overlong.as_str(),
+    ] {
+        let answer = ended_json(&f, query).await;
+        assert_eq!(answer, baseline, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn ended_runs_is_guarded_like_other_pages() {
+    let f = fixture(false).await;
+    let csp_and_framing = |reply: &Reply| {
+        assert!(
+            reply.headers[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("default-src 'none'")
+        );
+        assert_eq!(reply.headers[header::X_FRAME_OPTIONS], "DENY");
+        assert_eq!(reply.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    };
+    let own = f.get("/runs/ended").await;
+    csp_and_framing(&own);
+    let elsewhere = f
+        .send(
+            Request::get("/runs/ended")
+                .header(header::HOST, "evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(elsewhere.status, StatusCode::FORBIDDEN);
+    let cross = f
+        .send(
+            Request::get("/runs/ended")
+                .header(header::HOST, HOST)
+                .header("sec-fetch-site", "cross-site")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    csp_and_framing(&cross);
+    assert!(
+        cross.headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert!(!cross.body.contains("cursor"), "{}", cross.body);
+}
+
+#[tokio::test]
+async fn ended_runs_settings_section_is_per_browser() {
+    let f = fixture(false).await;
+    let page = f.get("/settings").await.body;
+    assert!(page.contains(r#"<h2 id="notifications">"#), "{page}");
+    assert!(
+        page.contains(r#"<button class="btn" id="notify-toggle" type="button" hidden></button>"#),
+        "{page}"
+    );
+    assert!(page.contains("It's kept in this browser, not the config file"));
+    // The prompt is the script's to ask for, from the button's click.
+    assert!(!page.contains("requestPermission"));
+    let start = page.find(r#"<h2 id="notifications">"#).unwrap();
+    let end = page.find("</main>").unwrap();
+    insta::assert_snapshot!(readable(&f, &page[start..end]));
+}

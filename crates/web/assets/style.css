@@ -1336,7 +1336,8 @@ fieldset label {
   border-radius: 6px;
 }
 
-#notice[hidden] {
+#notice[hidden],
+#notify-toggle[hidden] {
   display: none;
 }
 
