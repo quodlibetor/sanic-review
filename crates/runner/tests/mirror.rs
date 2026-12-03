@@ -465,6 +465,20 @@ async fn claude_links_lead_where_they_point_in_the_head() {
     link("docs", "tools");
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "links"]);
+    // A fixture gap, such as an ignore rule dropping a link at `add`, must
+    // fail here and not read as a detection miss below.
+    let tracked = git(&work, &["ls-files"]);
+    let tracked: Vec<&str> = tracked.lines().collect();
+    for made in [
+        ".claude",
+        "pkg/.claude/skills/s",
+        "shared",
+        "x/.claude/abs",
+        "x/.claude/up",
+        "docs",
+    ] {
+        assert!(tracked.contains(&made), "fixture lost {made}: {tracked:?}");
+    }
     let head = git(&work, &["rev-parse", "HEAD"]);
     let github_arg = github_repo.to_string_lossy();
     git(

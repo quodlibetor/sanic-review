@@ -35,7 +35,7 @@ indexmap = { version = "2.14", features = ["serde"] }
 insta = "1.48"
 maud = { version = "0.27", features = ["axum"] }
 reqwest = { version = "0.13", features = ["json", "query"] }
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 # Already in the tree through crossterm; `process` adds `getpgrp`.
 rustix = { version = "1.1", features = ["process", "termios"] }
 serde = { version = "1.0", features = ["derive"] }
