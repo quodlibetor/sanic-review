@@ -1216,8 +1216,12 @@
 
   // The files view's files: each folds, and ticking one viewed folds it
   // and keeps it folded next time, for this PR at this head.
-  const files = page === "pr" && document.querySelector("#drafts.files");
-  if (files) {
+  // Run again after a swap that replaces `main`, which brings a new element.
+  const filesBound = new WeakSet();
+  function setupFiles() {
+    const files = page === "pr" && document.querySelector("#drafts.files");
+    if (!files || filesBound.has(files)) return;
+    filesBound.add(files);
     const viewedKey = "sanic-review.viewed:" + files.dataset.viewed;
     const viewed = new Set();
     try {
@@ -1272,6 +1276,8 @@
     const tree = files.querySelector(".tree");
     if (tree && window.matchMedia("(max-width: 1000px)").matches) tree.open = false;
   }
+  setupFiles();
+  document.body.addEventListener("htmx:afterSettle", setupFiles);
 
   // A click in the filter's sidebar sends it and leaves the keys with the
   // lists: nothing there keeps focus but the text box. A key's click, such
