@@ -28,7 +28,7 @@ use crate::{
     filter::IndexQuery,
     hold,
     index::{self, Overview, archive_form, owed_now, owed_status},
-    links, markdown,
+    links, markdown, output,
     page::{self, Kind, csrf_field, first_line, keycap, pr_ref, state_cell},
     pr_href,
     strip::{self, Drift},
@@ -220,7 +220,14 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
                 @if !pr.open { " · " span.dim { "closed" } }
                 @if pr.archived { " · " span.dim { "archived" } }
                 @if let Some((label, class)) = &status {
-                    " · " span.chip.(class) { (label) }
+                    " · " span.chip.(class) {
+                        // The newest run, while it's going, can be watched.
+                        @if let Some(run) = h.runs.first().filter(|r| matches!(r.status.as_str(), "queued" | "running")) {
+                            a href=(output::href(&pr.key, run.id)) title="watch the agent's output" { (label) }
+                        } @else {
+                            (label)
+                        }
+                    }
                 }
                 @if let Some(state) = state { " · " (state_cell(state)) }
                 span.sp #pr-actions
@@ -265,7 +272,7 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
 
 /// When a run happened, for the browser to show in its own time; the
 /// timestamp itself, which is UTC, without the script.
-fn when(at: &str) -> Markup {
+pub fn when(at: &str) -> Markup {
     let shown = at.get(..16).unwrap_or(at).replace('T', " ");
     html! { time datetime=(at) { (shown) " UTC" } }
 }
@@ -301,6 +308,7 @@ fn run_list(key: &PrKey, runs: &[ReviewRun], shown: Option<&ReviewRun>) -> Marku
                         } @else {
                             span.(run_class(&run.status)) { (run.status) }
                         }
+                        " · " a href=(output::href(key, run.id)) { "output" }
                         @if let (Some(draft), Some(of)) = (run.draft_id, run.draft_run) {
                             " · revises "
                             a href={ (href) "?run=" (of) "#draft-" (draft) } { "draft #" (draft) }
@@ -375,7 +383,7 @@ fn procedure_check(check: &ProcedureCheck) -> Markup {
     }
 }
 
-fn run_class(status: &str) -> &'static str {
+pub fn run_class(status: &str) -> &'static str {
     match status {
         "succeeded" => "ok",
         "failed" | "crashed" => "bad",
