@@ -65,6 +65,9 @@ pub struct LeadPop<'a> {
     pub skip: Option<&'a Skip>,
     /// The status shown for a review waiting out the quiet period.
     pub waiting: Option<&'a str>,
+    /// Nothing is queued for it, as its author isn't in
+    /// `auto_review_authors`: the author.
+    pub not_queued: Option<&'a str>,
     /// Manual reviews hold its latest run, queued, by the profile it was
     /// queued under.
     pub manual_reviews: bool,
@@ -128,6 +131,14 @@ impl LeadPop<'_> {
                     table {
                         @if let Some(skip) = self.skip {
                             tr { td.when { "status" } td { (skip_words(skip)) } }
+                        } @else if let Some(author) = self.not_queued {
+                            tr {
+                                td.when { "status" }
+                                td {
+                                    "Nothing is queued: " (author) " isn't in "
+                                    code { "auto_review_authors" } ". Review now starts a review."
+                                }
+                            }
                         }
                         tr { td.when { "review run" } td { (run) } }
                         @if let Some(decided) = decided.filter(|d| has_drafts(d)) {

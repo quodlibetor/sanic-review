@@ -41,6 +41,9 @@ pub enum Why {
     MovedOn,
     /// Nothing has reviewed it yet, and nothing is on its way to.
     Unreviewed,
+    /// Its author isn't in `auto_review_authors` and `other_authors` is
+    /// `list`, so nothing is queued for it: it's only listed.
+    NotQueued,
 }
 
 /// Where a review that's on its way is.
@@ -83,6 +86,10 @@ pub enum Holding {
 
 /// What decides [`ReviewNow`] for a PR you owe.
 #[derive(Debug, Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the PR"
+)]
 pub struct Owed<'a> {
     /// Why it isn't reviewed automatically, if it isn't
     /// ([`SkipRules::decide`](crate::skip::SkipRules::decide)'s answer).
@@ -99,6 +106,9 @@ pub struct Owed<'a> {
     /// crashed or was cancelled: `serve` won't queue a head that has a
     /// succeeded review, so another run is a revision again.
     pub revision_failed: bool,
+    /// It's list-only now ([`ManualReviews::lists`](crate::manual::ManualReviews::lists),
+    /// and no review of it started by hand): nothing is queued for it.
+    pub listed: bool,
 }
 
 impl ReviewNow {
@@ -122,6 +132,8 @@ impl ReviewNow {
             // Queued, and not caught above: held.
             (None, Some("queued")) => Self::Start(Why::Held),
             _ if pr.waiting => Self::Coming(Coming::Waiting),
+            // Nothing queued it, so it has no run, or only a dropped one.
+            (None, None | Some("superseded")) if pr.listed => Self::Start(Why::NotQueued),
             (None, Some("failed" | "crashed")) => Self::Start(Why::Failed),
             (None, Some("cancelled")) => Self::Start(Why::Cancelled),
             (None, Some("succeeded")) if pr.behind => Self::Start(Why::MovedOn),
@@ -258,5 +270,38 @@ mod tests {
             }),
             ReviewNow::Coming(Coming::Waiting)
         );
+    }
+
+    #[test]
+    fn list_only_superseded_or_none_starts_not_queued() {
+        let listed = |latest_run, skip| {
+            ReviewNow::owed(Owed {
+                latest_run,
+                skip,
+                listed: true,
+                ..Owed::default()
+            })
+        };
+        assert_eq!(listed(None, None), ReviewNow::Start(Why::NotQueued));
+        assert_eq!(
+            listed(Some("superseded"), None),
+            ReviewNow::Start(Why::NotQueued)
+        );
+        // Skips, and a review on its way, keep their precedence.
+        let draft = Skip::Draft;
+        assert_eq!(
+            listed(None, Some(&draft)),
+            ReviewNow::Start(Why::Skipped(Skip::Draft))
+        );
+        assert_eq!(
+            listed(Some("running"), None),
+            ReviewNow::Coming(Coming::Running)
+        );
+        // Not list-only: what it was.
+        assert_eq!(
+            ReviewNow::owed(Owed::default()),
+            ReviewNow::Start(Why::Unreviewed)
+        );
+        assert_eq!(ReviewNow::owed(latest("superseded")), ReviewNow::Nothing);
     }
 }

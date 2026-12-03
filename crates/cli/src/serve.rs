@@ -611,8 +611,8 @@ impl ProgressLog {
 }
 
 /// Puts the runs a previous process left running back in the queue,
-/// superseding those of PRs `skips` leaves unlisted or that are stale for
-/// `me`, and sends them to `runs`, which holds those `manual` holds. The
+/// superseding those of PRs `skips` leaves unlisted, that are stale for
+/// `me`, or that `manual` only lists, and sends them to `runs`, which holds those `manual` holds. The
 /// worker takes them from the store in the queue's order; the send is what
 /// tells it they're there, and what logs each held one.
 fn resume_queued(
@@ -627,6 +627,7 @@ fn resume_queued(
         store.recover_runs()?;
         work::supersede_unlisted(&mut store, skips, None);
         work::supersede_stale(&mut store, me, None);
+        work::supersede_listed(&mut store, manual, None);
         store.queued_reviews()?
     };
     let held = {
@@ -925,6 +926,10 @@ async fn hold(inputs: Inputs, jobs: mpsc::UnboundedSender<Job>) {
             biased;
             Ok(()) = manual.changed() => {
                 let now = manual.borrow_and_update().clone();
+                if holding.lists_any_new(&now) {
+                    let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+                    work::supersede_listed(&mut store, &now, Some(&holding));
+                }
                 if holding.releases_any(&now) {
                     let released = |run: &QueuedRun| {
                         holding.releases(&now, &run.request.profile, &run.request.author)
@@ -2407,5 +2412,336 @@ mod tests {
             }),
             "approved by bob, carol"
         );
+    }
+
+    /// Manual reviews on, with other authors only listed, and
+    /// `auto_review_authors` as `auto`: logins, or teams as `org/slug`.
+    fn list_only_manual(auto: &[&str]) -> ManualReviews {
+        use sanic_core::manual::{AutoAuthors, OtherAuthors};
+
+        ManualReviews {
+            auto: AutoAuthors::new(auto.iter().map(|&a| a.into()).collect()).unwrap(),
+            other_authors: OtherAuthors::List,
+            ..ManualReviews::runner(true)
+        }
+    }
+
+    /// `manual` knowing the members of `org/backend`.
+    fn backend_members(manual: ManualReviews, members: &[&str]) -> ManualReviews {
+        use sanic_core::pr::TeamRef;
+
+        let members = members.iter().map(|&m| m.to_owned()).collect();
+        let known = std::collections::HashMap::from([(TeamRef::new("org", "backend"), members)]);
+        manual.with_members(Arc::new(known))
+    }
+
+    /// A tracked PR `number` of `author`, head `h1`, in `store`.
+    fn track(store: &mut Store, number: u32, author: &str) -> PrKey {
+        let key = PrKey { number, ..key() };
+        let mut snap = pr_snapshot(&key);
+        snap.author = author.into();
+        store.record(&snap, "me", "p", &[]).unwrap();
+        store.record_check(&key, "b1", "h1", Ok(&[])).unwrap();
+        key
+    }
+
+    fn queue(store: &mut Store, key: &PrKey) -> QueuedRun {
+        let req = store.review_request(key).unwrap().unwrap();
+        store.queue_review(&req).unwrap().unwrap()
+    }
+
+    fn status(store: &Mutex<Store>, id: i64) -> String {
+        store.lock().unwrap().run(id).unwrap().unwrap().status
+    }
+
+    /// The scheduler and the hold task, as `serve` runs them, over `store`.
+    struct Pipeline {
+        updates: mpsc::UnboundedSender<crate::schedule::Update>,
+        jobs: mpsc::UnboundedReceiver<Job>,
+        manual: watch::Sender<ManualReviews>,
+        store: Arc<Mutex<Store>>,
+    }
+
+    impl Pipeline {
+        fn start(store: Store, manual: ManualReviews) -> Self {
+            let store = Arc::new(Mutex::new(store));
+            let (updates, updates_rx) = mpsc::unbounded_channel();
+            let (runs, runs_rx) = mpsc::unbounded_channel();
+            let (jobs, jobs_rx) = mpsc::unbounded_channel();
+            let (manual, manual_rx) = watch::channel(manual);
+            tokio::spawn(crate::schedule::schedule(
+                updates_rx,
+                Arc::clone(&store),
+                runs,
+                watch::channel(crate::schedule::DueTimes::new()).0,
+                watch::channel(SkipRules::default()).1,
+                manual_rx.clone(),
+                "me".into(),
+            ));
+            tokio::spawn(hold(
+                Inputs {
+                    runs: runs_rx,
+                    started: mpsc::unbounded_channel().1,
+                    manual: manual_rx,
+                    store: Arc::clone(&store),
+                    checks: mpsc::unbounded_channel().0,
+                },
+                jobs,
+            ));
+            Self {
+                updates,
+                jobs: jobs_rx,
+                manual,
+                store,
+            }
+        }
+
+        /// A request for `key`'s review, or a push to `head` from `h1`.
+        fn trigger(&self, key: &PrKey, author: &str, head: Option<&str>) {
+            let trigger = match head {
+                None => Trigger::ReviewRequested {
+                    head_sha: "h1".into(),
+                },
+                Some(head) => Trigger::Push {
+                    from_sha: "h1".into(),
+                    to_sha: head.into(),
+                },
+            };
+            self.updates
+                .send(crate::schedule::Update {
+                    key: key.clone(),
+                    author: author.into(),
+                    profile: "p".into(),
+                    head_sha: head.unwrap_or("h1").into(),
+                    base_sha: "b1".into(),
+                    triggers: vec![trigger],
+                    quiet: Duration::from_secs(120),
+                })
+                .unwrap();
+        }
+
+        /// Lets the tasks run until `done` holds of the store.
+        async fn until(&self, done: impl Fn(&Store) -> bool) {
+            let wait = async {
+                while !done(&self.store.lock().unwrap()) {
+                    // Sleeping, not yielding: with time paused, it's what
+                    // lets the scheduler's quiet period elapse.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), wait)
+                .await
+                .expect("the store never got there");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn team_author_list_only_off_is_queued_and_runs() {
+        let mut store = Store::open_in_memory().unwrap();
+        let key = track(&mut store, 7, "alice");
+        let manual = backend_members(list_only_manual(&["org/backend"]), &["alice"]);
+        let mut pipeline = Pipeline::start(store, manual);
+
+        pipeline.trigger(&key, "alice", None);
+        let job = pipeline.jobs.recv().await.unwrap();
+        // Not held: it goes to the worker as an automatic run.
+        assert!(job.automatic);
+        assert_eq!(job.run.request.key, key);
+        let store = pipeline.store.lock().unwrap();
+        assert_eq!(store.queued_review(&key).unwrap().unwrap().id, job.run.id);
+        assert!(!store.started_by_hand(&key).unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn switching_to_list_only_drops_held_runs() {
+        use sanic_core::manual::OtherAuthors;
+
+        let mut store = Store::open_in_memory().unwrap();
+        let outsider = track(&mut store, 7, "alice");
+        let by_hand = track(&mut store, 8, "bob");
+        let engaged = track(&mut store, 9, "carol");
+        let member = track(&mut store, 10, "dave");
+        let held = queue(&mut store, &outsider);
+        let started = {
+            let req = store.review_request(&by_hand).unwrap().unwrap();
+            store.queue_review_by_hand(&req, None).unwrap().unwrap()
+        };
+        // Carol's earlier review was started by hand; this push re-review
+        // is held.
+        let earlier = {
+            let req = store.review_request(&engaged).unwrap().unwrap();
+            store.queue_review_by_hand(&req, None).unwrap().unwrap()
+        };
+        store.claim_run(earlier.id).unwrap();
+        store.fail_run(earlier.id, "boom").unwrap();
+        let mut req = store.review_request(&engaged).unwrap().unwrap();
+        req.head_sha = "h2".into();
+        let push = store.queue_review(&req).unwrap().unwrap();
+        let teammate = queue(&mut store, &member);
+
+        let manual = backend_members(
+            ManualReviews {
+                auto: sanic_core::manual::AutoAuthors::new(vec!["org/backend".into()]).unwrap(),
+                ..ManualReviews::runner(true)
+            },
+            &["dave"],
+        );
+        let pipeline = Pipeline::start(store, manual.clone());
+        // The hold task reads what it starts from first.
+        tokio::task::yield_now().await;
+        let list = ManualReviews {
+            other_authors: OtherAuthors::List,
+            ..manual.clone()
+        };
+        pipeline.manual.send_replace(list);
+        pipeline
+            .until(|store| store.run(held.id).unwrap().unwrap().status == "superseded")
+            .await;
+        // Only the held automatic run of an outsider with no review of her
+        // own started by hand was dropped.
+        for run in [&started, &push, &teammate] {
+            assert_eq!(status(&pipeline.store, run.id), "queued", "{}", run.id);
+        }
+
+        // Switching back queues nothing by itself.
+        pipeline.manual.send_replace(manual);
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        let store = pipeline.store.lock().unwrap();
+        assert_eq!(store.queued_review(&outsider).unwrap(), None);
+        assert_eq!(store.run(held.id).unwrap().unwrap().status, "superseded");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn review_now_on_list_only_pr_starts_a_run() {
+        let mut store = Store::open_in_memory().unwrap();
+        let key = track(&mut store, 7, "alice");
+        let manual = list_only_manual(&[]);
+        let mut pipeline = Pipeline::start(store, manual.clone());
+        let (start, mut started) = mpsc::unbounded_channel();
+        let hand = Starter {
+            manual: pipeline.manual.subscribe(),
+            start,
+            checks: mpsc::unbounded_channel().0,
+        };
+
+        // Nothing is queued, but it can be started.
+        pipeline.trigger(&key, "alice", None);
+        let owed = |store: &Mutex<Store>| {
+            store
+                .lock()
+                .unwrap()
+                .owed_review(&key, "me")
+                .unwrap()
+                .unwrap()
+        };
+        assert!(owed(&pipeline.store).listed(&manual));
+        assert_eq!(
+            owed(&pipeline.store).review_now(None, &manual, false),
+            sanic_core::start::ReviewNow::Start(sanic_core::start::Why::NotQueued)
+        );
+        assert_eq!(
+            pipeline.store.lock().unwrap().queued_review(&key).unwrap(),
+            None
+        );
+
+        review_now(&key, None, &pipeline.store, &hand);
+        let run = started.try_recv().expect("a run was started");
+        {
+            let store = pipeline.store.lock().unwrap();
+            assert_eq!(store.queued_review(&key).unwrap().unwrap().id, run.id);
+            assert!(store.started_by_hand(&key).unwrap());
+        }
+        // The PR isn't list-only any more.
+        let after = owed(&pipeline.store);
+        assert!(!after.listed(&manual));
+
+        // Once it's running, a push is queued and held, not run.
+        pipeline.store.lock().unwrap().claim_run(run.id).unwrap();
+        pipeline.trigger(&key, "alice", Some("h2"));
+        pipeline
+            .until(|store| {
+                store
+                    .queued_review(&key)
+                    .unwrap()
+                    .is_some_and(|run| run.request.head_sha == "h2")
+            })
+            .await;
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert!(pipeline.jobs.try_recv().is_err(), "the push review is held");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn list_only_waits_for_unknown_team_members() {
+        let mut store = Store::open_in_memory().unwrap();
+        let member = track(&mut store, 7, "alice");
+        let outsider = track(&mut store, 8, "bob");
+        let manual = list_only_manual(&["org/backend"]);
+        let mut pipeline = Pipeline::start(store, manual.clone());
+
+        // Whether the team has them isn't known, so both are queued, and
+        // held.
+        pipeline.trigger(&member, "alice", None);
+        pipeline.trigger(&outsider, "bob", None);
+        pipeline
+            .until(|store| {
+                store.queued_review(&member).unwrap().is_some()
+                    && store.queued_review(&outsider).unwrap().is_some()
+            })
+            .await;
+        let outsider_run = pipeline
+            .store
+            .lock()
+            .unwrap()
+            .queued_review(&outsider)
+            .unwrap()
+            .unwrap();
+        assert!(pipeline.jobs.try_recv().is_err());
+
+        // Its members arrive: hers starts, his is dropped.
+        pipeline
+            .manual
+            .send_replace(backend_members(manual, &["alice"]));
+        let job = pipeline.jobs.recv().await.unwrap();
+        assert_eq!(job.run.request.key, member);
+        pipeline
+            .until(|store| store.run(outsider_run.id).unwrap().unwrap().status == "superseded")
+            .await;
+    }
+
+    #[test]
+    fn list_only_startup_drops_held_runs() {
+        let mut store = Store::open_in_memory().unwrap();
+        let outsider = track(&mut store, 7, "alice");
+        let by_hand = track(&mut store, 8, "bob");
+        let unknown = track(&mut store, 9, "carol");
+        let outsiders = queue(&mut store, &outsider);
+        let started = {
+            let req = store.review_request(&by_hand).unwrap().unwrap();
+            store.queue_review_by_hand(&req, None).unwrap().unwrap()
+        };
+        let waiting = queue(&mut store, &unknown);
+        let store = Mutex::new(store);
+        let (runs, mut sent) = mpsc::unbounded_channel();
+
+        // Her team's members aren't known yet, so hers stays held.
+        let mut manual = list_only_manual(&["org/backend"]);
+        manual.auto.logins.push("carol".into());
+        resume_queued(&store, &manual, &SkipRules::default(), "me", &runs).unwrap();
+        let sent: Vec<i64> = std::iter::from_fn(|| sent.try_recv().ok())
+            .map(|run| run.id)
+            .collect();
+        // Carol is listed by login, so hers runs; bob's was started by
+        // hand; alice's depends on the team, whose members aren't known.
+        assert_eq!(sent, [outsiders.id, started.id, waiting.id]);
+
+        // With no team to wait for, alice's is dropped.
+        let manual = list_only_manual(&["carol"]);
+        let (runs, mut sent) = mpsc::unbounded_channel();
+        resume_queued(&store, &manual, &SkipRules::default(), "me", &runs).unwrap();
+        let sent: Vec<i64> = std::iter::from_fn(|| sent.try_recv().ok())
+            .map(|run| run.id)
+            .collect();
+        assert_eq!(sent, [started.id, waiting.id]);
+        assert_eq!(status(&store, outsiders.id), "superseded");
     }
 }

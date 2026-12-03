@@ -1570,6 +1570,10 @@ fn owed_row<'a>(pr: &'a OwedReview, overview: &Overview) -> ListItem<'a> {
         _ if pr.archived => ("archived".into(), Color::DarkGray),
         _ if let Some(skip) = overview.skipped.get(&pr.key) => (skip.status(), Color::DarkGray),
         (Some(left), _) => (format!("waiting {}", countdown(left)), Color::DarkGray),
+        // Nothing queued it: no run, or one that was dropped.
+        (None, None | Some("superseded")) if pr.listed(&overview.manual_reviews) => {
+            ("not queued".into(), Color::DarkGray)
+        }
         (None, None) => ("waiting".into(), Color::DarkGray),
         (None, Some("queued")) if pr.held(&overview.manual_reviews) => {
             ("held".into(), Color::Yellow)
@@ -1827,50 +1831,61 @@ fn claude_line(hold: Option<&ClaudeHold>, now: &ReviewNow) -> Option<Line<'stati
     }
 }
 
+/// What `r`'s card says before and after the PR's URL, for starting a
+/// review `why`; `author` is the PR's.
+fn start_words(why: &Why, author: &str) -> (String, Vec<String>) {
+    match why {
+        Why::Skipped(Skip::Reviewed { by, .. }) => (
+            format!(" Already reviewed by {by}. Review"),
+            vec![" anyway, at its current head? This spends tokens.".to_owned()],
+        ),
+        Why::Skipped(skip) => (
+            format!(" Review this {}-skipped PR anyway,", skip.label()),
+            vec![" at its current head? This spends tokens.".into()],
+        ),
+        Why::Failed => (
+            " Rerun the review of".into(),
+            vec![" at its current head? This spends tokens.".into()],
+        ),
+        Why::Cancelled => (
+            " You cancelled the last review of".into(),
+            vec![" — review it again? This spends tokens.".into()],
+        ),
+        Why::Held => (
+            " Start the held review of".into(),
+            vec![" now? This spends tokens.".into()],
+        ),
+        Why::MovedOn => (
+            " Review the new head of".into(),
+            vec![" resuming its last review if it can? This spends tokens.".into()],
+        ),
+        Why::Unreviewed => (
+            " Review".into(),
+            vec![" now, at its current head? This spends tokens.".into()],
+        ),
+        Why::NotQueued => (
+            " Nothing is queued for".into(),
+            vec![
+                format!(" {author} isn't in auto_review_authors."),
+                " Review it now, at its current head? This spends tokens.".into(),
+            ],
+        ),
+    }
+}
+
 /// `r`'s card, worded as the dashboard's Review now card is; `owed` is the
 /// PR's entry among the reviews you owe, for the heads it names.
 fn render_confirm(frame: &mut Frame<'_>, pr: &PrKey, now: &ReviewNow, owed: Option<&OwedReview>) {
     let short = |sha: &str| sha.chars().take(8).collect::<String>();
     let head = owed.map(|o| short(&o.head_sha)).unwrap_or_default();
+    let author = owed.map_or("its author", |o| o.author.as_str());
     let reviewed = owed
         .and_then(|o| o.latest_run.as_ref())
         .map(|run| short(&run.head_sha))
         .unwrap_or_default();
     // The popup doesn't wrap: each line fits its width.
     let (first, rest): (String, Vec<String>) = match now {
-        ReviewNow::Start(why) => {
-            let (first, last) = match why {
-                Why::Skipped(Skip::Reviewed { by, .. }) => (
-                    format!(" Already reviewed by {by}. Review"),
-                    " anyway, at its current head? This spends tokens.",
-                ),
-                Why::Skipped(skip) => (
-                    format!(" Review this {}-skipped PR anyway,", skip.label()),
-                    " at its current head? This spends tokens.",
-                ),
-                Why::Failed => (
-                    " Rerun the review of".into(),
-                    " at its current head? This spends tokens.",
-                ),
-                Why::Cancelled => (
-                    " You cancelled the last review of".into(),
-                    " — review it again? This spends tokens.",
-                ),
-                Why::Held => (
-                    " Start the held review of".into(),
-                    " now? This spends tokens.",
-                ),
-                Why::MovedOn => (
-                    " Review the new head of".into(),
-                    " resuming its last review if it can? This spends tokens.",
-                ),
-                Why::Unreviewed => (
-                    " Review".into(),
-                    " now, at its current head? This spends tokens.",
-                ),
-            };
-            (first, vec![last.into()])
-        }
+        ReviewNow::Start(why) => start_words(why, author),
         ReviewNow::Coming(coming) => {
             let sha = if *coming == Coming::Waiting {
                 head
@@ -2025,6 +2040,7 @@ mod tests {
             pending_drafts: 0,
             claude_hold: None,
             head_runs: sanic_store::HeadRuns::default(),
+            hand_started: false,
         }
     }
 
@@ -2927,6 +2943,52 @@ mod tests {
             "{screen}"
         );
         assert_eq!(app.handle_key(key(KeyCode::Char('y'))), Flow::Continue);
+    }
+
+    #[test]
+    fn list_only_prs_show_not_queued_and_r_says_why() {
+        let manual = ManualReviews {
+            other_authors: sanic_core::manual::OtherAuthors::List,
+            ..ManualReviews::runner(true)
+        };
+        let mut app = App::new();
+        app.set_overview(Overview {
+            manual_reviews: manual,
+            owed: vec![OwedReview {
+                profile: "default".into(),
+                ..owed("org/web", 90, "Listed", "erin")
+            }],
+            ..Overview::default()
+        });
+        let screen = draw(&mut app, 80, 24).backend().to_string();
+        let row = screen
+            .lines()
+            .find(|line| line.contains("Listed"))
+            .unwrap_or_default();
+        assert!(row.contains("not queued"), "{row}");
+        assert!(!row.contains("waiting"), "{row}");
+
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(
+            app.overlay,
+            Some(Overlay::ConfirmRerun {
+                key: pr("org/web", 90),
+                now: ReviewNow::Start(Why::NotQueued),
+            })
+        );
+        let screen = draw(&mut app, 80, 24).backend().to_string();
+        assert!(screen.contains("Nothing is queued for"), "{screen}");
+        assert!(
+            screen.contains("erin isn't in auto_review_authors."),
+            "{screen}"
+        );
+        // A review you started by hand makes it an ordinary PR again.
+        let mut overview = app.loaded.clone();
+        overview.owed[0].hand_started = true;
+        app.set_overview(overview);
+        let screen = draw(&mut app, 80, 24).backend().to_string();
+        assert!(!screen.contains("not queued"), "{screen}");
     }
 
     #[test]

@@ -48,6 +48,71 @@ fn crumbs() -> [Markup; 1] {
     [html! { a href="/settings" { "settings" } }]
 }
 
+/// `auto_review_authors`, read-only: the runner's and each profile's own.
+fn auto_review_authors(manual: &sanic_core::manual::ManualReviews) -> Markup {
+    html! {
+        @let lists = std::iter::once(("runner", &manual.auto))
+            .chain(manual.profile_auto.iter().map(|(name, auto)| (name.as_str(), auto)))
+            .filter(|(_, auto)| !auto.logins.is_empty() || !auto.teams.is_empty())
+            .collect::<Vec<_>>();
+        @if !lists.is_empty() {
+            h3 #auto-review-authors { "Reviewed without waiting" }
+            p {
+                code { "auto_review_authors" } ": PRs by these people, or by members of these "
+                "teams, are never held. A team counts its child teams' members too."
+            }
+            ul {
+                @for (table, auto) in &lists {
+                    li {
+                        @if *table == "runner" {
+                            code { "runner" }
+                        } @else {
+                            code { "profile." (table) }
+                        }
+                        ": "
+                        @for (i, login) in auto.logins.iter().enumerate() {
+                            @if i > 0 { ", " }
+                            (login)
+                        }
+                        @for (i, team) in auto.teams.iter().enumerate() {
+                            @if i > 0 || !auto.logins.is_empty() { ", " }
+                            (team) " "
+                            span.dim {
+                                @match manual.members.get(team) {
+                                    Some(members) => { "(" (members.len()) " members)" }
+                                    None => { "(members unknown)" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `other_authors`, read-only: the runner's and each profile's own.
+fn other_authors(manual: &sanic_core::manual::ManualReviews) -> Markup {
+    html! {
+        h3 #other-authors { "Other authors' review requests" }
+        p {
+            code { "other_authors" } ": what manual reviews do with a review request from an "
+            "author " code { "auto_review_authors" } " doesn't let through. " code { "hold" }
+            " queues it and holds it; " code { "list" } " only lists the PR, as not queued, "
+            "until you start a review of it. It applies only to profiles manual reviews "
+            "hold, and a PR you've started a review of is held, not listed, from then on. "
+            "Change it in the config editor: " kbd { "e" } " in the TUI, or "
+            code { "sanic-review setup" } "."
+        }
+        ul {
+            li { code { "runner" } ": " (manual.other_authors.name()) }
+            @for (name, other) in &manual.other_overrides {
+                li { code { "profile." (name) } ": " (other.name()) }
+            }
+        }
+    }
+}
+
 pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
     let manual = app.manual_reviews();
     let on = manual.runner;
@@ -102,43 +167,8 @@ pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
                 }
             }
         }
-        @let lists = std::iter::once(("runner", &manual.auto))
-            .chain(manual.profile_auto.iter().map(|(name, auto)| (name.as_str(), auto)))
-            .filter(|(_, auto)| !auto.logins.is_empty() || !auto.teams.is_empty())
-            .collect::<Vec<_>>();
-        @if !lists.is_empty() {
-            h3 #auto-review-authors { "Reviewed without waiting" }
-            p {
-                code { "auto_review_authors" } ": PRs by these people, or by members of these "
-                "teams, are never held. A team counts its child teams' members too."
-            }
-            ul {
-                @for (table, auto) in &lists {
-                    li {
-                        @if *table == "runner" {
-                            code { "runner" }
-                        } @else {
-                            code { "profile." (table) }
-                        }
-                        ": "
-                        @for (i, login) in auto.logins.iter().enumerate() {
-                            @if i > 0 { ", " }
-                            (login)
-                        }
-                        @for (i, team) in auto.teams.iter().enumerate() {
-                            @if i > 0 || !auto.logins.is_empty() { ", " }
-                            (team) " "
-                            span.dim {
-                                @match manual.members.get(team) {
-                                    Some(members) => { "(" (members.len()) " members)" }
-                                    None => { "(members unknown)" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        (auto_review_authors(&manual))
+        (other_authors(&manual))
     };
     Ok(page::layout_in(
         &app,

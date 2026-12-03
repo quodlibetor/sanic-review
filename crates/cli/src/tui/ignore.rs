@@ -273,6 +273,7 @@ mod tests {
             pending_drafts: 0,
             claude_hold: None,
             head_runs: sanic_store::HeadRuns::default(),
+            hand_started: false,
         }
     }
 

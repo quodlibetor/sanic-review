@@ -20,7 +20,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 
 use crate::{
-    manual::{AutoAuthors, ManualReviews},
+    manual::{AutoAuthors, ManualReviews, OtherAuthors},
     pr::TeamRef,
     repo::RepoName,
     skip::{AuthorFilter, ProfileSkips, SkipRules, TitleFilter},
@@ -227,6 +227,9 @@ pub struct RunnerSettings {
     pub manual_reviews: bool,
     /// Authors whose PRs manual reviews never hold.
     pub auto_review_authors: AutoAuthors,
+    /// What manual reviews do with the other authors' review requests: hold
+    /// them, or only list them. A profile's own overrides it.
+    pub other_authors: OtherAuthors,
 }
 
 #[derive(Debug, Default)]
@@ -349,6 +352,8 @@ pub struct Profile {
     pub manual_reviews: Option<bool>,
     /// Added to `runner.auto_review_authors` for PRs this profile matches.
     pub auto_review_authors: AutoAuthors,
+    /// Overrides `runner.other_authors` for PRs this profile matches.
+    pub other_authors: Option<OtherAuthors>,
     pub targets: Vec<Target>,
 }
 
@@ -553,6 +558,12 @@ impl Config {
                 .map(|p| (p.name.clone(), p.auto_review_authors.clone()))
                 .collect(),
             members: std::sync::Arc::default(),
+            other_authors: self.runner.other_authors,
+            other_overrides: self
+                .profiles
+                .iter()
+                .filter_map(|p| Some((p.name.clone(), p.other_authors?)))
+                .collect(),
         }
     }
 
@@ -804,6 +815,7 @@ fn resolve_runner(raw: RawRunner, paths: &PathContext<'_>) -> Result<RunnerSetti
         manual_reviews: raw.manual_reviews.unwrap_or(DEFAULT_MANUAL_REVIEWS),
         auto_review_authors: AutoAuthors::new(raw.auto_review_authors)
             .wrap_err("in `runner.auto_review_authors`")?,
+        other_authors: raw.other_authors.unwrap_or_default(),
     })
 }
 
@@ -845,6 +857,7 @@ fn resolve_profile(
         manual_reviews: raw.manual_reviews,
         auto_review_authors: AutoAuthors::new(raw.auto_review_authors)
             .wrap_err("in `auto_review_authors`")?,
+        other_authors: raw.other_authors,
         targets,
     })
 }
@@ -997,6 +1010,7 @@ struct RawRunner {
     tools: Option<Vec<String>>,
     #[serde(default)]
     auto_review_authors: Vec<String>,
+    other_authors: Option<OtherAuthors>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1048,6 +1062,7 @@ struct RawProfile {
     manual_reviews: Option<bool>,
     #[serde(default)]
     auto_review_authors: Vec<String>,
+    other_authors: Option<OtherAuthors>,
     // Entries are converted by hand so errors can say which shape was meant.
     repos: Vec<toml::Value>,
 }
@@ -1202,6 +1217,64 @@ mod tests {
             err.contains("invalid type: string \"no\", expected a boolean"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn profile_override_list_only() {
+        let text = |runner: &str| {
+            format!(
+                r#"
+                [runner]
+                other_authors = "{runner}"
+                [profile.list]
+                other_authors = "list"
+                repos = [{{ github = "a" }}]
+                [profile.hold]
+                other_authors = "hold"
+                repos = [{{ github = "b" }}]
+                [profile.unset]
+                repos = [{{ github = "c" }}]
+                [profile.off]
+                manual_reviews = false
+                other_authors = "list"
+                repos = [{{ github = "d" }}]
+                "#
+            )
+        };
+        for runner in ["hold", "list"] {
+            let manual = parse(&text(runner)).unwrap().manual_reviews();
+            assert_eq!(
+                manual.other_overrides,
+                [
+                    ("list".to_owned(), OtherAuthors::List),
+                    ("hold".to_owned(), OtherAuthors::Hold),
+                    ("off".to_owned(), OtherAuthors::List)
+                ]
+            );
+            assert!(manual.lists("list", "carol"));
+            assert!(!manual.lists("hold", "carol"));
+            // Unset, and a profile the config doesn't have, follow the runner.
+            assert_eq!(manual.lists("unset", "carol"), runner == "list");
+            assert_eq!(manual.lists("gone", "carol"), runner == "list");
+            // Nothing holds a profile with manual reviews off, so its own
+            // `list` has nothing to refine.
+            assert!(!manual.lists("off", "carol"));
+        }
+        // Unset everywhere, other authors' reviews are held.
+        let manual = parse(EXAMPLE).unwrap().manual_reviews();
+        assert_eq!(manual.other_authors, OtherAuthors::Hold);
+        assert!(!manual.lists("default", "carol"));
+
+        for bad in [
+            "[runner]\nother_authors = \"queue\"\n",
+            "[runner]\nother_authors = true\n",
+        ] {
+            let err = format!("{:#}", parse(&format!("{bad}{EXAMPLE}")).unwrap_err());
+            assert!(err.contains("other_authors"), "{err}");
+        }
+        let no = "[profile.p]\nother_authors = \"no\"\nrepos = [{ github = \"a\" }]\n";
+        let err = format!("{:#}", parse(no).unwrap_err());
+        assert!(err.contains("other_authors"), "{err}");
     }
 
     #[test]

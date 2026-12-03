@@ -168,6 +168,45 @@ pub fn supersede_unlisted(store: &mut Store, skips: &SkipRules, was: Option<&Ski
     }
 }
 
+/// Supersedes the queued automatic reviews that `manual` lists only, which
+/// nothing queues any more; with `was`, only those it didn't. A PR you've
+/// started a review of by hand keeps its runs. Logs each, then their
+/// count; failing is logged, not fatal. Returns the count.
+pub fn supersede_listed(
+    store: &mut Store,
+    manual: &ManualReviews,
+    was: Option<&ManualReviews>,
+) -> usize {
+    let newly = |run: &QueuedRun| {
+        let (profile, author) = (&run.request.profile, &run.request.author);
+        manual.lists(profile, author) && !was.is_some_and(|was| was.lists(profile, author))
+    };
+    match store.supersede_automatic_reviews(newly) {
+        Ok(dropped) => {
+            for run in &dropped {
+                info!(
+                    url = %run.request.key.url(),
+                    run = run.id,
+                    "queued review superseded: {} isn't in auto_review_authors \
+                     (other_authors = \"list\")",
+                    run.request.author
+                );
+            }
+            if !dropped.is_empty() {
+                info!(
+                    "dropped {} held reviews: other_authors = \"list\"",
+                    dropped.len()
+                );
+            }
+            dropped.len()
+        }
+        Err(err) => {
+            warn!("superseding queued reviews of authors that are only listed failed: {err:?}");
+            0
+        }
+    }
+}
+
 /// Supersedes the queued reviews of PRs that are
 /// [`Stale`](sanic_store::Stale) for `me`, of `only` if given. Failing is
 /// logged, not fatal.

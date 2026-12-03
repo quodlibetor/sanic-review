@@ -3,14 +3,14 @@ source: crates/cli/src/tui/config/tests.rs
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic. 3 unsaved ┐"
-"│ # more directories the agent may read                                        │"
-"│ # read_paths = []                                                  (default) │"
 "│ # the review model; `auto` is your own Claude default                        │"
 "│ # model = "auto"                                                   (default) │"
 "│ # hold queued reviews until you start them                                   │"
 "│ manual_reviews = true                                                        │"
 "│ # logins and `org/team`s whose PRs are reviewed without waiting for you      │"
 "│ # auto_review_authors = []                                         (default) │"
+"│ # `hold` queues others' PRs, held; `list` only lists them, to start by hand  │"
+"│ # other_authors = "hold"                                           (default) │"
 "│ # the agent's tools; none that write, run commands or reach the network      │"
 "│ ┌ Remove profile? ─────────────────────────────────────────────────────────┐ │"
 "│ │ Remove [profile.first] and everything in it?                             │ │"

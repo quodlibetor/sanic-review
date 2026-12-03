@@ -233,6 +233,15 @@ fn start(app: &App, pr: &PrPage, why: &Why, owed: Option<&OwedReview>) -> Parts 
             Some(html! { (cost) }),
             go("Review it"),
         ),
+        Why::NotQueued => (
+            html! { "Review this PR now?" },
+            note(&format!(
+                "Nothing is queued: {} isn't in auto_review_authors. Review now starts a review.",
+                pr.author
+            )),
+            Some(html! { (cost) }),
+            go("Review it"),
+        ),
     }
 }
 

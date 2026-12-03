@@ -17,7 +17,7 @@ use sanic_core::hold::Finding;
 use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
     config::{CheckoutResolver, Config, Effort, Unloadable, Vcs},
-    manual::ManualReviews,
+    manual::{ManualReviews, OtherAuthors},
     pr::{Comment, Placement, PrKey, PrSnapshot, Reaction, Review, ReviewState, Thread},
     repo::RepoName,
     run::{
@@ -2559,6 +2559,75 @@ async fn decided_drafts_and_blocked_approvals_are_grouped_by_whose_move_it_is() 
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "All rejected"), "IN FLIGHT");
     assert!(!index.contains("submit review"), "{index}");
+}
+
+#[tokio::test]
+async fn non_team_author_list_only_is_listed_without_a_run() {
+    let f = fixture(true).await;
+    {
+        let mut store = f.dashboard.app.store();
+        for (number, author, title) in [
+            (41, "dave", "Listed only"),
+            (42, "erin", "Listed, but a draft"),
+        ] {
+            let mut snap = snapshot(number, author, title);
+            snap.is_draft = number == 42;
+            store.record(&snap, "me", "default", &[]).unwrap();
+        }
+    }
+    let rows = |index: &str| {
+        (
+            group_of(index, "Listed only"),
+            group_of(index, "Add the thing"),
+        )
+    };
+    // Holding reviews, as the fixture does, PRs without a run are in flight.
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Listed only"), "IN FLIGHT");
+
+    let list = ManualReviews {
+        other_authors: OtherAuthors::List,
+        ..ManualReviews::runner(true)
+    };
+    f.serve
+        .manual
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .send_replace(list);
+    let index = f.get("/").await.body;
+    assert_eq!(rows(&index).0, "NOT QUEUED");
+    // What's reviewed keeps its group; a skipped draft stays folded.
+    assert_eq!(rows(&index).1, "NEEDS YOU");
+    assert_eq!(group_of(&index, "Listed, but a draft"), "NOTHING TO DO NOW");
+    assert!(
+        index.contains(r#"<span class="chip dim">not queued</span>"#),
+        "{index}"
+    );
+    assert!(
+        index.contains("Nothing is queued: dave isn&#39;t in")
+            || index.contains("Nothing is queued: dave isn't in"),
+        "{index}"
+    );
+    // Review now is offered, and the card says why.
+    let card = f.get("/pr/org/repo/41/review-now").await.body;
+    assert!(card.contains("Nothing is queued"), "{card}");
+    assert!(card.contains("auto_review_authors"), "{card}");
+
+    // The Status facet filters to it.
+    let filtered = f.get("/?status=not-queued").await.body;
+    assert!(filtered.contains("Listed only"), "{filtered}");
+    assert!(!filtered.contains("Add the thing"), "{filtered}");
+
+    // A hand-started review of it ends that: it's in flight, not listed.
+    {
+        let mut store = f.dashboard.app.store();
+        let req = store.review_request(&key(41)).unwrap().unwrap();
+        store.queue_review_by_hand(&req, None).unwrap().unwrap();
+    }
+    let index = f.get("/").await.body;
+    assert_ne!(group_of(&index, "Listed only"), "NOT QUEUED");
 }
 
 /// The text of the reviewed-by element of the row titled `title`, tags

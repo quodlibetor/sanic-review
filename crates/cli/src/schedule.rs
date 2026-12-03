@@ -192,7 +192,8 @@ impl Debouncer {
 /// publishing pending reviews' due times to `due`. A PR `skips` rules out
 /// when its review comes due is logged and not queued. What `runs`
 /// receives of profiles `manual` holds is held, and it says so itself;
-/// a review a hold will catch is queued without the quiet period.
+/// one `manual` lists only isn't queued. A review a hold will catch is
+/// queued without the quiet period.
 /// Returns when `updates` closes.
 pub async fn schedule(
     mut updates: mpsc::UnboundedReceiver<Update>,
@@ -245,12 +246,30 @@ pub async fn schedule(
     }
 }
 
-/// Whether a review of `request` would be held once queued: `manual`
-/// holds its profile and author, or its PR's changes already reach
-/// `.claude`. A head not checked yet isn't: its check may find nothing,
-/// and then it starts by itself. Held if the store can't say.
+/// Whether `request` queues nothing: `manual` lists its PR only, and you
+/// haven't started a review of it by hand. Not if the store can't say, so
+/// it's queued and held.
+fn list_only(manual: &ManualReviews, store: &Store, request: &ReviewRequest) -> bool {
+    manual.lists(&request.profile, &request.author)
+        && match store.started_by_hand(&request.key) {
+            Ok(started) => !started,
+            Err(err) => {
+                warn!(
+                    url = %request.key.url(),
+                    "checking for a review started by hand failed, so queueing it: {err:?}"
+                );
+                false
+            }
+        }
+}
+
+/// Whether a review of `request` would be held once queued, or isn't
+/// queued: `manual` holds or lists its profile and author, or its PR's
+/// changes already reach `.claude`. A head not checked yet isn't: its
+/// check may find nothing, and then it starts by itself. Held if the
+/// store can't say.
 fn will_hold(manual: &ManualReviews, store: &Store, request: &ReviewRequest) -> bool {
-    if manual.holds(&request.profile, &request.author) {
+    if manual.holds(&request.profile, &request.author) || list_only(manual, store, request) {
         return true;
     }
     match store.has_claude_findings(&request.key) {
@@ -288,6 +307,15 @@ fn queue_request(
             url = %request.key.url(),
             "checking whether to skip the review failed: {err:?}"
         ),
+    }
+    if list_only(&manual.borrow(), &store, &request) {
+        info!(
+            url = %request.key.url(),
+            "review not queued: {} isn't in auto_review_authors (other_authors = \"list\"); \
+             start it with r, Review now or sanic-review review",
+            request.author
+        );
+        return ControlFlow::Continue(());
     }
     // This supersedes the PR's queued review of an older head, which a
     // hold may have kept since its trigger arrived, so it keeps what that
@@ -1028,6 +1056,60 @@ mod tests {
         assert_eq!(runs.recv().await.unwrap().request.head_sha, "h2");
         drop(tx);
         task.await.unwrap().unwrap();
+    }
+
+    /// Manual reviews on, with other authors only listed, and
+    /// `auto_review_authors` as `auto`.
+    fn list_only_manual(auto: &[&str]) -> ManualReviews {
+        ManualReviews {
+            auto: sanic_core::manual::AutoAuthors::new(auto.iter().map(|&a| a.into()).collect())
+                .unwrap(),
+            other_authors: sanic_core::manual::OtherAuthors::List,
+            ..ManualReviews::runner(true)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn non_team_author_list_only_is_listed_without_a_run() {
+        let store = store();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(SkipRules::default());
+        // alice isn't listed, and nobody is on the team.
+        let manual = list_only_manual(&["bob"]);
+        let task = tokio::spawn(schedule(
+            rx,
+            Arc::clone(&store),
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(manual.clone()).1,
+            "me".into(),
+        ));
+
+        // A request, and a push: nothing is queued, and nothing waits out
+        // the quiet period either.
+        for trigger in [requested("h1"), push("h1", "h2")] {
+            tx.send(update(1, "h2", vec![trigger])).unwrap();
+            tokio::task::yield_now().await;
+            assert!(due.borrow().is_empty());
+        }
+        tokio::time::sleep(QUIET * 2).await;
+        drop(tx);
+        task.await.unwrap().unwrap();
+        assert!(runs.try_recv().is_err());
+        let store = store.lock().unwrap();
+        assert_eq!(store.queued_review(&key(1)).unwrap(), None);
+        assert!(store.review_runs(&key(1)).unwrap().is_empty());
+
+        // It's listed, and Review now starts it.
+        let owed = store.owed_review(&key(1), "me").unwrap().unwrap();
+        assert!(owed.listed(&manual));
+        assert_eq!(
+            owed.review_now(None, &manual, false),
+            sanic_core::start::ReviewNow::Start(sanic_core::start::Why::NotQueued)
+        );
     }
 
     struct NoCheckouts;

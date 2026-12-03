@@ -288,7 +288,8 @@ impl<G: GithubApi> Poller<G> {
 
     /// Fetches the members of the teams `auto_review_authors` names, while
     /// manual reviews hold anything. A team that's gone or can't be seen
-    /// lets nobody through; one whose lookup fails keeps its last members.
+    /// lets nobody through, which is known: it's recorded with no members.
+    /// One whose lookup fails keeps its last members, or is left out.
     async fn refresh_members(&mut self) -> Result<(), ApiError> {
         let manual = self.config.manual_reviews();
         // Dropped rather than kept, so turning holding back on can't let
@@ -307,6 +308,7 @@ impl<G: GithubApi> Poller<G> {
                     members.insert(team, logins.into_iter().collect());
                 }
                 Ok(None) => {
+                    members.insert(team.clone(), HashSet::new());
                     if self.missing.insert(team.clone()) {
                         tracing::warn!(
                             %team,
@@ -713,8 +715,8 @@ pub(crate) mod tests {
             members.get(&backend),
             Some(&HashSet::from(["alice".into()]))
         );
-        // A team GitHub hides lets nobody through.
-        assert!(!members.contains_key(&gone));
+        // A team GitHub hides lets nobody through, which is known.
+        assert_eq!(members.get(&gone), Some(&HashSet::new()));
 
         // Holding nothing drops what was known, so turning it back on
         // starts from a fresh lookup.
@@ -728,7 +730,7 @@ pub(crate) mod tests {
         // Losing sight of a team drops its members at once.
         poller.github().members.borrow_mut().clear();
         poller.reconcile().await.unwrap();
-        assert!(poller.members().is_empty());
+        assert!(poller.members().values().all(HashSet::is_empty));
     }
 
     #[tokio::test]

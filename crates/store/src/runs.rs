@@ -1376,6 +1376,69 @@ impl Store {
         Ok(keys)
     }
 
+    /// Whether you've started a review of `key` by hand, of any head and
+    /// whatever came of it. Such a PR isn't list-only: see
+    /// `ManualReviews::lists`.
+    pub fn started_by_hand(&self, key: &PrKey) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM runs
+                 WHERE repo = ?1 AND number = ?2 AND kind = ?3 AND by_hand",
+                params![key.repo.to_string(), key.number, REVIEW],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Supersedes every automatic review queued but not started that
+    /// `pick` picks by the profile and author it was queued under, as
+    /// [`Store::supersede_stale_reviews`] leaves by-hand ones alone. Also
+    /// left alone are those of PRs you've started a review of by hand
+    /// ([`Store::started_by_hand`]). Returns the runs it superseded.
+    pub fn supersede_automatic_reviews(
+        &mut self,
+        pick: impl Fn(&QueuedRun) -> bool,
+    ) -> Result<Vec<QueuedRun>> {
+        // Immediate: it reads before it writes, alongside other connections.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows = {
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT id, repo, number, profile, head_sha, base_sha, from_sha, {RUN_AUTHOR},
+                        {RUN_EFFORT}
+                 FROM runs
+                 WHERE status = 'queued' AND kind = ?1 AND NOT by_hand
+                       AND NOT EXISTS (SELECT 1 FROM runs h
+                                       WHERE h.repo = runs.repo AND h.number = runs.number
+                                             AND h.kind = ?1 AND h.by_hand)
+                 ORDER BY queue_pos, id"
+            ))?;
+            stmt.query_map([REVIEW], queued_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut dropped = Vec::new();
+        for row in rows {
+            let run = queued_run(row)?;
+            if !pick(&run) {
+                continue;
+            }
+            tx.execute(
+                &format!(
+                    "UPDATE runs SET status = 'superseded', finished_at = {NOW}, queue_pos = NULL
+                     WHERE id = ?1 AND status = 'queued'"
+                ),
+                [run.id],
+            )?;
+            dropped.push(run);
+        }
+        tx.commit()
+            .wrap_err("superseding reviews of authors that are only listed")?;
+        Ok(dropped)
+    }
+
     /// Supersedes every review queued but not started of a PR that's
     /// [`Stale`] for `me` as last polled, of `only` if given, except those
     /// started by hand. Returns each PR it touched, once, with why.
