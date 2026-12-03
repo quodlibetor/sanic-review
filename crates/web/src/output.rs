@@ -118,8 +118,17 @@ enum Loaded {
 
 /// Reads a piece of `session`'s transcript from `at`, and whether the
 /// second session's exists. Blocks.
-fn load(data_dir: &std::path::Path, run: i64, session: Session, at: u64) -> (Loaded, bool) {
-    let second = session == Session::One && run_files::exists(data_dir, run, "transcript.2.jsonl");
+fn load(
+    data_dir: &std::path::Path,
+    run: i64,
+    retry_since: Option<SystemTime>,
+    session: Session,
+    at: u64,
+) -> (Loaded, bool) {
+    let second = session == Session::One
+        && retry_since.is_some_and(|since| {
+            run_files::exists_since(data_dir, run, "transcript.2.jsonl", since)
+        });
     let loaded = match run_files::open(data_dir, run, session.transcript()) {
         Opened::Missing => Loaded::Missing,
         Opened::Refused(why) => Loaded::Refused(why),
@@ -134,9 +143,16 @@ fn load(data_dir: &std::path::Path, run: i64, session: Session, at: u64) -> (Loa
     (loaded, second)
 }
 
-async fn load_blocking(app: &App, run: i64, session: Session, at: u64) -> (Loaded, bool) {
+/// When this attempt of the run began: the retry files older than that
+/// are an earlier attempt's. `None` before it has started.
+fn attempt_start(run: &ReviewRun) -> Option<SystemTime> {
+    run.started_at.as_deref().and_then(parse_rfc3339)
+}
+
+async fn load_blocking(app: &App, run: &ReviewRun, session: Session, at: u64) -> (Loaded, bool) {
     let data_dir = app.data_dir.clone();
-    tokio::task::spawn_blocking(move || load(&data_dir, run, session, at))
+    let (id, since) = (run.id, attempt_start(run));
+    tokio::task::spawn_blocking(move || load(&data_dir, id, since, session, at))
         .await
         .unwrap_or_else(|err| {
             (
@@ -309,7 +325,7 @@ async fn fragment_for(
     at: u64,
     inline: bool,
 ) -> Markup {
-    let (loaded, second) = load_blocking(app, run.id, session, at).await;
+    let (loaded, second) = load_blocking(app, run, session, at).await;
     let shown = Shown {
         app,
         key,
@@ -320,7 +336,7 @@ async fn fragment_for(
     match session_view(&shown, session, loaded) {
         View::Done(markup) => markup,
         View::ThenSecond(events) => {
-            let (loaded, _) = load_blocking(app, run.id, Session::Two, 0).await;
+            let (loaded, _) = load_blocking(app, run, Session::Two, 0).await;
             let (View::Done(next) | View::ThenSecond(next)) = session_view(
                 &Shown {
                     second: false,
@@ -347,7 +363,7 @@ pub async fn page(State(app): State<Shared>, Path(path): Path<RunPath>) -> Resul
         number,
         count,
     } = found;
-    let (loaded, second) = load_blocking(&app, run.id, Session::One, 0).await;
+    let (loaded, second) = load_blocking(&app, &run, Session::One, 0).await;
     let shown = Shown {
         app: &app,
         key: &key,
@@ -357,7 +373,7 @@ pub async fn page(State(app): State<Shared>, Path(path): Path<RunPath>) -> Resul
     };
     let (View::Done(one) | View::ThenSecond(one)) = session_view(&shown, Session::One, loaded);
     let two = if second {
-        let (loaded, _) = load_blocking(&app, run.id, Session::Two, 0).await;
+        let (loaded, _) = load_blocking(&app, &run, Session::Two, 0).await;
         let alone = Shown {
             second: false,
             inline: false,
@@ -370,8 +386,11 @@ pub async fn page(State(app): State<Shared>, Path(path): Path<RunPath>) -> Resul
     };
     let data_dir = app.data_dir.clone();
     let run_id = run.id;
+    let since = attempt_start(&run);
     let has_second_prompt = tokio::task::spawn_blocking(move || {
-        run_files::exists(&data_dir, run_id, Text::PromptTwo.file())
+        since.is_some_and(|since| {
+            run_files::exists_since(&data_dir, run_id, Text::PromptTwo.file(), since)
+        })
     })
     .await
     .unwrap_or(false);

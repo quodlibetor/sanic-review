@@ -7661,3 +7661,42 @@ async fn runs_link_to_their_output() {
         "{page}"
     );
 }
+
+#[tokio::test]
+async fn output_ignores_retry_files_left_by_an_earlier_attempt() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let dir = run_dir(&f, run);
+    // The requeued run's new first session is still being written, with the
+    // retry files of the attempt before it beside it.
+    let lines: Vec<&str> = TRANSCRIPT.lines().collect();
+    let head = format!("{}\n", lines[..3].join("\n"));
+    std::fs::write(
+        dir.join("transcript.jsonl"),
+        format!("{head}{}", &lines[3][..20]),
+    )
+    .unwrap();
+    for (name, body) in [
+        ("transcript.2.jsonl", RETRY_TRANSCRIPT),
+        ("prompt.2.md", "old"),
+    ] {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        std::io::Write::write_all(&mut &file, body.as_bytes()).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+    }
+    let page = output_uri(9, run);
+    let poll = f.get(&format!("{page}/1?at={}", head.len())).await.body;
+    assert!(poll.contains(r#"hx-trigger="every 2s""#), "{poll}");
+    assert!(!poll.contains("session 1 ended"), "{poll}");
+    assert!(
+        !poll.contains("session-2") && !poll.contains("sess-retry"),
+        "{poll}"
+    );
+    assert!(!poll.contains("incomplete last line"), "{poll}");
+    let body = f.get(&page).await.body;
+    assert!(
+        !body.contains("session-2") && !body.contains("prompt-2"),
+        "{body}"
+    );
+}
