@@ -361,6 +361,11 @@ button:not([class]):hover {
   background: var(--raise);
 }
 
+/* .btn's display would otherwise win over the attribute. */
+.btn[hidden] {
+  display: none;
+}
+
 .btn.primary,
 .btn.go {
   background: var(--accent);
@@ -1937,6 +1942,17 @@ main:has(> .prh) {
 
 .rbar .tally b.ok {
   color: var(--ok);
+}
+
+#accept-note {
+  margin: 0.4rem 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+#accept-note form {
+  display: inline;
+  margin-left: 0.4rem;
 }
 
 .rbar .sp {

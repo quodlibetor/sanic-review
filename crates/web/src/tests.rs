@@ -7722,3 +7722,528 @@ async fn output_session_two_restarts_when_its_file_is_an_earlier_attempts() {
         "{poll}"
     );
 }
+
+/// What `mixed` made: a run of PR 7 with a draft in each state Accept all
+/// meets, named for the state each is in.
+struct Mixed {
+    run: i64,
+    summary: i64,
+    edited: i64,
+    flagged: i64,
+    dismissed: i64,
+    accepted: i64,
+    rejected: i64,
+    posted: i64,
+}
+
+impl Mixed {
+    fn all(&self) -> [i64; 7] {
+        [
+            self.summary,
+            self.edited,
+            self.flagged,
+            self.dismissed,
+            self.accepted,
+            self.rejected,
+            self.posted,
+        ]
+    }
+}
+
+/// A later run of PR 7, as a review that found nothing new leaves it: its
+/// pending summary, a pending comment you edited, one the agent flags
+/// obsolete, one it dismissed, and comments accepted, rejected and posted.
+fn mixed(f: &Fixture) -> Mixed {
+    let mut store = f.dashboard.app.store();
+    let request = |head: &str, trigger| ReviewRequest {
+        key: key(7),
+        author: "alice".into(),
+        profile: "default".into(),
+        head_sha: head.into(),
+        base_sha: "base".into(),
+        trigger,
+    };
+    let result = |comments, verdict, resumed_from| ReviewResult {
+        summary: "Only a rebase.".into(),
+        summary_note: None,
+        verdict,
+        comments,
+        session_id: Some("sess-mixed".into()),
+        transcript_path: "t".into(),
+        resumed_from,
+    };
+    let first = store
+        .queue_review(&request("head7b", ReviewTrigger::Requested))
+        .unwrap()
+        .unwrap()
+        .id;
+    store.claim_run(first).unwrap();
+    let comments = (1..=6)
+        .map(|i| comment("src/lib.rs", 3, Side::Right, &format!("Remark {i}."), false))
+        .collect();
+    store
+        .finish_review(first, &result(comments, Verdict::Comment, None))
+        .unwrap();
+    let before = store.draft_rows(first).unwrap();
+    // Yours, so the agent's dismissal of it only flags it.
+    store.edit_draft(before[3].id, "My own wording.").unwrap();
+
+    let run = store
+        .queue_review(&request(
+            "head7c",
+            ReviewTrigger::Push {
+                from_sha: "head7b".into(),
+            },
+        ))
+        .unwrap()
+        .unwrap()
+        .id;
+    store.claim_run(run).unwrap();
+    let carried: Vec<Carried> = before
+        .iter()
+        .map(|d| Carried {
+            draft: d.id,
+            start_line: d.start_line,
+            line: d.line,
+            unanchored: d.unanchored,
+        })
+        .collect();
+    let dismissal = |draft: &sanic_store::DraftRow, reason: &str| Dismissal {
+        id: draft.id,
+        reason: reason.into(),
+    };
+    store
+        .finish_no_update(
+            run,
+            &result(vec![], Verdict::None, Some(first)),
+            &carried,
+            &[
+                dismissal(&before[3], "Fixed upstream."),
+                dismissal(&before[4], "Resolved in the thread."),
+            ],
+        )
+        .unwrap();
+    let copies = store.draft_rows(run).unwrap();
+    let copy = |i: usize| {
+        copies
+            .iter()
+            .find(|d| d.based_on == Some(before[i].id))
+            .map(|d| d.id)
+            .unwrap()
+    };
+    let mixed = Mixed {
+        run,
+        summary: copy(0),
+        edited: copy(1),
+        flagged: copy(3),
+        dismissed: copy(4),
+        accepted: copy(5),
+        rejected: copy(6),
+        posted: copy(2),
+    };
+    store.edit_draft(mixed.edited, "Wording of mine.").unwrap();
+    store
+        .set_draft_status(mixed.accepted, DraftStatus::Accepted)
+        .unwrap();
+    store
+        .set_draft_status(mixed.rejected, DraftStatus::Rejected)
+        .unwrap();
+    store
+        .set_draft_status(mixed.posted, DraftStatus::Accepted)
+        .unwrap();
+    store.mark_posted(&[mixed.posted]).unwrap();
+    mixed
+}
+
+impl Fixture {
+    /// Draft `id`'s status, from the store.
+    fn draft_status(&self, id: i64) -> String {
+        self.store().draft_row(id).unwrap().unwrap().status
+    }
+
+    /// Fails the test if anything reaches GitHub while it's held.
+    async fn expecting_no_github(&self) -> wiremock::MockGuard {
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .named("GitHub, for Accept all")
+            .mount_as_scoped(&self.github)
+            .await
+    }
+}
+
+fn accept_all_uri(run: i64) -> String {
+    format!("/pr/org/repo/7/runs/{run}/accept-all")
+}
+
+fn location(reply: &Reply) -> &str {
+    reply.headers[header::LOCATION].to_str().unwrap()
+}
+
+#[tokio::test]
+async fn accept_all_accepts_only_pending_drafts() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let m = mixed(&f);
+    let states = |f: &Fixture| m.all().map(|id| f.draft_status(id));
+    assert_eq!(
+        states(&f),
+        [
+            "pending",
+            "pending",
+            "pending",
+            "dismissed",
+            "accepted",
+            "rejected",
+            "posted"
+        ]
+    );
+
+    let reply = f.post(&accept_all_uri(m.run), &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    // Exactly the summary and the edited comment, in id order.
+    assert_eq!(
+        location(&reply),
+        format!(
+            "/pr/org/repo/7?run={}&accepted={},{}",
+            m.run, m.summary, m.edited
+        )
+    );
+    assert_eq!(
+        states(&f),
+        [
+            "accepted",
+            "accepted",
+            // The agent no longer stands behind it, so it's left to you.
+            "pending",
+            "dismissed",
+            "accepted",
+            "rejected",
+            "posted"
+        ]
+    );
+    // Your edit is as it was.
+    let edited = f.store().draft_row(m.edited).unwrap().unwrap();
+    assert_eq!(edited.body(), "Wording of mine.");
+    assert_eq!(edited.choice, None);
+
+    // Nothing is pending that it could take now.
+    let again = f.post(&accept_all_uri(m.run), &[]).await;
+    assert_eq!(
+        location(&again),
+        format!("/pr/org/repo/7?run={}&accepted=", m.run)
+    );
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_posts_an_overlapping_draft_separately() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let mut snap = fixture_prs().remove(0);
+    snap.threads
+        .push(review_thread("t-over", "src/lib.rs", Some(3), "bob", "hm"));
+    f.store().record(&snap, "me", "default", &[]).unwrap();
+    let uri = format!("/pr/org/repo/7?run={}", f.run);
+    let page = f.get(&uri).await.body;
+    assert!(page.contains("overlaps an existing thread"), "{page}");
+    assert!(page.contains("Post separately"), "{page}");
+
+    let reply = f.post(&accept_all_uri(f.run), &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    for id in f.drafts {
+        let draft = f.store().draft_row(id).unwrap().unwrap();
+        assert_eq!(draft.status, "accepted");
+        // Neither a reply nor a thumbs-up: the agent's comment, as drafted.
+        assert_eq!(draft.choice, None);
+    }
+    // The summary and the inline comment are in what Submit would preview.
+    let preview = f
+        .get(&format!(
+            "/pr/org/repo/7/runs/{}/preview?event=COMMENT",
+            f.run
+        ))
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert!(preview.body.contains("Why `m`?"), "{}", preview.body);
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_needs_the_token_and_the_dashboards_own_origin() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let token = f.token();
+    let refused = |reply: Reply| {
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    };
+    let ids = f.drafts.map(|id| id.to_string()).join(",");
+    for uri in [
+        accept_all_uri(f.run),
+        format!("{}/undo", accept_all_uri(f.run)),
+    ] {
+        let fields = [("ids", ids.as_str())];
+        refused(f.send(form(&uri).body(encode(&fields)).unwrap()).await);
+        let wrong = [("ids", ids.as_str()), ("csrf", "0000")];
+        refused(f.send(form(&uri).body(encode(&wrong)).unwrap()).await);
+        let good = [("ids", ids.as_str()), ("csrf", token.as_str())];
+        let cross_origin = Request::post(&uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "https://evil.example")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        refused(f.send(cross_origin.body(encode(&good)).unwrap()).await);
+        let cross_site = Request::post(&uri)
+            .header(header::HOST, HOST)
+            .header("sec-fetch-site", "cross-site")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        refused(f.send(cross_site.body(encode(&good)).unwrap()).await);
+        let other_port = Request::post(&uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "http://127.0.0.1:8080")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        refused(f.send(other_port.body(encode(&good)).unwrap()).await);
+    }
+    for i in 0..3 {
+        assert_eq!(f.status(i), "pending");
+    }
+    // The link a page could be made to show is only words: it changes nothing.
+    let page = f
+        .get(&format!(
+            "/pr/org/repo/7?run={}&accepted={ids}&unaccepted=3",
+            f.run
+        ))
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    for i in 0..3 {
+        assert_eq!(f.status(i), "pending");
+    }
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_is_hidden_without_pending_drafts() {
+    let f = fixture(false).await;
+    let uri = format!("/pr/org/repo/7?run={}", f.run);
+    let page = f.get(&uri).await.body;
+    assert!(
+        page.contains("Accept all (<span data-accept-count>3</span>)"),
+        "{page}"
+    );
+    assert!(page.contains(r#"id="accept-all""#), "{page}");
+
+    // Rejecting every draft leaves nothing to accept.
+    for id in f.drafts {
+        f.post(&format!("/drafts/{id}/status"), &[("status", "rejected")])
+            .await;
+    }
+    let page = f.get(&uri).await.body;
+    assert!(!page.contains("accept-all"), "{page}");
+    // One put back to pending brings it back.
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[1]),
+        &[("status", "pending")],
+    )
+    .await;
+    let page = f.get(&uri).await.body;
+    assert!(
+        page.contains("Accept all (<span data-accept-count>1</span>)"),
+        "{page}"
+    );
+
+    // Only a draft the agent flags obsolete is pending: it's not taken.
+    let m = mixed(&f);
+    let uri = format!("/pr/org/repo/7?run={}", m.run);
+    assert!(f.get(&uri).await.body.contains("data-accept-count>2<"));
+    f.post(&accept_all_uri(m.run), &[]).await;
+    assert_eq!(f.draft_status(m.flagged), "pending");
+    let page = f.get(&uri).await.body;
+    assert!(!page.contains("accept-all"), "{page}");
+    assert!(page.contains("probably obsolete"), "{page}");
+}
+
+#[tokio::test]
+async fn accept_all_says_how_many_and_undo_puts_them_back() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let m = mixed(&f);
+    // Accepted before, and in another run: neither is Undo's.
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[0]),
+        &[("status", "accepted")],
+    )
+    .await;
+    let other_run = f.post(&accept_all_uri(m.run), &[]).await;
+    assert_eq!(other_run.status, StatusCode::SEE_OTHER);
+
+    let reply = f.post(&accept_all_uri(f.run), &[]).await;
+    let back = location(&reply).to_owned();
+    assert_eq!(
+        back,
+        format!(
+            "/pr/org/repo/7?run={}&accepted={},{}",
+            f.run, f.drafts[1], f.drafts[2]
+        )
+    );
+    let page = f.get(&back).await;
+    assert!(page.body.contains("Accepted 2 drafts."), "{}", page.body);
+    let undo = format!("{}/undo", accept_all_uri(f.run));
+    assert!(page.body.contains(&undo), "{}", page.body);
+    assert_eq!(
+        hidden_value(&page.body, "ids"),
+        format!("{},{}", f.drafts[1], f.drafts[2])
+    );
+
+    // Another run's draft in the list is left as it is.
+    let ids = format!("{},{},{}", f.drafts[1], f.drafts[2], m.edited);
+    let undone = f.post(&undo, &[("ids", &ids)]).await;
+    assert_eq!(undone.status, StatusCode::SEE_OTHER, "{}", undone.body);
+    assert_eq!(
+        location(&undone),
+        format!("/pr/org/repo/7?run={}&unaccepted=2", f.run)
+    );
+    assert_eq!(f.status(0), "accepted");
+    assert_eq!(f.status(1), "pending");
+    assert_eq!(f.status(2), "pending");
+    assert_eq!(f.draft_status(m.edited), "accepted");
+    let page = f.get(location(&undone)).await.body;
+    assert!(page.contains("Put 2 drafts back to pending."), "{page}");
+    assert!(!page.contains(&undo), "{page}");
+
+    // A link naming another run's draft claims nothing of this run's.
+    let claimed = format!("/pr/org/repo/7?run={}&accepted={}", f.run, m.edited);
+    let page = f.get(&claimed).await.body;
+    assert!(page.contains("Nothing to accept."), "{page}");
+    assert!(!page.contains(&undo), "{page}");
+    // And what isn't a list of ids says nothing.
+    let page = f
+        .get(&format!("/pr/org/repo/7?run={}&accepted=x", f.run))
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(!page.body.contains("accept-note"), "{}", page.body);
+    let bad = f.post(&undo, &[("ids", "1,x")]).await;
+    assert_eq!(bad.status, StatusCode::CONFLICT);
+
+    // A draft decided since is no longer Undo's to move.
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[1]),
+        &[("status", "accepted")],
+    )
+    .await;
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[1]),
+        &[("status", "rejected")],
+    )
+    .await;
+    let ids = format!("{}", f.drafts[1]);
+    let reply = f.post(&undo, &[("ids", &ids)]).await;
+    assert!(location(&reply).ends_with("&unaccepted=0"));
+    assert_eq!(f.status(1), "rejected");
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_refuses_a_run_of_another_pr() {
+    let f = fixture(false).await;
+    let failed = f.store().review_runs(&key(8)).unwrap()[0].id;
+    for run in [failed, 9999] {
+        let accept = f.post(&accept_all_uri(run), &[]).await;
+        assert_eq!(accept.status, StatusCode::NOT_FOUND, "{}", accept.body);
+        let undo = f
+            .post(&format!("{}/undo", accept_all_uri(run)), &[("ids", "1")])
+            .await;
+        assert_eq!(undo.status, StatusCode::NOT_FOUND, "{}", undo.body);
+    }
+    // PR 8's own page is no place for a run of PR 7's.
+    let elsewhere = format!("/pr/org/repo/8/runs/{}/accept-all", f.run);
+    let reply = f.post(&elsewhere, &[]).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    for i in 0..3 {
+        assert_eq!(f.status(i), "pending");
+    }
+}
+
+#[tokio::test]
+async fn accept_all_posted_by_htmx_does_the_same() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let m = mixed(&f);
+    let token = f.token();
+    let reply = f
+        .send(
+            form(&accept_all_uri(m.run))
+                .header("hx-request", "true")
+                .body(encode(&[("csrf", token.as_str())]))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(
+        location(&reply),
+        format!(
+            "/pr/org/repo/7?run={}&accepted={},{}",
+            m.run, m.summary, m.edited
+        )
+    );
+    assert_eq!(
+        m.all().map(|id| f.draft_status(id)),
+        [
+            "accepted",
+            "accepted",
+            "pending",
+            "dismissed",
+            "accepted",
+            "rejected",
+            "posted"
+        ]
+    );
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_in_the_files_view_comes_back_to_it() {
+    let f = fixture(false).await;
+    let token = f.token();
+    let reply = f
+        .send(
+            form(&accept_all_uri(f.run))
+                .body(encode(&[
+                    ("csrf", token.as_str()),
+                    ("view", "files"),
+                    ("layout", "split"),
+                ]))
+                .unwrap(),
+        )
+        .await;
+    let [_, _, third] = f.drafts;
+    assert_eq!(
+        location(&reply),
+        format!(
+            "/pr/org/repo/7?run={}&view=files&layout=split&accepted={},{},{third}",
+            f.run, f.drafts[0], f.drafts[1]
+        )
+    );
+}
+
+#[tokio::test]
+async fn accept_all_review_bar_and_result_line() {
+    let f = fixture(false).await;
+    let bar = |page: &str| {
+        let start = page.find(r#"<form class="rbar""#).unwrap();
+        let form = page.find(r#"id="accept-all-form""#).unwrap();
+        let end = form + page[form..].find("</form>").unwrap() + "</form>".len();
+        page[start..end].to_owned()
+    };
+    let uri = format!("/pr/org/repo/7?run={}", f.run);
+    let before = bar(&f.get(&uri).await.body);
+    let reply = f.post(&accept_all_uri(f.run), &[]).await;
+    let page = f.get(location(&reply)).await.body;
+    let start = page.find(r#"<div class="note" id="accept-note""#).unwrap();
+    let end = start + page[start..].find("</form></div>").unwrap() + "</form></div>".len();
+    let line = &page[start..end];
+    insta::assert_snapshot!(readable(&f, &format!("{before}\n\n{line}")));
+}
