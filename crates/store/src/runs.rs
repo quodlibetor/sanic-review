@@ -393,7 +393,7 @@ impl Store {
     /// [`Store::queue_review_by_hand`]. `false` if it's no longer queued.
     pub fn mark_by_hand(&self, id: i64) -> Result<bool> {
         let changed = self.conn.execute(
-            "UPDATE runs SET by_hand = 1 WHERE id = ?1 AND status = 'queued'",
+            "UPDATE runs SET by_hand = 1, hand_started = 1 WHERE id = ?1 AND status = 'queued'",
             [id],
         )?;
         Ok(changed > 0)
@@ -450,6 +450,7 @@ impl Store {
                          session_id = NULL, transcript_path = NULL, resumed_from = NULL,
                          worktree_run = NULL, no_update = NULL, queue_pos = ?6,
                          queued_at = {NOW}, started_at = NULL, finished_at = NULL, by_hand = ?7,
+                         hand_started = max(hand_started, ?7),
                          effort = ?8
                      WHERE id = ?1"
                 ),
@@ -470,8 +471,8 @@ impl Store {
                 &format!(
                     "INSERT INTO runs (repo, number, kind, trigger, idem_key, profile, head_sha,
                                        base_sha, from_sha, status, queue_pos, queued_at, by_hand,
-                                       effort)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'queued', ?10, {NOW}, ?11, ?12)"
+                                       hand_started, effort)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'queued', ?10, {NOW}, ?11, ?11, ?12)"
                 ),
                 params![
                     repo,
@@ -1384,7 +1385,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT 1 FROM runs
-                 WHERE repo = ?1 AND number = ?2 AND kind = ?3 AND by_hand",
+                 WHERE repo = ?1 AND number = ?2 AND kind = ?3 AND hand_started",
                 params![key.repo.to_string(), key.number, REVIEW],
                 |_| Ok(()),
             )
@@ -1413,7 +1414,7 @@ impl Store {
                  WHERE status = 'queued' AND kind = ?1 AND NOT by_hand
                        AND NOT EXISTS (SELECT 1 FROM runs h
                                        WHERE h.repo = runs.repo AND h.number = runs.number
-                                             AND h.kind = ?1 AND h.by_hand)
+                                             AND h.kind = ?1 AND h.hand_started)
                  ORDER BY queue_pos, id"
             ))?;
             stmt.query_map([REVIEW], queued_row)?
@@ -3867,6 +3868,31 @@ mod tests {
         // Only a queued run can be marked.
         store.claim_run(fresh.id).unwrap();
         assert!(!store.mark_by_hand(fresh.id).unwrap());
+    }
+
+    #[test]
+    fn list_only_hand_start_survives_an_automatic_requeue_of_the_same_head() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        let req = request("h1");
+        assert!(!store.started_by_hand(&req.key).unwrap());
+        let run = store.queue_review_by_hand(&req, None).unwrap().unwrap();
+        store.claim_run(run.id).unwrap();
+        store.fail_run(run.id, "boom").unwrap();
+        assert!(store.started_by_hand(&req.key).unwrap());
+
+        // The same head queued automatically reuses the failed run's row,
+        // which is no longer by hand, but the PR still was started by hand.
+        let again = store.queue_review(&req).unwrap().unwrap();
+        assert_eq!(again.id, run.id);
+        assert!(store.started_by_hand(&req.key).unwrap());
+        assert!(
+            store
+                .supersede_automatic_reviews(|_| true)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(queued_ids(&store), [again.id]);
     }
 
     #[test]

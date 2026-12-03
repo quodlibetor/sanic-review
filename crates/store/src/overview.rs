@@ -340,7 +340,7 @@ impl Store {
                               ORDER BY v.queued_at DESC, v.id DESC LIMIT 1), 0),
                     EXISTS (SELECT 1 FROM runs b
                             WHERE b.repo = p.repo AND b.number = p.number
-                              AND b.kind = '{review}' AND b.by_hand)
+                              AND b.kind = '{review}' AND b.hand_started)
              FROM prs p
              LEFT JOIN runs latest ON latest.id = (
                  SELECT id FROM runs r
