@@ -1246,10 +1246,11 @@ fonttools (run through `uv`, which only this task needs) to
     changes, the PR closes, you archive it, or a request returns it to the
     normal path: a re-request makes it pending. A change request of yours
     waits for a push instead, as before. PRs you only commented on, with no
-    request to you on record, aren't affected, and neither is a request a
-    teammate's review satisfied before yours. It's not a trigger and queues
-    nothing: a push still triggers the push review, and Review now works
-    as before. Draft PRs aren't excluded, and `authors`, archiving, the
+    request to you on record, aren't affected. A team request a teammate's
+    review satisfied before yours comes back too: GitHub drops it without a
+    removal event, so the stored data can't tell who cleared it. It's not a
+    trigger and queues nothing: a push still triggers the push review, and
+    Review now works as before. Draft PRs aren't excluded, and `authors`, archiving, the
     recency window and list-only PRs apply as they do to any other Needs-you
     signal. It reads only stored state, so it survives restarts; a PR
     stored before asked-at existed shows it from its next refresh, which
