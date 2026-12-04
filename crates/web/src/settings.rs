@@ -113,17 +113,45 @@ fn other_authors(manual: &sanic_core::manual::ManualReviews) -> Markup {
     }
 }
 
+/// The browser's own setting, kept in `localStorage` and not the config:
+/// the script fills in the state and the button, and asks for permission
+/// only when the button is clicked.
+fn notifications() -> Markup {
+    html! {
+        h2 #notifications { "Notifications (this browser)" }
+        p {
+            "A desktop notification, from this browser, when a review or a revision "
+            "finishes: its PR's title, and whether it's ready or failed. It needs a "
+            "dashboard tab open, and runs that finish while none is open don't notify "
+            "later. Nothing leaves this machine. It's kept in this browser, not the "
+            "config file, and each browser has its own."
+        }
+        p #notify-nojs.dim { "This needs the page's script, which isn't running." }
+        p #notify-line hidden {
+            "Notifications are " strong #notify-state {} ". "
+            button #notify-toggle.btn type="button" hidden {}
+        }
+    }
+}
+
+/// Says where the settings kept in the config file go.
+fn config_note(app: &App) -> Markup {
+    html! {
+        p.dim {
+            "Config file settings are saved to " code { (app.config_path.display()) }
+            " in place, keeping its comments and layout; serve applies a change as it "
+            "reloads the config, as it does a hand edit."
+        }
+    }
+}
+
 pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
     let manual = app.manual_reviews();
     let on = manual.runner;
     let held = if on { held(&app)? } else { 0 };
     let content = html! {
         h1 { "Settings" }
-        p.dim {
-            "Saved to " code { (app.config_path.display()) } " in place, keeping its "
-            "comments and layout. serve applies a change as it reloads the config, as it "
-            "does a hand edit."
-        }
+        (config_note(&app))
         h2 #manual-reviews {
             "Manual reviews: "
             @if on { span.held { "on" } } @else { "off" }
@@ -169,6 +197,7 @@ pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
         }
         (auto_review_authors(&manual))
         (other_authors(&manual))
+        (notifications())
     };
     Ok(page::layout_in(
         &app,

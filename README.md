@@ -11,7 +11,8 @@ agent over it. The agent drafts review comments. You
 read them, edit them, accept or reject them, and then, if you click the
 button, they're posted as a normal GitHub review under your name. Each
 run's agent output, its transcript, can be read on the dashboard, live
-while the run runs.
+while the run runs, and the dashboard can show a desktop notification when
+a run finishes, if you turn that on in its settings.
 
 Nothing is posted until you click.
 
