@@ -188,6 +188,8 @@ fn sort_owed(
                 head_sha: &pr.head_sha,
                 head_reviewers: &pr.head_reviewers,
                 me: &app.me,
+                approved_by_me: pr.approved_by_me,
+                review_requested: pr.review_requested,
             };
             Some((pr.key.clone(), skips.decide(&facts)?))
         })
@@ -605,10 +607,11 @@ fn my_lead(pr: &MyPr, overview: &Overview) -> Lead {
 }
 
 /// [`owed_status`] as the index words it: a PR skipped because someone
-/// reviewed its head is just `skipped`, since the row says who.
+/// reviewed its head, or you approved it, is just `skipped`, since the row
+/// says who.
 fn index_status(pr: &OwedReview, overview: &Overview) -> (String, &'static str) {
     match overview.skipped.get(&pr.key) {
-        Some(Skip::Reviewed { .. }) if !pr.archived => ("skipped".into(), "dim"),
+        Some(Skip::Reviewed { .. } | Skip::Approved) if !pr.archived => ("skipped".into(), "dim"),
         _ => owed_status(pr, overview),
     }
 }

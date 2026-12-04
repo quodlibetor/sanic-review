@@ -401,7 +401,9 @@ fn drop_settled_review(update: &mut Update, store: &mut Store) -> bool {
 /// Why `key` isn't reviewed automatically, if it isn't: a skip rule, or
 /// it's [`Stale`](sanic_store::Stale) as last polled.
 fn skip(store: &Store, rules: &SkipRules, key: &PrKey, me: &str) -> Result<Option<String>> {
-    let skip = store.pr_summary(key)?.and_then(|pr| {
+    let summary = store.pr_summary(key)?;
+    let approved_by_me = summary.is_some() && store.approval_stands(key, me)?;
+    let skip = summary.and_then(|pr| {
         rules.decide(&PrFacts {
             profile: &pr.profile,
             title: &pr.title,
@@ -411,6 +413,8 @@ fn skip(store: &Store, rules: &SkipRules, key: &PrKey, me: &str) -> Result<Optio
             head_sha: &pr.head_sha,
             head_reviewers: &pr.head_reviewers,
             me,
+            approved_by_me,
+            review_requested: pr.review_requested,
         })
     });
     if let Some(skip) = skip {
@@ -1058,6 +1062,189 @@ mod tests {
         assert_eq!(runs.recv().await.unwrap().request.head_sha, "h2");
         drop(tx);
         task.await.unwrap().unwrap();
+    }
+
+    /// Your review of the PR on `h1`, in `state`.
+    fn my_review(id: &str, state: sanic_core::pr::ReviewState, at: &str) -> sanic_core::pr::Review {
+        sanic_core::pr::Review {
+            id: id.into(),
+            author: "me".into(),
+            state,
+            body: String::new(),
+            submitted_at: at.into(),
+            commit: Some("h1".into()),
+            by_bot: false,
+        }
+    }
+
+    /// alice's PR with no request to you, recorded as it was at `h1` with
+    /// `reviews`, then at `h2` with `later` as its reviews.
+    fn pushed_after(
+        reviews: Vec<sanic_core::pr::Review>,
+        later: Vec<sanic_core::pr::Review>,
+        requested: bool,
+    ) -> Arc<Mutex<Store>> {
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let mut snap = snapshot("alice", false);
+        snap.reviews = reviews;
+        let mut guard = store.lock().unwrap();
+        guard.record(&snap, "me", "default", &[]).unwrap();
+        snap.head_sha = "h2".into();
+        snap.reviews = later;
+        snap.review_requested = requested;
+        guard.record(&snap, "me", "default", &[]).unwrap();
+        drop(guard);
+        store
+    }
+
+    /// Sends `triggers` for h2 to a scheduler over `store`, lets the quiet
+    /// period pass twice over, and returns the runs it queued.
+    async fn queued_after(store: Arc<Mutex<Store>>, triggers: Vec<Trigger>) -> Vec<QueuedRun> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(SkipRules::default());
+        let task = tokio::spawn(schedule(
+            rx,
+            store,
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(ManualReviews::default()).1,
+            "me".into(),
+        ));
+        tx.send(update(1, "h2", triggers)).unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        drop(tx);
+        task.await.unwrap().unwrap();
+        std::iter::from_fn(|| runs.try_recv().ok()).collect()
+    }
+
+    fn approval(at: &str) -> sanic_core::pr::Review {
+        my_review("r1", sanic_core::pr::ReviewState::Approved, at)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_push_after_your_approval_isnt_reviewed() {
+        let reviews = vec![approval("2026-01-01T00:00:00Z")];
+        let store = pushed_after(reviews.clone(), reviews, false);
+        let runs = queued_after(Arc::clone(&store), vec![push("h1", "h2")]).await;
+        assert!(runs.is_empty());
+        assert_eq!(store.lock().unwrap().queued_review(&key(1)).unwrap(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_push_after_your_approval_was_dismissed_is_reviewed() {
+        // GitHub's stale-approval dismissal turns the stored review into a
+        // dismissed one on the poll that sees the new head.
+        let dismissed = my_review(
+            "r1",
+            sanic_core::pr::ReviewState::Dismissed,
+            "2026-01-01T00:00:00Z",
+        );
+        let store = pushed_after(
+            vec![approval("2026-01-01T00:00:00Z")],
+            vec![dismissed],
+            false,
+        );
+        let runs = queued_after(store, vec![push("h1", "h2")]).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].request.head_sha, "h2");
+        assert_eq!(
+            runs[0].request.trigger,
+            ReviewTrigger::Push {
+                from_sha: "h1".into()
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_request_after_your_approval_brings_push_reviews_back() {
+        let reviews = vec![
+            approval("2026-01-01T00:00:00Z"),
+            my_review(
+                "r2",
+                sanic_core::pr::ReviewState::ChangesRequested,
+                "2026-01-02T00:00:00Z",
+            ),
+        ];
+        let store = pushed_after(reviews.clone(), reviews, false);
+        let runs = queued_after(store, vec![push("h1", "h2")]).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].request.head_sha, "h2");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_comment_after_your_approval_keeps_pushes_unreviewed() {
+        let reviews = vec![
+            approval("2026-01-01T00:00:00Z"),
+            my_review(
+                "r2",
+                sanic_core::pr::ReviewState::Commented,
+                "2026-01-02T00:00:00Z",
+            ),
+        ];
+        let store = pushed_after(reviews.clone(), reviews, false);
+        assert!(queued_after(store, vec![push("h1", "h2")]).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_re_request_after_your_approval_gets_a_full_review() {
+        let reviews = vec![approval("2026-01-01T00:00:00Z")];
+        for triggers in [
+            vec![requested("h2")],
+            vec![push("h1", "h2"), requested("h2")],
+        ] {
+            let store = pushed_after(reviews.clone(), reviews.clone(), true);
+            let runs = queued_after(store, triggers).await;
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].request.head_sha, "h2");
+            assert_eq!(runs[0].request.trigger, ReviewTrigger::Requested);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_doesnt_replay_a_review_of_an_approved_pr() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sanic.db");
+        let mut snap = snapshot("alice", false);
+        snap.reviews = vec![approval("2026-01-01T00:00:00Z")];
+        {
+            let mut before = Store::open(&path).unwrap();
+            before.record(&snap, "me", "default", &[]).unwrap();
+        }
+        // The head moved while sanic-review was down: the first refresh
+        // after the restart records it and raises the push.
+        let mut after = Store::open(&path).unwrap();
+        snap.head_sha = "h2".into();
+        after.record(&snap, "me", "default", &[]).unwrap();
+        let refreshed = Refreshed {
+            snapshot: snap,
+            profile: "default".into(),
+            triggers: vec![push("h1", "h2")],
+        };
+        assert_eq!(standing_request(&refreshed, "me"), None);
+        let mut update = Update::new(&refreshed, QUIET);
+        update.triggers.extend(standing_request(&refreshed, "me"));
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(SkipRules::default());
+        let task = tokio::spawn(schedule(
+            rx,
+            Arc::new(Mutex::new(after)),
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(ManualReviews::default()).1,
+            "me".into(),
+        ));
+        tx.send(update).unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        drop(tx);
+        task.await.unwrap().unwrap();
+        assert!(runs.try_recv().is_err());
     }
 
     /// Manual reviews on, with other authors only listed, and
