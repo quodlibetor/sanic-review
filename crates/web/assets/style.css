@@ -66,6 +66,7 @@
   --top-accent: #6aa3ff;
   --top-held: #e0b65a;
   --top-line: #45433f;
+  --top-sel: #2f4d7a;
   color-scheme: light dark;
   accent-color: var(--accent);
 }
@@ -164,6 +165,7 @@ header.top {
   --held: var(--top-held);
   --drafts: var(--top-fg);
   --line: var(--top-line);
+  --sel: var(--top-sel);
   padding: 0.75rem 1.5rem;
   background: var(--top-bg);
   color: var(--top-fg);
@@ -898,8 +900,9 @@ details.grp[open] > summary .group-h::before {
   text-decoration: underline;
 }
 
-/* The cell clips overflow, so an outside ring would be cut off. */
-.ib > .t a:focus-visible {
+/* The cells clip overflow, so an outside ring would be cut off. */
+.ib > .t a:focus-visible,
+.ib > .m a:focus-visible {
   outline-offset: -2px;
 }
 
