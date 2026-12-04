@@ -73,7 +73,7 @@ expression: "readable(&f, &page.body)"
 </summary>
 <ol reversed>
 <li class="current">
-<a href="/pr/org/repo/7?run=1">run 1</a> at <code>head7</code> · <time> · <span class="ok">succeeded</span>
+<a href="/pr/org/repo/7?run=1">run 1</a> at <code>head7</code> · <time> · <span class="ok">succeeded</span> · <a href="/pr/org/repo/7/runs/1/output">output</a>
 </li>
 </ol>
 </details>
