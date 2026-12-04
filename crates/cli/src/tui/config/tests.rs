@@ -87,7 +87,7 @@ fn shows_every_key_with_defaults_for_the_unset_ones() {
     select(&mut editor, 1, 2);
     insta::assert_snapshot!(draw(&editor).backend());
     // A profile's unset keys show what they inherit.
-    select(&mut editor, 5, 3);
+    select(&mut editor, 6, 3);
     insta::assert_snapshot!("profile", draw(&editor).backend());
 }
 
@@ -261,7 +261,7 @@ fn the_editor_says_what_manual_reviews_its_edits_leave() {
     };
     assert_eq!(editor.manual_reviews(), set);
     // Unset, the profile follows the runner's again.
-    select(&mut editor, 5, 6);
+    select(&mut editor, 6, 6);
     let _ = press(&mut editor, KeyCode::Char('u'));
     assert_eq!(editor.manual_reviews(), ManualReviews::runner(true));
 }
@@ -279,7 +279,7 @@ fn the_footer_offers_k_j_on_profiles_and_entries_after_the_other_keys() {
     };
     // `[profile.ring]`, then its one entry, the row after its keys.
     for row in [0, 15] {
-        select(&mut editor, 5, row);
+        select(&mut editor, 6, row);
         // At 80 columns the keys it showed before come first, and `K/J`
         // is what gives way.
         let line = footer(&editor, 80);
@@ -290,7 +290,7 @@ fn the_footer_offers_k_j_on_profiles_and_entries_after_the_other_keys() {
         let line = footer(&editor, 100);
         assert!(line.contains("^S save  K/J move  ? keys"), "{line}");
     }
-    select(&mut editor, 5, 0);
+    select(&mut editor, 6, 0);
     insta::assert_snapshot!("profile_footer", draw(&editor).backend());
     // Elsewhere, nothing moves.
     select(&mut editor, 3, 0);
@@ -300,7 +300,7 @@ fn the_footer_offers_k_j_on_profiles_and_entries_after_the_other_keys() {
 #[test]
 fn arriving_on_a_profile_says_why_their_order_matters_until_the_next_key() {
     let mut editor = editor(CONFIG);
-    select(&mut editor, 4, 0);
+    select(&mut editor, 5, 0);
     let _ = press(&mut editor, KeyCode::Tab);
     assert_eq!(
         editor.current_row(),
@@ -485,7 +485,7 @@ fn list_items_are_added_edited_moved_and_removed() {
 fn repo_entries_open_switch_kind_and_take_globs() {
     let mut editor = editor(CONFIG);
     // profile.ring's repos, after its name and thirteen keys.
-    select(&mut editor, 5, 15);
+    select(&mut editor, 6, 15);
     let _ = press(&mut editor, KeyCode::Enter);
     assert!(editor.entry.is_some());
     // github → checkout, which needs a path.
@@ -623,7 +623,7 @@ fn tab_completes_paths_as_they_are_typed() {
     std::fs::create_dir_all(dir.path().join("skills/review")).unwrap();
     let mut editor = editor(CONFIG);
     // profile.ring's skills.
-    select(&mut editor, 5, 3);
+    select(&mut editor, 6, 3);
     let _ = press(&mut editor, KeyCode::Char('+'));
     typed(&mut editor, &format!("{}/sk", dir.path().display()));
     let _ = press(&mut editor, KeyCode::Tab);
@@ -669,7 +669,7 @@ fn counts_show_what_the_config_watches_and_each_entrys_share() {
         "repos = [{ github = \"org\" }, { github = \"org/api\", paths = [\"v/**\"] }]",
     );
     let mut editor = editor(&text);
-    select(&mut editor, 5, 15);
+    select(&mut editor, 6, 15);
     let now = SystemTime::UNIX_EPOCH;
     let wanted = editor.want(now);
     insta::assert_snapshot!("counting", draw(&editor).backend());
@@ -814,7 +814,7 @@ fn entry_counts_follow_their_entry_and_skip_ones_not_yet_loaded() {
         "repos = [{ github = \"org\" }, { github = \"else/api\" }]",
     );
     let mut editor = editor(&text);
-    select(&mut editor, 5, 16);
+    select(&mut editor, 6, 16);
     let _ = editor.want(SystemTime::UNIX_EPOCH);
     let covers = |editor: &ConfigEditor, n| {
         editor
@@ -878,7 +878,7 @@ fn entries_on_one_checkout_through_two_remotes_keep_their_own_counts() {
     };
     let path = Path::new("/c/config.toml");
     editor.checked(generation, check::check(&text, path, &ByRemote));
-    select(&mut editor, 5, 16);
+    select(&mut editor, 6, 16);
     let _ = editor.want(SystemTime::UNIX_EPOCH);
     let scope = |n| {
         editor
@@ -933,7 +933,7 @@ fn f_on_repos_suggests_orgs_and_scans_for_checkouts() {
         Query::Orgs,
         Answer::Orgs(vec!["org".into(), "other".into()]),
     );
-    select(&mut editor, 5, 15);
+    select(&mut editor, 6, 15);
     let _ = press(&mut editor, KeyCode::Char('f'));
     let Some(Popup::Suggest(suggest)) = &editor.popup else {
         panic!("no suggestions");
@@ -1067,7 +1067,7 @@ fn the_dropdown_offers_teams_choices_and_what_f_finds() {
     let _ = press(&mut editor, KeyCode::Esc);
 
     // A profile's skills, found once for the dropdown as `f` finds them.
-    select(&mut editor, 5, 3);
+    select(&mut editor, 6, 3);
     let Outcome::Find(Find::Extras { profile, .. }) = press(&mut editor, KeyCode::Char('+')) else {
         panic!("nothing to find");
     };
@@ -1125,7 +1125,7 @@ fn the_dropdown_offers_teams_choices_and_what_f_finds() {
 #[test]
 fn f_on_skills_asks_for_whats_in_the_checkouts_and_adds_what_you_pick() {
     let mut editor = editor(CONFIG);
-    select(&mut editor, 5, 3);
+    select(&mut editor, 6, 3);
     let Outcome::Find(Find::Extras { profile, .. }) = press(&mut editor, KeyCode::Char('f')) else {
         panic!("nothing to find");
     };
@@ -1155,7 +1155,7 @@ fn f_on_skills_asks_for_whats_in_the_checkouts_and_adds_what_you_pick() {
 #[test]
 fn f_on_procedure_offers_the_skills_it_lacks_and_adds_what_you_pick() {
     let mut editor = editor(CONFIG);
-    select(&mut editor, 5, 2);
+    select(&mut editor, 6, 2);
     let Outcome::Find(Find::Extras { profile, .. }) = press(&mut editor, KeyCode::Char('f')) else {
         panic!("nothing to find");
     };
@@ -1192,7 +1192,7 @@ fn finds_land_once_and_only_on_the_popup_that_asked() {
         Answer::Orgs(vec!["ORG".into(), "Other".into()]),
     );
     // A profile's repos: orgs you're in are matched without case.
-    select(&mut editor, 5, 15);
+    select(&mut editor, 6, 15);
     let _ = press(&mut editor, KeyCode::Char('f'));
     let Some(Popup::Suggest(suggest)) = &editor.popup else {
         panic!("no suggestions");
@@ -1224,7 +1224,7 @@ fn finds_land_once_and_only_on_the_popup_that_asked() {
 
     // Skills a closed popup asked for don't land on another profile's.
     let _ = press(&mut editor, KeyCode::Esc);
-    select(&mut editor, 5, 3);
+    select(&mut editor, 6, 3);
     let Outcome::Find(Find::Extras { profile, .. }) = press(&mut editor, KeyCode::Char('f')) else {
         panic!("nothing to find");
     };

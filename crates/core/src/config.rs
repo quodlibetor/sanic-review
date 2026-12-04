@@ -41,6 +41,7 @@ pub const DEFAULT_CLAUDE: &str = "claude";
 pub const DEFAULT_MAX_RUNS: usize = 2;
 pub const DEFAULT_RUN_TIMEOUT: Duration = Duration::from_mins(30);
 pub const DEFAULT_MANUAL_REVIEWS: bool = true;
+pub const DEFAULT_CONFIRM_LOCAL_ACTIONS: bool = true;
 pub const DEFAULT_TOOLS: &[&str] = &["Read", "Grep", "Glob", "Agent", "Skill"];
 /// The Claude Code tools `tools` may name: none runs commands, writes files
 /// or reaches the network itself. Skill and Agent trust what they load: a
@@ -108,6 +109,7 @@ pub struct Config {
     pub review_requests: ReviewRequestSettings,
     pub runner: RunnerSettings,
     pub tui: TuiSettings,
+    pub dashboard: DashboardSettings,
     /// In file order; earlier profiles win ties when matching.
     pub profiles: Vec<Profile>,
 }
@@ -237,6 +239,13 @@ pub struct TuiSettings {
     /// How text fields take keys; `None` leaves it to a guess from the
     /// shell's settings.
     pub keys: Option<Keys>,
+}
+
+#[derive(Debug)]
+pub struct DashboardSettings {
+    /// Whether the dashboard asks before an action that changes only
+    /// sanic-review's own state; see `dashboard.confirm_local_actions`.
+    pub confirm_local_actions: bool,
 }
 
 /// Which editing keys a text field takes.
@@ -690,6 +699,12 @@ impl Config {
             },
             runner,
             tui: TuiSettings { keys: raw.tui.keys },
+            dashboard: DashboardSettings {
+                confirm_local_actions: raw
+                    .dashboard
+                    .confirm_local_actions
+                    .unwrap_or(DEFAULT_CONFIRM_LOCAL_ACTIONS),
+            },
             profiles,
         })
     }
@@ -986,6 +1001,8 @@ struct RawConfig {
     #[serde(default)]
     tui: RawTui,
     #[serde(default)]
+    dashboard: RawDashboard,
+    #[serde(default)]
     profile: IndexMap<String, RawProfile>,
 }
 
@@ -1017,6 +1034,12 @@ struct RawRunner {
 #[serde(deny_unknown_fields)]
 struct RawTui {
     keys: Option<Keys>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDashboard {
+    confirm_local_actions: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1308,6 +1331,19 @@ mod tests {
         let vim = format!("[tui]\nkeys = \"vim\"\n{EXAMPLE}");
         let err = format!("{:#}", parse(&vim).unwrap_err());
         assert!(err.contains("expected `emacs` or `vi`"), "{err}");
+    }
+
+    #[test]
+    fn dashboard_confirm_local_actions_defaults_on() {
+        assert!(parse(EXAMPLE).unwrap().dashboard.confirm_local_actions);
+        let off = format!("[dashboard]\nconfirm_local_actions = false\n{EXAMPLE}");
+        assert!(!parse(&off).unwrap().dashboard.confirm_local_actions);
+        let unknown = format!("[dashboard]\nconfirm = false\n{EXAMPLE}");
+        let err = format!("{:#}", parse(&unknown).unwrap_err());
+        assert!(err.contains("unknown field `confirm`"), "{err}");
+        let text = format!("[dashboard]\nconfirm_local_actions = \"no\"\n{EXAMPLE}");
+        let err = format!("{:#}", parse(&text).unwrap_err());
+        assert!(err.contains("invalid type"), "{err}");
     }
 
     #[test]

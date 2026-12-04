@@ -256,7 +256,7 @@ impl ConfigEditor {
             Table::Profile(name) => Showing::Profile(name),
             Table::ReviewRequests => Showing::ReviewRequests(&teams),
             Table::Poll => Showing::Poll,
-            Table::Github | Table::Runner | Table::Tui => Showing::Other,
+            Table::Github | Table::Runner | Table::Tui | Table::Dashboard => Showing::Other,
         };
         self.plan = Plan::new(watched, showing, now);
         self.wanted = self.plan.queries();

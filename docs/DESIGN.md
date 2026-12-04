@@ -330,6 +330,9 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 [tui]
 # keys = "emacs"                       # or "vi", for text fields; unset, guessed
 
+[dashboard]
+# confirm_local_actions = true         # ask before actions that change only our own state
+
 # When several `repos` entries match a PR, the most specific wins:
 # path-scoped, then repo, then org. Between equally specific ones, the
 # first in the file wins, so order matters; the config editor's K/J
@@ -1365,15 +1368,18 @@ fonttools (run through `uv`, which only this task needs) to
 
   Clear stale (`S`) drops the queued reviews of every stale PR (see Stale
   reviews) at once. It asks first, on a card that says how many, and asks
-  again if more have gone stale by the time you confirm; the card it
-  leaves lists each PR and why. It writes the store directly, as
+  again if more have gone stale by the time you confirm (always as a card,
+  whatever `dashboard.confirm_local_actions` says, so a changed count is
+  seen); the card it leaves lists each PR and why. It writes the store directly, as
   archiving does: none of those runs has started, so `serve` has nothing
   to stop.
 
   Cancel asks first, on its own card, worded by state: a queued run has
   spent nothing, while a running one's agent is killed, its worktree
   removed and its drafts lost. Nothing is posted to GitHub either way, and
-  `r` can review it again later. Cancelling is one-shot: it doesn't stop a
+  `r` can review it again later. With `dashboard.confirm_local_actions`
+  off it's cancelled on the click or `c`, and the page it returns to
+  says which it was. Cancelling is one-shot: it doesn't stop a
   later trigger from reviewing the same head, and a new push always does.
 
   The list rereads itself every few seconds, and a refresh is skipped while
@@ -1579,6 +1585,42 @@ fonttools (run through `uv`, which only this task needs) to
   the index or a PR page, `r`, the Review now link or Agent… opens that
   page's card as a dialog over the page instead, so you keep your place;
   see Security.
+
+  **Skipping the card.** `dashboard.confirm_local_actions` (on unless the
+  config says `false`; also a switch on the Settings page) controls
+  whether the cards for actions that change only sanic-review's own state
+  ask first. Left on, every card is as described here. Off, those cards
+  are skipped: the action runs on the click or key, and the page says
+  afterwards what the card would have said. It follows config reloads
+  like the other keys, and is read on each request, so a page drawn before
+  a switch acts by the setting when the card is fetched. What it skips,
+  and what it leaves:
+
+  - Skipped: Review now (`r`, the Review now link or button, the status
+    strip's Review again and Start it, and Agent… on a PR with no review
+    to revise, which is Review now's start); cancelling a queued or
+    running run (`c` and the queue row's link); Clear stale (`S`); and
+    turning manual reviews off while reviews are held. What each card
+    held that you'd lose is kept. Review now's notice names the PR and
+    says, as its card did, how the failed run ended and its error's first
+    line, who already reviewed it, that a skipped PR stays skipped for
+    automatic reviews, or that it was the held review. Cancel's names the
+    PR and says whether it left the queue or was stopped with its drafts
+    lost; Clear stale's result card, which lists each PR dropped and why,
+    is shown in the dialog; manual reviews off puts the count on its
+    button ("Turn off and start 3 held reviews") and on its result card.
+  - Not changed, in either setting: Agent… and revising a review, whose
+    box for your instruction is the step and whose submit is the action,
+    with no further confirm to skip; Revise one draft and archive or
+    unarchive, which never had a card; ignore by title, an editor whose
+    pattern and profile are input rather than a yes or no; turning manual
+    reviews on, or off with nothing held, a single post already; Review
+    now's information-only cards (a review already on its way, your own
+    PR, nothing to start, a revision with no session to resume); a Review
+    now of a PR with a `.claude` hold, which keeps its warning card
+    because the question is security, not friction; and everything that
+    writes to GitHub: the Submit preview and confirm, the approval pick,
+    and the card that asks before posting against an older head.
 - **Review now.** `r` works on every tracked PR, on the index's rows of
   either list and on its page; the Review now button shows only where
   it would start a review. Pressing it is asking, so it goes by the PR
@@ -1625,7 +1667,12 @@ fonttools (run through `uv`, which only this task needs) to
 
   `y` starts a review only on the first, and revises the review on the
   third, through Agent…'s post. Review now's post decides again, so a
-  stale card is refused unless it would still start a review.
+  stale card is refused unless it would still start a review. With
+  `dashboard.confirm_local_actions` off (see Confirms), the first branch
+  starts on the press instead, unless the PR has a `.claude` hold of any
+  kind, which always shows its card; the form it posts then says it was
+  sent without the card (`direct`), and the post refuses that, saying to
+  open Review now, if a hold has appeared since the card was fetched.
 - **Chat with the reviewer.** A PR page with a review that has an agent
   session ends with a compact card for the run whose drafts it shows, or,
   if that one has no session, the latest that does:
@@ -1795,7 +1842,10 @@ fonttools (run through `uv`, which only this task needs) to
   link. Clicking a draft selects it. `q` closes the help, or else goes back to
   the index. A confirm, page or dialog, takes `y`, and `Esc` or `q`
   cancels; on a result page `Esc` takes its way back. Keys are
-  ignored while you type in a draft; `Esc` leaves it.
+  ignored while you type in a draft; `Esc` leaves it. The help lists `r`,
+  `c` and `S` as asking first only while `dashboard.confirm_local_actions`
+  is on; `r` says it still asks for a PR with `.claude` changes when it's
+  off.
 - **Settings.** A page of settings the dashboard edits, linked from the
   top bar. Edits are written back to the config file, preserving its
   comments and layout, and take effect through the same reload path as a
@@ -1813,7 +1863,18 @@ fonttools (run through `uv`, which only this task needs) to
   holds stay held. A post turning it off checks the count whether or not
   the last reload had it on, since a page can be drawn before a switch
   elsewhere. A config file that doesn't load isn't written: the post is
-  refused, with why.
+  refused, with why. With `dashboard.confirm_local_actions` off, a held
+  count replaces the link to that card with a post button naming it,
+  "Turn off and start 3 held reviews", which carries the same count and
+  re-asks, as a card, in the same case; the result says how many held
+  reviews start.
+
+  A second section, "Confirmations", shows `dashboard.confirm_local_actions`
+  and one post, `POST /settings/confirm-local-actions` (no GET route),
+  to switch it, with the same refusal for a config that doesn't load. It
+  says what the setting skips and what always asks: anything that posts
+  to GitHub, the approval pick, and a review of a PR with `.claude`
+  changes.
 
 ## Terminal UI
 
@@ -2307,6 +2368,31 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   the preview, the settings page's own switch, and submitting a review,
   whose pick and payload checks keep it from posting twice. Without the
   script, every form is a plain post.
+- With `dashboard.confirm_local_actions` off, the cards of some actions
+  that change only sanic-review's own state (see Confirms) are marked
+  `data-direct`, and the page's script posts their form itself, in place
+  of showing the card. It's the same POST the button makes, sent with
+  `fetch` from the dashboard's own page (the same send the in-place forms
+  use, so its redirect is followed as theirs is), so it carries the token
+  field and the browser's own `Origin` and `Sec-Fetch-Site`, and `guard` is
+  unchanged: no GET acts, and a request another site sends has neither.
+  The script acts only on a card it fetched from a confirm route, never on
+  a page's load, and never on a confirm page itself, which ignores the
+  mark, so a link or `window.open` from another site gets the "another
+  site sent you here" page, as before. A key must pass the same held-key
+  and settling checks as for a card, a click acts only once the page has
+  settled (earlier, it opens the card to confirm), a page or tab focused
+  between the press and the answer doesn't act, and one such action is in
+  flight at a time. Framing stays denied and the CSP is unchanged
+  (`connect-src 'self'` already allows the `fetch`). A failure shows the
+  response's message and leaves the page as it is; the notice of a success
+  is stored, as text, in `sessionStorage` only after the response, and
+  shown once on the page it lands on. PR text can't mark a card: the
+  sanitiser strips `data-` attributes, and the mark is read only from the
+  fetched card. A Review now of a PR with a `.claude` hold keeps its card,
+  and the post refuses a direct one if a hold has appeared since (see
+  Review now). Writes to GitHub and the approval pick are untouched: their
+  cards are never marked.
 - An approval is picked, never taken from a URL or preselected, even
   when the agent suggests it. The PR page's verdict form is a post,
   behind the token and origin checks, and sent with Approve it gets a
