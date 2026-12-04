@@ -9,6 +9,7 @@ use axum::{
 const HTMX: &str = include_str!("../assets/htmx.min.js");
 const APP: &str = include_str!("../assets/app.js");
 const STYLE: &str = include_str!("../assets/style.css");
+const SYNTAX: &str = include_str!("../assets/syntax.css");
 const FAVICON: &str = include_str!("../assets/favicon.svg");
 const TWEMOJI: &[u8] = include_bytes!("../assets/twemoji.woff2");
 
@@ -17,7 +18,7 @@ pub async fn asset(Path(file): Path<String>) -> Response {
         "htmx.min.js" => (HTMX.as_bytes(), "text/javascript"),
         "app.js" => (APP.as_bytes(), "text/javascript"),
         "style.css" => (STYLE.as_bytes(), "text/css"),
-        "syntax.css" => (crate::highlight::css().as_bytes(), "text/css"),
+        "syntax.css" => (SYNTAX.as_bytes(), "text/css"),
         "favicon.svg" => (FAVICON.as_bytes(), "image/svg+xml"),
         "twemoji.woff2" => (TWEMOJI, "font/woff2"),
         _ => return StatusCode::NOT_FOUND.into_response(),
@@ -85,5 +86,127 @@ mod tests {
             .collect::<Vec<_>>()
             .join(", ");
         assert_eq!(range, format!("{points};"));
+    }
+
+    /// The hex colour `--name` is set to in `:root`.
+    fn token(name: &str) -> [f64; 3] {
+        let decl = format!("{name}: #");
+        let at = STYLE
+            .find(&decl)
+            .unwrap_or_else(|| panic!("style.css has no {name}"))
+            + decl.len();
+        rgb(&STYLE[at..at + 6])
+    }
+
+    fn rgb(hex: &str) -> [f64; 3] {
+        let channel = |i: usize| f64::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()) / 255.0;
+        [channel(0), channel(2), channel(4)]
+    }
+
+    /// WCAG 2 contrast ratio.
+    fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let luminance = |c: [f64; 3]| {
+            let lin = |v: f64| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+        };
+        let (hi, lo) = (
+            luminance(a).max(luminance(b)),
+            luminance(a).min(luminance(b)),
+        );
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// The text of each `@media (prefers-color-scheme: dark)` block.
+    fn dark_blocks(css: &str) -> Vec<&str> {
+        let head = "@media (prefers-color-scheme: dark)";
+        css.match_indices(head)
+            .map(|(at, _)| {
+                let open = at + css[at..].find('{').unwrap();
+                let mut depth = 0;
+                for (i, c) in css[open..].char_indices() {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return &css[open..=open + i];
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                panic!("unclosed {head} block");
+            })
+            .collect()
+    }
+
+    #[test]
+    fn code_panels_keep_contrast() {
+        let syntax: Vec<(&str, [f64; 3])> = SYNTAX
+            .match_indices('#')
+            .map(|(at, _)| (&SYNTAX[at..at + 7], rgb(&SYNTAX[at + 1..at + 7])))
+            .collect();
+        assert!(syntax.len() >= 5, "syntax.css has too few colours");
+        let mut low = Vec::new();
+        let mut check = |what: &str, fg: [f64; 3], bg: &str, min: f64| {
+            let ratio = contrast(fg, token(bg));
+            if ratio < min {
+                low.push(format!("{what} on {bg}: {ratio:.2} < {min}"));
+            }
+        };
+        let rows = [
+            "--code-bg",
+            "--code-add",
+            "--code-del",
+            "--code-target",
+            "--code-hunk",
+        ];
+        for bg in rows {
+            check("--code-fg", token("--code-fg"), bg, 4.5);
+            for (hex, colour) in &syntax {
+                check(hex, *colour, bg, 4.5);
+            }
+        }
+        for bg in ["--code-bg", "--code-target", "--code-hunk"] {
+            check("--code-ln", token("--code-ln"), bg, 4.5);
+        }
+        check(
+            "--code-hunk-fg",
+            token("--code-hunk-fg"),
+            "--code-hunk",
+            4.5,
+        );
+        for bg in ["--code-add", "--code-add-gutter", "--code-target"] {
+            check("--code-add-ln", token("--code-add-ln"), bg, 4.5);
+        }
+        for bg in ["--code-del", "--code-del-gutter", "--code-target"] {
+            check("--code-del-ln", token("--code-del-ln"), bg, 4.5);
+        }
+        check("--code-marker", token("--code-marker"), "--code-hunk", 4.5);
+        check(
+            "--code-marker",
+            token("--code-marker"),
+            "--code-target",
+            3.0,
+        );
+        assert!(low.is_empty(), "too little contrast:\n{}", low.join("\n"));
+    }
+
+    #[test]
+    fn code_panels_are_the_same_in_both_themes() {
+        for block in dark_blocks(STYLE) {
+            assert!(!block.contains("--code-"), "{block}");
+        }
+        assert!(!SYNTAX.contains("@media"));
+        assert!(
+            !dark_blocks(STYLE).is_empty(),
+            "the dark block went missing"
+        );
     }
 }

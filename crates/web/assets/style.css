@@ -66,6 +66,20 @@
   --top-accent: #6aa3ff;
   --top-held: #e0b65a;
   --top-line: #45433f;
+  --code-bg: #1f1e1c;
+  --code-fg: #e7e4dc;
+  --code-ln: #9a968d;
+  --code-add: #22321f;
+  --code-add-gutter: #2a3d26;
+  --code-add-ln: #a9c79e;
+  --code-del: #3a2422;
+  --code-del-gutter: #472b28;
+  --code-del-ln: #e0a59b;
+  --code-target: #1f2c40;
+  --code-marker: #6aa3ff;
+  --code-hunk: #2a2926;
+  --code-hunk-fg: #9a968d;
+  --code-none: #181715;
   color-scheme: light dark;
   accent-color: var(--accent);
 }
@@ -1364,29 +1378,59 @@ table.diff td {
   white-space: pre-wrap;
 }
 
+table.diff > tbody > tr > td {
+  background: var(--code-bg);
+  color: var(--code-fg);
+}
+
 table.diff .num {
   width: 3rem;
   text-align: right;
-  color: var(--dim);
+  color: var(--code-ln);
   user-select: none;
 }
 
-table.diff .add {
-  background: var(--add);
+table.diff tr.add td {
+  background: var(--code-add);
 }
 
-table.diff .del {
-  background: var(--del);
+table.diff tr.add td.num {
+  background: var(--code-add-gutter);
+  color: var(--code-add-ln);
+}
+
+table.diff tr.del td {
+  background: var(--code-del);
+}
+
+table.diff tr.del td.num {
+  background: var(--code-del-gutter);
+  color: var(--code-del-ln);
 }
 
 table.diff .anchor td.code {
-  box-shadow: inset 3px 0 var(--held);
-  background: var(--mark);
+  box-shadow: inset 3px 0 var(--code-marker);
+  background: var(--code-target);
 }
 
 .sign {
   user-select: none;
   color: var(--dim);
+}
+
+table.d .sign,
+table.diff .sign {
+  color: var(--code-ln);
+}
+
+table.d tr.add .sign,
+table.diff tr.add .sign {
+  color: var(--code-add-ln);
+}
+
+table.d tr.del .sign,
+table.diff tr.del .sign {
+  color: var(--code-del-ln);
 }
 
 fieldset {
@@ -2121,10 +2165,9 @@ p.seen {
   letter-spacing: 0;
 }
 
-/* Its Markdown's code and table heads are raised, as the note itself is,
-   so they take the page's colour instead to stand out from it. */
+/* Its Markdown's inline code and table heads are raised, as the note
+   itself is, so they take the page's colour instead to stand out from it. */
 .dc .pnote .md code,
-.dc .pnote .md pre,
 .dc .pnote .md th {
   background: var(--bg);
 }
@@ -2386,13 +2429,14 @@ table.diff tr.thread-row td {
   white-space: normal;
   padding: var(--space-2) var(--space-7) var(--space-2) 6.8rem;
   background: var(--raise);
+  color: var(--fg);
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
 }
 
 table.diff tr.thread-row.resolved td {
   color: var(--dim);
-  background: none;
+  background: var(--bg);
 }
 
 .thread.chosen {
@@ -2578,6 +2622,11 @@ table.d td {
   vertical-align: top;
 }
 
+table.d > tbody > tr > td {
+  background: var(--code-bg);
+  color: var(--code-fg);
+}
+
 table.d td.c {
   white-space: pre;
 }
@@ -2586,33 +2635,49 @@ table.d td.n {
   width: 1%;
   min-width: 2.5rem;
   text-align: right;
-  color: var(--dim);
+  color: var(--code-ln);
   user-select: none;
   white-space: nowrap;
 }
 
-table.d tr.add td {
-  background: var(--add);
+table.d tr.add td.c {
+  background: var(--code-add);
 }
 
-table.d tr.del td {
-  background: var(--del);
+table.d tr.add td.n {
+  background: var(--code-add-gutter);
+  color: var(--code-add-ln);
+}
+
+table.d tr.del td.c {
+  background: var(--code-del);
+}
+
+table.d tr.del td.n {
+  background: var(--code-del-gutter);
+  color: var(--code-del-ln);
 }
 
 table.d tr.mark td.c {
-  box-shadow: inset 3px 0 var(--held);
-  background: var(--mark);
+  box-shadow: inset 3px 0 var(--code-marker);
+  background: var(--code-target);
 }
 
 table.d tr.hh td {
-  background: var(--select);
-  color: var(--dim);
+  background: var(--code-hunk);
+  color: var(--code-hunk-fg);
   padding: var(--space-2) var(--space-8);
+}
+
+table.d tr.hh .dim {
+  color: var(--code-hunk-fg);
 }
 
 /* A draft or thread under the line it ends on: text, not code, and as
    wide as the file's box however far its lines scroll. */
 table.d tr.inl > td {
+  background: var(--bg);
+  color: var(--fg);
   font-family: var(--font-sans);
   font-size: var(--text-lg);
   white-space: normal;
@@ -2766,23 +2831,31 @@ table.d.split td.c {
   overflow-wrap: anywhere;
 }
 
-table.d td.c.add,
-table.d td.n.add {
-  background: var(--add);
+table.d td.c.add {
+  background: var(--code-add);
 }
 
-table.d td.c.del,
+table.d td.n.add {
+  background: var(--code-add-gutter);
+  color: var(--code-add-ln);
+}
+
+table.d td.c.del {
+  background: var(--code-del);
+}
+
 table.d td.n.del {
-  background: var(--del);
+  background: var(--code-del-gutter);
+  color: var(--code-del-ln);
 }
 
 table.d td.none {
-  background: var(--raise);
+  background: var(--code-none);
 }
 
 table.d td.c.mark {
-  box-shadow: inset 3px 0 var(--held);
-  background: var(--mark);
+  box-shadow: inset 3px 0 var(--code-marker);
+  background: var(--code-target);
 }
 
 .fv-head .layouts a {
@@ -2819,9 +2892,9 @@ button.x {
   padding: 0 var(--space-6);
   margin: var(--space-1) var(--space-1);
   background: none;
-  border: 1px solid var(--line);
+  border: 1px solid var(--code-hunk-fg);
   border-radius: var(--radius-xs);
-  color: var(--accent);
+  color: var(--code-marker);
   cursor: pointer;
 }
 
@@ -2830,7 +2903,12 @@ button.x {
 }
 
 button.x:hover {
-  border-color: var(--accent);
+  border-color: var(--code-marker);
+}
+
+button.x:focus-visible {
+  outline: 2px solid var(--code-marker);
+  outline-offset: 1px;
 }
 
 /* Markdown, as GitHub renders it, compact in cards. Wide tables and code
@@ -2916,16 +2994,33 @@ button.x:hover {
   white-space: pre;
   overflow-wrap: normal;
   overflow-x: auto;
-  background: var(--raise);
-  border: 1px solid var(--line-soft);
+  background: var(--code-bg);
+  color: var(--code-fg);
+  border: 1px solid var(--code-bg);
   border-radius: var(--radius-sm);
   padding: 0.45rem var(--space-9);
   font-size: var(--text-sm);
 }
 
-.md pre code {
+.md pre code,
+.dc .pnote .md pre code {
   background: none;
   padding: 0;
+}
+
+/* The panel is close to the dark ground, so it gets an edge there. */
+@media (prefers-color-scheme: dark) {
+  .md pre {
+    border-color: var(--line);
+  }
+}
+
+table.d ::selection,
+table.diff ::selection,
+.md pre::selection,
+.md pre ::selection {
+  background: #c9dbfb;
+  color: #1d1c1a;
 }
 
 .md table {
