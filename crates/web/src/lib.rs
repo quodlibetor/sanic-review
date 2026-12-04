@@ -290,6 +290,14 @@ impl Dashboard {
                 post(submit::submit),
             )
             .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/accept-all",
+                post(pr::accept_all),
+            )
+            .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/accept-all/undo",
+                post(pr::undo_accept_all),
+            )
+            .route(
                 "/pr/{owner}/{name}/{number}/runs/{run}/strip",
                 get(strip::poll),
             )

@@ -163,7 +163,8 @@ older ones are hidden and lets you widen the window.
 
 **Drafts.** A PR page shows the latest review's summary and comments, each
 with the diff lines around it. Click a draft (or press `e`) to edit it; `y`
-accepts, `n` rejects, `u` undoes. Pick a verdict, preview exactly what will
+accepts, `n` rejects, `u` undoes, and `Y` accepts every pending draft at once
+(Undo puts them back; nothing is posted). Pick a verdict, preview exactly what will
 be sent, and confirm. Drafts on lines that aren't in the diff go into the
 review body instead of being dropped.
 
