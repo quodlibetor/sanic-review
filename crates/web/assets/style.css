@@ -1424,11 +1424,13 @@ table.diff .sign {
 }
 
 table.d tr.add .sign,
+table.d td.c.add .sign,
 table.diff tr.add .sign {
   color: var(--code-add-ln);
 }
 
 table.d tr.del .sign,
+table.d td.c.del .sign,
 table.diff tr.del .sign {
   color: var(--code-del-ln);
 }
