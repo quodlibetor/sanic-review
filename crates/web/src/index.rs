@@ -212,6 +212,16 @@ pub fn owed_reviews(app: &App) -> Result<(Vec<OwedReview>, Vec<OwedReview>)> {
         .partition(|pr| !skips.unlisted(&pr.profile, &pr.author)))
 }
 
+/// Whether nothing is queued for `pr` because `manual` only lists its
+/// author's PRs, and nothing is on its way or says to skip it.
+pub fn not_queued(pr: &OwedReview, overview: &Overview) -> bool {
+    pr.listed(&overview.manual)
+        && !pr.archived
+        && matches!(pr.latest_status(), None | Some("superseded"))
+        && !overview.skipped.contains_key(&pr.key)
+        && !overview.waiting.contains_key(&pr.key)
+}
+
 /// An owed review's status, as the TUI's status column words it, and the
 /// CSS class it's shown with.
 pub fn owed_status(pr: &OwedReview, overview: &Overview) -> (String, &'static str) {
@@ -222,6 +232,7 @@ pub fn owed_status(pr: &OwedReview, overview: &Overview) -> (String, &'static st
         _ if pr.archived => ("archived".into(), "dim"),
         _ if let Some(skip) = overview.skipped.get(&pr.key) => (skip.status(), "dim"),
         (Some(left), _) => (format!("waiting {}", countdown(left.as_secs())), "dim"),
+        _ if not_queued(pr, overview) => ("not queued".into(), "dim"),
         (None, None) => ("waiting".into(), "dim"),
         (None, Some("queued")) if pr.held(&overview.manual) => ("held".into(), "held"),
         (None, Some("queued")) => ("queued".into(), "held"),
@@ -409,6 +420,10 @@ pub enum OwedGroup {
     /// A review is on its way: waiting out the quiet period, queued or
     /// running.
     InFlight,
+    /// Nothing is queued: its author isn't in `auto_review_authors` and
+    /// `other_authors` is `list`, so it's only listed until you start a
+    /// review. It asks nothing of you until then.
+    NotQueued,
     /// Nothing to do now: skipped, archived, or reviewed with nothing left.
     Quiet,
 }
@@ -419,6 +434,7 @@ impl OwedGroup {
         match self {
             Self::NeedsYou => "needs-you",
             Self::InFlight => "in-flight",
+            Self::NotQueued => "not-queued",
             Self::Quiet => "nothing-to-do",
         }
     }
@@ -438,6 +454,8 @@ impl OwedGroup {
             Self::NeedsYou
         } else if overview.skipped.contains_key(&pr.key) {
             Self::Quiet
+        } else if not_queued(pr, overview) {
+            Self::NotQueued
         } else if matches!(status, None | Some("queued" | "running"))
             || overview.waiting.contains_key(&pr.key)
         {
@@ -684,9 +702,10 @@ fn owed_list(
         prs.sort_by_key(|pr| !overview.unseen.contains(&pr.key));
         (prs, listed.iter().filter(|l| l.group == group).count())
     };
-    let (need, flight, quiet) = (
+    let (need, flight, unqueued, quiet) = (
         group(OwedGroup::NeedsYou),
         group(OwedGroup::InFlight),
+        group(OwedGroup::NotQueued),
         group(OwedGroup::Quiet),
     );
     let archived = overview.owed.iter().filter(|pr| pr.archived).count();
@@ -714,6 +733,13 @@ fn owed_list(
                     span.dim { " — nothing to do; it shows up above when drafted" }
                 }
                 @for pr in &flight.0 { (owed_row(app, pr, overview, &back)) }
+            }
+            @if !unqueued.0.is_empty() {
+                div.group-h {
+                    "NOT QUEUED · " (count(unqueued.0.len(), unqueued.1))
+                    span.dim { " — nothing is queued; r reviews one" }
+                }
+                @for pr in &unqueued.0 { (owed_row(app, pr, overview, &back)) }
             }
             @if !quiet.0.is_empty() {
                 details.grp.quiet #owed-quiet {
@@ -878,6 +904,7 @@ fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Mark
         no_update: pr.latest_run.as_ref().is_some_and(|run| run.no_update),
         skip: overview.skipped.get(&pr.key),
         waiting: waiting.as_deref(),
+        not_queued: not_queued(pr, overview).then_some(pr.author.as_str()),
         manual_reviews: pr.held(&overview.manual),
         claude_hold: pr.claude_hold.as_ref(),
         now: app.clock.now(),
@@ -932,6 +959,7 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
         no_update: false,
         skip: None,
         waiting: None,
+        not_queued: None,
         manual_reviews: run.is_some_and(|run| overview.manual.holds(&run.profile, &app.me)),
         claude_hold: None,
         now: app.clock.now(),
@@ -1186,9 +1214,17 @@ mod tests {
     #[test]
     fn every_group_is_a_status_its_list_has() {
         // A match, so a new group fails to build until it has a status.
-        for group in [OwedGroup::NeedsYou, OwedGroup::InFlight, OwedGroup::Quiet] {
+        for group in [
+            OwedGroup::NeedsYou,
+            OwedGroup::InFlight,
+            OwedGroup::NotQueued,
+            OwedGroup::Quiet,
+        ] {
             match group {
-                OwedGroup::NeedsYou | OwedGroup::InFlight | OwedGroup::Quiet => {
+                OwedGroup::NeedsYou
+                | OwedGroup::InFlight
+                | OwedGroup::NotQueued
+                | OwedGroup::Quiet => {
                     assert!(filter::OWED_STATUSES.contains(&group.status()));
                 }
             }

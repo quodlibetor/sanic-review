@@ -81,6 +81,9 @@ pub struct OwedReview {
     pub claude_hold: Option<ClaudeHold>,
     /// The runs of its current head.
     pub head_runs: HeadRuns,
+    /// You've started a review of it by hand, of any head and whatever
+    /// came of it: it's no longer list-only; see [`ManualReviews::lists`].
+    pub hand_started: bool,
 }
 
 impl OwedReview {
@@ -102,6 +105,13 @@ impl OwedReview {
                 && run.kind == RunKind::Review
                 && (manual.holds(&run.profile, &self.author) || self.claude_hold.is_some())
         })
+    }
+
+    /// Whether nothing is queued for it: `manual` lists it by its profile
+    /// and author, and you haven't started a review of it by hand.
+    #[must_use]
+    pub fn listed(&self, manual: &ManualReviews) -> bool {
+        !self.hand_started && manual.lists(&self.profile, &self.author)
     }
 
     /// Whether its latest run succeeded on a head the PR has since moved
@@ -156,6 +166,7 @@ impl OwedReview {
             behind: self.behind(),
             waiting,
             revision_failed: self.revision_failed(),
+            listed: self.listed(manual),
         })
     }
 }
@@ -326,7 +337,10 @@ impl Store {
                     coalesce((SELECT v.session_id IS NOT NULL FROM runs v
                               WHERE v.repo = p.repo AND v.number = p.number
                                 AND v.head_sha = p.head_sha AND v.status = 'succeeded'
-                              ORDER BY v.queued_at DESC, v.id DESC LIMIT 1), 0)
+                              ORDER BY v.queued_at DESC, v.id DESC LIMIT 1), 0),
+                    EXISTS (SELECT 1 FROM runs b
+                            WHERE b.repo = p.repo AND b.number = p.number
+                              AND b.kind = '{review}' AND b.hand_started)
              FROM prs p
              LEFT JOIN runs latest ON latest.id = (
                  SELECT id FROM runs r
@@ -334,7 +348,8 @@ impl Store {
                  ORDER BY r.queued_at DESC, r.id DESC LIMIT 1)
              WHERE {OWED} AND (?3 IS NULL OR (p.repo = ?3 AND p.number = ?4))
              ORDER BY p.repo, p.number",
-            pending = pending_drafts()
+            pending = pending_drafts(),
+            review = RunKind::Review.as_str()
         ))?;
         let only_repo = only.map(|key| key.repo.to_string());
         let mut owed = stmt
@@ -377,6 +392,7 @@ impl Store {
                             reviewed: row.get(16)?,
                             revisable: row.get(18)?,
                         },
+                        hand_started: row.get(19)?,
                     })
                 },
             )?
@@ -786,6 +802,7 @@ mod tests {
                 pending_drafts: 0,
                 claude_hold: None,
                 head_runs: HeadRuns::default(),
+                hand_started: false,
             }]
         );
 

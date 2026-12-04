@@ -8,6 +8,8 @@ use sanic_core::config::{
     DEFAULT_UPDATED_WITHIN_DAYS, Effort, SAFE_TOOLS,
 };
 
+use sanic_core::manual::OtherAuthors;
+
 use super::Table;
 
 /// What a key holds.
@@ -187,6 +189,13 @@ pub const RUNNER: &[Field] = &[
         "logins and `org/team`s whose PRs are reviewed without waiting for you",
     ),
     Field::new(
+        "other_authors",
+        Kind::Text,
+        Fallback::Value(|| OtherAuthors::default().name().into()),
+        "`hold` queues others' PRs, held; `list` only lists them, to start by hand",
+    )
+    .choices(OtherAuthors::NAMES),
+    Field::new(
         "tools",
         Kind::List,
         Fallback::Value(|| format!("{DEFAULT_TOOLS:?}")),
@@ -257,6 +266,13 @@ pub const PROFILE: &[Field] = &[
         Fallback::Nothing,
         "added to `runner.auto_review_authors` for this profile's PRs",
     ),
+    Field::new(
+        "other_authors",
+        Kind::Text,
+        Fallback::Inherits(Table::Runner, "other_authors"),
+        "overrides `runner.other_authors` for this profile's PRs",
+    )
+    .choices(OtherAuthors::NAMES),
     Field::new(
         "skip_titles",
         Kind::List,

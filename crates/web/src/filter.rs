@@ -77,6 +77,7 @@ impl Facet {
 pub const STATUSES: &[(&str, &str)] = &[
     ("needs-you", "Needs you"),
     ("in-flight", "In flight"),
+    ("not-queued", "Not queued"),
     ("nothing-to-do", "Nothing to do now"),
     ("ready", "Ready"),
     ("waiting", "Waiting on reviewers"),
@@ -85,7 +86,13 @@ pub const STATUSES: &[(&str, &str)] = &[
 
 /// The [`STATUSES`] the reviews you owe have; an archived one is both
 /// archived and nothing to do.
-pub const OWED_STATUSES: &[&str] = &["needs-you", "in-flight", "nothing-to-do", "archived"];
+pub const OWED_STATUSES: &[&str] = &[
+    "needs-you",
+    "in-flight",
+    "not-queued",
+    "nothing-to-do",
+    "archived",
+];
 
 /// The [`STATUSES`] your PRs have.
 pub const MY_STATUSES: &[&str] = &["needs-you", "ready", "waiting", "archived"];

@@ -25,7 +25,7 @@ use color_eyre::eyre::Result;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sanic_core::{
     config::{DEFAULT_MANUAL_REVIEWS, Keys, contract_path},
-    manual::{AutoAuthors, ManualReviews},
+    manual::{AutoAuthors, ManualReviews, OtherAuthors},
 };
 
 pub use self::check::{Checked, Checker};
@@ -634,6 +634,16 @@ impl ConfigEditor {
                 _ => None,
             }
         };
+        // A value that isn't `hold` or `list` doesn't load, so it lists nothing.
+        let other = |table: Table| {
+            let key = Key::new(table, "other_authors")?;
+            match self.doc.scalar(&key) {
+                Setting::Set(Scalar::Text(text)) => OtherAuthors::ALL
+                    .into_iter()
+                    .find(|other| other.name() == text),
+                _ => None,
+            }
+        };
         let profiles = self.doc.profiles();
         ManualReviews {
             runner: set(Table::Runner).unwrap_or(DEFAULT_MANUAL_REVIEWS),
@@ -647,6 +657,11 @@ impl ConfigEditor {
                 .filter_map(|name| Some((name.clone(), auto(Table::Profile(name.clone()))?)))
                 .collect(),
             members: std::sync::Arc::default(),
+            other_authors: other(Table::Runner).unwrap_or_default(),
+            other_overrides: profiles
+                .iter()
+                .filter_map(|name| Some((name.clone(), other(Table::Profile(name.clone()))?)))
+                .collect(),
         }
     }
 

@@ -16,7 +16,7 @@ use std::{
 use common::{key, remote};
 use sanic_core::{
     config::{Effort, RunnerSettings},
-    manual::AutoAuthors,
+    manual::{AutoAuthors, OtherAuthors},
     run::{
         BaselineDraft, DraftRevision, PrContext, QueuedRun, ReviewRequest, ReviewResult,
         ReviewTrigger, Revision, Verdict,
@@ -101,6 +101,7 @@ fn setup(script_body: &str, output: &str, timeout: Duration) -> Setup {
         read_paths: vec![],
         manual_reviews: false,
         auto_review_authors: AutoAuthors::default(),
+        other_authors: OtherAuthors::default(),
     };
     let runner = ReviewRunner::new(data.path());
     let git_url = remote.root.path().to_string_lossy().into_owned();

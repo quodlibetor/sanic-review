@@ -83,6 +83,53 @@ longer does are held again unless already running. The log says "review
 not held" for a run it let through, and the dashboard's Settings page
 lists the entries, with each team's member count or "members unknown".
 
+`runner.other_authors` (`"hold"`, the default, or `"list"`; a profile's own
+overrides it for its PRs, as `manual_reviews` does) says what manual reviews
+do with a review request from an author `auto_review_authors` doesn't let
+through. `"hold"` queues and holds it, as above. `"list"` queues nothing:
+the PR is **list-only**, shown under reviews you owe as not queued, and
+Review now, `r` or `sanic-review review` starts a review of it. It refines a
+hold, so it has no effect where manual reviews are off for the profile:
+nothing is held there, so every review runs. A review is list-only when
+manual reviews hold its profile, the profile's `other_authors` is `"list"`,
+`auto_review_authors` (the runner's and the profile's) doesn't let its author
+through, and you haven't started a review of the PR by hand. The third
+needs a known answer: every team those lists name must have members
+recorded. Until a team's members are first fetched, a request is queued and
+held as under `"hold"` rather than dropped, since the author may be on it,
+so a restart can't lose a team member's request. A team that's gone or that
+the token can't see is recorded with no members, which is known and lets
+nobody through; a lookup that fails otherwise, with no last known members,
+leaves the answer unknown. A review you started by hand (any status, any
+head) makes the PR an ordinary one from then on: later review triggers on it
+(a push, ready for review, a new request) are queued and held, as under
+`"hold"`, never run automatically. A hand start is consent to spend tokens
+on one review, not standing consent, and the held run puts the PR under
+Needs you, so you see that one you engaged with has moved. Reviews made only
+on GitHub don't count as started by hand. `reply` and `respond` runs aren't
+reviews, and are unaffected. Where the rule sits among the skips is under
+Triggers.
+
+The setting is decided live, by the `hold` task as it is for the hold
+itself. When a change makes a PR list-only that wasn't (`other_authors`
+switched to `"list"`, an author dropped from `auto_review_authors`, or a
+team's members becoming known and excluding the author), every queued,
+not started, automatic review of it is superseded, judged by the profile and
+author the run was queued under, not the PR's now. Hand-started runs, held
+reviews of PRs you've started a review of by hand, and running reviews are
+left alone. Each is logged on the PR ("queued review superseded: <author>
+isn't in auto_review_authors (other_authors = "list")"), then one line with the
+count ("dropped N held reviews: other_authors = "list""). `serve`'s startup
+does the same in `resume_queued`, so a config edited while it was down
+applies; a team's members aren't known yet then, so a run that depends on a
+team stays held until the first fetch, which is itself such a change.
+Switching back to `"hold"`, or turning manual reviews off, queues nothing by
+itself: dropped runs stay `superseded`, and a list-only PR stays without a
+run until its next review trigger, or the first refresh after the next
+`serve` restart, which queues it (held, or running if manual reviews are
+off). Review now starts one at any time. Releasing held reviews on a switch
+is unchanged: it starts only runs that exist and are held.
+
 With `runner.manual_reviews` off and
 some profiles holding theirs, the status bar and the top bar say "manual
 reviews: <profiles>", naming them in file order.
@@ -277,6 +324,7 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # effort = "medium"                    # claude --effort; see Effort below
 # manual_reviews = true                # hold queued reviews until you start them
 # auto_review_authors = ["alice", "my-org/backend"]  # never held: logins, org/team
+# other_authors = "hold"               # or "list": others' PRs aren't queued, only listed
 # tools = ["Read", "Grep", "Glob"]   # narrower than the default; see Tools
 
 [tui]
@@ -298,6 +346,7 @@ skip_titles = ["wip*"]                 # added to review_requests.skip_titles
 # skip_drafts = false                  # overrides review_requests.skip_drafts
 # manual_reviews = false               # overrides runner.manual_reviews
 # auto_review_authors = ["bob"]        # added to runner.auto_review_authors
+# other_authors = "list"               # overrides runner.other_authors
 repos = [{ github = "my-org" }]
 
 [profile.ring]
@@ -462,8 +511,10 @@ Rules:
   its profile or the PR's changes already reach `.claude` (see The
   `.claude` hold), isn't debounced: there's nothing to wait for, so it's
   queued, held, at once, and the strip and Review now show it held, to
-  start by hand. A head not checked for `.claude` yet is debounced as
-  usual, since its check may find nothing.
+  start by hand. A review of a list-only PR (see `other_authors` under
+  Process model) isn't debounced either: it queues nothing, so the PR
+  never shows as waiting. A head not checked for `.claude` yet is
+  debounced as usual, since its check may find nothing.
   Any trigger except `approved` counts as an event. When a newer review
   trigger replaces a pending one, the review runs at the newer head and
   stays full if either trigger asked for a full review; the same goes
@@ -530,6 +581,28 @@ Rules:
   in lists the PR again at once, and the next trigger reviews it.
   There's no pattern for every bot: GitHub gives app logins without
   `[bot]`, so a glob can't tell them from people's.
+  List-only isn't a skip: it's checked after the skips and the stale check,
+  and the PR stays listed, unfolded (see List-only below).
+- **List-only.** When a review comes due and the skips and the stale
+  check let it through, the PR's `other_authors` is checked next, before
+  idempotency and before a run is queued. A review of a list-only PR
+  (manual reviews hold its profile, `other_authors` is `"list"`,
+  `auto_review_authors` doesn't let its author through, and you haven't
+  started a review of it by hand; see Process model) queues no run: it's
+  logged on the PR at info, "review not queued: <author> isn't in
+  `auto_review_authors` (`other_authors` = "list"); start it with r,
+  Review now or sanic-review review", and the PR is listed as not queued.
+  The order is: the skips as above, the stale check, list-only,
+  idempotency, then holding a queued run (manual reviews, then the
+  `.claude` hold). The recency window (`updated_within_days`) only decides
+  what's polled and listed, as before: a list-only PR outside it isn't
+  listed. Because a list-only PR has no queued run, its head isn't checked
+  for `.claude` until Review now queues one; from there the hand-start path
+  applies unchanged, so the check runs and the warning and refusal show if
+  the head reaches `.claude`. The `.claude` hold isn't weakened: nothing
+  starts a review without going through it. After you start a review of
+  the PR by hand it's no longer list-only, and its later review triggers
+  are queued and held, not run (see `other_authors` under Process model).
 - **Stale reviews.** A queued review is dropped (marked `superseded`) once
   its PR no longer needs one, as last polled:
   - a refresh found it closed or merged. Falling out of the recency window
@@ -1121,10 +1194,18 @@ fonttools (run through `uv`, which only this task needs) to
     yet posted, every draft rejected with no review of yours on that
     commit, a review you haven't looked at, comments to answer, or a run
     that failed, crashed or is held by manual reviews), **In flight**
-    (waiting out the quiet period, queued or running) and **Nothing to do
-    now**, folded (skipped, archived, posted, or reviewed with nothing
-    left). Drafts count from the latest review or regeneration that
-    succeeded, the one the PR page shows;
+    (waiting out the quiet period, queued or running), **Not queued**
+    (list-only PRs; see `other_authors` under Process model) and **Nothing
+    to do now**, folded (skipped, archived, posted, or reviewed with
+    nothing left). Not queued is shown unfolded, between In flight and
+    Nothing to do now, and isn't Needs you: it asks nothing of you until
+    you want it. Its rows lead with `not queued`, whose popover says
+    "Nothing is queued: <author> isn't in `auto_review_authors`. Review
+    now starts a review." A listed PR with a Needs-you signal (an unseen
+    review, drafts, unanswered comments) is still Needs you, and a skipped
+    or archived one stays under Nothing to do now. Drafts count from the
+    latest review or regeneration that succeeded, the one the PR page
+    shows;
   - your PRs: **Needs you** (comments to answer, changes requested,
     drafts to decide on or post, or an approval held up by failing CI or
     conflicts), **Ready** (mergeable, or approved and waiting only on CI
@@ -1203,7 +1284,8 @@ fonttools (run through `uv`, which only this task needs) to
     but a few.
   - A pick filters only the list that can have it: Author only the
     reviews you owe, since your PRs are all yours, and a status only the
-    list with that group (In flight and Nothing to do now are reviews
+    list with that group (In flight, Not queued, which the filter
+    writes `not-queued`, and Nothing to do now are reviews
     you owe; Ready and Waiting on reviewers are yours; Needs you and
     Archived are both, an archived review you owe being nothing to do
     as well). A list a facet's picks don't apply to isn't filtered by
@@ -1505,11 +1587,14 @@ fonttools (run through `uv`, which only this task needs) to
   the same, goes by the PR's state (`sanic_core::start::ReviewNow`):
   - a review you owe whose latest run failed or crashed, was cancelled,
     is held, or that's skipped or archived, or that has moved past its
-    latest review, or that nothing has reviewed: asks to start a review
+    latest review, or that nothing has reviewed, or that's list-only
+    and has no run, or only a superseded one: asks to start a review
     ("Rerun this review?", "Review the new head?", "Review this PR
     now?" and so on), saying what it costs. Held covers both manual
     reviews and the `.claude` hold, whose card says which, a skipped
-    PR's included, and a PR with
+    PR's included. A list-only PR's card says "Nothing is queued: <author>
+    isn't in `auto_review_authors`. Review now starts a review.", and the
+    review it starts marks the PR as started by hand. A PR with
     a `.claude` hold shows its warning on every branch of the card, the
     TUI's as a red line;
   - a review already on its way, waiting out the quiet period, queued
@@ -1717,7 +1802,9 @@ fonttools (run through `uv`, which only this task needs) to
   hand edit. Each is a post behind the token and origin checks. For now
   it has manual reviews: `runner.manual_reviews` on or off, how many
   reviews it holds, and the profiles that set their own, each with its
-  value, which the page doesn't switch. Turning it on is one post.
+  value, which the page doesn't switch, and `other_authors`, for the
+  runner and for each profile that sets its own, read-only too: it's
+  edited in the config editor. Turning it on is one post.
   Turning it off while reviews are held goes through a confirm card, "N
   held reviews will start. Continue?", whose post carries that count; a
   post told of fewer than are held by then shows the card again with the
@@ -1763,7 +1850,8 @@ fonttools (run through `uv`, which only this task needs) to
     out the quiet period shows `waiting` with a countdown to when it's
     queued; the scheduler shares those due times with the TUI in memory.
     `waiting` without a countdown means no run and no known due time.
-    A PR that isn't reviewed automatically shows why instead: `archived`,
+    A list-only PR shows `not queued`, dim and with no countdown, in
+    place of `waiting`; its `r` card says what the dashboard's does. A PR that isn't reviewed automatically shows why instead: `archived`,
     `skipped: draft`, `reviewed by you, alice` (you first, then others,
     two names at most and `+N` for the rest) or `skipped: title`.
     `sanic_core::skip::SkipRules::decide` makes that decision and

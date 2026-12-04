@@ -27,7 +27,9 @@ Nothing is posted until you click.
   spends your GitHub rate limit. So out of the box it holds every review
   until you start it (manual reviews); turn that off, with `m` in the TUI or
   the dashboard's settings, once you'd rather it just reviewed, or set it
-  per profile in the config editor.
+  per profile in the config editor. With `auto_review_authors` set,
+  `other_authors = "list"` goes further: requests from anyone else aren't
+  queued at all, just listed as not queued, and Review now starts one.
 - **It only drafts reviews of other people's PRs, for now.** Replies in
   threads you're in, and comments on your own PRs, show up as things to
   answer, but it doesn't draft answers or fixes for them yet.
@@ -261,6 +263,7 @@ when it edits it. A minimal one:
 [runner]
 manual_reviews = false            # run queued reviews by themselves; on unless set
 # auto_review_authors = ["alice", "your-org/backend"]  # or hold all but these
+# other_authors = "list"          # don't queue the rest, only list them; "hold" unless set
 
 [review_requests]
 skip_titles = ["build(deps)*"]    # never auto-review these
@@ -277,6 +280,7 @@ skills = []                       # directories of SKILL.md skills
 model = "auto"                    # your claude default; or name a model
 # manual_reviews = true           # overrides [runner]'s, for this profile's PRs
 # auto_review_authors = ["bob"]   # added to [runner]'s, for this profile's PRs
+# other_authors = "hold"          # overrides [runner]'s, for this profile's PRs
 repos = [
   { github = "your-org" },
   { repo = "~/src/your-repo", paths = ["/backend/**"] },

@@ -7,11 +7,39 @@ use std::{
 };
 
 use color_eyre::eyre::{Result, bail};
+use serde::Deserialize;
 
 use crate::pr::{TeamRef, without_bot_suffix};
 
 /// Each team's members as last fetched, as lowercase logins.
 pub type TeamMembers = HashMap<TeamRef, HashSet<String>>;
+
+/// What manual reviews do with a review request from an author
+/// `auto_review_authors` doesn't let through.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OtherAuthors {
+    /// Queue it and hold it until you start it.
+    #[default]
+    Hold,
+    /// Queue nothing: the PR is only listed, until you start a review.
+    List,
+}
+
+impl OtherAuthors {
+    pub const ALL: [Self; 2] = [Self::Hold, Self::List];
+    /// [`OtherAuthors::ALL`]'s names, in order.
+    pub const NAMES: &[&str] = &["hold", "list"];
+
+    /// As the config writes it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hold => "hold",
+            Self::List => "list",
+        }
+    }
+}
 
 /// An `auto_review_authors` list: logins, and teams as `org/slug`, whose
 /// PRs manual reviews don't hold.
@@ -70,14 +98,21 @@ impl AutoAuthors {
                 .iter()
                 .any(|team| members.get(team).is_some_and(|m| m.contains(author)))
     }
+
+    /// Whether every team has members recorded, so [`Self::lets_through`]'s
+    /// no is final.
+    fn teams_known(&self, members: &TeamMembers) -> bool {
+        self.teams.iter().all(|team| members.contains_key(team))
+    }
 }
 
 /// `runner.manual_reviews` and each profile's own `manual_reviews`, cheap
 /// to clone and share with the scheduler, the worker, the TUI and the
 /// dashboard. A profile's own wins either way; PRs of other profiles, and
 /// of any the config no longer has, follow `runner.manual_reviews`. A PR
-/// whose author `auto_review_authors` lets through is never held. The
-/// default holds nothing.
+/// whose author `auto_review_authors` lets through is never held. A held
+/// profile's `other_authors` may also say its other authors' PRs aren't
+/// queued at all; see [`ManualReviews::lists`]. The default holds nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ManualReviews {
     /// `runner.manual_reviews`.
@@ -89,8 +124,14 @@ pub struct ManualReviews {
     /// The profiles with their own `auto_review_authors`, added to the
     /// runner's for their PRs.
     pub profile_auto: Vec<(String, AutoAuthors)>,
-    /// The members of the teams the lists name, as last fetched.
+    /// The members of the teams the lists name, as last fetched. A team
+    /// the lookup found gone, or the token can't see, is there with no
+    /// members; one never fetched isn't there.
     pub members: Arc<TeamMembers>,
+    /// `runner.other_authors`.
+    pub other_authors: OtherAuthors,
+    /// The profiles that set their own `other_authors`, in file order.
+    pub other_overrides: Vec<(String, OtherAuthors)>,
 }
 
 impl ManualReviews {
@@ -108,6 +149,61 @@ impl ManualReviews {
     #[must_use]
     pub fn holds(&self, profile: &str, author: &str) -> bool {
         self.holds_profile(profile) && !self.auto_reviews(profile, author)
+    }
+
+    /// Whether a review of a PR by `author`, matched to `profile`, queues
+    /// nothing: `profile` holds its reviews, its `other_authors` is `list`,
+    /// and `auto_review_authors` doesn't let `author` through, which is
+    /// known only once every team it names has members. A team not fetched
+    /// yet leaves it unknown, and the review is queued and held.
+    ///
+    /// A PR you've started a review of by hand isn't list-only; that's the
+    /// store's to say.
+    #[must_use]
+    pub fn lists(&self, profile: &str, author: &str) -> bool {
+        if !self.holds_profile(profile) || self.other_authors_of(profile) != OtherAuthors::List {
+            return false;
+        }
+        let author = author.to_ascii_lowercase();
+        let own = self
+            .profile_auto
+            .iter()
+            .find(|(name, _)| name == profile)
+            .map(|(_, auto)| auto);
+        let lists = || std::iter::once(&self.auto).chain(own);
+        lists().all(|auto| auto.teams_known(&self.members))
+            && !lists().any(|auto| auto.lets_through(&author, &self.members))
+    }
+
+    /// `profile`'s own `other_authors`, else `runner.other_authors`.
+    #[must_use]
+    pub fn other_authors_of(&self, profile: &str) -> OtherAuthors {
+        self.other_overrides
+            .iter()
+            .find(|(name, _)| name == profile)
+            .map_or(self.other_authors, |&(_, other)| other)
+    }
+
+    /// Whether some profile could list PRs without queueing them.
+    #[must_use]
+    pub fn lists_any(&self) -> bool {
+        let named = self
+            .overrides
+            .iter()
+            .map(|(name, _)| name)
+            .chain(self.other_overrides.iter().map(|(name, _)| name));
+        (self.runner && self.other_authors == OtherAuthors::List)
+            || named.into_iter().any(|name| {
+                self.holds_profile(name) && self.other_authors_of(name) == OtherAuthors::List
+            })
+    }
+
+    /// Whether going from `self` to `after` may make some queued review's
+    /// PR list-only that wasn't: `after` lists, and something that decides
+    /// it changed.
+    #[must_use]
+    pub fn lists_any_new(&self, after: &Self) -> bool {
+        after.lists_any() && self != after
     }
 
     /// Whether `profile` holds its PRs' queued reviews, but those of
@@ -260,6 +356,98 @@ mod tests {
         assert!(!m.releases_any(&m.clone()));
         // It only lifts a hold.
         assert!(!ManualReviews::runner(false).holds("default", "dave"));
+    }
+
+    fn listing(auto: AutoAuthors) -> ManualReviews {
+        ManualReviews {
+            auto,
+            other_authors: OtherAuthors::List,
+            ..ManualReviews::runner(true)
+        }
+    }
+
+    #[test]
+    fn list_only_covers_what_auto_review_authors_doesnt_let_through_and_knows_it() {
+        let team = TeamRef::new("org", "backend");
+        let m = listing(auto(&["alice", "org/backend"]));
+        // The team isn't fetched: whether bob's on it is unknown.
+        assert!(!m.lists("p", "bob"));
+        assert!(!m.lists("p", "alice"));
+        let members = |logins: &[&str]| {
+            Arc::new(HashMap::from([(
+                team.clone(),
+                logins.iter().map(|&l| l.to_owned()).collect(),
+            )]))
+        };
+        let known = m.clone().with_members(members(&["carol"]));
+        assert!(known.lists("p", "bob"));
+        assert!(!known.lists("p", "Carol"));
+        assert!(!known.lists("p", "ALICE"));
+        // A team that's gone, or can't be seen, is recorded with nobody.
+        let gone = m.clone().with_members(members(&[]));
+        assert!(gone.lists("p", "bob"));
+        assert!(!gone.lists("p", "alice"));
+        // A profile's own list counts for its PRs, and its team too.
+        let both = ManualReviews {
+            profile_auto: vec![("p".into(), auto(&["bob", "org/other"]))],
+            ..known.clone()
+        };
+        assert!(!both.lists("p", "bob"));
+        assert!(both.lists("q", "bob"));
+        assert!(!both.lists("p", "dave"), "org/other isn't fetched");
+        // Only while manual reviews hold the profile.
+        let off = ManualReviews {
+            runner: false,
+            ..known
+        };
+        assert!(!off.lists("p", "bob"));
+        // It only ever refines a hold.
+        assert!(!ManualReviews::runner(true).lists("p", "bob"));
+    }
+
+    #[test]
+    fn list_only_new_means_something_could_have_become_list_only() {
+        let hold = ManualReviews::runner(true);
+        let list = listing(AutoAuthors::default());
+        assert!(!list.lists_any_new(&list.clone()));
+        assert!(hold.lists_any_new(&list));
+        assert!(!list.lists_any_new(&hold));
+        assert!(list.lists_any_new(&listing(auto(&["alice"]))));
+        // Nothing lists once nothing holds.
+        assert!(!list.lists_any_new(&ManualReviews {
+            runner: false,
+            ..list.clone()
+        }));
+    }
+
+    #[test]
+    fn profile_override_list_only() {
+        let base = ManualReviews::runner(true);
+        // The runner holds and lists; a profile's own hold wins for it.
+        let m = ManualReviews {
+            other_authors: OtherAuthors::List,
+            other_overrides: vec![("keep".into(), OtherAuthors::Hold)],
+            ..base.clone()
+        };
+        assert!(m.lists("p", "bob"));
+        assert!(!m.lists("keep", "bob"));
+        assert_eq!(m.other_authors_of("keep"), OtherAuthors::Hold);
+        // The reverse.
+        let m = ManualReviews {
+            other_overrides: vec![("only".into(), OtherAuthors::List)],
+            ..base
+        };
+        assert!(!m.lists("p", "bob"));
+        assert!(m.lists("only", "bob"));
+        assert!(m.lists_any());
+        assert!(!ManualReviews::runner(true).lists_any());
+        // A profile with manual reviews off ignores its own `list`.
+        let off = ManualReviews {
+            overrides: vec![("only".into(), false)],
+            ..m
+        };
+        assert!(!off.lists("only", "bob"));
+        assert!(!off.lists_any());
     }
 
     #[test]
