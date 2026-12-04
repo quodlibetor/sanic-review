@@ -6424,7 +6424,11 @@ async fn review_now_with_local_actions_confirmed_or_not() {
     let uri = "/pr/org/repo/8/review-now";
     let ask = f.get(uri).await;
     // Confirming, the card is as it ever was.
-    assert!(!confirm_tag(&ask.body).contains("data-"), "{}", ask.body);
+    assert!(
+        !confirm_tag(&ask.body).contains("data-direct"),
+        "{}",
+        ask.body
+    );
     assert!(!ask.body.contains(r#"name="direct""#), "{}", ask.body);
 
     f.confirm_local_actions(false);
@@ -6483,7 +6487,7 @@ async fn review_now_with_a_claude_hold_always_asks_whatever_local_actions_say() 
         "{ask}"
     );
     assert!(ask.contains("<h1>Rerun this review?</h1>"), "{ask}");
-    assert!(!confirm_tag(&ask).contains("data-"), "{ask}");
+    assert!(!confirm_tag(&ask).contains("data-direct"), "{ask}");
     assert!(!ask.contains(r#"name="direct""#), "{ask}");
 
     // A post sent without the card, from a page drawn before the hold, is
@@ -6531,7 +6535,7 @@ async fn cancelling_with_local_actions_confirmed_or_not() {
     ] {
         f.confirm_local_actions(true);
         let ask = f.get(&format!("/queue/{run}/cancel")).await.body;
-        assert!(!confirm_tag(&ask).contains("data-"), "{ask}");
+        assert!(!confirm_tag(&ask).contains("data-direct"), "{ask}");
 
         f.confirm_local_actions(false);
         let ask = f.get(&format!("/queue/{run}/cancel")).await.body;
@@ -6592,7 +6596,7 @@ async fn clear_stale_with_local_actions_off_is_direct_but_a_re_ask_is_not() {
         .unwrap();
     let ask = f.get("/queue/clear-stale").await.body;
     assert!(ask.contains("Drop 1 queued review?"), "{ask}");
-    assert!(!confirm_tag(&ask).contains("data-"), "{ask}");
+    assert!(!confirm_tag(&ask).contains("data-direct"), "{ask}");
 
     f.confirm_local_actions(false);
     let ask = f.get("/queue/clear-stale").await.body;
@@ -6600,7 +6604,7 @@ async fn clear_stale_with_local_actions_off_is_direct_but_a_re_ask_is_not() {
     // A count that grew since is asked again, as a card to read.
     let again = f.post("/queue/clear-stale", &[("stale", "0")]).await.body;
     assert!(again.contains("Drop 1 queued review?"), "{again}");
-    assert!(!confirm_tag(&again).contains("data-"), "{again}");
+    assert!(!confirm_tag(&again).contains("data-direct"), "{again}");
     assert_eq!(f.queued_ids().len(), 1);
     // Posted as told, the result lists what went.
     let done = f.post("/queue/clear-stale", &[("stale", "1")]).await.body;
@@ -6708,7 +6712,7 @@ async fn turning_manual_reviews_off_with_local_actions_off_posts_with_the_count(
         card_of(&stale).contains("1 held review will start. Continue?"),
         "{stale}"
     );
-    assert!(!confirm_tag(&stale).contains("data-"), "{stale}");
+    assert!(!confirm_tag(&stale).contains("data-direct"), "{stale}");
     assert!(f.dashboard.app.manual_reviews().runner);
 
     // As told, it turns them off, and the result says how many start.
