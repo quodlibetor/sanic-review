@@ -1195,6 +1195,8 @@ mod tests {
             is_draft: false,
             review_requested: true,
             requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
             reviews: vec![],
             threads: vec![],
             files: None,
@@ -1416,6 +1418,8 @@ mod tests {
             is_draft: false,
             review_requested: true,
             requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
             reviews: vec![],
             threads: vec![],
             files: None,
@@ -1531,6 +1535,8 @@ mod tests {
             is_draft: false,
             review_requested: true,
             requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
             reviews: vec![],
             threads: vec![],
             files: None,
@@ -1674,6 +1680,10 @@ mod tests {
     /// Reviews the first head, with session `sess-0`, then a push of the
     /// second, answered `none` with no comments, by a fake `claude` that
     /// says the session is gone when `gone`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a full PR snapshot literal, then the scenario"
+    )]
     async fn review_a_push(resumed: Option<&serde_json::Value>) -> Pushed {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, second) = pushed_twice(&dir.path().join("github"));
@@ -1705,6 +1715,8 @@ mod tests {
             is_draft: false,
             review_requested: true,
             requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
             reviews: vec![],
             threads: vec![],
             files: None,
@@ -1918,6 +1930,10 @@ mod tests {
     /// Sends the review of the first head `sends` times, then queues the
     /// second head once the first is under way, and checks it stopped the
     /// first.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a full PR snapshot literal, then the scenario"
+    )]
     async fn newer_head_stops_older(sends: usize, max_concurrent: usize) {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, second) = pushed_twice(&dir.path().join("github"));
@@ -1952,6 +1968,8 @@ mod tests {
             is_draft: false,
             review_requested: true,
             requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
             reviews: vec![],
             threads: vec![],
             files: None,

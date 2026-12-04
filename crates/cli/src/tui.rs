@@ -40,6 +40,7 @@ use sanic_core::{
     hold::ClaudeHold,
     manual::ManualReviews,
     pr::PrKey,
+    reviewers::REQUEST_CLEARED_LEAD,
     skip::{PrFacts, Skip, SkipRules},
     start::{Coming, ReviewNow, Why},
     state::{PrState, Urgency},
@@ -1568,6 +1569,8 @@ fn owed_row<'a>(pr: &'a OwedReview, overview: &Overview) -> ListItem<'a> {
     // period is newer news than the last run.
     let (label, color) = match (waiting, pr.latest_status()) {
         _ if pr.archived => ("archived".into(), Color::DarkGray),
+        // Your review cleared its request, but nobody has approved it.
+        _ if pr.request_cleared => (REQUEST_CLEARED_LEAD.into(), Color::Yellow),
         _ if let Some(skip) = overview.skipped.get(&pr.key) => (skip.status(), Color::DarkGray),
         (Some(left), _) => (format!("waiting {}", countdown(left)), Color::DarkGray),
         // Nothing queued it: no run, or one that was dropped.
@@ -2041,6 +2044,7 @@ mod tests {
             claude_hold: None,
             head_runs: sanic_store::HeadRuns::default(),
             hand_started: false,
+            request_cleared: false,
         }
     }
 
@@ -2465,6 +2469,8 @@ mod tests {
                 is_draft: false,
                 review_requested: true,
                 requested_teams: vec![],
+                request_events: vec![],
+                asked_at: None,
                 reviews: vec![],
                 threads: vec![],
                 files: None,
@@ -2522,6 +2528,8 @@ mod tests {
                 is_draft: false,
                 review_requested: true,
                 requested_teams: vec![],
+                request_events: vec![],
+                asked_at: None,
                 reviews: vec![],
                 threads: vec![],
                 files: None,
@@ -2943,6 +2951,23 @@ mod tests {
             "{screen}"
         );
         assert_eq!(app.handle_key(key(KeyCode::Char('y'))), Flow::Continue);
+    }
+
+    #[test]
+    fn a_cleared_request_shows_not_approved() {
+        let mut app = App::new();
+        app.set_overview(Overview {
+            owed: vec![
+                OwedReview {
+                    request_cleared: true,
+                    latest_run: Some(latest("succeeded", None)),
+                    ..owed("org/api", 902, "Score by exploitability", "quodlibetor")
+                },
+                owed("org/api", 903, "Quiet PR", "alice"),
+            ],
+            ..Overview::default()
+        });
+        insta::assert_snapshot!(draw(&mut app, 80, 16).backend());
     }
 
     #[test]

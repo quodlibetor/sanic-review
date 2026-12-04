@@ -13,6 +13,7 @@ use maud::{Markup, html};
 use sanic_core::{
     config::Effort,
     pr::{PrKey, Thread, is_login},
+    reviewers::REQUEST_CLEARED_NOTE,
     run::ProcedureCheck,
     state::PrState,
 };
@@ -26,7 +27,7 @@ use crate::{
     files::{self, Layout, View},
     filter::IndexQuery,
     hold,
-    index::{Overview, archive_form, owed_now, owed_status},
+    index::{self, Overview, archive_form, owed_now, owed_status},
     links, markdown,
     page::{self, Kind, csrf_field, first_line, keycap, pr_ref, state_cell},
     pr_href,
@@ -244,6 +245,9 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
                     (effort_form(app, pr))
                     (archive_form(app, &pr.key, pr.archived, None))
                 }
+            }
+            @if h.owed.is_some_and(index::request_cleared) {
+                p.note.dim { (REQUEST_CLEARED_NOTE) }
             }
             div.subnav {
                 @if !pr.body.trim().is_empty() {

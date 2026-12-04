@@ -480,6 +480,8 @@ impl<G: GithubApi> Poller<G> {
             .requested_teams
             .iter()
             .any(|t| self.teams.contains(t) && filter.allows(t));
+        snapshot.asked_at =
+            snapshot.asked_at(&self.me, |t| self.teams.contains(t) && filter.allows(t));
         let files = snapshot.files.as_deref().unwrap_or_default();
         let Some(matched) = self.config.match_pr(&key.repo, files) else {
             tracing::debug!("matches no profile; skipping");
@@ -510,7 +512,10 @@ pub(crate) mod tests {
     use sanic_core::{
         clock::WindowChoice,
         config::{CheckoutResolver, Vcs},
-        pr::{CONVERSATION_THREAD, Comment, Placement, Review, ReviewState, Thread},
+        pr::{
+            CONVERSATION_THREAD, Comment, Placement, RequestEvent, RequestedReviewer, Review,
+            ReviewState, Thread,
+        },
         repo::RepoName,
     };
     use sanic_github::Notification;
@@ -649,6 +654,8 @@ pub(crate) mod tests {
             is_draft: false,
             review_requested: false,
             requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
             reviews: vec![],
             threads: vec![Thread {
                 id: CONVERSATION_THREAD.into(),
@@ -997,6 +1004,62 @@ pub(crate) mod tests {
         assert!(!team_request_counts("org/core", &["org/other"], "").await);
         let exclude = "[review_requests]\nteams = [\"*\", \"!core\"]";
         assert!(!team_request_counts("org/core", &["org/core"], exclude).await);
+    }
+
+    /// Refreshes a PR that a team's request once reached and your comment
+    /// cleared, as a member of `mine`, and reports whether the store now has
+    /// it as brought back.
+    async fn cleared_request_is_stored(requested: &str, mine: &[&str], filter: &str) -> bool {
+        let team = |t: &str| {
+            let (org, slug) = t.split_once('/').unwrap();
+            TeamRef::new(org, slug)
+        };
+        let pr = key("org/other", 2);
+        let mut snap = snapshot(&pr, "alice", &[]);
+        snap.request_events = vec![RequestEvent {
+            at: "2026-01-01T00:00:00Z".into(),
+            reviewer: RequestedReviewer::Team(team(requested)),
+            removed: false,
+        }];
+        snap.reviews = vec![Review {
+            id: "r1".into(),
+            author: "me".into(),
+            state: ReviewState::Commented,
+            body: String::new(),
+            submitted_at: "2026-01-01T01:00:00Z".into(),
+            commit: None,
+            by_bot: false,
+        }];
+        let github = FakeGithub {
+            teams: mine.iter().map(|t| team(t)).collect(),
+            ..FakeGithub::default()
+        };
+        github.prs.borrow_mut().insert(pr.clone(), snap);
+        let mut poller = Poller::new(
+            github,
+            Store::open_in_memory().unwrap(),
+            config_with(filter),
+            "me".into(),
+        );
+        poller.reconcile().await.unwrap();
+        let refreshed = poller.refresh(&pr).await.unwrap().unwrap();
+        assert_eq!(
+            refreshed.snapshot.asked_at.is_some(),
+            poller
+                .store()
+                .owed_review(&pr, "me")
+                .unwrap()
+                .is_some_and(|owed| owed.request_cleared)
+        );
+        refreshed.snapshot.asked_at.is_some()
+    }
+
+    #[tokio::test]
+    async fn a_team_request_is_asked_only_through_the_team_filter() {
+        assert!(cleared_request_is_stored("org/core", &["org/core"], "").await);
+        assert!(!cleared_request_is_stored("org/core", &["org/other"], "").await);
+        let exclude = "[review_requests]\nteams = [\"*\", \"!core\"]";
+        assert!(!cleared_request_is_stored("org/core", &["org/core"], exclude).await);
     }
 
     #[tokio::test]
