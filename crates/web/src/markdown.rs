@@ -950,6 +950,109 @@ mod tests {
         );
     }
 
+    /// The `<...>` spans of `html`, a `>` inside a quoted value not ending one.
+    fn tag_spans(html: &str) -> Vec<String> {
+        let mut spans = Vec::new();
+        let mut chars = html.char_indices();
+        while let Some((start, c)) = chars.next() {
+            if c != '<' {
+                continue;
+            }
+            let mut quote = None;
+            let mut end = html.len();
+            for (at, c) in chars.by_ref() {
+                match (quote, c) {
+                    (None, '"' | '\'') => quote = Some(c),
+                    (Some(q), c) if c == q => quote = None,
+                    (None, '>') => {
+                        end = at + 1;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            spans.push(html[start..end].to_ascii_lowercase());
+        }
+        spans
+    }
+
+    /// Whether a lowercased tag span has an `on*=` handler attribute.
+    fn has_event_handler(span: &str) -> bool {
+        span.match_indices("on").any(|(at, _)| {
+            let after_sep = span[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_whitespace() || c == '/' || c == '"' || c == '\'');
+            let name = span[at + 2..].trim_start_matches(|c: char| c.is_ascii_lowercase());
+            after_sep && name.len() < span[at + 2..].len() && name.trim_start().starts_with('=')
+        })
+    }
+
+    /// The first tag span in `html` that could run script or load a URL.
+    fn executable_markup(html: &str) -> Option<String> {
+        tag_spans(html).into_iter().find(|span| {
+            [
+                "<script",
+                "<svg",
+                "<math",
+                "<style",
+                "javascript:",
+                "url(",
+                "style=",
+            ]
+            .iter()
+            .any(|bad| span.contains(bad))
+                || has_event_handler(span)
+        })
+    }
+
+    /// The advisories' payload shapes: MathML/SVG nesting that mutates into
+    /// markup on a re-parse, and a mixed-case CSS `URL(`. The sanitiser
+    /// allows no `svg`, `math` or `style`, so none of it may survive.
+    #[test]
+    fn mutation_xss_and_css_urls_are_stripped() {
+        // The checker has to see what it is looking for.
+        for bad in [
+            "<img src=x onerror=alert(1)>",
+            "<p style=\"a:b\">",
+            "<a href=\"JavaScript:x\">",
+            "<svg>",
+            "<div\tonclick = \"x\">",
+        ] {
+            assert!(executable_markup(bad).is_some(), "{bad}");
+        }
+        for fine in [
+            "<p align=\"left\">",
+            "&lt;img onerror=x&gt;",
+            "<a href=\"https://a.example/?on=1\">",
+        ] {
+            assert_eq!(executable_markup(fine), None, "{fine}");
+        }
+
+        let payloads = [
+            "<math><mi><svg><style><img src=x onerror=alert(1)></style></svg></mi></math>",
+            "<svg><foreignObject><math><mi><style><img src=x onerror=alert(1)></style></mi></math></foreignObject></svg>",
+            "<math><mtext><table><mglyph><style><img src=x onerror=alert(1)></style></mglyph></table></mtext></math>",
+            "<form><math><mtext></form><form><mglyph><style></math><img src onerror=alert(1)>",
+            "<svg></p><style><a id=\"</style><img src=1 onerror=alert(1)>\">",
+            "<math><mi><svg><a href=\"javascript:alert(1)\">x</a></svg></mi></math>",
+            "<p style=\"background:URL('https://evil.example/x')\">x</p>",
+            "<div style='background-image: UrL(\"javascript:alert(1)\")'>x</div>",
+        ];
+        for payload in payloads {
+            // The bare sanitiser skips the escaping `filter_tags` does of
+            // `<style>`, so it is ammonia's own handling that is tested.
+            let outputs = [md(payload), SANITISER.clean(payload).to_string()];
+            for out in outputs {
+                // Sanitising again models the re-parse mutation XSS relies on.
+                let again = SANITISER.clean(&out).to_string();
+                for out in [&out, &again] {
+                    assert_eq!(executable_markup(out), None, "{payload} -> {out}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn images_are_placeholders_with_no_src() {
         let out = md(
