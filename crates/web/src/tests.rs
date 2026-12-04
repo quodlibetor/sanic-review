@@ -6980,3 +6980,25 @@ async fn output_ignores_retry_files_left_by_an_earlier_attempt() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn output_session_two_restarts_when_its_file_is_an_earlier_attempts() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let dir = run_dir(&f, run);
+    std::fs::write(dir.join("transcript.jsonl"), "").unwrap();
+    let file = std::fs::File::create(dir.join("transcript.2.jsonl")).unwrap();
+    std::io::Write::write_all(&mut &file, RETRY_TRANSCRIPT.as_bytes()).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let page = output_uri(9, run);
+    let at = RETRY_TRANSCRIPT.len();
+    let poll = f.get(&format!("{page}/2?at={at}")).await.body;
+    assert!(poll.contains("transcript restarted"), "{poll}");
+    assert!(poll.contains("/1?at=0"), "{poll}");
+    assert!(poll.contains(r#"hx-trigger="load""#), "{poll}");
+    assert!(
+        !poll.contains("queued") && !poll.contains("live · running"),
+        "{poll}"
+    );
+}
