@@ -285,14 +285,13 @@ pub async fn set_manual_reviews(
     // Whatever the reload last said: the TUI may have just turned them on,
     // so reviews queued now may be held. More than you were told, say
     // after a reconcile, and it asks again with the count as it is.
+    let mut starts = 0;
     if !form.on {
-        let held = held(&app)?;
-        if held > form.held {
-            return Ok(confirm(&app, held));
+        starts = held(&app)?;
+        if starts > form.held {
+            return Ok(confirm(&app, starts));
         }
     }
-    // What turning them off starts, as just checked: the card says so after.
-    let starts = if form.on { 0 } else { held(&app)? };
     // The control edits the config file.
     let changed = {
         let control = Arc::clone(&app.control);

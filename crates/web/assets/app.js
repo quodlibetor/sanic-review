@@ -111,7 +111,9 @@
       }, 4000);
     }
   }
-  function dismissSticky() {
+  function dismissSticky(e) {
+    // onKey ignores these keys, so they mustn't hide a notice unread.
+    if (e.type === "keydown" && (e.repeat || Date.now() - shown < SETTLE_MS)) return;
     if (say.sticky) {
       say.sticky = false;
       notice.hidden = true;
