@@ -22,7 +22,7 @@
   --text-2xl: 1.05rem;
   --text-3xl: 1.3rem;
   --text-4xl: 1.4rem;
-  --text-5xl: 1.45rem;
+  --text-5xl: 1.75rem;
   --radius-xs: 3px;
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -38,41 +38,65 @@
   --space-9: 0.6rem;
   --space-10: 0.75rem;
   --space-11: 1rem;
-  --bg: #fdfdfc;
-  --fg: #1d1f21;
-  --dim: #6b7075;
-  --line: #d8dadc;
-  --accent: #0b7285;
-  --ok: #2b8a3e;
-  --bad: #c92a2a;
-  --held: #b0770b;
+  --bg: #f7f6f3;
+  --card: #ffffff;
+  --raise: #efeeeb;
+  --fg: #1d1c1a;
+  --fg-2: #4a4843;
+  --dim: #6b6862;
+  --line: #e3e1dc;
+  --line-strong: #d6d3cc;
+  --line-soft: #ebe9e4;
+  --accent: #1a5fd6;
+  --accent-hover: #13479f;
+  --on-accent: #ffffff;
+  --select: #eef4ff;
+  --select-line: #c9dbfb;
+  --sel: #c9dbfb;
+  --ok: #2c5f2d;
+  --bad: #a32816;
+  --held: #7a5a12;
+  --drafts: #1d1c1a;
   --add: #e6f4ea;
   --del: #fbe9eb;
   --mark: #fff3bf;
-  --select: #e7f5ff;
-  --drafts: #ae3ec9;
-  --raise: #f4f5f5;
-  --line-soft: #ecedee;
+  --top-bg: #1d1c1a;
+  --top-fg: #efeeeb;
+  --top-dim: #b9b5ac;
+  --top-accent: #6aa3ff;
+  --top-held: #e0b65a;
+  --top-line: #45433f;
+  --top-sel: #2f4d7a;
   color-scheme: light dark;
+  accent-color: var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #17191b;
-    --fg: #dfe2e5;
-    --dim: #8b9196;
-    --line: #34383c;
-    --accent: #3bc9db;
-    --ok: #69db7c;
-    --bad: #ff8787;
-    --held: #ffd43b;
+    --bg: #181715;
+    --card: #211f1d;
+    --raise: #2a2825;
+    --fg: #ebe8e1;
+    --fg-2: #c9c5bc;
+    --dim: #a5a197;
+    --line: #34322e;
+    --line-strong: #45433f;
+    --line-soft: #262522;
+    --accent: #6aa3ff;
+    --accent-hover: #93bcff;
+    --on-accent: #151412;
+    --select: #1b2a42;
+    --select-line: #2f4d7a;
+    --sel: #2f4d7a;
+    --ok: #8fc98f;
+    --bad: #f2a092;
+    --held: #e0b65a;
+    --drafts: #ebe8e1;
     --add: #1f3326;
     --del: #3a2224;
     --mark: #3d3515;
-    --select: #1c2e3d;
-    --drafts: #e599f7;
-    --raise: #1e2124;
-    --line-soft: #25282b;
+    --top-bg: #0e0d0c;
+    --top-line: #2a2926;
   }
 }
 
@@ -80,7 +104,23 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: var(--text-body)/1.45 var(--font-sans);
+  font: var(--text-body)/1.5 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--sel);
+  color: var(--fg);
+}
+
+input,
+textarea {
+  caret-color: var(--accent);
 }
 
 main {
@@ -112,8 +152,32 @@ pre {
 header.top {
   display: flex;
   justify-content: space-between;
-  padding: var(--space-8) var(--space-11);
-  border-bottom: 1px solid var(--line);
+  align-items: center;
+}
+
+/* The bar is dark in both themes: its roles are the top-* tokens, so the
+   rules below recolour without knowing it. */
+.topbar,
+header.top {
+  --fg: var(--top-fg);
+  --dim: var(--top-dim);
+  --accent: var(--top-accent);
+  --held: var(--top-held);
+  --drafts: var(--top-fg);
+  --line: var(--top-line);
+  --sel: var(--top-sel);
+  padding: 0.75rem 1.5rem;
+  background: var(--top-bg);
+  color: var(--top-fg);
+}
+
+:where(.topbar, header.top) a {
+  color: var(--top-fg);
+}
+
+.topbar a:hover,
+header.top a:hover {
+  color: var(--top-accent);
 }
 
 .home {
@@ -152,11 +216,16 @@ header.top {
 /* The top bar: home, where you are, and the counts. */
 .topbar {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-9);
   flex-wrap: wrap;
-  padding: var(--space-8) var(--space-11);
-  border-bottom: 1px solid var(--line);
+}
+
+@media (prefers-color-scheme: dark) {
+  .topbar,
+  header.top {
+    border-bottom: 1px solid var(--top-line);
+  }
 }
 
 .topbar .crumb {
@@ -169,7 +238,7 @@ header.top {
 }
 
 .topbar .crumb a:hover {
-  color: var(--accent);
+  color: var(--top-accent);
 }
 
 .topbar .counts {
@@ -180,6 +249,7 @@ header.top {
 
 .topbar .counts b {
   color: var(--fg);
+  font-family: var(--font-mono);
   font-weight: 600;
 }
 
@@ -260,9 +330,9 @@ header.top {
   font: inherit;
   font-size: var(--text-md);
   padding: var(--space-1) var(--space-8);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--card);
   color: var(--fg);
   cursor: pointer;
   text-decoration: none;
@@ -271,26 +341,32 @@ header.top {
   align-items: baseline;
 }
 
-.btn:hover {
-  border-color: var(--accent);
+.btn:hover,
+.button:hover,
+button:not([class]):hover {
+  background: var(--raise);
 }
 
-.btn.primary {
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
-}
-
+.btn.primary,
 .btn.go {
   background: var(--accent);
   border-color: var(--accent);
-  color: var(--bg);
+  color: var(--on-accent);
   font-weight: 600;
 }
 
-.btn.go .k {
-  color: var(--bg);
-  border-color: color-mix(in srgb, var(--bg) 50%, transparent);
+.btn.primary:hover,
+.btn.primary:active,
+.btn.go:hover,
+.btn.go:active {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn.go .k,
+.btn.primary .k {
+  color: var(--on-accent);
+  border-color: color-mix(in srgb, var(--on-accent) 50%, transparent);
 }
 
 .linkbtn {
@@ -370,9 +446,9 @@ main:has(> #filter) {
   font: inherit;
   font-size: var(--text-md);
   padding: var(--space-3) var(--space-7);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  background: var(--bg);
+  background: var(--card);
   color: var(--fg);
 }
 
@@ -446,8 +522,8 @@ main:has(> #filter) {
 
 .fopt .fn {
   color: var(--dim);
+  font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
 }
 
 /* A value that would leave nothing, under the rest of the filter. */
@@ -635,7 +711,6 @@ details.fmore > summary {
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
-  outline: none;
   background: none;
   color: var(--dim);
   font: inherit;
@@ -645,6 +720,7 @@ details.fmore > summary {
 }
 
 .tab .dim {
+  font-family: var(--font-mono);
   font-weight: normal;
   font-size: var(--text-md);
 }
@@ -765,6 +841,7 @@ details.grp[open] > summary .group-h::before {
 
 .ib.selected {
   background: var(--select);
+  box-shadow: inset 0 0 0 1px var(--select-line);
 }
 
 .ib > .n {
@@ -814,12 +891,19 @@ details.grp[open] > summary .group-h::before {
 .ib > .t a {
   color: var(--fg);
   text-decoration: none;
-  font-weight: 500;
+  font-size: var(--text-xl);
+  font-weight: 600;
 }
 
 .ib > .t a:hover {
   color: var(--accent);
   text-decoration: underline;
+}
+
+/* The cells clip overflow, so an outside ring would be cut off. */
+.ib > .t a:focus-visible,
+.ib > .m a:focus-visible {
+  outline-offset: -2px;
 }
 
 .ib > .m {
@@ -920,7 +1004,6 @@ details.grp[open] > summary .group-h::before {
   color: var(--dim);
   cursor: default;
   border-radius: var(--radius-xs);
-  outline-offset: 1px;
 }
 
 .rb .who,
@@ -973,18 +1056,12 @@ details.grp[open] > summary .group-h::before {
 .pp {
   position: relative;
   border-radius: var(--radius-xs);
-  outline-offset: 1px;
   cursor: default;
 }
 
 .pp > span:first-child {
   text-decoration: underline dotted var(--line);
   text-underline-offset: 3px;
-}
-
-.rb:focus-visible,
-.pp:focus-visible {
-  outline: 2px solid var(--accent);
 }
 
 /* A popover: shown on hover and on focus. The script pins it to the
@@ -998,7 +1075,7 @@ details.grp[open] > summary .group-h::before {
   min-width: 18rem;
   width: max-content;
   max-width: min(40rem, calc(100vw - 2rem));
-  background: var(--bg);
+  background: var(--card);
   color: var(--fg);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -1264,9 +1341,9 @@ button,
   font: inherit;
   font-size: var(--text-md);
   padding: var(--space-1) var(--space-9);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--card);
   color: var(--fg);
   cursor: pointer;
   text-decoration: none;
@@ -1341,7 +1418,7 @@ fieldset label {
 }
 
 .popup {
-  background: var(--bg);
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   padding: var(--space-11) 1.5rem;
@@ -1380,7 +1457,7 @@ main:has(> .cf) {
   border-radius: var(--radius-lg);
   padding: var(--space-11) 1.2rem 1.1rem;
   margin: 2rem 0 0;
-  background: var(--bg);
+  background: var(--card);
 }
 
 .cf .kind {
@@ -1730,6 +1807,7 @@ main:has(> .prh) {
 
 .prh h1 {
   font-size: var(--text-5xl);
+  font-weight: 600;
   margin: 0 0 var(--space-3);
   line-height: 1.25;
 }
@@ -1850,12 +1928,14 @@ main:has(> .prh) {
 
 .seg label:has(input:checked) {
   background: var(--select);
+  box-shadow: inset 0 0 0 1px var(--select-line);
   color: var(--accent);
   font-weight: 600;
 }
 
 .seg label:has(input:focus-visible) {
   outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .seg .sugg {
@@ -1890,6 +1970,7 @@ p.seen {
 
 .dc.selected {
   background: var(--select);
+  border-color: var(--select-line);
 }
 
 .dc.accepted {
@@ -2137,14 +2218,13 @@ p.seen {
   padding: calc(var(--space-2) - 1px) calc(var(--space-5) - 1px);
   font: inherit;
   color: inherit;
-  background: var(--raise);
-  border: 1px solid var(--line);
+  background: var(--card);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
 }
 
 .dc textarea:focus,
 .cf textarea:focus {
-  outline: none;
   border-color: var(--accent);
 }
 
@@ -2198,9 +2278,9 @@ p.seen {
   box-sizing: border-box;
   font: inherit;
   font-size: var(--text-lg);
-  background: var(--bg);
+  background: var(--card);
   color: var(--fg);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
   padding: var(--space-5);
 }
@@ -2378,9 +2458,9 @@ form.effort select {
   font: inherit;
   font-size: var(--text-md);
   padding: var(--space-1) var(--space-5);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--card);
   color: var(--fg);
 }
 
@@ -2722,6 +2802,7 @@ table.d td.c.mark {
 
 .fv-head .layouts a.cur {
   background: var(--select);
+  box-shadow: inset 0 0 0 1px var(--select-line);
   color: var(--accent);
   font-weight: 600;
 }
@@ -2988,6 +3069,7 @@ ol.queue {
 
 .qrow.selected {
   background: var(--select);
+  box-shadow: inset 0 0 0 1px var(--select-line);
 }
 
 .qrow.running {
@@ -2996,7 +3078,7 @@ ol.queue {
 
 .qpos {
   color: var(--dim);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
   text-align: right;
 }
 
