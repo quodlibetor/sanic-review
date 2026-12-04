@@ -9,6 +9,35 @@
 }
 
 :root {
+  --font-sans: "Sanic Emoji", system-ui, sans-serif;
+  --font-mono: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-sm-plus: 12.5px;
+  --text-md: 13px;
+  --text-lg: 14px;
+  --text-body: 15px;
+  --text-xl: 1rem;
+  --text-2xl: 1.05rem;
+  --text-3xl: 1.3rem;
+  --text-4xl: 1.4rem;
+  --text-5xl: 1.45rem;
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --space-1: 0.1rem;
+  --space-2: 0.15rem;
+  --space-3: 0.2rem;
+  --space-4: 0.25rem;
+  --space-5: 0.3rem;
+  --space-6: 0.35rem;
+  --space-7: 0.4rem;
+  --space-8: 0.5rem;
+  --space-9: 0.6rem;
+  --space-10: 0.75rem;
+  --space-11: 1rem;
   --bg: #fdfdfc;
   --fg: #1d1f21;
   --dim: #6b7075;
@@ -51,13 +80,13 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 15px/1.45 "Sanic Emoji", system-ui, sans-serif;
+  font: var(--text-body)/1.45 var(--font-sans);
 }
 
 main {
   max-width: 72rem;
   margin: 0 auto;
-  padding: 0 1rem 4rem;
+  padding: 0 var(--space-11) 4rem;
 }
 
 a {
@@ -71,8 +100,8 @@ textarea,
 .gh,
 .status,
 .drafts {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
 }
 
 pre {
@@ -83,7 +112,7 @@ pre {
 header.top {
   display: flex;
   justify-content: space-between;
-  padding: 0.5rem 1rem;
+  padding: var(--space-8) var(--space-11);
   border-bottom: 1px solid var(--line);
 }
 
@@ -117,16 +146,16 @@ header.top {
 
 .warn {
   border-left: 3px solid var(--held);
-  padding-left: 0.6rem;
+  padding-left: var(--space-9);
 }
 
 /* The top bar: home, where you are, and the counts. */
 .topbar {
   display: flex;
   align-items: baseline;
-  gap: 0.6rem;
+  gap: var(--space-9);
   flex-wrap: wrap;
-  padding: 0.5rem 1rem;
+  padding: var(--space-8) var(--space-11);
   border-bottom: 1px solid var(--line);
 }
 
@@ -146,7 +175,7 @@ header.top {
 .topbar .counts {
   margin-left: auto;
   color: var(--dim);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .topbar .counts b {
@@ -160,20 +189,20 @@ header.top {
 
 /* A key, as buttons and hints show it. */
 .k {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   color: var(--dim);
   border: 1px solid var(--line);
   border-bottom-width: 2px;
-  border-radius: 3px;
-  padding: 0 0.25rem;
-  margin-left: 0.35rem;
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-4);
+  margin-left: var(--space-6);
 }
 
 /* A PR as owner/name#N, linking to GitHub. */
 .ref {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
   color: var(--dim);
   text-decoration: none;
   white-space: nowrap;
@@ -185,14 +214,14 @@ header.top {
 }
 
 .chip {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
 .cnt {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
   color: var(--drafts);
   white-space: nowrap;
 }
@@ -215,7 +244,7 @@ header.top {
 }
 
 .state {
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .newdot {
@@ -229,10 +258,10 @@ header.top {
 
 .btn {
   font: inherit;
-  font-size: 13px;
-  padding: 0.1rem 0.5rem;
+  font-size: var(--text-md);
+  padding: var(--space-1) var(--space-8);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg);
   cursor: pointer;
@@ -270,7 +299,7 @@ header.top {
   padding: 0;
   color: var(--accent);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
@@ -300,13 +329,13 @@ main:has(> #filter) {
   top: 0.5rem;
   max-height: calc(100vh - 1rem);
   overflow-y: auto;
-  margin-top: 1rem;
-  font-size: 13px;
+  margin-top: var(--space-11);
+  font-size: var(--text-md);
 }
 
 #filter-fold > summary {
   list-style: none;
-  padding-bottom: 0.3rem;
+  padding-bottom: var(--space-5);
   border-bottom: 2px solid var(--line);
 }
 
@@ -316,11 +345,11 @@ main:has(> #filter) {
 
 .fside .fsh {
   font-weight: 700;
-  font-size: 1.05rem;
+  font-size: var(--text-2xl);
 }
 
 .fside .fcount {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--accent);
 }
 
@@ -332,24 +361,24 @@ main:has(> #filter) {
 }
 
 .fsbody {
-  padding-top: 0.5rem;
+  padding-top: var(--space-8);
 }
 
 #fq {
   width: 100%;
   box-sizing: border-box;
   font: inherit;
-  font-size: 13px;
-  padding: 0.2rem 0.4rem;
+  font-size: var(--text-md);
+  padding: var(--space-3) var(--space-7);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--bg);
   color: var(--fg);
 }
 
 /* Without the script, ticking a box sends nothing: this does. */
 .fapply {
-  margin-top: 0.4rem;
+  margin-top: var(--space-7);
 }
 
 .js .fapply {
@@ -358,8 +387,8 @@ main:has(> #filter) {
 
 .fsclear {
   display: inline-block;
-  font-size: 12.5px;
-  margin-top: 0.4rem;
+  font-size: var(--text-sm-plus);
+  margin-top: var(--space-7);
 }
 
 .facet {
@@ -370,13 +399,13 @@ main:has(> #filter) {
 }
 
 .facet legend {
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--dim);
   letter-spacing: 0.02em;
   text-transform: uppercase;
   padding: 0;
-  margin-bottom: 0.1rem;
+  margin-bottom: var(--space-1);
   display: flex;
   align-items: baseline;
   gap: 0.3em;
@@ -399,9 +428,9 @@ main:has(> #filter) {
 .fopt {
   display: flex;
   align-items: baseline;
-  gap: 0.4rem;
-  padding: 0.1rem 0.3rem;
-  border-radius: 3px;
+  gap: var(--space-7);
+  padding: var(--space-1) var(--space-5);
+  border-radius: var(--radius-xs);
   cursor: pointer;
 }
 
@@ -417,7 +446,7 @@ main:has(> #filter) {
 
 .fopt .fn {
   color: var(--dim);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -453,7 +482,7 @@ main:has(> #filter) {
 /* A pick that doesn't filter the open tab's list: still there to untick. */
 .fopt .ftag {
   display: none;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .js:not([data-tab="mine"]) .fopt:not([data-applies~="owed"]),
@@ -476,20 +505,20 @@ main:has(> #filter) {
 }
 
 details.fmore > summary {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--accent);
   cursor: pointer;
-  padding: 0.1rem 0.3rem;
+  padding: var(--space-1) var(--space-5);
 }
 
 /* Under a list's heading: what the filter hides. */
 .fhidden {
-  font-size: 12.5px;
-  margin: 0.35rem 0 0.2rem 1.4rem;
-  padding: 0.2rem 0.5rem;
+  font-size: var(--text-sm-plus);
+  margin: var(--space-6) 0 var(--space-3) 1.4rem;
+  padding: var(--space-3) var(--space-8);
   border-left: 3px solid var(--accent);
   background: var(--raise);
-  border-radius: 0 3px 3px 0;
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
 }
 
 @media (max-width: 1000px) {
@@ -507,10 +536,10 @@ details.fmore > summary {
     cursor: pointer;
     display: flex;
     align-items: baseline;
-    gap: 0.5rem;
-    padding: 0.35rem 0.6rem;
+    gap: var(--space-8);
+    padding: var(--space-6) var(--space-9);
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: var(--radius-md);
   }
 
   #filter-fold > summary:hover {
@@ -520,7 +549,7 @@ details.fmore > summary {
   #filter-fold > summary::before {
     content: "▸";
     color: var(--accent);
-    font-size: 1rem;
+    font-size: var(--text-xl);
   }
 
   #filter-fold[open] > summary::before {
@@ -545,7 +574,7 @@ details.fmore > summary {
   }
 
   .fside .ftoggle {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--dim);
   }
 
@@ -560,7 +589,7 @@ details.fmore > summary {
   #facets {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
-    gap: 0 1rem;
+    gap: 0 var(--space-11);
   }
 
   #facets > .fsclear {
@@ -569,16 +598,16 @@ details.fmore > summary {
 }
 
 .list {
-  margin: 1rem 0 1.75rem;
+  margin: var(--space-11) 0 1.75rem;
 }
 
 .list > h2 {
-  font-size: 1.05rem;
-  margin: 0 0 0.25rem;
+  font-size: var(--text-2xl);
+  margin: 0 0 var(--space-4);
   display: flex;
-  gap: 0.6rem;
+  gap: var(--space-9);
   align-items: baseline;
-  padding-bottom: 0.3rem;
+  padding-bottom: var(--space-5);
   border-bottom: 2px solid var(--line);
 }
 
@@ -596,13 +625,13 @@ details.fmore > summary {
   display: flex;
   flex-wrap: wrap;
   gap: 0 1.25rem;
-  margin-top: 1rem;
+  margin-top: var(--space-11);
   border-bottom: 2px solid var(--line);
 }
 
 .tab {
   margin-bottom: -2px;
-  padding: 0 0 0.3rem;
+  padding: 0 0 var(--space-5);
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
@@ -610,14 +639,14 @@ details.fmore > summary {
   background: none;
   color: var(--dim);
   font: inherit;
-  font-size: 1.05rem;
+  font-size: var(--text-2xl);
   font-weight: 600;
   cursor: pointer;
 }
 
 .tab .dim {
   font-weight: normal;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .tab:hover,
@@ -638,7 +667,7 @@ details.fmore > summary {
 }
 
 .js .list {
-  margin-top: 0.5rem;
+  margin-top: var(--space-8);
 }
 
 .js .list > h2 {
@@ -662,20 +691,20 @@ details.fmore > summary {
 
 .list > h2 .dim {
   font-weight: normal;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .list > h2 .sp {
   margin-left: auto;
   font-weight: normal;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .group-h {
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--dim);
-  margin: 0.75rem 0 0.15rem;
+  margin: var(--space-10) 0 var(--space-2);
   letter-spacing: 0.02em;
 }
 
@@ -715,9 +744,9 @@ details.grp[open] > summary .group-h::before {
   grid-template-columns: 0.9rem 8.5rem 17rem minmax(0, 1fr);
   grid-template-areas: "n x y t" "n x y m" "n x y .";
   grid-template-rows: auto auto 1fr;
-  column-gap: 0.6rem;
-  padding: 0.3rem 0.5rem;
-  border-radius: 4px;
+  column-gap: var(--space-9);
+  padding: var(--space-5) var(--space-8);
+  border-radius: var(--radius-sm);
   align-items: baseline;
 }
 
@@ -751,7 +780,7 @@ details.grp[open] > summary .group-h::before {
 .ib > .x .cnt,
 .ib > .x .chip,
 .ib > .x .sig {
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .ib > .y {
@@ -761,7 +790,7 @@ details.grp[open] > summary .group-h::before {
   flex-direction: column;
   gap: 0.05rem;
   min-width: 0;
-  padding-right: 0.6rem;
+  padding-right: var(--space-9);
   border-right: 1px solid var(--line-soft);
 }
 
@@ -795,7 +824,7 @@ details.grp[open] > summary .group-h::before {
 
 .ib > .m {
   grid-area: m;
-  font-size: 12.5px;
+  font-size: var(--text-sm-plus);
   color: var(--dim);
   white-space: nowrap;
   overflow: hidden;
@@ -809,10 +838,10 @@ details.grp[open] > summary .group-h::before {
   justify-self: end;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 0.8rem;
+  gap: var(--space-3) 0.8rem;
   visibility: hidden;
-  font-size: 13px;
-  padding-left: 0.6rem;
+  font-size: var(--text-md);
+  padding-left: var(--space-9);
   background: var(--bg);
 }
 
@@ -838,9 +867,9 @@ details.grp[open] > summary .group-h::before {
 .colh {
   display: grid;
   grid-template-columns: 0.9rem 8.5rem 17rem minmax(0, 1fr);
-  column-gap: 0.6rem;
-  padding: 0 0.5rem;
-  font-size: 11px;
+  column-gap: var(--space-9);
+  padding: 0 var(--space-8);
+  font-size: var(--text-xs);
   color: var(--dim);
   letter-spacing: 0.02em;
 }
@@ -850,7 +879,7 @@ details.grp[open] > summary .group-h::before {
   grid-template-columns: 0.9rem 8.5rem 17rem minmax(0, 1fr);
   grid-template-areas: "n x y t";
   grid-template-rows: none;
-  padding: 0.12rem 0.5rem;
+  padding: 0.12rem var(--space-8);
 }
 
 .quiet .ib > .y {
@@ -887,10 +916,10 @@ details.grp[open] > summary .group-h::before {
 /* Reviewed by: always there, with a verdict mark per reviewer. */
 .rb {
   position: relative;
-  font-size: 12.5px;
+  font-size: var(--text-sm-plus);
   color: var(--dim);
   cursor: default;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   outline-offset: 1px;
 }
 
@@ -918,9 +947,9 @@ details.grp[open] > summary .group-h::before {
 }
 
 .vm {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
-  margin-left: 0.1rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  margin-left: var(--space-1);
 }
 
 .vm.ap {
@@ -943,7 +972,7 @@ details.grp[open] > summary .group-h::before {
 /* The lead opens a popover too: a dotted underline says so. */
 .pp {
   position: relative;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   outline-offset: 1px;
   cursor: default;
 }
@@ -972,11 +1001,11 @@ details.grp[open] > summary .group-h::before {
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   box-shadow: 0 4px 16px rgb(0 0 0 / 18%);
-  padding: 0.45rem 0.6rem 0.5rem;
+  padding: 0.45rem var(--space-9) var(--space-8);
   white-space: normal;
-  font-size: 12.5px;
+  font-size: var(--text-sm-plus);
   font-weight: normal;
   cursor: auto;
 }
@@ -994,7 +1023,7 @@ details.grp[open] > summary .group-h::before {
 
 .pop .ph {
   color: var(--dim);
-  margin-bottom: 0.3rem;
+  margin-bottom: var(--space-5);
 }
 
 .pop .ph b {
@@ -1012,7 +1041,7 @@ details.grp[open] > summary .group-h::before {
 }
 
 .pop td {
-  padding: 0.12rem 0.6rem 0.12rem 0;
+  padding: 0.12rem var(--space-9) 0.12rem 0;
   vertical-align: baseline;
   white-space: nowrap;
 }
@@ -1036,21 +1065,21 @@ details.grp[open] > summary .group-h::before {
 
 .pop .foot {
   color: var(--dim);
-  margin-top: 0.3rem;
+  margin-top: var(--space-5);
   border-top: 1px solid var(--line-soft);
-  padding-top: 0.25rem;
+  padding-top: var(--space-4);
 }
 
 .pop pre.perr {
-  margin: 0.35rem 0 0;
-  font-size: 12px;
+  margin: var(--space-6) 0 0;
+  font-size: var(--text-sm);
   max-height: 12rem;
   overflow: auto;
 }
 
 /* Signals: what the PR asks of you, or waits on. */
 .sig {
-  font-size: 12.5px;
+  font-size: var(--text-sm-plus);
   white-space: nowrap;
 }
 
@@ -1071,14 +1100,14 @@ details.grp[open] > summary .group-h::before {
 .sig.post {
   color: var(--drafts);
   font-weight: 600;
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
 }
 
 .sig.decided {
   color: var(--dim);
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
 }
 
 .sig.cifail {
@@ -1091,23 +1120,23 @@ details.grp[open] > summary .group-h::before {
 }
 
 .tagpr {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--dim);
   border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 0 0.3rem;
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-5);
   white-space: nowrap;
 }
 
 /* Under each list, low-key: the PRs the recency window hides. */
 .hidden-foot {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--dim);
-  margin: 0.5rem 0 0 1.4rem;
+  margin: var(--space-8) 0 0 1.4rem;
 }
 
 .hidden-foot .linkbtn {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--dim);
   text-decoration: underline dotted;
 }
@@ -1163,7 +1192,7 @@ details.grp[open] > summary .group-h::before {
    screen. */
 @media (max-width: 640px) {
   main {
-    padding: 0 0.75rem 3rem;
+    padding: 0 var(--space-10) 3rem;
   }
 
   .topbar .counts {
@@ -1188,7 +1217,7 @@ details.grp[open] > summary .group-h::before {
   .quiet .ib.selected {
     grid-template-columns: 0.9rem minmax(0, 1fr);
     grid-template-areas: "n x" "n y" "n t" "n m" "n a";
-    padding: 0.35rem 0.25rem;
+    padding: var(--space-6) var(--space-4);
   }
 
   .quiet .ib {
@@ -1215,15 +1244,15 @@ details.grp[open] > summary .group-h::before {
 
 .help-foot {
   color: var(--dim);
-  font-size: 12px;
+  font-size: var(--text-sm);
   margin-top: 2rem;
   border-top: 1px solid var(--line-soft);
-  padding-top: 0.4rem;
+  padding-top: var(--space-7);
 }
 
 .help-foot .k {
   margin-left: 0;
-  margin-right: 0.2rem;
+  margin-right: var(--space-3);
 }
 
 form {
@@ -1233,10 +1262,10 @@ form {
 button,
 .button {
   font: inherit;
-  font-size: 13px;
-  padding: 0.1rem 0.6rem;
+  font-size: var(--text-md);
+  padding: var(--space-1) var(--space-9);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg);
   cursor: pointer;
@@ -1251,13 +1280,13 @@ button:disabled {
 table.diff {
   width: 100%;
   border-collapse: collapse;
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
-  margin: 0.4rem 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  margin: var(--space-7) 0;
 }
 
 table.diff td {
-  padding: 0 0.4rem;
+  padding: 0 var(--space-7);
   white-space: pre-wrap;
 }
 
@@ -1288,12 +1317,12 @@ table.diff .anchor td.code {
 
 fieldset {
   border: 1px solid var(--line);
-  border-radius: 6px;
-  margin: 1rem 0;
+  border-radius: var(--radius-md);
+  margin: var(--space-11) 0;
 }
 
 fieldset label {
-  margin-right: 1rem;
+  margin-right: var(--space-11);
 }
 
 .overlay {
@@ -1314,8 +1343,8 @@ fieldset label {
 .popup {
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 1rem 1.5rem;
+  border-radius: var(--radius-lg);
+  padding: var(--space-11) 1.5rem;
   max-width: 40rem;
 }
 
@@ -1332,8 +1361,8 @@ fieldset label {
   transform: translateX(-50%);
   background: var(--fg);
   color: var(--bg);
-  padding: 0.4rem 0.9rem;
-  border-radius: 6px;
+  padding: var(--space-7) 0.9rem;
+  border-radius: var(--radius-md);
 }
 
 #notice[hidden] {
@@ -1348,14 +1377,14 @@ main:has(> .cf) {
 
 .cf {
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 1rem 1.2rem 1.1rem;
+  border-radius: var(--radius-lg);
+  padding: var(--space-11) 1.2rem 1.1rem;
   margin: 2rem 0 0;
   background: var(--bg);
 }
 
 .cf .kind {
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--dim);
@@ -1363,14 +1392,14 @@ main:has(> .cf) {
 }
 
 .cf h1 {
-  font-size: 1.3rem;
-  margin: 0.15rem 0 0.6rem;
+  font-size: var(--text-3xl);
+  margin: var(--space-2) 0 var(--space-9);
   line-height: 1.3;
 }
 
 .cf .who {
   border-left: 3px solid var(--line);
-  padding: 0.1rem 0 0.1rem 0.7rem;
+  padding: var(--space-1) 0 var(--space-1) 0.7rem;
   margin: 0 0 0.8rem;
 }
 
@@ -1380,37 +1409,37 @@ main:has(> .cf) {
 
 .cf .who .m {
   color: var(--dim);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .cf .who .error {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
-  margin-top: 0.2rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  margin-top: var(--space-3);
   white-space: pre-wrap;
 }
 
 .cf .note {
-  margin: 0.5rem 0 0;
-  font-size: 14px;
+  margin: var(--space-8) 0 0;
+  font-size: var(--text-lg);
 }
 
 .cf .cost {
   color: var(--dim);
-  font-size: 13px;
-  margin: 0.4rem 0 1rem;
+  font-size: var(--text-md);
+  margin: var(--space-7) 0 var(--space-11);
 }
 
 .cf .btns {
   display: flex;
-  gap: 0.6rem;
+  gap: var(--space-9);
   align-items: center;
   flex-wrap: wrap;
 }
 
 .cf .btns .btn {
-  font-size: 14px;
-  padding: 0.25rem 0.9rem;
+  font-size: var(--text-lg);
+  padding: var(--space-4) 0.9rem;
 }
 
 .cf.ok {
@@ -1423,9 +1452,9 @@ main:has(> .cf) {
 
 .cf pre.error {
   border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 0.5rem;
-  font-size: 12px;
+  border-radius: var(--radius-sm);
+  padding: var(--space-8);
+  font-size: var(--text-sm);
 }
 
 /* A confirm card opened over the page it was asked from. */
@@ -1433,11 +1462,11 @@ main:has(> .cf) {
   max-width: 34rem;
   width: calc(100vw - 3rem);
   box-sizing: border-box;
-  padding: 0 0.4rem 0.4rem;
+  padding: 0 var(--space-7) var(--space-7);
 }
 
 .popup.dialog .cf {
-  margin: 0.4rem 0 0;
+  margin: var(--space-7) 0 0;
   border: 0;
 }
 
@@ -1448,26 +1477,26 @@ main:has(> .cols) {
 }
 
 main:has(> .cols) > h1 {
-  font-size: 1.4rem;
-  margin: 1rem 0 0.3rem;
+  font-size: var(--text-4xl);
+  margin: var(--space-11) 0 var(--space-5);
 }
 
 .sumline {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.3rem 0.9rem;
+  gap: var(--space-5) 0.9rem;
   align-items: baseline;
-  margin: 0.2rem 0 0.8rem;
+  margin: var(--space-3) 0 0.8rem;
   color: var(--dim);
-  font-size: 14px;
+  font-size: var(--text-lg);
 }
 
 .verdict-chip {
   font-weight: 700;
-  font-size: 13px;
+  font-size: var(--text-md);
   letter-spacing: 0.02em;
   border: 1.5px solid currentColor;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 0.05rem 0.45rem;
 }
 
@@ -1485,40 +1514,40 @@ main:has(> .cols) > h1 {
 
 .check {
   border: 1px solid var(--held);
-  border-radius: 6px;
-  padding: 0.4rem 0.8rem 0.5rem;
+  border-radius: var(--radius-md);
+  padding: var(--space-7) 0.8rem var(--space-8);
   margin: 0.8rem 0;
 }
 
 .check h2 {
-  font-size: 13px;
-  margin: 0.1rem 0 0.25rem;
+  font-size: var(--text-md);
+  margin: var(--space-1) 0 var(--space-4);
   color: var(--held);
 }
 
 .check ul {
   margin: 0;
   padding-left: 1.1rem;
-  font-size: 14px;
+  font-size: var(--text-lg);
 }
 
 .check li + li {
-  margin-top: 0.15rem;
+  margin-top: var(--space-2);
 }
 
 .rv {
   border: 1px solid var(--line);
-  border-radius: 6px;
-  margin: 0.6rem 0;
+  border-radius: var(--radius-md);
+  margin: var(--space-9) 0;
 }
 
 .rv > .h {
-  font-size: 13px;
-  padding: 0.3rem 0.75rem;
+  font-size: var(--text-md);
+  padding: var(--space-5) var(--space-10);
   background: var(--raise);
   border-bottom: 1px solid var(--line);
   display: flex;
-  gap: 0.5rem;
+  gap: var(--space-8);
 }
 
 .rv > .h .sp {
@@ -1529,27 +1558,27 @@ main:has(> .cols) > h1 {
 .rv > pre,
 .rv > .md {
   margin: 0;
-  padding: 0.5rem 0.75rem;
-  font-family: "Sanic Emoji", system-ui, sans-serif;
-  font-size: 14px;
+  padding: var(--space-8) var(--space-10);
+  font-family: var(--font-sans);
+  font-size: var(--text-lg);
 }
 
 .mono {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
 }
 
 .sec {
-  font-size: 1rem;
-  margin: 1.2rem 0 0.3rem;
+  font-size: var(--text-xl);
+  margin: 1.2rem 0 var(--space-5);
   display: flex;
-  gap: 0.5rem;
+  gap: var(--space-8);
   align-items: baseline;
 }
 
 .sec .dim {
   font-weight: normal;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .cols {
@@ -1565,17 +1594,17 @@ main:has(> .cols) > h1 {
 }
 
 .wirecol h2 {
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--dim);
-  margin: 1.2rem 0 0.3rem;
+  margin: 1.2rem 0 var(--space-5);
   font-weight: 600;
 }
 
 .wirecol pre {
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.75rem;
-  font-size: 12px;
+  border-radius: var(--radius-md);
+  padding: var(--space-10);
+  font-size: var(--text-sm);
   max-height: 75vh;
   overflow: auto;
   margin: 0;
@@ -1595,12 +1624,12 @@ form.foot {
 }
 
 form.foot .btn {
-  font-size: 14px;
-  padding: 0.25rem 0.8rem;
+  font-size: var(--text-lg);
+  padding: var(--space-4) 0.8rem;
 }
 
 form.foot .dim {
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 @media (max-width: 1100px) {
@@ -1616,59 +1645,59 @@ form.foot .dim {
 /* Chat with the reviewer: a compact card at the end of the PR page. */
 .chat {
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.5rem 0.75rem 0.6rem;
-  margin: 1.5rem 0 0.5rem;
+  border-radius: var(--radius-md);
+  padding: var(--space-8) var(--space-10) var(--space-9);
+  margin: 1.5rem 0 var(--space-8);
 }
 
 .chat h2 {
-  font-size: 14px;
-  margin: 0 0 0.35rem;
+  font-size: var(--text-lg);
+  margin: 0 0 var(--space-6);
   display: flex;
-  gap: 0.5rem;
+  gap: var(--space-8);
   align-items: baseline;
 }
 
 .chat > .error {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--text-lg);
 }
 
 .chat h2 .dim {
   font-weight: normal;
-  font-size: 12.5px;
+  font-size: var(--text-sm-plus);
 }
 
 .chat .note {
-  font-size: 12.5px;
+  font-size: var(--text-sm-plus);
   color: var(--dim);
-  margin: 0.35rem 0 0.2rem;
+  margin: var(--space-6) 0 var(--space-3);
 }
 
 .chat details {
-  font-size: 13px;
-  margin-top: 0.3rem;
+  font-size: var(--text-md);
+  margin-top: var(--space-5);
 }
 
 .chat ol {
   padding-left: 1.2rem;
-  margin: 0.35rem 0;
+  margin: var(--space-6) 0;
 }
 
 .chat ol li {
-  margin: 0.35rem 0;
+  margin: var(--space-6) 0;
 }
 
 .chat ol li > span {
   display: block;
   color: var(--dim);
-  font-size: 12.5px;
-  margin-bottom: 0.15rem;
+  font-size: var(--text-sm-plus);
+  margin-bottom: var(--space-2);
 }
 
 .copyrow {
   display: flex;
-  gap: 0.4rem;
+  gap: var(--space-7);
   align-items: stretch;
 }
 
@@ -1676,13 +1705,13 @@ form.foot .dim {
   flex: 1;
   min-width: 0;
   margin: 0;
-  padding: 0.35rem 0.5rem;
+  padding: var(--space-6) var(--space-8);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--raise);
   white-space: pre;
   overflow-x: auto;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .copyrow .btn {
@@ -1696,36 +1725,36 @@ main:has(> .prh) {
 }
 
 .prh {
-  margin: 0.9rem 0 0.4rem;
+  margin: 0.9rem 0 var(--space-7);
 }
 
 .prh h1 {
-  font-size: 1.45rem;
-  margin: 0 0 0.2rem;
+  font-size: var(--text-5xl);
+  margin: 0 0 var(--space-3);
   line-height: 1.25;
 }
 
 .prh .meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 0.5rem;
+  gap: var(--space-3) var(--space-8);
   align-items: baseline;
   color: var(--dim);
-  font-size: 14px;
+  font-size: var(--text-lg);
 }
 
 .prh .meta .sp {
   margin-left: auto;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  gap: var(--space-7);
 }
 
 .subnav {
   display: flex;
   gap: 1.25rem;
-  font-size: 13px;
-  margin: 0.35rem 0 0;
+  font-size: var(--text-md);
+  margin: var(--space-6) 0 0;
   flex-wrap: wrap;
 }
 
@@ -1738,14 +1767,14 @@ main:has(> .prh) {
 }
 
 .subnav .md {
-  font-size: 14px;
+  font-size: var(--text-lg);
   border-left: 2px solid var(--line);
   padding-left: 0.7rem;
-  margin: 0.4rem 0;
+  margin: var(--space-7) 0;
 }
 
 .subnav ol {
-  margin: 0.3rem 0;
+  margin: var(--space-5) 0;
   padding-left: 1.2rem;
 }
 
@@ -1767,13 +1796,13 @@ main:has(> .prh) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem 1rem;
+  gap: var(--space-7) var(--space-11);
   padding: 0.45rem 0;
-  margin-top: 0.5rem;
+  margin-top: var(--space-8);
 }
 
 .rbar .tally {
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--dim);
 }
 
@@ -1789,7 +1818,7 @@ main:has(> .prh) {
 .rbar .sp {
   margin-left: auto;
   display: flex;
-  gap: 0.6rem;
+  gap: var(--space-9);
   align-items: center;
   flex-wrap: wrap;
 }
@@ -1802,8 +1831,8 @@ main:has(> .prh) {
 }
 
 .seg label {
-  font-size: 13px;
-  padding: 0.12rem 0.6rem;
+  font-size: var(--text-md);
+  padding: 0.12rem var(--space-9);
   cursor: pointer;
   border-left: 1px solid var(--line);
   margin: 0;
@@ -1830,33 +1859,33 @@ main:has(> .prh) {
 }
 
 .seg .sugg {
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--dim);
   font-weight: normal;
-  margin-left: 0.25rem;
+  margin-left: var(--space-4);
 }
 
 p.seen {
-  margin: 0.5rem 0;
-  font-size: 13px;
+  margin: var(--space-8) 0;
+  font-size: var(--text-md);
   color: var(--dim);
 }
 
 .banner {
   border: 1px solid var(--held);
   border-left-width: 4px;
-  border-radius: 6px;
-  padding: 0.4rem 0.75rem;
-  margin: 0.75rem 0;
-  font-size: 14px;
+  border-radius: var(--radius-md);
+  padding: var(--space-7) var(--space-10);
+  margin: var(--space-10) 0;
+  font-size: var(--text-lg);
 }
 
 .dc {
   border: 1px solid var(--line);
   border-left: 3px solid var(--line);
-  border-radius: 6px;
-  margin: 0.75rem 0;
-  padding: 0.45rem 0.75rem 0.55rem;
+  border-radius: var(--radius-md);
+  margin: var(--space-10) 0;
+  padding: 0.45rem var(--space-10) 0.55rem;
 }
 
 .dc.selected {
@@ -1881,13 +1910,13 @@ p.seen {
 .dc .h {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 0.5rem;
+  gap: var(--space-3) var(--space-8);
   align-items: baseline;
 }
 
 .dc .h .anc {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -1897,16 +1926,16 @@ p.seen {
 
 .dc .h .sp form {
   display: flex;
-  gap: 0.35rem;
+  gap: var(--space-6);
   align-items: baseline;
 }
 
 .dc .conf {
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .dc .st {
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 
@@ -1915,7 +1944,7 @@ p.seen {
 }
 
 .sev {
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .sev.blocker,
@@ -1932,32 +1961,32 @@ p.seen {
 }
 
 .tag-body {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--held);
   border: 1px solid var(--held);
-  border-radius: 3px;
-  padding: 0 0.3rem;
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-5);
 }
 
 .tag-sum {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--accent);
 }
 
 .edited {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--dim);
   font-style: italic;
 }
 
 .dc table.diff {
-  margin: 0.4rem 0 0;
+  margin: var(--space-7) 0 0;
 }
 
 .dc .body {
-  margin: 0.35rem 0 0 -0.3rem;
-  border-radius: 4px;
-  padding: 0.15rem 0.3rem;
+  margin: var(--space-6) 0 0 -0.3rem;
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-5);
 }
 
 .dc .body[data-edit] {
@@ -1986,23 +2015,23 @@ p.seen {
 
 .dc form.edit {
   display: block;
-  margin-top: 0.35rem;
+  margin-top: var(--space-6);
 }
 
 /* The agent's note to you: muted and dashed, so it never reads as part of
    the draft. */
 .dc .pnote {
   margin: 0.45rem 0 0;
-  padding: 0.3rem 0.5rem;
+  padding: var(--space-5) var(--space-8);
   border: 1px dashed var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--raise);
   color: var(--dim);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .dc .pnote .lbl {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -2025,7 +2054,7 @@ p.seen {
 /* Revising one draft with the agent: a button that opens a short box for
    your note. */
 .dc details.revise {
-  margin-top: 0.4rem;
+  margin-top: var(--space-7);
 }
 
 .dc details.revise > summary {
@@ -2037,28 +2066,28 @@ p.seen {
 }
 
 .dc details.revise form {
-  margin-top: 0.35rem;
+  margin-top: var(--space-6);
 }
 
 .dc details.revise textarea {
   width: 100%;
   margin: 0;
-  padding: 0.2rem 0.4rem;
+  padding: var(--space-3) var(--space-7);
 }
 
 .dc details.revise div.go {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 0.6rem;
+  gap: var(--space-3) var(--space-9);
   align-items: baseline;
-  margin-top: 0.3rem;
-  font-size: 12px;
+  margin-top: var(--space-5);
+  font-size: var(--text-sm);
 }
 
 .dc .revising,
 .dc .dropped {
-  margin-top: 0.4rem;
-  font-size: 13px;
+  margin-top: var(--space-7);
+  font-size: var(--text-md);
 }
 
 .dc .revising.running,
@@ -2073,19 +2102,19 @@ p.seen {
 .dc .dropped {
   color: var(--fg);
   border-left: 2px solid var(--held);
-  padding-left: 0.5rem;
+  padding-left: var(--space-8);
 }
 
 .dc .dropped .why,
 .dc .obsolete .why {
-  margin-top: 0.15rem;
+  margin-top: var(--space-2);
 }
 
 .dc .obsolete {
-  margin-top: 0.4rem;
-  font-size: 13px;
+  margin-top: var(--space-7);
+  font-size: var(--text-md);
   border-left: 2px solid var(--dim);
-  padding-left: 0.5rem;
+  padding-left: var(--space-8);
 }
 
 .dc .obsolete.flagged {
@@ -2094,7 +2123,7 @@ p.seen {
 }
 
 .dc .obsolete form {
-  margin-top: 0.3rem;
+  margin-top: var(--space-5);
 }
 
 /* A draft's box reads as the text it replaces: the same font, colours and
@@ -2105,12 +2134,12 @@ p.seen {
   box-sizing: border-box;
   width: calc(100% + 0.3rem);
   margin: 0 0 0 -0.3rem;
-  padding: calc(0.15rem - 1px) calc(0.3rem - 1px);
+  padding: calc(var(--space-2) - 1px) calc(var(--space-5) - 1px);
   font: inherit;
   color: inherit;
   background: var(--raise);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .dc textarea:focus,
@@ -2152,28 +2181,28 @@ p.seen {
 }
 
 .explain {
-  font-size: 14px;
+  font-size: var(--text-lg);
   padding-left: 1.1rem;
-  margin: 0.5rem 0 0;
+  margin: var(--space-8) 0 0;
 }
 
 .cf label.instruction {
   display: block;
   font-weight: 600;
-  font-size: 14px;
-  margin: 0.75rem 0 0.2rem;
+  font-size: var(--text-lg);
+  margin: var(--space-10) 0 var(--space-3);
 }
 
 .cf textarea {
   width: 100%;
   box-sizing: border-box;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--text-lg);
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 0.3rem;
+  border-radius: var(--radius-sm);
+  padding: var(--space-5);
 }
 
 /* The status strip over the drafts: the head the shown review is of and
@@ -2182,13 +2211,13 @@ p.seen {
 .strip {
   border: 1px solid var(--accent);
   border-left-width: 4px;
-  border-radius: 6px;
-  padding: 0.4rem 0.75rem;
-  margin: 0.75rem 0;
-  font-size: 14px;
+  border-radius: var(--radius-md);
+  padding: var(--space-7) var(--space-10);
+  margin: var(--space-10) 0;
+  font-size: var(--text-lg);
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 0.6rem;
+  gap: var(--space-3) var(--space-9);
   align-items: baseline;
 }
 
@@ -2215,11 +2244,11 @@ main:has(#run-state.coming) .dc:not(:hover, .selected) {
 
 .thread {
   border: 1px solid var(--line-soft);
-  border-radius: 4px;
-  padding: 0.3rem 0.6rem;
-  margin: 0.4rem 0;
+  border-radius: var(--radius-sm);
+  padding: var(--space-5) var(--space-9);
+  margin: var(--space-7) 0;
   background: var(--raise);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .thread.resolved {
@@ -2230,55 +2259,55 @@ main:has(#run-state.coming) .dc:not(:hover, .selected) {
 .thread .th {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 0.5rem;
+  gap: var(--space-3) var(--space-8);
   align-items: baseline;
 }
 
 .thread .th .anc {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 
 .thread .gh {
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .thread ul.said {
   list-style: none;
-  margin: 0.2rem 0 0;
+  margin: var(--space-3) 0 0;
   padding: 0;
 }
 
 .overlaps {
-  margin: 0.4rem 0;
-  font-size: 13px;
+  margin: var(--space-7) 0;
+  font-size: var(--text-md);
 }
 
 /* The agent no longer stands behind a draft you accepted or edited. */
 .tag-obsolete {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--bad);
   border: 1px solid var(--bad);
-  border-radius: 3px;
-  padding: 0 0.3rem;
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-5);
   text-decoration: none;
 }
 
 .tag-overlap {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--held);
   border: 1px solid var(--held);
-  border-radius: 3px;
-  padding: 0 0.3rem;
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-5);
   text-decoration: none;
 }
 
 table.diff tr.thread-row td {
-  font-family: "Sanic Emoji", system-ui, sans-serif;
+  font-family: var(--font-sans);
   white-space: normal;
-  padding: 0.15rem 0.4rem 0.15rem 6.8rem;
+  padding: var(--space-2) var(--space-7) var(--space-2) 6.8rem;
   background: var(--raise);
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
@@ -2305,8 +2334,8 @@ table.diff tr.thread-row.resolved td {
 }
 
 #threads > h2 {
-  font-size: 15px;
-  margin: 1.2rem 0 0.4rem;
+  font-size: var(--text-body);
+  margin: 1.2rem 0 var(--space-7);
 }
 
 #threads > h2 .hot {
@@ -2316,28 +2345,28 @@ table.diff tr.thread-row.resolved td {
 .threads-resolved > summary {
   cursor: pointer;
   color: var(--dim);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 p.thread-act {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 0.6rem;
+  gap: var(--space-3) var(--space-9);
   align-items: baseline;
-  margin: 0.3rem 0 0.1rem;
+  margin: var(--space-5) 0 var(--space-1);
 }
 
 form.choose {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: var(--space-6);
   align-items: baseline;
-  margin-top: 0.3rem;
+  margin-top: var(--space-5);
 }
 
 form.choose select {
   max-width: 22rem;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 /* Sized like the `.btn`s it sits among in the PR's actions. */
@@ -2347,10 +2376,10 @@ form.effort {
 
 form.effort select {
   font: inherit;
-  font-size: 13px;
-  padding: 0.1rem 0.3rem;
+  font-size: var(--text-md);
+  padding: var(--space-1) var(--space-5);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg);
 }
@@ -2358,16 +2387,16 @@ form.effort select {
 /* The PR page's two views of a run's drafts, as tabs. */
 nav.views {
   display: flex;
-  gap: 0.2rem 1rem;
+  gap: var(--space-3) var(--space-11);
   align-items: baseline;
   border-bottom: 1px solid var(--line);
-  margin: 0.75rem 0 0;
-  font-size: 14px;
+  margin: var(--space-10) 0 0;
+  font-size: var(--text-lg);
 }
 
 nav.views a,
 nav.views > span.dim {
-  padding: 0.25rem 0.1rem;
+  padding: var(--space-4) var(--space-1);
   text-decoration: none;
   color: var(--dim);
   border-bottom: 2px solid transparent;
@@ -2389,11 +2418,11 @@ main:has(#drafts.files) {
 .fv-head {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 1rem;
+  gap: var(--space-3) var(--space-11);
   align-items: baseline;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--dim);
-  margin: 0.6rem 0;
+  margin: var(--space-9) 0;
 }
 
 .stats .a {
@@ -2406,8 +2435,8 @@ main:has(#drafts.files) {
 
 .file {
   border: 1px solid var(--line);
-  border-radius: 6px;
-  margin: 0.75rem 0;
+  border-radius: var(--radius-md);
+  margin: var(--space-10) 0;
   /* Long lines scroll inside the file, never the page. */
   overflow: hidden;
 }
@@ -2415,29 +2444,29 @@ main:has(#drafts.files) {
 .file .fh {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 0.6rem;
+  gap: var(--space-3) var(--space-9);
   align-items: baseline;
-  padding: 0.35rem 0.6rem;
+  padding: var(--space-6) var(--space-9);
   background: var(--raise);
   border-bottom: 1px solid var(--line);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .file .fp {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   font-weight: 600;
   overflow-wrap: anywhere;
   min-width: 0;
 }
 
 .file .fh .stats {
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
 }
 
 .file .fh .gh {
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .chip.fadd {
@@ -2455,20 +2484,20 @@ main:has(#drafts.files) {
 .file .note,
 .file .lazy {
   margin: 0;
-  padding: 0.6rem;
-  font-size: 13px;
+  padding: var(--space-9);
+  font-size: var(--text-md);
   color: var(--dim);
 }
 
 table.d {
   width: 100%;
   border-collapse: collapse;
-  font-family: "Sanic Emoji", ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
 }
 
 table.d td {
-  padding: 0 0.5rem;
+  padding: 0 var(--space-8);
   vertical-align: top;
 }
 
@@ -2501,16 +2530,16 @@ table.d tr.mark td.c {
 table.d tr.hh td {
   background: var(--select);
   color: var(--dim);
-  padding: 0.15rem 0.5rem;
+  padding: var(--space-2) var(--space-8);
 }
 
 /* A draft or thread under the line it ends on: text, not code, and as
    wide as the file's box however far its lines scroll. */
 table.d tr.inl > td {
-  font-family: "Sanic Emoji", system-ui, sans-serif;
-  font-size: 14px;
+  font-family: var(--font-sans);
+  font-size: var(--text-lg);
   white-space: normal;
-  padding: 0.3rem 0.6rem;
+  padding: var(--space-5) var(--space-9);
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
 }
@@ -2532,7 +2561,7 @@ table.d tr.inl .thread {
 .fv-body {
   display: grid;
   grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
-  gap: 1rem;
+  gap: var(--space-11);
   align-items: start;
 }
 
@@ -2541,14 +2570,14 @@ details.tree {
   top: 3.2rem;
   max-height: calc(100vh - 4rem);
   overflow-y: auto;
-  font-size: 13px;
-  margin: 0.75rem 0;
+  font-size: var(--text-md);
+  margin: var(--space-10) 0;
 }
 
 details.tree > summary {
   cursor: pointer;
   font-weight: 600;
-  padding: 0.2rem 0;
+  padding: var(--space-3) 0;
 }
 
 details.tree ul {
@@ -2559,10 +2588,10 @@ details.tree ul {
 
 details.tree a {
   display: flex;
-  gap: 0.4rem;
+  gap: var(--space-7);
   align-items: baseline;
-  padding: 0.15rem 0.3rem;
-  border-radius: 4px;
+  padding: var(--space-2) var(--space-5);
+  border-radius: var(--radius-sm);
   color: var(--fg);
   text-decoration: none;
 }
@@ -2588,9 +2617,9 @@ details.tree .nm {
 details.tree .marks {
   margin-left: auto;
   display: flex;
-  gap: 0.35rem;
+  gap: var(--space-6);
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 @media (max-width: 1000px) {
@@ -2603,8 +2632,8 @@ details.tree .marks {
     position: static;
     max-height: none;
     border: 1px solid var(--line);
-    border-radius: 6px;
-    padding: 0.2rem 0.5rem;
+    border-radius: var(--radius-md);
+    padding: var(--space-3) var(--space-8);
   }
 }
 
@@ -2626,9 +2655,9 @@ details.tree .marks {
 
 .js .file .viewed {
   display: inline-flex;
-  gap: 0.2rem;
+  gap: var(--space-3);
   align-items: baseline;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--dim);
   cursor: pointer;
 }
@@ -2680,8 +2709,8 @@ table.d td.c.mark {
 }
 
 .fv-head .layouts a {
-  font-size: 13px;
-  padding: 0.12rem 0.6rem;
+  font-size: var(--text-md);
+  padding: 0.12rem var(--space-9);
   text-decoration: none;
   color: var(--fg);
   border-left: 1px solid var(--line);
@@ -2702,18 +2731,18 @@ table.d td.c.mark {
    two of them room in split's number column. */
 table.d tr.hh td.xs {
   white-space: nowrap;
-  padding: 0 0.25rem;
+  padding: 0 var(--space-4);
 }
 
 button.x {
   display: none;
   font: inherit;
   line-height: 1.3;
-  padding: 0 0.35rem;
-  margin: 0.1rem 0.1rem;
+  padding: 0 var(--space-6);
+  margin: var(--space-1) var(--space-1);
   background: none;
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   color: var(--accent);
   cursor: pointer;
 }
@@ -2749,7 +2778,7 @@ button.x:hover {
 .md table,
 .md details,
 .md .md-sugg {
-  margin: 0 0 0.5rem;
+  margin: 0 0 var(--space-8);
 }
 
 .md h1,
@@ -2758,7 +2787,7 @@ button.x:hover {
 .md h4,
 .md h5,
 .md h6 {
-  margin: 0.7rem 0 0.35rem;
+  margin: 0.7rem 0 var(--space-6);
   line-height: 1.25;
 }
 
@@ -2800,9 +2829,9 @@ button.x:hover {
 
 .md code {
   background: var(--raise);
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   padding: 0.05em 0.3em;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .md pre {
@@ -2811,9 +2840,9 @@ button.x:hover {
   overflow-x: auto;
   background: var(--raise);
   border: 1px solid var(--line-soft);
-  border-radius: 4px;
-  padding: 0.45rem 0.6rem;
-  font-size: 12px;
+  border-radius: var(--radius-sm);
+  padding: 0.45rem var(--space-9);
+  font-size: var(--text-sm);
 }
 
 .md pre code {
@@ -2826,13 +2855,13 @@ button.x:hover {
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .md th,
 .md td {
   border: 1px solid var(--line);
-  padding: 0.2rem 0.5rem;
+  padding: var(--space-3) var(--space-8);
   overflow-wrap: normal;
 }
 
@@ -2848,9 +2877,9 @@ button.x:hover {
 .md kbd {
   border: 1px solid var(--line);
   border-bottom-width: 2px;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   padding: 0 0.3em;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .md summary {
@@ -2863,13 +2892,13 @@ button.x:hover {
 
 .md .md-img {
   display: inline-flex;
-  gap: 0.4rem;
+  gap: var(--space-7);
   align-items: baseline;
   max-width: 100%;
   border: 1px dashed var(--line);
-  border-radius: 4px;
-  padding: 0.1rem 0.45rem;
-  font-size: 13px;
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) 0.45rem;
+  font-size: var(--text-md);
   cursor: pointer;
 }
 
@@ -2885,18 +2914,18 @@ button.x:hover {
 
 .md .md-img-host {
   color: var(--dim);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .md .md-sugg {
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
 .md .md-sugg-h {
-  font-size: 12px;
-  padding: 0.15rem 0.5rem;
+  font-size: var(--text-sm);
+  padding: var(--space-2) var(--space-8);
   background: var(--raise);
   border-bottom: 1px solid var(--line);
 }
@@ -2915,11 +2944,11 @@ button.x:hover {
 
 .md .md-sugg table.diff td {
   border: 0;
-  padding: 0 0.5rem;
+  padding: 0 var(--space-8);
 }
 
 .thread ul.said .md {
-  margin: 0.05rem 0 0.3rem;
+  margin: 0.05rem 0 var(--space-5);
 }
 
 /* The queue: what's running, then what's next in order. */
@@ -2938,18 +2967,18 @@ main:has(> #queue) {
 
 ol.queue {
   list-style: none;
-  margin: 0.6rem 0;
+  margin: var(--space-9) 0;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
 }
 
 .qrow {
   display: grid;
   grid-template-columns: 2.5rem 1fr auto auto;
-  gap: 0.75rem;
+  gap: var(--space-10);
   align-items: baseline;
-  padding: 0.5rem 0.75rem;
+  padding: var(--space-8) var(--space-10);
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -2987,23 +3016,23 @@ ol.queue {
 .qwhat .m,
 .qwhat .dim {
   color: var(--dim);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .qwhat .error {
   color: var(--bad);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .qwhen {
   color: var(--dim);
-  font-size: 13px;
+  font-size: var(--text-md);
   white-space: nowrap;
 }
 
 .qrow > .a {
   display: flex;
-  gap: 0.6rem;
+  gap: var(--space-9);
   white-space: nowrap;
 }
 
@@ -3029,11 +3058,11 @@ form.qmove {
    into the review agent, so this can't be missed. */
 .claudehold {
   border: 2px solid var(--bad);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--del);
   color: var(--fg);
-  padding: 0.4rem 0.7rem;
-  margin: 0.3rem 0;
+  padding: var(--space-7) 0.7rem;
+  margin: var(--space-5) 0;
 }
 
 .claudehold > strong {
@@ -3041,12 +3070,12 @@ form.qmove {
 }
 
 .claudehold ul {
-  margin: 0.2rem 0 0;
+  margin: var(--space-3) 0 0;
   padding-left: 1.2rem;
 }
 
 /* On an index row, under its cells, across all but the unseen dot. */
 .ib > .claudehold {
   grid-column: 2 / -1;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
