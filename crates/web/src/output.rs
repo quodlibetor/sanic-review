@@ -107,6 +107,8 @@ fn live(run: &ReviewRun) -> bool {
 /// What one read of a session's transcript found.
 enum Loaded {
     Missing,
+    /// The second session's file is an earlier attempt's.
+    Stale,
     /// Not safe or not possible to read; why, for the log.
     Refused(String),
     Read {
@@ -129,7 +131,12 @@ fn load(
         && retry_since.is_some_and(|since| {
             run_files::exists_since(data_dir, run, "transcript.2.jsonl", since)
         });
+    let stale = session == Session::Two
+        && !retry_since.is_some_and(|since| {
+            run_files::exists_since(data_dir, run, session.transcript(), since)
+        });
     let loaded = match run_files::open(data_dir, run, session.transcript()) {
+        _ if stale => Loaded::Stale,
         Opened::Missing => Loaded::Missing,
         Opened::Refused(why) => Loaded::Refused(why),
         Opened::File(file, len) => {
@@ -263,6 +270,13 @@ fn session_view(shown: &Shown<'_>, session: Session, loaded: Loaded) -> View {
         }
         Loaded::Missing => {
             return View::Done(html! { div.tail.done { "this run left no transcript" } });
+        }
+        Loaded::Stale => {
+            return View::Done(html! {
+                div.ev.dim.restart { "transcript restarted: the run began again" }
+                div.tail.live hx-get=(tail_url(&base, Session::One, 0, false))
+                    hx-trigger="load" hx-swap="outerHTML" { "loading session 1…" }
+            });
         }
         Loaded::Refused(why) => {
             warn!(url = %key.url(), "not showing a run's transcript: {why}");
