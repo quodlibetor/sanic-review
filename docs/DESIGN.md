@@ -1239,7 +1239,7 @@ fonttools (run through `uv`, which only this task needs) to
     now; your latest review came at or after it; you stand at commenting,
     which is what `reviewers` says of you, so an approval or a standing
     change request doesn't qualify (a dismissed change request no longer
-    stands, so it does); and nobody approved: GitHub's review decision
+    stands, so you qualify only if you also have a commenting review); and nobody approved: GitHub's review decision
     isn't `APPROVED` and no reviewer's stance is approved, on any head.
     It ends when someone approves (a stale approval GitHub dismisses on a
     push stops counting, which brings the PR back), you approve or request
@@ -1250,11 +1250,11 @@ fonttools (run through `uv`, which only this task needs) to
     review satisfied before yours comes back too: GitHub drops it without a
     removal event, so the stored data can't tell who cleared it. It's not a
     trigger and queues nothing: a push still triggers the push review, and
-    Review now works as before. Draft PRs aren't excluded, and `authors`, archiving, the
-    recency window and list-only PRs apply as they do to any other Needs-you
-    signal. It reads only stored state, so it survives restarts; a PR
-    stored before asked-at existed shows it from its next refresh, which
-    `serve`'s first reconcile makes;
+    Review now works as before. Draft PRs aren't excluded, and `authors`,
+    archiving, the recency window and list-only PRs apply as they do to any
+    other Needs-you signal. It reads only stored state, so it survives
+    restarts; a PR stored before asked-at existed shows it from its next
+    refresh, which `serve`'s first reconcile makes;
   - your PRs: **Needs you** (comments to answer, changes requested,
     drafts to decide on or post, or an approval held up by failing CI or
     conflicts), **Ready** (mergeable, or approved and waiting only on CI

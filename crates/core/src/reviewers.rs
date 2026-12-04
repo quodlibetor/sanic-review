@@ -122,10 +122,10 @@ pub fn reviewers(
         .collect()
 }
 
-/// The lead for a PR whose request your review cleared.
+/// The lead shown for a PR whose request your review cleared.
 pub const REQUEST_CLEARED_LEAD: &str = "not approved";
 
-/// What the dashboard says about such a PR, in its popover and page.
+/// The note the dashboard shows for such a PR, in its popover and page.
 pub const REQUEST_CLEARED_NOTE: &str =
     "Not approved: your review cleared the request for it, and nobody has approved it yet.";
 
