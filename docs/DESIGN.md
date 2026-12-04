@@ -1095,6 +1095,14 @@ The dashboard uses the system fonts and bundles only the emoji font below.
 custom properties at the top of `:root`, so the look is restyled through
 them.
 
+The colours are role tokens in the Workbench palette: warm graphite
+neutrals, one sonic-blue accent, and text, line, surface, selection and
+status roles. The `prefers-color-scheme: dark` block gives the same roles
+dark values, and every text colour reaches 4.5:1 on every surface it sits
+on, in both themes. The top bar is dark in both, from its own `--top-*`
+tokens. A selected row is an accent tint with a 1px tint border, never a bar
+down one side, and keyboard focus is a 2px accent outline with a 2px offset.
+
 The few colour emoji the dashboard's own markup uses come from
 an embedded subset of Mozilla's Twemoji COLR font, so they look the same on
 every platform rather than depending on the viewer's emoji font. COLRv0
