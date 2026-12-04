@@ -1,13 +1,12 @@
 //! Syntax highlighting for the files view and code blocks in Markdown, as
-//! classes that `syntax.css` colours for the dashboard's light and dark
-//! modes.
+//! classes that `syntax.css` colours for the dashboard's code panels, the
+//! same in both themes.
 
 use std::sync::LazyLock;
 
 use maud::{Markup, PreEscaped, html};
 use syntect::{
-    highlighting::ThemeSet,
-    html::{ClassStyle, css_for_theme_with_class_style, line_tokens_to_classed_spans},
+    html::{ClassStyle, line_tokens_to_classed_spans},
     parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet},
 };
 
@@ -22,29 +21,6 @@ pub const MAX_LINE: usize = 1000;
 pub const MAX_LINES: usize = 2000;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_nonewlines);
-
-/// The colours for the classes: GitHub's light theme, and in dark mode a
-/// dark one, as the dashboard's own tokens switch.
-static CSS: LazyLock<String> = LazyLock::new(|| {
-    let themes = ThemeSet::load_defaults();
-    let css = |name: &str| {
-        themes
-            .themes
-            .get(name)
-            .and_then(|theme| css_for_theme_with_class_style(theme, STYLE).ok())
-            .unwrap_or_default()
-    };
-    format!(
-        "{}\n@media (prefers-color-scheme: dark) {{\n{}\n}}\n",
-        css("InspiredGitHub"),
-        css("base16-ocean.dark")
-    )
-});
-
-/// `syntax.css`.
-pub fn css() -> &'static str {
-    &CSS
-}
 
 /// Highlights one file's lines in order, carrying what's open (a string,
 /// a comment) from each line to the next.
@@ -169,12 +145,5 @@ mod tests {
         assert!(!h.line("let t = 1;").into_string().contains("sy-string"));
         let mut h = Highlighter::for_path("a.rs").unwrap();
         assert!(!h.line("<b>").into_string().contains("<b>"));
-    }
-
-    #[test]
-    fn css_colours_both_modes() {
-        let css = css();
-        assert!(css.contains(".sy-keyword"), "{css}");
-        assert!(css.contains("@media (prefers-color-scheme: dark)"));
     }
 }

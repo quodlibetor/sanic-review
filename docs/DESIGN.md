@@ -1093,7 +1093,9 @@ but an image in a comment you click to load.
 The dashboard uses the system fonts and bundles only the emoji font below.
 `style.css` keeps its font stacks, type sizes, radii and spacing scale as
 custom properties at the top of `:root`, so the look is restyled through
-them.
+them. Code (diffs, suggestions and code blocks) is shown in dark panels in
+both themes, coloured by `style.css`'s `--code-*` tokens and the single dark
+`syntax.css`; a test keeps their text at 4.5:1 on every row colour.
 
 The colours are role tokens in the Workbench palette: warm graphite
 neutrals, one sonic-blue accent, and text, line, surface, selection and
@@ -1348,11 +1350,12 @@ fonttools (run through `uv`, which only this task needs) to
   every other draft is under the line it ends on, its lines marked, with
   the drafts view's card and controls, and each existing thread on the
   reviewed head is under the line it ends on. Lines are highlighted
-  (syntect's pure-Rust regex engine, as classes coloured for light and
-  dark mode), except in files too big for it and on very long lines. A
-  big file with no draft or thread on it, or any such file once the page
-  has shown a lot, is folded to a Load diff button that fetches it on
-  its own. Each file's header links to it on GitHub, as its lines link.
+  (syntect's pure-Rust regex engine, as classes `syntax.css` colours, the
+  same dark palette in both themes), except in files too big for it and
+  on very long lines. A big file with no draft or thread on it, or any
+  such file once the page has shown a lot, is folded to a Load diff
+  button that fetches it on its own. Each file's header links to it on
+  GitHub, as its lines link.
   Beside the files, a list of them with each one's added and removed
   lines, and how many drafts and threads are on it, jumps to a file on a
   click; on a narrow window it's over the files, folded. Each file

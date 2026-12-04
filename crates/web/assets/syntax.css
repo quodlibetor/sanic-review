@@ -1,0 +1,32 @@
+/* One dark palette for the `sy-` classes, for the code panels in both themes.
+   Colours only: the rows behind them are style.css's `--code-*`. */
+.sy-keyword,
+.sy-storage {
+  color: #6aa3ff;
+}
+
+.sy-entity.sy-name.sy-function,
+.sy-support.sy-function {
+  color: #9ec3e6;
+}
+
+.sy-entity.sy-name.sy-type,
+.sy-entity.sy-name.sy-class,
+.sy-support.sy-type,
+.sy-support.sy-class {
+  color: #8fd0c9;
+}
+
+.sy-constant.sy-numeric,
+.sy-constant.sy-language {
+  color: #b5d99c;
+}
+
+.sy-string {
+  color: #d9c38a;
+}
+
+.sy-comment {
+  color: #a8a398;
+  font-style: italic;
+}
