@@ -95,6 +95,8 @@ pub struct PrSummary {
     pub head_sha: String,
     /// See [`Store::head_reviewers`].
     pub head_reviewers: Vec<String>,
+    /// A request to you is pending now.
+    pub review_requested: bool,
 }
 
 /// A logged trigger, as read back from the event log.
@@ -321,7 +323,8 @@ impl Store {
         let Some(mut summary) = self
             .conn
             .query_row(
-                "SELECT profile, title, is_draft, archived, head_sha, author FROM prs
+                "SELECT profile, title, is_draft, archived, head_sha, author, review_requested
+                 FROM prs
                  WHERE repo = ?1 AND number = ?2",
                 params![key.repo.to_string(), key.number],
                 |row| {
@@ -333,6 +336,7 @@ impl Store {
                         archived: row.get(3)?,
                         head_sha: row.get(4)?,
                         head_reviewers: Vec::new(),
+                        review_requested: row.get(6)?,
                     })
                 },
             )
@@ -865,6 +869,7 @@ mod tests {
                 head_sha: "h1".into(),
                 // The fixture's review is on the head.
                 head_reviewers: vec!["bob".into()],
+                review_requested: true,
             })
         );
     }

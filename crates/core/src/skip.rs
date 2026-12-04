@@ -192,6 +192,9 @@ pub enum Skip {
     Draft,
     /// Someone already reviewed the PR's current head.
     Reviewed { by: ReviewedBy, head: String },
+    /// Your approval still stands on a head that has moved past it, and no
+    /// request to you is pending.
+    Approved,
     /// The title matches `review_requests.skip_titles` or the profile's.
     Title { pattern: String },
 }
@@ -201,6 +204,7 @@ impl Skip {
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Approved => "approved",
             Self::Archived => "archived",
             Self::Author { .. } => "author",
             Self::Draft => "draft",
@@ -211,11 +215,12 @@ impl Skip {
 
     /// The status to show for a PR skipped for this reason, as the TUI and
     /// the dashboard show it: `archived`, `skipped: draft`, `reviewed by
-    /// you, alice`, `skipped: title` or `skipped: author`.
+    /// you, alice`, `approved by you`, `skipped: title` or `skipped: author`.
     #[must_use]
     pub fn status(&self) -> String {
         match self {
             Self::Archived => "archived".into(),
+            Self::Approved => "approved by you".into(),
             Self::Reviewed { by, .. } => format!("reviewed by {by}"),
             Self::Author { .. } | Self::Draft | Self::Title { .. } => {
                 format!("skipped: {}", self.label())
@@ -274,6 +279,10 @@ impl fmt::Display for ReviewedBy {
 
 /// What decides whether one PR is reviewed automatically.
 #[derive(Debug, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the PR"
+)]
 pub struct PrFacts<'a> {
     pub profile: &'a str,
     pub title: &'a str,
@@ -285,11 +294,16 @@ pub struct PrFacts<'a> {
     pub head_reviewers: &'a [String],
     /// The current user.
     pub me: &'a str,
+    /// Your approval stands; see [`crate::reviewers::approval_stands`].
+    pub approved_by_me: bool,
+    /// A request to you is pending now.
+    pub review_requested: bool,
 }
 
 impl fmt::Display for Skip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Approved => write!(f, "approved by you, and the approval still stands"),
             Self::Archived => write!(f, "it's archived"),
             Self::Author {
                 pattern: Some(pattern),
@@ -353,7 +367,7 @@ impl SkipRules {
 
     /// Why `pr` isn't reviewed automatically, if it isn't. When several
     /// reasons apply, the first of these wins: archived, author, draft,
-    /// already reviewed, title.
+    /// already reviewed, approved, title.
     #[must_use]
     pub fn decide(&self, pr: &PrFacts<'_>) -> Option<Skip> {
         if pr.archived {
@@ -370,6 +384,9 @@ impl SkipRules {
                 by,
                 head: pr.head_sha.to_owned(),
             });
+        }
+        if pr.approved_by_me && !pr.review_requested {
+            return Some(Skip::Approved);
         }
         self.title(pr.profile, pr.title)
     }
@@ -533,6 +550,8 @@ mod tests {
             head_sha: "0123456789abcdef",
             head_reviewers: reviewers,
             me: "Me",
+            approved_by_me: false,
+            review_requested: false,
         }
     }
 
@@ -569,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn archived_then_author_then_draft_then_reviewed_then_title() {
+    fn archived_then_author_then_draft_then_reviewed_then_approved_then_title() {
         let mut rules = rules(&["wip*"], &[]);
         rules.authors = authors(&["*", "!dependabot"]);
         let names = logins(&["alice"]);
@@ -602,6 +621,18 @@ mod tests {
             Some("draft")
         );
         assert_eq!(label(base), Some("reviewed"));
+        let approved = PrFacts {
+            approved_by_me: true,
+            ..base
+        };
+        assert_eq!(label(approved), Some("reviewed"));
+        assert_eq!(
+            label(PrFacts {
+                head_reviewers: &[],
+                ..approved
+            }),
+            Some("approved")
+        );
         assert_eq!(
             label(PrFacts {
                 head_reviewers: &[],
@@ -617,6 +648,55 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn an_approval_that_stands_skips_unless_requested_again() {
+        let rules = rules(&[], &[]);
+        let base = PrFacts {
+            author: "alice",
+            title: "fix",
+            ..facts(&[])
+        };
+        let decide = |pr: PrFacts<'_>| rules.decide(&pr);
+        assert_eq!(decide(base), None);
+        let approved = PrFacts {
+            approved_by_me: true,
+            ..base
+        };
+        let skip = decide(approved).unwrap();
+        assert_eq!(skip, Skip::Approved);
+        assert_eq!(skip.status(), "approved by you");
+        assert_eq!(
+            skip.to_string(),
+            "approved by you, and the approval still stands"
+        );
+        let requested = PrFacts {
+            review_requested: true,
+            ..approved
+        };
+        assert_eq!(decide(requested), None);
+        let names = logins(&["bob"]);
+        let by_bob = PrFacts {
+            head_reviewers: &names,
+            ..approved
+        };
+        assert_eq!(decide(by_bob).unwrap().label(), "reviewed");
+        for (archived, is_draft, author, want) in [
+            (true, false, "alice", "archived"),
+            (false, true, "alice", "draft"),
+            (false, false, "dependabot", "author"),
+        ] {
+            let pr = PrFacts {
+                author,
+                is_draft,
+                archived,
+                ..approved
+            };
+            let mut rules = rules.clone();
+            rules.authors = authors(&["*", "!dependabot"]);
+            assert_eq!(rules.decide(&pr).unwrap().label(), want);
+        }
     }
 
     #[test]

@@ -2263,6 +2263,72 @@ async fn reviewing_an_already_reviewed_head_again_says_by_whom() {
 }
 
 #[tokio::test]
+async fn an_approved_pr_is_skipped_as_approved_by_you() {
+    let f = fixture(false).await;
+    let approval = Review {
+        id: "r".into(),
+        author: "me".into(),
+        state: ReviewState::Approved,
+        body: String::new(),
+        submitted_at: "2026-09-20T00:00:00Z".into(),
+        // The PR has since moved on to `head12`.
+        commit: Some("head11".into()),
+        by_bot: false,
+    };
+    let snap = PrSnapshot {
+        reviews: vec![approval],
+        review_requested: false,
+        ..snapshot(12, "dave", "Approved things")
+    };
+    f.dashboard
+        .app
+        .store()
+        .record(&snap, "me", "default", &[])
+        .unwrap();
+    let words = "not reviewed automatically: you approved it, and your approval still stands";
+
+    // Nothing to do now, led by `skipped` with the reason in its popover.
+    let quiet = f.get("/?status=nothing-to-do").await.body;
+    assert!(quiet.contains("/pr/org/repo/12"), "{quiet}");
+    assert!(quiet.contains(words), "{quiet}");
+    assert!(quiet.contains("skipped"), "{quiet}");
+    let needs = f.get("/?status=needs-you").await.body;
+    assert!(!needs.contains("/pr/org/repo/12"), "{needs}");
+    // The PR page carries the status, as for `reviewed by you`.
+    assert!(
+        f.get("/pr/org/repo/12")
+            .await
+            .body
+            .contains("approved by you")
+    );
+
+    // Review now still starts one, after asking.
+    let ask = f.get("/pr/org/repo/12/review-now").await.body;
+    assert!(
+        ask.contains("<h1>Already approved by you. Review anyway?</h1>"),
+        "{ask}"
+    );
+
+    // A request to you brings automatic reviews back.
+    let requested = PrSnapshot {
+        review_requested: true,
+        ..snap
+    };
+    f.dashboard
+        .app
+        .store()
+        .record(&requested, "me", "default", &[])
+        .unwrap();
+    assert!(
+        !f.get("/pr/org/repo/12")
+            .await
+            .body
+            .contains("approved by you")
+    );
+    assert!(!f.get("/?status=nothing-to-do").await.body.contains(words));
+}
+
+#[tokio::test]
 async fn a_chat_under_a_profile_since_removed_says_why_instead_of_a_command() {
     let f = fixture(false).await;
     let run = {

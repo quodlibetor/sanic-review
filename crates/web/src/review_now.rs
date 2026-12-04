@@ -184,6 +184,12 @@ fn start(app: &App, pr: &PrPage, why: &Why, owed: Option<&OwedReview>) -> Parts 
             Some(skipped),
             go("Review anyway"),
         ),
+        Why::Skipped(Skip::Approved) => (
+            html! { "Already approved by you. Review anyway?" },
+            html! {},
+            Some(skipped),
+            go("Review anyway"),
+        ),
         Why::Skipped(skip) => (
             html! { "Review this " (skip.label()) "-skipped PR anyway?" },
             html! {},

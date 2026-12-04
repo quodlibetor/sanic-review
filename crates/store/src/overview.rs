@@ -8,7 +8,9 @@ use sanic_core::{
     manual::ManualReviews,
     pr::{PrKey, is_login},
     repo::RepoName,
-    reviewers::{ClearedFacts, ReviewRecord, Reviewer, SeenHead, request_cleared, reviewers},
+    reviewers::{
+        ClearedFacts, ReviewRecord, Reviewer, SeenHead, approval_stands, request_cleared, reviewers,
+    },
     run::RunKind,
     skip::{Skip, SkipRules},
     start::{Holding, Owed, ReviewNow},
@@ -92,6 +94,10 @@ pub struct OwedReview {
     /// has approved it, so it still needs review; see
     /// [`sanic_core::reviewers::request_cleared`].
     pub request_cleared: bool,
+    /// Your approval stands; see [`sanic_core::reviewers::approval_stands`].
+    pub approved_by_me: bool,
+    /// A request to you is pending now.
+    pub review_requested: bool,
 }
 
 impl OwedReview {
@@ -356,6 +362,26 @@ impl Store {
         Ok(self.owed(me, None, Some(key))?.pop())
     }
 
+    /// Whether `me`'s approval of `key` stands, as the stored reviews say;
+    /// see [`approval_stands`].
+    pub fn approval_stands(&self, key: &PrKey, me: &str) -> Result<bool> {
+        let head: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT head_sha FROM prs WHERE repo = ?1 AND number = ?2",
+                params![key.repo.to_string(), key.number],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(head) = head else {
+            return Ok(false);
+        };
+        Ok(approval_stands(
+            &self.reviewer_inputs(key)?.reviewers(&head),
+            me,
+        ))
+    }
+
     /// [`Store::owed_reviews`], or with `only`, just that PR.
     fn owed(&self, me: &str, since: Option<&str>, only: Option<&PrKey>) -> Result<Vec<OwedReview>> {
         let mut stmt = self.conn.prepare_cached(&format!(
@@ -378,7 +404,11 @@ impl Store {
                     EXISTS (SELECT 1 FROM runs b
                             WHERE b.repo = p.repo AND b.number = p.number
                               AND b.kind = '{review}' AND b.hand_started),
-                    p.review_requested, p.asked_at, p.review_decision
+                    p.review_requested, p.asked_at, p.review_decision,
+                    EXISTS (SELECT 1 FROM reviews a
+                            WHERE a.repo = p.repo AND a.number = p.number
+                              AND lower(a.author) = lower(?1) AND a.state = 'APPROVED'
+                              AND NOT a.by_bot)
              FROM prs p
              LEFT JOIN runs latest ON latest.id = (
                  SELECT id FROM runs r
@@ -390,7 +420,7 @@ impl Store {
             review = RunKind::Review.as_str()
         ))?;
         let only_repo = only.map(|key| key.repo.to_string());
-        let mut rows = stmt
+        let rows = stmt
             .query_map(
                 params![me, since, only_repo, only.map(|key| key.number)],
                 |row| {
@@ -403,6 +433,7 @@ impl Store {
                     let review_requested: bool = row.get(20)?;
                     let asked_at: Option<String> = row.get(21)?;
                     let decision: Option<String> = row.get(22)?;
+                    let has_approval: bool = row.get(23)?;
                     let pr = OwedReview {
                         key: key_columns(row)?,
                         title: row.get(2)?,
@@ -435,30 +466,56 @@ impl Store {
                         },
                         hand_started: row.get(19)?,
                         request_cleared: false,
+                        approved_by_me: false,
+                        review_requested,
                     };
-                    Ok((pr, review_requested, asked_at, decision))
+                    Ok((pr, asked_at, decision, has_approval))
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut owed = Vec::with_capacity(rows.len());
-        for (mut pr, review_requested, asked_at, decision) in rows.drain(..) {
-            pr.claude_hold = self.claude_hold(&pr.key)?;
-            pr.head_reviewers = self.head_reviewers(&pr.key, &pr.head_sha)?;
-            pr.state = self.pr_state(&pr.key, me, false)?;
-            // Only a PR with a request to you on record can have one cleared.
-            if asked_at.is_some() {
-                let inputs = self.reviewer_inputs(&pr.key)?;
-                pr.request_cleared = request_cleared(&ClearedFacts {
-                    asked_at: asked_at.as_deref(),
-                    review_requested,
-                    review_decision: decision.as_deref(),
-                    reviewers: &inputs.reviewers(&pr.head_sha),
+        rows.into_iter()
+            .map(|(pr, asked_at, decision, has_approval)| {
+                self.finish_owed(
+                    pr,
                     me,
-                });
-            }
-            owed.push(pr);
+                    asked_at.as_deref(),
+                    decision.as_deref(),
+                    has_approval,
+                )
+            })
+            .collect()
+    }
+
+    /// Fills in what `pr` takes more than its row to say. Its reviewers are
+    /// summed up only when they can matter: it has a request to you on
+    /// record (`asked_at`), or an approval of yours (`has_approval`).
+    fn finish_owed(
+        &self,
+        mut pr: OwedReview,
+        me: &str,
+        asked_at: Option<&str>,
+        decision: Option<&str>,
+        has_approval: bool,
+    ) -> Result<OwedReview> {
+        pr.claude_hold = self.claude_hold(&pr.key)?;
+        pr.head_reviewers = self.head_reviewers(&pr.key, &pr.head_sha)?;
+        pr.state = self.pr_state(&pr.key, me, false)?;
+        if asked_at.is_none() && !has_approval {
+            return Ok(pr);
         }
-        Ok(owed)
+        let inputs = self.reviewer_inputs(&pr.key)?;
+        let reviewers = inputs.reviewers(&pr.head_sha);
+        pr.approved_by_me = approval_stands(&reviewers, me);
+        if asked_at.is_some() {
+            pr.request_cleared = request_cleared(&ClearedFacts {
+                asked_at,
+                review_requested: pr.review_requested,
+                review_decision: decision,
+                reviewers: &reviewers,
+                me,
+            });
+        }
+        Ok(pr)
     }
 
     /// Open PRs you authored, by repo and number, limited by `since` as
@@ -861,6 +918,8 @@ mod tests {
                 head_runs: HeadRuns::default(),
                 hand_started: false,
                 request_cleared: false,
+                approved_by_me: false,
+                review_requested: true,
             }]
         );
 
@@ -1180,6 +1239,76 @@ mod tests {
             .map(|pr| pr.key.number)
             .collect();
         assert_eq!(owed, [2, 4, 5]);
+    }
+
+    #[test]
+    fn pr_summary_and_owed_say_whether_your_approval_stands() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = snapshot(2, "alice");
+        let mut approved = review("r1", "Me", GithubState::Approved, "2026-01-01T00:00:00Z");
+        approved.commit = Some("h1".into());
+        snap.reviews = vec![approved.clone()];
+        store.record(&snap, "me", "default", &[]).unwrap();
+        snap.head_sha = "h2".into();
+        let key = snap.key.clone();
+        let stands = |store: &Store| {
+            let owed = store.owed_review(&key, "me").unwrap().unwrap();
+            let summary = store.pr_summary(&key).unwrap().unwrap();
+            assert_eq!(owed.review_requested, summary.review_requested);
+            assert_eq!(
+                owed.approved_by_me,
+                store.approval_stands(&key, "me").unwrap()
+            );
+            owed.approved_by_me
+        };
+
+        // A request to you is pending, and then it isn't.
+        snap.review_requested = true;
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(stands(&store));
+        assert!(store.pr_summary(&key).unwrap().unwrap().review_requested);
+        snap.review_requested = false;
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(!store.pr_summary(&key).unwrap().unwrap().review_requested);
+
+        // GitHub's stale-approval dismissal replaces the stored state.
+        snap.reviews = vec![Review {
+            state: GithubState::Dismissed,
+            ..approved.clone()
+        }];
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(!stands(&store));
+
+        // A comment after the approval keeps it; a change request ends it.
+        let mut comment = review("r2", "me", GithubState::Commented, "2026-01-02T00:00:00Z");
+        comment.commit = Some("h2".into());
+        snap.reviews = vec![approved.clone(), comment];
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(stands(&store));
+        let mut changes = review(
+            "r3",
+            "me",
+            GithubState::ChangesRequested,
+            "2026-01-03T00:00:00Z",
+        );
+        changes.commit = Some("h2".into());
+        snap.reviews.push(changes);
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(!stands(&store));
+
+        // Someone else's approval, or an unknown PR, isn't yours.
+        snap.review_requested = true;
+        snap.reviews = vec![Review {
+            author: "bob".into(),
+            ..approved
+        }];
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(!stands(&store));
+        assert!(
+            !store
+                .approval_stands(&snapshot(99, "alice").key, "me")
+                .unwrap()
+        );
     }
 
     #[test]
