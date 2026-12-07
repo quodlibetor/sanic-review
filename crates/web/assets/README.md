@@ -12,6 +12,9 @@ Embedded in the binary; nothing is fetched at runtime.
   sizes, radii, spacing, and the light and dark colour roles) are the custom
   properties at the top of `:root` and in the dark `prefers-color-scheme`
   block.
+- `syntax.css`: the colours of the highlighter's `sy-` classes, one dark
+  palette for the code panels in both themes; a test checks its contrast
+  against the `--code-*` row colours.
 - `favicon.svg`: the dashboard's icon, drawn for this project.
 - `twemoji.woff2`, `twemoji.LICENSE`: the emoji in `emoji.txt` from
   Mozilla's [Twemoji COLR font](https://github.com/mozilla/twemoji-colr)
