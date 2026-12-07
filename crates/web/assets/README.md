@@ -9,7 +9,9 @@ Embedded in the binary; nothing is fetched at runtime.
   copy `package/dist/htmx.min.js` and `package/LICENSE` here.
 - `app.js`: the dashboard's keyboard shortcuts.
 - `style.css`: the dashboard's styles; its design tokens (font stacks, type
-  sizes, radii, spacing) are the custom properties at the top of `:root`.
+  sizes, radii, spacing, and the light and dark colour roles) are the custom
+  properties at the top of `:root` and in the dark `prefers-color-scheme`
+  block.
 - `favicon.svg`: the dashboard's icon, drawn for this project.
 - `twemoji.woff2`, `twemoji.LICENSE`: the emoji in `emoji.txt` from
   Mozilla's [Twemoji COLR font](https://github.com/mozilla/twemoji-colr)
