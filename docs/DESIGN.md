@@ -1667,8 +1667,9 @@ fonttools (run through `uv`, which only this task needs) to
   card: what it is, the question or outcome, the PR by title with its
   `owner/name#N`, author and head, why (a failed run's whole error, who
   already reviewed it, the manual reviews hold), what it costs, and
-  the buttons with their keys. A posted review's card is green and links
-  to it on GitHub; a failed post's is red. Each is its own page, and from
+  the buttons with their keys. A posted review's card is green, links
+  to it on GitHub, and goes back to the PR list (a bare `/`, so the index
+  restores its filter); a failed post's is red and goes back to the drafts. Each is its own page, and from
   the index or a PR page, `r`, the Review now link or Agent… opens that
   page's card as a dialog over the page instead, so you keep your place;
   see Security.

@@ -1028,7 +1028,7 @@ pub async fn submit(
     } else {
         StatusCode::OK
     };
-    let content = posted_card(&pr, &built, &outcome, &back, path.run);
+    let content = posted_card(&pr, &built, &outcome, path.run);
     let page = result_page(&app, key, outcome.heading(), &content);
     Ok((status, page).into_response())
 }
@@ -1711,7 +1711,7 @@ fn copies_note(key: &PrKey, copies: &[(i64, i64)], marked: bool) -> Markup {
 /// What a submit GitHub took looks like: the card, with a link to the
 /// review there, the thumbs-ups added and any that failed, with a way to
 /// preview the rest, and a warning if drafts couldn't be marked posted.
-fn posted_card(pr: &PrPage, built: &Built, outcome: &Outcome<'_>, back: &str, run: i64) -> Markup {
+fn posted_card(pr: &PrPage, built: &Built, outcome: &Outcome<'_>, run: i64) -> Markup {
     let preview_rest = format!(
         "{}/runs/{run}/preview?event={}",
         pr_href(&pr.key),
@@ -1781,7 +1781,7 @@ fn posted_card(pr: &PrPage, built: &Built, outcome: &Outcome<'_>, back: &str, ru
         extra,
         cost: None,
         go,
-        back: (back, "Back to the PR"),
+        back: ("/", "Back to PR List"),
         tone,
     })
 }
