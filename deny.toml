@@ -10,6 +10,9 @@ targets = [
 
 [advisories]
 yanked = "deny"
+# Flag unmaintained crates anywhere in the graph: cargo-deny's default
+# covers only direct dependencies.
+unmaintained = "all"
 ignore = [
   # bincode is unmaintained, and its team calls 1.3.3 complete. syntect
   # uses it only to load the syntaxes and themes built into the binary,
