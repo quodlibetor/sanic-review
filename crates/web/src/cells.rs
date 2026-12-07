@@ -200,6 +200,10 @@ fn has_drafts(d: &Decided) -> bool {
 fn skip_words(skip: &Skip) -> Markup {
     html! {
         @match skip {
+            Skip::Approved => {
+                "not reviewed automatically: you approved it, and your approval still stands \
+                 (a re-request or a dismissed approval brings reviews back)"
+            }
             Skip::Archived => "archived by you: not reviewed automatically",
             Skip::Author { login, .. } => {
                 "not listed or reviewed automatically: " code { "authors" }

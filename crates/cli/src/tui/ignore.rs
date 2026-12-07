@@ -275,6 +275,8 @@ mod tests {
             head_runs: sanic_store::HeadRuns::default(),
             hand_started: false,
             request_cleared: false,
+            approved_by_me: false,
+            review_requested: false,
         }
     }
 

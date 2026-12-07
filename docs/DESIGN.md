@@ -512,7 +512,7 @@ against stored state, never from notification payloads.
 |-----------|---------|----------|
 | Someone else's PR, you're a requested reviewer, not yet reviewed | review requested | `review` (full) |
 | Someone else's PR you're requested on or have reviewed goes from draft to ready | ready for review | `review` (full) |
-| Someone else's PR you've reviewed, new head SHA | push | `review` (resumes the last review's session with what changed since its head, if it can; else full) |
+| Someone else's PR you've reviewed, new head SHA, unless your approval stands and no request to you is pending (see Skips) | push | `review` (resumes the last review's session with what changed since its head, if it can; else full) |
 | Any PR you've commented on (requested or not), new non-self comment in a thread you're in | reply | `reply` |
 | Your PR, new non-self review or comment | feedback | `respond` (draft replies, optionally a fix; see Auto-fix) |
 
@@ -569,6 +569,23 @@ Rules:
     commit. Pending and dismissed reviews don't count, and bot accounts'
     reviews (a `Bot` author, or a login ending in `[bot]`) are ignored
     altogether. A push makes the PR eligible again;
+  - ones you approved, while the approval stands, so a push after your
+    approval queues no review. Your approval stands when your latest
+    approving or change-requesting review is an approval
+    (`sanic_core::reviewers::approval_stands`): a later commenting review
+    keeps it, and a change request, or a dismissal (GitHub's stale-approval
+    dismissal on push included), ends it, so the push review runs as before.
+    It doesn't apply while a request to you is pending, direct or through a
+    team `teams` allows, so a re-request gets a full review. It comes after
+    already reviewed, so an approval on the current head still reads
+    `reviewed by you`; this one shows once the head has moved past it. It
+    holds for every automatic start, a draft turning ready included, and
+    Review now still starts a review by hand. It's decided from the stored
+    reviews, like the others, so a restart or the first reconcile, which
+    replays the push, queues nothing for it. The trade-off: in a repo that
+    doesn't dismiss stale approvals, pushes after your approval aren't
+    reviewed automatically; the reviewed-by cell's "N pushes since your
+    review" is what tells you;
   - ones whose title matches a `skip_titles` glob, from `[review_requests]`
     or from the PR's profile. Globs match the whole title, ignoring case,
     and only glob syntax is special, so `(` and `)` match themselves.
@@ -580,8 +597,9 @@ Rules:
   The check runs when a review comes due, against the PR and config at
   that moment, so edits, archiving and config reloads in the meantime
   count. A skipped review is logged on the PR, e.g. "review skipped: title
-  matches `build(deps)*`" or "review skipped: already reviewed by alice at
-  0123abcd". When several reasons apply, the first in the list above wins.
+  matches `build(deps)*`", "review skipped: already reviewed by alice at
+  0123abcd" or "review skipped: approved by you, and the approval still
+  stands". When several reasons apply, the first in the list above wins.
   The PR is still tracked and shown everywhere, except that a PR by an
   author `authors` excludes is left off the reviews you owe, in the TUI and on
   the dashboard, lists and counts alike. It's still polled, so its
@@ -1268,9 +1286,13 @@ fonttools (run through `uv`, which only this task needs) to
     `2 to answer`, `2 to post`, `submit review`, `not approved`, `posted`, `skipped`,
     `mergeable`, `conflicts`). It's underlined dotted: hovering or
     focusing it, or `d`, opens a popover with the latest run's status and
-    when, why it's skipped, the latest succeeded review's drafts by status
+    when, why it's skipped (for a PR you approved, "not reviewed
+    automatically: you approved it, and your approval still stands (a
+    re-request or a dismissed approval brings reviews back)"), the latest succeeded review's drafts by status
     (pending, accepted but not posted, rejected, posted and when), and a
-    failed run's whole error.
+    failed run's whole error. A PR skipped because someone reviewed its
+    head, or because you approved it, leads with `skipped`: the status
+    cell already says who, and your ✓ with the pushes since.
   - **The status cell**: who reviewed it, always, on both lists: `no
     reviews`, `you`, `@alice`, `you and @alice`, `@alice and @bob`,
     `@alice + 2 others`, `you and 2 others`. Each name has a mark, ✓
@@ -1906,7 +1928,9 @@ fonttools (run through `uv`, which only this task needs) to
     and run labels; the TUI has no groups, so that label is where it says
     what the PR needs. A PR that isn't reviewed automatically shows why instead: `archived`,
     `skipped: draft`, `reviewed by you, alice` (you first, then others,
-    two names at most and `+N` for the rest) or `skipped: title`.
+    two names at most and `+N` for the rest), `approved by you` (your
+    approval stands on a head that has moved past it; see Skips) or
+    `skipped: title`.
     `sanic_core::skip::SkipRules::decide` makes that decision and
     `Skip::status` words it, for the TUI and the dashboard alike. A failed
     or crashed run also shows the first line of its error.

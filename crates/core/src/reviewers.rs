@@ -122,6 +122,16 @@ pub fn reviewers(
         .collect()
 }
 
+/// Whether `me`'s approval stands: their latest approval or change request
+/// is an approval. A later comment keeps it; a later change request or a
+/// dismissal, GitHub's stale-approval one included, ends it.
+#[must_use]
+pub fn approval_stands(reviewers: &[Reviewer], me: &str) -> bool {
+    reviewers
+        .iter()
+        .any(|r| is_login(&r.login, me) && r.stance == Stance::Approved)
+}
+
 /// The lead shown for a PR whose request your review cleared.
 pub const REQUEST_CLEARED_LEAD: &str = "not approved";
 
@@ -293,6 +303,27 @@ mod tests {
             ..review("bob", "APPROVED", "2026-01-03T12:00:00Z", "")
         }];
         assert!(reviewers(&unknown, HEADS, "h3")[0].on_head());
+    }
+
+    #[test]
+    fn your_approval_stands_until_a_change_request_or_dismissal() {
+        let stands =
+            |reviews: &[ReviewRecord<'_>]| approval_stands(&reviewers(reviews, HEADS, "h3"), "Me");
+        let approved = review("me", "APPROVED", "2026-01-01T01:00:00Z", "h1");
+        assert!(stands(&[approved]));
+        let commented = review("ME", "COMMENTED", "2026-01-02T01:00:00Z", "h2");
+        assert!(stands(&[approved, commented]));
+        let changes = review("me", "CHANGES_REQUESTED", "2026-01-02T01:00:00Z", "h2");
+        assert!(!stands(&[approved, changes]));
+        let dismissed = review("me", "DISMISSED", "2026-01-02T01:00:00Z", "h1");
+        assert!(!stands(&[approved, dismissed]));
+        assert!(!stands(&[review(
+            "bob",
+            "APPROVED",
+            "2026-01-01T01:00:00Z",
+            "h1"
+        )]));
+        assert!(!stands(&[]));
     }
 
     fn standing(login: &str, stance: Stance, at: &str) -> Reviewer {

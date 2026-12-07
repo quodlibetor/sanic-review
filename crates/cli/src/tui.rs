@@ -673,6 +673,8 @@ impl Overview {
                     head_sha: &pr.head_sha,
                     head_reviewers: &pr.head_reviewers,
                     me: &shared.me,
+                    approved_by_me: pr.approved_by_me,
+                    review_requested: pr.review_requested,
                 };
                 Some((pr.key.clone(), skips.decide(&facts)?))
             })
@@ -1842,6 +1844,10 @@ fn start_words(why: &Why, author: &str) -> (String, Vec<String>) {
             format!(" Already reviewed by {by}. Review"),
             vec![" anyway, at its current head? This spends tokens.".to_owned()],
         ),
+        Why::Skipped(Skip::Approved) => (
+            " Already approved by you. Review".into(),
+            vec![" anyway, at its current head? This spends tokens.".into()],
+        ),
         Why::Skipped(skip) => (
             format!(" Review this {}-skipped PR anyway,", skip.label()),
             vec![" at its current head? This spends tokens.".into()],
@@ -2045,6 +2051,8 @@ mod tests {
             head_runs: sanic_store::HeadRuns::default(),
             hand_started: false,
             request_cleared: false,
+            approved_by_me: false,
+            review_requested: false,
         }
     }
 
@@ -2773,6 +2781,34 @@ mod tests {
         assert_eq!(
             app.handle_key(key(KeyCode::Char('y'))),
             Flow::Request(Request::Rerun(pr("org/web", 82)))
+        );
+    }
+
+    #[test]
+    fn approved_by_you_shows_as_the_skip() {
+        let mut app = App::new();
+        let mut overview = Overview::default();
+        overview
+            .owed
+            .push(owed("org/web", 82, "Tidy the logs", "erin"));
+        overview.skipped.insert(pr("org/web", 82), Skip::Approved);
+        app.set_overview(overview);
+        let screen = draw(&mut app, 80, 16).backend().to_string();
+        assert!(screen.contains("approved by you"), "{screen}");
+
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(
+            app.overlay,
+            Some(Overlay::ConfirmRerun {
+                key: pr("org/web", 82),
+                now: ReviewNow::Start(Why::Skipped(Skip::Approved)),
+            })
+        );
+        let screen = draw(&mut app, 80, 16).backend().to_string();
+        assert!(
+            screen.contains("Already approved by you. Review"),
+            "{screen}"
         );
     }
 
