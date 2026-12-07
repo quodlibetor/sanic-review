@@ -1252,7 +1252,7 @@ fonttools (run through `uv`, which only this task needs) to
     to do now**, folded (skipped, archived, posted, or reviewed with
     nothing left). Not queued is shown unfolded, between In flight and
     Nothing to do now, and isn't Needs you: it asks nothing of you until
-    you want it. Its rows lead with `not queued`, whose popover says
+    you want it. Its rows lead with a `Not queued` tag, whose popover says
     "Nothing is queued: <author> isn't in `auto_review_authors`. Review
     now starts a review." A listed PR with a Needs-you signal (an unseen
     review, drafts, unanswered comments) is still Needs you, and a skipped
@@ -1262,8 +1262,8 @@ fonttools (run through `uv`, which only this task needs) to
 
     A PR whose request your review cleared is Needs you while nobody has
     approved it: it would otherwise fold into Nothing to do now as
-    reviewed, though it still needs review. It leads with `not approved`
-    (after the other Needs-you leads, before `posted` and the run's
+    reviewed, though it still needs review. It leads with a `Not approved`
+    tag (after the other Needs-you leads, before `Posted` and the run's
     status); its popover and the PR page, under the meta line, say "Not
     approved: your review cleared the request for it, and nobody has
     approved it yet." The popover shows that in place of a skip's reason,
@@ -1300,17 +1300,65 @@ fonttools (run through `uv`, which only this task needs) to
 
   Within a group, PRs with a review you haven't looked at come first, marked
   with a dot. Each row has three cells, and says each fact once:
-  - **The lead**: its one next thing (`3 drafts`, `failed`, `held`,
-    `2 to answer`, `2 to post`, `submit review`, `not approved`, `posted`, `skipped`,
-    `mergeable`, `conflicts`). It's underlined dotted: hovering or
-    focusing it, or `d`, opens a popover with the latest run's status and
+  - **The lead**: its one next thing, as a status tag with one muted line
+    under it. The tag is mono 12px with a 3px radius and a 1px border: a
+    shape, then a sentence-case word. The tone says how much it asks of
+    you; the shape says what kind of state it is, so it reads without
+    colour. Shapes: a check (a result is ready), a ring (waiting on
+    someone), a dotted ring (the quiet period), a spinner (working; it
+    stops under `prefers-reduced-motion`), a pause (held for you), a
+    diamond (held for safety), a dash (won't be reviewed on its own) and a
+    filled dot (something went wrong). They're drawn by CSS, so the markup
+    holds only the word. Tones: ready (ink: drafts, submit review), post
+    (green: to post, posted, approved), answer (blue: to answer, not
+    approved, running), fail (red), held by manual reviews (amber), held
+    for `.claude` (orange: a safety hold stays distinct from a routine
+    one), quiet (white) and done (dashed grey). Each tone has light and
+    dark values, every pair at least 4.5:1. The line under the tag says
+    why and what acting on it does, in one vocabulary; the same word
+    always means the same state, on both lists. The first match wins, in
+    this order. On reviews you owe:
+    - `Failed` (`failed · retry?`, `crashed · retry?`); `Held`, with a
+      `.claude` hold ahead of manual reviews (`touches .claude · start?`,
+      `.claude check failed · start?`, `checking for .claude changes`,
+      else `manual reviews · start?`);
+    - `N drafts` (`review ready · new` while unseen, else `review ready`);
+      `N to answer` (`replies waiting on you`); `Changes requested`
+      (`waiting on a push`); `N to post` (`accepted, not submitted`);
+      `Submit review` (`every draft rejected · write yours`); `Not
+      approved` (`your review cleared the request`); `Posted` (`on GitHub
+      · 3h ago`);
+    - `Archived` (`by you · unarchive?`); `Skipped` (`someone reviewed
+      this head`, `you approved it`, `title matches "…"`, `authors
+      excludes <login>`, `draft PR`); `Waiting` (`quiet period · 2:10
+      left`, or `no review queued yet`); `Not queued` (`author not on the
+      auto list · review?`); `Queued` (`waits for a free slot`);
+      `Running` (`started 3m ago`); `No update` (`nothing new since the
+      last review`); `Reviewed` (`nothing left to decide`); `Cancelled`
+      (`you stopped it`); `Superseded` (`a newer push replaced it`); any
+      other run status, capitalised, with no line.
+
+    On your PRs: `Archived`; `N to answer` (`replies waiting on you`);
+    `Changes requested` (`push a fix`); `N drafts` (`review ready`); `N to
+    post`; `Conflicts` (`approved · resolve to merge`); `CI failing`
+    (`approved · fix CI to merge`); `Mergeable` (`ready to merge`);
+    `Approved` (`ci pending`, `behind its base`, `blocked` or `waiting to
+    merge`); `Draft PR` (`not ready for review`); `Waiting` (`on
+    reviewers`). A reason never includes a run's error text, which stays
+    in the popover. These words are the dashboard's own; the TUI keeps its
+    status words. The cells under the lead leave out what it already says
+    (a `3 drafts` lead means no `3 drafts` under reviewed by), by what
+    kind of lead it is, not by its words. Hovering or focusing the tag or
+    its line, or `d`, opens a popover with the latest run's status and
     when, why it's skipped (for a PR you approved, "not reviewed
     automatically: you approved it, and your approval still stands (a
-    re-request or a dismissed approval brings reviews back)"), the latest succeeded review's drafts by status
-    (pending, accepted but not posted, rejected, posted and when), and a
-    failed run's whole error. A PR skipped because someone reviewed its
-    head, or because you approved it, leads with `skipped`: the status
-    cell already says who, and your ✓ with the pushes since.
+    re-request or a dismissed approval brings reviews back)"), the latest
+    succeeded review's drafts by status (pending, accepted but not posted,
+    rejected, posted and when), and a failed run's whole error. A PR
+    skipped because someone reviewed its head, or because you approved it,
+    leads with `Skipped`: the status cell already says who, and your ✓
+    with the pushes since. Folded rows show the line too, so a wrong skip
+    is easy to spot.
   - **The status cell**: who reviewed it, always, on both lists: `no
     reviews`, `you`, `@alice`, `you and @alice`, `@alice and @bob`,
     `@alice + 2 others`, `you and 2 others`. Each name has a mark, ✓
@@ -1334,7 +1382,8 @@ fonttools (run through `uv`, which only this task needs) to
     `behind`, `blocked`, `ci failing`, `ci pending`), and `draft PR`.
 
   Folded rows leave out the PR's dim line. On a narrower window the lead
-  and status share a line over the PR; on a phone they stack, and nothing
+  and status share a line over the PR (the lead column is `10rem`, `11rem`
+  on a wide one, so a tag never clips); on a phone they stack, and nothing
   scrolls sideways. A row's actions show on hover and on the selected
   row: on a wide window over the end of the PR's dim line, which
   otherwise has the cell's whole width. A status cell taller than the

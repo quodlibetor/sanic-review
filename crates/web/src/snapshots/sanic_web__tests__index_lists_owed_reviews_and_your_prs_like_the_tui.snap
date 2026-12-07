@@ -177,7 +177,8 @@ expression: "readable(&f, &page.body)"
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#7">
-<span class="cnt">3 drafts</span>
+<span class="stag t-ready s-check">3 drafts</span>
+<span class="why">review ready · new</span>
 <span class="pop" role="tooltip" id="lead-org/repo#7">
 <table>
 <tr>
@@ -234,7 +235,8 @@ expression: "readable(&f, &page.body)"
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#8">
-<span class="chip bad">failed</span>
+<span class="stag t-fail s-dot">Failed</span>
+<span class="why">failed · retry?</span>
 <span class="pop" role="tooltip" id="lead-org/repo#8">
 <table>
 <tr>
@@ -292,7 +294,8 @@ and more detail</pre>
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#10">
-<span class="chip dim">skipped: draft</span>
+<span class="stag t-done s-dash">Skipped</span>
+<span class="why">draft PR</span>
 <span class="pop" role="tooltip" id="lead-org/repo#10">
 <table>
 <tr>
@@ -364,7 +367,8 @@ and more detail</pre>
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#9">
-<span class="chip u-good">mergeable</span>
+<span class="stag t-post s-check">Mergeable</span>
+<span class="why">ready to merge</span>
 <span class="pop" role="tooltip" id="lead-org/repo#9">
 <table>
 <tr>

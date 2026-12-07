@@ -27,6 +27,7 @@ mod queue;
 mod regenerate;
 mod review_now;
 mod settings;
+mod status;
 mod strip;
 mod submit;
 #[cfg(test)]
