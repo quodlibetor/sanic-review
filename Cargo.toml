@@ -8,7 +8,6 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/quodlibetor/sanic-review"
-homepage = "https://github.com/quodlibetor/sanic-review"
 
 [workspace.dependencies]
 sanic-core = { path = "crates/core" }

@@ -6,7 +6,6 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 
 # publish = false would otherwise keep dist from building it.
 [package.metadata.dist]
