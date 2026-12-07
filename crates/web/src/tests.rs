@@ -2497,7 +2497,7 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     let group = |title: &str| group_of(&index, title);
     assert_eq!(group("Add the thing"), "NEEDS YOU", "{index}");
     assert_eq!(group("Fix &lt;script&gt; escaping"), "NEEDS YOU");
-    assert_eq!(group("Held one"), "NEEDS YOU");
+    assert_eq!(group("Held one"), "HELD");
     assert_eq!(group("Waiting one"), "IN FLIGHT");
     assert_eq!(group("WIP: try things"), "NOTHING TO DO NOW");
     // The held one leads with it; the waiting one says no review is queued.
@@ -3410,7 +3410,7 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
     let row_of_8 = |index: &str| {
         let at = index.find(r#"data-key="org/repo#8""#).unwrap();
         let end = index[at..]
-            .find(r#"<div class="ib""#)
+            .find(r#"<div class="ib"#)
             .map_or(index.len(), |n| at + n);
         index[at..end].to_owned()
     };
@@ -3431,7 +3431,7 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
         row.contains(r#"<span class="stag t-held-manual s-pause">Held</span>"#),
         "{row}"
     );
-    assert!(row.contains("review now "), "{row}");
+    assert!(row.contains(r#"class="linkbtn start""#), "{row}");
     let reply = f.post("/pr/org/repo/8/review-now", &[]).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     assert_eq!(*f.serve.started.lock().unwrap(), [key(8)]);
@@ -7212,10 +7212,176 @@ async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
             "{title}"
         );
     }
-    // Held rows are Needs you, as before.
-    for title in ["Manual hold", "Claude findings", "Claude checking"] {
-        assert_eq!(group_of(&index, title), "NEEDS YOU", "{title}");
+    // Manual reviews are on, so even the one only checking is held.
+    for title in [
+        "Manual hold",
+        "Claude findings",
+        "Claude check failed",
+        "Claude checking",
+    ] {
+        assert_eq!(group_of(&index, title), "HELD", "{title}");
     }
+}
+
+/// The owed tab's "N need you" chip, if it has one.
+fn owed_need_chip(index: &str) -> Option<&str> {
+    let tab = &index[index.find(r#"data-tab="owed""#).unwrap()..];
+    let tab = &tab[..tab.find("</button>").unwrap()];
+    let chip = r#"<span class="chip u-act">"#;
+    let at = tab.find(chip)? + chip.len();
+    Some(&tab[at..at + tab[at..].find("</span>").unwrap()])
+}
+
+/// The link a held row offers for `number`.
+fn start_link(number: u32) -> String {
+    format!(
+        r#"<a class="linkbtn start" href="/pr/org/repo/{number}/review-now" data-dialog>Start <span class="k">r</span></a>"#
+    )
+}
+
+#[tokio::test]
+async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
+    let f = fixture(true).await;
+    let before = owed_need_chip(&f.get("/").await.body).map(str::to_owned);
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Manual hold"), "HELD", "{index}");
+    assert_eq!(
+        lead_of(&index, "Manual hold"),
+        (
+            "t-held-manual s-pause".into(),
+            "Held".into(),
+            "manual reviews · start?".into()
+        )
+    );
+    // Held doesn't count toward the tab's "need you".
+    assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
+    // The group sits between Needs you and In flight, with its words.
+    let held = "HELD · 1";
+    let heads = headings(&index);
+    assert_eq!(heads[1], held, "{heads:?}");
+    assert!(
+        index.contains("Won't start on its own. Nothing is wrong; start one when you want it."),
+        "{index}"
+    );
+    // Its row offers Start, to the same address Review now has.
+    let row = lead_row(&index, "Manual hold");
+    assert!(row.contains(&start_link(51)), "{row}");
+    assert!(row.contains(r#"class="ib held-row""#), "{row}");
+    assert!(!row.contains("review now "), "{row}");
+    assert!(row.contains(r#"data-review-now="/pr/org/repo/51/review-now""#));
+}
+
+#[tokio::test]
+async fn start_on_a_manual_hold_goes_through_the_confirm_card() {
+    let f = fixture(true).await;
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    let ask = f.get("/pr/org/repo/51/review-now").await.body;
+    assert!(ask.contains("Start the held review now?"), "{ask}");
+    // Nothing starts on the GET.
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    let reply = f.post("/pr/org/repo/51/review-now", &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(*f.serve.started.lock().unwrap(), [key(51)]);
+}
+
+#[tokio::test]
+async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
+    let f = fixture(false).await;
+    let before = owed_need_chip(&f.get("/").await.body).map(str::to_owned);
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    queue_pr(&f, 52, "Claude findings", Some(Ok(&found)));
+    queue_pr(&f, 53, "Claude check failed", Some(Err("no network")));
+    let index = f.get("/").await.body;
+    for (number, title) in [(52, "Claude findings"), (53, "Claude check failed")] {
+        assert_eq!(group_of(&index, title), "HELD", "{title}");
+        let (classes, word, _) = lead_of(&index, title);
+        assert_eq!(
+            (classes.as_str(), word.as_str()),
+            ("t-held-claude s-diamond", "Held")
+        );
+        assert!(
+            lead_row(&index, title).contains(&start_link(number)),
+            "{title}"
+        );
+    }
+    assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
+
+    // Start opens the card with the warning, even with confirmations off,
+    // and never as a direct start.
+    f.confirm_local_actions(false);
+    let uri = "/pr/org/repo/52/review-now";
+    let ask = f.get(uri).await.body;
+    assert!(
+        ask.contains("Held: this PR changes <code>.claude</code>"),
+        "{ask}"
+    );
+    assert!(ask.contains("Start the held review now?"), "{ask}");
+    assert!(!confirm_tag(&ask).contains("data-direct"), "{ask}");
+    assert!(!ask.contains(r#"name="direct""#), "{ask}");
+    let reply = f.post(uri, &[("direct", "true")]).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    // A post from the card that warned starts it.
+    let reply = f.post(uri, &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(*f.serve.started.lock().unwrap(), [key(52)]);
+}
+
+#[tokio::test]
+async fn a_run_only_waiting_for_its_claude_check_is_in_flight_with_nothing_to_start() {
+    let f = fixture(false).await;
+    queue_pr(&f, 54, "Claude checking", None);
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Claude checking"), "IN FLIGHT", "{index}");
+    let row = lead_row(&index, "Claude checking");
+    assert!(!row.contains("linkbtn start"), "{row}");
+    assert!(!row.contains("held-row"), "{row}");
+    assert!(!row.contains("data-dialog"), "{row}");
+    assert!(!headings(&index).iter().any(|h| h.starts_with("HELD")));
+}
+
+#[tokio::test]
+async fn a_held_pr_with_something_to_do_stays_in_needs_you() {
+    let f = fixture(true).await;
+    // A review with a pending draft, then a newer run held while its head
+    // is checked for `.claude` changes.
+    reviewed_pr(&f, &snapshot(61, "dave", "Held with drafts"), &["pending"]);
+    f.store()
+        .queue_review(&ReviewRequest {
+            key: key(61),
+            author: "dave".into(),
+            profile: "default".into(),
+            head_sha: "newer".into(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Requested,
+        })
+        .unwrap()
+        .unwrap();
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Held with drafts"), "NEEDS YOU", "{index}");
+    let (classes, word, _) = lead_of(&index, "Held with drafts");
+    assert_eq!(
+        (classes.as_str(), word.as_str()),
+        ("t-held-claude s-diamond", "Held")
+    );
+}
+
+#[tokio::test]
+async fn the_status_facet_offers_held_and_filters_to_it() {
+    let f = fixture(true).await;
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    let index = f.get("/?status=held").await.body;
+    assert!(index.contains("Manual hold"), "{index}");
+    assert!(!index.contains("Add the thing"), "{index}");
+    assert!(!index.contains("Fix &lt;script&gt; escaping"), "{index}");
+    assert_eq!(headings(&index)[0], "HELD · 1", "{index}");
+    assert!(index.contains(r#"value="held""#), "{index}");
+    assert!(index.contains("not applied here: Held"), "{index}");
+    // A filter that hides every held row hides the group.
+    let index = f.get("/?status=needs-you").await.body;
+    assert!(!index.contains("Manual hold"), "{index}");
+    assert!(!headings(&index).iter().any(|h| h.starts_with("HELD")));
 }
 
 #[tokio::test]

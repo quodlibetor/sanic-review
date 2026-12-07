@@ -105,7 +105,7 @@ head) makes the PR an ordinary one from then on: later review triggers on it
 (a push, ready for review, a new request) are queued and held, as under
 `"hold"`, never run automatically. A hand start is consent to spend tokens
 on one review, not standing consent, and the held run puts the PR under
-Needs you, so you see that one you engaged with has moved. Reviews made only
+Held, so you see that one you engaged with has moved. Reviews made only
 on GitHub don't count as started by hand. `reply` and `respond` runs aren't
 reviews, and are unaffected. Where the rule sits among the skips is under
 Triggers.
@@ -1244,9 +1244,9 @@ fonttools (run through `uv`, which only this task needs) to
   stack. The groups:
   - reviews you owe: **Needs you** (pending drafts, accepted drafts not
     yet posted, every draft rejected with no review of yours on that
-    commit, a review you haven't looked at, comments to answer, or a run
-    that failed, crashed or is held by manual reviews, or a request your
-    commenting review cleared that nobody has approved), **In flight**
+    commit, a review you haven't looked at, comments to answer, a run
+    that failed or crashed, or a request your commenting review cleared
+    that nobody has approved), **Held**, **In flight**
     (waiting out the quiet period, queued or running), **Not queued**
     (list-only PRs; see `other_authors` under Process model) and **Nothing
     to do now**, folded (skipped, archived, posted, or reviewed with
@@ -1259,6 +1259,21 @@ fonttools (run through `uv`, which only this task needs) to
     or archived one stays under Nothing to do now. Drafts count from the
     latest review or regeneration that succeeded, the one the PR page
     shows.
+
+    **Held** sits between Needs you and In flight: queued reviews held by
+    manual reviews or the `.claude` hold, which won't start until you start
+    them. Its heading reads "Won't start on its own. Nothing is wrong;
+    start one when you want it." Each row has a `Start` that stays visible
+    (the other actions show on hover, as on any row), the same link as
+    Review now, so it opens the Review now card, with the
+    `.claude` warning where one applies and never a direct start. A row is
+    Held when it's `Start(Held)` in Review now's terms, so every Held row
+    has a Start. A run that only waits for its head's `.claude` check, with
+    manual reviews not holding it, starts by itself once the check finds
+    nothing, so it's In flight, not Held. A Needs-you signal wins: a held
+    PR with drafts, an unseen review, comments to answer or a cleared
+    request stays under Needs you, with its lead unchanged. Held doesn't
+    count toward a tab's "need you".
 
     A PR whose request your review cleared is Needs you while nobody has
     approved it: it would otherwise fold into Nothing to do now as
@@ -1422,7 +1437,7 @@ fonttools (run through `uv`, which only this task needs) to
     but a few.
   - A pick filters only the list that can have it: Author only the
     reviews you owe, since your PRs are all yours, and a status only the
-    list with that group (In flight, Not queued, which the filter
+    list with that group (Held, In flight, Not queued, which the filter
     writes `not-queued`, and Nothing to do now are reviews
     you owe; Ready and Waiting on reviewers are yours; Needs you and
     Archived are both, an archived review you owe being nothing to do

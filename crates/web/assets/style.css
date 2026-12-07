@@ -998,6 +998,30 @@ details.grp[open] > summary .group-h::before {
   visibility: visible;
 }
 
+/* A held row's Start is always there; its other actions wait for the
+   hover, selection or focus the rest do. */
+.ib.held-row > .a {
+  visibility: visible;
+}
+
+.ib.held-row:not(:hover, .selected, :focus-within) > .a > :not(.start) {
+  display: none;
+}
+
+.ib.held-row > .a > .start {
+  order: 1;
+  padding: var(--space-1) var(--space-8);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--fg);
+}
+
+.ib.held-row > .a > .start:hover {
+  background: var(--raise);
+  text-decoration: none;
+}
+
 .ib.archived > .t a {
   color: var(--dim);
 }

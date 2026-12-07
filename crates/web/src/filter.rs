@@ -73,9 +73,10 @@ impl Facet {
 }
 
 /// The groups of both lists, as the Status facet names them. Needs you is
-/// both lists' first group.
+/// both lists' first group; only the reviews you owe have Held.
 pub const STATUSES: &[(&str, &str)] = &[
     ("needs-you", "Needs you"),
+    ("held", "Held"),
     ("in-flight", "In flight"),
     ("not-queued", "Not queued"),
     ("nothing-to-do", "Nothing to do now"),
@@ -88,6 +89,7 @@ pub const STATUSES: &[(&str, &str)] = &[
 /// archived and nothing to do.
 pub const OWED_STATUSES: &[&str] = &[
     "needs-you",
+    "held",
     "in-flight",
     "not-queued",
     "nothing-to-do",
