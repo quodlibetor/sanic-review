@@ -21,7 +21,7 @@ run = "cargo clippy --workspace --all-targets --locked -- -D warnings"
 
 [tasks.deny]
 description = "Check advisories, licenses, bans and sources"
-run = "cargo deny --locked check"
+run = "cargo deny --locked check -D unmatched-skip"
 
 [tasks.dist]
 description = "Check release.yml is what dist generates"

@@ -57,7 +57,15 @@ allow = ["Unicode-DFS-2016"]
 ignore = true
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
+# Versions we can't unify yet because a dependency hasn't moved to the
+# version the rest of the graph uses. Each entry names the older version and
+# what holds it back; remove it once upstream converges.
+# `mise run deny` makes a skip that no longer matches an error.
+skip = [
+  { crate = "syn@2", reason = "proc macros that haven't moved to syn 3; `cargo tree --target all -i syn@2` lists them" },
+  { crate = "core-foundation@0.9", reason = "macOS only: hyper-util's system-configuration uses 0.9; reqwest's rustls-platform-verifier and security-framework use 0.10" },
+]
 wildcards = "deny"
 # Workspace path dependencies are unversioned by design.
 allow-wildcard-paths = true
