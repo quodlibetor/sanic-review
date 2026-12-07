@@ -7095,3 +7095,630 @@ async fn submit_and_agent_cards_are_never_direct_local_actions_off() {
     assert!(lock.contains("anyway?"), "{lock}");
     assert!(!lock.contains("data-direct"), "{lock}");
 }
+
+// A run's agent output.
+
+const TRANSCRIPT: &str = include_str!("../fixtures/transcript.jsonl");
+const RETRY_TRANSCRIPT: &str = include_str!("../fixtures/transcript.2.jsonl");
+/// A last line the agent hasn't finished writing.
+const PARTIAL: &str =
+    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"cut <i>off"#;
+
+fn run_dir(f: &Fixture, run: i64) -> std::path::PathBuf {
+    let dir = f.data.path().join("runs").join(run.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The fixture transcript in `dir`, then `partial` with no newline.
+fn write_transcript(dir: &std::path::Path, partial: Option<&str>) {
+    std::fs::write(
+        dir.join("transcript.jsonl"),
+        format!("{TRANSCRIPT}{}", partial.unwrap_or("")),
+    )
+    .unwrap();
+}
+
+fn output_uri(pr: u32, run: i64) -> String {
+    format!("/pr/org/repo/{pr}/runs/{run}/output")
+}
+
+/// The offset a tail carries on from.
+fn next_at(body: &str) -> u64 {
+    let start = body.rfind("?at=").expect("a tail with an offset") + 4;
+    let digits: String = body[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().unwrap()
+}
+
+/// Starts of the run's output page up to its tail, for snapshots, with the
+/// long result's body cut down.
+fn output_of(body: &str) -> &str {
+    let start = body.find(r#"<div class="outhead""#).unwrap();
+    let end = body
+        .find("<div hidden")
+        .or_else(|| body.find(r#"<div class="overlay""#));
+    &body[start..end.unwrap_or(body.len())]
+}
+
+fn shorten_big_result(html: &str) -> String {
+    const RUN: &str = "0123456789";
+    let mut out = String::new();
+    let mut rest = html;
+    let long = RUN.repeat(20);
+    while let Some(start) = rest.find(&long) {
+        let mut end = start;
+        while rest[end..].starts_with(RUN) {
+            end += RUN.len();
+        }
+        out.push_str(&rest[..start]);
+        out.push_str("0123456789…");
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[tokio::test]
+async fn output_page_shows_a_finished_runs_transcript_escaped() {
+    let f = fixture(false).await;
+    write_transcript(&run_dir(&f, f.run), Some(PARTIAL));
+    let page = f.get(&output_uri(7, f.run)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let out = output_of(&page.body);
+    insta::assert_snapshot!(readable(&f, &shorten_big_result(out)));
+
+    // Nothing the transcript said is markup.
+    for bad in [
+        "<script>alert",
+        "onerror=",
+        "javascript:",
+        "<b>/work",
+        "<i>at all",
+        "<i>off",
+    ] {
+        assert!(!page.body.contains(bad), "{bad}: {out}");
+    }
+    for escaped in [
+        "&lt;b&gt;/work/missing.rs&lt;/b&gt;",
+        "&lt;i&gt;at all&lt;/i&gt;",
+        "cut &lt;i&gt;off",
+    ] {
+        assert!(out.contains(escaped), "{escaped}: {out}");
+    }
+    for shown in [
+        "Skill: code-review",
+        "Subagent: general-purpose",
+        "Final answer",
+        "tool error",
+        "7 turns",
+        "$0.4213",
+        "4m 05s",
+        "rate_limit_event",
+        "unparseable line",
+        "more bytes not shown",
+    ] {
+        assert!(out.contains(shown), "{shown}: {out}");
+    }
+    // A finished run follows nothing, and has no second session.
+    assert!(!out.contains("hx-trigger"), "{out}");
+    assert!(!out.contains("session-2"), "{out}");
+    // The sidechain is marked, and links its call.
+    assert!(out.contains(r#"id="call-toolu_skill1""#), "{out}");
+    assert!(
+        out.contains(r##"<a href="#call-toolu_skill1">Skill: code-review</a>"##),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn output_shows_a_truncated_last_line_as_incomplete() {
+    let f = fixture(false).await;
+    write_transcript(&run_dir(&f, f.run), Some(PARTIAL));
+    let page = f.get(&output_uri(7, f.run)).await.body;
+    let note = format!("incomplete last line ({} bytes)", PARTIAL.len());
+    assert!(page.contains(&note), "{page}");
+    assert!(page.contains("cut &lt;i&gt;off"), "{page}");
+
+    // While the run runs, the line is held back until it's whole.
+    let (running, _) = f.with_queue();
+    write_transcript(&run_dir(&f, running), Some(PARTIAL));
+    let poll = f
+        .get(&format!("{}/1?at=0", output_uri(9, running)))
+        .await
+        .body;
+    assert!(poll.contains("sess-fixture"), "{poll}");
+    assert!(!poll.contains("incomplete last line"), "{poll}");
+    assert!(!poll.contains("cut &lt;i&gt;off"), "{poll}");
+    assert_eq!(next_at(&poll), TRANSCRIPT.len() as u64);
+    assert!(poll.contains(r#"hx-trigger="every 2s""#), "{poll}");
+}
+
+#[tokio::test]
+async fn output_follows_a_running_run_by_offset() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let page = output_uri(9, run);
+    let poll = format!("{page}/1");
+    // No transcript yet: the page waits for one.
+    let waiting = f.get(&page).await;
+    assert_eq!(waiting.status, StatusCode::OK);
+    assert!(
+        waiting.body.contains("waiting for the agent to start"),
+        "{}",
+        waiting.body
+    );
+    let tail = f.get(&format!("{poll}?at=0")).await.body;
+    assert!(tail.contains(r#"hx-get="/pr/org/repo/9/runs/"#), "{tail}");
+    assert!(tail.contains(r#"hx-trigger="every 2s""#), "{tail}");
+
+    // Time moves, as the tail says.
+    let started = f.store().review_runs(&key(9)).unwrap()[0]
+        .started_at
+        .clone()
+        .unwrap();
+    let began = sanic_core::clock::parse_rfc3339(&started).unwrap();
+    *f.clock.0.lock().unwrap() = began + Duration::from_secs(4 * 60 + 5);
+    let tail = f.get(&format!("{poll}?at=0")).await.body;
+    assert!(tail.contains("live · running 4m 05s"), "{tail}");
+    f.advance(Duration::from_secs(60));
+    let tail = f.get(&format!("{poll}?at=0")).await.body;
+    assert!(tail.contains("live · running 5m 05s"), "{tail}");
+
+    // Three whole lines and the start of a fourth.
+    let lines: Vec<&str> = TRANSCRIPT.lines().collect();
+    let head = format!("{}\n", lines[..3].join("\n"));
+    let file = run_dir(&f, run).join("transcript.jsonl");
+    std::fs::write(&file, format!("{head}{}", &lines[3][..20])).unwrap();
+    let first = f.get(&format!("{poll}?at=0")).await.body;
+    assert!(first.contains("thinking"), "{first}");
+    assert!(!first.contains("call-toolu_read1"), "{first}");
+    assert_eq!(next_at(&first), head.len() as u64);
+
+    // The rest of the line arrives, and the next poll has just it.
+    let through = format!("{head}{}\n", lines[3]);
+    std::fs::write(&file, &through).unwrap();
+    let second = f.get(&format!("{poll}?at={}", head.len())).await.body;
+    assert!(second.contains(r#"id="call-toolu_read1""#), "{second}");
+    assert!(!second.contains("sess-fixture"), "{second}");
+    assert_eq!(next_at(&second), through.len() as u64);
+
+    // The run ends: the rest, then a tail that stops.
+    write_transcript(&run_dir(&f, run), None);
+    finish(&f, run);
+    let last = f.get(&format!("{poll}?at={}", through.len())).await.body;
+    assert!(last.contains("Final answer"), "{last}");
+    assert!(last.contains("$0.4213"), "{last}");
+    assert!(!last.contains("hx-trigger"), "{last}");
+    assert!(
+        last.contains(r#"<span class="ok">succeeded</span>"#),
+        "{last}"
+    );
+    // And at the end of a finished run's file, only the end.
+    let end = f.get(&format!("{poll}?at={}", TRANSCRIPT.len())).await.body;
+    assert!(!end.contains(r#"class="ev"#), "{end}");
+    assert!(!end.contains("hx-trigger"), "{end}");
+}
+
+#[tokio::test]
+async fn output_says_a_finished_run_left_no_transcript_and_why_a_failed_one_ended() {
+    let f = fixture(false).await;
+    // PR 8's review failed before anything was written.
+    let failed = f.store().review_runs(&key(8)).unwrap()[0].id;
+    let tail = f
+        .get(&format!("{}/1?at=0", output_uri(8, failed)))
+        .await
+        .body;
+    assert!(tail.contains("this run left no transcript"), "{tail}");
+    assert!(!tail.contains("hx-trigger"), "{tail}");
+    let page = f.get(&output_uri(8, failed)).await.body;
+    assert!(page.contains("claude exited with 1"), "{page}");
+    assert!(!page.contains("and more detail"), "{page}");
+}
+
+#[tokio::test]
+async fn output_carries_on_into_the_retry_session() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let dir = run_dir(&f, run);
+    write_transcript(&dir, None);
+    let poll = format!("{}/1", output_uri(9, run));
+    // The page was read before the retry started: the first session's end
+    // brings in the second.
+    std::fs::write(dir.join("transcript.2.jsonl"), RETRY_TRANSCRIPT).unwrap();
+    let chained = f.get(&format!("{poll}?at={}", TRANSCRIPT.len())).await.body;
+    assert!(chained.contains(r#"id="session-2""#), "{chained}");
+    assert!(
+        chained.contains("Retrying the skipped skill step"),
+        "{chained}"
+    );
+    assert!(chained.contains("ran out of &lt;turns&gt;"), "{chained}");
+    assert!(chained.contains("/output/2?at="), "{chained}");
+    // A page that has the second session's section already doesn't get it
+    // twice.
+    let inline = f
+        .get(&format!("{poll}?at={}&inline=1", TRANSCRIPT.len()))
+        .await
+        .body;
+    assert!(inline.contains("session 1 ended"), "{inline}");
+    assert!(!inline.contains("session-2"), "{inline}");
+    assert!(!inline.contains("hx-trigger"), "{inline}");
+    // A finished run shows both, each from its own file.
+    finish(&f, run);
+    let page = f.get(&output_uri(9, run)).await.body;
+    assert!(
+        page.contains(r#"id="session-1""#) && page.contains(r#"id="session-2""#),
+        "{page}"
+    );
+    assert!(
+        page.contains("sess-retry") && page.contains("sess-fixture"),
+        "{page}"
+    );
+    assert!(!page.contains("hx-trigger"), "{page}");
+}
+
+#[tokio::test]
+async fn output_starts_again_when_the_offset_is_past_the_end() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    write_transcript(&run_dir(&f, run), None);
+    let poll = f
+        .get(&format!(
+            "{}/1?at={}",
+            output_uri(9, run),
+            TRANSCRIPT.len() * 2
+        ))
+        .await
+        .body;
+    assert!(poll.contains("transcript restarted"), "{poll}");
+    assert!(poll.contains("sess-fixture"), "{poll}");
+}
+
+#[tokio::test]
+async fn output_pages_a_long_transcript_without_losing_or_repeating_a_line() {
+    let f = fixture(false).await;
+    let line = |i: usize| {
+        let text = format!("marker-{i:04} {}", "w".repeat(900));
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{text}"}}]}}}}"#
+        )
+    };
+    let lines = 600;
+    let body = (0..lines).fold(String::new(), |mut all, i| {
+        all.push_str(&line(i));
+        all.push('\n');
+        all
+    });
+    write_transcript(&run_dir(&f, f.run), None);
+    std::fs::write(run_dir(&f, f.run).join("transcript.jsonl"), &body).unwrap();
+    let uri = format!("{}/1", output_uri(7, f.run));
+    let mut at = 0;
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        let piece = f.get(&format!("{uri}?at={at}")).await.body;
+        seen.extend((0..lines).filter(|i| piece.contains(&format!("marker-{i:04} "))));
+        if !piece.contains("Load more") {
+            assert!(!piece.contains("hx-trigger"), "{piece}");
+            at = u64::MAX;
+            break;
+        }
+        assert!(piece.contains(r#"hx-trigger="click, revealed""#), "{piece}");
+        let next = next_at(&piece);
+        assert!(next > at);
+        at = next;
+    }
+    assert_eq!(at, u64::MAX, "never reached the end");
+    assert_eq!(seen, (0..lines).collect::<Vec<_>>());
+
+    // A running run loads the next piece by itself.
+    let (running, _) = f.with_queue();
+    std::fs::write(run_dir(&f, running).join("transcript.jsonl"), &body).unwrap();
+    let piece = f
+        .get(&format!("{}/1?at=0", output_uri(9, running)))
+        .await
+        .body;
+    assert!(piece.contains(r#"hx-trigger="click, load""#), "{piece}");
+}
+
+#[tokio::test]
+async fn output_does_not_buffer_a_line_over_the_cap() {
+    let f = fixture(false).await;
+    let long = "x".repeat(crate::run_files::MAX_LINE + 10);
+    let file = run_dir(&f, f.run).join("transcript.jsonl");
+    std::fs::write(&file, format!("{long}\n{TRANSCRIPT}")).unwrap();
+    let page = f.get(&output_uri(7, f.run)).await.body;
+    assert!(
+        page.contains(&format!("event of {} bytes not shown", long.len())),
+        "{}",
+        &page[..2000.min(page.len())]
+    );
+    assert!(!page.contains("xxxxxxxxxx"));
+    // It fills a piece by itself; the next piece carries on after it.
+    assert!(page.contains("Load more"));
+    let next = f
+        .get(&format!("{}/1?at={}", output_uri(7, f.run), next_at(&page)))
+        .await
+        .body;
+    assert!(next.contains("sess-fixture"), "{next}");
+}
+
+#[tokio::test]
+async fn output_only_serves_a_run_of_the_pr_in_the_url_and_known_files() {
+    let f = fixture(false).await;
+    write_transcript(&run_dir(&f, f.run), None);
+    // Run `f.run` is of PR 7, not 8.
+    assert_eq!(
+        f.get(&output_uri(8, f.run)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let gone = f.get(&format!("{}/1?at=0", output_uri(8, f.run))).await;
+    assert_eq!(gone.status, StatusCode::OK);
+    assert!(gone.body.contains("run not found"), "{}", gone.body);
+    assert!(!gone.body.contains("hx-trigger"), "{}", gone.body);
+    assert!(!gone.body.contains("sess-fixture"));
+    assert_eq!(
+        f.get(&output_uri(7, 999)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // The text files are a closed set; the session is 1 or 2.
+    let base = format!("/pr/org/repo/7/runs/{}", f.run);
+    for uri in [
+        format!("{base}/output/3?at=0"),
+        format!("{base}/output/x?at=0"),
+        format!("{base}/text/..%2Fx"),
+        format!("{base}/text/transcript"),
+        format!("{base}/text/transcript.jsonl"),
+        format!("{base}/text/pr.diff"),
+        format!("/pr/org/repo/8/runs/{}/text/system", f.run),
+    ] {
+        assert_eq!(f.get(&uri).await.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn output_refuses_symlinked_files_and_directories() {
+    let f = fixture(false).await;
+    let outside = TempDir::new().unwrap();
+    let secret = "SECRET-OUTSIDE-THE-RUN";
+    std::fs::write(
+        outside.path().join("transcript.jsonl"),
+        format!("{secret}\n"),
+    )
+    .unwrap();
+    std::fs::write(outside.path().join("system.md"), secret).unwrap();
+
+    // A file that links out of the run's directory.
+    let dir = run_dir(&f, f.run);
+    std::os::unix::fs::symlink(
+        outside.path().join("transcript.jsonl"),
+        dir.join("transcript.jsonl"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(outside.path().join("system.md"), dir.join("system.md")).unwrap();
+    let page = f.get(&output_uri(7, f.run)).await;
+    assert!(
+        page.body.contains("transcript can&#39;t be read")
+            || page.body.contains("transcript can't be read"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains(secret), "{}", page.body);
+    let tail = f.get(&format!("{}/1?at=0", output_uri(7, f.run))).await;
+    assert!(!tail.body.contains(secret));
+    let text = f
+        .get(&format!("/pr/org/repo/7/runs/{}/text/system", f.run))
+        .await;
+    assert_eq!(text.status, StatusCode::NOT_FOUND);
+    assert!(!text.body.contains(secret));
+
+    // A directory that does.
+    let (running, _) = f.with_queue();
+    std::fs::remove_dir_all(f.data.path().join("runs").join(running.to_string())).ok();
+    std::os::unix::fs::symlink(
+        outside.path(),
+        f.data.path().join("runs").join(running.to_string()),
+    )
+    .unwrap();
+    let tail = f.get(&format!("{}/1?at=0", output_uri(9, running))).await;
+    assert!(!tail.body.contains(secret));
+    assert!(
+        !tail.body.contains("hx-trigger"),
+        "a refused run isn't followed: {}",
+        tail.body
+    );
+    let text = f
+        .get(&format!("/pr/org/repo/9/runs/{running}/text/system"))
+        .await;
+    assert_eq!(text.status, StatusCode::NOT_FOUND);
+    assert!(!text.body.contains(secret));
+}
+
+#[tokio::test]
+async fn output_serves_prompts_as_capped_plain_text() {
+    let f = fixture(false).await;
+    let dir = run_dir(&f, f.run);
+    std::fs::write(dir.join("system.md"), "the <b>system</b> prompt").unwrap();
+    let base = format!("/pr/org/repo/7/runs/{}/text", f.run);
+    let reply = f.get(&format!("{base}/system")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.headers[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(reply.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(reply.body, "the <b>system</b> prompt");
+    assert_eq!(
+        f.get(&format!("{base}/prompt")).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    let size = 5 << 20;
+    std::fs::write(dir.join("prompt.md"), "p".repeat(size)).unwrap();
+    let big = f.get(&format!("{base}/prompt")).await;
+    assert_eq!(big.status, StatusCode::OK);
+    let cap = usize::try_from(crate::run_files::TEXT_CAP).unwrap();
+    assert!(big.body.starts_with(&"p".repeat(cap)));
+    assert!(
+        big.body
+            .ends_with(&format!("[cut: showing the first {cap} of {size} bytes]\n"))
+    );
+    assert!(big.body.len() < cap + 100);
+
+    // The retry's prompt is linked only when it's there.
+    let page = f.get(&output_uri(7, f.run)).await.body;
+    assert!(page.contains(&format!("{base}/prompt")), "{page}");
+    assert!(!page.contains("prompt-2"), "{page}");
+    std::fs::write(dir.join("prompt.2.md"), "again").unwrap();
+    let page = f.get(&output_uri(7, f.run)).await.body;
+    assert!(page.contains(&format!("{base}/prompt-2")), "{page}");
+    assert_eq!(f.get(&format!("{base}/prompt-2")).await.body, "again");
+}
+
+#[tokio::test]
+async fn output_is_not_followed_across_sites() {
+    let f = fixture(false).await;
+    write_transcript(&run_dir(&f, f.run), None);
+    for site in ["cross-site", "same-site"] {
+        let reply = f
+            .send(
+                Request::get(format!("{}/1?at=0", output_uri(7, f.run)))
+                    .header(header::HOST, HOST)
+                    .header("sec-fetch-site", site)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert!(
+            reply.body.contains("Another site sent you here"),
+            "{}",
+            reply.body
+        );
+        assert!(!reply.body.contains("sess-fixture"));
+    }
+}
+
+#[tokio::test]
+async fn runs_link_to_their_output() {
+    let f = fixture(false).await;
+    let href = |pr: u32, run: i64| format!(r#"href="/pr/org/repo/{pr}/runs/{run}/output""#);
+    // The PR page's run list.
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(&href(7, f.run)), "{page}");
+    // The queue's rows, running and queued alike.
+    let (running, queued) = f.with_queue();
+    let queue = f.get("/queue").await.body;
+    assert!(queue.contains(&href(9, running)), "{queue}");
+    assert!(queue.contains(&href(10, queued)), "{queue}");
+    // The index's in flight row, from the lead's word.
+    let pushed = f
+        .store()
+        .queue_review(&ReviewRequest {
+            key: key(8),
+            author: "bob".into(),
+            profile: "default".into(),
+            head_sha: "newer8".into(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Push {
+                from_sha: "head8".into(),
+            },
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    f.store().claim_run(pushed).unwrap();
+    let index = f.get("/").await.body;
+    assert!(
+        index.contains(&format!(
+            r#"<a href="/pr/org/repo/8/runs/{pushed}/output" title="watch the agent's output">running</a>"#
+        )),
+        "{index}"
+    );
+    // The strip over a PR that's moved on, and its header's status.
+    push_pr7(&f, "newer");
+    let run = queue_pr7(&f, "newer");
+    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    assert!(
+        strip.contains(&format!(
+            r#"queued &lt;1m</span> · <a href="/pr/org/repo/7/runs/{run}/output">watch</a>"#
+        )),
+        "{strip}"
+    );
+    f.store().claim_run(run).unwrap();
+    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    assert!(
+        strip.contains(&format!(
+            r#"<a href="/pr/org/repo/7/runs/{run}/output">watch</a>"#
+        )),
+        "{strip}"
+    );
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(&format!(
+            r#"<a href="/pr/org/repo/7/runs/{run}/output" title="watch the agent's output">"#
+        )),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn output_ignores_retry_files_left_by_an_earlier_attempt() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let dir = run_dir(&f, run);
+    // The requeued run's new first session is still being written, with the
+    // retry files of the attempt before it beside it.
+    let lines: Vec<&str> = TRANSCRIPT.lines().collect();
+    let head = format!("{}\n", lines[..3].join("\n"));
+    std::fs::write(
+        dir.join("transcript.jsonl"),
+        format!("{head}{}", &lines[3][..20]),
+    )
+    .unwrap();
+    for (name, body) in [
+        ("transcript.2.jsonl", RETRY_TRANSCRIPT),
+        ("prompt.2.md", "old"),
+    ] {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        std::io::Write::write_all(&mut &file, body.as_bytes()).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+    }
+    let page = output_uri(9, run);
+    let poll = f.get(&format!("{page}/1?at={}", head.len())).await.body;
+    assert!(poll.contains(r#"hx-trigger="every 2s""#), "{poll}");
+    assert!(!poll.contains("session 1 ended"), "{poll}");
+    assert!(
+        !poll.contains("session-2") && !poll.contains("sess-retry"),
+        "{poll}"
+    );
+    assert!(!poll.contains("incomplete last line"), "{poll}");
+    let body = f.get(&page).await.body;
+    assert!(
+        !body.contains("session-2") && !body.contains("prompt-2"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn output_session_two_restarts_when_its_file_is_an_earlier_attempts() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let dir = run_dir(&f, run);
+    std::fs::write(dir.join("transcript.jsonl"), "").unwrap();
+    let file = std::fs::File::create(dir.join("transcript.2.jsonl")).unwrap();
+    std::io::Write::write_all(&mut &file, RETRY_TRANSCRIPT.as_bytes()).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let page = output_uri(9, run);
+    let at = RETRY_TRANSCRIPT.len();
+    let poll = f.get(&format!("{page}/2?at={at}")).await.body;
+    assert!(poll.contains("transcript restarted"), "{poll}");
+    assert!(poll.contains("/1?at=0"), "{poll}");
+    assert!(poll.contains(r#"hx-trigger="load""#), "{poll}");
+    assert!(
+        !poll.contains("queued") && !poll.contains("live · running"),
+        "{poll}"
+    );
+}

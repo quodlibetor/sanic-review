@@ -981,6 +981,8 @@ it `superseded`.
    and `stderr.log` under `runs/<id>/` in the data dir. Its worktree is
    `worktrees/<id>/`, unless it resumes a session, whose worktree path it
    uses, since resuming a session needs the same working directory.
+   The dashboard reads these files by run id (Run output under
+   Dashboard), including while the run is still writing them.
 
 A review whose task panics is recorded as `crashed`, with the panic message
 as its error, so it's distinguishable from an ordinary failure. Its worktree
@@ -1531,6 +1533,81 @@ fonttools (run through `uv`, which only this task needs) to
   GitHub), with the old file's numbers worked out from the hunks around
   them; when the mirror doesn't have that commit, there's nothing to
   expand.
+- **Run output.** `/pr/<owner>/<name>/<n>/runs/<run>/output` shows what a
+  run's agent did, for finished runs and live while one runs. It's linked
+  from each run in the PR page's run list ("output"), the status strip's
+  queued and running head ("watch"), the PR page's status chip while its
+  latest run is queued or running, the queue's rows ("output") and the
+  index's in flight rows, whose `queued` or `running` word links to it. A
+  header gives the PR, "run N of M" as the run list numbers them, the run's
+  status, its reviewed head, when it was queued, started and finished, and
+  links to `prompt.md`, `system.md` and, if there is one, `prompt.2.md`, each
+  served as `text/plain`, at most 4 MiB, with a last line saying how much
+  was cut. Below it is one section per agent session: `transcript.jsonl`,
+  and `transcript.2.jsonl` when the procedure check made the agent retry,
+  which starts only after the first has ended.
+  A requeued run keeps its earlier attempt's retry files, so
+  `transcript.2.jsonl` and `prompt.2.md` count only when written no
+  earlier than the run's `started_at`.
+
+  Each `stream-json` event is read leniently and rendered as one block:
+  assistant text as Markdown through the same sanitising renderer as
+  comments (uncached, so a long transcript doesn't push the drafts' renders
+  out); thinking folded; a tool call with its input as JSON, folded when it
+  runs past 600 bytes or 12 lines; a tool result folded with its first line
+  and at most 64 KiB of text, saying how much it left out, and a failed
+  one (`is_error`) open and marked "tool error"; the init event as one
+  line with the model, tool count and skills loaded; the final
+  `StructuredOutput` as "Final answer"; and the result event as a box with
+  its subtype, turns, duration and cost. A `Skill` call is marked with its
+  skill and `args`, an `Agent` call with its subagent type and description.
+  An event with a `parent_tool_use_id` is a sidechain event: it's indented
+  under a rule and labelled "in <that call>", linking the call. Grouping is
+  by marking, not nesting, since the page arrives in pieces; a piece that
+  lacks the call names it by link only. An event of a type this build
+  doesn't know is a dim line with its JSON folded and cut to 4 KiB, and a
+  line that isn't JSON says "unparseable line" with up to 500 characters.
+
+  A response renders at most about 256 KiB of lines, always at least one
+  whole line, and ends in a tail carrying the byte offset to go on from: a
+  "Load more" button that also fires when scrolled to (at once, for a
+  running run) when more complete lines follow. A line over 4 MiB is never
+  held in memory: the reader counts past it and the page says "event of N
+  bytes not shown".
+
+  **Live follow is polling by byte offset, not SSE.** The tail at the end
+  of what's shown asks `/runs/<run>/output/<1|2>?at=<offset>` every 2s while
+  the run is queued or running, and htmx swaps the answer in place of the
+  tail: new events, then a new tail. The server renders it all, so escaping
+  stays in maud and the page needs no rendering script; `app.js` only keeps
+  the view at the bottom if it was within 80px of it. Polling fits the CSP's
+  `connect-src 'self'` and the status strip's pattern, and it's stateless:
+  the offset lives in the page, so there's no per-tab task, file watcher or
+  reconnect protocol (SSE would need offsets for reconnects anyway, and
+  hold a connection and a tail loop per tab). It's cheap: a poll is one
+  store lookup, a `stat` and a read of only the new bytes. It's a GET with
+  no side effects, so every poll is tested like any other handler.
+
+  The state machine, in the order the handler does it: it reads the run's
+  status from the store first and the file after, so a finished status
+  means the file it reads is already final and the last poll can't miss a
+  line. An offset past the end means a requeue re-created the file: the
+  piece says "transcript restarted" and goes on from 0. A last line without
+  its newline while the run is going is held back, since it's still being
+  written, and the next offset stops before it; once the run is over, or
+  the first session has ended with a second there, it's shown as
+  "incomplete last line (N bytes)" with an escaped preview. A run that's
+  going but has no transcript yet says "waiting for the agent to start"
+  and polls; a finished one says it left none and stops. A finished run's
+  tail says how it ended (the error's first line, for failed and
+  crashed) and has no trigger, so polling stops. The tail of a live run
+  says `live · running 4m 05s` (or `queued`), from the dashboard's clock.
+  When the first session ends and `transcript.2.jsonl` exists, the tail is
+  replaced by the second session's heading and first piece; a page that
+  already has that section says so in the URL (`inline=1`) and just
+  ends the first. A run or PR that's gone answers the poll with a tail that
+  stops, not an error, as the status strip's poll does, since htmx
+  doesn't swap an error and the poll would never end.
 - **Status strip.** Under the bar, one line over either view of the
   drafts says which head they're of and what's become of the PR's since,
   then sums up its existing review threads (see Existing threads). While
@@ -2504,6 +2581,25 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   page once you click one (see Markdown under Dashboard). The
   referrer policy is `same-origin`: links out to GitHub carry no
   referrer, and the dashboard's own requests keep theirs.
+- The dashboard serves a run's files only from that run's own directory.
+  The path is always `<data dir>/runs/<id>/<name>`, where the id is a
+  number the store confirms belongs to the PR in the URL, and the name is
+  one of a fixed few (`transcript.jsonl`, `transcript.2.jsonl`,
+  `system.md`, `prompt.md`, `prompt.2.md`): the session and file in a URL
+  are closed sets, and no request string becomes part of a path. A symlink
+  as the run's directory or as the file is refused, and after opening, the
+  file's device and inode must match what `lstat` saw before it, so a file
+  swapped in between is refused too; the directory is checked again after.
+  A refusal is logged with the PR's URL and shown as "can't be read",
+  without a path. Hard links planted in a run directory aren't guarded
+  against: only something already running as you could make one, and it
+  could read those files directly. Transcript content is untrusted: all of
+  it is escaped, Markdown goes only through the sanitising renderer, and
+  the text files are `text/plain` under `nosniff`. Reads are bounded (see
+  Run output under Dashboard), so a large or hostile transcript can't make
+  one response unbounded. The guard, CSP, framing and token rules are
+  unchanged: the output routes are GETs behind them, so a cross-site
+  fetch gets the "elsewhere" page, and they have no side effects.
 - Worktrees come from untrusted code. The agent never builds or runs that code
   unless a profile explicitly allows it (the default is off).
 - The agent can read your configured checkouts and `runner.read_paths`,

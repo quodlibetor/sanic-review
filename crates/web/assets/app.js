@@ -1431,4 +1431,22 @@
       b.textContent = document.querySelectorAll("#drafts .draft." + b.dataset.count).length;
     });
   }
+
+  // A run's output, followed live: stay at the bottom while you were
+  // there, and leave the view alone once you've scrolled up to read.
+  const output = document.getElementById("output");
+  if (output) {
+    const NEAR = 80;
+    const atEnd = function () {
+      return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - NEAR;
+    };
+    let following = false;
+    document.body.addEventListener("htmx:beforeSwap", function (e) {
+      if (output.contains(e.detail.target)) following = atEnd();
+    });
+    document.body.addEventListener("htmx:afterSwap", function () {
+      if (following) window.scrollTo(0, document.documentElement.scrollHeight);
+      following = false;
+    });
+  }
 })();

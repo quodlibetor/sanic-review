@@ -4,7 +4,7 @@ expression: "readable(&f, runs)"
 ---
 <ol reversed>
 <li class="">
-<a href="/pr/org/repo/7?run=3">run 2</a> at <code>head7</code> · <time> · <span class="held">queued</span> · revises <a href="/pr/org/repo/7?run=1">run 1</a>
+<a href="/pr/org/repo/7?run=3">run 2</a> at <code>head7</code> · <time> · <span class="held">queued</span> · <a href="/pr/org/repo/7/runs/3/output">output</a> · revises <a href="/pr/org/repo/7?run=1">run 1</a>
 <details class="instruction">
 <summary>“Drop the nits.…”</summary>
 <div class="md">
@@ -14,5 +14,5 @@ And more.</p>
 </details>
 </li>
 <li class="current">
-<a href="/pr/org/repo/7?run=1">run 1</a> at <code>head7</code> · <time> · <span class="ok">succeeded</span>
+<a href="/pr/org/repo/7?run=1">run 1</a> at <code>head7</code> · <time> · <span class="ok">succeeded</span> · <a href="/pr/org/repo/7/runs/1/output">output</a>
 </li>
