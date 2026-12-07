@@ -39,6 +39,114 @@ impl PrKey {
     }
 }
 
+/// The longest reference [`PrKey::parse_ref`] reads, in bytes.
+const MAX_REF: usize = 512;
+
+/// Why [`PrKey::parse_ref`] refused its input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadRef {
+    /// Empty, too long, or with whitespace or control characters inside.
+    Unreadable,
+    /// A URL that isn't on github.com over https, or has userinfo or a port.
+    OtherHost,
+    /// Neither a github.com pull request URL nor `owner/repo#N`.
+    NotPullRequest,
+    /// The owner or repository isn't a GitHub name.
+    BadName,
+    /// The number isn't a positive decimal that fits GraphQL's `Int`.
+    BadNumber,
+}
+
+impl fmt::Display for BadRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unreadable => "empty, too long, or has whitespace or control characters",
+            Self::OtherHost => "not a github.com pull request over https",
+            Self::NotPullRequest => "not a pull request URL or owner/repo#N",
+            Self::BadName => "not a GitHub owner and repository name",
+            Self::BadNumber => "not a pull request number",
+        })
+    }
+}
+
+impl std::error::Error for BadRef {}
+
+/// Whether `owner` is a GitHub login: letters, digits and `-`, 1 to 39
+/// of them, not starting with `-`.
+fn is_owner(owner: &str) -> bool {
+    (1..=39).contains(&owner.len())
+        && !owner.starts_with('-')
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Whether `name` is a GitHub repository name: letters, digits, `-`, `_`
+/// and `.`, 1 to 100 of them, and not `.` or `..`.
+fn is_repo_name(name: &str) -> bool {
+    (1..=100).contains(&name.len())
+        && !matches!(name, "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// A positive decimal that fits GraphQL's `Int`, digits only.
+fn pr_number(number: &str) -> Result<u32, BadRef> {
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BadRef::BadNumber);
+    }
+    match number.parse::<i32>() {
+        Ok(n) if n > 0 => Ok(n.unsigned_abs()),
+        _ => Err(BadRef::BadNumber),
+    }
+}
+
+impl PrKey {
+    /// Reads a PR the user typed or pasted, which is untrusted: a
+    /// `https://github.com/<owner>/<repo>/pull/<n>` URL, with anything
+    /// after the number as `/…`, `?…` or `#…`, or `<owner>/<repo>#<n>`.
+    /// The host must be exactly `github.com` (ASCII case-insensitive, no
+    /// userinfo or port) and nothing is percent-decoded. The owner and
+    /// repository are held to GitHub's own charsets, stricter than
+    /// [`RepoName::parse`], since they end up in mirror paths and git URLs.
+    pub fn parse_ref(input: &str) -> Result<Self, BadRef> {
+        let input = input.trim();
+        if input.is_empty()
+            || input.len() > MAX_REF
+            || input.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(BadRef::Unreadable);
+        }
+        let (owner, name, number) = if let Some((scheme, rest)) = input.split_once("://") {
+            if !scheme.eq_ignore_ascii_case("https") {
+                return Err(BadRef::OtherHost);
+            }
+            let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+            if !authority.eq_ignore_ascii_case("github.com") {
+                return Err(BadRef::OtherHost);
+            }
+            let path = path.split(['?', '#']).next().unwrap_or_default();
+            let mut parts = path.strip_prefix('/').unwrap_or_default().split('/');
+            match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                (Some(owner), Some(name), Some("pull"), Some(number)) => (owner, name, number),
+                _ => return Err(BadRef::NotPullRequest),
+            }
+        } else {
+            let (repo, number) = input.split_once('#').ok_or(BadRef::NotPullRequest)?;
+            let (owner, name) = repo.split_once('/').ok_or(BadRef::NotPullRequest)?;
+            (owner, name, number)
+        };
+        if !is_owner(owner) || !is_repo_name(name) {
+            return Err(BadRef::BadName);
+        }
+        Ok(Self {
+            repo: RepoName::new(owner, name),
+            number: pr_number(number)?,
+        })
+    }
+}
+
 impl fmt::Display for PrKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}#{}", self.repo, self.number)
@@ -586,6 +694,99 @@ mod tests {
         assert!(!on(&stale_line, "h2"));
         // A thread on the whole file has no lines.
         assert!(!on(&thread("src/a.rs", None, current(None)), "h2"));
+    }
+
+    #[test]
+    fn by_url_parses_urls_and_short_refs() {
+        let want = PrKey {
+            repo: RepoName::new("org", "repo"),
+            number: 7,
+        };
+        for input in [
+            "https://github.com/org/repo/pull/7",
+            "https://github.com/org/repo/pull/7/files",
+            "https://github.com/org/repo/pull/7?x=1",
+            "https://github.com/org/repo/pull/7#issuecomment-1",
+            "https://github.com/org/repo/pull/7/",
+            "https://GitHub.com/Org/Repo/pull/7",
+            "HTTPS://github.com/org/repo/pull/7",
+            "  https://github.com/org/repo/pull/7\n",
+            "org/repo#7",
+            "Org/Repo#7",
+            "\torg/repo#007 ",
+        ] {
+            assert_eq!(PrKey::parse_ref(input), Ok(want.clone()), "{input:?}");
+        }
+        let dotted = PrKey::parse_ref("o-1/my_repo.rs#2147483647").unwrap();
+        assert_eq!(dotted.repo, RepoName::new("o-1", "my_repo.rs"));
+        assert_eq!(dotted.number, i32::MAX.unsigned_abs());
+    }
+
+    #[test]
+    fn by_url_refuses_other_hosts_and_junk() {
+        let long = format!("org/repo#{}", "1".repeat(MAX_REF));
+        let cases: [(&str, BadRef); 31] = [
+            ("http://github.com/o/r/pull/1", BadRef::OtherHost),
+            ("ftp://github.com/o/r/pull/1", BadRef::OtherHost),
+            ("https://gitlab.com/o/r/pull/1", BadRef::OtherHost),
+            (
+                "https://github.com.evil.example/o/r/pull/1",
+                BadRef::OtherHost,
+            ),
+            ("https://evilgithub.com/o/r/pull/1", BadRef::OtherHost),
+            ("https://x@github.com/o/r/pull/1", BadRef::OtherHost),
+            (
+                "https://github.com@evil.example/o/r/pull/1",
+                BadRef::OtherHost,
+            ),
+            (
+                "https://github.com\\@evil.example/o/r/pull/1",
+                BadRef::OtherHost,
+            ),
+            ("https://github.com:443/o/r/pull/1", BadRef::OtherHost),
+            ("https://www.github.com/o/r/pull/1", BadRef::OtherHost),
+            ("https://github.com", BadRef::NotPullRequest),
+            ("https://github.com?x=/o/r/pull/1", BadRef::NotPullRequest),
+            ("https://github.com/o/r/issues/7", BadRef::NotPullRequest),
+            ("https://github.com/o/r/pull", BadRef::NotPullRequest),
+            ("github.com/o/r/pull/1", BadRef::NotPullRequest),
+            ("www.github.com/o/r#1", BadRef::BadName),
+            ("https://github.com/o/r/pull/0", BadRef::BadNumber),
+            ("https://github.com/o/r/pull/-1", BadRef::BadNumber),
+            ("https://github.com/o/r/pull/+1", BadRef::BadNumber),
+            ("https://github.com/o/r/pull/99999999999", BadRef::BadNumber),
+            ("https://github.com/o/r/pull/2147483648", BadRef::BadNumber),
+            ("../x#1", BadRef::BadName),
+            ("o/..#1", BadRef::BadName),
+            ("o/r%2f..#1", BadRef::BadName),
+            ("o_o/r#1", BadRef::BadName),
+            ("-o/r#1", BadRef::BadName),
+            ("o/r#", BadRef::BadNumber),
+            ("#5", BadRef::NotPullRequest),
+            ("", BadRef::Unreadable),
+            ("o/r#1 x", BadRef::Unreadable),
+            ("o/r#1\0", BadRef::Unreadable),
+        ];
+        for (input, why) in cases {
+            assert_eq!(PrKey::parse_ref(input), Err(why), "{input:?}");
+        }
+        assert_eq!(PrKey::parse_ref(&long), Err(BadRef::Unreadable));
+        let name = "r".repeat(101);
+        assert_eq!(
+            PrKey::parse_ref(&format!("o/{name}#1")),
+            Err(BadRef::BadName)
+        );
+        let owner = "o".repeat(40);
+        assert_eq!(
+            PrKey::parse_ref(&format!("{owner}/r#1")),
+            Err(BadRef::BadName)
+        );
+        // 513 bytes exactly is over; 512 is the limit.
+        let pad = "a".repeat(MAX_REF + 1 - "o/#1".len());
+        assert_eq!(
+            PrKey::parse_ref(&format!("o/{pad}#1")),
+            Err(BadRef::Unreadable)
+        );
     }
 
     #[test]

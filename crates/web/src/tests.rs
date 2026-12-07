@@ -3,7 +3,9 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -42,9 +44,12 @@ use wiremock::{
     matchers::{any, body_json, body_partial_json, body_string_contains, method, path},
 };
 
-use crate::{Context, Control, Dashboard, Sources};
+use crate::{App, Context, Control, Dashboard, Sources, Tracked};
 
 const HOST: &str = "127.0.0.1:7117";
+
+/// A PR on the fake GitHub, with what its head's `.claude` check found.
+type Fetchable = (PrSnapshot, Option<Vec<Finding>>);
 
 #[derive(Default)]
 struct FakeServe {
@@ -73,6 +78,15 @@ struct FakeServe {
     cancelled: Mutex<Vec<i64>>,
     /// What `cancel_run` answers; a queued run's cancel by default.
     cancel_result: Mutex<Option<sanic_store::Cancelled>>,
+    /// The PRs asked to be added by URL, in order.
+    tracked: Mutex<Vec<PrKey>>,
+    /// What GitHub has for `track` to store, by PR, with what the head's
+    /// `.claude` check found if it got that far.
+    fetchable: Mutex<HashMap<PrKey, Fetchable>>,
+    /// What `track` answers without storing anything, if set.
+    track_answer: Mutex<Option<Tracked>>,
+    /// The dashboard's store, which `track` writes to as `serve` does.
+    app: Mutex<Option<Weak<App>>>,
 }
 
 impl Control for FakeServe {
@@ -82,6 +96,34 @@ impl Control for FakeServe {
 
     fn refresh(&self, key: PrKey) {
         self.refreshed.lock().unwrap().push(key);
+    }
+
+    fn track(
+        &self,
+        key: PrKey,
+    ) -> Pin<Box<dyn Future<Output = color_eyre::Result<Tracked>> + Send + '_>> {
+        Box::pin(async move {
+            self.tracked.lock().unwrap().push(key.clone());
+            if let Some(answer) = *self.track_answer.lock().unwrap() {
+                return Ok(answer);
+            }
+            let found = self.fetchable.lock().unwrap().get(&key).cloned();
+            let Some((snap, check)) = found else {
+                return Ok(Tracked::NotOpen);
+            };
+            let app = self.app.lock().unwrap().as_ref().and_then(Weak::upgrade);
+            let app = app.expect("the fixture's dashboard");
+            let mut store = app.store();
+            let pinned =
+                store.record_pinned(&snap, "me", "default", &[], "2026-09-23T00:00:00Z")?;
+            if pinned == sanic_store::Pinned::Full {
+                return Ok(Tracked::Full);
+            }
+            if let Some(found) = check {
+                store.record_check(&key, &snap.base_sha, &snap.head_sha, Ok(&found))?;
+            }
+            Ok(Tracked::Stored)
+        })
     }
 
     fn set_manual_reviews(&self, on: bool) -> color_eyre::Result<Result<bool, Unloadable>> {
@@ -7094,4 +7136,264 @@ async fn submit_and_agent_cards_are_never_direct_local_actions_off() {
     let lock = f.get(&f.preview_uri("COMMENT")).await.body;
     assert!(lock.contains("anyway?"), "{lock}");
     assert!(!lock.contains("data-direct"), "{lock}");
+}
+
+/// A PR the lists don't have: quiet since before the window, and nobody
+/// asked you to review it.
+fn untracked(number: u32) -> PrSnapshot {
+    PrSnapshot {
+        review_requested: false,
+        updated_at: Some("2026-01-01T00:00:00Z".into()),
+        ..snapshot(number, "dave", "Found by URL")
+    }
+}
+
+impl Fixture {
+    /// Has `track` find `snap` on GitHub, its head checked with `found`
+    /// (`None` for a check that hasn't run).
+    fn fetchable(&self, snap: PrSnapshot, found: Option<Vec<Finding>>) {
+        *self.serve.app.lock().unwrap() = Some(Arc::downgrade(&self.dashboard.app));
+        let key = snap.key.clone();
+        self.serve
+            .fetchable
+            .lock()
+            .unwrap()
+            .insert(key, (snap, found));
+    }
+
+    fn tracked(&self) -> Vec<PrKey> {
+        self.serve.tracked.lock().unwrap().clone()
+    }
+
+    /// Posts `pr` to the endpoint; the page it redirects to, if it does.
+    async fn review_any(&self, pr: &str) -> Reply {
+        self.post("/review-any", &[("pr", pr)]).await
+    }
+}
+
+fn location(reply: &Reply) -> &str {
+    reply.headers[header::LOCATION].to_str().unwrap()
+}
+
+#[tokio::test]
+async fn review_by_url_fetches_an_untracked_pr_and_shows_the_confirm_card() {
+    let f = fixture(false).await;
+    f.fetchable(untracked(30), Some(vec![]));
+    f.fetchable(untracked(31), Some(vec![]));
+    // The lists don't have it, and its card isn't there to open.
+    assert_eq!(
+        f.get("/pr/org/repo/30/review-now").await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    for (input, number) in [
+        ("https://github.com/org/repo/pull/30", 30),
+        ("  org/repo#31 ", 31),
+    ] {
+        let reply = f.review_any(input).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::SEE_OTHER,
+            "{input}: {}",
+            reply.body
+        );
+        let card = location(&reply).to_owned();
+        assert_eq!(card, format!("/pr/org/repo/{number}/review-now"));
+        let card = f.get(&card).await;
+        assert_eq!(card.status, StatusCode::OK, "{}", card.body);
+        assert!(
+            card.body.contains("<h1>Review this PR now?</h1>"),
+            "{}",
+            card.body
+        );
+        assert!(card.body.contains("Review it"), "{}", card.body);
+        // Its head is checked, with nothing found.
+        assert!(!card.body.contains("claudehold"), "{}", card.body);
+        assert!(!card.body.contains("claudewait"), "{}", card.body);
+    }
+    assert_eq!(f.tracked(), [key(30), key(31)]);
+    // It's on the lists now, though quiet since before the window.
+    let index = f.get("/").await.body;
+    assert!(index.contains("/pr/org/repo/30"), "{index}");
+    // Nothing was started or queued by asking.
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    assert!(f.store().queued_reviews().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn review_by_url_holds_a_pr_whose_commits_touch_claude() {
+    let f = fixture(false).await;
+    f.fetchable(
+        untracked(30),
+        Some(vec![Finding::Path(".claude/skills/x/SKILL.md".into())]),
+    );
+    // Even with local confirms off, a held PR's card asks.
+    f.confirm_local_actions(false);
+    let reply = f.review_any("org/repo#30").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let card = f.get(location(&reply)).await.body;
+    assert!(card.contains(r#"class="claudehold""#), "{card}");
+    assert!(
+        card.contains("<code>.claude/skills/x/SKILL.md</code>"),
+        "{card}"
+    );
+    assert!(
+        card.contains("held for its <code>.claude</code> changes"),
+        "{card}"
+    );
+    assert!(!confirm_tag(&card).contains("data-direct"), "{card}");
+    assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn review_by_url_without_a_check_fails_closed() {
+    let f = fixture(false).await;
+    // The check hasn't run, as when `track` gives up waiting for it.
+    f.fetchable(untracked(30), None);
+    f.confirm_local_actions(false);
+    let reply = f.review_any("org/repo#30").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let card = f.get(location(&reply)).await.body;
+    assert!(card.contains("claudewait"), "{card}");
+    assert!(
+        card.contains("its review waits until that's done"),
+        "{card}"
+    );
+    assert!(
+        card.contains("waiting until its head is checked for <code>.claude</code>"),
+        "{card}"
+    );
+    // Not a pass: no start without the card, and nothing started.
+    assert!(!confirm_tag(&card).contains("data-direct"), "{card}");
+    assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn review_by_url_refuses_other_hosts_and_junk() {
+    let f = fixture(false).await;
+    f.fetchable(untracked(30), Some(vec![]));
+    let before = f.store().tracked_prs().unwrap();
+    let long = format!("org/repo#{}", "1".repeat(600));
+    for input in [
+        "http://github.com/org/repo/pull/30",
+        "https://gitlab.com/org/repo/pull/30",
+        "https://github.com.evil.example/org/repo/pull/30",
+        "https://x@github.com/org/repo/pull/30",
+        "https://github.com@evil.example/org/repo/pull/30",
+        "https://github.com:443/org/repo/pull/30",
+        "github.com/org/repo/pull/30",
+        "https://github.com/org/repo/issues/30",
+        "https://github.com/org/repo/pull/0",
+        "../x#30",
+        "org/..#30",
+        "org/repo%2f..#30",
+        "org/repo#",
+        "org/repo#30 and more",
+        "javascript:alert(1)",
+        "",
+        long.as_str(),
+    ] {
+        let reply = f.review_any(input).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{input}");
+        assert!(
+            reply.body.contains("only github.com PRs"),
+            "{input}: {}",
+            reply.body
+        );
+    }
+    // No `pr` field at all.
+    let reply = f.post("/review-any", &[]).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(f.tracked().is_empty());
+    assert_eq!(f.store().tracked_prs().unwrap(), before);
+}
+
+#[tokio::test]
+async fn review_by_url_on_a_tracked_pr_goes_straight_to_its_card() {
+    let f = fixture(false).await;
+    let before = f.get("/pr/org/repo/8/review-now").await;
+    assert_eq!(before.status, StatusCode::OK);
+    let reply = f
+        .review_any("https://github.com/org/repo/pull/8/files")
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(location(&reply), "/pr/org/repo/8/review-now");
+    let after = f.get(location(&reply)).await;
+    assert_eq!(after.body, before.body);
+    // Not fetched, not pinned, nothing started.
+    assert!(f.tracked().is_empty());
+    assert!(f.store().pinned_prs().unwrap().is_empty());
+    assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn review_by_url_refuses_what_serve_refuses() {
+    let f = fixture(false).await;
+    f.fetchable(untracked(30), Some(vec![]));
+    let cases = [
+        (
+            Tracked::NotOpen,
+            "closed, merged, or not visible with your token",
+        ),
+        (
+            Tracked::NoProfile,
+            "no profile in your config covers org/repo",
+        ),
+        (
+            Tracked::Full,
+            "you're tracking 20 PRs by URL already: post or archive one first",
+        ),
+        (
+            Tracked::RateLimited(Duration::from_secs(42)),
+            "GitHub rate limit; try again in 42 s",
+        ),
+    ];
+    for (answer, why) in cases {
+        *f.serve.track_answer.lock().unwrap() = Some(answer);
+        let reply = f.review_any("org/repo#30").await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{answer:?}");
+        assert!(reply.body.contains(why), "{answer:?}: {}", reply.body);
+    }
+    assert_eq!(f.tracked().len(), 4);
+    assert!(f.store().pinned_prs().unwrap().is_empty());
+    assert!(f.store().pr_summary(&key(30)).unwrap().is_none());
+    assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn review_by_url_needs_the_token() {
+    let f = fixture(false).await;
+    f.fetchable(untracked(30), Some(vec![]));
+    let body = |fields: &[(&str, &str)]| encode(fields);
+    let pr = ("pr", "org/repo#30");
+    let tokenless = form("/review-any").body(body(&[pr])).unwrap();
+    assert_eq!(f.send(tokenless).await.status, StatusCode::FORBIDDEN);
+    let wrong = form("/review-any")
+        .body(body(&[pr, ("csrf", "not-the-token")]))
+        .unwrap();
+    assert_eq!(f.send(wrong).await.status, StatusCode::FORBIDDEN);
+    let token = f.token();
+    let fields = [pr, ("csrf", token.as_str())];
+    for (origin, site) in [
+        ("https://evil.example", "same-origin"),
+        (&format!("http://{HOST}"), "cross-site"),
+    ] {
+        let req = Request::post("/review-any")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin)
+            .header("sec-fetch-site", site)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(body(&fields))
+            .unwrap();
+        assert_eq!(
+            f.send(req).await.status,
+            StatusCode::FORBIDDEN,
+            "{origin} {site}"
+        );
+    }
+    // A GET acts on nothing.
+    let get = f.get("/review-any").await;
+    assert_eq!(get.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(f.tracked().is_empty());
+    assert!(f.store().pr_summary(&key(30)).unwrap().is_none());
 }

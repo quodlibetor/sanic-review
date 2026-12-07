@@ -3,6 +3,7 @@
 mod dashboard;
 mod hold;
 mod overview;
+mod pinned;
 mod posted;
 mod runs;
 
@@ -16,7 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use sanic_core::{
     clock::WindowChoice,
     config::Effort,
-    pr::{PrKey, PrSnapshot},
+    pr::{PrKey, PrSnapshot, is_login},
     run::Side,
     state::{PrState, ReviewFact, StateFacts},
     trigger::{Known, Trigger},
@@ -58,6 +59,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0031_procedure_check.sql"),
     include_str!("migrations/0032_run_hand_started.sql"),
     include_str!("migrations/0033_pr_asked_at.sql"),
+    include_str!("migrations/0034_pr_pinned.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -72,6 +74,7 @@ pub use dashboard::{
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
 };
+pub use pinned::{MAX_PINNED, Pinned};
 pub use posted::{Posted, draft_span};
 pub use runs::{
     Cancelled, Direction, Draft, Moved, QueueEntry, Refusal, Regeneration, RunCounts, RunRecord,
@@ -200,7 +203,26 @@ impl Store {
         profile: &str,
         triggers: &[Trigger],
     ) -> Result<()> {
+        self.record_with(snapshot, me, profile, triggers, None)
+            .map(|_| ())
+    }
+
+    /// [`Store::record`], and with `pin_at` also pins the PR from then on
+    /// unless it's `me`'s own; see [`Store::record_pinned`]. Nothing is
+    /// written if a pin would pass [`MAX_PINNED`].
+    fn record_with(
+        &mut self,
+        snapshot: &PrSnapshot,
+        me: &str,
+        profile: &str,
+        triggers: &[Trigger],
+        pin_at: Option<&str>,
+    ) -> Result<Pinned> {
+        let pin_at = pin_at.filter(|_| !is_login(&snapshot.author, me));
         let tx = self.conn.transaction()?;
+        if pin_at.is_some() && pinned::is_full(&tx, &snapshot.key)? {
+            return Ok(Pinned::Full);
+        }
         write_snapshot(&tx, snapshot, me, profile)?;
         hold::skip_own(&tx, snapshot, me)?;
         let repo = snapshot.key.repo.to_string();
@@ -217,8 +239,12 @@ impl Store {
                 ],
             )?;
         }
+        if let Some(at) = pin_at {
+            pinned::pin(&tx, &snapshot.key, at)?;
+        }
         tx.commit()
-            .wrap_err_with(|| format!("recording {}", snapshot.key.url()))
+            .wrap_err_with(|| format!("recording {}", snapshot.key.url()))?;
+        Ok(Pinned::Stored)
     }
 
     /// Logged triggers, oldest first.
@@ -286,14 +312,15 @@ impl Store {
     /// [`Store::record`] marks it open again.
     pub fn mark_closed(&self, key: &PrKey) -> Result<()> {
         self.conn.execute(
-            "UPDATE prs SET open = 0 WHERE repo = ?1 AND number = ?2",
+            "UPDATE prs SET open = 0, pinned_at = NULL WHERE repo = ?1 AND number = ?2",
             params![key.repo.to_string(), key.number],
         )?;
         Ok(())
     }
 
     /// Marks every tracked PR not in `open` as no longer open: `open` is the
-    /// complete set a reconcile found.
+    /// complete set a reconcile found. Pinned PRs are left alone: they're
+    /// added by URL, so no search finds them.
     pub fn keep_open(&mut self, open: &[PrKey]) -> Result<()> {
         let open: HashSet<(String, u32)> = open
             .iter()
@@ -301,7 +328,7 @@ impl Store {
             .collect();
         let tx = self.conn.transaction()?;
         let tracked = tx
-            .prepare("SELECT repo, number FROM prs WHERE open")?
+            .prepare("SELECT repo, number FROM prs WHERE open AND pinned_at IS NULL")?
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
             })?
@@ -366,9 +393,9 @@ impl Store {
         Ok(reviewers)
     }
 
-    /// Archives or unarchives `key`. Archiving also supersedes every run of
-    /// the PR that's queued but not started, whatever its kind: an archived
-    /// PR is meant to be silent. A running one finishes. `false` if the PR
+    /// Archives or unarchives `key`. Archiving also unpins it and
+    /// supersedes every run of the PR that's queued but not started,
+    /// whatever its kind: an archived PR is meant to be silent. A running one finishes. `false` if the PR
     /// isn't tracked.
     pub fn set_archived(&mut self, key: &PrKey, archived: bool) -> Result<bool> {
         let repo = key.repo.to_string();
@@ -378,6 +405,7 @@ impl Store {
             params![repo, key.number, archived],
         )?;
         if archived {
+            pinned::unpin(&tx, key)?;
             tx.execute(
                 &format!(
                     "UPDATE runs SET status = 'superseded', finished_at = {NOW}, queue_pos = NULL
@@ -598,6 +626,7 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
         params![repo, number, snap.head_sha, snap.base_sha],
     )?;
     write_threads(tx, snap)?;
+    pinned::unpin_if_reviewed(tx, &snap.key, me)?;
     // As last polled: submitted or discarded, it's gone.
     tx.execute(
         "DELETE FROM in_progress_reviews WHERE repo = ?1 AND number = ?2",

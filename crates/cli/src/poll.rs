@@ -17,7 +17,7 @@ use sanic_core::{
     trigger::{Trigger, detect},
 };
 use sanic_github::{ApiError, Client, NotificationPoll};
-use sanic_store::{List, Store};
+use sanic_store::{List, Pinned, Store};
 
 const LAST_MODIFIED_KEY: &str = "notifications.last_modified";
 const REVIEW_REQUESTED: &str = "review-requested:@me";
@@ -206,6 +206,21 @@ pub struct Refreshed {
     pub snapshot: PrSnapshot,
     pub profile: String,
     pub triggers: Vec<Trigger>,
+}
+
+/// What fetching a PR added by URL came to.
+#[derive(Debug)]
+pub enum Fetched {
+    /// It's stored, and pinned unless it's your own.
+    Stored(Box<Refreshed>),
+    /// Closed, merged, gone, or not visible to the token. Nothing is stored.
+    NotOpen,
+    /// No profile covers it. Nothing is stored.
+    NoProfile,
+    /// The pin cap is reached. Nothing is stored.
+    Full,
+    /// GitHub rate limits the token for this long.
+    RateLimited(Duration),
 }
 
 pub struct Poller<G> {
@@ -433,9 +448,10 @@ impl<G: GithubApi> Poller<G> {
                 let mut keys = Vec::new();
                 for n in notifications {
                     let Some(key) = n.pr else { continue };
-                    if since.as_deref().is_some_and(|s| n.updated_at.as_str() < s)
-                        || !self.config.watches(&key.repo)
-                    {
+                    // A pinned PR is polled whatever its age.
+                    let too_old = since.as_deref().is_some_and(|s| n.updated_at.as_str() < s)
+                        && !self.store.is_pinned(&key)?;
+                    if too_old || !self.config.watches(&key.repo) {
                         continue;
                     }
                     // Found closed after this notification's last update:
@@ -454,27 +470,25 @@ impl<G: GithubApi> Poller<G> {
         }
     }
 
-    /// Fetches `key`, detects triggers against the stored baseline, and
-    /// stores the new baseline. `None` if the PR is gone, closed, quiet for
-    /// longer than `poll.updated_within_days` or matches no profile; a gone
-    /// or closed PR is marked no longer open.
-    pub async fn refresh(&mut self, key: &PrKey) -> Result<Option<Refreshed>, ApiError> {
+    /// `key` from GitHub, open, or `None`: it's closed, gone or not visible
+    /// to the token, which is marked as such.
+    async fn fetch(&mut self, key: &PrKey) -> Result<Option<PrSnapshot>, ApiError> {
         let with_files = self.config.needs_files(&key.repo);
-        let Some(mut snapshot) = self.github.pull_request(key, &self.me, with_files).await? else {
+        let Some(snapshot) = self.github.pull_request(key, &self.me, with_files).await? else {
             tracing::debug!("not open or not visible; skipping");
             self.store.mark_closed(key)?;
             self.store
                 .remember_closed(key, &rfc3339(self.clock.now()))?;
             return Ok(None);
         };
-        // Open, whether or not the checks below skip it.
+        // Open, whether or not the checks after this skip it.
         self.store.forget_closed(key)?;
-        if let (Some(start), Some(updated)) = (self.window_start()?, &snapshot.updated_at)
-            && updated.as_str() < start.as_str()
-        {
-            tracing::debug!(updated = %updated, "no activity within `poll.updated_within_days`; skipping");
-            return Ok(None);
-        }
+        Ok(Some(snapshot))
+    }
+
+    /// Adds what the config says to `snapshot`: whether a team's request
+    /// is yours, and when you were asked.
+    fn fill_requests(&self, snapshot: &mut PrSnapshot) {
         let filter = &self.config.review_requests.teams;
         snapshot.review_requested |= snapshot
             .requested_teams
@@ -482,9 +496,29 @@ impl<G: GithubApi> Poller<G> {
             .any(|t| self.teams.contains(t) && filter.allows(t));
         snapshot.asked_at =
             snapshot.asked_at(&self.me, |t| self.teams.contains(t) && filter.allows(t));
+    }
+
+    /// Fetches `key`, detects triggers against the stored baseline, and
+    /// stores the new baseline. `None` if the PR is gone, closed, quiet for
+    /// longer than `poll.updated_within_days` (unless it's pinned) or
+    /// matches no profile; a gone or closed PR is marked no longer open,
+    /// and one no profile covers any more is unpinned.
+    pub async fn refresh(&mut self, key: &PrKey) -> Result<Option<Refreshed>, ApiError> {
+        let Some(mut snapshot) = self.fetch(key).await? else {
+            return Ok(None);
+        };
+        if let (Some(start), Some(updated)) = (self.window_start()?, &snapshot.updated_at)
+            && updated.as_str() < start.as_str()
+            && !self.store.is_pinned(key)?
+        {
+            tracing::debug!(updated = %updated, "no activity within `poll.updated_within_days`; skipping");
+            return Ok(None);
+        }
+        self.fill_requests(&mut snapshot);
         let files = snapshot.files.as_deref().unwrap_or_default();
         let Some(matched) = self.config.match_pr(&key.repo, files) else {
             tracing::debug!("matches no profile; skipping");
+            self.store.unpin(key)?;
             return Ok(None);
         };
         let profile = matched.profile.name.clone();
@@ -497,6 +531,37 @@ impl<G: GithubApi> Poller<G> {
             profile,
             triggers,
         }))
+    }
+
+    /// Fetches a PR the user added by URL, as [`Poller::refresh`] does but
+    /// whatever its age, and stores it pinned. Its triggers are recorded
+    /// as the baseline and returned, but nothing queues a review from
+    /// them: adding a PR never starts one.
+    pub async fn fetch_pinned(&mut self, key: &PrKey) -> Result<Fetched, ApiError> {
+        let Some(mut snapshot) = self.fetch(key).await? else {
+            return Ok(Fetched::NotOpen);
+        };
+        self.fill_requests(&mut snapshot);
+        let files = snapshot.files.as_deref().unwrap_or_default();
+        let Some(matched) = self.config.match_pr(&key.repo, files) else {
+            tracing::debug!("matches no profile; not stored");
+            return Ok(Fetched::NoProfile);
+        };
+        let profile = matched.profile.name.clone();
+        let known = self.store.known(key)?;
+        let triggers = detect(&self.me, known.as_ref(), &snapshot);
+        let now = rfc3339(self.clock.now());
+        match self
+            .store
+            .record_pinned(&snapshot, &self.me, &profile, &triggers, &now)?
+        {
+            Pinned::Full => Ok(Fetched::Full),
+            Pinned::Stored => Ok(Fetched::Stored(Box::new(Refreshed {
+                snapshot,
+                profile,
+                triggers,
+            }))),
+        }
     }
 }
 
@@ -1218,6 +1283,133 @@ pub(crate) mod tests {
                 .as_deref(),
             Some("lm-1")
         );
+    }
+
+    /// Quiet since before the window, which starts 2026-09-09T16:33:51Z.
+    fn quiet_pr(key: &PrKey) -> PrSnapshot {
+        let mut snap = snapshot(key, "alice", &[]);
+        snap.updated_at = Some("2026-01-01T00:00:00Z".into());
+        snap
+    }
+
+    #[tokio::test]
+    async fn by_url_fetch_stores_and_pins_a_pr_outside_the_window() {
+        let pr = key("org/other", 7);
+        let github = FakeGithub::default();
+        github.prs.borrow_mut().insert(pr.clone(), quiet_pr(&pr));
+        let mut poller = poller(github);
+        // A refresh leaves it alone for being quiet.
+        assert!(poller.refresh(&pr).await.unwrap().is_none());
+        assert!(poller.store().known(&pr).unwrap().is_none());
+
+        let Fetched::Stored(stored) = poller.fetch_pinned(&pr).await.unwrap() else {
+            panic!("not stored");
+        };
+        assert_eq!(stored.profile, "default");
+        assert_eq!(
+            poller.store().pinned_prs().unwrap(),
+            std::slice::from_ref(&pr)
+        );
+        // It's a review you owe whatever the window, and its head is
+        // pending a `.claude` check.
+        assert!(poller.store().owed_review(&pr, "me").unwrap().is_some());
+        let hold = poller.store().claude_hold(&pr).unwrap().unwrap();
+        assert_eq!(hold.head, sanic_core::hold::HeadCheck::Pending);
+
+        // Pinned, refreshes keep it up to date, quiet or not.
+        assert!(poller.refresh(&pr).await.unwrap().is_some());
+        assert_eq!(
+            poller.store().pinned_prs().unwrap(),
+            std::slice::from_ref(&pr)
+        );
+
+        // No profile covers it any more: it's unpinned.
+        let config = Config::parse(
+            "[profile.other]\nrepos = [{ github = \"other\" }]\n",
+            Path::new("/"),
+            &NoCheckouts,
+        )
+        .unwrap();
+        poller.set_config(config);
+        assert!(poller.refresh(&pr).await.unwrap().is_none());
+        assert!(poller.store().pinned_prs().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn by_url_fetch_refuses_closed_and_unmatched_prs() {
+        let (closed, unmatched) = (key("org/other", 1), key("elsewhere/x", 2));
+        let github = FakeGithub::default();
+        github
+            .prs
+            .borrow_mut()
+            .insert(unmatched.clone(), quiet_pr(&unmatched));
+        let mut poller = poller(github);
+        // The fake has no such PR: closed, merged, gone or not visible.
+        assert!(matches!(
+            poller.fetch_pinned(&closed).await.unwrap(),
+            Fetched::NotOpen
+        ));
+        assert!(poller.store().closed_at(&closed).unwrap().is_some());
+        assert!(matches!(
+            poller.fetch_pinned(&unmatched).await.unwrap(),
+            Fetched::NoProfile
+        ));
+        for pr in [&closed, &unmatched] {
+            assert!(poller.store().known(pr).unwrap().is_none(), "{pr}");
+        }
+        assert!(poller.store().pinned_prs().unwrap().is_empty());
+
+        // Past the cap, nothing more is stored.
+        for number in 100..100 + sanic_store::MAX_PINNED {
+            let pr = key("org/other", number);
+            poller
+                .github()
+                .prs
+                .borrow_mut()
+                .insert(pr.clone(), quiet_pr(&pr));
+            assert!(matches!(
+                poller.fetch_pinned(&pr).await.unwrap(),
+                Fetched::Stored(_)
+            ));
+        }
+        let over = key("org/other", 1000);
+        poller
+            .github()
+            .prs
+            .borrow_mut()
+            .insert(over.clone(), quiet_pr(&over));
+        assert!(matches!(
+            poller.fetch_pinned(&over).await.unwrap(),
+            Fetched::Full
+        ));
+        assert!(poller.store().known(&over).unwrap().is_none());
+        assert_eq!(
+            poller.store().pinned_prs().unwrap().len(),
+            sanic_store::MAX_PINNED as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn by_url_notifications_of_pinned_prs_are_kept_whatever_their_age() {
+        let (pinned, other) = (key("org/other", 1), key("org/other", 2));
+        let old = |pr: &PrKey| Notification {
+            id: pr.number.to_string(),
+            reason: "comment".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            pr: Some(pr.clone()),
+        };
+        let github = FakeGithub {
+            notifications: vec![old(&pinned), old(&other)],
+            ..FakeGithub::default()
+        };
+        github
+            .prs
+            .borrow_mut()
+            .insert(pinned.clone(), quiet_pr(&pinned));
+        let mut poller = poller(github);
+        poller.fetch_pinned(&pinned).await.unwrap();
+        let (keys, _) = poller.poll_notifications().await.unwrap();
+        assert_eq!(keys, [pinned]);
     }
 
     #[tokio::test]

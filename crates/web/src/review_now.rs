@@ -61,8 +61,11 @@ pub async fn confirm(State(app): State<Shared>, Path(path): Path<PrPath>) -> Res
     let href = pr_href(key);
     let meta = html! {
         (pr_ref(key)) " · " (pr.author) " · head " code { (short(&pr.head_sha)) }
-        // Held for whatever reason it's offered, a skipped PR's included.
-        @if now.starts() && owed.is_some_and(|o| o.held(&overview.manual)) { (held_by(hold)) }
+        // Held for whatever reason it's offered, a skipped PR's included,
+        // or with nothing queued, a PR added by URL that its check holds.
+        @if now.starts() && owed.is_some_and(|o| o.held(&overview.manual) || o.claude_hold.is_some()) {
+            (held_by(hold))
+        }
     };
     let (heading, extra, cost, go) = match &now {
         ReviewNow::Start(why) => start(&app, &pr, why, owed, hold.is_some()),

@@ -8,8 +8,10 @@
 
 use std::{
     collections::HashSet,
+    future::Future,
     io::IsTerminal,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -28,7 +30,7 @@ use sanic_core::{
     },
     hold::HeadCheck,
     manual::{ManualReviews, TeamMembers},
-    pr::PrKey,
+    pr::{PrKey, is_login},
     run::{QueuedRun, ReviewRequest, ReviewTrigger},
     skip::SkipRules,
     trigger::Trigger,
@@ -36,16 +38,16 @@ use sanic_core::{
 use sanic_github::{ApiError, Client, Token};
 use sanic_runner::{mirror::Mirrors, review::RunSettings, vcs::VcsResolver};
 use sanic_store::{Cancelled, Direction, Moved, Refusal, Regeneration, Store};
-use sanic_web::Dashboard;
+use sanic_web::{Dashboard, Tracked};
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     time::{Instant, sleep_until},
 };
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
     ServeArgs, Stdout, Ui, config_edit, logging,
-    poll::{GithubApi, Poller, Priority, Progress, RefreshQueue, Refreshed},
+    poll::{Fetched, GithubApi, Poller, Priority, Progress, RefreshQueue, Refreshed},
     schedule::{DueTimes, Update, schedule, standing_request},
     tui::standalone::{self, Edited, Until},
     tui::{self, Request, Shared, Sizes, SystemBrowser, Tui},
@@ -192,12 +194,14 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 
     let (requests, requests_rx) = mpsc::unbounded_channel();
     let (refreshes, mut refreshes_rx) = mpsc::unbounded_channel();
+    let (tracks, mut tracks_rx) = mpsc::unbounded_channel();
     let chatting = Arc::new(AtomicBool::new(false));
     let (due_tx, due) = watch::channel(DueTimes::new());
     let live = Arc::new(Live::new(&config, store.window_choice()?));
     let control = DashboardControl {
         requests: requests.clone(),
         refreshes,
+        tracks,
         store: Arc::clone(&run_store),
         started: started.clone(),
         data_dir: data_dir.clone(),
@@ -266,7 +270,8 @@ pub async fn run(args: ServeArgs) -> Result<()> {
             result
         }
         result = poll_forever(
-            &mut poller, &mut watcher, &config_path, &updates, &mut refreshes_rx, &worker, &live,
+            &mut poller, &mut watcher, &config_path, &updates,
+            Asks { refreshes: &mut refreshes_rx, tracks: &mut tracks_rx }, &worker, &live,
         ) => result,
         () = check_heads(checks_rx, Arc::clone(&worker), Arc::clone(&run_store), runs.clone()) => {
             Ok(())
@@ -458,6 +463,9 @@ struct DashboardControl {
     requests: mpsc::UnboundedSender<Request>,
     /// PRs to refresh from GitHub now, for the poller.
     refreshes: mpsc::UnboundedSender<PrKey>,
+    /// PRs to fetch and pin now, for the poller, each with where to say
+    /// what came of it.
+    tracks: mpsc::UnboundedSender<Track>,
     /// For regenerations, which start at once and return their run.
     store: Arc<Mutex<Store>>,
     /// Straight to the worker, past any manual reviews hold.
@@ -481,6 +489,10 @@ impl sanic_web::Control for DashboardControl {
         info!(url = %key.url(), "refreshing after a post");
         // Only fails once `serve` is stopping.
         let _ = self.refreshes.send(key);
+    }
+
+    fn track(&self, key: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>> {
+        Box::pin(self.track_by_url(key))
     }
 
     fn add_skip_title(&self, pattern: &str, profile: Option<&str>) -> Result<bool> {
@@ -526,6 +538,56 @@ impl sanic_web::Control for DashboardControl {
 
     fn cancel_run(&self, run: i64) -> Result<Cancelled> {
         cancel_run(&self.store, &self.worker, run)
+    }
+}
+
+/// How long adding a PR by URL waits for its fetch and head check.
+const TRACK_LIMIT: Duration = Duration::from_secs(90);
+
+impl DashboardControl {
+    /// Has the poller fetch and pin `key`, then checks its head for
+    /// `.claude` changes, so the card that follows knows what it holds
+    /// for. Past [`TRACK_LIMIT`] a check still running carries on in the
+    /// background, and the card waits for it.
+    async fn track_by_url(&self, key: PrKey) -> Result<Tracked> {
+        let deadline = Instant::now() + TRACK_LIMIT;
+        let (reply, answer) = oneshot::channel();
+        self.tracks
+            .send((key.clone(), reply))
+            .map_err(|_| eyre!("serve is stopping"))?;
+        let fetched = tokio::time::timeout_at(deadline, answer)
+            .await
+            .map_err(|_| eyre!("GitHub didn't answer within {}s", TRACK_LIMIT.as_secs()))?
+            .map_err(|_| eyre!("serve is stopping"))??;
+        let stored = match fetched {
+            Fetched::Stored(stored) => stored,
+            Fetched::NotOpen => return Ok(Tracked::NotOpen),
+            Fetched::NoProfile => return Ok(Tracked::NoProfile),
+            Fetched::Full => return Ok(Tracked::Full),
+            Fetched::RateLimited(wait) => return Ok(Tracked::RateLimited(wait)),
+        };
+        let snap = &stored.snapshot;
+        // Your own PR is left alone by the hold.
+        if !is_login(&snap.author, self.worker.me()) {
+            let (base, head) = (snap.base_sha.clone(), snap.head_sha.clone());
+            let checked = self
+                .store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .head_check(&key, &base, &head)
+                .is_ok_and(|check| check == HeadCheck::Done);
+            if !checked {
+                let worker = Arc::clone(&self.worker);
+                let span = info_span!("check_head", url = %key.url());
+                let check = tokio::spawn(
+                    async move { worker.check_head(&key, &base, &head).await }.instrument(span),
+                );
+                if tokio::time::timeout_at(deadline, check).await.is_err() {
+                    info!("its head is still being checked; the card waits for it");
+                }
+            }
+        }
+        Ok(Tracked::Stored)
     }
 }
 
@@ -1055,12 +1117,27 @@ fn held_reviews(store: &Mutex<Store>, released: impl Fn(&QueuedRun) -> bool) -> 
     }
 }
 
+/// A PR to fetch and pin now, and where to say what came of it.
+type Track = (PrKey, oneshot::Sender<Result<Fetched>>);
+
+/// What the dashboard asks the poller for, each served ahead of the queue.
+struct Asks<'a> {
+    /// PRs to refresh now, after a post.
+    refreshes: &'a mut mpsc::UnboundedReceiver<PrKey>,
+    /// PRs to add by URL.
+    tracks: &'a mut mpsc::UnboundedReceiver<Track>,
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one loop that waits for the next thing to poll or answer; its steps share its state"
+)]
 async fn poll_forever<G: GithubApi>(
     poller: &mut Poller<G>,
     watcher: &mut ConfigWatcher,
     config_path: &Path,
     updates: &mpsc::UnboundedSender<Update>,
-    refreshes: &mut mpsc::UnboundedReceiver<PrKey>,
+    mut asks: Asks<'_>,
     worker: &Worker,
     live: &Live,
 ) -> Result<()> {
@@ -1091,7 +1168,7 @@ async fn poll_forever<G: GithubApi>(
                 }
                 continue;
             }
-            Some(key) = refreshes.recv() => {
+            Some(key) = asks.refreshes.recv() => {
                 // First in the queue, and refreshed now rather than after
                 // the next poll, unless a rate limit pauses polling: then
                 // it waits in the queue for the pause to end.
@@ -1099,6 +1176,23 @@ async fn poll_forever<G: GithubApi>(
                 if Instant::now() < paused_until {
                     continue;
                 }
+            }
+            Some(track) = asks.tracks.recv() => {
+                // Answered now, whatever the queue holds. A rate limit's
+                // pause is told rather than waited out: the dashboard's
+                // request would only hang.
+                let now = Instant::now();
+                let wait = if now < paused_until {
+                    let left = paused_until - now;
+                    let _ = track.1.send(Ok(Fetched::RateLimited(left)));
+                    None
+                } else {
+                    serve_track(poller, track).await?
+                };
+                if let Some(wait) = wait {
+                    pause(wait, &mut paused_until, [&mut next_reconcile, &mut next_notifications], live);
+                }
+                continue;
             }
         }
         let reconcile_every = poller.config().poll.reconcile_interval;
@@ -1120,9 +1214,19 @@ async fn poll_forever<G: GithubApi>(
                     let (requested, involved) = (found.requested.len(), found.involved.len());
                     pending.extend(found.requested, Priority::Requested);
                     pending.extend(found.involved, Priority::Involved);
+                    // Added by URL, so no search finds them; bounded by the pin cap.
+                    let pinned = match poller.store().pinned_prs() {
+                        Ok(pinned) => pinned,
+                        Err(err) => {
+                            warn!("listing the PRs added by URL failed: {err:?}");
+                            Vec::new()
+                        }
+                    };
+                    let pinned_count = pinned.len();
+                    pending.extend(pinned, Priority::Involved);
                     info!(
                         "reconcile: {requested} review requests, {involved} involving you, \
-                         {} queued",
+                         {pinned_count} added by URL, {} queued",
                         pending.len()
                     );
                 }
@@ -1152,18 +1256,19 @@ async fn poll_forever<G: GithubApi>(
 
         let triggered = if backoff.is_none() {
             let (triggered, wait) =
-                refresh_queued(poller, &mut pending, refreshes, &mut seen, updates, live).await?;
+                refresh_queued(poller, &mut pending, &mut asks, &mut seen, updates, live).await?;
             backoff = wait;
             triggered
         } else {
             0
         };
         if let Some(wait) = backoff {
-            let resume = Instant::now() + wait;
-            paused_until = resume;
-            live.paused.send_replace(Some(resume));
-            next_reconcile = next_reconcile.max(resume);
-            next_notifications = next_notifications.max(resume);
+            pause(
+                wait,
+                &mut paused_until,
+                [&mut next_reconcile, &mut next_notifications],
+                live,
+            );
         }
         if triggered > 0 {
             info!(
@@ -1176,14 +1281,66 @@ async fn poll_forever<G: GithubApi>(
     }
 }
 
+/// Pauses polling for `wait`: none of `next` is due before it's over.
+fn pause(wait: Duration, paused_until: &mut Instant, next: [&mut Instant; 2], live: &Live) {
+    let resume = Instant::now() + wait;
+    *paused_until = resume;
+    live.paused.send_replace(Some(resume));
+    for next in next {
+        *next = (*next).max(resume);
+    }
+}
+
+/// Fetches and pins the PR of `track` and sends the answer, which is
+/// all a PR added by URL gets from the poller: nothing queues a review.
+/// Returns how long a rate limit pauses polling for, if one hit.
+async fn serve_track<G: GithubApi>(
+    poller: &mut Poller<G>,
+    (key, reply): Track,
+) -> Result<Option<Duration>> {
+    let url = key.url();
+    let fetched = poller
+        .fetch_pinned(&key)
+        .instrument(info_span!("track", url = %url))
+        .await;
+    match fetched {
+        Ok(fetched) => {
+            match &fetched {
+                Fetched::Stored(stored) => {
+                    log_triggers(stored);
+                    info!(url = %url, "added by URL");
+                }
+                other => info!(url = %url, "not added by URL: {other:?}"),
+            }
+            let _ = reply.send(Ok(fetched));
+            Ok(None)
+        }
+        Err(err @ ApiError::RateLimited { retry_after }) => {
+            let wait = handle(err)?;
+            let _ = reply.send(Ok(Fetched::RateLimited(retry_after)));
+            Ok(wait)
+        }
+        Err(ApiError::Other(report)) => {
+            warn!(url = %url, "adding by URL failed: {report:?}");
+            let _ = reply.send(Err(report));
+            Ok(None)
+        }
+        Err(err @ ApiError::Unauthorized) => {
+            let _ = reply.send(Err(eyre!("GitHub rejected the token")));
+            handle(err)
+        }
+    }
+}
+
 /// Refreshes queued PRs, most urgent first, until the queue is empty or a
 /// rate limit says to wait. Returns the triggers found and that wait.
 /// Refreshes the dashboard asks for during a long batch join the queue
-/// before each pop, so they go next rather than after the batch.
+/// before each pop, so they go next rather than after the batch; PRs it
+/// asks to add by URL are fetched before it.
 async fn refresh_queued<G: GithubApi>(
     poller: &mut Poller<G>,
     pending: &mut RefreshQueue,
-    asked: &mut mpsc::UnboundedReceiver<PrKey>,
+    asked: &mut Asks<'_>,
     seen: &mut HashSet<PrKey>,
     updates: &mpsc::UnboundedSender<Update>,
     live: &Live,
@@ -1192,7 +1349,16 @@ async fn refresh_queued<G: GithubApi>(
     let mut backoff = None;
     let mut progress = ProgressLog::new(Instant::now());
     while backoff.is_none() {
-        take_asked(asked, pending);
+        while let Ok(track) = asked.tracks.try_recv() {
+            backoff = serve_track(poller, track).await?;
+            if backoff.is_some() {
+                break;
+            }
+        }
+        if backoff.is_some() {
+            break;
+        }
+        take_asked(asked.refreshes, pending);
         let Some((key, priority)) = pending.pop() else {
             break;
         };
@@ -2089,6 +2255,7 @@ mod tests {
             let live = Live::new(poller.config(), None);
             let (updates, _updates) = mpsc::unbounded_channel();
             let (refreshes, mut asked) = mpsc::unbounded_channel();
+            let (_tracks, mut tracked) = mpsc::unbounded_channel();
             let start = Instant::now();
             let polling = tokio::time::timeout(
                 Duration::from_secs(90),
@@ -2097,7 +2264,10 @@ mod tests {
                     &mut watcher,
                     &config_path,
                     &updates,
-                    &mut asked,
+                    Asks {
+                        refreshes: &mut asked,
+                        tracks: &mut tracked,
+                    },
                     &worker,
                     &live,
                 ),
@@ -2114,6 +2284,211 @@ mod tests {
             let at = github.fetched_at.borrow()[0] - start;
             assert_eq!(at.as_secs(), fetched_after, "{limit:?}");
         }
+    }
+
+    /// What `poll_forever` needs around a poller, with the paths and
+    /// channels a test drives it through.
+    struct Polling {
+        dir: tempfile::TempDir,
+        watcher: ConfigWatcher,
+        worker: Worker,
+        live: Live,
+    }
+
+    impl Polling {
+        fn new(poller: &Poller<crate::poll::tests::FakeGithub>) -> Self {
+            let dir = tempfile::TempDir::new().unwrap();
+            std::fs::write(dir.path().join("config.toml"), "").unwrap();
+            let watcher = ConfigWatcher::new(&dir.path().join("config.toml")).unwrap();
+            let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+            Self {
+                worker: Worker::new(dir.path(), store, poller.config(), "me"),
+                live: Live::new(poller.config(), None),
+                dir,
+                watcher,
+            }
+        }
+    }
+
+    /// A PR added by URL is fetched and stored pinned, and its triggers
+    /// are recorded as the baseline, but nothing reaches the scheduler and
+    /// no review is queued.
+    #[tokio::test(start_paused = true)]
+    async fn by_url_fetch_queues_nothing() {
+        use crate::poll::tests::{FakeGithub, key, poller, snapshot};
+
+        let pr = key("org/other", 7);
+        let github = FakeGithub::default();
+        let mut snap = snapshot(&pr, "alice", &[]);
+        snap.review_requested = true;
+        snap.updated_at = Some("2026-01-01T00:00:00Z".into());
+        github.prs.borrow_mut().insert(pr.clone(), snap);
+        let mut poller = poller(github);
+        let mut polling = Polling::new(&poller);
+        let (updates, mut updates_rx) = mpsc::unbounded_channel();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (tracks, mut tracked) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let (reply, answer) = oneshot::channel();
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(30),
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let ask = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            tracks.send((pr.clone(), reply)).unwrap();
+            answer.await.unwrap()
+        };
+        let (stopped, answer) = tokio::join!(polling_forever, ask);
+        assert!(stopped.is_err(), "poll_forever never returns");
+        let Ok(Fetched::Stored(stored)) = answer else {
+            panic!("not stored: {answer:?}");
+        };
+        // It does request a review, which is on record as the baseline.
+        assert!(!stored.triggers.is_empty());
+        assert!(!poller.store().events().unwrap().is_empty());
+        assert!(updates_rx.try_recv().is_err(), "nothing for the scheduler");
+        assert!(poller.store().review_runs(&pr).unwrap().is_empty());
+        assert!(poller.store().queued_reviews().unwrap().is_empty());
+        assert_eq!(poller.store().pinned_prs().unwrap(), [pr]);
+    }
+
+    /// While a rate limit pauses polling, adding a PR is refused at once,
+    /// with the wait, rather than held.
+    #[tokio::test(start_paused = true)]
+    async fn by_url_track_is_refused_at_once_while_a_rate_limit_pauses_polling() {
+        use crate::poll::tests::{FakeGithub, key, poller};
+
+        let github = FakeGithub::default();
+        github.rate_limit.set(Some(Duration::from_secs(60)));
+        let mut poller = poller(github);
+        let mut polling = Polling::new(&poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (tracks, mut tracked) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let (reply, answer) = oneshot::channel();
+        let start = Instant::now();
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(30),
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let ask = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            tracks.send((key("org/other", 7), reply)).unwrap();
+            let answer = answer.await.unwrap();
+            (answer, Instant::now() - start)
+        };
+        let (_, (answer, at)) = tokio::join!(polling_forever, ask);
+        let Ok(Fetched::RateLimited(wait)) = answer else {
+            panic!("not refused: {answer:?}");
+        };
+        assert_eq!(at.as_secs(), 5);
+        assert_eq!(wait.as_secs(), 55);
+        assert!(poller.github().fetched.borrow().is_empty());
+        assert!(poller.store().pinned_prs().unwrap().is_empty());
+    }
+
+    /// Every reconcile refreshes the pinned PRs, whatever their age and
+    /// though no search finds them, and they stay pinned and open.
+    #[tokio::test(start_paused = true)]
+    async fn by_url_reconcile_refreshes_pinned_prs() {
+        use crate::poll::tests::{FakeGithub, key, poller, snapshot};
+
+        let pr = key("org/other", 7);
+        let github = FakeGithub::default();
+        let mut snap = snapshot(&pr, "alice", &[]);
+        snap.updated_at = Some("2026-01-01T00:00:00Z".into());
+        github.prs.borrow_mut().insert(pr.clone(), snap.clone());
+        let mut poller = poller(github);
+        poller
+            .store_mut()
+            .record_pinned(&snap, "me", "default", &[], "2026-09-20T00:00:00Z")
+            .unwrap();
+        let mut polling = Polling::new(&poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(5),
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        )
+        .await;
+        assert!(stopped.is_err(), "poll_forever never returns");
+        assert_eq!(*poller.github().fetched.borrow(), std::slice::from_ref(&pr));
+        assert_eq!(
+            poller.store().pinned_prs().unwrap(),
+            std::slice::from_ref(&pr)
+        );
+        assert!(poller.store().owed_review(&pr, "me").unwrap().is_some());
+    }
+
+    /// A review started by hand on a PR added by URL, whose head nothing
+    /// has checked yet, goes to the checker, not the worker; once checked
+    /// it starts.
+    #[tokio::test]
+    async fn by_url_review_now_waits_for_a_pending_head_check() {
+        let (unchecked, checked) = (key(), PrKey { number: 8, ..key() });
+        let mut store = Store::open_in_memory().unwrap();
+        for pr in [&unchecked, &checked] {
+            let mut snap = pr_snapshot(pr);
+            snap.review_requested = false;
+            store
+                .record_pinned(&snap, "me", "default", &[], "2026-09-20T00:00:00Z")
+                .unwrap();
+        }
+        store.record_check(&checked, "b1", "h1", Ok(&[])).unwrap();
+        let store = Mutex::new(store);
+        let (start, mut begun) = mpsc::unbounded_channel();
+        let (checks, mut checking) = mpsc::unbounded_channel();
+        let starter = Starter {
+            manual: watch::channel(ManualReviews::default()).1,
+            start,
+            checks,
+        };
+
+        review_now(&unchecked, None, &store, &starter);
+        assert!(begun.try_recv().is_err(), "started before its check");
+        let sent = checking.try_recv().expect("sent to the checker");
+        assert_eq!(sent.request.key, unchecked);
+
+        review_now(&checked, None, &store, &starter);
+        assert_eq!(begun.try_recv().unwrap().request.key, checked);
+        assert!(checking.try_recv().is_err());
     }
 
     /// A refresh asked for while a batch is queued goes next, not after it.
@@ -2134,12 +2509,16 @@ mod tests {
         pending.extend(batch.clone(), Priority::Involved);
         let (refreshes, mut asked) = mpsc::unbounded_channel();
         refreshes.send(asked_for.clone()).unwrap();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
         let (updates, _updates) = mpsc::unbounded_channel();
         let live = Live::new(poller.config(), None);
         refresh_queued(
             &mut poller,
             &mut pending,
-            &mut asked,
+            &mut Asks {
+                refreshes: &mut asked,
+                tracks: &mut tracked,
+            },
             &mut HashSet::new(),
             &updates,
             &live,
@@ -2172,11 +2551,15 @@ mod tests {
         let refresh = async |poller: &mut Poller<_>| {
             let mut pending = RefreshQueue::default();
             pending.extend(prs.clone(), Priority::Involved);
-            let mut asked = mpsc::unbounded_channel().1;
+            let (mut asked, mut tracked) =
+                (mpsc::unbounded_channel().1, mpsc::unbounded_channel().1);
             refresh_queued(
                 poller,
                 &mut pending,
-                &mut asked,
+                &mut Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                },
                 &mut HashSet::new(),
                 &updates,
                 &live,
@@ -2231,6 +2614,7 @@ mod tests {
         let control = DashboardControl {
             requests: mpsc::unbounded_channel().0,
             refreshes: mpsc::unbounded_channel().0,
+            tracks: mpsc::unbounded_channel().0,
             store: Arc::clone(&store),
             started: mpsc::unbounded_channel().0,
             data_dir: dir.path().to_owned(),

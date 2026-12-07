@@ -111,7 +111,10 @@ impl Store {
 
     /// Why `key`'s reviews are held for `.claude`, if they are: what its
     /// changes reach, and the check of its queued review's head, if it
-    /// has one queued. `None` with nothing found and no check to wait on.
+    /// has one queued, or else of its current head if it's pinned: a
+    /// PR added by URL has no run to ask, and a missing check there is a
+    /// wait, never a pass. `None` with nothing found and no check to
+    /// wait on.
     pub fn claude_hold(&self, key: &PrKey) -> Result<Option<ClaudeHold>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT source_repo, source_number, reason, path, link, target, head_sha
@@ -138,9 +141,10 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let head = match self.queued_review(key)? {
-            Some(run) => self.head_check(key, &run.request.base_sha, &run.request.head_sha)?,
-            None => HeadCheck::Done,
+        let head = match (self.queued_review(key)?, self.pinned_heads(key)?) {
+            (Some(run), _) => self.head_check(key, &run.request.base_sha, &run.request.head_sha)?,
+            (None, Some((base, head))) => self.head_check(key, &base, &head)?,
+            (None, None) => HeadCheck::Done,
         };
         let hold = ClaudeHold { findings, head };
         Ok((!hold.findings.is_empty() || hold.head != HeadCheck::Done).then_some(hold))

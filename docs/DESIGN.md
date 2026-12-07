@@ -186,7 +186,12 @@ reviews of other people's PRs: your own are never checked or held.
   repository's mirror, as a review would, and reads what the commits
   touch (`git log`) and the head's symlinks (`git ls-tree`) there, not
   from GitHub's API. When a check is done, it hands the PR's queued
-  review back to be held or started.
+  review back to be held or started. A head is also checked when a PR
+  is added by URL (see Review now under Dashboard), before its card
+  shows, with the dashboard's request waiting up to 90 seconds for it;
+  past that the check carries on and the card says it waits. Such a PR
+  has no queued review to ask, so its card reports the check of its
+  current head, and a missing check is a wait, never a pass.
 - **Until its head is checked**, a review is held, on any trigger, and
   starting it by hand is refused, since nothing could have warned you
   yet; the refusal asks for the check. If the fetch or `git` fails, the
@@ -213,7 +218,8 @@ reviews of other people's PRs: your own are never checked or held.
   saying the same, and `sanic-review chat` prints the warning before it
   starts. While a queued
   review only waits for its head's check, they say so quietly instead; a
-  PR with no review queued shows no check at all.
+  PR with no review queued shows no check at all, unless it was added by
+  URL, which shows its current head's.
 
 `sanic-review chat <PR url | run id> [--allow-edits] [--print-command]`
 resumes the agent session of a PR's latest run that has one (or of that
@@ -424,6 +430,18 @@ against stored state, never from notification payloads.
   open, as below, until then. A notification whose own `updated_at` is
   older than the window is dropped before its PR is fetched at all; a
   first poll can return a great many of those.
+  A PR you add by URL (see Review now) is pinned, which exempts it: it's
+  refreshed on every reconcile, at the priority of one that involves you,
+  whatever the window; a notification about it isn't dropped for its age;
+  and a reconcile that doesn't return it doesn't mark it closed, since no
+  search was meant to. At most 20 are pinned at once, which bounds that
+  cost. A pin ends, in the transaction that causes it, when a refresh
+  sees a review of yours submitted since the pin (approved, changes
+  requested or commented, not pending or dismissed), whether posted from
+  the dashboard or on GitHub; when you archive it; when a refresh finds
+  it closed, merged or gone; or when a refresh finds that no profile
+  covers it any more. After that the window applies as usual. Your own
+  PRs are stored when added but never pinned: `author:@me` finds them.
 - **Open PRs only.** A notification can point at a closed or merged PR,
   which still lists its pending review requests. Refreshes skip those PRs,
   so they don't look like new requests.
@@ -1163,7 +1181,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, matched profile |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), matched profile |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |
@@ -1751,7 +1769,8 @@ fonttools (run through `uv`, which only this task needs) to
   - your own PR: "Nothing to start": nothing reviews it, and drafting
     replies to its feedback (`respond` runs) isn't built yet;
   - anything else, such as a tracked PR that isn't a review you owe:
-    "Nothing to start".
+    "Nothing to start". A PR added by URL (below) is a review you owe
+    whatever the window, so it takes the first branches.
 
   `y` starts a review only on the first, and revises the review on the
   third, through Agent…'s post. Review now's post decides again, so a
@@ -1761,6 +1780,51 @@ fonttools (run through `uv`, which only this task needs) to
   kind, which always shows its card; the form it posts then says it was
   sent without the card (`direct`), and the post refuses that, saying to
   open Review now, if a hold has appeared since the card was fetched.
+- **Review any PR by URL.** `POST /review-any` with a `pr` field takes a
+  PR the lists may not have, for the top bar's input, and lands on its
+  Review now card. It reads exactly two forms: `https://github.com/owner/repo/pull/N`,
+  optionally followed by `/…`, `?…` or `#…`, and `owner/repo#N`. The
+  host is github.com (sanic-review has no GitHub Enterprise support) and
+  nothing else: not `http`, `www.`, a look-alike, userinfo or a port.
+  Anything else, or empty, over 512 bytes, or with whitespace or control
+  characters inside, is refused as a bad request that says what's
+  accepted (`owner/repo#N` and the URL form), before anything is fetched
+  or stored. Owner and repository are held to GitHub's own characters
+  (the owner letters, digits and `-`, up to 39; the repository those and
+  `_` and `.`, up to 100, never `.` or `..`), and the number is a
+  positive decimal that fits GraphQL's `Int`.
+  - A PR that's tracked and still polled (open, and pinned or inside the
+    window) goes straight to its card, with nothing fetched or pinned:
+    it behaves as before.
+  - Any other PR is fetched by `serve`'s poller as a refresh would, past
+    the recency window, and stored and pinned in one transaction, then
+    its head is checked for `.claude` changes (Process model), and only
+    then does the dashboard redirect to the card, so the card already
+    knows what the PR holds for. The check waits at most 90 seconds,
+    after which it carries on in the background and the card says it's
+    waiting. The triggers the fetch finds are recorded as the baseline
+    but queue nothing; from the next refresh on, the pinned PR follows
+    the usual trigger rules, held as any request is, and always through
+    the `.claude` hold.
+  - It's refused, with nothing pinned, when the PR is closed, merged or
+    not visible with your token (it's then remembered as closed); when
+    no profile in the config covers its repository, since there's no
+    ad-hoc profile; when 20 PRs are pinned already ("post or archive one
+    first"); and, at once, while a GitHub rate limit pauses polling,
+    saying how long. Your own PR is stored but not pinned, and its card
+    says there's nothing to start.
+  - Pinning lasts until your review of it is seen, you archive it, it
+    closes, or no profile covers it (see Recent PRs only under GitHub
+    ingestion). `sanic-review review <PR url>` and the TUI's `r` still
+    only work on tracked PRs.
+
+  The endpoint never starts or queues a review: the only way on is the
+  card's own Review now post, which decides again and goes through manual
+  reviews and the `.claude` hold. A PR with a check that found something
+  shows the red warning and is held for its `.claude` changes; one with no
+  check for its current head, as while the check runs or after it failed,
+  shows the quiet wait or the failure, and starting it waits for the
+  check, as for any held review; neither is ever marked `direct`.
 - **Chat with the reviewer.** A PR page with a review that has an agent
   session ends with a compact card for the run whose drafts it shows, or,
   if that one has no session, the latest that does:
@@ -2401,6 +2465,22 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   rest.
 - The GitHub token lives only in the serve process, and only the web task's
   submit path writes with it: reviews, their replies and 👍s.
+- Review by URL takes untrusted text, from a field anyone could have
+  pasted into. It accepts only github.com PRs, as the URL form or
+  `owner/repo#N`: the host must match exactly, so look-alikes, userinfo,
+  ports and other schemes fail, and nothing is percent-decoded. Owner
+  and repository are held to GitHub's own characters before they reach
+  a mirror's path on disk or `<git_url>/<owner>/<name>.git`, so `..`, `/`
+  and the like never get that far, and the number to GraphQL's `Int`.
+  Parsing fails closed: anything that doesn't read as exactly one of
+  those is refused, with nothing fetched or stored. The post is behind
+  the token and origin checks like any other, so a page on another site
+  can't make the dashboard fetch anything. Nothing starts from it: it
+  stores the PR and lands on the Review now card, whose own post decides
+  again and goes through the `.claude` hold. The PR's head is checked
+  for `.claude` changes before that card shows, and a head with no check
+  holds: the card waits for it rather than offering a start that looks
+  clean. At most 20 PRs are pinned, which bounds what polling them costs.
 - Every agent, whether a review, a regeneration or a chat, runs without
   any environment variable whose name looks like a GitHub credential,
   ignoring case: any that names GitHub or starts `GH_` and also names a

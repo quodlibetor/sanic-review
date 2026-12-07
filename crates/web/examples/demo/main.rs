@@ -8,7 +8,9 @@
 
 mod seed;
 
-use std::{collections::HashMap, path::Path, sync::Arc, time::SystemTime};
+use std::{
+    collections::HashMap, future::Future, path::Path, pin::Pin, sync::Arc, time::SystemTime,
+};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use sanic_core::{
@@ -21,7 +23,7 @@ use sanic_core::{
 use sanic_github::{Client, Token};
 use sanic_runner::review::{AgentProfile, RunSettings};
 use sanic_store::{Cancelled, Refusal, Store};
-use sanic_web::{Bound, Context, Control, Dashboard, Sources};
+use sanic_web::{Bound, Context, Control, Dashboard, Sources, Tracked};
 use tempfile::TempDir;
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -107,6 +109,10 @@ impl Control for DemoServe {
     fn review_now(&self, _: PrKey) {}
 
     fn refresh(&self, _: PrKey) {}
+
+    fn track(&self, _: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>> {
+        Box::pin(async { Ok(Tracked::NotOpen) })
+    }
 
     fn add_skip_title(&self, _: &str, _: Option<&str>) -> Result<bool> {
         Err(eyre!("the demo doesn't edit a config"))

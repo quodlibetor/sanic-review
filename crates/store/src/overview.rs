@@ -37,11 +37,14 @@ pub(crate) fn current_run(repo: &str, number: &str) -> String {
 }
 
 /// The PRs of the reviews-you-owe list, as SQL over a `prs` row `p`: open
-/// PRs by others you review, which GitHub saw activity on since `?2`, if
-/// it's set, or has no timestamp stored for. `?1` is you; `lower()` on
-/// both sides is `is_login`'s rule.
-const OWED: &str = "p.open AND p.reviewer AND lower(p.author) != lower(?1)
-    AND (?2 IS NULL OR p.github_updated_at IS NULL OR p.github_updated_at >= ?2)";
+/// PRs by others you review or pinned, which GitHub saw activity on since
+/// `?2`, if it's set, or has no timestamp stored for; a pinned one is
+/// listed whatever the window. `?1` is you; `lower()` on both sides is
+/// `is_login`'s rule.
+const OWED: &str = "p.open AND (p.reviewer OR p.pinned_at IS NOT NULL)
+    AND lower(p.author) != lower(?1)
+    AND (?2 IS NULL OR p.pinned_at IS NOT NULL OR p.github_updated_at IS NULL
+         OR p.github_updated_at >= ?2)";
 
 /// The PRs of your-PRs list, as [`OWED`] is for its list.
 const MINE: &str = "p.open AND lower(p.author) = lower(?1)
@@ -792,7 +795,7 @@ pub(crate) fn key_columns(row: &Row<'_>) -> rusqlite::Result<PrKey> {
     })
 }
 
-fn key(repo: &str, number: u32) -> Result<PrKey> {
+pub(crate) fn key(repo: &str, number: u32) -> Result<PrKey> {
     Ok(PrKey {
         repo: RepoName::parse(repo)?,
         number,

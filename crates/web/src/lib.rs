@@ -25,6 +25,7 @@ mod page;
 mod pr;
 mod queue;
 mod regenerate;
+mod review_any;
 mod review_now;
 mod settings;
 mod strip;
@@ -35,10 +36,12 @@ mod threads;
 
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -65,6 +68,22 @@ use tracing::{info, warn};
 
 use crate::guard::Csrf;
 
+/// What adding a PR by URL came to; see [`Control::track`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tracked {
+    /// It's stored, with its `.claude` check made or still running, and
+    /// pinned unless it's your own.
+    Stored,
+    /// Closed, merged, gone, or not visible to the token.
+    NotOpen,
+    /// No profile in the config covers its repository.
+    NoProfile,
+    /// [`sanic_store::MAX_PINNED`] PRs are pinned already.
+    Full,
+    /// GitHub rate limits the token for this long.
+    RateLimited(Duration),
+}
+
 /// What `serve` does on the dashboard's behalf, as it does for the TUI.
 /// Archiving needs no help: the dashboard writes the store itself, as
 /// `sanic-review archive` does.
@@ -85,6 +104,13 @@ pub trait Control: Send + Sync {
     /// picks it up by reloading. `false` if the file already says so. A
     /// file that doesn't load is left alone, and [`Unloadable`] says why.
     fn set_confirm_local_actions(&self, on: bool) -> Result<Result<bool, Unloadable>>;
+
+    /// Adds a PR the lists don't have: fetches it from GitHub, stores it
+    /// pinned, and checks its head for `.claude` changes, so its Review
+    /// now card knows what it holds for. It queues and starts nothing. The
+    /// check is bounded: if it's still running after a while this answers
+    /// [`Tracked::Stored`] anyway, and the card says it's waiting.
+    fn track(&self, key: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>>;
 
     /// Refreshes `key` from GitHub now, ahead of anything else queued,
     /// rather than at the next reconcile; a rate limit's pause still holds
@@ -287,6 +313,7 @@ impl Dashboard {
                 "/pr/{owner}/{name}/{number}/review-now",
                 get(review_now::confirm).post(review_now::start_now),
             )
+            .route("/review-any", post(review_any::review_any))
             .route("/pr/{owner}/{name}/{number}/archive", post(pr::archive))
             .route("/pr/{owner}/{name}/{number}/effort", post(pr::set_effort))
             .route(
