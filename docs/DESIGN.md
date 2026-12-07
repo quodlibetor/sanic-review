@@ -1197,6 +1197,11 @@ server with maud, and htmx handles in-place edits. Every script, style,
 icon and font is embedded in the binary, so nothing is fetched at runtime
 but an image in a comment you click to load.
 
+The dashboard uses the system fonts and bundles only the emoji font below.
+`style.css` keeps its font stacks, type sizes, radii and spacing scale as
+custom properties at the top of `:root`, so the look is restyled through
+them.
+
 The few colour emoji the dashboard's own markup uses come from
 an embedded subset of Mozilla's Twemoji COLR font, so they look the same on
 every platform rather than depending on the viewer's emoji font. COLRv0
