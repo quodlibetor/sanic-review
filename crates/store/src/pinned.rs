@@ -22,16 +22,17 @@ pub enum Pinned {
 }
 
 /// Whether pinning `key` would pass [`MAX_PINNED`]: it isn't pinned
-/// already, and the cap is.
+/// already, it isn't archived (which [`pin`] leaves unpinned), and the
+/// cap is reached.
 pub(crate) fn is_full(tx: &Transaction<'_>, key: &PrKey) -> Result<bool> {
-    let already: Option<bool> = tx
+    let row: Option<(bool, bool)> = tx
         .query_row(
-            "SELECT pinned_at IS NOT NULL FROM prs WHERE repo = ?1 AND number = ?2",
+            "SELECT pinned_at IS NOT NULL, archived FROM prs WHERE repo = ?1 AND number = ?2",
             params![key.repo.to_string(), key.number],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    if already == Some(true) {
+    if row.is_some_and(|(pinned, archived)| pinned || archived) {
         return Ok(false);
     }
     let pinned: u32 = tx.query_row(
@@ -42,10 +43,13 @@ pub(crate) fn is_full(tx: &Transaction<'_>, key: &PrKey) -> Result<bool> {
     Ok(pinned >= MAX_PINNED)
 }
 
-/// Pins `key` from `at`, keeping the time of an earlier pin.
+/// Pins `key` from `at`, keeping the time of an earlier pin. An archived
+/// PR is left unpinned: archiving ends a pin, and only unarchiving it
+/// would let one begin.
 pub(crate) fn pin(tx: &Transaction<'_>, key: &PrKey, at: &str) -> Result<()> {
     tx.execute(
-        "UPDATE prs SET pinned_at = coalesce(pinned_at, ?3) WHERE repo = ?1 AND number = ?2",
+        "UPDATE prs SET pinned_at = coalesce(pinned_at, ?3)
+         WHERE repo = ?1 AND number = ?2 AND NOT archived",
         params![key.repo.to_string(), key.number, at],
     )?;
     Ok(())
@@ -358,6 +362,23 @@ mod tests {
         // Room again once one ends.
         store.unpin(&key(2)).unwrap();
         assert_eq!(pin(&mut store, &over), Pinned::Stored);
+    }
+
+    #[test]
+    fn by_url_archived_prs_are_stored_but_not_pinned() {
+        let mut store = Store::open_in_memory().unwrap();
+        let pr = quiet(1, "alice");
+        pin(&mut store, &pr);
+        store.set_archived(&pr.key, true).unwrap();
+        // Asked for again by URL, it's refreshed but stays unpinned.
+        assert_eq!(pin(&mut store, &pr), Pinned::Stored);
+        assert!(store.pinned_prs().unwrap().is_empty());
+        // And it takes no slot, even at the cap.
+        for number in 2..=MAX_PINNED + 1 {
+            pin(&mut store, &quiet(number, "alice"));
+        }
+        assert_eq!(pin(&mut store, &pr), Pinned::Stored);
+        assert_eq!(pinned_at(&store, 1), None);
     }
 
     #[test]

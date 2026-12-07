@@ -438,7 +438,7 @@ against stored state, never from notification payloads.
   cost. A pin ends, in the transaction that causes it, when a refresh
   sees a review of yours submitted since the pin (approved, changes
   requested or commented, not pending or dismissed), whether posted from
-  the dashboard or on GitHub; when you archive it; when a refresh finds
+  the dashboard or on GitHub; when you archive it (asking for an archived PR by URL doesn't pin it); when a refresh finds
   it closed, merged or gone; or when a refresh finds that no profile
   covers it any more. After that the window applies as usual. Your own
   PRs are stored when added but never pinned: `author:@me` finds them.
