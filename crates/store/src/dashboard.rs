@@ -70,6 +70,40 @@ pub struct ReviewRun {
     pub procedure_check: Option<ProcedureCheck>,
 }
 
+/// Where a poll for ended runs left off: runs end in `(finished_at, id)`
+/// order, which is total.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndCursor {
+    pub finished_at: String,
+    pub id: i64,
+}
+
+/// A run that went from running to succeeded, failed or crashed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedRun {
+    pub id: i64,
+    pub key: PrKey,
+    /// `review` or `regenerate`.
+    pub kind: String,
+    /// `succeeded`, `failed` or `crashed`.
+    pub status: String,
+    /// The PR's title; `None` if the PR is no longer tracked.
+    pub title: Option<String>,
+    /// How many of the run's own drafts are still pending.
+    pub pending_drafts: u32,
+    /// It found nothing new since the run it resumed.
+    pub no_update: bool,
+    pub finished_at: String,
+}
+
+/// What ended after a cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// Where the next poll continues; `None` if no run has ever ended.
+    pub cursor: Option<EndCursor>,
+    pub runs: Vec<EndedRun>,
+}
+
 /// A stored draft with everything the dashboard shows and edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftRow {
@@ -337,6 +371,74 @@ impl Store {
             )?
             .collect::<rusqlite::Result<_>>()?;
         Ok(runs)
+    }
+
+    /// Runs that ended after `after`, oldest first, at most `limit` rows
+    /// scanned. Only those that ran and ended in `succeeded`, `failed` or
+    /// `crashed` are returned, but the cursor passes cancelled and
+    /// superseded ones too. With no `after`, nothing is returned and the
+    /// cursor is the latest end of any run: a baseline to poll from.
+    pub fn ended_runs(&self, after: Option<&EndCursor>, limit: u32) -> Result<Ended> {
+        let Some(after) = after else {
+            let cursor = self
+                .conn
+                .query_row(
+                    "SELECT finished_at, id FROM runs WHERE finished_at IS NOT NULL
+                     ORDER BY finished_at DESC, id DESC LIMIT 1",
+                    [],
+                    |row| {
+                        Ok(EndCursor {
+                            finished_at: row.get(0)?,
+                            id: row.get(1)?,
+                        })
+                    },
+                )
+                .optional()?;
+            return Ok(Ended {
+                cursor,
+                runs: Vec::new(),
+            });
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT r.repo, r.number, r.id, r.kind, r.status, r.started_at IS NOT NULL,
+                    r.no_update IS NOT NULL, r.finished_at,
+                    (SELECT title FROM prs WHERE prs.repo = r.repo AND prs.number = r.number),
+                    (SELECT count(*) FROM drafts d WHERE d.run_id = r.id AND d.status = 'pending')
+             FROM runs r
+             WHERE r.finished_at IS NOT NULL AND (r.finished_at, r.id) > (?1, ?2)
+             ORDER BY r.finished_at, r.id
+             LIMIT ?3",
+        )?;
+        let mut rows = stmt.query(params![after.finished_at, after.id, limit])?;
+        let mut cursor = after.clone();
+        let mut runs = Vec::new();
+        while let Some(row) = rows.next()? {
+            let finished_at: String = row.get(7)?;
+            let id = row.get(2)?;
+            cursor = EndCursor {
+                finished_at: finished_at.clone(),
+                id,
+            };
+            let status: String = row.get(4)?;
+            let ran: bool = row.get(5)?;
+            if !ran || !matches!(status.as_str(), "succeeded" | "failed" | "crashed") {
+                continue;
+            }
+            runs.push(EndedRun {
+                id,
+                key: key_columns(row)?,
+                kind: row.get(3)?,
+                status,
+                title: row.get(8)?,
+                pending_drafts: row.get(9)?,
+                no_update: row.get(6)?,
+                finished_at,
+            });
+        }
+        Ok(Ended {
+            cursor: Some(cursor),
+            runs,
+        })
     }
 
     /// A run's drafts, summary first, then as the agent wrote them.
@@ -996,5 +1098,245 @@ mod tests {
         let mut other = key();
         other.number = 8;
         store.record_view(&other).unwrap();
+    }
+
+    /// Queues a review of the PR at `head` and puts it in the state a run
+    /// of that status is left in, ending at `finished_at`.
+    fn run_ended(
+        store: &mut Store,
+        head: &str,
+        status: &str,
+        started: bool,
+        finished_at: Option<&str>,
+    ) -> i64 {
+        let run = store
+            .queue_review(&ReviewRequest {
+                key: key(),
+                author: "alice".into(),
+                profile: "default".into(),
+                head_sha: head.into(),
+                base_sha: "b1".into(),
+                trigger: ReviewTrigger::Requested,
+            })
+            .unwrap()
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET status = ?2, finished_at = ?4,
+                     started_at = CASE WHEN ?3 THEN '2019-12-31T00:00:00.000Z' END
+                 WHERE id = ?1",
+                params![run.id, status, started, finished_at],
+            )
+            .unwrap();
+        run.id
+    }
+
+    fn at(finished_at: &str, id: i64) -> EndCursor {
+        EndCursor {
+            finished_at: finished_at.into(),
+            id,
+        }
+    }
+
+    const START: &str = "2020-01-01T00:00:00.000Z";
+
+    fn set_end(store: &Store, run: i64, finished_at: &str) {
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET finished_at = ?2 WHERE id = ?1",
+                params![run, finished_at],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn ended_runs_baseline_is_the_latest_end_of_any_status() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(
+            store.ended_runs(None, 10).unwrap(),
+            Ended {
+                cursor: None,
+                runs: vec![]
+            }
+        );
+        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        let first = run_ended(&mut store, "h1", "succeeded", true, Some(START));
+        let cancelled = run_ended(
+            &mut store,
+            "h2",
+            "cancelled",
+            false,
+            Some("2020-01-02T00:00:00.000Z"),
+        );
+        // Queued and running runs have no end.
+        run_ended(&mut store, "h3", "queued", false, None);
+        let ended = store.ended_runs(None, 10).unwrap();
+        assert!(ended.runs.is_empty());
+        assert_eq!(
+            ended.cursor,
+            Some(at("2020-01-02T00:00:00.000Z", cancelled))
+        );
+        assert_ne!(ended.cursor, Some(at(START, first)));
+    }
+
+    #[test]
+    fn ended_runs_reports_only_runs_that_ran_and_ended() {
+        let (mut store, reviewed) = reviewed();
+        set_end(&store, reviewed, "2020-01-01T00:00:01.000Z");
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET no_update = 'Only a rebase.' WHERE id = ?1",
+                [reviewed],
+            )
+            .unwrap();
+        let failed = run_ended(
+            &mut store,
+            "h2",
+            "failed",
+            true,
+            Some("2020-01-01T00:00:02.000Z"),
+        );
+        let crashed = run_ended(
+            &mut store,
+            "h3",
+            "crashed",
+            true,
+            Some("2020-01-01T00:00:03.000Z"),
+        );
+        run_ended(
+            &mut store,
+            "h4",
+            "cancelled",
+            true,
+            Some("2020-01-01T00:00:04.000Z"),
+        );
+        run_ended(
+            &mut store,
+            "h5",
+            "superseded",
+            false,
+            Some("2020-01-01T00:00:05.000Z"),
+        );
+        // Failed while still queued, as `recover_runs` fails a regeneration.
+        run_ended(
+            &mut store,
+            "h6",
+            "failed",
+            false,
+            Some("2020-01-01T00:00:06.000Z"),
+        );
+        let last = run_ended(
+            &mut store,
+            "h7",
+            "cancelled",
+            false,
+            Some("2020-01-01T00:00:07.000Z"),
+        );
+        run_ended(&mut store, "h8", "running", true, None);
+        run_ended(&mut store, "h9", "queued", false, None);
+
+        let ended = store.ended_runs(Some(&at(START, 0)), 100).unwrap();
+        let seen: Vec<_> = ended
+            .runs
+            .iter()
+            .map(|r| (r.id, r.status.as_str(), r.pending_drafts, r.no_update))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (reviewed, "succeeded", 2, true),
+                (failed, "failed", 0, false),
+                (crashed, "crashed", 0, false)
+            ]
+        );
+        assert_eq!(ended.runs[0].key, key());
+        assert_eq!(ended.runs[0].kind, "review");
+        assert_eq!(ended.runs[0].title.as_deref(), Some("Add thing"));
+        assert_eq!(ended.cursor, Some(at("2020-01-01T00:00:07.000Z", last)));
+        // The cursor is past everything, so there's nothing more.
+        let again = store.ended_runs(ended.cursor.as_ref(), 100).unwrap();
+        assert_eq!(
+            again,
+            Ended {
+                cursor: ended.cursor,
+                runs: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn ended_runs_pages_by_limit_without_gaps_or_repeats() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        let mut expected = Vec::new();
+        for (i, (status, finished_at)) in [
+            ("succeeded", "2020-01-01T00:00:01.000Z"),
+            ("succeeded", "2020-01-01T00:00:02.000Z"),
+            // The same instant as the one before: the id breaks the tie.
+            ("failed", "2020-01-01T00:00:02.000Z"),
+            ("cancelled", "2020-01-01T00:00:03.000Z"),
+            ("cancelled", "2020-01-01T00:00:03.500Z"),
+            ("crashed", "2020-01-01T00:00:04.000Z"),
+            ("succeeded", "2020-01-01T00:00:05.000Z"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = run_ended(
+                &mut store,
+                &format!("h{i}"),
+                status,
+                true,
+                Some(finished_at),
+            );
+            if status != "cancelled" {
+                expected.push(id);
+            }
+        }
+        let mut cursor = at(START, 0);
+        let mut got = Vec::new();
+        let mut polls = 0;
+        loop {
+            let ended = store.ended_runs(Some(&cursor), 2).unwrap();
+            let next = ended.cursor.unwrap();
+            got.extend(ended.runs.iter().map(|r| r.id));
+            polls += 1;
+            if next == cursor {
+                break;
+            }
+            cursor = next;
+        }
+        assert_eq!(got, expected);
+        // Seven rows at two a poll, and the poll that finds nothing.
+        assert_eq!(polls, 5);
+    }
+
+    #[test]
+    fn ended_runs_reports_a_requeued_run_again_when_it_ends_again() {
+        let (store, run) = reviewed();
+        set_end(&store, run, START);
+        let first = store.ended_runs(Some(&at(START, 0)), 10).unwrap();
+        assert_eq!(first.runs.len(), 1);
+        let cursor = first.cursor.unwrap();
+        assert!(store.ended_runs(Some(&cursor), 10).unwrap().runs.is_empty());
+
+        // Interrupted and run again: it ends again, later.
+        store.requeue_run(run).unwrap();
+        assert!(store.ended_runs(Some(&cursor), 10).unwrap().runs.is_empty());
+        store.claim_run(run).unwrap();
+        store.fail_run(run, "boom").unwrap();
+        let second = store.ended_runs(Some(&cursor), 10).unwrap();
+        let seen: Vec<_> = second
+            .runs
+            .iter()
+            .map(|r| (r.id, r.status.as_str()))
+            .collect();
+        assert_eq!(seen, [(run, "failed")]);
+        assert!(second.runs[0].finished_at > first.runs[0].finished_at);
+        let cursor = second.cursor.unwrap();
+        assert!(store.ended_runs(Some(&cursor), 10).unwrap().runs.is_empty());
     }
 }
