@@ -16,5 +16,5 @@ async fn main() -> Result<()> {
     };
     hook.install()?;
     // Each command sets up tracing, since where logs go depends on its UI.
-    Cli::parse().run().await
+    Box::pin(Cli::parse().run()).await
 }

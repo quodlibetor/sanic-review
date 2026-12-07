@@ -17,6 +17,7 @@ use sanic_core::{
     clock::{WindowChoice, window_start},
     manual::ManualReviews,
     pr::PrKey,
+    reviewers::REQUEST_CLEARED_LEAD,
     skip::{PrFacts, Skip},
     start::ReviewNow,
     state::{Approval, Block, Checks, Merge, PrState, Urgency},
@@ -414,8 +415,9 @@ fn row_states(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwedGroup {
     /// Drafts to decide on or post, a review you haven't looked at or
-    /// have yet to write, comments to answer, or a run that failed or is
-    /// held.
+    /// have yet to write, comments to answer, a run that failed or is
+    /// held, or a request your commenting review cleared that nobody has
+    /// approved.
     NeedsYou,
     /// A review is on its way: waiting out the quiet period, queued or
     /// running.
@@ -450,6 +452,7 @@ impl OwedGroup {
             || run_needs_you(&label, class)
             || overview.to_post(&pr.key) > 0
             || overview.submit_review(&pr.key)
+            || request_cleared(pr)
         {
             Self::NeedsYou
         } else if overview.skipped.contains_key(&pr.key) {
@@ -464,6 +467,12 @@ impl OwedGroup {
             Self::Quiet
         }
     }
+}
+
+/// Whether your review cleared the request for `pr`, which nobody has
+/// approved: it still needs review. Archived, it's silent like any other.
+pub(crate) fn request_cleared(pr: &OwedReview) -> bool {
+    pr.request_cleared && !pr.archived
 }
 
 /// Where one of your PRs sits in the index.
@@ -551,6 +560,8 @@ fn owed_lead(pr: &OwedReview, overview: &Overview, label: &str, class: &'static 
         lead(format!("{n} to post"), "sig post")
     } else if overview.submit_review(&pr.key) {
         lead("submit review".into(), "sig post")
+    } else if request_cleared(pr) {
+        lead(REQUEST_CLEARED_LEAD.into(), "chip u-act")
     } else if done && decided.is_some_and(|d| d.posted > 0) {
         lead("posted".into(), "chip ok")
     } else {
@@ -905,6 +916,7 @@ fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Mark
         skip: overview.skipped.get(&pr.key),
         waiting: waiting.as_deref(),
         not_queued: not_queued(pr, overview).then_some(pr.author.as_str()),
+        request_cleared: request_cleared(pr),
         manual_reviews: pr.held(&overview.manual),
         claude_hold: pr.claude_hold.as_ref(),
         now: app.clock.now(),
@@ -960,6 +972,7 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
         skip: None,
         waiting: None,
         not_queued: None,
+        request_cleared: false,
         manual_reviews: run.is_some_and(|run| overview.manual.holds(&run.profile, &app.me)),
         claude_hold: None,
         now: app.clock.now(),

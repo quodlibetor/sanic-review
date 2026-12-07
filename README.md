@@ -153,7 +153,9 @@ sanic-review setup               # the config editor, without starting serve
 
 **The index** lists "Reviews you owe" and "Your PRs", grouped by what they
 want from you. Reviews you owe are **Needs you** (drafts to decide on,
-comments to answer, a review you haven't looked at, a failed or held run),
+comments to answer, a review you haven't looked at, a failed or held run, or
+a PR your comment review cleared the request for that nobody has approved,
+which leads with `not approved`),
 **In flight** and **Nothing to do now**. Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
 Each row leads with its one next thing and says who has reviewed it and how.
 Only PRs with recent activity are shown; a line under each list says how many

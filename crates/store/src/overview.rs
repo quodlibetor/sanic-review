@@ -8,7 +8,7 @@ use sanic_core::{
     manual::ManualReviews,
     pr::{PrKey, is_login},
     repo::RepoName,
-    reviewers::{ReviewRecord, Reviewer, SeenHead, reviewers},
+    reviewers::{ClearedFacts, ReviewRecord, Reviewer, SeenHead, request_cleared, reviewers},
     run::RunKind,
     skip::{Skip, SkipRules},
     start::{Holding, Owed, ReviewNow},
@@ -56,6 +56,10 @@ fn pending_drafts() -> String {
 
 /// Someone else's PR that requests your review.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the PR"
+)]
 pub struct OwedReview {
     pub key: PrKey,
     pub title: String,
@@ -84,6 +88,10 @@ pub struct OwedReview {
     /// You've started a review of it by hand, of any head and whatever
     /// came of it: it's no longer list-only; see [`ManualReviews::lists`].
     pub hand_started: bool,
+    /// Your review cleared the request that brought it to you and nobody
+    /// has approved it, so it still needs review; see
+    /// [`sanic_core::reviewers::request_cleared`].
+    pub request_cleared: bool,
 }
 
 impl OwedReview {
@@ -304,6 +312,35 @@ pub enum ActivityKind {
     },
 }
 
+/// A PR's seen heads, `(sha, seen_at)`, and non-bot reviews, `(author,
+/// state, submitted_at, commit)`, as stored.
+struct ReviewerInputs {
+    heads: Vec<(String, String)>,
+    reviews: Vec<(String, String, String, Option<String>)>,
+}
+
+impl ReviewerInputs {
+    /// Everyone who reviewed, as of PR head `head`.
+    fn reviewers(&self, head: &str) -> Vec<Reviewer> {
+        let seen: Vec<SeenHead<'_>> = self
+            .heads
+            .iter()
+            .map(|(sha, seen_at)| SeenHead { sha, seen_at })
+            .collect();
+        let records: Vec<ReviewRecord<'_>> = self
+            .reviews
+            .iter()
+            .map(|(author, state, submitted_at, commit)| ReviewRecord {
+                author,
+                state,
+                submitted_at,
+                commit: commit.as_deref(),
+            })
+            .collect();
+        reviewers(&records, &seen, head)
+    }
+}
+
 impl Store {
     /// Open PRs by others that you review, by repo and number: see
     /// `PrSnapshot::is_reviewer`.
@@ -340,7 +377,8 @@ impl Store {
                               ORDER BY v.queued_at DESC, v.id DESC LIMIT 1), 0),
                     EXISTS (SELECT 1 FROM runs b
                             WHERE b.repo = p.repo AND b.number = p.number
-                              AND b.kind = '{review}' AND b.hand_started)
+                              AND b.kind = '{review}' AND b.hand_started),
+                    p.review_requested, p.asked_at, p.review_decision
              FROM prs p
              LEFT JOIN runs latest ON latest.id = (
                  SELECT id FROM runs r
@@ -352,7 +390,7 @@ impl Store {
             review = RunKind::Review.as_str()
         ))?;
         let only_repo = only.map(|key| key.repo.to_string());
-        let mut owed = stmt
+        let mut rows = stmt
             .query_map(
                 params![me, since, only_repo, only.map(|key| key.number)],
                 |row| {
@@ -362,7 +400,10 @@ impl Store {
                     let run_profile: Option<String> = row.get(14)?;
                     let run_head: Option<String> = row.get(15)?;
                     let run_kind: Option<String> = row.get(17)?;
-                    Ok(OwedReview {
+                    let review_requested: bool = row.get(20)?;
+                    let asked_at: Option<String> = row.get(21)?;
+                    let decision: Option<String> = row.get(22)?;
+                    let pr = OwedReview {
                         key: key_columns(row)?,
                         title: row.get(2)?,
                         author: row.get(3)?,
@@ -393,14 +434,29 @@ impl Store {
                             revisable: row.get(18)?,
                         },
                         hand_started: row.get(19)?,
-                    })
+                        request_cleared: false,
+                    };
+                    Ok((pr, review_requested, asked_at, decision))
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for pr in &mut owed {
+        let mut owed = Vec::with_capacity(rows.len());
+        for (mut pr, review_requested, asked_at, decision) in rows.drain(..) {
             pr.claude_hold = self.claude_hold(&pr.key)?;
             pr.head_reviewers = self.head_reviewers(&pr.key, &pr.head_sha)?;
             pr.state = self.pr_state(&pr.key, me, false)?;
+            // Only a PR with a request to you on record can have one cleared.
+            if asked_at.is_some() {
+                let inputs = self.reviewer_inputs(&pr.key)?;
+                pr.request_cleared = request_cleared(&ClearedFacts {
+                    asked_at: asked_at.as_deref(),
+                    review_requested,
+                    review_decision: decision.as_deref(),
+                    reviewers: &inputs.reviewers(&pr.head_sha),
+                    me,
+                });
+            }
+            owed.push(pr);
         }
         Ok(owed)
     }
@@ -491,6 +547,44 @@ impl Store {
                 params![repo, key.number],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
+        let inputs = self.reviewer_inputs(key)?;
+        let mine = is_login(&author, me);
+        let latest_run = self
+            .conn
+            .prepare_cached(
+                "SELECT queued_at, started_at, finished_at, status, profile FROM runs
+                 WHERE repo = ?1 AND number = ?2
+                 ORDER BY queued_at DESC, id DESC LIMIT 1",
+            )?
+            .query_row(params![repo, key.number], |row| {
+                Ok(RunTimes {
+                    queued_at: row.get(0)?,
+                    started_at: row.get(1)?,
+                    finished_at: row.get(2)?,
+                    status: row.get(3)?,
+                    profile: row.get(4)?,
+                })
+            })
+            .optional()?;
+        Ok(RowFacts {
+            reviewers: inputs.reviewers(&head),
+            head_seen_at: inputs
+                .heads
+                .iter()
+                .find(|(sha, _)| *sha == head)
+                .map(|(_, at)| at.clone()),
+            awaiting: awaiting(&self.threads(key)?, me, (!mine).then_some(author.as_str())),
+            merge: Merge::new(merge_state.as_deref(), checks.as_deref()),
+            latest_run,
+            decided: self.decided(key, me)?,
+            head_sha: head,
+        })
+    }
+
+    /// The heads the poller saw of `key` and its non-bot reviews, which
+    /// [`reviewers`] sums up.
+    fn reviewer_inputs(&self, key: &PrKey) -> Result<ReviewerInputs> {
+        let repo = key.repo.to_string();
         let heads = self
             .conn
             .prepare_cached(
@@ -517,49 +611,7 @@ impl Store {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let seen: Vec<SeenHead<'_>> = heads
-            .iter()
-            .map(|(sha, seen_at)| SeenHead { sha, seen_at })
-            .collect();
-        let records: Vec<ReviewRecord<'_>> = reviews
-            .iter()
-            .map(|(author, state, submitted_at, commit)| ReviewRecord {
-                author,
-                state,
-                submitted_at,
-                commit: commit.as_deref(),
-            })
-            .collect();
-        let mine = is_login(&author, me);
-        let latest_run = self
-            .conn
-            .prepare_cached(
-                "SELECT queued_at, started_at, finished_at, status, profile FROM runs
-                 WHERE repo = ?1 AND number = ?2
-                 ORDER BY queued_at DESC, id DESC LIMIT 1",
-            )?
-            .query_row(params![repo, key.number], |row| {
-                Ok(RunTimes {
-                    queued_at: row.get(0)?,
-                    started_at: row.get(1)?,
-                    finished_at: row.get(2)?,
-                    status: row.get(3)?,
-                    profile: row.get(4)?,
-                })
-            })
-            .optional()?;
-        Ok(RowFacts {
-            reviewers: reviewers(&records, &seen, &head),
-            head_seen_at: heads
-                .iter()
-                .find(|(sha, _)| *sha == head)
-                .map(|(_, at)| at.clone()),
-            awaiting: awaiting(&self.threads(key)?, me, (!mine).then_some(author.as_str())),
-            merge: Merge::new(merge_state.as_deref(), checks.as_deref()),
-            latest_run,
-            decided: self.decided(key, me)?,
-            head_sha: head,
-        })
+        Ok(ReviewerInputs { heads, reviews })
     }
 
     /// The drafts of `key`'s current run, by status: see [`current_run`].
@@ -693,7 +745,10 @@ fn key(repo: &str, number: u32) -> Result<PrKey> {
 #[cfg(test)]
 mod tests {
     use sanic_core::{
-        pr::{Placement, PrSnapshot, Review, ReviewState as GithubState},
+        pr::{
+            Placement, PrSnapshot, RequestEvent, RequestedReviewer, Review,
+            ReviewState as GithubState, TeamRef,
+        },
         run::{
             Basis, Confidence, DraftComment, DraftRevision, InlineComment, ReviewRequest,
             ReviewResult, ReviewTrigger, Severity, Side, Verdict,
@@ -719,6 +774,8 @@ mod tests {
             is_draft: false,
             review_requested: false,
             requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
             reviews: vec![],
             threads: vec![],
             files: None,
@@ -803,6 +860,7 @@ mod tests {
                 claude_hold: None,
                 head_runs: HeadRuns::default(),
                 hand_started: false,
+                request_cleared: false,
             }]
         );
 
@@ -1519,5 +1577,151 @@ mod tests {
         assert_eq!(latest.len(), 1);
         assert_eq!(latest[0].at, "2026-01-01T00:00:03.000Z");
         assert_eq!(latest[0].key, snap.key);
+    }
+
+    const ASKED: &str = "2026-01-01T00:00:00Z";
+    const REVIEWED: &str = "2026-01-01T01:00:00Z";
+
+    fn requested(who: RequestedReviewer) -> RequestEvent {
+        RequestEvent {
+            at: ASKED.into(),
+            reviewer: who,
+            removed: false,
+        }
+    }
+
+    fn team() -> RequestedReviewer {
+        RequestedReviewer::Team(TeamRef::new("org", "backend"))
+    }
+
+    /// A PR by alice whose request to `me` was cleared by `me`'s
+    /// commenting review: the request is on record, no longer pending.
+    fn cleared_by_a_comment(who: RequestedReviewer) -> PrSnapshot {
+        let mut snap = snapshot(2, "alice");
+        snap.request_events = vec![requested(who)];
+        snap.asked_at = Some(ASKED.into());
+        snap.reviews = vec![review("r1", "me", GithubState::Commented, REVIEWED)];
+        snap
+    }
+
+    fn brought_back(store: &Store) -> bool {
+        store
+            .owed_review(&key("org/repo", 2).unwrap(), "me")
+            .unwrap()
+            .unwrap()
+            .request_cleared
+    }
+
+    fn recorded(snap: &PrSnapshot) -> Store {
+        let mut store = Store::open_in_memory().unwrap();
+        store.record(snap, "me", "default", &[]).unwrap();
+        store
+    }
+
+    #[test]
+    fn a_commenting_review_that_cleared_a_team_request_needs_you() {
+        let store = recorded(&cleared_by_a_comment(team()));
+        assert!(brought_back(&store));
+        // It's listed like any other review you owe.
+        assert_eq!(store.owed_reviews("me", None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_commenting_review_that_cleared_a_direct_request_needs_you() {
+        let store = recorded(&cleared_by_a_comment(RequestedReviewer::User("Me".into())));
+        assert!(brought_back(&store));
+    }
+
+    #[test]
+    fn an_approval_by_anyone_ends_a_cleared_request() {
+        let mut snap = cleared_by_a_comment(team());
+        snap.reviews
+            .push(review("r2", "bob", GithubState::Approved, REVIEWED));
+        assert!(!brought_back(&recorded(&snap)));
+
+        // GitHub's decision alone, with no approving review in view.
+        let mut decided = cleared_by_a_comment(team());
+        decided.review_decision = Some("APPROVED".into());
+        assert!(!brought_back(&recorded(&decided)));
+
+        // Your own approval after the comment.
+        let mut own = cleared_by_a_comment(team());
+        own.reviews.push(review(
+            "r2",
+            "me",
+            GithubState::Approved,
+            "2026-01-01T02:00:00Z",
+        ));
+        assert!(!brought_back(&recorded(&own)));
+
+        // A dismissed approval no longer counts.
+        let mut dismissed = cleared_by_a_comment(team());
+        dismissed.reviews.extend([
+            review("r2", "bob", GithubState::Approved, REVIEWED),
+            review("r3", "bob", GithubState::Dismissed, "2026-01-01T02:00:00Z"),
+        ]);
+        assert!(brought_back(&recorded(&dismissed)));
+    }
+
+    #[test]
+    fn a_change_request_waits_for_a_push() {
+        let mut snap = cleared_by_a_comment(team());
+        snap.reviews = vec![review("r1", "me", GithubState::ChangesRequested, REVIEWED)];
+        let mut store = recorded(&snap);
+        assert!(!brought_back(&store));
+        // The author pushes: the push review brings it back, not this rule.
+        snap.head_sha = "h2".into();
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(!brought_back(&store));
+    }
+
+    #[test]
+    fn a_comment_without_a_request_is_unaffected() {
+        let mut snap = snapshot(2, "alice");
+        snap.reviews = vec![review("r1", "me", GithubState::Commented, REVIEWED)];
+        let store = recorded(&snap);
+        assert!(!brought_back(&store));
+        // Still a review you owe, as before.
+        assert_eq!(store.owed_reviews("me", None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_pending_request_or_one_made_after_your_review_isnt_cleared() {
+        let mut pending = cleared_by_a_comment(team());
+        pending.review_requested = true;
+        assert!(!brought_back(&recorded(&pending)));
+
+        let mut again = cleared_by_a_comment(team());
+        again.asked_at = Some("2026-01-02T00:00:00Z".into());
+        assert!(!brought_back(&recorded(&again)));
+    }
+
+    #[test]
+    fn a_withdrawn_request_doesnt_come_back() {
+        let mut snap = cleared_by_a_comment(team());
+        snap.request_events.push(RequestEvent {
+            at: "2026-01-01T02:00:00Z".into(),
+            reviewer: team(),
+            removed: true,
+        });
+        // The poller works out `asked_at` from the events and the teams
+        // you're in; with the request withdrawn, there is none.
+        snap.asked_at = snap.asked_at("me", |_| true);
+        assert_eq!(snap.asked_at, None);
+        assert!(!brought_back(&recorded(&snap)));
+    }
+
+    #[test]
+    fn a_cleared_request_survives_a_reopened_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sanic.db");
+        {
+            let mut store = Store::open(&path).unwrap();
+            store
+                .record(&cleared_by_a_comment(team()), "me", "default", &[])
+                .unwrap();
+            assert!(brought_back(&store));
+        }
+        assert!(brought_back(&Store::open(&path).unwrap()));
     }
 }

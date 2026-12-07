@@ -274,6 +274,7 @@ mod tests {
             claude_hold: None,
             head_runs: sanic_store::HeadRuns::default(),
             hand_started: false,
+            request_cleared: false,
         }
     }
 

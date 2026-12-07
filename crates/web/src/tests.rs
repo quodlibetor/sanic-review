@@ -18,8 +18,12 @@ use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
     config::{CheckoutResolver, Config, Effort, Unloadable, Vcs},
     manual::{ManualReviews, OtherAuthors},
-    pr::{Comment, Placement, PrKey, PrSnapshot, Reaction, Review, ReviewState, Thread},
+    pr::{
+        Comment, Placement, PrKey, PrSnapshot, Reaction, RequestEvent, RequestedReviewer, Review,
+        ReviewState, TeamRef, Thread,
+    },
     repo::RepoName,
+    reviewers::{REQUEST_CLEARED_LEAD, REQUEST_CLEARED_NOTE},
     run::{
         Basis, Carried, Confidence, Dismissal, DraftComment, InlineComment, ReviewRequest,
         ReviewResult, ReviewTrigger, Severity, Side, Verdict,
@@ -213,6 +217,8 @@ fn snapshot(number: u32, author: &str, title: &str) -> PrSnapshot {
         is_draft: false,
         review_requested: author != "me",
         requested_teams: vec![],
+        request_events: vec![],
+        asked_at: None,
         reviews: vec![],
         threads: vec![],
         files: None,
@@ -2628,6 +2634,196 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
     }
     let index = f.get("/").await.body;
     assert_ne!(group_of(&index, "Listed only"), "NOT QUEUED");
+}
+
+/// A PR by dave that asked `me` for review through `who`, which `me`'s
+/// review of `state` on its head then cleared; nobody else has reviewed it.
+fn cleared_request(
+    number: u32,
+    title: &str,
+    who: RequestedReviewer,
+    state: ReviewState,
+) -> PrSnapshot {
+    let mut snap = snapshot(number, "dave", title);
+    snap.review_requested = false;
+    snap.request_events = vec![RequestEvent {
+        at: "2026-09-21T00:00:00Z".into(),
+        reviewer: who,
+        removed: false,
+    }];
+    snap.asked_at = Some("2026-09-21T00:00:00Z".into());
+    snap.reviews = vec![Review {
+        id: format!("r{number}"),
+        author: "me".into(),
+        state,
+        body: String::new(),
+        submitted_at: "2026-09-22T00:00:00Z".into(),
+        commit: Some(snap.head_sha.clone()),
+        by_bot: false,
+    }];
+    snap
+}
+
+fn backend_team() -> RequestedReviewer {
+    RequestedReviewer::Team(TeamRef::new("org", "backend"))
+}
+
+fn approval(snap: &mut PrSnapshot, by: &str) {
+    snap.reviews.push(Review {
+        id: format!("a{}", snap.key.number),
+        author: by.into(),
+        state: ReviewState::Approved,
+        body: String::new(),
+        submitted_at: "2026-09-23T00:00:00Z".into(),
+        commit: Some(snap.head_sha.clone()),
+        by_bot: false,
+    });
+}
+
+#[tokio::test]
+async fn a_review_request_your_comment_cleared_is_needs_you_with_a_note() {
+    let f = fixture(true).await;
+    let snap = cleared_request(
+        61,
+        "Cleared by a comment",
+        backend_team(),
+        ReviewState::Commented,
+    );
+    f.dashboard
+        .app
+        .store()
+        .record(&snap, "me", "default", &[])
+        .unwrap();
+
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Cleared by a comment"), "NEEDS YOU");
+    let lead = format!(r#"<span class="chip u-act">{REQUEST_CLEARED_LEAD}</span>"#);
+    assert!(index.contains(&lead), "{index}");
+    // The popover and the PR page say why.
+    assert!(index.contains(REQUEST_CLEARED_NOTE), "{index}");
+    let page = f.get("/pr/org/repo/61").await.body;
+    assert!(page.contains(REQUEST_CLEARED_NOTE), "{page}");
+    // The Status facet filters to it.
+    let filtered = f.get("/?status=needs-you").await.body;
+    assert!(filtered.contains("Cleared by a comment"), "{filtered}");
+}
+
+#[tokio::test]
+async fn an_approved_pr_your_comment_cleared_stays_nothing_to_do() {
+    let f = fixture(true).await;
+    let mut approved = cleared_request(
+        62,
+        "Approved by bob",
+        backend_team(),
+        ReviewState::Commented,
+    );
+    approval(&mut approved, "bob");
+    let mut decided = cleared_request(
+        63,
+        "Approved by decision",
+        backend_team(),
+        ReviewState::Commented,
+    );
+    decided.review_decision = Some("APPROVED".into());
+    {
+        let mut store = f.dashboard.app.store();
+        store.record(&approved, "me", "default", &[]).unwrap();
+        store.record(&decided, "me", "default", &[]).unwrap();
+    }
+    let index = f.get("/").await.body;
+    for title in ["Approved by bob", "Approved by decision"] {
+        assert_eq!(group_of(&index, title), "NOTHING TO DO NOW", "{title}");
+    }
+    assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
+    let page = f.get("/pr/org/repo/62").await.body;
+    assert!(!page.contains(REQUEST_CLEARED_NOTE), "{page}");
+}
+
+#[tokio::test]
+async fn a_change_request_stays_nothing_to_do_until_a_push() {
+    let f = fixture(true).await;
+    let snap = cleared_request(
+        64,
+        "Changes requested",
+        backend_team(),
+        ReviewState::ChangesRequested,
+    );
+    f.dashboard
+        .app
+        .store()
+        .record(&snap, "me", "default", &[])
+        .unwrap();
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Changes requested"), "NOTHING TO DO NOW");
+    assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
+
+    // The author pushes, and the push review waits out the quiet period:
+    // today's path, never this rule.
+    let pushed = PrSnapshot {
+        head_sha: "head64b".into(),
+        ..snap
+    };
+    f.dashboard
+        .app
+        .store()
+        .record(&pushed, "me", "default", &[])
+        .unwrap();
+    f.due.send_replace(HashMap::from([(
+        key(64),
+        Instant::now() + Duration::from_secs(60),
+    )]));
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Changes requested"), "IN FLIGHT");
+    assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
+}
+
+#[tokio::test]
+async fn a_direct_request_your_comment_cleared_is_needs_you() {
+    let f = fixture(true).await;
+    let snap = cleared_request(
+        65,
+        "Asked directly",
+        RequestedReviewer::User("Me".into()),
+        ReviewState::Commented,
+    );
+    f.dashboard
+        .app
+        .store()
+        .record(&snap, "me", "default", &[])
+        .unwrap();
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Asked directly"), "NEEDS YOU");
+    assert!(index.contains(REQUEST_CLEARED_LEAD), "{index}");
+}
+
+#[tokio::test]
+async fn a_pr_you_only_commented_on_is_unaffected() {
+    let f = fixture(true).await;
+    let mut snap = cleared_request(66, "Only commented", backend_team(), ReviewState::Commented);
+    snap.request_events.clear();
+    snap.asked_at = None;
+    f.dashboard
+        .app
+        .store()
+        .record(&snap, "me", "default", &[])
+        .unwrap();
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Only commented"), "NOTHING TO DO NOW");
+    assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
+}
+
+#[tokio::test]
+async fn an_archived_cleared_request_stays_nothing_to_do() {
+    let f = fixture(true).await;
+    let snap = cleared_request(67, "Archived", backend_team(), ReviewState::Commented);
+    {
+        let mut store = f.dashboard.app.store();
+        store.record(&snap, "me", "default", &[]).unwrap();
+        store.set_archived(&snap.key, true).unwrap();
+    }
+    let index = f.get("/?archived=true").await.body;
+    assert_eq!(group_of(&index, "Archived"), "NOTHING TO DO NOW");
+    assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
 }
 
 /// The text of the reviewed-by element of the row titled `title`, tags

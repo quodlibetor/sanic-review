@@ -4,7 +4,8 @@ use color_eyre::eyre::{WrapErr, eyre};
 use sanic_core::{
     pr::{
         CONVERSATION_THREAD, Comment, InProgressComment, InProgressReview, Placement, PrKey,
-        PrSnapshot, Reaction, Review, ReviewState, TeamRef, Thread, is_login,
+        PrSnapshot, Reaction, RequestEvent, RequestedReviewer, Review, ReviewState, TeamRef,
+        Thread, is_login,
     },
     repo::RepoName,
     run::Side,
@@ -37,6 +38,19 @@ query($owner: String!, $name: String!, $number: Int!) {
             ... on User { login }
             ... on Team { slug organization { login } }
           }
+        }
+      }
+      # GitHub drops a request your review satisfied without an event, so
+      # a request that has no removal after it was cleared by a review.
+      requestEvents: timelineItems(
+        last: 50
+        itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]
+      ) {
+        pageInfo { hasPreviousPage }
+        nodes {
+          __typename
+          ... on ReviewRequestedEvent { createdAt requestedReviewer { ...requestee } }
+          ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ...requestee } }
         }
       }
       reviews(last: 100) {
@@ -78,6 +92,12 @@ query($owner: String!, $name: String!, $number: Int!) {
 # with `REACTIONS_QUERY`.
 # Neither kind of comment is `UniformResourceLocatable`, so each is asked
 # for its `url` by name.
+fragment requestee on RequestedReviewer {
+  __typename
+  ... on User { login }
+  ... on Team { slug organization { login } }
+}
+
 fragment comment on Comment {
   id author { __typename login } body createdAt
   ... on IssueComment { url }
@@ -698,6 +718,9 @@ struct RawPr {
     commits: Option<RawCommits>,
     author: Option<Login>,
     review_requests: Connection<RawReviewRequest>,
+    // Always asked for; hand-written mocks may omit it.
+    #[serde(default)]
+    request_events: Option<Connection<RawRequestEvent>>,
     reviews: Connection<RawReview>,
     // Always asked for; hand-written mocks may omit it.
     #[serde(default)]
@@ -771,6 +794,41 @@ struct RawPendingComment {
 #[serde(rename_all = "camelCase")]
 struct RawReviewRequest {
     requested_reviewer: Option<RawReviewer>,
+}
+
+/// A request made or withdrawn; `__typename` says which.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRequestEvent {
+    #[serde(rename = "__typename")]
+    kind: String,
+    created_at: Option<String>,
+    requested_reviewer: Option<RawReviewer>,
+}
+
+impl RawRequestEvent {
+    /// `None` for a reviewer that's neither a user nor a team (a bot or
+    /// mannequin), or for an event of another kind.
+    fn into_event(self) -> Option<RequestEvent> {
+        let removed = match self.kind.as_str() {
+            "ReviewRequestedEvent" => false,
+            "ReviewRequestRemovedEvent" => true,
+            _ => return None,
+        };
+        let who = self.requested_reviewer?;
+        let reviewer = match (who.login, who.slug, who.organization) {
+            (Some(login), ..) => RequestedReviewer::User(login),
+            (None, Some(slug), Some(org)) => {
+                RequestedReviewer::Team(TeamRef::new(&org.login, &slug))
+            }
+            _ => return None,
+        };
+        Some(RequestEvent {
+            at: self.created_at?,
+            reviewer,
+            removed,
+        })
+    }
 }
 
 /// A user (`login`) or a team (`slug` and `organization`).
@@ -957,26 +1015,39 @@ fn review_state(raw: &str) -> ReviewState {
     }
 }
 
+/// The teams among `requests`, whether or not you're a member.
+fn team_requests(requests: &Connection<RawReviewRequest>) -> Vec<TeamRef> {
+    requests
+        .nodes
+        .iter()
+        .filter_map(|r| {
+            let r = r.requested_reviewer.as_ref()?;
+            Some(TeamRef::new(
+                &r.organization.as_ref()?.login,
+                r.slug.as_deref()?,
+            ))
+        })
+        .collect()
+}
+
+fn request_events(raw: Option<Connection<RawRequestEvent>>, key: &PrKey) -> Vec<RequestEvent> {
+    raw.map(|c| c.into_nodes("review request events", key))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(RawRequestEvent::into_event)
+        .collect()
+}
+
 impl RawPr {
     fn into_snapshot(self, key: PrKey, me: &str, files: Option<Vec<String>>) -> PrSnapshot {
-        let requested_teams = self
-            .review_requests
-            .nodes
-            .iter()
-            .filter_map(|r| {
-                let r = r.requested_reviewer.as_ref()?;
-                Some(TeamRef::new(
-                    &r.organization.as_ref()?.login,
-                    r.slug.as_deref()?,
-                ))
-            })
-            .collect();
+        let requested_teams = team_requests(&self.review_requests);
         let review_requested = self.review_requests.nodes.iter().any(|r| {
             r.requested_reviewer
                 .as_ref()
                 .and_then(|r| r.login.as_deref())
                 .is_some_and(|l| is_login(l, me))
         });
+        let request_events = request_events(self.request_events, &key);
         let reviews = self
             .reviews
             .into_nodes("reviews", &key)
@@ -1045,6 +1116,8 @@ impl RawPr {
             is_draft: self.is_draft,
             review_requested,
             requested_teams,
+            request_events,
+            asked_at: None,
             reviews,
             threads,
             files,
@@ -1114,5 +1187,56 @@ mod tests {
         let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
         assert!(logs.contains("reviews truncated to the newest 1"), "{logs}");
         assert!(logs.contains("url=https://github.com/o/r/pull/7"), "{logs}");
+    }
+
+    #[test]
+    fn request_events_map_users_and_teams() {
+        let raw: RawPr = serde_json::from_value(json!({
+            "title": "t", "url": "u", "isDraft": false,
+            "headRefOid": "h", "baseRefOid": "b",
+            "reviewRequests": { "nodes": [] },
+            "reviews": { "nodes": [] },
+            "comments": { "nodes": [] },
+            "reviewThreads": { "nodes": [] },
+            "requestEvents": { "pageInfo": { "hasPreviousPage": false }, "nodes": [
+                { "__typename": "ReviewRequestedEvent", "createdAt": "2026-01-01T00:00:00Z",
+                  "requestedReviewer": { "__typename": "Team", "slug": "Backend-Dev",
+                                         "organization": { "login": "Acme" } } },
+                { "__typename": "ReviewRequestedEvent", "createdAt": "2026-01-02T00:00:00Z",
+                  "requestedReviewer": { "__typename": "User", "login": "Me" } },
+                { "__typename": "ReviewRequestRemovedEvent", "createdAt": "2026-01-03T00:00:00Z",
+                  "requestedReviewer": { "__typename": "User", "login": "Me" } },
+                { "__typename": "ReviewRequestedEvent", "createdAt": "2026-01-04T00:00:00Z",
+                  "requestedReviewer": { "__typename": "Bot" } },
+                { "__typename": "ReviewRequestedEvent", "createdAt": "2026-01-05T00:00:00Z",
+                  "requestedReviewer": null }
+            ] }
+        }))
+        .unwrap();
+        let key = PrKey {
+            repo: RepoName::parse("o/r").unwrap(),
+            number: 7,
+        };
+        let snap = raw.into_snapshot(key, "me", None);
+        assert_eq!(
+            snap.request_events,
+            [
+                RequestEvent {
+                    at: "2026-01-01T00:00:00Z".into(),
+                    reviewer: RequestedReviewer::Team(TeamRef::new("acme", "backend-dev")),
+                    removed: false,
+                },
+                RequestEvent {
+                    at: "2026-01-02T00:00:00Z".into(),
+                    reviewer: RequestedReviewer::User("Me".into()),
+                    removed: false,
+                },
+                RequestEvent {
+                    at: "2026-01-03T00:00:00Z".into(),
+                    reviewer: RequestedReviewer::User("Me".into()),
+                    removed: true,
+                },
+            ]
+        );
     }
 }
