@@ -20,6 +20,27 @@ expression: "readable(&f, &page.body)"
 <body data-page="confirm" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}">
 <header class="topbar">
 <a class="home" href="/">sanic-review</a>
+<form id="review-any" method="post" action="/review-any" data-in-place data-working="Looking up the PR…">
+<input type="hidden" name="csrf" value="<token>">
+<label class="vh" for="review-any-pr">Review any PR</label>
+<span class="field">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+<circle cx="5" cy="4" r="2">
+</circle>
+<circle cx="5" cy="12" r="2">
+</circle>
+<circle cx="11" cy="12" r="2">
+</circle>
+<path d="M5 6v4M11 10V7c0-1.5-1-2.5-2.5-2.5H7">
+</path>
+</svg>
+<input id="review-any-pr" type="text" name="pr" required maxlength="512" autocomplete="off" spellcheck="false" placeholder="Review any PR: URL or owner/repo#123">
+<span aria-hidden="true">
+<span class="k">/</span>
+</span>
+</span>
+<button class="btn primary" type="submit">Review now</button>
+</form>
 <span class="counts" id="counts">
 <a class="qlink" href="/queue" title="the run queue">
 <b>0</b> queued · <b>0</b> running</a> · <b class="cnt">3</b> pending drafts <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
@@ -172,7 +193,13 @@ expression: "readable(&f, &page.body)"
 <th>
 <kbd>f</kbd>
 </th>
-<td>on a PR page: the drafts, or the files changed with the drafts in them</td>
+<td>on a PR page: the drafts, or the files changed with the drafts in them; on the index: the filter</td>
+</tr>
+<tr>
+<th>
+<kbd>/</kbd>
+</th>
+<td>review any PR: a URL or owner/repo#N, from the top bar</td>
 </tr>
 <tr>
 <th>

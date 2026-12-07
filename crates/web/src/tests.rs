@@ -7397,3 +7397,114 @@ async fn review_by_url_needs_the_token() {
     assert!(f.tracked().is_empty());
     assert!(f.store().pr_summary(&key(30)).unwrap().is_none());
 }
+
+/// The top bar's Review any PR form, as the page renders it.
+fn review_any_form(html: &str) -> &str {
+    let start = html.find(r#"<form id="review-any""#).expect(html);
+    &html[start..start + html[start..].find("</form>").expect(html)]
+}
+
+#[tokio::test]
+async fn top_bar_review_any_form_is_on_every_page_that_has_the_bar() {
+    let f = fixture(false).await;
+    let token = f.token();
+    for uri in [
+        "/",
+        "/pr/org/repo/7",
+        "/queue",
+        "/settings",
+        "/pr/org/repo/8/review-now",
+    ] {
+        let page = f.get(uri).await;
+        assert_eq!(page.status, StatusCode::OK, "{uri}");
+        let form = review_any_form(&page.body);
+        assert!(
+            form.starts_with(r#"<form id="review-any" method="post" action="/review-any""#),
+            "{uri}: {form}"
+        );
+        assert_eq!(hidden_value(form, "csrf"), token, "{uri}");
+        assert!(
+            form.contains(r#"<label class="vh" for="review-any-pr">Review any PR</label>"#),
+            "{uri}: {form}"
+        );
+        assert!(
+            form.contains(r#"id="review-any-pr" type="text" name="pr""#),
+            "{uri}: {form}"
+        );
+        assert!(
+            form.contains(r#"placeholder="Review any PR: URL or owner/repo#123""#),
+            "{uri}: {form}"
+        );
+        assert!(
+            form.contains(r#"<button class="btn primary" type="submit">Review now</button>"#),
+            "{uri}: {form}"
+        );
+        // It comes before the counts, so their refresh can't replace it.
+        let counts = page.body.find(r#"id="counts""#).expect(uri);
+        assert!(page.body.find("review-any").unwrap() < counts, "{uri}");
+        assert!(!page.body[counts..].contains(r#"id="review-any""#), "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn top_bar_review_any_form_is_not_on_the_error_or_elsewhere_pages() {
+    let f = fixture(false).await;
+    let error = f.review_any("junk").await;
+    assert_eq!(error.status, StatusCode::BAD_REQUEST);
+    assert!(!error.body.contains("review-any"), "{}", error.body);
+    let from_elsewhere = Request::get("/")
+        .header(header::HOST, HOST)
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
+    let elsewhere = f.send(from_elsewhere).await;
+    assert!(
+        elsewhere.body.contains("Another site sent you here"),
+        "{}",
+        elsewhere.body
+    );
+    assert!(!elsewhere.body.contains("review-any"), "{}", elsewhere.body);
+    assert!(!elsewhere.body.contains("<form"), "{}", elsewhere.body);
+}
+
+#[tokio::test]
+async fn top_bar_review_any_form_posts_what_the_page_gave_it() {
+    let f = fixture(false).await;
+    let page = f.get("/queue").await.body;
+    let form = review_any_form(&page);
+    let token = hidden_value(form, "csrf");
+    // A post built from the form's own fields.
+    let reply = f
+        .send(form_post(&[("csrf", &token), ("pr", "org/repo#8")]))
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(location(&reply), "/pr/org/repo/8/review-now");
+    // What it can't read gets the error page whose text the notice shows.
+    let reply = f.send(form_post(&[("csrf", &token), ("pr", "foo")])).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(
+        reply
+            .body
+            .contains(r#"<pre class="error">only github.com PRs: "#),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn top_bar_help_lists_the_review_any_and_filter_keys() {
+    let f = fixture(false).await;
+    let page = f.get("/").await.body;
+    assert!(
+        page.contains(
+            "<th><kbd>/</kbd></th><td>review any PR: a URL or owner/repo#N, from the top bar</td>"
+        ),
+        "{page}"
+    );
+    assert!(page.contains("on the index: the filter</td>"), "{page}");
+}
+
+/// A same-origin post of `fields`, to the endpoint the top bar's form names.
+fn form_post(fields: &[(&str, &str)]) -> Request<Body> {
+    form("/review-any").body(encode(fields)).unwrap()
+}

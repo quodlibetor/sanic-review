@@ -67,6 +67,8 @@
   --top-held: #e0b65a;
   --top-line: #45433f;
   --top-sel: #2f4d7a;
+  --top-field: #2a2926;
+  --top-field-line: #45433f;
   --code-bg: #1f1e1c;
   --code-fg: #e7e4dc;
   --code-ln: #9a968d;
@@ -111,6 +113,7 @@
     --mark: #3d3515;
     --top-bg: #0e0d0c;
     --top-line: #2a2926;
+    --top-field: #1d1c1a;
   }
 }
 
@@ -265,6 +268,80 @@ header.top a:hover {
   color: var(--fg);
   font-family: var(--font-mono);
   font-weight: 600;
+}
+
+/* The top bar's Review any PR form. */
+.topbar #review-any {
+  flex: 1 1 26rem;
+  max-width: 40rem;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  gap: var(--space-8);
+}
+
+.topbar #review-any .field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 var(--space-9);
+  background: var(--top-field);
+  border: 1px solid var(--top-field-line);
+  border-radius: 6px;
+}
+
+.topbar #review-any .field:focus-within {
+  outline: 2px solid var(--top-accent);
+  outline-offset: 2px;
+}
+
+.topbar #review-any svg {
+  flex: none;
+  color: var(--top-dim);
+}
+
+.topbar #review-any input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--top-fg);
+  font: inherit;
+  font-size: 14px;
+}
+
+.topbar #review-any input::placeholder {
+  color: var(--top-dim);
+  opacity: 1;
+}
+
+/* The accent here is the bar's light one; white on it is too faint. */
+.topbar #review-any .btn.primary {
+  height: 36px;
+  align-items: center;
+  background: #1a5fd6;
+  border-color: #1a5fd6;
+  color: #fff;
+}
+
+.topbar #review-any .btn.primary:hover,
+.topbar #review-any .btn.primary:active {
+  background: #13479f;
+  border-color: #13479f;
+}
+
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 
 .muted-sep {

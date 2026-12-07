@@ -1433,7 +1433,7 @@ fonttools (run through `uv`, which only this task needs) to
     does, while the filter still shows it; clearing it from either
     `clear` link does too.
   - A click in the sidebar leaves the keys with the lists; only the text
-    box keeps focus. From the keyboard, `/` focuses the text box, Tab
+    box keeps focus. From the keyboard, `f` focuses the text box, Tab
     moves through the facets, Space ticks one, and Esc goes back to the
     lists, where j/k move among the rows the filter leaves.
   - On a wide window the sidebar sits beside the lists, always open.
@@ -1455,6 +1455,24 @@ fonttools (run through `uv`, which only this task needs) to
   while archived PRs are shown, and on a filtered index only those the
   filter leaves, as `N of M pending drafts`. The queued and running counts
   link to the queue.
+
+  After the home link and the page's crumbs, on every page that has the
+  bar, sits the Review any PR box (placeholder "Review any PR: URL or
+  owner/repo#123") with a Review now button. It's a plain form posting
+  `pr` and the CSRF token to `/review-any` (see Review any PR by URL), so
+  it works without the script: success is the redirect to the PR's Review
+  now card as a page of its own, and an error is the endpoint's error page.
+  With the script it's sent in place: the button is disabled and a "Looking
+  up the PR…" notice stays up while the lookup runs (it may take up to 90
+  seconds), the card then replaces the page, and an error shows as the
+  notice, which stays until a key or click, with what was typed kept and
+  the box focused to fix it. Leading and trailing whitespace is trimmed
+  before sending; everything else is the server's to read. The box sits
+  outside the counts, so the index's refresh never replaces what's typed in
+  it. It only reaches a card: it never starts or queues a review, and the
+  card is always opened as a page, never as a dialog, so
+  `dashboard.confirm_local_actions` can't let it start one. The error and
+  "Another site sent you here" pages have no bar to hold it.
 - **Queue.** `/queue` lists every queued and running run in the order
   they'll run: running ones first, marked `▶`, then the queued ones
   numbered. Each row says the PR, its author, whether it's a review (and
@@ -1781,8 +1799,8 @@ fonttools (run through `uv`, which only this task needs) to
   sent without the card (`direct`), and the post refuses that, saying to
   open Review now, if a hold has appeared since the card was fetched.
 - **Review any PR by URL.** `POST /review-any` with a `pr` field takes a
-  PR the lists may not have, for the top bar's input, and lands on its
-  Review now card. It reads exactly two forms: `https://github.com/owner/repo/pull/N`,
+  PR the lists may not have, from the top bar's box (see Top bar), and
+  lands on its Review now card, as a page of its own. It reads exactly two forms: `https://github.com/owner/repo/pull/N`,
   optionally followed by `/…`, `?…` or `#…`, and `owner/repo#N`. The
   host is github.com (sanic-review has no GitHub Enterprise support) and
   nothing else: not `http`, `www.`, a look-alike, userinfo or a port.
@@ -1980,8 +1998,10 @@ fonttools (run through `uv`, which only this task needs) to
 - **Keys.** The TUI's, where they make sense in a browser: `?` help, `Tab`
   and Shift-Tab switch tab, `j`/`k` or the arrows move, `g`/`G` jump, `r`
   opens the review-now confirm, `x` archives or unarchives, `X` shows
-  archived PRs, `i` opens the ignore editor, `c` the chat commands, `f`
-  switches a PR page between its drafts and the files changed, `s` the
+  archived PRs, `i` opens the ignore editor, `c` the chat commands, `/`
+  focuses the top bar's Review any PR box on every page that has the bar,
+  `f` switches a PR page between its drafts and the files changed (on the
+  index it focuses the filter's text box), `s` the
   files changed between unified and split, `a` opens the selected draft's
   Revise box, and
   on the index `v` and `d` open the selected row's reviewers and lead
@@ -1994,7 +2014,8 @@ fonttools (run through `uv`, which only this task needs) to
   link. Clicking a draft selects it. `q` closes the help, or else goes back to
   the index. A confirm, page or dialog, takes `y`, and `Esc` or `q`
   cancels; on a result page `Esc` takes its way back. Keys are
-  ignored while you type in a draft; `Esc` leaves it. The help lists `r`,
+  ignored while you type in a draft; `Esc` leaves it. Like every key, `/` is ignored
+  while a dialog or the help is open. The help lists `r`,
   `c` and `S` as asking first only while `dashboard.confirm_local_actions`
   is on; `r` says it still asks for a PR with `.claude` changes when it's
   off.
