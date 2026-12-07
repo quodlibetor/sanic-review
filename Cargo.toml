@@ -39,7 +39,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # Already in the tree through crossterm; `process` adds `getpgrp`.
 rustix = { version = "1.1", features = ["process", "termios"] }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = "1.0.157"
 serde_urlencoded = "0.7"
 sha2 = "0.10"
 similar = "3.2"
