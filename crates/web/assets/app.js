@@ -1456,7 +1456,51 @@
       all.querySelector("[data-accept-count]").textContent = n;
       all.hidden = n === 0;
     }
+    // How far through the drafts you are: decided is all but the pending.
+    const bar = document.getElementById("review-bar");
+    if (!bar) return;
+    const count = function (status) {
+      return document.querySelectorAll("#drafts .draft." + status).length;
+    };
+    const total = document.querySelectorAll("#drafts .draft").length;
+    const pending = count("pending");
+    const accepted = count("accepted");
+    const rejected = count("rejected");
+    const dismissed = count("dismissed");
+    const shown = { decided: total - pending, total: total, left: pending };
+    bar.querySelectorAll("[data-prog]").forEach(function (el) {
+      el.textContent = shown[el.dataset.prog];
+    });
+    const progress = bar.querySelector(".progress");
+    if (!progress) return;
+    const pct = function (n) {
+      return total ? (n * 100) / total : 0;
+    };
+    const good = pct(accepted + count("posted"));
+    const acc = progress.querySelector("rect.acc");
+    const rej = progress.querySelector("rect.rej");
+    if (acc) acc.setAttribute("width", good.toFixed(2) + "%");
+    if (rej) {
+      rej.setAttribute("x", good.toFixed(2) + "%");
+      rej.setAttribute("width", pct(rejected + dismissed).toFixed(2) + "%");
+    }
+    progress.setAttribute(
+      "aria-label",
+      accepted + " accepted, " + rejected + " rejected, " + pending + " pending" +
+        (dismissed ? ", " + dismissed + " dismissed" : ""),
+    );
   }
+
+  // The run list folds under the header; the sidebar's link to it, or a
+  // page opened at #runs, opens it.
+  function openRuns() {
+    const runs = page === "pr" && document.getElementById("runs");
+    if (runs && "open" in runs) runs.open = true;
+  }
+  if (window.location.hash === "#runs") openRuns();
+  document.addEventListener("click", function (e) {
+    if (e.target.closest("a[href='#runs']")) openRuns();
+  });
 
   // A run's output, followed live: stay at the bottom while you were
   // there, and leave the view alone once you've scrolled up to read.

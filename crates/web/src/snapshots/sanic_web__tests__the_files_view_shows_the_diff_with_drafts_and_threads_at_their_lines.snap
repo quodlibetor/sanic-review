@@ -2,12 +2,64 @@
 source: crates/web/src/tests.rs
 expression: "readable(&f, view)"
 ---
-<nav class="views" id="views">
-<a href="/pr/org/repo/7?view=drafts" data-view="drafts">Drafts</a>
-<a class="cur" href="/pr/org/repo/7?view=files" data-view="files">Files changed <span class="cnt">1</span>
+<nav class="views" id="views" role="tablist">
+<a href="/pr/org/repo/7?view=drafts" data-view="drafts" role="tab" aria-selected="false">Review <span class="cnt">3</span>
 </a>
+<a class="cur" href="/pr/org/repo/7?view=files" data-view="files" role="tab" aria-selected="true">Files changed <span class="cnt">1</span>
+</a>
+<span aria-hidden="true">
 <span class="k">f</span>
+</span>
 </nav>
+<form class="yourreview compact" id="review-bar" method="post" action="/pr/org/repo/7/runs/1/preview">
+<input type="hidden" name="csrf" value="<token>">
+<div class="decided">
+<span>
+<b>
+<span data-prog="decided">0</span> of <span data-prog="total">3</span>
+</b> decided</span>
+<span class="dim">
+<span data-prog="left">3</span> left</span>
+</div>
+<span class="tally">
+<b data-count="pending">3</b> pending · <b class="ok" data-count="accepted">0</b> accepted · <b data-count="rejected">0</b> rejected</span>
+<button class="btn" id="accept-all" type="submit" form="accept-all-form" title="Accept every pending draft; nothing is posted until you submit. Undo follows.">Accept all (<span data-accept-count>3</span>)<span class="k">Y</span>
+</button>
+<fieldset class="verdict">
+<legend class="vh">Review verdict</legend>
+<label class="vcard">
+<input type="radio" name="event" value="COMMENT">
+<span>
+<b>Comment</b>
+</span>
+</label>
+<label class="vcard">
+<input type="radio" name="event" value="APPROVE">
+<span>
+<b>Approve</b>
+</span>
+</label>
+<label class="vcard">
+<input type="radio" name="event" value="REQUEST_CHANGES" checked>
+<span>
+<b>Request changes</b> <span class="sugg" title="The agent's suggestion.">Agent suggests</span>
+</span>
+</label>
+</fieldset>
+<button class="btn primary" id="preview" type="submit">Preview and submit<span class="k">p</span>
+</button>
+</form>
+<form id="accept-all-form" method="post" action="/pr/org/repo/7/runs/1/accept-all" hidden hx-post="/pr/org/repo/7/runs/1/accept-all" hx-target="main" hx-select="main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="view" value="files">
+<input type="hidden" name="layout" value="unified">
+</form>
+<div class="strip" id="strip">
+<span class="threads" id="existing" title="Each is shown beside the drafts it overlaps.">
+<span class="lead">💬 </span>
+<b>6</b> existing review threads · <b class="hot">2</b> overlap your drafts · 1 resolved · <a class="threads-rest" href="#threads">4 threads don't overlap a draft</a>
+</span>
+</div>
 <section class="files" id="drafts" data-layout="unified" data-viewed="org/repo#7@head7">
 <div class="fv-head">
 <span>The diff this run reviewed, at <code>head7</code>

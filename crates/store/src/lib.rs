@@ -58,6 +58,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0031_procedure_check.sql"),
     include_str!("migrations/0032_run_hand_started.sql"),
     include_str!("migrations/0033_pr_asked_at.sql"),
+    include_str!("migrations/0034_pr_refs.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -67,7 +68,7 @@ const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 pub use dashboard::{
     DraftRow, DraftStatus, EndCursor, Ended, EndedRun, OnGithub, PendingReview, PostedDraft,
-    PrPage, ReviewRun, SentReview, ThreadChoice,
+    PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
@@ -555,9 +556,9 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
             "INSERT INTO prs (repo, number, title, url, author, head_sha, base_sha, is_draft,
                               review_requested, reviewer, profile, body, open,
                               github_updated_at, review_decision, merge_state, checks,
-                              asked_at, first_seen_at, updated_at)
+                              asked_at, head_ref, base_ref, commits, first_seen_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16,
-                     ?17, {NOW}, {NOW})
+                     ?17, ?18, ?19, ?20, {NOW}, {NOW})
              ON CONFLICT (repo, number) DO UPDATE SET
                  title = excluded.title, body = excluded.body, url = excluded.url,
                  author = excluded.author,
@@ -567,7 +568,8 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
                  github_updated_at = excluded.github_updated_at,
                  review_decision = excluded.review_decision,
                  merge_state = excluded.merge_state, checks = excluded.checks,
-                 asked_at = excluded.asked_at,
+                 asked_at = excluded.asked_at, head_ref = excluded.head_ref,
+                 base_ref = excluded.base_ref, commits = excluded.commits,
                  updated_at = excluded.updated_at"
         ),
         params![
@@ -587,7 +589,10 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
             snap.review_decision,
             snap.merge_state,
             snap.checks,
-            snap.asked_at
+            snap.asked_at,
+            snap.head_ref,
+            snap.base_ref,
+            snap.commits
         ],
     )?;
     tx.execute(
@@ -736,6 +741,9 @@ mod tests {
             requested_teams: vec![],
             request_events: vec![],
             asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
             reviews: vec![Review {
                 id: "r1".into(),
                 author: "bob".into(),
@@ -987,6 +995,76 @@ mod tests {
             ["carol", "Bob"]
         );
         assert!(store.head_reviewers(&snap.key, "h2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_prs_branches_and_commit_count_round_trip_and_clear() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = snapshot();
+        store.record(&snap, "me", "default", &[]).unwrap();
+        // Before the PR's next poll after the migration: all unknown.
+        let page = store.pr_page(&snap.key).unwrap().unwrap();
+        assert_eq!(
+            (page.head_ref, page.base_ref, page.commits),
+            (None, None, None)
+        );
+
+        snap.head_ref = Some("count-past-three".into());
+        snap.base_ref = Some("main".into());
+        snap.commits = Some(3);
+        snap.checks = Some("SUCCESS".into());
+        store.record(&snap, "me", "default", &[]).unwrap();
+        let page = store.pr_page(&snap.key).unwrap().unwrap();
+        assert_eq!(page.head_ref.as_deref(), Some("count-past-three"));
+        assert_eq!(page.base_ref.as_deref(), Some("main"));
+        assert_eq!(page.commits, Some(3));
+        assert_eq!(page.checks.as_deref(), Some("SUCCESS"));
+        assert!(page.review_requested);
+
+        // A poll where GitHub says nothing leaves nothing stale behind.
+        snap.head_ref = None;
+        snap.commits = None;
+        store.record(&snap, "me", "default", &[]).unwrap();
+        let page = store.pr_page(&snap.key).unwrap().unwrap();
+        assert_eq!((page.head_ref, page.commits), (None, None));
+    }
+
+    #[test]
+    fn reviewers_are_each_persons_latest_submitted_review_newest_first() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = snapshot();
+        let review = |id: &str, author: &str, state: ReviewState, at: &str, by_bot: bool| Review {
+            id: id.into(),
+            author: author.into(),
+            state,
+            body: String::new(),
+            submitted_at: format!("2026-01-0{at}T00:00:00Z"),
+            commit: None,
+            by_bot,
+        };
+        snap.reviews = vec![
+            review("r1", "carol", ReviewState::Approved, "1", false),
+            review("r2", "Bob", ReviewState::Commented, "2", false),
+            review("r3", "bob", ReviewState::ChangesRequested, "3", false),
+            review("r4", "erin", ReviewState::Pending, "4", false),
+            review("r5", "fred", ReviewState::Dismissed, "5", false),
+            review("r6", "renovate[bot]", ReviewState::Approved, "6", true),
+        ];
+        store.record(&snap, "me", "default", &[]).unwrap();
+        let reviewers: Vec<_> = store
+            .pr_reviewers(&snap.key)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.login, r.state))
+            .collect();
+        assert_eq!(
+            reviewers,
+            [
+                ("fred".to_owned(), "DISMISSED".to_owned()),
+                ("bob".to_owned(), "CHANGES_REQUESTED".to_owned()),
+                ("carol".to_owned(), "APPROVED".to_owned()),
+            ]
+        );
     }
 
     #[test]

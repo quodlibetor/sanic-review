@@ -11,6 +11,7 @@ use axum::{
 };
 use maud::{Markup, html};
 use sanic_core::{
+    clock::parse_rfc3339,
     config::Effort,
     pr::{PrKey, Thread, is_login},
     reviewers::REQUEST_CLEARED_NOTE,
@@ -18,7 +19,9 @@ use sanic_core::{
     state::PrState,
 };
 use sanic_runner::diff::DiffIndex;
-use sanic_store::{DraftRow, DraftStatus, OwedReview, Posted, PrPage, ReviewRun, ThreadChoice};
+use sanic_store::{
+    DraftRow, DraftStatus, OwedReview, Posted, PrPage, ReviewRun, Reviewer, ThreadChoice,
+};
 use serde::Deserialize;
 use tracing::info;
 
@@ -29,11 +32,12 @@ use crate::{
     hold,
     index::{self, Overview, archive_form, owed_now, owed_status},
     links, markdown, output,
-    page::{self, Kind, csrf_field, first_line, keycap, pr_ref, state_cell},
+    page::{self, Kind, csrf_field, first_line, keycap, state_cell},
     pr_href,
     strip::{self, Drift},
     submit,
     threads::{self, Existing},
+    transcript,
 };
 
 #[derive(Debug, Deserialize)]
@@ -58,44 +62,10 @@ pub async fn page(
     let key = path.key()?;
     let overview = Overview::load(&app).map_err(Error::pr(&key))?;
     let owed = overview.owed_review(&key);
-    let (pr, state, runs, shown, drafts, threads, posted) = {
-        let store = app.store();
-        let load = || -> color_eyre::Result<_> {
-            let Some(pr) = store.pr_page(&key)? else {
-                return Ok(None);
-            };
-            // As the lists have it, or else from the store: a PR outside
-            // the lists' recency window still has a state. A closed one
-            // has none.
-            let listed = owed
-                .map(|o| o.state)
-                .or_else(|| overview.mine.iter().find(|m| m.key == key).map(|m| m.state));
-            let state = match listed {
-                _ if !pr.open => None,
-                Some(state) => Some(state),
-                None => {
-                    let mine = is_login(&pr.author, &app.me);
-                    Some(store.pr_state(&key, &app.me, mine)?)
-                }
-            };
-            let runs = store.review_runs(&key)?;
-            let shown = match query.run {
-                Some(id) => runs.iter().find(|run| run.id == id),
-                None => runs.iter().find(|run| run.status == "succeeded"),
-            }
-            .cloned();
-            let drafts = match &shown {
-                Some(run) => store.draft_rows(run.id)?,
-                None => Vec::new(),
-            };
-            let (threads, posted) = threads::load(&store, &key, &app.me)?;
-            store.record_view(&key)?;
-            Ok(Some((pr, state, runs, shown, drafts, threads, posted)))
-        };
-        load()
+    let (pr, state, runs, shown, drafts, threads, posted, reviewers) =
+        load(&app, &key, &query, &overview)
             .map_err(Error::pr(&key))?
-            .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?
-    };
+            .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?;
     let diff = shown.as_ref().and_then(|run| read_diff(&app, run.id));
     let chat = chat::section(&app, &key, shown.as_ref().map(|run| run.id));
     // Revising needs the shown review's agent session.
@@ -133,18 +103,44 @@ pub async fn page(
     );
     let code = threads::Code::new(existing);
     let ask = |thread: &Thread| ask_the_agent(&pr.key, shown.as_ref(), thread);
+    // Under whichever tab is shown, after the drafts: threads are for once
+    // you've read them, and so is the chat.
+    let after = html! {
+        (threads::section(existing, &drafts, &code, ask))
+        @if let Some(chat) = &chat { (chat) }
+    };
+    let side = Side {
+        app: &app,
+        header: &header,
+        reviewers: &reviewers,
+    };
     let content = html! {
         (pr_header(&app, &header))
         @if let Some(run) = &shown {
-            (drafts_section(&app, &pr, run, &drafts, diff.as_ref(), (&threads, &posted), &views, &revise, drift.as_ref()))
-        } @else if runs.is_empty() {
-            p.dim { "No reviews yet." }
+            (review(&Review {
+                app: &app,
+                pr: &pr,
+                run,
+                drafts: &drafts,
+                diff: diff.as_ref(),
+                existing,
+                views: &views,
+                revise: &revise,
+                drift: drift.as_ref(),
+            }, &side, &after))
         } @else {
-            p.dim { "No review has finished yet, so there are no drafts." }
+            div.prcols {
+                div.prmain {
+                    @if runs.is_empty() {
+                        p.dim { "No reviews yet." }
+                    } @else {
+                        p.dim { "No review has finished yet, so there are no drafts." }
+                    }
+                    (after)
+                }
+                (side.sidebar(None))
+            }
         }
-        (threads::section(existing, &drafts, &code, ask))
-        // After the drafts: it's for once you've read them.
-        @if let Some(chat) = &chat { (chat) }
         (keys_foot())
     };
     Ok(page::layout_in(
@@ -154,6 +150,66 @@ pub async fn page(
         &[crumb(&pr.key)],
         &content,
     ))
+}
+
+/// What the page reads from the store: the PR, where it stands, its runs,
+/// the run shown and that run's drafts, the PR's threads and who has
+/// reviewed it. `None` if it isn't tracked. Opening the page marks it
+/// seen.
+type Loaded = (
+    PrPage,
+    Option<PrState>,
+    Vec<ReviewRun>,
+    Option<ReviewRun>,
+    Vec<DraftRow>,
+    Vec<Thread>,
+    Posted,
+    Vec<Reviewer>,
+);
+
+fn load(
+    app: &App,
+    key: &PrKey,
+    query: &PageQuery,
+    overview: &Overview,
+) -> color_eyre::Result<Option<Loaded>> {
+    let store = app.store();
+    let Some(pr) = store.pr_page(key)? else {
+        return Ok(None);
+    };
+    // As the lists have it, or else from the store: a PR outside the
+    // lists' recency window still has a state. A closed one has none.
+    let listed = overview.owed_review(key).map(|o| o.state).or_else(|| {
+        overview
+            .mine
+            .iter()
+            .find(|m| m.key == *key)
+            .map(|m| m.state)
+    });
+    let state = match listed {
+        _ if !pr.open => None,
+        Some(state) => Some(state),
+        None => {
+            let mine = is_login(&pr.author, &app.me);
+            Some(store.pr_state(key, &app.me, mine)?)
+        }
+    };
+    let runs = store.review_runs(key)?;
+    let shown = match query.run {
+        Some(id) => runs.iter().find(|run| run.id == id),
+        None => runs.iter().find(|run| run.status == "succeeded"),
+    }
+    .cloned();
+    let drafts = match &shown {
+        Some(run) => store.draft_rows(run.id)?,
+        None => Vec::new(),
+    };
+    let (threads, posted) = threads::load(&store, key, &app.me)?;
+    let reviewers = store.pr_reviewers(key)?;
+    store.record_view(key)?;
+    Ok(Some((
+        pr, state, runs, shown, drafts, threads, posted, reviewers,
+    )))
 }
 
 /// What the page offers to start, decided from this PR alone, whatever
@@ -200,9 +256,78 @@ struct Header<'a> {
     starts: bool,
 }
 
-/// The title; the PR's ref, author, run status and state, with its
-/// actions; then its description and runs, folded; then, if it has one,
-/// its `.claude` hold.
+/// An icon's inline stroke SVG: 16px grid, drawn in the text's colour.
+fn icon(class: &str, paths: &Markup) -> Markup {
+    html! {
+        svg class=(class) width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
+            fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+            stroke-linejoin="round" { (paths) }
+    }
+}
+
+/// The shape before a status's words, so it reads without its colour.
+#[derive(Clone, Copy)]
+enum Shape {
+    Check,
+    Spinner,
+    Ring,
+    Pause,
+    Dash,
+    Cross,
+}
+
+fn shape(shape: Shape) -> Markup {
+    let paths = html! {
+        @match shape {
+            Shape::Check => { circle cx="8" cy="8" r="6.5" {} path d="m5 8.2 2 2 4-4.4" {} }
+            Shape::Spinner => { circle.track cx="8" cy="8" r="6.5" {} path d="M8 1.5a6.5 6.5 0 0 1 6.5 6.5" {} }
+            Shape::Ring => { circle cx="8" cy="8" r="6.5" {} }
+            Shape::Pause => { circle cx="8" cy="8" r="6.5" {} path d="M6.3 5.5v5M9.7 5.5v5" {} }
+            Shape::Dash => { circle cx="8" cy="8" r="6.5" {} path d="M5 8h6" {} }
+            Shape::Cross => { circle cx="8" cy="8" r="6.5" {} path d="m5.7 5.7 4.6 4.6m0-4.6-4.6 4.6" {} }
+        }
+    };
+    icon(
+        if matches!(shape, Shape::Spinner) {
+            "shape spin"
+        } else {
+            "shape"
+        },
+        &paths,
+    )
+}
+
+/// The PR's checks in words, with the class that colours them; `None` for
+/// a state this page has no word for.
+fn ci_words(checks: &str) -> Option<(&'static str, &'static str)> {
+    match checks {
+        "SUCCESS" => Some(("CI passing", "ok")),
+        "PENDING" | "EXPECTED" => Some(("CI pending", "dim")),
+        "FAILURE" | "ERROR" => Some(("CI failing", "bad")),
+        _ => None,
+    }
+}
+
+/// The nth run of `runs`, newest first, counted from the oldest: "run 3 of
+/// 3".
+fn run_number(runs: &[ReviewRun], id: i64) -> usize {
+    runs.iter()
+        .position(|run| run.id == id)
+        .map_or(0, |i| runs.len() - i)
+}
+
+/// How long `run` took, if it started and finished.
+fn took(run: &ReviewRun) -> Option<String> {
+    let started = parse_rfc3339(run.started_at.as_deref()?)?;
+    let finished = parse_rfc3339(run.finished_at.as_deref()?)?;
+    let secs = finished.duration_since(started).ok()?.as_secs();
+    Some(transcript::elapsed(secs))
+}
+
+/// The title and its number, with a link to the PR on GitHub; what it is,
+/// who from, its branches, commits and checks; the status of its latest
+/// run; its `.claude` hold, if it has one; then its description and runs,
+/// folded.
 fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     let pr = h.pr;
     let hold = app.store().claude_hold(&pr.key).unwrap_or_else(|err| {
@@ -211,55 +336,48 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     });
     // `—` fills a column; in a sentence it says nothing.
     let state = h.state.filter(|state| !state.is_blank());
-    let status = h.owed.map(|o| owed_status(o, h.overview));
-    let starts = h.starts;
-    let ignorable = h.owed.filter(|o| h.overview.is_listed(&o.key));
-    let href = pr_href(&pr.key);
+    let (status, tone) = if !pr.open {
+        ("Closed", "quiet")
+    } else if pr.is_draft {
+        ("Draft", "quiet")
+    } else {
+        ("Open", "quiet")
+    };
+    let mut cells = vec![html! { span { "by " b { (pr.author) } } }];
+    if let (Some(head), Some(base)) = (&pr.head_ref, &pr.base_ref) {
+        cells.push(html! { span.mono { (head) " → " (base) } });
+    }
+    if let Some(n) = pr.commits {
+        cells.push(html! { span { (n) @if n == 1 { " commit" } @else { " commits" } } });
+    }
+    if let Some((words, class)) = pr.checks.as_deref().and_then(ci_words) {
+        cells.push(html! { span.(class) { (words) } });
+    }
+    if let Some(state) = state {
+        cells.push(state_cell(state));
+    }
     html! {
         div.prh {
-            h1 { (pr.title) }
-            div.meta {
-                (pr_ref(&pr.key)) span { " · " (pr.author) }
-                @if pr.is_draft { " · " span.dim { "draft" } }
-                @if !pr.open { " · " span.dim { "closed" } }
-                @if pr.archived { " · " span.dim { "archived" } }
-                @if let Some((label, class)) = &status {
-                    " · " span.chip.(class) {
-                        // The newest run, while it's going, can be watched.
-                        @if let Some(run) = h.runs.first().filter(|r| matches!(r.status.as_str(), "queued" | "running")) {
-                            a href=(output::href(&pr.key, run.id)) title="watch the agent's output" { (label) }
-                        } @else {
-                            (label)
-                        }
-                    }
+            div.title {
+                h1 { (pr.title) " " span.num { "#" (pr.key.number) } }
+                a.btn.ghbtn href=(pr.url) target="_blank" rel="noopener noreferrer" {
+                    "View on GitHub"
+                    (icon("ext", &html! { path d="M6 3H3v10h10v-3M9 2h5v5M14 2 7 9" {} }))
                 }
-                @if let Some(state) = state { " · " (state_cell(state)) }
-                span.sp #pr-actions
-                    data-review-now={ (href) "/review-now" }
-                    data-ignore=[ignorable.map(|_| format!("{href}/ignore"))]
-                    data-chat=[h.chat.then_some("#chat")] {
-                    @if h.revisable {
-                        @if let Some(run) = h.shown {
-                            a.btn href={ (href) "/runs/" (run.id) "/regenerate" } data-dialog
-                                title="Revise this review with the agent, from your instruction" {
-                                "Agent…"
-                            }
-                        }
-                    }
-                    @if starts {
-                        a.btn href={ (href) "/review-now" } data-dialog { "Review now" (keycap("r")) }
-                    }
-                    @if ignorable.is_some() {
-                        a.btn href={ (href) "/ignore" } { "Ignore by title" (keycap("i")) }
-                    }
-                    @if h.chat { a.btn href="#chat" { "Chat" (keycap("c")) } }
-                    (effort_form(app, pr))
-                    (archive_form(app, &pr.key, pr.archived, None))
+            }
+            div.meta {
+                span.stag.(tone) { (status) }
+                @if pr.archived { span.stag.done { "Archived" } }
+                @for (i, cell) in cells.iter().enumerate() {
+                    @if i > 0 { span.sep aria-hidden="true" { "·" } }
+                    (cell)
                 }
             }
             @if h.owed.is_some_and(index::request_cleared) {
                 p.note.dim { (REQUEST_CLEARED_NOTE) }
             }
+            (run_banner(h))
+            @if let Some(hold) = &hold { (hold::warning(&pr.key, hold)) }
             div.subnav {
                 @if !pr.body.trim().is_empty() {
                     details.description {
@@ -270,7 +388,118 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
                 @if !h.runs.is_empty() { (run_list(&pr.key, h.runs, h.shown)) }
             }
         }
-        @if let Some(hold) = &hold { (hold::warning(&pr.key, hold)) }
+    }
+}
+
+/// What a succeeded run's banner says: which run, when, on what commit,
+/// and how it went.
+fn ready_words(h: &Header<'_>, run: &ReviewRun, why: &Markup) -> Markup {
+    let n = run_number(h.runs, run.id);
+    let head = run.head_sha == h.pr.head_sha;
+    html! {
+        @if run.no_update.is_some() {
+            b { "Nothing new." }
+        } @else {
+            b { "Review ready." }
+        }
+        " Run " (n)
+        @if let Some(at) = &run.finished_at { " finished " (when(at)) }
+        " on " code { (short(&run.head_sha)) }
+        @if head { ", the current head" } @else { ", which the PR has moved past" }
+        @if let Some(effort) = run.effort { ", at " (effort.name()) " effort" }
+        @if let Some(took) = took(run) {
+            @if run.effort.is_some() { " in " } @else { ", in " } (took)
+        }
+        "." (why)
+    }
+}
+
+/// Where the PR's latest run stands, and what the page offers to do about
+/// it: chat with the agent, or start a review again.
+fn run_banner(h: &Header<'_>) -> Markup {
+    let pr = h.pr;
+    let href = pr_href(&pr.key);
+    let status = h.owed.map(|o| owed_status(o, h.overview));
+    // What stops the PR being reviewed again, which a finished run's words
+    // don't say: skipped, waiting, archived.
+    let why = status
+        .as_ref()
+        .filter(|(_, class)| *class == "dim")
+        .map(|(label, _)| label.as_str());
+    let why = html! { @if let Some(why) = why { " · " span.dim { (why) } } };
+    // The run's output, which while it's going can be watched.
+    let output = |run: &ReviewRun, words: &'static str| {
+        html! { a href=(output::href(&pr.key, run.id)) { (words) } }
+    };
+    let (tone, icon, body) = match h.runs.first() {
+        Some(run)
+            if run.status == "queued"
+                && status.as_ref().is_some_and(|(label, _)| label == "held") =>
+        {
+            (
+                "held",
+                Shape::Pause,
+                html! {
+                    b { "Held: manual reviews." }
+                    " This review starts when you ask for it."
+                },
+            )
+        }
+        Some(run) if run.status == "queued" => (
+            "run",
+            Shape::Ring,
+            html! {
+                b { "Review queued." } " Its drafts show here once it has run. "
+                (output(run, "Watch the output"))
+            },
+        ),
+        Some(run) if run.status == "running" => (
+            "run",
+            Shape::Spinner,
+            html! {
+                b { "Review running" }
+                @if let Some(at) = &run.started_at { " since " (when(at)) }
+                ". Its drafts show here once it finishes; reload to see them. "
+                (output(run, "Watch the output"))
+            },
+        ),
+        Some(run) if run.status == "succeeded" => {
+            ("ready", Shape::Check, ready_words(h, run, &why))
+        }
+        Some(run) if matches!(run.status.as_str(), "failed" | "crashed") => (
+            "fail",
+            Shape::Cross,
+            html! {
+                b { "Review " (run.status) "." }
+                @if let Some(error) = &run.error { " " (first_line(error)) }
+                " " (output(run, "Output")) (why)
+            },
+        ),
+        Some(run) => (
+            "idle",
+            Shape::Dash,
+            html! { b { "Latest run " (run.status) "." } " " (output(run, "Output")) },
+        ),
+        None => (
+            "idle",
+            Shape::Dash,
+            html! {
+                b { "Not reviewed yet." }
+                @if let Some((label, _)) = &status { " " span.dim { (label) } }
+            },
+        ),
+    };
+    html! {
+        div.runbanner.(tone) role="status" {
+            (shape(icon))
+            span.words { (body) }
+            @if h.chat {
+                a.btn.sm href="#chat" { "Chat with the agent" (keycap("c")) }
+            }
+            @if h.starts {
+                a.btn.sm href={ (href) "/review-now" } data-dialog { "Re-run" (keycap("r")) }
+            }
+        }
     }
 }
 
@@ -283,15 +512,10 @@ pub fn when(at: &str) -> Markup {
 
 fn run_list(key: &PrKey, runs: &[ReviewRun], shown: Option<&ReviewRun>) -> Markup {
     let href = pr_href(key);
-    // Runs come newest first; "run 3 of 3" counts from the oldest.
     let count = runs.len();
-    let number = |id: i64| {
-        runs.iter()
-            .position(|run| run.id == id)
-            .map_or(0, |i| count - i)
-    };
+    let number = |id: i64| run_number(runs, id);
     html! {
-        details.runs {
+        details.runs #runs {
             summary {
                 @if let Some(run) = shown {
                     "Run " (number(run.id)) " of " (count) " · "
@@ -459,18 +683,22 @@ impl Views {
         format!("{}?{run}view={}{layout}", pr_href(key), view.as_str())
     }
 
-    /// The two views, as tabs, with how many files the diff has.
-    fn tabs(&self, key: &PrKey, files: usize) -> Markup {
+    /// The two views, as tabs, with how many drafts the run has and how
+    /// many files the diff.
+    fn tabs(&self, key: &PrKey, drafts: usize, files: usize) -> Markup {
         html! {
-            nav.views #views {
-                @for (view, label) in [(View::Drafts, "Drafts"), (View::Files, "Files changed")] {
-                    a class=[(view == self.shown).then_some("cur")] href=(self.href(key, view))
-                        data-view=(view.as_str()) {
-                        (label)
-                        @if view == View::Files { " " span.cnt { (files) } }
+            nav.views #views role="tablist" {
+                @for (view, label, n) in [
+                    (View::Drafts, "Review", drafts),
+                    (View::Files, "Files changed", files),
+                ] {
+                    @let on = view == self.shown;
+                    a class=[on.then_some("cur")] href=(self.href(key, view))
+                        data-view=(view.as_str()) role="tab" aria-selected=(on) {
+                        (label) " " span.cnt { (n) }
                     }
                 }
-                (keycap("f"))
+                span aria-hidden="true" { (keycap("f")) }
             }
         }
     }
@@ -571,81 +799,37 @@ fn ask_the_agent(key: &PrKey, shown: Option<&ReviewRun>, thread: &Thread) -> Mar
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn drafts_section(
-    app: &App,
-    pr: &PrPage,
-    run: &ReviewRun,
-    drafts: &[DraftRow],
-    diff: Option<&DiffIndex>,
-    (threads, posted): (&[Thread], &Posted),
-    views: &Views,
-    revise: &Revise,
-    drift: Option<&Drift<'_>>,
-) -> Markup {
-    let existing = Existing {
-        key: &pr.key,
-        threads,
-        head: &run.head_sha,
-        run: Some(run.id),
-        pr_head: &pr.head_sha,
-        diff,
-        me: &app.me,
-        own_pr: is_login(&pr.author, &app.me),
-        posted,
-    };
-    let suggested = match run.suggested_verdict.as_deref() {
-        Some("comment") => Some("COMMENT"),
-        Some("request_changes") => Some("REQUEST_CHANGES"),
-        // GitHub refuses an approval of your own PR.
-        Some("approve") if !existing.own_pr => Some("APPROVE"),
-        _ => None,
-    };
-    // Approve is only labelled, never checked: picking it stays your own act.
-    let preselect = suggested.filter(|&s| s != "APPROVE").unwrap_or("COMMENT");
-    let preview = format!("{}/runs/{}/preview", pr_href(&pr.key), run.id);
-    let count = |status: &str| drafts.iter().filter(|d| d.status == status).count();
-    let acceptable = drafts.iter().filter(|d| acceptable(d)).count();
-    html! {
-        // The verdict and Preview stay in view over the drafts.
-        // A post, so picking Approve here is something only this page
-        // can do: see `submit::pick`.
-        form.rbar #review-bar method="post" action=(preview) {
-            (csrf_field(app))
-            span.tally {
-                b data-count="pending" { (count("pending")) } " pending · "
-                b.ok data-count="accepted" { (count("accepted")) } " accepted · "
-                b data-count="rejected" { (count("rejected")) } " rejected"
-                @if count("dismissed") > 0 {
-                    " · " b data-count="dismissed" { (count("dismissed")) } " dismissed by the agent"
-                }
-            }
-            (accept_all_button(acceptable))
-            span.sp {
-                span.seg {
-                    @for (value, label) in [
-                        ("COMMENT", "Comment"),
-                        ("REQUEST_CHANGES", "Request changes"),
-                        ("APPROVE", "Approve"),
-                    ] {
-                        label {
-                            input type="radio" name="event" value=(value)
-                                checked[value == preselect];
-                            (label)
-                            @if suggested == Some(value) {
-                                span.sugg title="The agent's suggestion." {
-                                    "suggested"
-                                }
-                            }
-                        }
-                    }
-                }
-                button.btn.go #preview type="submit" { "Preview the review" (keycap("p")) }
-            }
-        }
-        (accept_all_after_bar(app, &pr.key, run, drafts, views))
-        (strip::strip(drift, threads::summary(existing, drafts)))
-        @if let Some(n) = run.in_progress_comments.filter(|&n| n > 0) {
+/// What the Review and Files changed tabs draw from: the shown run, its
+/// drafts and the diff they're on.
+struct Review<'a> {
+    app: &'a App,
+    pr: &'a PrPage,
+    run: &'a ReviewRun,
+    drafts: &'a [DraftRow],
+    diff: Option<&'a DiffIndex>,
+    existing: Existing<'a>,
+    views: &'a Views,
+    revise: &'a Revise,
+    drift: Option<&'a Drift<'a>>,
+}
+
+/// What the page's sidebar draws from, besides the review itself.
+struct Side<'a> {
+    app: &'a App,
+    header: &'a Header<'a>,
+    reviewers: &'a [Reviewer],
+}
+
+/// The tabs, when the run has a diff, and under the one shown: for Review,
+/// the drafts beside the sidebar, with your review in it; for Files
+/// changed, the diff at full width under a compact bar. `after` follows
+/// the drafts or the files.
+fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
+    let key = &r.pr.key;
+    let notes = html! {
+        (accept_all_after_bar(r.app, key, r.run, r.drafts, r.views))
+        (strip::strip(r.drift, threads::summary(r.existing, r.drafts)))
+        @if let Some(n) = r.run.in_progress_comments.filter(|&n| n > 0) {
             p.seen {
                 "The agent saw " (n) " of your pending review "
                 @if n == 1 { "comment" } @else { "comments" }
@@ -653,35 +837,281 @@ fn drafts_section(
                 "yours to submit there."
             }
         }
-        // Where Revise lands: the new run, before it has drafts or a diff.
-        @if matches!(run.status.as_str(), "queued" | "running") {
-            div.banner {
-                "This run is " (run.status) ": its drafts show here once it finishes. "
-                "Reload to see them."
-            }
-        } @else if diff.is_none() {
-            div.banner { "This run's diff is gone, so drafts are shown without context." }
-        }
+    };
+    html! {
         // The files view needs the diff.
-        @if let Some(diff) = diff { (views.tabs(&pr.key, diff.files().len())) }
-        @match (views.shown, diff) {
+        @if let Some(diff) = r.diff { (r.views.tabs(key, r.drafts.len(), diff.files().len())) }
+        @match (r.views.shown, r.diff) {
             (View::Files, Some(diff)) => {
+                (review_form(r, true))
+                (notes)
                 (files::section(&files::Files {
-                    app,
-                    run,
+                    app: r.app,
+                    run: r.run,
                     diff,
-                    drafts,
-                    existing,
-                    layout: views.layout,
-                    layout_href: &|layout| views.href_with(&pr.key, View::Files, layout),
-                    expandable: views.expandable,
-                    revise,
+                    drafts: r.drafts,
+                    existing: r.existing,
+                    layout: r.views.layout,
+                    layout_href: &|layout| r.views.href_with(key, View::Files, layout),
+                    expandable: r.views.expandable,
+                    revise: r.revise,
                 }))
+                // The sidebar's actions, which have no room beside the diff.
+                details.prmore {
+                    summary { "PR actions" }
+                    (side.actions())
+                }
+                (after)
             }
             _ => {
-                section #drafts {
-                    @for draft in drafts { (draft_card(app, draft, diff, existing, revise)) }
+                div.prcols {
+                    div.prmain {
+                        (notes)
+                        // A run still going has no diff yet; the banner says so.
+                        @if r.diff.is_none() && !matches!(r.run.status.as_str(), "queued" | "running") {
+                            div.banner { "This run's diff is gone, so drafts are shown without context." }
+                        }
+                        section #drafts {
+                            @for draft in r.drafts {
+                                (draft_card(r.app, draft, r.diff, r.existing, r.revise))
+                            }
+                        }
+                        (after)
+                    }
+                    (side.sidebar(Some(r)))
                 }
+            }
+        }
+    }
+}
+
+/// The verdict the agent suggested for `run`, as GitHub names it, and the
+/// one the form starts on.
+fn verdicts(run: &ReviewRun, own_pr: bool) -> (Option<&'static str>, &'static str) {
+    let suggested = match run.suggested_verdict.as_deref() {
+        Some("comment") => Some("COMMENT"),
+        Some("request_changes") => Some("REQUEST_CHANGES"),
+        // GitHub refuses an approval of your own PR.
+        Some("approve") if !own_pr => Some("APPROVE"),
+        _ => None,
+    };
+    // Approve is only labelled, never checked: picking it stays your own act.
+    let preselect = suggested.filter(|&s| s != "APPROVE").unwrap_or("COMMENT");
+    (suggested, preselect)
+}
+
+/// The bar of how many drafts are decided: accepted, then rejected, of
+/// `total`. An image, whose label says it for those who can't see it.
+fn progress(accepted: usize, rejected: usize, total: usize, label: &str) -> Markup {
+    // Counts of drafts, far below what an f64 holds exactly.
+    #[allow(clippy::cast_precision_loss)]
+    let pct = |n: usize| {
+        if total == 0 {
+            0.0
+        } else {
+            n as f64 * 100.0 / total as f64
+        }
+    };
+    html! {
+        div.progress role="img" aria-label=(label) {
+            // Attributes, not `style`: the page's CSP has no inline styles.
+            svg width="100%" height="8" aria-hidden="true" {
+                rect.acc x="0" y="0" width={ (format!("{:.2}", pct(accepted))) "%" } height="8" {}
+                rect.rej x={ (format!("{:.2}", pct(accepted))) "%" } y="0"
+                    width={ (format!("{:.2}", pct(rejected))) "%" } height="8" {}
+            }
+        }
+    }
+}
+
+/// Your review: how far through the drafts you are, the verdict, and
+/// Preview, which is a post to the preview route: picking Approve is
+/// something only this page can do (see `submit::pick`), and nothing is
+/// posted until the preview is confirmed. `compact` is the one-line bar
+/// the files view keeps above its diff.
+fn review_form(r: &Review<'_>, compact: bool) -> Markup {
+    let (suggested, preselect) = verdicts(r.run, r.existing.own_pr);
+    let preview = format!("{}/runs/{}/preview", pr_href(&r.pr.key), r.run.id);
+    let count = |status: &str| r.drafts.iter().filter(|d| d.status == status).count();
+    let total = r.drafts.len();
+    let (pending, accepted, rejected, dismissed) = (
+        count("pending"),
+        count("accepted"),
+        count("rejected"),
+        count("dismissed"),
+    );
+    // Posted drafts were accepted; dismissed ones were set aside.
+    let posted = count("posted");
+    let acceptable = r.drafts.iter().filter(|d| acceptable(d)).count();
+    let label = {
+        let dismissed = (dismissed > 0).then(|| format!(", {dismissed} dismissed"));
+        format!(
+            "{accepted} accepted, {rejected} rejected, {pending} pending{}",
+            dismissed.unwrap_or_default()
+        )
+    };
+    html! {
+        form.yourreview.compact[compact] #review-bar method="post" action=(preview) {
+            (csrf_field(r.app))
+            @if !compact { h3 { "Your review" } }
+            div.decided {
+                span {
+                    b { span data-prog="decided" { (total - pending) } " of " span data-prog="total" { (total) } }
+                    " decided"
+                }
+                span.dim { span data-prog="left" { (pending) } " left" }
+            }
+            @if !compact { (progress(accepted + posted, rejected + dismissed, total, &label)) }
+            span.tally {
+                b data-count="pending" { (pending) } " pending · "
+                b.ok data-count="accepted" { (accepted) } " accepted · "
+                b data-count="rejected" { (rejected) } " rejected"
+                @if dismissed > 0 {
+                    " · " b data-count="dismissed" { (dismissed) } " dismissed by the agent"
+                }
+            }
+            (accept_all_button(acceptable))
+            fieldset.verdict {
+                legend.vh { "Review verdict" }
+                @for (value, label, about) in [
+                    ("COMMENT", "Comment", "Feedback without approval."),
+                    ("APPROVE", "Approve", "Feedback and approve merging."),
+                    ("REQUEST_CHANGES", "Request changes", "Feedback that must be addressed."),
+                ] {
+                    label.vcard {
+                        input type="radio" name="event" value=(value) checked[value == preselect];
+                        span {
+                            b { (label) }
+                            @if suggested == Some(value) {
+                                " " span.sugg title="The agent's suggestion." { "Agent suggests" }
+                            }
+                            @if !compact { br; span.dim.about { (about) } }
+                        }
+                    }
+                }
+            }
+            button.btn.primary #preview type="submit" { "Preview and submit" (keycap("p")) }
+            @if !compact {
+                p.nopost.dim { "Nothing is posted until you confirm the preview." }
+            }
+        }
+    }
+}
+
+impl Side<'_> {
+    /// Beside the drafts: your review, who has reviewed, the run, and what
+    /// else you can do with the PR. `review` is none while no run has
+    /// finished.
+    fn sidebar(&self, review: Option<&Review<'_>>) -> Markup {
+        let h = self.header;
+        html! {
+            aside.prside {
+                @if let Some(r) = review {
+                    section.sidesec { (review_form(r, false)) }
+                }
+                (self.reviewers())
+                @if let Some(run) = h.shown { (run_details(h, run)) }
+                section.sidesec { (self.actions()) }
+            }
+        }
+    }
+
+    /// Each person's latest review, and your own request, if there's one.
+    fn reviewers(&self) -> Markup {
+        let pr = self.header.pr;
+        let me = |login: &str| is_login(login, &self.app.me);
+        let asked = pr.review_requested && !self.reviewers.iter().any(|r| me(&r.login));
+        html! {
+            @if !self.reviewers.is_empty() || asked {
+                section.sidesec {
+                    h3 { "Reviewers" }
+                    ul.reviewers {
+                        @for r in self.reviewers {
+                            @let (words, class) = match r.state.as_str() {
+                                "APPROVED" => ("Approved", "ok"),
+                                "CHANGES_REQUESTED" => ("Changes requested", "bad"),
+                                "DISMISSED" => ("Dismissed", "dim"),
+                                _ => ("Commented", "dim"),
+                            };
+                            li {
+                                b { @if me(&r.login) { "you" } @else { (r.login) } }
+                                span.(class) { (words) }
+                            }
+                        }
+                        @if asked {
+                            li { b { "you" } span.held { "Requested" } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the keys `r`, `x`, `i` and `c` act on, which is this element,
+    /// and the buttons for the rest: revising, ignoring, effort, archiving.
+    fn actions(&self) -> Markup {
+        let h = self.header;
+        let pr = h.pr;
+        let href = pr_href(&pr.key);
+        let ignorable = h.owed.filter(|o| h.overview.is_listed(&o.key));
+        html! {
+            div.pract #pr-actions
+                data-review-now={ (href) "/review-now" }
+                data-ignore=[ignorable.map(|_| format!("{href}/ignore"))]
+                data-chat=[h.chat.then_some("#chat")] {
+                @if h.revisable {
+                    @if let Some(run) = h.shown {
+                        a.btn.sm href={ (href) "/runs/" (run.id) "/regenerate" } data-dialog
+                            title="Revise this review with the agent, from your instruction" {
+                            "Agent…"
+                        }
+                    }
+                }
+                @if ignorable.is_some() {
+                    a.btn.sm href={ (href) "/ignore" } { "Ignore by title" (keycap("i")) }
+                }
+                (effort_form(self.app, pr))
+                (archive_form(self.app, &pr.key, pr.archived, None))
+            }
+        }
+    }
+}
+
+/// The shown run: its commit, profile, effort and skills, how long it took,
+/// and the way to the runs and its output.
+fn run_details(h: &Header<'_>, run: &ReviewRun) -> Markup {
+    let pr = h.pr;
+    let skills = run
+        .procedure_check
+        .as_ref()
+        .map_or_default(|c| &c.report[..]);
+    html! {
+        section.sidesec {
+            h3 { "Run details" }
+            dl.rundl {
+                dt { "Commit" }
+                dd {
+                    code { (short(&run.head_sha)) }
+                    @if run.head_sha == pr.head_sha { " " span.ok { "head" } }
+                }
+                dt { "Profile" } dd { (run.profile) }
+                dt { "Effort" }
+                dd {
+                    @if let Some(effort) = run.effort { (effort.name()) } @else { "profile's" }
+                }
+                @if !skills.is_empty() {
+                    dt { "Skills" }
+                    dd {
+                        @for skill in skills {
+                            div { code { (skill.skill) } " " (skill.status.as_str()) }
+                        }
+                    }
+                }
+                @if let Some(took) = took(run) { dt { "Took" } dd { (took) } }
+            }
+            p.rundl-links {
+                a href="#runs" { "Run history (" (h.runs.len()) ")" }
+                " · " a href=(output::href(&pr.key, run.id)) { "Output" }
             }
         }
     }

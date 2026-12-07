@@ -235,6 +235,9 @@ fn snapshot(number: u32, author: &str, title: &str) -> PrSnapshot {
         requested_teams: vec![],
         request_events: vec![],
         asked_at: None,
+        head_ref: None,
+        base_ref: None,
+        commits: None,
         reviews: vec![],
         threads: vec![],
         files: None,
@@ -749,25 +752,25 @@ async fn a_suggested_approval_is_labelled_but_never_checked() {
     };
     approved(41, "dave");
     approved(42, "me");
-    let suggested = r#"<span class="sugg" title="The agent's suggestion.">suggested</span>"#;
+    let suggested = r#"<span class="sugg" title="The agent's suggestion.">Agent suggests</span>"#;
+    let radio = |page: &str, value: &str| {
+        let at = page
+            .find(&format!(
+                r#"<input type="radio" name="event" value="{value}""#
+            ))
+            .unwrap_or_else(|| panic!("no {value} radio: {page}"));
+        let card = &page[at..];
+        card[..card.find("</label>").unwrap()].to_owned()
+    };
 
     let theirs = f.get("/pr/org/repo/41").await.body;
-    let approve = format!(r#"<input type="radio" name="event" value="APPROVE">Approve{suggested}"#);
-    assert!(theirs.contains(&approve), "{theirs}");
-    assert!(
-        theirs.contains(r#"value="COMMENT" checked>Comment</label>"#),
-        "{theirs}"
-    );
+    assert!(radio(&theirs, "APPROVE").contains(suggested), "{theirs}");
+    assert!(!radio(&theirs, "APPROVE").contains("checked"), "{theirs}");
+    assert!(radio(&theirs, "COMMENT").contains("checked"), "{theirs}");
 
     let yours = f.get("/pr/org/repo/42").await.body;
-    assert!(
-        yours.contains(r#"value="COMMENT" checked>Comment</label>"#),
-        "{yours}"
-    );
-    assert!(
-        yours.contains(r#"value="APPROVE">Approve</label>"#),
-        "{yours}"
-    );
+    assert!(radio(&yours, "COMMENT").contains("checked"), "{yours}");
+    assert!(!radio(&yours, "APPROVE").contains("checked"), "{yours}");
     assert!(!yours.contains(suggested), "{yours}");
 }
 
@@ -2138,11 +2141,7 @@ async fn prs_by_skipped_authors_are_unlisted_but_their_pages_work() {
     assert!(page.body.contains("skipped: author"), "{}", page.body);
     // Its review is of its head, which `serve` won't queue again: there's
     // only revising it.
-    assert!(
-        !page.body.contains("data-dialog>Review now"),
-        "{}",
-        page.body
-    );
+    assert!(!page.body.contains("data-dialog>Re-run"), "{}", page.body);
     assert!(
         f.get("/pr/org/repo/7/review-now")
             .await
@@ -3791,7 +3790,7 @@ async fn the_run_list_says_what_each_revision_revises_and_how() {
     insta::assert_snapshot!("run_list", readable(&f, runs));
     // Where Revise lands, before the new run has drafts or a diff.
     let queued = f.get(&format!("/pr/org/repo/7?run={revision}")).await.body;
-    assert!(queued.contains("This run is queued"), "{queued}");
+    assert!(queued.contains("<b>Review queued.</b>"), "{queued}");
     assert!(!queued.contains("diff is gone"), "{queued}");
 
     // Its drafts say which of the first run's they revise.
@@ -5022,7 +5021,9 @@ async fn the_pr_page_links_each_view_keeping_the_run() {
     let tabs = &page.body[page.body.find(r#"<nav class="views""#).unwrap()..];
     let tabs = &tabs[..tabs.find("</nav>").unwrap()];
     assert!(
-        tabs.contains(r#"<a class="cur" href="/pr/org/repo/7?view=drafts" data-view="drafts">"#),
+        tabs.contains(
+            r#"<a class="cur" href="/pr/org/repo/7?view=drafts" data-view="drafts" role="tab" aria-selected="true">"#
+        ),
         "{tabs}"
     );
     assert!(
@@ -5038,7 +5039,7 @@ async fn the_pr_page_links_each_view_keeping_the_run() {
     let tabs = &tabs[..tabs.find("</nav>").unwrap()];
     assert!(
         tabs.contains(&format!(
-            r#"<a class="cur" href="/pr/org/repo/7?run={}&amp;view=files" data-view="files">"#,
+            r#"<a class="cur" href="/pr/org/repo/7?run={}&amp;view=files" data-view="files" role="tab" aria-selected="true">"#,
             f.run
         )),
         "{tabs}"
@@ -6632,7 +6633,7 @@ async fn review_now_starts_a_review_outside_the_recency_window() {
     );
     let page = f.get("/pr/org/repo/8").await.body;
     assert!(
-        page.contains(r#"href="/pr/org/repo/8/review-now" data-dialog>Review now"#),
+        page.contains(r#"href="/pr/org/repo/8/review-now" data-dialog>Re-run"#),
         "{page}"
     );
     let card = f.get("/pr/org/repo/8/review-now").await.body;
@@ -7635,7 +7636,7 @@ async fn runs_link_to_their_output() {
         )),
         "{index}"
     );
-    // The strip over a PR that's moved on, and its header's status.
+    // The strip over a PR that's moved on, and its header's banner.
     push_pr7(&f, "newer");
     let run = queue_pr7(&f, "newer");
     let strip = strip_of(&f, "/pr/org/repo/7").await;
@@ -7654,9 +7655,10 @@ async fn runs_link_to_their_output() {
         "{strip}"
     );
     let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("<b>Review running</b>"), "{page}");
     assert!(
         page.contains(&format!(
-            r#"<a href="/pr/org/repo/7/runs/{run}/output" title="watch the agent's output">"#
+            r#"<a href="/pr/org/repo/7/runs/{run}/output">Watch the output</a>"#
         )),
         "{page}"
     );
@@ -8230,13 +8232,317 @@ async fn accept_all_in_the_files_view_comes_back_to_it() {
 }
 
 #[tokio::test]
+async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() {
+    let f = fixture(false).await;
+    let pr = PrSnapshot {
+        head_ref: Some("count-past-three".into()),
+        base_ref: Some("main".into()),
+        commits: Some(3),
+        checks: Some("SUCCESS".into()),
+        ..fixture_prs().swap_remove(0)
+    };
+    f.store().record(&pr, "me", "default", &[]).unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(r#"<h1>Add the thing <span class="num">#7</span></h1>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            r#"<a class="btn ghbtn" href="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">View on GitHub"#
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<span class="stag quiet">Open</span>"#),
+        "{page}"
+    );
+    assert!(page.contains("<span>by <b>alice</b></span>"), "{page}");
+    assert!(
+        page.contains(r#"<span class="mono">count-past-three → main</span>"#),
+        "{page}"
+    );
+    assert!(page.contains("<span>3 commits</span>"), "{page}");
+    assert!(
+        page.contains(r#"<span class="ok">CI passing</span>"#),
+        "{page}"
+    );
+
+    for (checks, words) in [("PENDING", "CI pending"), ("FAILURE", "CI failing")] {
+        let pr = PrSnapshot {
+            checks: Some(checks.into()),
+            commits: Some(1),
+            ..pr.clone()
+        };
+        f.store().record(&pr, "me", "default", &[]).unwrap();
+        let page = f.get("/pr/org/repo/7").await.body;
+        assert!(page.contains(words), "{page}");
+        assert!(page.contains("<span>1 commit</span>"), "{page}");
+    }
+
+    // Branch names are untrusted text.
+    let pr = PrSnapshot {
+        head_ref: Some("<script>alert(1)</script>".into()),
+        ..pr
+    };
+    f.store().record(&pr, "me", "default", &[]).unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains("&lt;script&gt;alert(1)&lt;/script&gt; → main"),
+        "{page}"
+    );
+    assert!(!page.contains("<script>alert(1)"), "{page}");
+
+    // A PR not polled since the refs were stored has none to show.
+    let page = f.get("/pr/org/repo/8").await.body;
+    assert!(!page.contains(" → "), "{page}");
+    assert!(!page.contains("commit"), "{page}");
+    assert!(!page.contains("CI "), "{page}");
+    assert!(page.contains(r#"<span class="num">#8</span>"#), "{page}");
+}
+
+#[tokio::test]
+async fn the_banner_says_where_the_latest_run_stands() {
+    let f = fixture(false).await;
+    // Ready, on the head it reviewed; nothing to re-run.
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("<b>Review ready.</b> Run 1"), "{page}");
+    assert!(
+        page.contains("<code>head7</code>, the current head"),
+        "{page}"
+    );
+    assert!(
+        page.contains(r##"<a class="btn sm" href="#chat">Chat with the agent"##),
+        "{page}"
+    );
+    assert!(!page.contains("data-dialog>Re-run"), "{page}");
+
+    // Failed: its first error line and its output; Re-run is offered.
+    let page = f.get("/pr/org/repo/8").await.body;
+    assert!(
+        page.contains("<b>Review failed.</b> claude exited with 1 <a href="),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<a class="btn sm" href="/pr/org/repo/8/review-now" data-dialog>Re-run"#),
+        "{page}"
+    );
+    assert!(!page.contains("and more detail"), "{page}");
+
+    // Never reviewed.
+    let page = f.get("/pr/org/repo/10").await.body;
+    assert!(page.contains("<b>Not reviewed yet.</b>"), "{page}");
+
+    // Queued, then running, on a head the review has moved past.
+    push_pr7(&f, "newer");
+    let run = queue_pr7(&f, "newer");
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<div class="runbanner run""#), "{page}");
+    assert!(page.contains("<b>Review queued.</b>"), "{page}");
+    f.store().claim_run(run).unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("<b>Review running</b> since <time"), "{page}");
+
+    // Ready on an older head says the PR has moved on.
+    f.store().fail_run(run, "boom").unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<div class="runbanner fail""#), "{page}");
+    assert!(page.contains("<b>Review failed.</b> boom"), "{page}");
+}
+
+#[tokio::test]
+async fn the_banner_says_when_manual_reviews_hold_the_latest_run() {
+    let f = fixture(true).await;
+    push_pr7(&f, "newer");
+    queue_pr7(&f, "newer");
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<div class="runbanner held""#), "{page}");
+    assert!(page.contains("<b>Held: manual reviews.</b>"), "{page}");
+    // Re-run is the card, which asks; the page starts nothing.
+    assert!(
+        page.contains(r#"href="/pr/org/repo/7/review-now" data-dialog>Re-run"#),
+        "{page}"
+    );
+    assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_claude_hold_still_warns_and_re_run_only_opens_the_card() {
+    let f = fixture(false).await;
+    claude_hold(&f, 1);
+    let page = f.get("/pr/org/repo/8").await.body;
+    assert!(
+        page.contains("Held: this PR changes <code>.claude</code>"),
+        "{page}"
+    );
+    // The warning follows the banner, ahead of the description.
+    let banner = page.find(r#"<div class="runbanner"#).unwrap();
+    let hold = page.find(r#"<div class="claudehold""#).unwrap();
+    assert!(banner < hold && hold < page.find(r#"<div class="subnav""#).unwrap());
+    assert!(
+        page.contains(r#"<a class="btn sm" href="/pr/org/repo/8/review-now" data-dialog>Re-run"#),
+        "{page}"
+    );
+    // A link: nothing starts until the card is confirmed.
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    let card = f.get("/pr/org/repo/8/review-now").await.body;
+    assert!(
+        card.contains("Held: this PR changes <code>.claude</code>"),
+        "{card}"
+    );
+    assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_sidebar_counts_decided_drafts_and_keeps_the_verdict_unchosen_for_approve() {
+    let f = fixture(false).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(r#"<span data-prog="decided">0</span> of <span data-prog="total">3</span>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<span data-prog="left">3</span> left"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"aria-label="0 accepted, 0 rejected, 3 pending""#),
+        "{page}"
+    );
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[0]),
+        &[("status", "accepted")],
+    )
+    .await;
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[1]),
+        &[("status", "rejected")],
+    )
+    .await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(r#"<span data-prog="decided">2</span> of <span data-prog="total">3</span>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"aria-label="1 accepted, 1 rejected, 1 pending""#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<rect class="acc" x="0" y="0" width="33.33%""#),
+        "{page}"
+    );
+    // The agent asked for changes: that's the one checked and labelled.
+    let radio = |value: &str| {
+        let at = page
+            .find(&format!(
+                r#"<input type="radio" name="event" value="{value}""#
+            ))
+            .unwrap();
+        page[at..at + page[at..].find("</label>").unwrap()].to_owned()
+    };
+    assert!(radio("REQUEST_CHANGES").contains("checked"), "{page}");
+    assert!(
+        radio("REQUEST_CHANGES").contains("Agent suggests"),
+        "{page}"
+    );
+    assert!(!radio("COMMENT").contains("checked"), "{page}");
+    assert!(!radio("APPROVE").contains("checked"), "{page}");
+    // Nothing is posted from here: the form is the preview's.
+    assert!(
+        page.contains("Nothing is posted until you confirm the preview."),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<form class="yourreview" id="review-bar" method="post" action="/pr/org/repo/7/runs/1/preview">"#),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn reviewers_lists_each_persons_latest_review_and_your_request() {
+    let f = fixture(false).await;
+    let review = |id: &str, author: &str, state: ReviewState, at: &str, by_bot: bool| Review {
+        id: id.into(),
+        author: author.into(),
+        state,
+        body: String::new(),
+        submitted_at: format!("2026-09-0{at}T00:00:00Z"),
+        commit: Some("head7".into()),
+        by_bot,
+    };
+    let pr = PrSnapshot {
+        reviews: vec![
+            review("r1", "carol", ReviewState::Commented, "1", false),
+            review("r2", "carol", ReviewState::Approved, "2", false),
+            review("r3", "dave", ReviewState::ChangesRequested, "3", false),
+            review("r4", "renovate[bot]", ReviewState::Approved, "4", true),
+        ],
+        ..fixture_prs().swap_remove(0)
+    };
+    f.store().record(&pr, "me", "default", &[]).unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    let start = page.find("<h3>Reviewers</h3>").unwrap();
+    let list = &page[start..start + page[start..].find("</ul>").unwrap()];
+    assert_eq!(
+        list,
+        r#"<h3>Reviewers</h3><ul class="reviewers"><li><b>dave</b><span class="bad">Changes requested</span></li><li><b>carol</b><span class="ok">Approved</span></li><li><b>you</b><span class="held">Requested</span></li>"#
+    );
+    assert!(!page.contains("renovate"), "{page}");
+
+    // Nobody has, and nobody asked: no section.
+    let page = f.get("/pr/org/repo/9").await.body;
+    assert!(!page.contains("<h3>Reviewers</h3>"), "{page}");
+}
+
+#[tokio::test]
+async fn run_details_name_the_commit_profile_effort_and_the_way_to_the_runs() {
+    let f = fixture(false).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("<h3>Run details</h3>"), "{page}");
+    assert!(
+        page.contains(r#"<dt>Commit</dt><dd><code>head7</code> <span class="ok">head</span></dd>"#),
+        "{page}"
+    );
+    assert!(page.contains("<dt>Profile</dt><dd>default</dd>"), "{page}");
+    assert!(page.contains("<dt>Effort</dt><dd>profile's</dd>"), "{page}");
+    assert!(
+        page.contains(r##"<a href="#runs">Run history (1)</a>"##),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<details class="runs" id="runs">"#),
+        "{page}"
+    );
+    // Where the keys act, in the sidebar.
+    let actions = page.find(r#"<div class="pract" id="pr-actions""#).unwrap();
+    assert!(
+        actions > page.find(r#"<aside class="prside">"#).unwrap(),
+        "{page}"
+    );
+    assert!(page[actions..].contains("Ignore by title"), "{page}");
+
+    // Without a finished run there's no review form, but the sidebar stays.
+    let page = f.get("/pr/org/repo/8").await.body;
+    assert!(!page.contains(r#"id="review-bar""#), "{page}");
+    assert!(page.contains(r#"id="pr-actions""#), "{page}");
+}
+
+#[tokio::test]
 async fn accept_all_review_bar_and_result_line() {
     let f = fixture(false).await;
+    // The form Accept all submits, and the review bar with its button.
     let bar = |page: &str| {
-        let start = page.find(r#"<form class="rbar""#).unwrap();
-        let form = page.find(r#"id="accept-all-form""#).unwrap();
-        let end = form + page[form..].find("</form>").unwrap() + "</form>".len();
-        page[start..end].to_owned()
+        let cut = |from: &str| {
+            let start = page.find(from).unwrap();
+            let end = start + page[start..].find("</form>").unwrap() + "</form>".len();
+            page[start..end].to_owned()
+        };
+        format!(
+            "{}\n\n{}",
+            cut(r#"<form id="accept-all-form""#),
+            cut(r#"<form class="yourreview" id="review-bar""#)
+        )
     };
     let uri = format!("/pr/org/repo/7?run={}", f.run);
     let before = bar(&f.get(&uri).await.body);

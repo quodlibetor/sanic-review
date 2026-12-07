@@ -245,6 +245,9 @@ fn mine_prs(store: &mut Store, s: &mut Seeded) -> Result<()> {
 fn showcase(store: &mut Store, s: &mut Seeded) -> Result<()> {
     let pr = PrSnapshot {
         body: SHOWCASE_BODY.into(),
+        head_ref: Some("count-past-three".into()),
+        commits: Some(3),
+        checks: Some("SUCCESS".into()),
         ..snapshot(
             (SHOWCASE.1, SHOWCASE.2),
             "gotta-go-fast",
@@ -734,6 +737,9 @@ fn snapshot((name, number): (&str, u32), author: &str, title: &str, hours: u32) 
         requested_teams: vec![],
         request_events: vec![],
         asked_at: None,
+        head_ref: Some(branch(title)),
+        base_ref: Some("main".into()),
+        commits: Some(1 + number % 4),
         reviews: vec![],
         threads: vec![],
         files: None,
@@ -744,6 +750,17 @@ fn snapshot((name, number): (&str, u32), author: &str, title: &str, hours: u32) 
         in_progress: None,
         key,
     }
+}
+
+/// A branch name for a PR titled `title`: its first few words, as a slug.
+fn branch(title: &str) -> String {
+    let words: Vec<String> = title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(4)
+        .map(str::to_lowercase)
+        .collect();
+    words.join("-")
 }
 
 /// One of your own PRs.

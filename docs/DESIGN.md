@@ -1165,7 +1165,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, matched profile |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, matched profile, the head and base branch names and the commit count as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |
@@ -1475,17 +1475,50 @@ fonttools (run through `uv`, which only this task needs) to
   list out mid-reorder. Cancel is only here, not on index rows: a PR can
   have a queued review and a running regeneration at once, so a per-PR
   button wouldn't say which run it kills.
-- **PR page.** Drafts first. A header with the PR, its state and actions;
-  under it the description and the review runs folded away, the runs'
+- **PR page.** A header, tabs, and under them the drafts beside a sidebar.
+  The header has the title and its `#N`, with View on GitHub; a line of
+  the PR's state (Open, Draft or Closed, and Archived), `by <author>`,
+  `<head> → <base>`, its commit count, its checks (`CI passing`,
+  `CI pending`, `CI failing`) and where it stands for you. The branch
+  names, count and checks are as last polled (see Storage), and a piece
+  GitHub hasn't sent is left out, not guessed; branch names are text,
+  never links. Under it a status banner for the latest run, a shape
+  before its words: `Review ready.` (run N, when it finished, its commit
+  and whether that's still the PR's head, its effort if set, how long it
+  took, and a word for what stops another review, such as a skip); `Review
+  running` since it started, or `Review queued.`, linking its output;
+  `Held: manual reviews.`; the first line of a failed run's error with its
+  output; or `Not reviewed yet.` with the PR's status word. Its buttons:
+  Chat with the agent (`c`), when the PR has a chat, and Re-run (`r`),
+  when Review now would start a review. Re-run is the Review now link: it
+  opens the same confirm card, which goes through the `.claude` hold, and
+  starts nothing itself. A `.claude` hold's warning, unchanged, follows the
+  banner. Then the description and the review runs folded away, the runs'
   summary saying which one's drafts are shown ("Run 2 of 3", when it
-  finished and the commit it reviewed). The list numbers the runs the same
+  finished and the commit it reviewed). The list (`#runs`, which the
+  sidebar's Run history link opens) numbers the runs the same
   way, and a regeneration says which run it revises, linked, or for one
   draft, which draft of which run, and your instruction's first line,
   which opens to all of it. A run with no update says so in place of its
-  status, with its note's first line, which opens to all of it. Then a bar that stays in
-  view: the tally of accepted, pending and rejected drafts, the verdict
-  and Preview. Then the drafts of the latest run that succeeded (or of any
-  run you pick). Each comment draft shows the lines around its anchor from
+  status, with its note's first line, which opens to all of it. Then the
+  tabs, Review and Files changed (see Files changed), the shown one
+  underlined in the accent colour, with the run's draft and file counts;
+  they show only when the run has a diff. Under Review, the main column
+  and a sidebar, which stays in view while it fits the window. The sidebar
+  has, in order: Your review (how many drafts are decided, "D of T
+  decided" and how many are left, a bar of accepted and rejected, the
+  tally, Accept all, the verdict as three cards (Comment, Approve, Request
+  changes) with "Agent suggests" on the suggested one, Preview and submit,
+  and "Nothing is posted until you confirm the preview."); Reviewers (each
+  person's latest submitted review, newest first, bots left out, and
+  you as Requested while a request to you stands; none, no section);
+  Run details (the shown run's commit and whether it's the head, profile,
+  effort or "profile's", the skills its procedure check reported, how
+  long it took, a link to the run list and one to its output); and the
+  actions: Agent…, Ignore by title, the effort and Archive. They are in
+  `#pr-actions`, which `r`, `x`, `i` and `c` act on, as they did in the
+  header. The main column has then the drafts of the latest run that
+  succeeded (or of any run you pick). Each comment draft shows the lines around its anchor from
   the run's `pr.diff`; one that isn't on a line of the diff is flagged as
   going in the body, and one a regeneration kept links the draft it
   revises. Each draft's `path:line`, and each thread's on the reviewed
@@ -1497,16 +1530,19 @@ fonttools (run through `uv`, which only this task needs) to
   the file at the reviewed head, for new lines only; old ones get no
   link. A draft that isn't on a line of the diff links to its lines in
   the file at that head. When the run's agent was shown your pending
-  review on GitHub, a line under the bar says how many of its comments,
+  review on GitHub, a line over the drafts says how many of its comments,
   and that it's yours to submit there. A draft with a private note from the agent shows
   it under the draft, muted, dashed and labelled "Reviewer note (not
   posted)"; nothing in it goes in any request or the preview's review.
-- **Files changed.** Tabs over the drafts switch to a view of the whole
+- **Files changed.** The Review and Files changed tabs switch to a view of the whole
   diff the run reviewed, laid out as GitHub's Files changed tab, and back
   (`f`). The URL says which (`?view=files`), so it's linkable, and a page
   opened without one shows the view this browser last picked. It says
   which head the diff is at; the status strip over both views says when
-  the PR has moved on since. The
+  the PR has moved on since. It has no sidebar, so the diff has the width:
+  Your review is one line above it instead (progress, tally, Accept all,
+  the verdict and Preview, the same form and rules), which stays in view,
+  and the actions are in a folded "PR actions" under the files. The
   summary and the drafts that aren't on a line of the diff come first;
   every other draft is under the line it ends on, its lines marked, with
   the drafts view's card and controls, and each existing thread on the
@@ -1536,7 +1572,7 @@ fonttools (run through `uv`, which only this task needs) to
 - **Run output.** `/pr/<owner>/<name>/<n>/runs/<run>/output` shows what a
   run's agent did, for finished runs and live while one runs. It's linked
   from each run in the PR page's run list ("output"), the status strip's
-  queued and running head ("watch"), the PR page's status chip while its
+  queued and running head ("watch"), the PR page's banner while its
   latest run is queued or running, the queue's rows ("output") and the
   index's in flight rows, whose `queued` or `running` word links to it. A
   header gives the PR, "run N of M" as the run list numbers them, the run's
@@ -1698,8 +1734,8 @@ fonttools (run through `uv`, which only this task needs) to
   backwards between two run ends can make the later one sort before the
   cursor and be missed (never repeated), as there is no monotonic end
   sequence in the store.
-- **Status strip.** Under the bar, one line over either view of the
-  drafts says which head they're of and what's become of the PR's since,
+- **Status strip.** Over the drafts in the main column, and over the
+  files, one line says which head they're of and what's become of the PR's since,
   then sums up its existing review threads (see Existing threads). While
   the shown run's head is still the PR's, it's only the threads part, and
   with no threads either, there's no strip. Once the PR has moved on, it

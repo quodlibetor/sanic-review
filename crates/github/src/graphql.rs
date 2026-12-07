@@ -28,8 +28,9 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number title body url isDraft state headRefOid baseRefOid updatedAt
+      headRefName baseRefName
       reviewDecision mergeStateStatus
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
       author { login }
       reviewRequests(first: 100) {
         nodes {
@@ -707,6 +708,11 @@ struct RawPr {
     state: Option<String>,
     head_ref_oid: String,
     base_ref_oid: String,
+    // Always asked for; hand-written mocks may omit them.
+    #[serde(default)]
+    head_ref_name: Option<String>,
+    #[serde(default)]
+    base_ref_name: Option<String>,
     // Always sent by GitHub; hand-written mocks may omit it.
     #[serde(default)]
     updated_at: Option<String>,
@@ -903,7 +909,10 @@ struct RawReaction {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawCommits {
+    #[serde(default)]
+    total_count: Option<u32>,
     nodes: Vec<RawCommitNode>,
 }
 
@@ -1114,6 +1123,9 @@ impl RawPr {
             requested_teams,
             request_events,
             asked_at: None,
+            head_ref: self.head_ref_name,
+            base_ref: self.base_ref_name,
+            commits: self.commits.as_ref().and_then(|c| c.total_count),
             reviews,
             threads,
             files,
@@ -1183,6 +1195,47 @@ mod tests {
         let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
         assert!(logs.contains("reviews truncated to the newest 1"), "{logs}");
         assert!(logs.contains("url=https://github.com/o/r/pull/7"), "{logs}");
+    }
+
+    #[test]
+    fn branches_and_the_commit_count_are_read_when_sent_and_optional() {
+        let pr = |extra: serde_json::Value| {
+            let mut raw = json!({
+                "title": "t", "url": "u", "isDraft": false,
+                "headRefOid": "h", "baseRefOid": "b",
+                "reviewRequests": { "nodes": [] },
+                "reviews": { "nodes": [] },
+                "comments": { "nodes": [] },
+                "reviewThreads": { "nodes": [] }
+            });
+            raw.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let raw: RawPr = serde_json::from_value(raw).unwrap();
+            let key = PrKey {
+                repo: RepoName::parse("o/r").unwrap(),
+                number: 7,
+            };
+            raw.into_snapshot(key, "me", None)
+        };
+        let sent = pr(json!({
+            "headRefName": "count-past-three", "baseRefName": "main",
+            "commits": { "totalCount": 3, "nodes": [
+                { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+            ] }
+        }));
+        assert_eq!(sent.head_ref.as_deref(), Some("count-past-three"));
+        assert_eq!(sent.base_ref.as_deref(), Some("main"));
+        assert_eq!(sent.commits, Some(3));
+        assert_eq!(sent.checks.as_deref(), Some("SUCCESS"));
+
+        let bare = pr(json!({}));
+        assert_eq!(
+            (bare.head_ref, bare.base_ref, bare.commits),
+            (None, None, None)
+        );
+        let nodes_only = pr(json!({ "commits": { "nodes": [] } }));
+        assert_eq!(nodes_only.commits, None);
     }
 
     #[test]
