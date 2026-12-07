@@ -14,7 +14,7 @@ use sanic_core::{
     skip::Skip,
     start::{ReviewNow, Why},
 };
-use sanic_store::{OwedReview, PrPage, ReviewRun};
+use sanic_store::{LatestRun, OwedReview, PrPage, ReviewRun};
 use serde::Deserialize;
 use tracing::info;
 
@@ -23,7 +23,7 @@ use crate::{
     filter::IndexQuery,
     hold,
     index::{Overview, review_now as offered},
-    page::{self, Card, Kind, Tone, countdown, csrf_field, first_line, keycap, pr_ref},
+    page::{self, Card, Kind, Tone, countdown, first_line, keycap, pr_ref},
     pr::{crumb, short},
     pr_href, regenerate,
 };
@@ -65,7 +65,7 @@ pub async fn confirm(State(app): State<Shared>, Path(path): Path<PrPath>) -> Res
         @if now.starts() && owed.is_some_and(|o| o.held(&overview.manual)) { (held_by(hold)) }
     };
     let (heading, extra, cost, go) = match &now {
-        ReviewNow::Start(why) => start(&app, &pr, why, owed),
+        ReviewNow::Start(why) => start(&app, &pr, why, owed, hold.is_some()),
         ReviewNow::Coming(coming) => {
             let run = runs
                 .first()
@@ -157,9 +157,45 @@ fn note(text: &str) -> Markup {
     html! { p.note { (text) } }
 }
 
-/// Starting a review of `pr`, which you owe (`owed`), for `why`.
-fn start(app: &App, pr: &PrPage, why: &Why, owed: Option<&OwedReview>) -> Parts {
+/// What the page says once a review of `pr` is started with no card to
+/// show it: the part of the card that would otherwise be lost.
+fn started(pr: &PrPage, why: &Why, latest: Option<&LatestRun>) -> String {
+    let key = &pr.key;
+    match why {
+        Why::Failed => {
+            let how = latest.map_or_else(String::new, |run| {
+                let error = run.error.as_deref().map(first_line);
+                format!(
+                    " Its last run {}{}.",
+                    run.status,
+                    error.map_or_else(String::new, |error| format!(": {error}"))
+                )
+            });
+            format!("Started a review of {key}.{how}")
+        }
+        Why::Skipped(Skip::Reviewed { by, .. }) => format!(
+            "Started a review of {key}, already reviewed by {by}; it stays skipped for \
+             automatic reviews."
+        ),
+        Why::Skipped(skip) => format!(
+            "Started a review of {key}; it stays {}-skipped for automatic reviews.",
+            skip.label()
+        ),
+        Why::Held => format!("Started the held review of {key}."),
+        _ => format!("Started a review of {key}."),
+    }
+}
+
+/// Starting a review of `pr`, which you owe (`owed`), for `why`. With
+/// `claude_held` its card is always shown: the PR's own `.claude` would be
+/// loaded by the agent, and that is a question of security, not friction.
+fn start(app: &App, pr: &PrPage, why: &Why, owed: Option<&OwedReview>, claude_held: bool) -> Parts {
     let latest = owed.and_then(|o| o.latest_run.as_ref());
+    let direct = if claude_held {
+        None
+    } else {
+        page::direct(app, || started(pr, why, latest))
+    };
     // As `serve` queues it: see its `review_now`.
     let cost = if owed.is_some_and(OwedReview::behind) {
         RESUME
@@ -167,14 +203,20 @@ fn start(app: &App, pr: &PrPage, why: &Why, owed: Option<&OwedReview>) -> Parts 
         COST
     };
     let go = |label: &str| {
-        html! {
-            form #confirm method="post" action={ (pr_href(&pr.key)) "/review-now" } data-in-place {
-                (csrf_field(app))
-                // A dialog over the index sets it to `index`.
-                input type="hidden" name="next" value="pr";
-                button.btn.go type="submit" { (label) (keycap("y")) }
-            }
-        }
+        let fields = html! {
+            // A dialog over the index sets it to `index`.
+            input type="hidden" name="next" value="pr";
+            // Tells the post it was sent without the card, so it can refuse
+            // if a `.claude` hold has appeared since.
+            @if direct.is_some() { input type="hidden" name="direct" value="true"; }
+            button.btn.go type="submit" { (label) (keycap("y")) }
+        };
+        page::confirm_form(
+            app,
+            &format!("{}/review-now", pr_href(&pr.key)),
+            direct.as_deref(),
+            &fields,
+        )
     };
     let skipped = html! { (cost) " It stays skipped for automatic reviews." };
     match why {
@@ -334,6 +376,9 @@ pub struct ReviewNowForm {
     next: String,
     /// The index's URL, to go back to as it was.
     back: Option<String>,
+    /// Sent from a card that wasn't shown; see [`page::direct`].
+    #[serde(default)]
+    direct: bool,
 }
 
 /// Starts the review the card offered, decided again: the card may be
@@ -344,9 +389,17 @@ pub async fn start_now(
     Path(path): Path<PrPath>,
     Form(form): Form<ReviewNowForm>,
 ) -> Result<Redirect, Error> {
-    let (pr, now, _) = load(&app, &path)?;
+    let (pr, now, overview) = load(&app, &path)?;
     let url = pr.key.url();
+    let claude_held = overview
+        .owed_review(&pr.key)
+        .is_some_and(|o| o.claude_hold.is_some());
     let refused = match now {
+        // The card said nothing of a `.claude` hold that has come since.
+        ReviewNow::Start(_) if form.direct && claude_held => Some(format!(
+            "{url} has `.claude` changes the agent would load: open Review now on it to see \
+             the warning"
+        )),
         ReviewNow::Start(_) => None,
         ReviewNow::Coming(coming) => {
             Some(format!("a review of {url} is already {}", coming.as_str()))

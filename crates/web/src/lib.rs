@@ -80,6 +80,12 @@ pub trait Control: Send + Sync {
     /// [`Unloadable`] says why.
     fn set_manual_reviews(&self, on: bool) -> Result<Result<bool, Unloadable>>;
 
+    /// Turns `dashboard.confirm_local_actions` on or off in the config
+    /// file, as [`Control::set_manual_reviews`] does for its key; `serve`
+    /// picks it up by reloading. `false` if the file already says so. A
+    /// file that doesn't load is left alone, and [`Unloadable`] says why.
+    fn set_confirm_local_actions(&self, on: bool) -> Result<Result<bool, Unloadable>>;
+
     /// Refreshes `key` from GitHub now, ahead of anything else queued,
     /// rather than at the next reconcile; a rate limit's pause still holds
     /// it back. Asked after a post, so the dashboard shows what GitHub has.
@@ -149,6 +155,10 @@ pub struct Context {
     /// `runner.manual_reviews` and the profiles that override it: queued
     /// reviews they hold wait until you start one. Follows config reloads.
     pub manual_reviews: watch::Receiver<ManualReviews>,
+    /// `dashboard.confirm_local_actions`: whether the dashboard asks before
+    /// an action that changes only sanic-review's own state. Follows config
+    /// reloads.
+    pub confirm_local_actions: watch::Receiver<bool>,
     /// Where runs keep their files, under `runs/<id>/`.
     pub data_dir: PathBuf,
     /// `serve`'s config file, for the commands the dashboard shows.
@@ -172,6 +182,7 @@ pub struct Context {
 struct App {
     me: String,
     manual_reviews: watch::Receiver<ManualReviews>,
+    confirm_local_actions: watch::Receiver<bool>,
     data_dir: PathBuf,
     config_path: PathBuf,
     store: Mutex<Store>,
@@ -202,6 +213,12 @@ impl App {
         self.manual_reviews.borrow().clone()
     }
 
+    /// Whether the cards for actions that change only sanic-review's own
+    /// state ask first, as the config last loaded.
+    fn confirm_local_actions(&self) -> bool {
+        *self.confirm_local_actions.borrow()
+    }
+
     fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -227,6 +244,7 @@ impl Dashboard {
         let Context {
             me,
             manual_reviews,
+            confirm_local_actions,
             data_dir,
             config_path,
             store,
@@ -242,6 +260,7 @@ impl Dashboard {
             app: Arc::new(App {
                 me,
                 manual_reviews,
+                confirm_local_actions,
                 data_dir,
                 config_path,
                 store: Mutex::new(store),
@@ -317,6 +336,10 @@ impl Dashboard {
             .route(
                 "/settings/manual-reviews",
                 get(settings::confirm_manual_reviews).post(settings::set_manual_reviews),
+            )
+            .route(
+                "/settings/confirm-local-actions",
+                post(settings::set_confirm_local_actions),
             )
             .route("/drafts/{id}/edit", post(pr::edit_draft))
             .route("/drafts/{id}/status", post(pr::set_draft_status))

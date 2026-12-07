@@ -98,14 +98,29 @@
     moveTo(at < 0 ? 0 : at + delta);
   }
 
-  function say(text) {
+  // A sticky notice stays until the next key or click, rather than 4s: it
+  // carries what a skipped confirm card would have said.
+  function say(text, sticky) {
     notice.textContent = text;
     notice.hidden = false;
+    say.sticky = Boolean(sticky);
     clearTimeout(say.timer);
-    say.timer = setTimeout(function () {
-      notice.hidden = true;
-    }, 4000);
+    if (!sticky) {
+      say.timer = setTimeout(function () {
+        notice.hidden = true;
+      }, 4000);
+    }
   }
+  function dismissSticky(e) {
+    // onKey ignores these keys, so they mustn't hide a notice unread.
+    if (e.type === "keydown" && (e.repeat || Date.now() - shown < SETTLE_MS)) return;
+    if (say.sticky) {
+      say.sticky = false;
+      notice.hidden = true;
+    }
+  }
+  document.addEventListener("keydown", dismissSticky, true);
+  document.addEventListener("click", dismissSticky, true);
 
   function go(href) {
     if (href) window.location.href = href;
@@ -158,7 +173,71 @@
     });
   }
 
-  function openDialog(href) {
+  // A card marked data-direct (confirm_local_actions off) has its form posted
+  // here as the button would, token and Origin included; one at a time.
+  let acting = false;
+  const NOTICE_KEY = "sanic-notice";
+
+  function errorText(answer, status) {
+    const error = answer.querySelector("pre.error");
+    return error ? error.textContent : "status " + status;
+  }
+
+  function act(form, from) {
+    acting = true;
+    say("Working on it…");
+    send(
+      form,
+      new FormData(form),
+      function (resp, answer) {
+        acting = false;
+        if (!resp.ok) {
+          say(errorText(answer, resp.status), true);
+          return;
+        }
+        // A result, or a question asked again: shown as a card.
+        const card = answer.querySelector(".cf");
+        if (card) {
+          notice.hidden = true;
+          showCard(card);
+          opener = from;
+        } else {
+          say("Done; reload the page to see it.", true);
+        }
+      },
+      function (err) {
+        acting = false;
+        say("That failed (" + err.message + "); reload the page to see why.", true);
+      },
+      function () {
+        // Stored only on a redirect, so a failure leaves no false "done".
+        try {
+          if (form.dataset.notice) window.sessionStorage.setItem(NOTICE_KEY, form.dataset.notice);
+        } catch (err) {
+          // Without storage, the page is just as it is.
+        }
+      }
+    );
+  }
+
+  // A notice an action left for the page it went to, shown once.
+  try {
+    const saved = window.sessionStorage.getItem(NOTICE_KEY);
+    if (saved) {
+      window.sessionStorage.removeItem(NOTICE_KEY);
+      say(saved, true);
+    }
+  } catch (err) {
+    // No storage, no notice.
+  }
+
+  // `settled`: a key onKey has checked, or a click after the page settled.
+  // An unsettled click opens the card instead of acting.
+  function openDialog(href, settled) {
+    if (acting) {
+      say("Still working on the last one…");
+      return;
+    }
     const ask = ++asked;
     const from = document.activeElement;
     fetch(href, { credentials: "same-origin" })
@@ -173,6 +252,20 @@
           go(href);
           return;
         }
+        // Acts only on a card fetched here, and only if the page wasn't
+        // refocused meanwhile.
+        const form = card.querySelector("form#confirm");
+        if (
+          settled &&
+          !acting &&
+          Date.now() - shown >= SETTLE_MS &&
+          form &&
+          form.hasAttribute("data-direct")
+        ) {
+          toIndex(card);
+          act(form, from);
+          return;
+        }
         showCard(card);
         opener = from;
       })
@@ -181,9 +274,9 @@
       });
   }
 
-  function showCard(card) {
-    // Confirmed from the index, it comes back to the index, filtered as
-    // it is.
+  // Confirmed from the index, it comes back to the index, filtered as
+  // it is.
+  function toIndex(card) {
     const next = card.querySelector('input[name="next"]');
     if (next && page === "index") {
       next.value = "index";
@@ -193,6 +286,10 @@
       back.value = window.location.pathname + window.location.search;
       next.after(back);
     }
+  }
+
+  function showCard(card) {
+    toIndex(card);
     const popup = dialog.firstElementChild;
     popup.replaceChildren(document.importNode(card, true));
     homeLinks(popup);
@@ -209,7 +306,7 @@
 
   // Sends `form` itself so the page it leads to replaces this one in
   // history: a plain post would add it, and Back would land here.
-  function send(form, data, answered, failed) {
+  function send(form, data, answered, failed, landed) {
     fetch(form.action, {
       method: "POST",
       credentials: "same-origin",
@@ -217,6 +314,7 @@
     })
       .then(function (resp) {
         if (resp.redirected) {
+          if (landed) landed();
           follow(resp.url, form);
           return;
         }
@@ -479,7 +577,7 @@
       case "r": {
         const target = subject();
         const href = target && target.dataset.reviewNow;
-        if (href) openDialog(href);
+        if (href) openDialog(href, true);
         else say(RERUN_HINT);
         break;
       }
@@ -519,7 +617,7 @@
       }
       case "S":
         if (page !== "queue") return;
-        openDialog("/queue/clear-stale");
+        openDialog("/queue/clear-stale", true);
         break;
       case "X": {
         const panes = document.getElementById("panes");
@@ -539,7 +637,7 @@
         if (page === "queue") {
           const row = currentRow();
           if (!row) return;
-          openDialog(row.dataset.cancel);
+          openDialog(row.dataset.cancel, true);
           break;
         }
         const target = subject();
@@ -802,7 +900,7 @@
     const link = e.target.closest("a[data-dialog]");
     if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    openDialog(link.href);
+    openDialog(link.href, Date.now() - shown >= SETTLE_MS);
   });
   if (dialog) {
     dialog.addEventListener("submit", sendFromDialog);
@@ -878,6 +976,8 @@
   // not showing a spent card.
   window.addEventListener("pageshow", function (e) {
     if (e.persisted && dialogOpen()) closeDialog();
+    // Back to a page that was left in the middle of an action.
+    if (e.persisted) acting = false;
   });
   // Whether `form` was sent already; if not, it is now, and its buttons
   // stop taking presses.

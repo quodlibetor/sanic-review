@@ -33,17 +33,19 @@ pub enum Table {
     ReviewRequests,
     Runner,
     Tui,
+    Dashboard,
     Profile(String),
 }
 
 impl Table {
     /// The tables every config has, in the order the editor lists them.
-    pub const SECTIONS: [Self; 5] = [
+    pub const SECTIONS: [Self; 6] = [
         Self::Github,
         Self::Poll,
         Self::ReviewRequests,
         Self::Runner,
         Self::Tui,
+        Self::Dashboard,
     ];
 
     #[must_use]
@@ -54,6 +56,7 @@ impl Table {
             Self::ReviewRequests => schema::REVIEW_REQUESTS,
             Self::Runner => schema::RUNNER,
             Self::Tui => schema::TUI,
+            Self::Dashboard => schema::DASHBOARD,
             Self::Profile(_) => schema::PROFILE,
         }
     }
@@ -65,6 +68,7 @@ impl Table {
             Self::ReviewRequests => Some("review_requests"),
             Self::Runner => Some("runner"),
             Self::Tui => Some("tui"),
+            Self::Dashboard => Some("dashboard"),
             Self::Profile(_) => None,
         }
     }

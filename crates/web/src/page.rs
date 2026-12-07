@@ -122,7 +122,7 @@ pub fn layout_in(
                     }
                 }
                 main { (content) }
-                (help())
+                (help(app))
                 // Where a confirm card opens over the page; see `card`.
                 div #dialog .overlay hidden { div.popup.dialog role="dialog" aria-modal="true" {} }
                 div #notice hidden {}
@@ -186,14 +186,31 @@ pub fn keycap(k: &str) -> Markup {
     html! { span.k { (k) } }
 }
 
-fn help() -> Markup {
+/// What the help overlay says of a key. The ones that ask first, as
+/// `dashboard.confirm_local_actions` has them, say so only while it's on.
+fn key_help(app: &App, keys: &str, what: &'static str) -> String {
+    const ASKS: &str = " (asks first)";
+    let Some(plain) = what.strip_suffix(ASKS) else {
+        return what.to_owned();
+    };
+    if app.confirm_local_actions() {
+        what.to_owned()
+    } else if keys == "r" {
+        // A PR with `.claude` changes keeps its warning card.
+        format!("{plain} (asks first only for a PR with `.claude` changes)")
+    } else {
+        plain.to_owned()
+    }
+}
+
+fn help(app: &App) -> Markup {
     html! {
         div #help .overlay hidden {
             div.popup {
                 h2 { "Keys" }
                 table {
                     @for (keys, what) in KEYS {
-                        tr { th { kbd { (keys) } } td { (what) } }
+                        tr { th { kbd { (keys) } } td { (key_help(app, keys, what)) } }
                     }
                 }
                 p.dim {
@@ -201,6 +218,30 @@ fn help() -> Markup {
                     "On a confirm page y confirms and Esc or q cancels."
                 }
             }
+        }
+    }
+}
+
+/// What a confirm card's form says when it may be sent without the card:
+/// `Some(notice)`, `notice` being what the card said that the page should
+/// keep saying afterwards, when `dashboard.confirm_local_actions` is off.
+/// Only for actions that change nothing but sanic-review's own state.
+pub fn direct(app: &App, notice: impl FnOnce() -> String) -> Option<String> {
+    (!app.confirm_local_actions()).then(notice)
+}
+
+/// A confirm card's form: a POST of `action` with the CSRF token and
+/// `fields`. With `direct`, the page's script posts it itself when a click
+/// or key on the dashboard opened the card (never when the card is a page of
+/// its own), and shows `direct`'s text, if any, afterwards. Without the
+/// script, the card is its own page, which asks as ever.
+pub fn confirm_form(app: &App, action: &str, direct: Option<&str>, fields: &Markup) -> Markup {
+    html! {
+        form #confirm method="post" action=(action) data-in-place
+            data-direct[direct.is_some()]
+            data-notice=[direct.filter(|notice| !notice.is_empty())] {
+            (csrf_field(app))
+            (fields)
         }
     }
 }

@@ -62,6 +62,11 @@ struct FakeServe {
     window: Mutex<Option<watch::Sender<RecencyWindow>>>,
     /// Manual reviews, as `serve` publishes them once it reloads.
     manual: Mutex<Option<watch::Sender<ManualReviews>>>,
+    /// `dashboard.confirm_local_actions`, as `serve` publishes it once it
+    /// reloads.
+    confirm_local_actions: Mutex<Option<watch::Sender<bool>>>,
+    /// Each switch of it the dashboard asked for, in order.
+    confirm_switched: Mutex<Vec<bool>>,
     /// Why the config file doesn't load, if it doesn't.
     unloadable: Mutex<Option<String>>,
     /// The runs asked to be cancelled, in order.
@@ -86,6 +91,17 @@ impl Control for FakeServe {
         let manual = self.manual.lock().unwrap();
         Ok(Ok(manual.as_ref().is_some_and(|manual| {
             manual.send_if_modified(|was| std::mem::replace(&mut was.runner, on) != on)
+        })))
+    }
+
+    fn set_confirm_local_actions(&self, on: bool) -> color_eyre::Result<Result<bool, Unloadable>> {
+        if let Some(why) = &*self.unloadable.lock().unwrap() {
+            return Ok(Err(Unloadable(color_eyre::eyre::eyre!("{why}"))));
+        }
+        self.confirm_switched.lock().unwrap().push(on);
+        let confirm = self.confirm_local_actions.lock().unwrap();
+        Ok(Ok(confirm.as_ref().is_some_and(|confirm| {
+            confirm.send_if_modified(|was| std::mem::replace(was, on) != on)
         })))
     }
 
@@ -394,12 +410,15 @@ async fn fixture(manual_reviews: bool) -> Fixture {
     *serve.window.lock().unwrap() = Some(window);
     let (manual, manual_rx) = watch::channel(ManualReviews::runner(manual_reviews));
     *serve.manual.lock().unwrap() = Some(manual);
+    let (confirm, confirm_rx) = watch::channel(true);
+    *serve.confirm_local_actions.lock().unwrap() = Some(confirm);
     let clock = Arc::new(FixedClock::default());
     let mirror = Arc::new(FakeMirror::default());
     let (skips, skips_rx) = watch::channel(skip_rules());
     let dashboard = Dashboard::new(Context {
         me: "me".into(),
         manual_reviews: manual_rx,
+        confirm_local_actions: confirm_rx,
         data_dir: data.path().to_owned(),
         config_path: "/config/sanic review.toml".into(),
         store,
@@ -466,6 +485,13 @@ struct Reply {
 }
 
 impl Fixture {
+    /// What `serve` does on reloading a config with
+    /// `dashboard.confirm_local_actions` set to `confirm`.
+    fn confirm_local_actions(&self, confirm: bool) {
+        let sender = self.serve.confirm_local_actions.lock().unwrap();
+        sender.as_ref().unwrap().send_replace(confirm);
+    }
+
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.dashboard.app.store()
     }
@@ -6636,4 +6662,436 @@ async fn a_skipped_prs_card_says_what_holds_its_run() {
         card.contains(r#" · held by <a href="/settings">manual reviews</a>"#),
         "{card}"
     );
+}
+
+/// The confirm form of the card in `html`, as its opening tag.
+fn confirm_tag(html: &str) -> &str {
+    let card = card_of(html);
+    let start = card.find(r#"<form id="confirm""#).expect(card);
+    &card[start..=start + card[start..].find('>').unwrap()]
+}
+
+/// Records a `.claude` finding for the head of the fixture's PR at `i`.
+fn claude_hold(f: &Fixture, i: usize) {
+    let snap = fixture_prs().swap_remove(i);
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    f.store()
+        .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&found))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn review_now_with_local_actions_confirmed_or_not() {
+    let f = fixture(false).await;
+    let uri = "/pr/org/repo/8/review-now";
+    let ask = f.get(uri).await;
+    // Confirming, the card is as it ever was.
+    assert!(
+        !confirm_tag(&ask.body).contains("data-direct"),
+        "{}",
+        ask.body
+    );
+    assert!(!ask.body.contains(r#"name="direct""#), "{}", ask.body);
+
+    f.confirm_local_actions(false);
+    let ask = f.get(uri).await;
+    let tag = confirm_tag(&ask.body);
+    assert!(tag.contains("data-direct"), "{tag}");
+    assert!(tag.contains("org/repo#8"), "{tag}");
+    assert!(tag.contains("claude exited with 1"), "{tag}");
+    // The card is still there, for a browser without the script.
+    assert!(
+        ask.body.contains("<h1>Rerun this review?</h1>"),
+        "{}",
+        ask.body
+    );
+    assert_eq!(hidden_value(&ask.body, "direct"), "true");
+
+    for direct in [false, true] {
+        // Asking starts nothing, and the post starts it as ever.
+        f.confirm_local_actions(direct);
+        f.get(uri).await;
+        assert!(f.serve.started.lock().unwrap().is_empty());
+    }
+    f.confirm_local_actions(false);
+    let reply = f.post(uri, &[("direct", "true")]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(reply.headers[header::LOCATION], "/pr/org/repo/8");
+    f.confirm_local_actions(true);
+    let reply = f.post(uri, &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(*f.serve.started.lock().unwrap(), [key(8), key(8)]);
+}
+
+#[tokio::test]
+async fn review_now_notices_say_what_the_card_would_have_with_local_actions_off() {
+    let f = fixture(false).await;
+    f.confirm_local_actions(false);
+    // A draft PR stays skipped for automatic reviews.
+    let draft = f.get("/pr/org/repo/10/review-now").await.body;
+    let tag = confirm_tag(&draft);
+    assert!(tag.contains("data-direct"), "{tag}");
+    assert!(
+        tag.contains("stays draft-skipped for automatic reviews"),
+        "{tag}"
+    );
+}
+
+#[tokio::test]
+async fn review_now_with_a_claude_hold_always_asks_whatever_local_actions_say() {
+    let f = fixture(false).await;
+    claude_hold(&f, 1);
+    f.confirm_local_actions(false);
+    let uri = "/pr/org/repo/8/review-now";
+    let ask = f.get(uri).await.body;
+    assert!(
+        ask.contains("Held: this PR changes <code>.claude</code>"),
+        "{ask}"
+    );
+    assert!(ask.contains("<h1>Rerun this review?</h1>"), "{ask}");
+    assert!(!confirm_tag(&ask).contains("data-direct"), "{ask}");
+    assert!(!ask.contains(r#"name="direct""#), "{ask}");
+
+    // A post sent without the card, from a page drawn before the hold, is
+    // refused and starts nothing.
+    let reply = f.post(uri, &[("direct", "true")]).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert!(reply.body.contains("to see the warning"), "{}", reply.body);
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    // One from the card that warned is as it ever was.
+    let reply = f.post(uri, &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(*f.serve.started.lock().unwrap(), [key(8)]);
+}
+
+#[tokio::test]
+async fn review_now_info_and_revise_cards_are_never_direct_local_actions_off() {
+    let f = fixture(false).await;
+    f.confirm_local_actions(false);
+    // Yours, and so nothing to start.
+    let yours = f.get("/pr/org/repo/9/review-now").await.body;
+    assert!(yours.contains("Nothing to start"), "{yours}");
+    assert!(!yours.contains("data-direct"), "{yours}");
+    // Reviewed at its head: the instruction box is the step.
+    let revise = f.get("/pr/org/repo/7/review-now").await.body;
+    assert!(revise.contains("<textarea"), "{revise}");
+    assert!(!revise.contains("data-direct"), "{revise}");
+    // Already on its way.
+    push_pr7(&f, "newer");
+    queue_pr7(&f, "newer");
+    let coming = f.get("/pr/org/repo/7/review-now").await.body;
+    assert!(coming.contains("already"), "{coming}");
+    assert!(!coming.contains("data-direct"), "{coming}");
+}
+
+#[tokio::test]
+async fn cancelling_with_local_actions_confirmed_or_not() {
+    let f = fixture(false).await;
+    let (running, queued) = f.with_queue();
+    for (run, said) in [
+        (queued, "Took the review of org/repo#10 out of the queue."),
+        (
+            running,
+            "Stopped the review of org/repo#9; its drafts are lost.",
+        ),
+    ] {
+        f.confirm_local_actions(true);
+        let ask = f.get(&format!("/queue/{run}/cancel")).await.body;
+        assert!(!confirm_tag(&ask).contains("data-direct"), "{ask}");
+
+        f.confirm_local_actions(false);
+        let ask = f.get(&format!("/queue/{run}/cancel")).await.body;
+        let tag = confirm_tag(&ask);
+        assert!(tag.contains("data-direct"), "{tag}");
+        assert!(tag.contains(&format!(r#"data-notice="{said}""#)), "{tag}");
+        // Asking cancels nothing.
+        assert!(f.serve.cancelled.lock().unwrap().is_empty());
+    }
+    for (confirm, run) in [(true, queued), (false, running)] {
+        f.confirm_local_actions(confirm);
+        let reply = f.post(&format!("/queue/{run}/cancel"), &[]).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+        assert_eq!(reply.headers[header::LOCATION], "/queue");
+    }
+    assert_eq!(*f.serve.cancelled.lock().unwrap(), [queued, running]);
+}
+
+#[tokio::test]
+async fn archiving_is_direct_whatever_local_actions_say() {
+    let f = fixture(false).await;
+    for confirm in [true, false] {
+        f.confirm_local_actions(confirm);
+        let index = f.get("/").await.body;
+        assert!(
+            index
+                .contains(r#"<form class="archive" method="post" action="/pr/org/repo/8/archive""#),
+            "{index}"
+        );
+        let page = f.get("/pr/org/repo/8").await.body;
+        assert!(
+            page.contains(r#"<form class="archive" method="post" action="/pr/org/repo/8/archive""#),
+            "{page}"
+        );
+        // No card to skip: the post archives, and it posts back.
+        let reply = f
+            .post(
+                "/pr/org/repo/8/archive",
+                &[("archived", "true"), ("next", "index")],
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+        assert!(f.get("/?archived=true").await.body.contains("archived"));
+        f.post(
+            "/pr/org/repo/8/archive",
+            &[("archived", "false"), ("next", "index")],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn clear_stale_with_local_actions_off_is_direct_but_a_re_ask_is_not() {
+    let f = fixture(false).await;
+    f.with_queue();
+    f.store()
+        .remember_closed(&key(10), "2026-09-01T00:00:00Z")
+        .unwrap();
+    let ask = f.get("/queue/clear-stale").await.body;
+    assert!(ask.contains("Drop 1 queued review?"), "{ask}");
+    assert!(!confirm_tag(&ask).contains("data-direct"), "{ask}");
+
+    f.confirm_local_actions(false);
+    let ask = f.get("/queue/clear-stale").await.body;
+    assert!(confirm_tag(&ask).contains("data-direct"), "{ask}");
+    // A count that grew since is asked again, as a card to read.
+    let again = f.post("/queue/clear-stale", &[("stale", "0")]).await.body;
+    assert!(again.contains("Drop 1 queued review?"), "{again}");
+    assert!(!confirm_tag(&again).contains("data-direct"), "{again}");
+    assert_eq!(f.queued_ids().len(), 1);
+    // Posted as told, the result lists what went.
+    let done = f.post("/queue/clear-stale", &[("stale", "1")]).await.body;
+    assert!(done.contains("queued reviews of 1 PR"), "{done}");
+    assert!(done.contains("org/repo#10"), "{done}");
+    assert!(f.queued_ids().is_empty());
+}
+
+#[tokio::test]
+async fn direct_local_actions_keep_the_token_and_origin_checks() {
+    let f = fixture(false).await;
+    let (running, queued) = f.with_queue();
+    f.confirm_local_actions(false);
+    let token = f.token();
+    for uri in [
+        "/pr/org/repo/8/review-now".to_owned(),
+        format!("/queue/{queued}/cancel"),
+        "/queue/clear-stale".to_owned(),
+        "/settings/manual-reviews".to_owned(),
+        "/settings/confirm-local-actions".to_owned(),
+    ] {
+        // No token.
+        let reply = f
+            .send(form(&uri).body(encode(&[("direct", "true")])).unwrap())
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
+        // The right token, from another site.
+        let fields = [("direct", "true"), ("csrf", token.as_str())];
+        let cross = Request::post(&uri)
+            .header(header::HOST, HOST)
+            .header("sec-fetch-site", "cross-site")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        let reply = f.send(cross.body(encode(&fields)).unwrap()).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
+        // Opened from another site, the card is a link and nothing else.
+        let opened = Request::get(&uri)
+            .header(header::HOST, HOST)
+            .header("sec-fetch-site", "cross-site")
+            .header("sec-fetch-mode", "navigate")
+            .body(Body::empty())
+            .unwrap();
+        let reply = f.send(opened).await;
+        assert!(reply.body.contains("Another site sent you here"), "{uri}");
+        assert!(!reply.body.contains("<form"), "{uri}");
+    }
+    // Asking from the dashboard acts on nothing, whatever the setting.
+    for uri in [
+        "/pr/org/repo/8/review-now".to_owned(),
+        format!("/queue/{queued}/cancel"),
+        format!("/queue/{running}/cancel"),
+        "/queue/clear-stale".to_owned(),
+        "/settings/manual-reviews".to_owned(),
+    ] {
+        assert_eq!(f.get(&uri).await.status, StatusCode::OK, "{uri}");
+    }
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    assert!(f.serve.cancelled.lock().unwrap().is_empty());
+    assert!(f.serve.confirm_switched.lock().unwrap().is_empty());
+    assert_eq!(f.queued_ids(), [queued]);
+}
+
+/// Queues PR 7's review at `newer`, which manual reviews hold.
+fn hold_pr7(f: &Fixture) {
+    newer_head(f, 7);
+    queue_pr7(f, "newer");
+}
+
+#[tokio::test]
+async fn turning_manual_reviews_off_with_local_actions_off_posts_with_the_count() {
+    let f = fixture(true).await;
+    hold_pr7(&f);
+    // Confirming, it goes through the card.
+    let page = f.get("/settings").await.body;
+    assert!(
+        page.contains(r#"href="/settings/manual-reviews""#),
+        "{page}"
+    );
+    assert!(!page.contains("Turn off and start"), "{page}");
+
+    f.confirm_local_actions(false);
+    let page = f.get("/settings").await.body;
+    assert!(
+        !page.contains(r#"href="/settings/manual-reviews""#),
+        "{page}"
+    );
+    assert!(page.contains("Turn off and start 1 held review"), "{page}");
+    assert!(
+        page.contains(r#"action="/settings/manual-reviews""#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<input type="hidden" name="held" value="1">"#),
+        "{page}"
+    );
+
+    // More held than it said asks again, as a card.
+    let stale = f
+        .post(
+            "/settings/manual-reviews",
+            &[("on", "false"), ("held", "0")],
+        )
+        .await
+        .body;
+    assert!(
+        card_of(&stale).contains("1 held review will start. Continue?"),
+        "{stale}"
+    );
+    assert!(!confirm_tag(&stale).contains("data-direct"), "{stale}");
+    assert!(f.dashboard.app.manual_reviews().runner);
+
+    // As told, it turns them off, and the result says how many start.
+    let done = f
+        .post(
+            "/settings/manual-reviews",
+            &[("on", "false"), ("held", "1")],
+        )
+        .await
+        .body;
+    assert!(card_of(&done).contains("Manual reviews off"), "{done}");
+    assert!(
+        card_of(&done).contains("starts the 1 held review"),
+        "{done}"
+    );
+    assert!(!f.dashboard.app.manual_reviews().runner);
+}
+
+#[tokio::test]
+async fn the_local_actions_setting_switches_from_the_settings_page() {
+    let f = fixture(false).await;
+    let page = f.get("/settings").await.body;
+    assert!(
+        page.contains("Confirmations: <span class=\"held\">on</span>"),
+        "{page}"
+    );
+    assert!(page.contains("dashboard.confirm_local_actions"), "{page}");
+    assert!(
+        page.contains(r#"action="/settings/confirm-local-actions""#),
+        "{page}"
+    );
+    assert_eq!(
+        hidden_value(&page[page.find("Confirmations").unwrap()..], "on"),
+        "false"
+    );
+
+    let off = [("on", "false")];
+    let refused = f
+        .send(
+            form("/settings/confirm-local-actions")
+                .body(encode(&off))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(f.serve.confirm_switched.lock().unwrap().is_empty());
+
+    let done = f.post("/settings/confirm-local-actions", &off).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert!(
+        card_of(&done.body).contains("Confirmations off"),
+        "{}",
+        done.body
+    );
+    assert!(
+        card_of(&done.body).contains("applies once serve reloads"),
+        "{}",
+        done.body
+    );
+    assert_eq!(*f.serve.confirm_switched.lock().unwrap(), [false]);
+    assert!(!f.dashboard.app.confirm_local_actions());
+    let page = f.get("/settings").await.body;
+    assert!(page.contains("Confirmations: off"), "{page}");
+    assert_eq!(
+        hidden_value(&page[page.find("Confirmations").unwrap()..], "on"),
+        "true"
+    );
+
+    // Nothing but a post switches it.
+    let get = f.get("/settings/confirm-local-actions").await;
+    assert_eq!(get.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    *f.serve.unloadable.lock().unwrap() = Some("`poll.reconcile_secs` must be at least 1".into());
+    let refused = f
+        .post("/settings/confirm-local-actions", &[("on", "true")])
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(
+        refused.body.contains("config doesn't load"),
+        "{}",
+        refused.body
+    );
+    assert!(refused.body.contains("reconcile_secs"), "{}", refused.body);
+    assert!(!f.dashboard.app.confirm_local_actions());
+}
+
+#[tokio::test]
+async fn help_says_which_keys_ask_first_only_while_local_actions_are_confirmed() {
+    let f = fixture(false).await;
+    let on = f.get("/").await.body;
+    assert_eq!(on.matches("(asks first)").count(), 3, "{on}");
+    f.confirm_local_actions(false);
+    let off = f.get("/").await.body;
+    assert_eq!(off.matches("(asks first)").count(), 0, "{off}");
+    assert!(off.contains("asks first only for a PR with"), "{off}");
+}
+
+#[tokio::test]
+async fn submit_and_agent_cards_are_never_direct_local_actions_off() {
+    let f = fixture(false).await;
+    f.confirm_local_actions(false);
+    accept(&f, 0).await;
+    let agent = f
+        .get(&format!("/pr/org/repo/7/runs/{}/regenerate", f.run))
+        .await
+        .body;
+    assert!(agent.contains(r#"id="confirm""#), "{agent}");
+    assert!(!agent.contains("data-direct"), "{agent}");
+    let preview = f.get(&f.preview_uri("COMMENT")).await.body;
+    assert!(preview.contains("Post this review?"), "{preview}");
+    assert!(!preview.contains("data-direct"), "{preview}");
+
+    // The soft lock, while a newer head's review is on its way.
+    push_pr7(&f, "newer");
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    let lock = f.get(&f.preview_uri("COMMENT")).await.body;
+    assert!(lock.contains("anyway?"), "{lock}");
+    assert!(!lock.contains("data-direct"), "{lock}");
 }
