@@ -644,7 +644,7 @@ fn sign(class: &str) -> &'static str {
 }
 
 fn num(n: Option<u32>) -> String {
-    n.map(|n| n.to_string()).unwrap_or_default()
+    n.map_or_default(|n| n.to_string())
 }
 
 /// A hunk's lines as the split layout's rows, by index: context beside

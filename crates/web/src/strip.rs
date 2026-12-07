@@ -145,7 +145,7 @@ impl<'a> Drift<'a> {
         });
         // Unknown, it's held, as the worker would hold it.
         let author = match app.store().pr_summary(key) {
-            Ok(pr) => pr.map(|pr| pr.author).unwrap_or_default(),
+            Ok(pr) => pr.map_or_default(|pr| pr.author),
             Err(err) => {
                 tracing::warn!(url = %key.url(), "reading the PR's author failed: {err:?}");
                 String::new()
@@ -280,6 +280,5 @@ pub async fn poll(State(app): State<Shared>, Path(path): Path<RunPath>) -> Resul
         .as_ref()
         .zip(shown)
         .and_then(|(pr, shown)| Drift::new(&app, &overview, &key, &runs, shown, &pr.head_sha))
-        .map(|drift| drift.segment())
-        .unwrap_or_default())
+        .map_or_default(|drift| drift.segment()))
 }

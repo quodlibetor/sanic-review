@@ -3,13 +3,13 @@
 idiomatic_version_file_enable_tools = ["rust"]
 
 [tools]
-cargo-deny = "0.20.2"
-"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.146"
-"aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
-cargo-insta = "1.48.0"
-"aqua:axodotdev/cargo-dist" = "0.33.0"
+cargo-deny = "0.22.3"
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
+cargo-insta = "1.49.0"
+"aqua:axodotdev/cargo-dist" = "0.34.0"
 # VCS tests create real jj repos.
-jj = "0.45.1"
+jj = "0.48.0"
 
 [tasks.fmt]
 description = "Check formatting"
@@ -21,7 +21,7 @@ run = "cargo clippy --workspace --all-targets --locked -- -D warnings"
 
 [tasks.deny]
 description = "Check advisories, licenses, bans and sources"
-run = "cargo deny --locked check"
+run = "cargo deny --locked check -D unmatched-skip"
 
 [tasks.dist]
 description = "Check release.yml is what dist generates"

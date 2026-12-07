@@ -55,8 +55,7 @@ pub fn unset_keeping_comments(item: &mut Item, key: &str) -> bool {
     };
     let above = table
         .key(key)
-        .map(|k| up_to_last_line(raw(k.leaf_decor().prefix())).to_owned())
-        .unwrap_or_default();
+        .map_or_default(|k| up_to_last_line(raw(k.leaf_decor().prefix())).to_owned());
     table.remove(key);
     if !above.contains('#') {
         return true;

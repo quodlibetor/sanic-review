@@ -2669,6 +2669,9 @@ from the two groups below; each major gets its own.
 - Crates: the requirements in `[workspace.dependencies]`. A requirement is
   raised only when a release falls outside it; otherwise just `Cargo.lock`
   moves. Weekly lock file maintenance refreshes the transitive dependencies.
+  An update that adds a duplicate version, or unifies one that `deny.toml`
+  skips, fails `mise run deny` until someone edits `[bans] skip` on the
+  branch: Renovate doesn't touch `deny.toml`.
 - Actions in `check.yml`, keeping the `@<sha> # vX.Y.Z` form.
 - Tools in `mise.toml`.
 - The Rust toolchain in `rust-toolchain.toml`, in a PR of its own, since a
@@ -2781,7 +2784,10 @@ crates/
   clippy pedantic lints, and `unwrap_used` / `expect_used` denied outside
   tests.
 - `Cargo.lock` is committed. `cargo-deny` checks advisories, a license
-  allowlist, duplicate versions, and that crates come only from crates.io.
+  allowlist, and that crates come only from crates.io, and denies duplicate
+  versions. Duplicates that can't be unified yet go in `deny.toml`'s `[bans]
+  skip`, each with what forces it; `mise run deny` fails
+  on a skip that no longer matches, so the list can't outlive the reason.
 - The code is licensed `MIT OR Apache-2.0` (`LICENSE-MIT`,
   `LICENSE-APACHE`), set in `[workspace.package]` and inherited by every
   crate with `license.workspace = true`. cargo-deny's license allowlist

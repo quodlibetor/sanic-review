@@ -1886,12 +1886,11 @@ fn start_words(why: &Why, author: &str) -> (String, Vec<String>) {
 /// PR's entry among the reviews you owe, for the heads it names.
 fn render_confirm(frame: &mut Frame<'_>, pr: &PrKey, now: &ReviewNow, owed: Option<&OwedReview>) {
     let short = |sha: &str| sha.chars().take(8).collect::<String>();
-    let head = owed.map(|o| short(&o.head_sha)).unwrap_or_default();
+    let head = owed.map_or_default(|o| short(&o.head_sha));
     let author = owed.map_or("its author", |o| o.author.as_str());
     let reviewed = owed
         .and_then(|o| o.latest_run.as_ref())
-        .map(|run| short(&run.head_sha))
-        .unwrap_or_default();
+        .map_or_default(|run| short(&run.head_sha));
     // The popup doesn't wrap: each line fits its width.
     let (first, rest): (String, Vec<String>) = match now {
         ReviewNow::Start(why) => start_words(why, author),

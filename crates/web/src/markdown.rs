@@ -205,10 +205,7 @@ fn rendered(text: &str, cx: &Context) -> String {
         };
         let at = format!("{}{}{}\n", SLOT.0, slots.len(), SLOT.1);
         slots.push(markup.into_string());
-        ast.value = NodeValue::HtmlBlock(NodeHtmlBlock {
-            block_type: 0,
-            literal: at,
-        });
+        ast.value = NodeValue::HtmlBlock(NodeHtmlBlock::new(at));
     }
     let mut html = String::new();
     // Writing to a String doesn't fail.

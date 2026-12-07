@@ -525,7 +525,7 @@ impl Client {
             {
                 return Err(eyre!("GraphQL errors for {what}: {}", messages(&resp.errors)).into());
             }
-            let nodes = resp.data.map(|d| d.nodes).unwrap_or_default();
+            let nodes = resp.data.map_or_default(|d| d.nodes);
             for node in nodes.into_iter().flatten() {
                 let Some(comment) = snapshot
                     .threads
@@ -535,7 +535,7 @@ impl Client {
                 else {
                     continue;
                 };
-                let raw = node.reactions.map(|r| r.nodes).unwrap_or_default();
+                let raw = node.reactions.map_or_default(|r| r.nodes);
                 comment.reactions = latest_reactions(raw, &comment.created_at);
             }
         }
@@ -954,10 +954,7 @@ impl RawComment {
     fn into_comment(self, me: &str) -> Comment {
         let by_bot = is_bot(self.author.as_ref());
         let created_at = self.created_at;
-        let reactions = latest_reactions(
-            self.reactions.map(|r| r.nodes).unwrap_or_default(),
-            &created_at,
-        );
+        let reactions = latest_reactions(self.reactions.map_or_default(|r| r.nodes), &created_at);
         let reacted_at = reactions
             .iter()
             .find(|r| is_login(&r.login, me))
@@ -1031,8 +1028,7 @@ fn team_requests(requests: &Connection<RawReviewRequest>) -> Vec<TeamRef> {
 }
 
 fn request_events(raw: Option<Connection<RawRequestEvent>>, key: &PrKey) -> Vec<RequestEvent> {
-    raw.map(|c| c.into_nodes("review request events", key))
-        .unwrap_or_default()
+    raw.map_or_default(|c| c.into_nodes("review request events", key))
         .into_iter()
         .filter_map(RawRequestEvent::into_event)
         .collect()
