@@ -248,10 +248,7 @@ impl ConfigEditor {
             return Vec::new();
         };
         let table = self.current_table();
-        let teams = Tally(&self.answers)
-            .teams()
-            .map(<[_]>::to_vec)
-            .unwrap_or_default();
+        let teams = Tally(&self.answers).teams().map_or_default(<[_]>::to_vec);
         let showing = match &table {
             Table::Profile(name) => Showing::Profile(name),
             Table::ReviewRequests => Showing::ReviewRequests(&teams),
@@ -425,9 +422,7 @@ impl ConfigEditor {
     /// its entries check out, less what it lists.
     fn find_extras(&self, profile: String) -> Find {
         let listed = |name| {
-            Key::new(Table::Profile(profile.clone()), name)
-                .map(|k| items(&self.doc, &k))
-                .unwrap_or_default()
+            Key::new(Table::Profile(profile.clone()), name).map_or_default(|k| items(&self.doc, &k))
         };
         Find::Extras {
             entries: entries(&self.doc, &profile)

@@ -478,7 +478,7 @@ fn procedure_misses(
     else {
         return Vec::new();
     };
-    let report = check.as_ref().map(|c| c.report.clone()).unwrap_or_default();
+    let report = check.as_ref().map_or_default(|c| c.report.clone());
     let comments: Vec<_> = result.comments.iter().map(|c| c.comment.clone()).collect();
     let answer = check::Answer {
         report: &report,
@@ -559,8 +559,7 @@ async fn system_prompt(
             .wrap_err_with(|| format!("reading procedure {}", path.display()))?;
         let own = dir
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|n| n.to_string_lossy().into_owned());
         named.push((own, text.clone()));
         procedure.push((path.display().to_string(), text));
     }
@@ -687,7 +686,7 @@ impl ReviewRunner {
             return Ok(Reviewed::NoUpdate {
                 result,
                 carried: Vec::new(),
-                dismissed: basis.map(|b| b.dismissed).unwrap_or_default(),
+                dismissed: basis.map_or_default(|b| b.dismissed),
             });
         }
         let check = ProcedureCheck {

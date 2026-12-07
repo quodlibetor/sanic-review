@@ -453,8 +453,7 @@ impl Client {
         let nodes = data
             .repository
             .and_then(|r| r.pull_request)
-            .map(|pr| pr.reviews.nodes)
-            .unwrap_or_default();
+            .map_or_default(|pr| pr.reviews.nodes);
         Ok(nodes.into_iter().flatten().find_map(|node| {
             let same = node.state == state
                 && node.body == review.body
@@ -582,8 +581,7 @@ impl Client {
         let nodes = data
             .node
             .and_then(|n| n.comments)
-            .map(|c| c.nodes)
-            .unwrap_or_default();
+            .map_or_default(|c| c.nodes);
         Ok(nodes
             .into_iter()
             .flatten()

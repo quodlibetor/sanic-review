@@ -56,8 +56,8 @@ pub fn at(
                 };
                 @let sign = match class { "add" => "+", "del" => "-", _ => " " };
                 tr.(class).anchor[marked.contains(&i)] {
-                    td.num { (l.old.map(|n| n.to_string()).unwrap_or_default()) }
-                    td.num { (l.new.map(|n| n.to_string()).unwrap_or_default()) }
+                    td.num { (l.old.map_or_default(|n| n.to_string())) }
+                    td.num { (l.new.map_or_default(|n| n.to_string())) }
                     td.code { span.sign { (sign) } (l.text) }
                 }
                 @let ending = [(Side::Left, l.old), (Side::Right, l.new)]
@@ -138,8 +138,8 @@ pub fn from_hunk(hunk: &str, line: Option<u32>) -> Option<Markup> {
                 @let sign = match *class { "add" => "+", "del" => "-", _ => " " };
                 @let marked = line.is_some() && *at_new == line;
                 tr.(*class).anchor[marked] {
-                    td.num { (at_old.map(|n| n.to_string()).unwrap_or_default()) }
-                    td.num { (at_new.map(|n| n.to_string()).unwrap_or_default()) }
+                    td.num { (at_old.map_or_default(|n| n.to_string())) }
+                    td.num { (at_new.map_or_default(|n| n.to_string())) }
                     td.code { span.sign { (sign) } (text) }
                 }
             }

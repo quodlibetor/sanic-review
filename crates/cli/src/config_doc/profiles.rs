@@ -220,8 +220,7 @@ fn has_tables(doc: &DocumentMut, name: &str) -> bool {
 fn names(doc: &DocumentMut) -> Vec<String> {
     doc.get("profile")
         .and_then(Item::as_table_like)
-        .map(|p| p.iter().map(|(name, _)| name.to_owned()).collect())
-        .unwrap_or_default()
+        .map_or_default(|p| p.iter().map(|(name, _)| name.to_owned()).collect())
 }
 
 fn profiles_mut(doc: &mut DocumentMut) -> Result<&mut dyn TableLike> {

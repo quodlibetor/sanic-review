@@ -365,8 +365,7 @@ impl ConfigDoc {
         };
         let above = table
             .key(key.name)
-            .map(|k| comment_lines(k.leaf_decor().prefix()))
-            .unwrap_or_default();
+            .map_or_default(|k| comment_lines(k.leaf_decor().prefix()));
         let after = table
             .get(key.name)
             .and_then(Item::as_value)
@@ -388,8 +387,7 @@ impl ConfigDoc {
                 .doc
                 .get(&table.to_string())
                 .and_then(Item::as_table)
-                .map(|t| self.header_comments(t))
-                .unwrap_or_default();
+                .map_or_default(|t| self.header_comments(t));
         };
         let mut found = TableComments::default();
         let Some(profiles) = self.doc.get("profile") else {
@@ -722,14 +720,10 @@ impl ConfigDoc {
         for (n, value) in values.iter().enumerate() {
             let before = n
                 .checked_sub(1)
-                .map(|p| raw(values[p].decor().suffix()))
-                .unwrap_or_default();
+                .map_or_default(|p| raw(values[p].decor().suffix()));
             gaps.push(before + &raw(value.decor().prefix()));
         }
-        let end = values
-            .last()
-            .map(|v| raw(v.decor().suffix()))
-            .unwrap_or_default();
+        let end = values.last().map_or_default(|v| raw(v.decor().suffix()));
         gaps.push(end + list.trailing().as_str().unwrap_or_default());
         let split = |text: &str| -> (Option<String>, Vec<String>) {
             let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
@@ -779,8 +773,7 @@ impl ConfigDoc {
         self.doc
             .get("profile")
             .and_then(Item::as_table_like)
-            .map(|p| p.iter().map(|(name, _)| name.to_owned()).collect())
-            .unwrap_or_default()
+            .map_or_default(|p| p.iter().map(|(name, _)| name.to_owned()).collect())
     }
 
     #[must_use]

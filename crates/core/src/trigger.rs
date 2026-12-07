@@ -69,17 +69,15 @@ impl Trigger {
 pub fn detect(me: &str, known: Option<&Known>, snapshot: &PrSnapshot) -> Vec<Trigger> {
     let is_me = |login: &str| is_login(login, me);
     if snapshot.is_authored_by(me) {
-        return known
-            .map(|known| {
-                [
-                    feedback(known, snapshot, &is_me),
-                    approvals(known, snapshot, &is_me),
-                ]
-                .into_iter()
-                .flatten()
-                .collect()
-            })
-            .unwrap_or_default();
+        return known.map_or_default(|known| {
+            [
+                feedback(known, snapshot, &is_me),
+                approvals(known, snapshot, &is_me),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        });
     }
 
     let mut triggers = Vec::new();

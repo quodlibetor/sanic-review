@@ -725,8 +725,7 @@ impl ConfigEditor {
         let tally = Tally(&self.answers);
         let comments = key
             .as_ref()
-            .map(|key| self.doc.list_comments(key))
-            .unwrap_or_default();
+            .map_or_default(|key| self.doc.list_comments(key));
         out.push(FileLine {
             line: opening("repos = [", comments.opening.as_deref()),
             row: None,

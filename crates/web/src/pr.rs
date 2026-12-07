@@ -435,7 +435,7 @@ impl Views {
     /// The page for `view`, laid out as `layout` when that's the files
     /// view's split.
     fn href_with(&self, key: &PrKey, view: View, layout: Layout) -> String {
-        let run = self.run.map(|r| format!("run={r}&")).unwrap_or_default();
+        let run = self.run.map_or_default(|r| format!("run={r}&"));
         let layout = match (view, layout) {
             (View::Files, Layout::Split) => "&layout=split",
             (View::Files, Layout::Unified) if self.layout == Layout::Split => "&layout=unified",
@@ -1114,7 +1114,7 @@ pub fn line_link(draft: &DraftRow, at: links::At<'_>) -> Option<String> {
 /// `path:line`, or `path:start-line`, with the side when it's the old one.
 pub fn anchor(draft: &DraftRow) -> String {
     let path = draft.path.as_deref().unwrap_or("?");
-    let line = draft.line.map(|l| l.to_string()).unwrap_or_default();
+    let line = draft.line.map_or_default(|l| l.to_string());
     let lines = match draft.start_line {
         Some(start) if Some(start) != draft.line => format!("{start}-{line}"),
         _ => line,
@@ -1246,12 +1246,12 @@ fn decided(
                 Some(run) => Revise::new(run, &runs, store.session_run(run.id)?.is_some()),
                 None => Revise::default(),
             };
-            let head = run.map(|run| run.head_sha).unwrap_or_default();
+            let head = run.map_or_default(|run| run.head_sha);
             let page = store.pr_page(&key)?;
             let own_pr = page
                 .as_ref()
                 .is_some_and(|pr| is_login(&pr.author, &app.me));
-            let pr_head = page.map(|pr| pr.head_sha).unwrap_or_default();
+            let pr_head = page.map_or_default(|pr| pr.head_sha);
             let (threads, posted) = threads::load(&store, &key, &app.me)?;
             Ok((draft, threads, posted, head, pr_head, own_pr, revise))
         };

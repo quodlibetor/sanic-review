@@ -1000,8 +1000,7 @@ fn menu(editor: &ConfigEditor) -> Vec<String> {
         .typing
         .as_ref()
         .filter(|t| t.menu.is_open())
-        .map(|t| t.menu.options.clone())
-        .unwrap_or_default()
+        .map_or_default(|t| t.menu.options.clone())
 }
 
 #[test]
