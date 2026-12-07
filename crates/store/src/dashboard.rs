@@ -423,6 +423,47 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Accepts every pending draft of `run` that the agent hasn't flagged
+    /// obsolete, in one statement, and returns their ids. Each is accepted
+    /// as its own Accept button would: a comment is posted on its own, so
+    /// none gets a thread choice. Edits, notes and everything else about
+    /// a draft stay as they are, and drafts in any other status are left.
+    pub fn accept_pending(&self, run: i64) -> Result<Vec<i64>> {
+        let mut statement = self.conn.prepare(&format!(
+            "UPDATE drafts SET status = 'accepted', updated_at = {NOW}
+             WHERE run_id = ?1 AND status = 'pending' AND obsolete IS NULL
+             RETURNING id"
+        ))?;
+        let mut ids = statement
+            .query_map([run], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    /// Puts back to pending those of `ids` that are drafts of `run`, still
+    /// accepted, with no thread choice and not sent to GitHub, and returns
+    /// the ids it changed: the way back from [`Store::accept_pending`],
+    /// which can't reach a draft decided since, or posted. Edits stay.
+    pub fn unaccept(&self, run: i64, ids: &[i64]) -> Result<Vec<i64>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks = vec!["?"; ids.len()].join(", ");
+        let mut statement = self.conn.prepare(&format!(
+            "UPDATE drafts SET status = 'pending', updated_at = {NOW}
+             WHERE run_id = ?1 AND status = 'accepted' AND thread_choice IS NULL
+               AND posted_comment IS NULL AND id IN ({marks})
+             RETURNING id"
+        ))?;
+        let params = std::iter::once(run).chain(ids.iter().copied());
+        let mut changed = statement
+            .query_map(rusqlite::params_from_iter(params), |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        changed.sort_unstable();
+        Ok(changed)
+    }
+
     /// Clears the flag saying the agent thinks draft `id` obsolete, on
     /// one it didn't set aside as `dismissed`. `false` if it has none, or
     /// is posted.
@@ -936,6 +977,120 @@ mod tests {
         assert!(store.choose_thread(id, &reply).unwrap());
         store.mark_posted(&[id]).unwrap();
         assert!(!store.choose_thread(id, &reply).unwrap());
+    }
+
+    fn second_run(store: &mut Store) -> i64 {
+        let run = store
+            .queue_review(&ReviewRequest {
+                key: key(),
+                author: "alice".into(),
+                profile: "default".into(),
+                head_sha: "h2".into(),
+                base_sha: "b1".into(),
+                trigger: ReviewTrigger::Requested,
+            })
+            .unwrap()
+            .unwrap();
+        store.claim_run(run.id).unwrap();
+        store.finish_review(run.id, &result()).unwrap();
+        run.id
+    }
+
+    fn status(store: &Store, id: i64) -> String {
+        store.draft_row(id).unwrap().unwrap().status
+    }
+
+    #[test]
+    fn accept_pending_accepts_only_the_runs_pending_unflagged_drafts() {
+        let (mut store, run) = reviewed();
+        let other = second_run(&mut store);
+        let [summary, comment] = [0, 1].map(|i| store.draft_rows(run).unwrap()[i].id);
+        let elsewhere = store.draft_rows(other).unwrap()[1].id;
+        assert!(store.edit_draft(comment, "my wording").unwrap());
+
+        assert_eq!(store.accept_pending(run).unwrap(), [summary, comment]);
+        assert_eq!(status(&store, summary), "accepted");
+        let accepted = store.draft_row(comment).unwrap().unwrap();
+        assert_eq!(accepted.status, "accepted");
+        assert_eq!(accepted.edited_body.as_deref(), Some("my wording"));
+        assert_eq!(accepted.choice, None);
+        assert_eq!(status(&store, elsewhere), "pending");
+
+        // Nothing is pending now, and a rejected draft stays rejected.
+        assert!(store.accept_pending(run).unwrap().is_empty());
+        assert!(
+            store
+                .set_draft_status(comment, DraftStatus::Rejected)
+                .unwrap()
+        );
+        assert!(store.accept_pending(run).unwrap().is_empty());
+        assert_eq!(status(&store, comment), "rejected");
+    }
+
+    #[test]
+    fn accept_pending_leaves_a_draft_the_agent_flagged_obsolete() {
+        let (store, run) = reviewed();
+        let [summary, comment] = [0, 1].map(|i| store.draft_rows(run).unwrap()[i].id);
+        store
+            .conn
+            .execute(
+                "UPDATE drafts SET obsolete = 'fixed upstream' WHERE id = ?1",
+                [comment],
+            )
+            .unwrap();
+        assert_eq!(store.accept_pending(run).unwrap(), [summary]);
+        assert_eq!(status(&store, comment), "pending");
+    }
+
+    #[test]
+    fn unaccept_puts_back_only_what_accept_pending_could_have_accepted() {
+        let (mut store, run) = reviewed();
+        let other = second_run(&mut store);
+        let [summary, comment] = [0, 1].map(|i| store.draft_rows(run).unwrap()[i].id);
+        let elsewhere = store.draft_rows(other).unwrap()[1].id;
+        assert!(store.unaccept(run, &[]).unwrap().is_empty());
+        let ids = store.accept_pending(run).unwrap();
+        assert!(store.accept_pending(other).unwrap().contains(&elsewhere));
+
+        // Another run's draft is ignored; so is one given a thread choice.
+        let reply = ThreadChoice::Reply {
+            thread: "t1".into(),
+        };
+        let mut snap = snapshot();
+        snap.threads = vec![Thread {
+            id: "t1".into(),
+            path: Some("src/lib.rs".into()),
+            line: Some(4),
+            resolved: false,
+            diff_hunk: None,
+            place: Placement::default(),
+            comments: vec![],
+        }];
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(store.choose_thread(comment, &reply).unwrap());
+        assert_eq!(
+            store.unaccept(run, &[summary, comment, elsewhere]).unwrap(),
+            [summary]
+        );
+        assert_eq!(status(&store, elsewhere), "accepted");
+        assert_eq!(status(&store, comment), "accepted");
+
+        // A posted draft stays posted.
+        store.mark_posted(&[comment]).unwrap();
+        assert!(store.unaccept(run, &ids).unwrap().is_empty());
+        assert_eq!(status(&store, comment), "posted");
+    }
+
+    #[test]
+    fn unaccept_keeps_a_draft_that_is_on_its_way_to_github() {
+        let (mut store, run) = reviewed();
+        let comment = store.draft_rows(run).unwrap()[1].id;
+        store.accept_pending(run).unwrap();
+        store
+            .record_posted_comments(&[(comment, "PRRC_1".into())])
+            .unwrap();
+        assert!(store.unaccept(run, &[comment]).unwrap().is_empty());
+        assert_eq!(status(&store, comment), "accepted");
     }
 
     #[test]

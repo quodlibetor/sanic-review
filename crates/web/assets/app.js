@@ -556,6 +556,17 @@
         button.click();
         break;
       }
+      case "Y": {
+        // Accepts every pending draft, as the bar's button does.
+        if (page !== "pr") return;
+        const all = document.getElementById("accept-all");
+        if (!all || all.hidden) {
+          say("Y accepts every pending draft, when there are some");
+          return;
+        }
+        all.click();
+        break;
+      }
       case "a": {
         // Opens the selected draft's Revise box, ready for your note.
         const row = page === "pr" && currentRow();
@@ -1305,8 +1316,12 @@
 
   // The files view's files: each folds, and ticking one viewed folds it
   // and keeps it folded next time, for this PR at this head.
-  const files = page === "pr" && document.querySelector("#drafts.files");
-  if (files) {
+  // Run again after a swap that replaces `main`, which brings a new element.
+  const filesBound = new WeakSet();
+  function setupFiles() {
+    const files = page === "pr" && document.querySelector("#drafts.files");
+    if (!files || filesBound.has(files)) return;
+    filesBound.add(files);
     const viewedKey = "sanic-review.viewed:" + files.dataset.viewed;
     const viewed = new Set();
     try {
@@ -1361,6 +1376,8 @@
     const tree = files.querySelector(".tree");
     if (tree && window.matchMedia("(max-width: 1000px)").matches) tree.open = false;
   }
+  setupFiles();
+  document.body.addEventListener("htmx:afterSettle", setupFiles);
 
   // A click in the filter's sidebar sends it and leaves the keys with the
   // lists: nothing there keeps focus but the text box. A key's click, such
@@ -1430,6 +1447,15 @@
     document.querySelectorAll("#review-bar [data-count]").forEach(function (b) {
       b.textContent = document.querySelectorAll("#drafts .draft." + b.dataset.count).length;
     });
+    // Accept all leaves a draft the agent flags obsolete, so the count does.
+    const all = document.getElementById("accept-all");
+    if (all) {
+      const n = Array.from(document.querySelectorAll("#drafts .draft.pending")).filter(function (d) {
+        return !d.querySelector(".obsolete.flagged");
+      }).length;
+      all.querySelector("[data-accept-count]").textContent = n;
+      all.hidden = n === 0;
+    }
   }
 
   // A run's output, followed live: stay at the bottom while you were
