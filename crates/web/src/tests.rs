@@ -1665,7 +1665,7 @@ fn headings(index: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_sidebar_filters_the_lists_from_the_query() {
+async fn the_toolbar_filters_the_lists_from_the_query() {
     let f = fixture(false).await;
     let page = f.get("/?author=Alice&q=").await;
     assert_eq!(page.status, StatusCode::OK);
@@ -1701,19 +1701,43 @@ async fn the_sidebar_filters_the_lists_from_the_query() {
         index.contains(r#"name="author" value="alice" checked>"#),
         "{index}"
     );
-    assert!(index.contains(
-        r#"<span class="fcount" id="filter-n"><span class="fnum">1 in use</span><span class="fpicks">@Alice</span></span>"#
-    ));
-    // Folded over the lists, the heading says what's picked, in the
-    // sidebar's order, the words last.
+    // The chip says it as a sentence, and its × drops just that.
+    assert!(
+        index.contains(
+            r#"<span class="fchip" data-applies="owed">Author is @Alice<a class="fclear" data-facet="author" href="/" aria-label="Remove author filter">"#
+        ),
+        "{index}"
+    );
+    assert!(index.contains(r#"<a class="fclear" id="fclear-all" href="/">Clear filters</a>"#));
+    // The Author dropdown counts its picks.
+    let author = &index[index
+        .find(r#"<details class="fdd" id="fdd-author""#)
+        .unwrap()..];
+    let author = &author[..author.find("</summary>").unwrap()];
+    assert!(
+        author.contains(r#"aria-label="Author, 1 picked">Author<span class="fbadge">1</span>"#),
+        "{author}"
+    );
+    // In the toolbar's order, the words last.
     let picked = f
         .get("/?q=retry&state=unseen&reviewer=me&status=ready")
         .await
         .body;
-    assert!(
-        picked.contains(r#"<span class="fpicks">Ready, you, unseen review, “retry”</span>"#),
-        "{picked}"
-    );
+    let chips =
+        &picked[picked.find(r#"id="fchips""#).unwrap()..picked.find(r#"id="panes""#).unwrap()];
+    let at: Vec<_> = [
+        "Status is Ready",
+        "Reviewed by you",
+        "State is unseen review",
+        "Title or number has “retry”",
+    ]
+    .map(|sentence| {
+        chips
+            .find(sentence)
+            .unwrap_or_else(|| panic!("{sentence}: {chips}"))
+    })
+    .into();
+    assert!(at.is_sorted(), "{chips}");
     // PR 7's pending drafts are all of them.
     assert!(index.contains(r#"<b class="cnt">3</b> of <b>3</b> pending drafts"#));
 
@@ -1757,6 +1781,103 @@ async fn the_sidebar_filters_the_lists_from_the_query() {
         f.get("/?archived=maybe").await.status,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[tokio::test]
+async fn the_held_status_is_a_segment_between_needs_you_and_in_flight() {
+    let f = fixture(true).await;
+    {
+        let mut store = f.dashboard.app.store();
+        store
+            .record(&snapshot(13, "dave", "Held one"), "me", "default", &[])
+            .unwrap();
+        store
+            .queue_review(&ReviewRequest {
+                key: key(13),
+                author: "alice".into(),
+                profile: "default".into(),
+                head_sha: "head13".into(),
+                base_sha: "base".into(),
+                trigger: ReviewTrigger::Requested,
+            })
+            .unwrap();
+    }
+    let index = f.get("/").await.body;
+    let seg = &index[index.find(r#"id="fstatus""#).unwrap()..];
+    let seg = &seg[..seg.find(r#"<label class="fsearch">"#).unwrap()];
+    let at = |words: &str| {
+        seg.find(&format!(r#"<span class="fv">{words}</span>"#))
+            .unwrap_or_else(|| panic!("{words}: {seg}"))
+    };
+    assert!(at("Needs you") < at("Held"), "{seg}");
+    let held = &seg[at("Held")..];
+    assert!(
+        held.starts_with(
+            r#"<span class="fv">Held</span><span class="fn" data-side="all">1</span>"#
+        ),
+        "{held}"
+    );
+    // Picked, it's a chip, and the segment is on.
+    let picked = f.get("/?status=needs-you&status=held").await.body;
+    assert!(picked.contains("Status is Needs you or Held<a"), "{picked}");
+    assert!(picked.contains(r#"<label class="fsegv on""#), "{picked}");
+}
+
+#[tokio::test]
+async fn the_window_chip_names_the_window_and_posts_a_pick() {
+    let f = fixture(false).await;
+    let index = f.get("/?author=bob&archived=true").await.body;
+    let chips = &index[index.find(r#"id="fchips""#).unwrap()..index.find(r#"id="panes""#).unwrap()];
+    assert!(
+        chips.contains(r#"<summary id="fwindow-open">Updated in the last 14 days</summary>"#),
+        "{chips}"
+    );
+    // The configured window leads, the one in force is marked, and a
+    // fixed window that is the configured one isn't offered twice.
+    assert!(chips.contains(
+        r#"<div class="fwin" aria-current="true"><form class="window" method="post" action="/window" data-in-place>"#
+    ));
+    for words in [
+        "14 days (default)",
+        "Last month",
+        "Last 6 months",
+        "All time",
+    ] {
+        assert!(chips.contains(&format!(">{words}</button>")), "{chips}");
+    }
+    assert_eq!(chips.matches(r#"aria-current="true""#).count(), 1);
+    let token = f.token();
+    assert!(chips.contains(&format!(
+        r#"<input type="hidden" name="csrf" value="{token}"><input type="hidden" name="back" value="/?archived=true&amp;author=bob"><input type="hidden" name="window" value="30">"#
+    )));
+
+    // Picked, it's the window in force.
+    f.post("/window", &[("window", "all")]).await;
+    let index = f.get("/").await.body;
+    assert!(index.contains(r#"<summary id="fwindow-open">Updated any time</summary>"#));
+    f.post("/window", &[("window", "30")]).await;
+    let index = f.get("/").await.body;
+    assert!(index.contains(">Updated in the last 30 days</summary>"));
+    let chips = &index[index.find(r#"id="fchips""#).unwrap()..];
+    let now = &chips[chips.find(r#"aria-current="true""#).unwrap()..];
+    assert!(now[..300].contains(r#"name="window" value="30""#));
+}
+
+#[tokio::test]
+async fn the_chips_sit_beside_the_filter_form_and_every_refreshed_id_is_once() {
+    let f = fixture(false).await;
+    for uri in ["/", "/?repo=org/repo&status=needs-you&q=retry"] {
+        let index = f.get(uri).await.body;
+        let form = &index[index.find(r#"id="filter""#).unwrap()..];
+        let form = &form[..form.find("</form>").unwrap()];
+        // A form in a form is dropped by the parser, so the chips' mustn't be in it.
+        assert!(!form.contains("<form"), "{form}");
+        assert!(!form.contains(r#"id="fchips""#), "{form}");
+        for id in crate::filter::REFRESHED.split(',') {
+            let attr = format!(r#"id="{}""#, id.trim_start_matches('#'));
+            assert_eq!(index.matches(&attr).count(), 1, "{uri}: {attr}");
+        }
+    }
 }
 
 #[tokio::test]

@@ -452,115 +452,213 @@ main:has(> #panes) {
   max-width: 80rem;
 }
 
-/* The filter's sidebar, beside the lists; on a narrower window it's over
-   them, and folds. */
-main:has(> #filter) {
-  max-width: 94rem;
-  display: grid;
-  grid-template-columns: 13.5rem minmax(0, 1fr);
-  gap: 0 1.6rem;
-  align-items: start;
+/* The filter's toolbar over the lists: status segments, the search and
+   the dropdowns on a row, and under it what's picked, as chips. */
+.ftoolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-10) 0 var(--space-4);
+  font-size: var(--text-lg);
 }
 
-.fside {
-  position: sticky;
-  top: 0.5rem;
-  max-height: calc(100vh - 1rem);
-  overflow-y: auto;
-  margin-top: var(--space-11);
-  font-size: var(--text-md);
+.fbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
 }
 
-#filter-fold > summary {
-  list-style: none;
-  padding-bottom: var(--space-5);
-  border-bottom: 2px solid var(--line);
-}
-
-#filter-fold > summary::-webkit-details-marker {
-  display: none;
-}
-
-.fside .fsh {
-  font-weight: 700;
-  font-size: var(--text-2xl);
-}
-
-.fside .fcount {
-  font-size: var(--text-sm);
-  color: var(--accent);
-}
-
-/* Beside the lists the ticks show what's picked, so the heading only
-   counts; over them, it says what, since it folds away. */
-.fside .fpicks,
-.fside .ftoggle {
-  display: none;
-}
-
-.fsbody {
-  padding-top: var(--space-8);
-}
-
-#fq {
-  width: 100%;
-  box-sizing: border-box;
-  font: inherit;
-  font-size: var(--text-md);
-  padding: var(--space-3) var(--space-7);
+.fseg {
+  display: inline-flex;
+  flex-wrap: wrap;
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
+  overflow: hidden;
   background: var(--card);
+}
+
+.fseg > a,
+.fsegv {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-5) var(--space-10);
+  border-left: 1px solid var(--line);
+  color: var(--fg);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.fseg > :first-child {
+  border-left: 0;
+}
+
+.fseg > a:hover,
+.fsegv:hover {
+  background: var(--raise);
+}
+
+.fseg > a.on,
+.fsegv.on {
+  background: var(--select);
+  color: var(--accent-hover);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* The box is the label's: hidden, but still the tab stop. */
+.fsegv input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fsegv:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.fseg .fn {
+  min-width: 1.25rem;
+  padding: 0 var(--space-5);
+  border-radius: var(--radius-xs);
+  background: var(--raise);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.15rem;
+  text-align: center;
+}
+
+.fseg .on .fn {
+  background: var(--select-line);
   color: var(--fg);
 }
 
-/* Without the script, ticking a box sends nothing: this does. */
-.fapply {
-  margin-top: var(--space-7);
+.fsearch {
+  flex: 1 1 10rem;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  height: 2rem;
+  box-sizing: border-box;
+  padding: 0 var(--space-10);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--dim);
 }
 
+#fq {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--text-lg);
+  outline: none;
+}
+
+.fsearch:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Without the script, ticking a box sends nothing: this does. */
 .js .fapply {
   display: none;
 }
 
-.fsclear {
-  display: inline-block;
-  font-size: var(--text-sm-plus);
-  margin-top: var(--space-7);
+.fdds {
+  display: contents;
 }
 
-.facet {
-  border: 0;
-  padding: 0;
-  margin: 0.8rem 0 0;
-  min-width: 0;
+.fdd,
+.fchip.fixed {
+  position: relative;
 }
 
-.facet legend {
+.fdd > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-3) var(--space-9);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--fg);
+  font-size: var(--text-lg);
+  cursor: pointer;
+  list-style: none;
+  white-space: nowrap;
+}
+
+.fdd > summary::-webkit-details-marker,
+.fchip > summary::-webkit-details-marker {
+  display: none;
+}
+
+.fdd > summary::after,
+.fchip.fixed > summary::after {
+  content: "";
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  margin-left: var(--space-2);
+}
+
+.fdd > summary:hover,
+.fdd[open] > summary {
+  background: var(--raise);
+}
+
+.fbadge {
+  min-width: 1.15rem;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-xs);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--dim);
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  padding: 0;
-  margin-bottom: var(--space-1);
+  line-height: 1.15rem;
+  text-align: center;
+}
+
+.fdd-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  min-width: 14rem;
+  max-width: 24rem;
+  max-height: min(24rem, 70vh);
+  overflow-y: auto;
+  padding: var(--space-6);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.16);
+  font-size: var(--text-md);
+}
+
+.fdd:nth-last-child(-n + 2) > .fdd-panel {
+  left: auto;
+  right: 0;
+}
+
+.fdd-head {
   display: flex;
-  align-items: baseline;
-  gap: 0.3em;
-  width: 100%;
-}
-
-.facet legend .fall {
-  margin-left: auto;
-  font-weight: normal;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.facet legend .dim {
-  text-transform: none;
-  font-weight: normal;
-  letter-spacing: 0;
+  justify-content: space-between;
+  gap: var(--space-9);
+  padding: var(--space-2) var(--space-5) var(--space-4);
+  font-size: var(--text-sm);
 }
 
 .fopt {
@@ -598,22 +696,22 @@ main:has(> #filter) {
   vertical-align: middle;
 }
 
-/* The sidebar follows the open tab: its list's counts, links and values,
+/* The toolbar follows the open tab: its list's counts, links and values,
    and both lists' without the script, where there are no tabs. */
-.fside [data-side="owed"],
-.fside [data-side="mine"],
-.js .fside [data-side="all"] {
+#filter [data-side="owed"],
+#filter [data-side="mine"],
+.js #filter [data-side="all"] {
   display: none;
 }
 
-.js:not([data-tab="mine"]) .fside [data-side="owed"],
-.js[data-tab="mine"] .fside [data-side="mine"] {
+.js:not([data-tab="mine"]) #filter [data-side="owed"],
+.js[data-tab="mine"] #filter [data-side="mine"] {
   display: revert;
 }
 
 /* Picks stay shown until the refresh, so unticking one keeps focus. */
-.js:not([data-tab="mine"]) .fside :is(.facet, .fopt, .fmore):not([data-on~="owed"]):not(.picked, :has(.picked)),
-.js[data-tab="mine"] .fside :is(.facet, .fopt, .fmore):not([data-on~="mine"]):not(.picked, :has(.picked)) {
+.js:not([data-tab="mine"]) #filter :is(.fdd, .fopt, .fmore, .fsegv):not([data-on~="owed"]):not(.on, .picked, :has(.picked)),
+.js[data-tab="mine"] #filter :is(.fdd, .fopt, .fmore, .fsegv):not([data-on~="mine"]):not(.on, .picked, :has(.picked)) {
   display: none;
 }
 
@@ -623,8 +721,8 @@ main:has(> #filter) {
   font-size: var(--text-sm);
 }
 
-.js:not([data-tab="mine"]) .fopt:not([data-applies~="owed"]),
-.js[data-tab="mine"] .fopt:not([data-applies~="mine"]) {
+.js:not([data-tab="mine"]) :is(.fopt, .fsegv, .fchip):not(.fixed):not([data-applies~="owed"]),
+.js[data-tab="mine"] :is(.fopt, .fsegv, .fchip):not(.fixed):not([data-applies~="mine"]) {
   color: var(--dim);
 }
 
@@ -637,8 +735,8 @@ main:has(> #filter) {
   color: inherit;
 }
 
-.js:not([data-tab="mine"]) .fopt[data-zero~="owed"],
-.js[data-tab="mine"] .fopt[data-zero~="mine"] {
+.js:not([data-tab="mine"]) :is(.fopt, .fsegv)[data-zero~="owed"],
+.js[data-tab="mine"] :is(.fopt, .fsegv)[data-zero~="mine"] {
   color: var(--dim);
 }
 
@@ -649,6 +747,66 @@ details.fmore > summary {
   padding: var(--space-1) var(--space-5);
 }
 
+/* What's picked, as sentences, each with a × that takes it off. */
+.fchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
+}
+
+.fchip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-8);
+  border: 1px solid var(--select-line);
+  border-radius: var(--radius-sm);
+  background: var(--select);
+  color: var(--accent-hover);
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.fchip a.fclear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  color: inherit;
+}
+
+.fchip a.fclear:hover {
+  background: var(--select-line);
+}
+
+.fchip.fixed {
+  padding: 0;
+  background: var(--card);
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+
+.fchip.fixed > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-2) var(--space-8);
+  cursor: pointer;
+  list-style: none;
+}
+
+.fwin {
+  padding: var(--space-2) var(--space-5);
+}
+
+.fwin[aria-current="true"] .linkbtn {
+  color: var(--fg);
+  font-weight: 600;
+}
+
 /* Under a list's heading: what the filter hides. */
 .fhidden {
   font-size: var(--text-sm-plus);
@@ -657,82 +815,6 @@ details.fmore > summary {
   border-left: 3px solid var(--accent);
   background: var(--raise);
   border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
-}
-
-@media (max-width: 1000px) {
-  main:has(> #filter) {
-    display: block;
-  }
-
-  .fside {
-    position: static;
-    max-height: none;
-  }
-
-  /* Over the lists, the heading is a bar that folds the sidebar. */
-  #filter-fold > summary {
-    cursor: pointer;
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-8);
-    padding: var(--space-6) var(--space-9);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
-  }
-
-  #filter-fold > summary:hover {
-    background: var(--raise);
-  }
-
-  #filter-fold > summary::before {
-    content: "▸";
-    color: var(--accent);
-    font-size: var(--text-xl);
-  }
-
-  #filter-fold[open] > summary::before {
-    content: "▾";
-  }
-
-  .fside .fcount {
-    flex: 1;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .fside .fnum {
-    display: none;
-  }
-
-  .fside .fpicks,
-  .fside .ftoggle {
-    display: inline;
-  }
-
-  .fside .ftoggle {
-    font-size: var(--text-sm);
-    color: var(--dim);
-  }
-
-  .fside .ftoggle::after {
-    content: "show";
-  }
-
-  #filter-fold[open] .ftoggle::after {
-    content: "hide";
-  }
-
-  #facets {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
-    gap: 0 var(--space-11);
-  }
-
-  #facets > .fsclear {
-    grid-column: 1 / -1;
-  }
 }
 
 .list {
