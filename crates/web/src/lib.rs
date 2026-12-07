@@ -21,6 +21,7 @@ mod ignore;
 mod index;
 mod links;
 mod markdown;
+mod notify;
 mod output;
 mod page;
 mod pr;
@@ -344,6 +345,7 @@ impl Dashboard {
                 "/pr/{owner}/{name}/{number}/runs/{run}/regenerate",
                 get(regenerate::confirm).post(regenerate::regenerate),
             )
+            .route("/runs/ended", get(notify::ended))
             .route("/queue", get(queue::page))
             .route(
                 "/queue/clear-stale",

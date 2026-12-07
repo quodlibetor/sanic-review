@@ -1608,6 +1608,96 @@ fonttools (run through `uv`, which only this task needs) to
   ends the first. A run or PR that's gone answers the poll with a tail that
   stops, not an error, as the status strip's poll does, since htmx
   doesn't swap an error and the poll would never end.
+- **Notifications.** Opt-in desktop notifications, from the browser
+  (the Web Notification API), when a run ends. Nothing leaves the machine:
+  no webhook, no OS notifier, no push service, and no service worker (the
+  CSP's `default-src 'none'` forbids one, and stays). A tab shows one for
+  each run that goes from running to `succeeded`, `failed` or `crashed`,
+  reviews and regenerations alike; `cancelled` and `superseded` runs don't
+  notify, nor does one that failed without ever starting (a regeneration
+  `serve` found queued at startup). It isn't filtered by the index's
+  window, filter or archive state: every run in the store is yours. The
+  title is the PR's title, the body is `<outcome> · owner/name#N`, and
+  clicking it focuses the tab and goes to a dashboard path the server
+  chose: for `succeeded`, the PR page at that run (`?run=`); for `failed`
+  and `crashed`, the run's output page, where a failure is best read. The
+  outcome is `Ready: N drafts to decide on`, `Ready: nothing new` (a
+  resumed review that found none, with no pending drafts), `Ready: no
+  drafts`, `Failed` or `Crashed`; a regeneration says `Revision ready: …` or
+  `Revision failed`. The run's error text isn't in it: it can carry agent
+  or PR-derived text, and is read on the output page.
+
+  **Turning it on** is a section of the Settings page, "Notifications
+  (this browser)", apart from the settings kept in the config file: the
+  choice is the browser's, kept in `localStorage` (`sanic-review.notify`),
+  and each browser has its own. The server renders the section's text, a
+  state and a button, both hidden until `app.js` runs, which shows the
+  state (`on`, `off`, `blocked by the browser`, or `not supported`) and a
+  Turn on or Turn off button. The browser's permission prompt is asked for
+  in exactly one place, the button's click handler, and only when the
+  permission is still `default`; nothing on page load asks. Turning off
+  only clears the choice, since a page can't revoke a permission. When
+  `localStorage` throws, the choice is held in the page and the section
+  says it won't be remembered. A `storage` event carries the choice to
+  the other tabs.
+
+  **One signal, one tab.** `GET /runs/ended[?after=<cursor>]` answers
+  `{"cursor", "runs": [{"tag", "title", "body", "href"}]}`. The cursor is
+  `<finished_at>~<id>`, the order runs end in, and `after` is parsed
+  strictly: a missing or malformed one (a stale or garbled `localStorage`
+  value) is a baseline, which is the cursor of the latest end of any run
+  and no runs (`null` if none has ever ended, which the script reads as before every run), never an error and never the whole history. After a
+  cursor, it returns up to 10 runs that ended later, oldest first, and a
+  cursor to go on from, so a burst is paged without gaps or repeats; the
+  cursor also passes cancelled and superseded runs. A run requeued and
+  ended again gets a later `finished_at`, so it's reported again, as the
+  new transition it is. One read statement on the dashboard's connection;
+  no write and no migration. The server builds each notification's text and
+  link: the title has control and bidi characters (U+202A to U+202E, U+2066
+  to U+2069) removed, whitespace collapsed and is cut to 100 characters
+  with `…`, or is `owner/name#N` when nothing is left; the `tag` is
+  `sanic-review-run-<id>-<finished_at>`, one per run ending, so two
+  tabs showing the same end collapse into one notification, while a
+  requeued run that ends again isn't swallowed.
+
+  Only one tab polls: when notifications are on, a tab asks for the Web
+  Lock `sanic-review.notify` and polls every 5s, the status strip's and
+  the index's cadence, while it holds it. Closing it or turning
+  notifications off releases the lock and the next tab takes over.
+  Without `navigator.locks`, every enabled tab polls, and the shared
+  cursor and the `tag` still give one notification. The cursor is shared in
+  `localStorage` (`sanic-review.notify-at`) with the time it was written.
+  **Only transitions seen live notify:** a tab that becomes the poller
+  continues from the stored cursor only if it was written in the last 15s,
+  a handoff between tabs, and otherwise asks for a baseline and shows
+  nothing for that answer. So runs that ended with no tab polling (the
+  browser closed, notifications off, storage cleared) never notify on the
+  next load. Before showing runs, a poll re-reads the stored cursor and
+  skips them if another tab has already passed it. A failed fetch (`serve`
+  restarting) is ignored and asked again, from the same cursor. The title
+  and body only ever reach the Notification API, which renders plain text;
+  the script puts nothing from the answer in the page, and follows a
+  notification's link only if it is a path on the dashboard (`/`, not
+  `//` or `/\`).
+
+  **Why a new channel.** None of the existing ones fits. The output
+  follow is per run, and only runs on that run's page while it's open. The
+  index refresh only runs on the index and returns HTML, so a run ending
+  would mean diffing the page between swaps, and it would miss a run the
+  filter or the window hides. The status strip's poll is per PR, and only
+  runs while a review is on its way. A notification needs one signal from
+  any dashboard page, independent of the filter. It's the same stateless
+  polling by an offset the client keeps as the output follow, so the CSP's
+  `connect-src 'self'` covers it, with no per-tab server task.
+
+  Limits, accepted: a browser may throttle a long-hidden tab's timers to
+  about once a minute, so a notification can be that late there, and a
+  throttled leader's cursor can be older than the 15s handoff when its tab
+  closes; a browser whose `Notification` constructor needs a service worker
+  (Android Chrome) may show "on" and nothing; and a wall clock that steps
+  backwards between two run ends can make the later one sort before the
+  cursor and be missed (never repeated), as there is no monotonic end
+  sequence in the store.
 - **Status strip.** Under the bar, one line over either view of the
   drafts says which head they're of and what's become of the PR's since,
   then sums up its existing review threads (see Existing threads). While
@@ -2053,8 +2143,10 @@ fonttools (run through `uv`, which only this task needs) to
 - **Settings.** A page of settings the dashboard edits, linked from the
   top bar. Edits are written back to the config file, preserving its
   comments and layout, and take effect through the same reload path as a
-  hand edit. Each is a post behind the token and origin checks. For now
-  it has manual reviews: `runner.manual_reviews` on or off, how many
+  hand edit. Each is a post behind the token and origin checks. It also
+  has a section that isn't in the config file, the browser's
+  notifications (see Notifications). For now the config file's settings
+  are manual reviews: `runner.manual_reviews` on or off, how many
   reviews it holds, and the profiles that set their own, each with its
   value, which the page doesn't switch, and `other_authors`, for the
   runner and for each profile that sets its own, read-only too: it's
@@ -2645,6 +2737,21 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   one response unbounded. The guard, CSP, framing and token rules are
   unchanged: the output routes are GETs behind them, so a cross-site
   fetch gets the "elsewhere" page, and they have no side effects.
+- `/runs/ended`, which the notifications poll (see Notifications under
+  Dashboard), is a GET behind the unchanged guard: a non-loopback `Host`
+  is refused, a cross-site navigation gets the "elsewhere" page, and it
+  has no side effects. Its JSON is served under `nosniff`, which keeps a
+  cross-site page from including it as a script, and it exposes only PR
+  titles the dashboard's HTML pages already serve to GETs. The CSP,
+  framing, token, `Origin` and `Sec-Fetch-Site` checks and key settling
+  are unchanged, and there's no service worker. A cross-site page can't
+  trigger the permission prompt (only the dashboard's own script asks, on a
+  click on its own page) or make a notification link elsewhere (the link is
+  a path the server built, checked again in the script). The PR title is
+  the PR author's: it's bounded, stripped of control and bidi characters
+  and shown only as the notification's plain text. Clicking a notification
+  only navigates to a dashboard page; a confirm still needs a click or key
+  on a settled page.
 - Worktrees come from untrusted code. The agent never builds or runs that code
   unless a profile explicitly allows it (the default is off).
 - The agent can read your configured checkouts and `runner.read_paths`,
@@ -2882,6 +2989,17 @@ downcast.
   discovery, workspace and worktree creation and cleanup, and fix amend and
   discard.
 - SQLite tests get a fresh database per test, with migrations applied.
+- `app.js` has no test harness, since adding Node to the gate is a toolchain
+  change. The notifications' signal is tested at the store (`ended_runs`
+  paging, filtering and requeues) and the handler (cursor parsing, the
+  text and link built, the guard); the browser side is checked by hand:
+  loading pages never prompts; Settings shows `off`; Turn on prompts once
+  and Allow shows `on`; with two tabs open and a run finishing there's one
+  notification, titled with the PR's title, whose click focuses a tab on the
+  PR page (the output page for a failure); closing the polling tab hands
+  over to the other; turning off in one tab turns it off in the other;
+  blocking it in the site's settings shows `blocked by the browser`; and
+  finishing a run with every tab closed, then reopening, notifies nothing.
 - `insta` snapshots cover prompt assembly, GitHub payload previews,
   dashboard HTML, and the TUI's and config editor's screens, drawn on
   ratatui's `TestBackend`. Beyond listing a typed path's directory for
