@@ -1037,7 +1037,7 @@ mod tests {
             id: id.into(),
             author: author.into(),
             state,
-            body: String::new(),
+            body: "A body.".into(),
             submitted_at: format!("2026-01-0{at}T00:00:00Z"),
             commit: None,
             by_bot,
@@ -1049,6 +1049,17 @@ mod tests {
             review("r4", "erin", ReviewState::Pending, "4", false),
             review("r5", "fred", ReviewState::Dismissed, "5", false),
             review("r6", "renovate[bot]", ReviewState::Approved, "6", true),
+            // The author's own comment, and thread replies, which GitHub
+            // stores as empty COMMENTED reviews.
+            review("r7", "Alice", ReviewState::Commented, "7", false),
+            Review {
+                body: String::new(),
+                ..review("r8", "carol", ReviewState::Commented, "8", false)
+            },
+            Review {
+                body: "  \n".into(),
+                ..review("r9", "me", ReviewState::Commented, "9", false)
+            },
         ];
         store.record(&snap, "me", "default", &[]).unwrap();
         let reviewers: Vec<_> = store

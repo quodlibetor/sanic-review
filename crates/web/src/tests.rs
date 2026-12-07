@@ -8466,7 +8466,7 @@ async fn reviewers_lists_each_persons_latest_review_and_your_request() {
         id: id.into(),
         author: author.into(),
         state,
-        body: String::new(),
+        body: "A body.".into(),
         submitted_at: format!("2026-09-0{at}T00:00:00Z"),
         commit: Some("head7".into()),
         by_bot,
@@ -8477,6 +8477,17 @@ async fn reviewers_lists_each_persons_latest_review_and_your_request() {
             review("r2", "carol", ReviewState::Approved, "2", false),
             review("r3", "dave", ReviewState::ChangesRequested, "3", false),
             review("r4", "renovate[bot]", ReviewState::Approved, "4", true),
+            // The author's own comment, and replies in threads, which are
+            // stored as empty COMMENTED reviews.
+            review("r5", "alice", ReviewState::Commented, "5", false),
+            Review {
+                body: String::new(),
+                ..review("r6", "carol", ReviewState::Commented, "6", false)
+            },
+            Review {
+                body: String::new(),
+                ..review("r7", "me", ReviewState::Commented, "7", false)
+            },
         ],
         ..fixture_prs().swap_remove(0)
     };

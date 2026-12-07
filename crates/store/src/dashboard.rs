@@ -361,12 +361,18 @@ impl Store {
     }
 
     /// Each person who has reviewed `key`, by their latest review that was
-    /// submitted, newest first. Bots and pending reviews aren't counted.
+    /// submitted, newest first. Bots, the PR's author and pending reviews
+    /// aren't counted, nor is an empty COMMENTED review, which is how a
+    /// thread reply is stored.
     pub fn pr_reviewers(&self, key: &PrKey) -> Result<Vec<Reviewer>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT author, state FROM reviews
-             WHERE repo = ?1 AND number = ?2 AND NOT by_bot AND state != 'PENDING'
-             ORDER BY submitted_at DESC, rowid DESC",
+            "SELECT v.author, v.state FROM reviews v
+             WHERE v.repo = ?1 AND v.number = ?2 AND NOT v.by_bot AND v.state != 'PENDING'
+                   AND lower(v.author) != coalesce(
+                       (SELECT lower(p.author) FROM prs p WHERE p.repo = ?1 AND p.number = ?2), '')
+                   AND (v.state != 'COMMENTED'
+                        OR trim(v.body, ' ' || char(9, 10, 13)) != '')
+             ORDER BY v.submitted_at DESC, v.rowid DESC",
         )?;
         let rows = stmt
             .query_map(params![key.repo.to_string(), key.number], |row| {
