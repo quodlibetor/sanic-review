@@ -1081,7 +1081,11 @@
     if (wide.matches) openSections();
     else
       setTimeout(function () {
-        if (!wide.matches) sections().forEach((section) => (section.open = false));
+        if (wide.matches) return;
+        sections().forEach(function (section) {
+          section.open = false;
+          unfolded.delete(section.id);
+        });
       }, 100);
   });
   openSections();
