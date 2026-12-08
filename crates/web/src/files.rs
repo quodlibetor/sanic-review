@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
+    time::SystemTime,
 };
 
 use axum::extract::{Path, Query, State};
@@ -725,7 +726,7 @@ pub async fn file(
 ) -> Result<Markup, Error> {
     let key = path.pr().key()?;
     let loaded = Loaded::load(&app, &key, path.run)?;
-    let existing = loaded.existing(&key, &app.me);
+    let existing = loaded.existing(&key, &app.me, app.clock.now());
     let Some(file) = loaded.diff.file(&query.path) else {
         return Err(Error::NotFound(format!(
             "run {} of {} doesn't change `{}`",
@@ -851,7 +852,7 @@ pub async fn context(
         return Ok(html! {});
     };
 
-    let existing = loaded.existing(&key, &app.me);
+    let existing = loaded.existing(&key, &app.me, app.clock.now());
     let no_links = |_: Layout| String::new();
     let f = Files {
         app: &app,
@@ -940,6 +941,8 @@ struct Loaded {
     pr_head: String,
     /// Your own PR: see [`Existing::own_pr`].
     own_pr: bool,
+    /// Who opened the PR.
+    pr_author: String,
     drafts: Vec<DraftRow>,
     threads: Vec<Thread>,
     posted: Posted,
@@ -949,7 +952,7 @@ struct Loaded {
 
 impl Loaded {
     /// The threads its drafts are shown with, for `me`.
-    fn existing<'a>(&'a self, key: &'a PrKey, me: &'a str) -> Existing<'a> {
+    fn existing<'a>(&'a self, key: &'a PrKey, me: &'a str, now: SystemTime) -> Existing<'a> {
         Existing {
             key,
             threads: &self.threads,
@@ -960,12 +963,14 @@ impl Loaded {
             me,
             own_pr: self.own_pr,
             posted: &self.posted,
+            pr_author: &self.pr_author,
+            now,
         }
     }
 
     fn load(app: &App, key: &PrKey, run_id: i64) -> Result<Self, Error> {
         let missing = || Error::NotFound(format!("{} has no run {run_id}", key.url()));
-        let (run, pr_head, own_pr, drafts, threads, posted, revise) = {
+        let (run, pr_head, own_pr, pr_author, drafts, threads, posted, revise) = {
             let store = app.store();
             let load = || -> color_eyre::Result<_> {
                 let Some(pr) = store.pr_page(key)? else {
@@ -982,6 +987,7 @@ impl Loaded {
                     run,
                     pr.head_sha,
                     own_pr,
+                    pr.author,
                     drafts,
                     threads,
                     posted,
@@ -996,6 +1002,7 @@ impl Loaded {
             run,
             pr_head,
             own_pr,
+            pr_author,
             drafts,
             threads,
             posted,

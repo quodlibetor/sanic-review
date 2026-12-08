@@ -566,6 +566,16 @@ impl Fixture {
         self.send(form(uri).body(encode(&fields)).unwrap()).await
     }
 
+    /// Draft `i`, as the store has it.
+    fn draft(&self, i: usize) -> sanic_store::DraftRow {
+        self.dashboard
+            .app
+            .store()
+            .draft_row(self.drafts[i])
+            .unwrap()
+            .unwrap()
+    }
+
     /// Draft `i`'s current status, from the store.
     fn status(&self, i: usize) -> String {
         let store = self.dashboard.app.store();
@@ -4048,7 +4058,19 @@ async fn an_overlapping_draft_offers_a_thumbs_up_a_reply_or_posting_separately()
     let page = f.get("/pr/org/repo/7").await.body;
     let pending = card(&page);
     assert!(pending.contains(">Post separately<"), "{pending}");
-    assert_eq!(pending.matches(r#"<form class="choose""#).count(), 2);
+    // One group of ways to post it, in the thread it's nested in; the
+    // other thread offers to be that one.
+    assert_eq!(pending.matches(r#"<form class="choose""#).count(), 1);
+    assert_eq!(pending.matches(r#"<form class="choose-here""#).count(), 1);
+    for way in ["reply", "separate", "react"] {
+        assert!(
+            pending.contains(&format!(
+                r#"<input type="radio" name="choice" value="{way}">"#
+            )),
+            "{way}: {pending}"
+        );
+    }
+    assert!(!pending.contains(" checked"), "{pending}");
     assert!(pending.contains(r#"value="t-range-c1""#), "{pending}");
     // Drafts that overlap nothing are accepted as ever.
     assert!(card_of_draft(&page, f.drafts[2]).contains(">Accept<"));
@@ -4069,12 +4091,27 @@ async fn an_overlapping_draft_offers_a_thumbs_up_a_reply_or_posting_separately()
         "{}",
         card(&page)
     );
+    assert!(
+        card(&page).contains(r#"value="react" checked>"#),
+        "{}",
+        card(&page)
+    );
     choose(&f, 1, "reply", "t-outdated", "").await;
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(card(&page).contains("reply in dave"), "{}", card(&page));
+    assert!(
+        card(&page).contains(r#"value="reply" checked>"#),
+        "{}",
+        card(&page)
+    );
     accept(&f, 1).await;
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(card(&page).contains("posts separately"), "{}", card(&page));
+    assert!(
+        card(&page).contains(r#"value="separate" checked>"#),
+        "{}",
+        card(&page)
+    );
     // Posted separately, it's an inline comment as before.
     accept(&f, 0).await;
     let payload: serde_json::Value =
@@ -4097,6 +4134,121 @@ async fn an_overlapping_draft_offers_a_thumbs_up_a_reply_or_posting_separately()
             "{choice} {thread} {comment}"
         );
     }
+}
+
+#[tokio::test]
+async fn choosing_post_separately_from_the_radio_group_accepts_without_a_thread_choice() {
+    let f = fixture(false).await;
+    record_threads(&f);
+    let reply = choose(&f, 1, "react", "t-range", "t-range-c1").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert!(f.draft(1).choice.is_some());
+
+    // The thread and comment, sent along with it, are ignored.
+    let reply = choose(&f, 1, "separate", "t-range", "").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let draft = f.draft(1);
+    assert_eq!(draft.status, "accepted");
+    assert!(draft.choice.is_none(), "{:?}", draft.choice);
+    let page = f.get("/pr/org/repo/7").await.body;
+    let card = card_of_draft(&page, f.drafts[1]);
+    assert!(card.contains("posts separately"), "{card}");
+    assert!(card.contains(r#"value="separate" checked>"#), "{card}");
+    assert!(!card.contains(r#"value="react" checked>"#), "{card}");
+
+    // The same as the footer's Accept: an inline comment, no reply or 👍.
+    accept(&f, 0).await;
+    let payload: serde_json::Value =
+        serde_json::from_str(&f.previewed_payload("COMMENT").await).unwrap();
+    assert_eq!(payload["review"]["comments"][0]["body"], "Why `m`?");
+    assert_eq!(payload["replies"], json!([]));
+    assert_eq!(payload["reactions"], json!([]));
+}
+
+#[tokio::test]
+async fn an_overlapping_draft_sits_in_its_thread_as_a_draft_reply() {
+    let f = fixture(false).await;
+    record_threads(&f);
+    let page = f.get("/pr/org/repo/7").await.body;
+    let card = card_of_draft(&page, f.drafts[1]);
+    // Said once, at the end of the thread's timeline, inside the thread.
+    let text = "Why <code>m</code>?";
+    assert_eq!(card.matches(text).count(), 1, "{card}");
+    assert_eq!(card.matches("Draft reply").count(), 1, "{card}");
+    let thread = card.find(r#"<div class="thread"#).unwrap();
+    let last_comment = card.rfind(r#"<li class="cm">"#).unwrap();
+    let nested = card.find(r#"<li class="cm draft-reply">"#).unwrap();
+    let body = card.find(text).unwrap();
+    assert!(
+        thread < last_comment && last_comment < nested && nested < body,
+        "{card}"
+    );
+    let after = card.rfind("</ol>").unwrap();
+    assert!(body < after && card.find(r#"<form class="choose""#).unwrap() < after);
+    // Editing it in place is still the card's.
+    assert!(
+        card.contains(r#"data-edit title="click or e to edit""#),
+        "{card}"
+    );
+    assert_eq!(card.matches(r#"<form class="edit""#).count(), 1, "{card}");
+
+    // Nothing to reply to, or already decided or posted: no reply, no group.
+    let plain = card_of_draft(&page, f.drafts[2]);
+    assert!(!plain.contains("Draft reply"), "{plain}");
+    assert!(!plain.contains(r#"class="choose""#), "{plain}");
+    let status = format!("/drafts/{}/status", f.drafts[1]);
+    f.post(&status, &[("status", "rejected")]).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    let rejected = card_of_draft(&page, f.drafts[1]);
+    assert!(!rejected.contains("Draft reply"), "{rejected}");
+    assert!(!rejected.contains(r#"class="choose""#), "{rejected}");
+}
+
+#[tokio::test]
+async fn a_thread_reads_as_a_timeline_of_its_comments() {
+    let f = fixture(false).await;
+    let mut thread = review_thread("t-tl", "src/other.rs", Some(3), "bob", "First.");
+    let mut reply = thread.comments[0].clone();
+    reply.id = "t-tl-c2".into();
+    reply.author = "alice".into();
+    reply.body = "Second.".into();
+    let mut third = reply.clone();
+    third.id = "t-tl-c3".into();
+    third.author = "gotta-go-fast".into();
+    third.body = "Third.".into();
+    third.created_at = "not a time".into();
+    thread.comments.extend([reply, third]);
+    record_pr7_threads(&f, vec![thread]);
+    let page = f.get("/pr/org/repo/7").await.body;
+    // The fixture's own thread comes first; this is the one on another file.
+    let section = threads_section(&page);
+    let section = &section[section.find("src/other.rs").unwrap()..];
+    assert_eq!(
+        section.matches(r#"<li class="cm">"#).count(),
+        3,
+        "{section}"
+    );
+    for initials in ["BO", "AL", "GF"] {
+        assert!(
+            section.contains(&format!(r#"aria-hidden="true">{initials}</span>"#)),
+            "{initials}: {section}"
+        );
+    }
+    // The PR's author, only, wears the badge; its comment is the second.
+    assert_eq!(section.matches(">Author</span>").count(), 1, "{section}");
+    let badge = section.find(">Author</span>").unwrap();
+    assert!(section.find("<b>alice</b>").unwrap() < badge, "{section}");
+    assert!(
+        badge < section.find("<b>gotta-go-fast</b>").unwrap(),
+        "{section}"
+    );
+    assert!(section.find("commented").unwrap() < section.find("replied").unwrap());
+    // A time on each comment, but one that isn't a time has none.
+    assert_eq!(
+        section.matches(r#"<time class="ago""#).count(),
+        2,
+        "{section}"
+    );
 }
 
 #[tokio::test]
@@ -5552,7 +5704,7 @@ async fn a_posted_comments_thread_is_its_draft_and_not_an_existing_thread() {
     // Answered, so the thread's under it.
     assert!(card.contains("used below."), "{card}");
     assert!(!card.contains("overlaps an existing thread"), "{card}");
-    assert!(!card.contains("👍 instead"), "{card}");
+    assert!(!card.contains("Thumbs-up"), "{card}");
     assert!(!card.contains("#discussion_t-bob"), "{card}");
 }
 
@@ -5597,7 +5749,7 @@ async fn your_own_thread_written_on_github_is_yours_and_still_overlaps() {
     let card = card_of_draft(&page.body, f.drafts[1]);
     assert!(card.contains("overlaps an existing thread"), "{card}");
     assert!(card.contains(">yours</span>"), "{card}");
-    assert!(card.contains("👍 instead"), "{card}");
+    assert!(card.contains("Thumbs-up me instead"), "{card}");
     assert!(!card.contains("Posted from here"), "{card}");
 }
 
@@ -5651,7 +5803,7 @@ async fn a_thread_you_posted_is_its_drafts_and_an_existing_thread_to_the_rest() 
         other.contains(&format!("you posted this from run {}", f.run)),
         "{other}"
     );
-    assert!(other.contains("👍 instead"), "{other}");
+    assert!(other.contains("Thumbs-up me instead"), "{other}");
     let copy = card_of_draft(&page.body, ids[1]);
     assert!(copy.contains("Posted from here ↗"), "{copy}");
 
@@ -6118,7 +6270,7 @@ async fn a_threads_code_comes_from_githubs_hunk_without_a_review() {
     assert!(section.contains(r#"<td class="num">8</td>"#), "{section}");
     // Above the conversation, as GitHub shows it.
     let code = section.find("<table class=\"diff\"").unwrap();
-    let said = section.find("<ul class=\"said\"").unwrap();
+    let said = section.find("<ol class=\"tl\"").unwrap();
     assert!(code < said, "the code goes above the comments: {section}");
     // Nothing was asked of the mirror.
     assert!(!std::path::Path::new(&f.data.path().join("mirrors")).exists());

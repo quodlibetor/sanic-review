@@ -3,7 +3,7 @@
 //! and the rest folded away. A thread a draft was posted as is that
 //! draft's posted form, and an existing thread to every other draft.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::SystemTime};
 
 use maud::{Markup, html};
 use sanic_core::{
@@ -14,7 +14,7 @@ use sanic_core::{
 use sanic_runner::diff::DiffIndex;
 use sanic_store::{DraftRow, Posted, Store, ThreadChoice, draft_span};
 
-use crate::{links::At, markdown, pr_href};
+use crate::{cells, links::At, markdown, pr_href};
 
 /// How much of a comment's body an excerpt shows.
 const EXCERPT: usize = 160;
@@ -39,6 +39,10 @@ pub struct Existing<'a> {
     /// [`sanic_core::state::is_unanswered`].
     pub own_pr: bool,
     pub posted: &'a Posted,
+    /// Who opened the PR, whose comments are badged; empty if unknown.
+    pub pr_author: &'a str,
+    /// When the page is drawn, for how long ago each comment was.
+    pub now: SystemTime,
 }
 
 /// `key`'s threads as last polled, and which of them its drafts were
@@ -56,6 +60,14 @@ impl<'a> Existing<'a> {
             key: self.key,
             reviewed: self.head,
             current: self.pr_head,
+        }
+    }
+
+    /// Who and when the threads' comments are shown against.
+    pub fn people(self) -> People<'a> {
+        People {
+            pr_author: Some(self.pr_author).filter(|a| !a.is_empty()),
+            now: self.now,
         }
     }
 
@@ -114,6 +126,7 @@ impl<'a> Existing<'a> {
     pub fn thread_box(self, thread: &Thread) -> Markup {
         thread_box_with(
             self.at(),
+            self.people(),
             self.diff,
             thread,
             self.mine(thread),
@@ -121,8 +134,7 @@ impl<'a> Existing<'a> {
                 chosen: false,
                 waiting: self.waiting(thread),
             },
-            &html! {},
-            &html! {},
+            &Around::default(),
         )
     }
 
@@ -313,6 +325,7 @@ pub fn section(
         }
         thread_box_with(
             existing.at(),
+            existing.people(),
             existing.diff,
             thread,
             existing.mine(thread),
@@ -320,8 +333,11 @@ pub fn section(
                 chosen: false,
                 waiting,
             },
-            &code.of(thread),
-            &ask(thread),
+            &Around {
+                above: code.of(thread),
+                actions: ask(thread),
+                ..Around::default()
+            },
         )
     };
     html! {
@@ -346,45 +362,123 @@ pub fn section(
     }
 }
 
-/// A thread in full: where it is, its state, a link, and each comment,
-/// its suggestions against the lines `diff` has.
-pub fn thread_box(at: At<'_>, diff: Option<&DiffIndex>, thread: &Thread) -> Markup {
+/// Who the comments of a thread are shown against.
+#[derive(Debug, Clone, Copy)]
+pub struct People<'a> {
+    /// Who opened the PR, whose comments get an Author badge.
+    pub pr_author: Option<&'a str>,
+    /// When the page is drawn, for each comment's age.
+    pub now: SystemTime,
+}
+
+/// What a thread box holds besides its heading and comments.
+#[derive(Debug, Clone, Default)]
+pub struct Around {
+    /// Between the heading and the comments: the code the thread is on.
+    pub above: Markup,
+    /// Under the comments.
+    pub actions: Markup,
+    /// Last in the timeline: a draft reply, as a `li.cm.draft-reply`.
+    pub draft: Markup,
+}
+
+/// A thread in full: where it is, its state, a link, and each comment as a
+/// timeline, its suggestions against the lines `diff` has.
+pub fn thread_box(
+    at: At<'_>,
+    people: People<'_>,
+    diff: Option<&DiffIndex>,
+    thread: &Thread,
+) -> Markup {
     thread_box_with(
         at,
+        people,
         diff,
         thread,
         Mine::Theirs,
         Marks::default(),
-        &html! {},
-        &html! {},
+        &Around::default(),
     )
 }
 
-/// [`thread_box`], labelled with whose it is, marked as `marks` says,
-/// with `above` between its heading and its comments, where the code it
-/// sits on goes, and `actions` under them.
+/// [`thread_box`], labelled with whose it is, marked as `marks` says, and
+/// holding `around`.
 pub fn thread_box_with(
     at: At<'_>,
+    people: People<'_>,
     diff: Option<&DiffIndex>,
     thread: &Thread,
     mine: Mine,
     marks: Marks,
-    above: &Markup,
-    actions: &Markup,
+    around: &Around,
 ) -> Markup {
     let cx = markdown::Context::thread(diff, thread, at.reviewed);
     html! {
         div.thread.resolved[thread.resolved].chosen[marks.chosen].waiting[marks.waiting] {
             (thread_head_with(at, thread, mine, marks.waiting))
-            (above)
-            ul.said {
-                @for comment in &thread.comments {
-                    li { b { (comment.author) } (markdown::render(&comment.body, &cx)) }
+            (around.above)
+            ol.tl {
+                @for (i, comment) in thread.comments.iter().enumerate() {
+                    li.cm {
+                        (avatar(&comment.author))
+                        div.cmb {
+                            div.cmh {
+                                b { (comment.author) }
+                                @if people.pr_author.is_some_and(|a| is_login(&comment.author, a)) {
+                                    span.stag.quiet title="Opened the PR" { "Author" }
+                                }
+                                span.dim { @if i == 0 { "commented" } @else { "replied" } }
+                                (cells::since(people.now, &comment.created_at))
+                            }
+                            (markdown::render(&comment.body, &cx))
+                        }
+                    }
                 }
+                (around.draft)
             }
-            (actions)
+            (around.actions)
         }
     }
+}
+
+/// How many fills an avatar has; see `.av-0` to `.av-5` in the CSS.
+const AVATAR_FILLS: u32 = 6;
+
+/// `login`'s square avatar: its initials on one of a fixed set of fills,
+/// the same for the same login.
+pub fn avatar(login: &str) -> Markup {
+    let fill = fill(login);
+    html! { span.av.{ "av-" (fill) } aria-hidden="true" { (initials(login)) } }
+}
+
+/// Which of the [`AVATAR_FILLS`] fills `login` has: FNV-1a of the login
+/// without its case, so it doesn't change from one page to the next.
+fn fill(login: &str) -> u32 {
+    let hash = login.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    });
+    hash % AVATAR_FILLS
+}
+
+/// Two letters for `login`: the first of its first and last words when
+/// it's `-` or `_` separated, else its first two characters, without a
+/// `[bot]` suffix. `?` if there is nothing to take.
+pub fn initials(login: &str) -> String {
+    let name = login.strip_suffix("[bot]").unwrap_or(login);
+    let words: Vec<&str> = name.split(['-', '_']).filter(|w| !w.is_empty()).collect();
+    let letters =
+        |text: &str| -> Vec<char> { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let picked: Vec<char> = match words.as_slice() {
+        [first, .., last] => [first, last]
+            .iter()
+            .filter_map(|w| letters(w).first().copied())
+            .collect(),
+        _ => letters(name).into_iter().take(2).collect(),
+    };
+    if picked.is_empty() {
+        return "?".into();
+    }
+    picked.iter().collect::<String>().to_uppercase()
 }
 
 /// A thread's heading: where it is, whether it's resolved or outdated,
@@ -564,6 +658,23 @@ impl<'a> Code<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avatars_have_two_letters_and_a_steady_fill() {
+        assert_eq!(initials("gotta-go-fast"), "GF");
+        assert_eq!(initials("ringcollector"), "RI");
+        assert_eq!(initials("dependabot[bot]"), "DE");
+        assert_eq!(initials("x"), "X");
+        assert_eq!(initials("---"), "?");
+        assert_eq!(initials("[bot]"), "?");
+        assert_eq!(fill("Alice"), fill("alice"));
+        assert!(
+            ["alice", "bob", "carol", "dave", "erin"]
+                .iter()
+                .all(|l| fill(l) < AVATAR_FILLS)
+        );
+        assert_eq!(fill("alice"), fill("alice"));
+    }
 
     #[test]
     fn excerpts_are_one_line_and_cut_short() {

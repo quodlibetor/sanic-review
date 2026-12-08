@@ -1548,8 +1548,13 @@ fonttools (run through `uv`, which only this task needs) to
   confidence and its status: Pending, accepted (with what it posts, as
   "reply in X's thread"), rejected, dismissed or dropped by the agent,
   posted. Under it are the dark diff, full-bleed; the existing threads it
-  overlaps; and the body, whose suggestion is a "Suggested change" box
-  with the dark diff in it. A draft with a private note from the agent
+  overlaps, each as a timeline; and the body, whose suggestion is a
+  "Suggested change" box with the dark diff in it. A comment still to
+  decide that overlaps a thread has its body in that thread, nested at
+  the end of the timeline as a "Draft reply" (your avatar, "you", the
+  tag), with the way it posts as one radio group under it, in the thread; the
+  footer stays below. With no thread to sit in it has its body under the diff as
+  ever. A draft with a private note from the agent
   has it as a strip of its own across the card, between the body and the
   footer: a lock, "Private note · not posted", a muted ground and a dashed
   top border, so it can't be taken for part of the draft; nothing in it
@@ -1830,10 +1835,16 @@ fonttools (run through `uv`, which only this task needs) to
   with "on another commit". Resolved threads never overlap and are
   dimmed. A draft that overlaps a thread says so, and the thread is
   shown under the draft's diff lines. Each thread shows where it is,
-  whether it's resolved or outdated, its link on GitHub, and each
-  comment's author and body, as Markdown; the diff shows each
-  thread on the reviewed head under the line it ends on, with its first
-  comment. The conversation isn't on lines, so it isn't listed.
+  whether it's resolved or outdated, its link on GitHub, and its comments
+  as a timeline, here, in the Review threads section, in the Files view
+  and in the preview's replies: each comment has a small square avatar
+  (its login's initials, on one of six muted fills that the login always
+  gets; no image is fetched), the login, an Author badge when it's the
+  PR author's, "commented" or "replied", how long ago (the time on
+  hover; none if GitHub's didn't parse), and its body as Markdown. The
+  diff shows each thread on the reviewed head under the line it ends on,
+  with its first comment. The conversation isn't on lines, so it isn't
+  listed.
 - **Review threads.** Under the drafts, every review thread the PR has,
   whether or not anything here has reviewed it: the ones waiting on your
   answer first, marked and counted in the heading, then the rest, with
@@ -1855,12 +1866,16 @@ fonttools (run through `uv`, which only this task needs) to
   for you to edit; with no review to revise it offers Review now instead.
   Nothing here posts: the agent drafts, and you submit as always. `t`
   jumps to the section.
-  An overlapping draft offers, in each thread it overlaps, a 👍 on one
-  of the thread's comments (the first unless you pick another) instead
-  of the draft, or the draft as a reply in that thread; its Accept reads
-  "Post separately", a comment of its own. Picking one accepts the draft,
-  and the choice is stored with it (`drafts.thread_choice`); accepting,
-  rejecting or undoing clears it. For each draft: edit in place (click its text, the Edit button or `e`; the box
+  An overlapping draft is nested in one thread, the one it posts in, else
+  the first it overlaps, and offers one radio group under it: "Reply in
+  this thread", "Post separately" (a comment of its own, as its Accept
+  reads) or a 👍 on one of the thread's comments instead of the draft
+  (the first unless you pick another in the list, which picks the 👍).
+  A pending draft has none picked. Picking one accepts the draft, and
+  the choice is stored with it (`drafts.thread_choice`); "Post separately"
+  is the footer's Accept, storing none. Any other thread it overlaps
+  offers "Reply in this thread instead", which makes it the one the draft
+  is nested in. Accepting, rejecting or undoing clears the choice. For each draft: edit in place (click its text, the Edit button or `e`; the box
   has the text's font, colours and place, starts as tall as the text and
   grows to fit what you type, and only its border says it's a box; htmx
   saves on change, or a Save button without the script; a box you leave
