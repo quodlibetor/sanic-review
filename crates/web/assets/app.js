@@ -435,9 +435,10 @@
   const DROPDOWN = "details.fdd, details#fwindow";
 
   function onKey(e) {
-    // Esc in an open dropdown closes it and gives its button the focus.
+    // Esc closes an open dropdown and gives its button the focus; a click
+    // blurs the button, so with focus elsewhere it closes the open one.
     if (e.key === "Escape" && e.target instanceof Element) {
-      const dd = e.target.closest(DROPDOWN);
+      const dd = e.target.closest(DROPDOWN) || (typing(e.target) ? null : document.querySelector(":is(" + DROPDOWN + ")[open]"));
       if (dd && dd.open) {
         e.preventDefault();
         dd.open = false;
