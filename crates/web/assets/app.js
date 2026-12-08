@@ -568,7 +568,7 @@
         break;
       }
       case "a": {
-        // Opens the selected draft's Revise box, ready for your note.
+        // Opens the selected draft's Ask the agent to revise box, ready for your note.
         const row = page === "pr" && currentRow();
         const revise = row && row.querySelector("details.revise");
         if (!revise) {
@@ -745,6 +745,9 @@
     const body = e.target.closest(".dc .body[data-edit]");
     // Links, folds and images in its Markdown are for reading it.
     if (body && !e.target.closest(".md a, .md summary, .md .md-img, .md img")) editDraft(body.closest(".dc"));
+    // The footer's Edit button, as the e key.
+    const edit = e.target.closest("[data-edit-draft]");
+    if (edit) editDraft(edit.closest(".dc"));
   });
 
   // An image in Markdown loads only when you ask: its placeholder has

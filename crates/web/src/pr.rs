@@ -1281,10 +1281,10 @@ fn parse_ids(text: &str) -> Result<Vec<i64>, Error> {
     Ok(ids)
 }
 
-/// One draft: its anchor and decision, the diff around it, the existing
-/// threads it overlaps, and its body, which a click or `e` turns into a
-/// box that saves as you leave it; then its private note, and a way to
-/// revise it with the agent.
+/// One draft, as a framed card: a header of its anchor and tags, the diff
+/// around it, the existing threads it overlaps, and its body, which a click
+/// or `e` turns into a box that saves as you leave it; then its private
+/// note, and a footer to decide it, edit it, or revise it with the agent.
 pub fn draft_card(
     app: &App,
     draft: &DraftRow,
@@ -1317,14 +1317,11 @@ pub fn draft_card(
                 @if draft.kind == "summary" {
                     span.anc { "Summary" } span.tag-sum { "the review body" }
                 } @else {
+                    (icon("fileicon", &html! { path d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3" {} }))
                     @if let Some(url) = line_link(draft, existing.at()) {
                         a.anc href=(url) title="On GitHub, at the reviewed commit" { (anchor(draft)) }
                     } @else {
                         span.anc { (anchor(draft)) }
-                    }
-                    @if let Some(severity) = &draft.severity { span.sev.(severity) { (severity) } }
-                    @if let Some(confidence) = &draft.confidence {
-                        span.dim.conf { (confidence) " conf." }
                     }
                     @if !overlapping.is_empty() {
                         a.tag-overlap href={ "#draft-" (draft.id) "-threads" }
@@ -1349,10 +1346,17 @@ pub fn draft_card(
                     }
                 }
                 span.sp {
-                    @if editable || dismissed {
-                        (decide(app, draft, &accepted, overlapping.is_empty(), dropped))
-                    } @else {
-                        (settled(draft, existing.posted_as(draft.id)))
+                    @if draft.kind != "summary" {
+                        @if let Some(severity) = &draft.severity {
+                            span.stag.sev.(severity).(severity_tone(severity)) { (severity) }
+                        }
+                        @if let Some(confidence) = &draft.confidence {
+                            span.stag.quiet.conf { (confidence) " confidence" }
+                        }
+                    }
+                    (status_tag(draft, &accepted, dropped))
+                    @if let Some(url) = existing.posted_as(draft.id).and_then(threads::link) {
+                        a.gh href=(url) title="The thread it started on GitHub" { "Posted from here ↗" }
                     }
                 }
             }
@@ -1375,20 +1379,76 @@ pub fn draft_card(
                     button.btn.save type="submit" { "Save" }
                 }
             }
-            (card_foot(app, draft, editable, dropped, revise))
+            (card_foot(draft, dropped, revise))
             // Once posted, it's settled.
             @if let Some(reason) = draft.obsolete.as_ref().filter(|_| draft.status != "posted") {
                 (obsolete(app, draft, reason, dismissed, editable))
+            }
+            @if open { @if let Some(note) = &draft.note { (private_note(note)) } }
+            (card_actions(app, draft, editable || dismissed, overlapping.is_empty(), dropped, revise))
+        }
+    }
+}
+
+/// How a severity's tag is toned.
+fn severity_tone(severity: &str) -> &'static str {
+    match severity {
+        "blocker" | "major" => "fail",
+        "minor" => "held",
+        _ => "quiet",
+    }
+}
+
+/// A draft's status as a tag: its tone says where it stands.
+fn status_tag(draft: &DraftRow, accepted: &str, dropped: Option<&str>) -> Markup {
+    let (tone, words) = match draft.status.as_str() {
+        "pending" => ("held", "Pending".to_owned()),
+        "accepted" => ("post", accepted.to_owned()),
+        "dismissed" => ("done", "dismissed by the agent".into()),
+        "rejected" if dropped.is_some() => ("done", "dropped by the agent".into()),
+        "rejected" => ("done", "rejected".into()),
+        "posted" => ("done", "posted".into()),
+        other => ("done", other.to_owned()),
+    };
+    html! { span.stag.st.(draft.status).(tone) { (words) } }
+}
+
+/// What can be done with a card, in a footer: Accept, Edit, Ask the agent
+/// to revise and Reject for a pending draft, or Undo and the rest once it's
+/// decided. A posted or stale draft has none. The decision's buttons are
+/// one form, set to `display: contents` so they lay out with the rest; Edit
+/// is among them, as it's only a button, so Accept, Edit, Reject read in
+/// that order.
+fn card_actions(
+    app: &App,
+    draft: &DraftRow,
+    decidable: bool,
+    alone: bool,
+    dropped: Option<&str>,
+    revise: &Revise,
+) -> Markup {
+    let editable = matches!(draft.status.as_str(), "pending" | "accepted" | "rejected");
+    let underway = revise
+        .runs
+        .get(&draft.id)
+        .is_some_and(|run| matches!(run.status.as_str(), "queued" | "running"));
+    let revisable = revise.open && editable && !underway;
+    html! {
+        @if decidable {
+            div.acts {
+                (decide(app, draft, editable, alone, dropped))
+                @if revisable { (revise_form(app, draft)) }
             }
         }
     }
 }
 
-/// Accept and Reject for a pending draft, or its decision and a way back.
+/// Accept and Reject for a pending draft, or the way back from its
+/// decision: Undo, or Restore once the agent set it aside.
 fn decide(
     app: &App,
     draft: &DraftRow,
-    accepted: &str,
+    editable: bool,
     alone: bool,
     dropped: Option<&str>,
 ) -> Markup {
@@ -1399,55 +1459,43 @@ fn decide(
             hx-target="closest article" hx-swap="outerHTML"
             hx-sync="closest article:queue all" {
             (csrf_field(app))
-            @match draft.status.as_str() {
-                "pending" => {
-                    button.btn name="status" value="accepted"
-                        title=[(!alone).then_some("As a comment of its own, not in the existing thread.")] {
-                        @if alone { "Accept" } @else { "Post separately" }
-                        (keycap("y"))
-                    }
-                    button.btn name="status" value="rejected" { "Reject" (keycap("n")) }
+            @if draft.status == "pending" {
+                button.btn.primary.accept name="status" value="accepted"
+                    title=[(!alone).then_some("As a comment of its own, not in the existing thread.")] {
+                    @if alone { "Accept" } @else { "Post separately" }
+                    (keycap("y"))
                 }
-                other => {
-                    span.st.(other) {
-                        @if other == "accepted" { (accepted) }
-                        @else if dismissed { "✕ dismissed by the agent" }
-                        @else if dropped.is_some() { "✕ dropped by the agent" }
-                        @else { "✕ rejected" }
-                    }
-                    button.btn name="status" value="pending"
-                        title=[(dropped.is_some() || dismissed).then_some("Put it back, pending")] {
-                        @if dropped.is_some() || dismissed { "Restore" } @else { "Undo" }
-                        (keycap("u"))
-                    }
+                @if editable { (edit_button()) }
+                button.btn.reject name="status" value="rejected" { "Reject" (keycap("n")) }
+            } @else {
+                button.btn.undo name="status" value="pending"
+                    title=[(dropped.is_some() || dismissed).then_some("Put it back, pending")] {
+                    @if dropped.is_some() || dismissed { "Restore" } @else { "Undo" }
+                    (keycap("u"))
                 }
+                @if editable { (edit_button()) }
             }
         }
     }
 }
 
-/// Under a draft: its private note, unless it's folded, why the agent
-/// dropped it, and revising it with the agent while it's `decidable`.
-fn card_foot(
-    app: &App,
-    draft: &DraftRow,
-    decidable: bool,
-    dropped: Option<&str>,
-    revise: &Revise,
-) -> Markup {
-    let open = draft.status != "rejected";
-    let revision = revise.runs.get(&draft.id);
-    let underway = revision.is_some_and(|run| matches!(run.status.as_str(), "queued" | "running"));
+/// Edit, as the e key: shown only with the script, since without it the
+/// edit box already shows.
+fn edit_button() -> Markup {
+    html! { button.btn.editbtn type="button" data-edit-draft { "Edit" (keycap("e")) } }
+}
+
+/// Under a draft's body: why the agent dropped it, and how a revision of
+/// it with the agent is going.
+fn card_foot(draft: &DraftRow, dropped: Option<&str>, revise: &Revise) -> Markup {
     html! {
-        @if open { @if let Some(note) = &draft.note { (private_note(note)) } }
         @if let Some(reason) = dropped {
             div.dropped {
                 b { "The agent dropped this draft" } span.dim { " (it's kept, rejected)" } ":"
                 div.why { (markdown::render(reason, &markdown::Context::default())) }
             }
         }
-        @if let Some(run) = revision { (revision_state(&draft.key, run)) }
-        @if revise.open && decidable && !underway { (revise_form(app, draft)) }
+        @if let Some(run) = revise.runs.get(&draft.id) { (revision_state(&draft.key, run)) }
     }
 }
 
@@ -1500,15 +1548,15 @@ fn revision_state(key: &PrKey, run: &ReviewRun) -> Markup {
     }
 }
 
-/// "Revise…": a box for your note to the agent about this draft, e.g. why
-/// it's wrong or what to focus on, which starts a regeneration of just
-/// this draft.
+/// "Ask the agent to revise": a box for your note to the agent about this
+/// draft, e.g. why it's wrong or what to focus on, which starts a
+/// regeneration of just this draft.
 fn revise_form(app: &App, draft: &DraftRow) -> Markup {
     let action = format!("/drafts/{}/revise", draft.id);
     html! {
         details.revise {
             summary.btn title="Revise just this draft with the agent, from your note" {
-                "Revise…" (keycap("a"))
+                "Ask the agent to revise" (keycap("a"))
             }
             form method="post" action=(action) data-in-place {
                 (csrf_field(app))
@@ -1526,24 +1574,19 @@ fn revise_form(app: &App, draft: &DraftRow) -> Markup {
     }
 }
 
-/// The agent's note on a draft, for you: set apart from the draft, and
-/// labelled, since nothing in it is posted.
+/// The agent's note on a draft, for you: a strip of its own, with a lock
+/// and a label, since nothing in it is posted.
 fn private_note(note: &str) -> Markup {
     html! {
         aside.pnote {
-            div.lbl { "Reviewer note " span { "(not posted)" } }
-            (markdown::render(note, &markdown::Context::default()))
-        }
-    }
-}
-
-/// A draft that can't be changed any more: its status, and the thread
-/// it was `posted_as`, if it was, on GitHub.
-fn settled(draft: &DraftRow, posted_as: Option<&Thread>) -> Markup {
-    html! {
-        span.st.(draft.status) { (draft.status) }
-        @if let Some(url) = posted_as.and_then(threads::link) {
-            a.gh href=(url) title="The thread it started on GitHub" { "Posted from here ↗" }
+            (icon("lock", &html! {
+                rect x="3" y="7" width="10" height="7" rx="1.5" {}
+                path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" {}
+            }))
+            div.pbody {
+                div.lbl { "Private note · not posted" }
+                (markdown::render(note, &markdown::Context::default()))
+            }
         }
     }
 }
@@ -1570,16 +1613,16 @@ fn accepted_label(draft: &DraftRow, chosen: Option<&Thread>, overlaps: bool) -> 
             let by = chosen
                 .and_then(|t| t.comments.iter().find(|c| c.id == *comment))
                 .map_or("their", |c| c.author.as_str());
-            format!("✓ 👍 on {by}'s comment instead")
+            format!("👍 on {by}'s comment instead")
         }
         Some(ThreadChoice::Reply { .. }) => {
             let by = chosen
                 .and_then(|t| t.comments.first())
                 .map_or("their", |c| c.author.as_str());
-            format!("✓ reply in {by}'s thread")
+            format!("reply in {by}'s thread")
         }
-        None if overlaps => "✓ posts separately".into(),
-        None => "✓ accepted".into(),
+        None if overlaps => "posts separately".into(),
+        None => "accepted".into(),
     }
 }
 

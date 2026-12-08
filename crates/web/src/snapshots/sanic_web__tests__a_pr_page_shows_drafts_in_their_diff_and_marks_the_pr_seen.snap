@@ -100,13 +100,7 @@ expression: "readable(&f, &page.body)"
 <span class="anc">Summary</span>
 <span class="tag-sum">the review body</span>
 <span class="sp">
-<form class="decide" method="post" action="/drafts/1/status" hx-post="/drafts/1/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<button class="btn" name="status" value="accepted">Accept<span class="k">y</span>
-</button>
-<button class="btn" name="status" value="rejected">Reject<span class="k">n</span>
-</button>
-</form>
+<span class="stag st pending held">Pending</span>
 </span>
 </div>
 <div class="body" data-edit title="click or e to edit">
@@ -119,8 +113,18 @@ expression: "readable(&f, &page.body)"
 <textarea name="body" rows="4">Mostly fine.</textarea>
 <button class="btn save" type="submit">Save</button>
 </form>
+<div class="acts">
+<form class="decide" method="post" action="/drafts/1/status" hx-post="/drafts/1/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<button class="btn primary accept" name="status" value="accepted">Accept<span class="k">y</span>
+</button>
+<button class="btn editbtn" type="button" data-edit-draft>Edit<span class="k">e</span>
+</button>
+<button class="btn reject" name="status" value="rejected">Reject<span class="k">n</span>
+</button>
+</form>
 <details class="revise">
-<summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
+<summary class="btn" title="Revise just this draft with the agent, from your note">Ask the agent to revise<span class="k">a</span>
 </summary>
 <form method="post" action="/drafts/1/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
@@ -132,20 +136,19 @@ expression: "readable(&f, &page.body)"
 </div>
 </form>
 </details>
+</div>
 </article>
 <article class="draft dc pending" id="draft-2">
 <div class="h">
+<svg class="fileicon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3">
+</path>
+</svg>
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit">src/lib.rs:3</a>
-<span class="sev major">major</span>
-<span class="dim conf">high conf.</span>
 <span class="sp">
-<form class="decide" method="post" action="/drafts/2/status" hx-post="/drafts/2/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<button class="btn" name="status" value="accepted">Accept<span class="k">y</span>
-</button>
-<button class="btn" name="status" value="rejected">Reject<span class="k">n</span>
-</button>
-</form>
+<span class="stag sev major fail">major</span>
+<span class="stag quiet conf">high confidence</span>
+<span class="stag st pending held">Pending</span>
 </span>
 </div>
 <table class="diff">
@@ -199,8 +202,18 @@ expression: "readable(&f, &page.body)"
 <textarea name="body" rows="4">Why `m`?</textarea>
 <button class="btn save" type="submit">Save</button>
 </form>
+<div class="acts">
+<form class="decide" method="post" action="/drafts/2/status" hx-post="/drafts/2/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<button class="btn primary accept" name="status" value="accepted">Accept<span class="k">y</span>
+</button>
+<button class="btn editbtn" type="button" data-edit-draft>Edit<span class="k">e</span>
+</button>
+<button class="btn reject" name="status" value="rejected">Reject<span class="k">n</span>
+</button>
+</form>
 <details class="revise">
-<summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
+<summary class="btn" title="Revise just this draft with the agent, from your note">Ask the agent to revise<span class="k">a</span>
 </summary>
 <form method="post" action="/drafts/2/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
@@ -212,21 +225,20 @@ expression: "readable(&f, &page.body)"
 </div>
 </form>
 </details>
+</div>
 </article>
 <article class="draft dc pending" id="draft-3">
 <div class="h">
+<svg class="fileicon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3">
+</path>
+</svg>
 <a class="anc" href="https://github.com/org/repo/blob/head7/src/gone.rs?plain=1#L40" title="On GitHub, at the reviewed commit">src/gone.rs:40</a>
-<span class="sev major">major</span>
-<span class="dim conf">high conf.</span>
 <span class="tag-body" title="Not on a line of the diff, so GitHub won't take it inline. If you accept it, it's posted in the review body.">not in the diff → goes in the body</span>
 <span class="sp">
-<form class="decide" method="post" action="/drafts/3/status" hx-post="/drafts/3/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<button class="btn" name="status" value="accepted">Accept<span class="k">y</span>
-</button>
-<button class="btn" name="status" value="rejected">Reject<span class="k">n</span>
-</button>
-</form>
+<span class="stag sev major fail">major</span>
+<span class="stag quiet conf">high confidence</span>
+<span class="stag st pending held">Pending</span>
 </span>
 </div>
 <div class="body" data-edit title="click or e to edit">
@@ -239,8 +251,18 @@ expression: "readable(&f, &page.body)"
 <textarea name="body" rows="4">This file isn't in the diff.</textarea>
 <button class="btn save" type="submit">Save</button>
 </form>
+<div class="acts">
+<form class="decide" method="post" action="/drafts/3/status" hx-post="/drafts/3/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<button class="btn primary accept" name="status" value="accepted">Accept<span class="k">y</span>
+</button>
+<button class="btn editbtn" type="button" data-edit-draft>Edit<span class="k">e</span>
+</button>
+<button class="btn reject" name="status" value="rejected">Reject<span class="k">n</span>
+</button>
+</form>
 <details class="revise">
-<summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
+<summary class="btn" title="Revise just this draft with the agent, from your note">Ask the agent to revise<span class="k">a</span>
 </summary>
 <form method="post" action="/drafts/3/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
@@ -252,6 +274,7 @@ expression: "readable(&f, &page.body)"
 </div>
 </form>
 </details>
+</div>
 </article>
 </section>
 <section id="threads">
