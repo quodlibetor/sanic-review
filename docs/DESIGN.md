@@ -1412,13 +1412,25 @@ fonttools (run through `uv`, which only this task needs) to
   page's header shows it too, for an open PR whether or not either list
   has it, and leaves out `—`.
 
-  Under each list a dim line says how many older PRs the recency window
-  hides, from a count-only search per list on each reconcile, and offers
-  wider windows. Picking one, a post behind the token and origin checks,
-  has `serve` keep it in `poll_state`, never the config file, in place of
-  `poll.updated_within_days` for the lists, the TUI and the poller, and
-  reconcile with it as soon as no rate limit pauses polling; "back to
-  default" goes back to the config's.
+  When something is hidden, a banner under each list's heading, above its
+  rows, says so: `N PRs are hidden by these filters`, with `, M more by
+  the 14-day window` when the window hides some too, or `M older PRs are
+  hidden by the 14-day window` alone. `Show them`, there while the
+  filter hides rows, clears the filter in place (it keeps `archived`, and
+  never touches the window). The window's count is from a count-only
+  search per list on each reconcile, and the banner offers the wider
+  windows, last month, last 6 months and all time, while the window
+  hides some or one is picked. Picking one, a post behind the token and
+  origin checks, has `serve` keep it in `poll_state`, never the config
+  file, in place of `poll.updated_within_days` for the lists, the TUI and
+  the poller, and reconcile with it as soon as no rate limit pauses
+  polling; once one is picked the banner says `Showing PRs updated in the
+  last 180 days` if nothing is hidden, and offers `Back to default (14
+  days)`, the config's. A filter picked on something the list doesn't
+  have adds `not applied here: …`. The banner is tinted like a held
+  status while it hides rows and quiet otherwise, and is absent when it
+  has nothing to say. It sits inside the refreshed panes, and is a div
+  with no live-region role, so the refresh doesn't announce it again.
 
   A toolbar over the lists filters both by **Status** (the groups above,
   as segments with how many rows each leaves, Held among them, and `All`
@@ -1460,7 +1472,7 @@ fonttools (run through `uv`, which only this task needs) to
   - The recency window's chip says `Updated in the last 14 days`, or
     `Updated any time`, and opens the windows to pick: the configured
     one, last month, last 6 months and all time. Each is the same post as
-    the hidden-PRs line's, with the token and `back` to this query; the
+    the hidden-PRs banner's, with the token and `back` to this query; the
     chips sit beside the filter's form, not in it, because a form can't
     nest in one.
   - The toolbar follows the open tab: it shows that list's segments,
@@ -1492,9 +1504,10 @@ fonttools (run through `uv`, which only this task needs) to
     any tab (`localStorage`). Without the script, or with storage off,
     those links go to a bare `/`.
   - A filtered list's heading and its group headers say `2 of 8`, and a
-    group the filter empties is left out. Under the heading, `N hidden by
-    filter · clear` says what the filter hides. The recency window's line
-    under each list doesn't follow the filter.
+    group the filter empties is left out. Under the heading, the
+    hidden-PRs banner says what the filter hides, and by how many the
+    recency window does too. The window's count is of PRs outside the
+    window, which the filter never sees, so it doesn't follow the filter.
   - Showing or hiding archived PRs, picking a window, and archiving or
     reviewing a PR now from the index all keep the filter.
   - Changing the filter keeps the selected PR selected, as the refresh

@@ -807,14 +807,38 @@ details.fmore > summary {
   font-weight: 600;
 }
 
-/* Under a list's heading: what the filter hides. */
-.fhidden {
-  font-size: var(--text-sm-plus);
-  margin: var(--space-6) 0 var(--space-3) 1.4rem;
-  padding: var(--space-3) var(--space-8);
-  border-left: 3px solid var(--accent);
-  background: var(--raise);
-  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+/* Under a list's heading: the PRs the filter and the recency window hide. */
+.hidden-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8) var(--space-9);
+  margin: var(--space-6) 0 var(--space-8);
+  padding: var(--space-8) var(--space-10) var(--space-8) 0.9rem;
+  border: 1px solid var(--tag-held-manual-line);
+  border-radius: var(--radius-md);
+  background: var(--tag-held-manual-bg);
+  color: var(--fg);
+  font-size: var(--text-lg);
+}
+
+.hidden-banner svg {
+  flex: none;
+  color: var(--tag-held-manual-fg);
+}
+
+.hidden-banner.quiet {
+  border-color: var(--line);
+  background: var(--bg);
+  color: var(--fg-2);
+}
+
+.hidden-banner .sep {
+  color: var(--dim);
+}
+
+.hidden-banner .linkbtn {
+  font-size: inherit;
 }
 
 .list {
@@ -1489,23 +1513,6 @@ details.grp[open] > summary .group-h::before {
   white-space: nowrap;
 }
 
-/* Under each list, low-key: the PRs the recency window hides. */
-.hidden-foot {
-  font-size: var(--text-sm);
-  color: var(--dim);
-  margin: var(--space-8) 0 0 1.4rem;
-}
-
-.hidden-foot .linkbtn {
-  font-size: var(--text-sm);
-  color: var(--dim);
-  text-decoration: underline dotted;
-}
-
-.hidden-foot .linkbtn:hover {
-  color: var(--accent);
-}
-
 /* Narrower: the lead and status share the first line, and the PR goes
    under them. */
 @media (max-width: 1000px) {
@@ -1569,10 +1576,6 @@ details.grp[open] > summary .group-h::before {
     display: block;
   }
 
-  .fhidden {
-    margin-left: 0;
-  }
-
   .ib,
   .quiet .ib,
   .quiet .ib.selected {
@@ -1592,10 +1595,6 @@ details.grp[open] > summary .group-h::before {
   .ib > .t,
   .ib > .m {
     white-space: normal;
-  }
-
-  .hidden-foot {
-    margin-left: 1.1rem;
   }
 
   .help-foot {
