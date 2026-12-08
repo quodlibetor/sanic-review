@@ -1428,8 +1428,39 @@ pub fn draft_card(
             }
             @if open { @if let Some(note) = &draft.note { (private_note(note)) } }
             (card_actions(app, draft, editable || dismissed, overlapping.is_empty(), dropped, revise))
+            // Last, so no rule on the header's position shifts when it shows.
+            @if draft.status == "accepted" { (one_line(app, draft, &status_tag(draft, &accepted, dropped))) }
         }
     }
+}
+
+/// An accepted draft's collapsed form for the files view: its tag, the
+/// first line of what it posts as plain text, Expand and Undo. The script
+/// shows it in place of the card; the stylesheet hides it elsewhere.
+fn one_line(app: &App, draft: &DraftRow, tag: &Markup) -> Markup {
+    let status = format!("/drafts/{}/status", draft.id);
+    html! {
+        div.oneline {
+            (tag)
+            span.first { (body_first_line(draft.body())) }
+            button.btn.sm.expand type="button" data-expand-draft { "Expand" }
+            form.undo-form method="post" action=(status) hx-post=(status)
+                hx-target="closest article" hx-swap="outerHTML"
+                hx-sync="closest article:queue all" {
+                (csrf_field(app))
+                button.btn.sm name="status" value="pending" { "Undo" }
+            }
+        }
+    }
+}
+
+/// The first line of `body` with something on it, ignoring code-fence
+/// markers; empty when there is none.
+fn body_first_line(body: &str) -> &str {
+    body.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("```") && !l.starts_with("~~~"))
+        .unwrap_or("")
 }
 
 /// How a severity's tag is toned.

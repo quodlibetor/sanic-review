@@ -209,32 +209,59 @@ pub fn section(f: &Files<'_>) -> Markup {
     }
 }
 
-/// The files, as a list to jump from: each one's name and stats, and
-/// whether a draft or thread is on it. The script ticks the ones you've
-/// viewed.
+/// The files, as a list to jump from, headed by their folders: each one's
+/// name and stats, and tags for the drafts and threads on it. The script
+/// ticks the ones you've viewed.
 fn tree(f: &Files<'_>, placed: &HashSet<i64>) -> Markup {
     let files = f.diff.files();
+    let on = |file: &DiffFile| {
+        let drafts = f
+            .drafts
+            .iter()
+            .filter(|d| placed.contains(&d.id) && d.path.as_deref() == Some(file.path.as_str()))
+            .count();
+        let threads = f
+            .existing
+            .inline()
+            .filter(|t| t.path.as_deref() == Some(file.path.as_str()) && on_head(f, t))
+            .count();
+        (drafts, threads)
+    };
+    let counts: Vec<(usize, usize)> = files.iter().map(on).collect();
+    let any_drafts = counts.iter().any(|(d, _)| *d > 0);
+    let any_threads = counts.iter().any(|(_, t)| *t > 0);
+    // A folder heads the files in it as the diff lists them: a folder the
+    // diff comes back to is headed again, not re-sorted.
+    let mut folder = "";
+    let headings: Vec<Option<&str>> = files
+        .iter()
+        .map(|file| {
+            let dir = file.path.rsplit_once('/').map_or("", |(d, _)| d);
+            let heading = (dir != folder && !dir.is_empty()).then_some(dir);
+            folder = dir;
+            heading
+        })
+        .collect();
     html! {
         details.tree open {
             summary { "Files " span.dim { (files.len()) } }
             ul {
-                @for file in files {
+                @for ((file, (drafts, threads)), heading) in files.iter().zip(&counts).zip(headings) {
                     @let (adds, dels) = file.stats();
-                    @let drafts = f.drafts.iter().filter(|d| placed.contains(&d.id) && d.path.as_deref() == Some(file.path.as_str())).count();
-                    @let threads = f.existing.inline().filter(|t| t.path.as_deref() == Some(file.path.as_str()) && on_head(f, t)).count();
-                    @let (dir, name) = file.path.rsplit_once('/').map_or(("", file.path.as_str()), |(d, n)| (d, n));
+                    @let name = file.path.rsplit_once('/').map_or(file.path.as_str(), |(_, n)| n);
+                    @if let Some(dir) = heading { li.dir { (dir) } }
                     li {
                         a href={ "#" (links::file_anchor(&file.path)) } title=(file.path) {
-                            span.nm {
-                                @if !dir.is_empty() { span.dim { (dir) "/" } }
-                                (name)
-                            }
+                            span.nm { (name) }
+                            (icon_check())
                             span.marks {
-                                @if drafts > 0 {
-                                    span.cnt title="Drafts on this file" { (drafts) }
+                                @if *drafts > 0 {
+                                    span.stag.held.cnt role="img" title=(count_label(*drafts, "draft"))
+                                        aria-label=(count_label(*drafts, "draft")) { (drafts) }
                                 }
-                                @if threads > 0 {
-                                    span.th title="Existing threads on this file" { "💬" (threads) }
+                                @if *threads > 0 {
+                                    span.stag.run.th role="img" title=(count_label(*threads, "existing thread"))
+                                        aria-label=(count_label(*threads, "existing thread")) { (threads) }
                                 }
                                 span.stats { span.a { "+" (adds) } " " span.d { "−" (dels) } }
                             }
@@ -242,6 +269,38 @@ fn tree(f: &Files<'_>, placed: &HashSet<i64>) -> Markup {
                     }
                 }
             }
+            @if any_drafts || any_threads {
+                div.legend {
+                    @if any_drafts { span { span.stag.held { "N" } " your drafts" } }
+                    @if any_threads { span { span.stag.run { "N" } " existing threads" } }
+                }
+            }
+        }
+    }
+}
+
+/// "1 draft", "2 drafts": what a tag's number counts, for those who can't
+/// see its colour.
+fn count_label(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The tick on a viewed file's link, drawn only under `.done`.
+fn icon_check() -> Markup {
+    html! {
+        svg.vtick width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none"
+            stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" {
+            path d="M3.5 8.5l3 3 6-7" {}
+        }
+    }
+}
+
+/// The fold button's chevron, which the stylesheet turns when it's folded.
+fn icon_chevron() -> Markup {
+    html! {
+        svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none"
+            stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" {
+            path d="M4 6l4 4 4-4" {}
         }
     }
 }
@@ -307,7 +366,7 @@ fn file_box(f: &Files<'_>, file: &DiffFile, placed: &HashSet<i64>, eager: bool) 
             div.fh {
                 // The script's: folding this file, and ticking it viewed,
                 // which folds it too.
-                button.fold type="button" title="Fold or unfold this file" aria-expanded="true" { "▾" }
+                button.fold type="button" title="Fold or unfold this file" aria-expanded="true" { (icon_chevron()) }
                 @match file.change {
                     Change::Added => { span.chip.fadd { "added" } }
                     Change::Deleted => { span.chip.fdel { "deleted" } }
@@ -319,8 +378,9 @@ fn file_box(f: &Files<'_>, file: &DiffFile, placed: &HashSet<i64>, eager: bool) 
                     (file.path)
                 }
                 span.stats { span.a { "+" (adds) } " " span.d { "−" (dels) } }
+                span.sp {}
                 @if let Some(github) = github {
-                    a.gh href=(github) title="This file on GitHub" { "on GitHub ↗" }
+                    a.gh href=(github) title="This file on GitHub" { "View on GitHub" }
                 }
                 label.viewed title="Viewed: fold it, here and next time" {
                     input type="checkbox"; " Viewed"

@@ -171,13 +171,17 @@ expression: "readable(&f, view)"
 <summary>Files <span class="dim">1</span>
 </summary>
 <ul>
+<li class="dir">src</li>
 <li>
 <a href="#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759" title="src/lib.rs">
-<span class="nm">
-<span class="dim">src/</span>lib.rs</span>
+<span class="nm">lib.rs</span>
+<svg class="vtick" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3.5 8.5l3 3 6-7">
+</path>
+</svg>
 <span class="marks">
-<span class="cnt" title="Drafts on this file">1</span>
-<span class="th" title="Existing threads on this file">💬4</span>
+<span class="stag held cnt" role="img" title="1 draft" aria-label="1 draft">1</span>
+<span class="stag run th" role="img" title="4 existing threads" aria-label="4 existing threads">4</span>
 <span class="stats">
 <span class="a">+2</span> <span class="d">−1</span>
 </span>
@@ -185,16 +189,29 @@ expression: "readable(&f, view)"
 </a>
 </li>
 </ul>
+<div class="legend">
+<span>
+<span class="stag held">N</span> your drafts</span>
+<span>
+<span class="stag run">N</span> existing threads</span>
+</div>
 </details>
 <div class="fv-files">
 <div class="file" id="diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759" data-path="src/lib.rs">
 <div class="fh">
-<button class="fold" type="button" title="Fold or unfold this file" aria-expanded="true">▾</button>
+<button class="fold" type="button" title="Fold or unfold this file" aria-expanded="true">
+<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 6l4 4 4-4">
+</path>
+</svg>
+</button>
 <span class="fp">src/lib.rs</span>
 <span class="stats">
 <span class="a">+2</span> <span class="d">−1</span>
 </span>
-<a class="gh" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759" title="This file on GitHub">on GitHub ↗</a>
+<span class="sp">
+</span>
+<a class="gh" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759" title="This file on GitHub">View on GitHub</a>
 <label class="viewed" title="Viewed: fold it, here and next time">
 <input type="checkbox"> Viewed</label>
 </div>

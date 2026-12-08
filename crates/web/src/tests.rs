@@ -5476,6 +5476,212 @@ async fn the_file_list_marks_files_with_drafts_and_threads() {
     insta::assert_snapshot!(readable(&f, tree));
 }
 
+/// A run's diff of four files, in two folders and the root: `src/lib.rs`
+/// (the fixture's), `src/util.rs`, `README.md` and `tests/it.rs`.
+const FOUR_FILES: &str = "\
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,5 @@
+ fn main() {
+-    let n = 1;
++    let n = 2;
++    let m = n + 1;
+     println!(\"{n}\");
+ }
+diff --git a/src/util.rs b/src/util.rs
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -1,2 +1,3 @@
+ pub fn id() {}
++pub fn two() {}
+ // end
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -1 +1,2 @@
+ # Thing
++It does things.
+diff --git a/tests/it.rs b/tests/it.rs
+--- a/tests/it.rs
++++ b/tests/it.rs
+@@ -1 +1,2 @@
+ #[test]
++fn t() {}
+";
+
+#[tokio::test]
+async fn the_file_list_groups_files_by_folder_with_count_tags() {
+    let f = fixture(false).await;
+    record_threads(&f);
+    let run_dir = f.data.path().join("runs").join(f.run.to_string());
+    std::fs::write(run_dir.join("pr.diff"), FOUR_FILES).unwrap();
+    let page = f.get("/pr/org/repo/7?view=files").await;
+    let body = &page.body;
+    let tree = &body[body.find(r#"<details class="tree" open>"#).unwrap()..];
+    let tree = &tree[..tree.find("</details>").unwrap() + "</details>".len()];
+    // One heading per change of folder, none for the root's file.
+    let headings: Vec<&str> = tree
+        .split(r#"<li class="dir">"#)
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</li>").unwrap()])
+        .collect();
+    assert_eq!(headings, ["src", "tests"], "{tree}");
+    // The links show base names and keep the anchors the files have.
+    for (path, name) in [
+        ("src/lib.rs", "lib.rs"),
+        ("src/util.rs", "util.rs"),
+        ("README.md", "README.md"),
+        ("tests/it.rs", "it.rs"),
+    ] {
+        let anchor = crate::links::file_anchor(path);
+        let link =
+            format!(r##"<a href="#{anchor}" title="{path}"><span class="nm">{name}</span>"##);
+        assert!(tree.contains(&link), "{link}\n{tree}");
+        assert!(body.contains(&format!(r#"id="{anchor}""#)), "{anchor}");
+    }
+    // What the tags count is in their labels, not only their colour.
+    assert!(
+        tree.contains(r#"class="stag held cnt" role="img" title="1 draft" aria-label="1 draft""#),
+        "{tree}"
+    );
+    assert!(
+        tree.contains(r#"aria-label="4 existing threads""#),
+        "{tree}"
+    );
+    assert_eq!(tree.matches("stag held cnt").count(), 1, "{tree}");
+    // The legend names each kind that's shown.
+    assert!(tree.contains(" your drafts"), "{tree}");
+    assert!(tree.contains(" existing threads"), "{tree}");
+    // The glyphs the tags replaced.
+    assert!(!tree.contains('\u{1F4AC}'), "{tree}");
+}
+
+#[tokio::test]
+async fn the_file_list_has_no_legend_when_no_file_has_a_tag() {
+    let f = fixture(false).await;
+    let run_dir = f.data.path().join("runs").join(f.run.to_string());
+    std::fs::write(
+        run_dir.join("pr.diff"),
+        FOUR_FILES.replace("src/lib.rs", "src/other.rs"),
+    )
+    .unwrap();
+    let page = f.get("/pr/org/repo/7?view=files").await;
+    assert!(!page.body.contains(r#"class="legend""#), "{}", page.body);
+}
+
+#[tokio::test]
+async fn the_files_view_keeps_the_hooks_the_script_uses() {
+    let f = fixture(false).await;
+    for layout in ["unified", "split"] {
+        let page = f
+            .get(&format!("/pr/org/repo/7?view=files&layout={layout}"))
+            .await;
+        let view = files_view(&page.body);
+        let section = &view[view.find("<section").unwrap()..];
+        let section = &section[..section.find('>').unwrap()];
+        assert!(section.contains(r#"id="drafts""#), "{section}");
+        assert!(section.contains(r#"class="files""#), "{section}");
+        assert!(
+            section.contains(&format!(r#"data-layout="{layout}""#)),
+            "{section}"
+        );
+        assert!(section.contains("data-viewed="), "{section}");
+        let anchor = crate::links::file_anchor("src/lib.rs");
+        assert!(
+            view.contains(&format!(
+                r#"<div class="file" id="{anchor}" data-path="src/lib.rs">"#
+            )),
+            "{view}"
+        );
+        assert!(
+            view.contains(r#"<button class="fold" type="button" title="Fold or unfold this file" aria-expanded="true">"#),
+            "{view}"
+        );
+        assert!(view.contains(r#"<label class="viewed""#), "{view}");
+        assert!(view.contains(r#"<input type="checkbox">"#), "{view}");
+        assert!(view.contains(r#"<details class="tree" open>"#), "{view}");
+        assert!(
+            view.contains(&format!(r##"<a href="#{anchor}""##)),
+            "{view}"
+        );
+        for to in ["unified", "split"] {
+            assert!(
+                view.contains(&format!(r#"data-layout="{to}""#)),
+                "{to}: {view}"
+            );
+        }
+        assert!(view.contains(r#"id="layouts""#), "{view}");
+    }
+}
+
+#[tokio::test]
+async fn an_accepted_draft_has_a_one_line_form_with_expand_and_undo() {
+    let f = fixture(false).await;
+    // A first line that is markup, under a fence marker and a blank line.
+    let hostile = "```\n\n<script>alert(1)</script> Why `m`?\nSecond line.";
+    assert!(
+        f.dashboard
+            .app
+            .store()
+            .edit_draft(f.drafts[1], hostile)
+            .unwrap()
+    );
+    let before = f.get("/pr/org/repo/7?view=files").await;
+    let card = card_of_draft(&before.body, f.drafts[1]);
+    assert!(!card.contains("oneline"), "{card}");
+    assert_eq!(accept(&f, 1).await.status, StatusCode::SEE_OTHER);
+    let page = f.get("/pr/org/repo/7?view=files").await;
+    let card = card_of_draft(&page.body, f.drafts[1]);
+    let strip = &card[card.find(r#"<div class="oneline">"#).unwrap()..];
+    assert!(
+        strip.contains(r#"class="stag st accepted post""#),
+        "{strip}"
+    );
+    assert!(strip.contains("accepted</span>"), "{strip}");
+    // The first line that says something, as plain text, escaped.
+    assert!(
+        strip.contains(
+            r#"<span class="first">&lt;script&gt;alert(1)&lt;/script&gt; Why `m`?</span>"#
+        ),
+        "{strip}"
+    );
+    assert!(!strip.contains("<script"), "{strip}");
+    assert!(!strip.contains("Second line"), "{strip}");
+    assert!(
+        strip.contains(
+            r#"<button class="btn sm expand" type="button" data-expand-draft>Expand</button>"#
+        ),
+        "{strip}"
+    );
+    // Undo is its own copy of the decision, with the CSRF field.
+    let status = format!("/drafts/{}/status", f.drafts[1]);
+    assert!(
+        strip.contains(&format!(r#"action="{status}" hx-post="{status}""#)),
+        "{strip}"
+    );
+    assert!(
+        strip.contains(&format!(r#"name="csrf" value="{}""#, f.token())),
+        "{strip}"
+    );
+    assert!(
+        strip.contains(r#"<button class="btn sm" name="status" value="pending">Undo</button>"#),
+        "{strip}"
+    );
+    // The strip is the card's last child, after its footer.
+    assert!(
+        card.ends_with("</form></div></article>") && !strip[1..].contains("<article"),
+        "{card}"
+    );
+    assert!(
+        card.contains(r#"</details></div><div class="oneline">"#),
+        "{card}"
+    );
+    // Pending drafts have none.
+    let other = card_of_draft(&page.body, f.drafts[2]);
+    assert!(!other.contains("oneline"), "{other}");
+}
+
 /// `n` lines of a file, `line 1` to `line n`.
 fn numbered(n: u32) -> String {
     (1..=n).fold(String::new(), |text, i| text + &format!("line {i}\n"))
