@@ -1665,6 +1665,19 @@ fn headings(index: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn the_window_chip_leads_the_chips_of_what_is_picked() {
+    let f = fixture(false).await;
+    let index = f.get("/?author=Alice&q=retry").await.body;
+    let chips = &index[index.find(r#"id="fchips""#).unwrap()..index.find(r#"id="panes""#).unwrap()];
+    let window = chips.find(r#"id="fwindow""#).unwrap();
+    assert!(
+        window < chips.find(r#"data-facet="author""#).unwrap(),
+        "{chips}"
+    );
+    assert!(window < chips.find(r#"data-facet="q""#).unwrap(), "{chips}");
+}
+
+#[tokio::test]
 async fn the_toolbar_filters_the_lists_from_the_query() {
     let f = fixture(false).await;
     let page = f.get("/?author=Alice&q=").await;
