@@ -95,10 +95,14 @@ expression: "readable(&f, &page.body)"
 </span>
 </div>
 <section id="drafts">
+<div class="posting-h">
+<h2>What will be posted</h2>
+<p>The cards are posted to GitHub when you submit. Strips marked <em>Private note · not posted</em> are the agent's reasoning, for you only.</p>
+</div>
 <article class="draft dc pending summary" id="draft-1">
 <div class="h">
-<span class="anc">Summary</span>
-<span class="tag-sum">the review body</span>
+<span class="anc">Review body</span>
+<span class="tag-sum">from you, as the top of the review</span>
 <span class="sp">
 <span class="stag st pending held">Pending</span>
 </span>
@@ -138,6 +142,15 @@ expression: "readable(&f, &page.body)"
 </details>
 </div>
 </article>
+<div class="comments-h">
+<h2>Comments on the code</h2>
+<span class="stag held">
+<span data-ccount="pending">2</span> pending</span>
+<span class="stag post">
+<span data-ccount="accepted">0</span> accepted</span>
+<span class="stag done">
+<span data-ccount="rejected">0</span> rejected</span>
+</div>
 <article class="draft dc pending" id="draft-2">
 <div class="h">
 <svg class="fileicon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">

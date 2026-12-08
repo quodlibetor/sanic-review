@@ -821,9 +821,10 @@ struct Side<'a> {
 }
 
 /// The tabs, when the run has a diff, and under the one shown: for Review,
-/// the drafts beside the sidebar, with your review in it; for Files
-/// changed, the diff at full width under a compact bar. `after` follows
-/// the drafts or the files.
+/// what will be posted beside the sidebar, with your review in it (the
+/// review body, then the comments on the code); for Files changed, the
+/// diff at full width under a compact bar. `after` follows the drafts or
+/// the files.
 fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
     let key = &r.pr.key;
     let notes = html! {
@@ -872,8 +873,18 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
                             div.banner { "This run's diff is gone, so drafts are shown without context." }
                         }
                         section #drafts {
-                            @for draft in r.drafts {
-                                (draft_card(r.app, draft, r.diff, r.existing, r.revise))
+                            @if !r.drafts.is_empty() {
+                                (posting_heading())
+                                @for draft in r.drafts.iter().filter(|d| d.kind == "summary") {
+                                    (draft_card(r.app, draft, r.diff, r.existing, r.revise))
+                                }
+                                (comments_heading(r.drafts))
+                                @for draft in r.drafts.iter().filter(|d| d.kind != "summary") {
+                                    (draft_card(r.app, draft, r.diff, r.existing, r.revise))
+                                }
+                                @if r.drafts.iter().all(|d| d.kind == "summary") {
+                                    p.dim { "No comments on the code in this run." }
+                                }
                             }
                         }
                         (after)
@@ -881,6 +892,47 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
                     (side.sidebar(Some(r)))
                 }
             }
+        }
+    }
+}
+
+/// The heading over the drafts: what the cards are, and what the strips on
+/// them are not.
+fn posting_heading() -> Markup {
+    html! {
+        div.posting-h {
+            h2 { "What will be posted" }
+            p { "The cards are posted to GitHub when you submit. Strips marked " em { "Private note · not posted" } " are the agent's reasoning, for you only." }
+        }
+    }
+}
+
+/// The heading over the comment drafts, with how many are in each status.
+/// `retally` keeps the `data-ccount` numbers current as you decide. Posted
+/// and dismissed show only when there are some.
+fn comments_heading(drafts: &[DraftRow]) -> Markup {
+    let count = |status: &str| {
+        drafts
+            .iter()
+            .filter(|d| d.kind != "summary" && d.status == status)
+            .count()
+    };
+    let tag = |status: &str, tone: &str, always: bool| {
+        let n = count(status);
+        html! {
+            @if always || n > 0 {
+                span.stag.(tone) { span data-ccount=(status) { (n) } " " (status) }
+            }
+        }
+    };
+    html! {
+        div.comments-h {
+            h2 { "Comments on the code" }
+            (tag("pending", "held", true))
+            (tag("accepted", "post", true))
+            (tag("rejected", "done", true))
+            (tag("posted", "done", false))
+            (tag("dismissed", "done", false))
         }
     }
 }
@@ -1315,7 +1367,7 @@ pub fn draft_card(
         article.draft.dc.(draft.status).summary[draft.kind == "summary"] #{ "draft-" (draft.id) } {
             div.h {
                 @if draft.kind == "summary" {
-                    span.anc { "Summary" } span.tag-sum { "the review body" }
+                    span.anc { "Review body" } span.tag-sum { "from you, as the top of the review" }
                 } @else {
                     (icon("fileicon", &html! { path d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3" {} }))
                     @if let Some(url) = line_link(draft, existing.at()) {

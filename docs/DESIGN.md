@@ -1518,7 +1518,17 @@ fonttools (run through `uv`, which only this task needs) to
   actions: Agent…, Ignore by title, the effort and Archive. They are in
   `#pr-actions`, which `r`, `x`, `i` and `c` act on, as they did in the
   header. The main column has then the drafts of the latest run that
-  succeeded (or of any run you pick). Each comment draft shows the lines around its anchor from
+  succeeded (or of any run you pick). It opens with
+  "What will be posted" and a line saying the cards are posted when you
+  submit and the strips marked "Private note · not posted" are the
+  agent's reasoning, for you only (in words, as colour alone wouldn't say
+  it in both themes). Under it is the summary, as the "Review body" card
+  ("from you, as the top of the review", with its private-note strip),
+  then "Comments on the code" with how many of the comments are pending, accepted and
+  rejected (and posted or dismissed, when some are; the summary is in
+  none of them), which the script keeps current as you decide, and the
+  comment cards; a run with none says so. A run with no drafts has no
+  headings. Each comment draft shows the lines around its anchor from
   the run's `pr.diff`; one that isn't on a line of the diff is flagged as
   going in the body, and one a regeneration kept links the draft it
   revises. Each draft's `path:line`, and each thread's on the reviewed
@@ -1534,7 +1544,7 @@ fonttools (run through `uv`, which only this task needs) to
   and that it's yours to submit there. A draft is a framed card, the same
   in the Review view, the Files changed view and when one card comes back
   from a decision. Its header bar has a file icon and the `path:line`
-  (the summary has neither) and, to the right, tags for its severity, its
+  (the Review body card has neither) and, to the right, tags for its severity, its
   confidence and its status: Pending, accepted (with what it posts, as
   "reply in X's thread"), rejected, dismissed or dropped by the agent,
   posted. Under it are the dark diff, full-bleed; the existing threads it
@@ -1559,7 +1569,8 @@ fonttools (run through `uv`, which only this task needs) to
   Your review is one line above it instead (progress, tally, Accept all,
   the verdict and Preview, the same form and rules), which stays in view,
   and the actions are in a folded "PR actions" under the files. The
-  summary and the drafts that aren't on a line of the diff come first;
+  Review body card and the drafts that aren't on a line of the diff come
+  first, with no headings of the Review view's;
   every other draft is under the line it ends on, its lines marked, with
   the drafts view's card and controls, and each existing thread on the
   reviewed head is under the line it ends on. Lines are highlighted
