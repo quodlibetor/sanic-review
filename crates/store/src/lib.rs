@@ -66,8 +66,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 pub use dashboard::{
-    DraftRow, DraftStatus, OnGithub, PendingReview, PostedDraft, PrPage, ReviewRun, SentReview,
-    ThreadChoice,
+    DraftRow, DraftStatus, EndCursor, Ended, EndedRun, OnGithub, PendingReview, PostedDraft,
+    PrPage, ReviewRun, SentReview, ThreadChoice,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,

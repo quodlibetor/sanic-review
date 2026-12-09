@@ -9,7 +9,10 @@ approvals. When someone requests your review, pushes to a PR you've reviewed,
 or marks a draft ready, it checks the PR out and runs a read-only `claude -p`
 agent over it. The agent drafts review comments. You
 read them, edit them, accept or reject them, and then, if you click the
-button, they're posted as a normal GitHub review under your name.
+button, they're posted as a normal GitHub review under your name. Each
+run's agent output, its transcript, can be read on the dashboard, live
+while the run runs, and the dashboard can show a desktop notification when
+a run finishes, if you turn that on in its settings.
 
 Nothing is posted until you click.
 
@@ -163,7 +166,8 @@ older ones are hidden and lets you widen the window.
 
 **Drafts.** A PR page shows the latest review's summary and comments, each
 with the diff lines around it. Click a draft (or press `e`) to edit it; `y`
-accepts, `n` rejects, `u` undoes. Pick a verdict, preview exactly what will
+accepts, `n` rejects, `u` undoes, and `Y` accepts every pending draft at once
+(Undo puts them back; nothing is posted). Pick a verdict, preview exactly what will
 be sent, and confirm. Drafts on lines that aren't in the diff go into the
 review body instead of being dropped.
 
