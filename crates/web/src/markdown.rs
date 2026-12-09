@@ -104,6 +104,12 @@ pub fn render(text: &str, cx: &Context) -> Markup {
     wrap(html)
 }
 
+/// [`render`] without the cache, for text that's seen once, such as a
+/// transcript's, so it doesn't push the drafts' renders out.
+pub fn render_uncached(text: &str, cx: &Context) -> Markup {
+    wrap(rendered(text, cx))
+}
+
 fn wrap(html: String) -> Markup {
     html! { div.md { (PreEscaped(html)) } }
 }

@@ -29,7 +29,7 @@ use crate::{
     App, Error, Shared,
     cells::{self, LeadPop, ReviewedBy, dot_since, plural},
     filter::{self, IndexQuery, RowValues, Side, count, hidden_line},
-    hold,
+    hold, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref},
     pr_href,
     status::{Shape, Tag, Tone},
@@ -1185,6 +1185,12 @@ fn owed_row(
         request_cleared: request_cleared(pr),
         manual_reviews: pr.held(&overview.manual),
         claude_hold: pr.claude_hold.as_ref(),
+        output: pr
+            .latest_run
+            .as_ref()
+            .filter(|run| matches!(run.status.as_str(), "queued" | "running"))
+            .filter(|run| lead.tag.word.eq_ignore_ascii_case(&run.status))
+            .map(|run| output::href(&pr.key, run.id)),
         now,
     };
     let row = Row {
@@ -1243,6 +1249,7 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
         request_cleared: false,
         manual_reviews: run.is_some_and(|run| overview.manual.holds(&run.profile, &app.me)),
         claude_hold: None,
+        output: None,
         now: app.clock.now(),
     };
     let row = Row {
