@@ -1,0 +1,34 @@
+---
+source: crates/web/src/tests.rs
+expression: "readable(&f, &format!(\"{before}\\n\\n{line}\"))"
+---
+<form class="rbar" id="review-bar" method="post" action="/pr/org/repo/7/runs/1/preview">
+<input type="hidden" name="csrf" value="<token>">
+<span class="tally">
+<b data-count="pending">3</b> pending · <b class="ok" data-count="accepted">0</b> accepted · <b data-count="rejected">0</b> rejected</span>
+<button class="btn" id="accept-all" type="submit" form="accept-all-form" title="Accept every pending draft; nothing is posted until you submit. Undo follows.">Accept all (<span data-accept-count>3</span>)<span class="k">Y</span>
+</button>
+<span class="sp">
+<span class="seg">
+<label>
+<input type="radio" name="event" value="COMMENT">Comment</label>
+<label>
+<input type="radio" name="event" value="REQUEST_CHANGES" checked>Request changes<span class="sugg" title="The agent's suggestion.">suggested</span>
+</label>
+<label>
+<input type="radio" name="event" value="APPROVE">Approve</label>
+</span>
+<button class="btn go" id="preview" type="submit">Preview the review<span class="k">p</span>
+</button>
+</span>
+</form>
+<form id="accept-all-form" method="post" action="/pr/org/repo/7/runs/1/accept-all" hidden hx-post="/pr/org/repo/7/runs/1/accept-all" hx-target="main" hx-select="main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="<token>">
+</form>
+
+<div class="note" id="accept-note" role="status">Accepted 3 drafts. <form method="post" action="/pr/org/repo/7/runs/1/accept-all/undo" hx-post="/pr/org/repo/7/runs/1/accept-all/undo" hx-target="main" hx-select="main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="ids" value="1,2,3">
+<button class="btn" type="submit">Undo</button>
+</form>
+</div>

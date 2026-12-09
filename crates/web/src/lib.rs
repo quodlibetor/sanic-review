@@ -21,11 +21,14 @@ mod ignore;
 mod index;
 mod links;
 mod markdown;
+mod notify;
+mod output;
 mod page;
 mod pr;
 mod queue;
 mod regenerate;
 mod review_now;
+mod run_files;
 mod settings;
 mod status;
 mod strip;
@@ -33,6 +36,7 @@ mod submit;
 #[cfg(test)]
 mod tests;
 mod threads;
+mod transcript;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -307,8 +311,28 @@ impl Dashboard {
                 post(submit::submit),
             )
             .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/accept-all",
+                post(pr::accept_all),
+            )
+            .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/accept-all/undo",
+                post(pr::undo_accept_all),
+            )
+            .route(
                 "/pr/{owner}/{name}/{number}/runs/{run}/strip",
                 get(strip::poll),
+            )
+            .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/output",
+                get(output::page),
+            )
+            .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/output/{session}",
+                get(output::fragment),
+            )
+            .route(
+                "/pr/{owner}/{name}/{number}/runs/{run}/text/{file}",
+                get(output::text),
             )
             .route(
                 "/pr/{owner}/{name}/{number}/runs/{run}/file",
@@ -322,6 +346,7 @@ impl Dashboard {
                 "/pr/{owner}/{name}/{number}/runs/{run}/regenerate",
                 get(regenerate::confirm).post(regenerate::regenerate),
             )
+            .route("/runs/ended", get(notify::ended))
             .route("/queue", get(queue::page))
             .route(
                 "/queue/clear-stale",
