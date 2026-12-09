@@ -301,20 +301,35 @@ expression: "readable(&f, &page.body)"
 <span class="chip hot" title="Someone's comment here is newer than your last answer.">waiting on you</span>
 <span class="dim">2 comments</span>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-5" aria-hidden="true">ME</span>
+<div class="cmb">
+<div class="cmh">
 <b>me</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>hm</p>
 </div>
+</div>
 </li>
-<li>
+<li class="cm">
+<span class="av av-5" aria-hidden="true">AL</span>
+<div class="cmb">
+<div class="cmh">
 <b>alice</b>
+<span class="stag quiet" title="Opened the PR">Author</span>
+<span class="dim">replied</span>
+<time>
+</div>
 <div class="md">
 <p>hm</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 <p class="thread-act">
 <a class="linkbtn" data-dialog href="/pr/org/repo/7/runs/1/regenerate?about=t1">Agent…</a>
 <span class="dim">drafts an answer you review before it's posted</span>

@@ -2899,10 +2899,114 @@ main:has(#run-state.coming) .dc:not(:hover, .selected) {
   font-size: var(--text-sm);
 }
 
-.thread ul.said {
+/* A thread as a timeline: each comment is a square avatar and its text. */
+.thread ol.tl {
   list-style: none;
-  margin: var(--space-3) 0 0;
+  margin: var(--space-5) 0 0;
   padding: 0;
+}
+
+.tl li.cm {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: var(--space-9);
+  padding: var(--space-7) 0;
+}
+
+.tl li.cm + li.cm {
+  border-top: 1px solid var(--line-soft);
+}
+
+.tl .av {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1;
+  color: #ffffff;
+  background: #3f6597;
+  user-select: none;
+}
+
+/* Muted fills, each 4.5:1 or better under the white initials. */
+.tl .av-1 {
+  background: #566b2f;
+}
+
+.tl .av-2 {
+  background: #8a4a3a;
+}
+
+.tl .av-3 {
+  background: #6a4f8f;
+}
+
+.tl .av-4 {
+  background: #2d6e6b;
+}
+
+.tl .av-5 {
+  background: #8a6212;
+}
+
+.tl .cmh {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-7);
+  align-items: baseline;
+  color: var(--dim);
+  font-size: var(--text-sm);
+}
+
+.tl .cmh b {
+  color: var(--fg);
+  font-size: var(--text-md);
+}
+
+.tl .cmh .stag {
+  align-self: center;
+}
+
+.tl .md {
+  margin: var(--space-2) 0 0;
+}
+
+.tl .md > :last-child {
+  margin-bottom: 0;
+}
+
+/* Your draft, last in the thread: an inset block on the held tint, with
+   what to post under it. */
+.tl li.draft-reply {
+  border-top: 0;
+  margin-top: var(--space-5);
+  padding: var(--space-8) var(--space-9);
+  background: var(--held-bg);
+  border: 1px solid var(--held-line);
+  border-radius: var(--radius-sm);
+}
+
+.tl li.draft-reply .cmh {
+  margin-bottom: var(--space-3);
+}
+
+.dc .tl li.draft-reply .body,
+.dc .tl li.draft-reply form.edit {
+  padding: 0;
+  border-top: 0;
+  background: none;
+}
+
+.dc .tl li.draft-reply .body[data-edit]:hover {
+  background: none;
+}
+
+.dc .tl li.draft-reply textarea {
+  font-size: var(--text-body);
 }
 
 .overlaps {
@@ -2982,17 +3086,53 @@ p.thread-act {
   margin: var(--space-5) 0 var(--space-1);
 }
 
+/* What a draft posts, as one group of bordered options under it. */
 form.choose {
+  margin-top: var(--space-10);
+}
+
+form.choose fieldset {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-6);
-  align-items: baseline;
-  margin-top: var(--space-5);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+form.choose label.opt {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-6);
+  align-items: center;
+  padding: var(--space-4) var(--space-8);
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+
+form.choose label.opt:has(input:checked) {
+  background: var(--select);
+  border-color: var(--select-line);
+}
+
+form.choose label.opt:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 form.choose select {
-  max-width: 22rem;
+  max-width: 18rem;
   font-size: var(--text-sm);
+}
+
+form.choose .save,
+form.choose-here {
+  margin-top: var(--space-6);
 }
 
 /* Sized like the `.btn`s it sits among in the PR's actions. */
@@ -3637,10 +3777,6 @@ table.diff ::selection,
 .md .md-sugg table.diff td {
   border: 0;
   padding: 0 var(--space-8);
-}
-
-.thread ul.said .md {
-  margin: 0.05rem 0 var(--space-5);
 }
 
 /* The queue: what's running, then what's next in order. */

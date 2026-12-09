@@ -275,20 +275,35 @@ expression: "readable(&f, view)"
 <span class="dim">2 comments</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t1">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-5" aria-hidden="true">ME</span>
+<div class="cmb">
+<div class="cmh">
 <b>me</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>hm</p>
 </div>
+</div>
 </li>
-<li>
+<li class="cm">
+<span class="av av-5" aria-hidden="true">AL</span>
+<div class="cmb">
+<div class="cmh">
 <b>alice</b>
+<span class="stag quiet" title="Opened the PR">Author</span>
+<span class="dim">replied</span>
+<time>
+</div>
 <div class="md">
 <p>hm</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 </div>
 </td>
 </tr>
@@ -316,14 +331,21 @@ expression: "readable(&f, view)"
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-resolved">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-2" aria-hidden="true">CA</span>
+<div class="cmb">
+<div class="cmh">
 <b>carol</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>Name it?</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 </div>
 <div class="thread">
 <div class="th">
@@ -332,14 +354,21 @@ expression: "readable(&f, view)"
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-outdated">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-1" aria-hidden="true">DA</span>
+<div class="cmb">
+<div class="cmh">
 <b>dave</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>Why 2?</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 </div>
 <article class="draft dc pending" id="draft-2">
 <div class="h">
@@ -419,50 +448,59 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <div class="dim">Already said on these lines:</div>
 <div class="thread">
 <div class="th">
-<a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3-R4" title="On GitHub, at the reviewed commit">src/lib.rs:3-4</a>
-<span class="dim">1 comment</span>
-<a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-range">on GitHub ↗</a>
-</div>
-<ul class="said">
-<li>
-<b>bob</b>
-<div class="md">
-<p>Is <code>m</code> used anywhere?</p>
-<p>It looks dead.</p>
-</div>
-</li>
-</ul>
-<form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<input type="hidden" name="thread" value="t-range">
-<input type="hidden" name="comment" value="t-range-c1">
-<button class="btn" name="choice" value="react" title="Post a 👍 on that comment, and not the draft's text">👍 instead</button>
-<button class="btn" name="choice" value="reply" title="Post the draft as a reply in this thread">Reply here instead</button>
-</form>
-</div>
-<div class="thread">
-<div class="th">
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit">src/lib.rs:3</a>
 <span class="chip dim">outdated</span>
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-outdated">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-1" aria-hidden="true">DA</span>
+<div class="cmb">
+<div class="cmh">
 <b>dave</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>Why 2?</p>
 </div>
+</div>
 </li>
-</ul>
-<form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+</ol>
+<form class="choose-here" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="thread" value="t-outdated">
-<input type="hidden" name="comment" value="t-outdated-c1">
-<button class="btn" name="choice" value="react" title="Post a 👍 on that comment, and not the draft's text">👍 instead</button>
-<button class="btn" name="choice" value="reply" title="Post the draft as a reply in this thread">Reply here instead</button>
+<button class="btn" name="choice" value="reply" title="Post the draft as a reply in this thread">Reply in this thread instead</button>
 </form>
 </div>
+<div class="thread">
+<div class="th">
+<a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3-R4" title="On GitHub, at the reviewed commit">src/lib.rs:3-4</a>
+<span class="dim">1 comment</span>
+<a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-range">on GitHub ↗</a>
+</div>
+<ol class="tl">
+<li class="cm">
+<span class="av av-2" aria-hidden="true">BO</span>
+<div class="cmb">
+<div class="cmh">
+<b>bob</b>
+<span class="dim">commented</span>
+<time>
+</div>
+<div class="md">
+<p>Is <code>m</code> used anywhere?</p>
+<p>It looks dead.</p>
+</div>
+</div>
+</li>
+<li class="cm draft-reply">
+<span class="av av-5" aria-hidden="true">ME</span>
+<div class="cmb">
+<div class="cmh">
+<b>you</b>
+<span class="stag held">Draft reply</span>
 </div>
 <div class="body" data-edit title="click or e to edit">
 <div class="md">
@@ -474,6 +512,26 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <textarea name="body" rows="4">Why `m`?</textarea>
 <button class="btn save" type="submit">Save</button>
 </form>
+<form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-trigger="change" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="thread" value="t-range">
+<fieldset>
+<legend class="vh">How to post it</legend>
+<label class="opt">
+<input type="radio" name="choice" value="reply">Reply in this thread</label>
+<label class="opt">
+<input type="radio" name="choice" value="separate">Post separately</label>
+<label class="opt">
+<input type="radio" name="choice" value="react">
+<input type="hidden" name="comment" value="t-range-c1">Thumbs-up bob instead</label>
+</fieldset>
+<button class="btn save" type="submit">Save</button>
+</form>
+</div>
+</li>
+</ol>
+</div>
+</div>
 <div class="acts">
 <form class="decide" method="post" action="/drafts/2/status" hx-post="/drafts/2/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
 <input type="hidden" name="csrf" value="<token>">
@@ -536,15 +594,22 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-range">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-2" aria-hidden="true">BO</span>
+<div class="cmb">
+<div class="cmh">
 <b>bob</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>Is <code>m</code> used anywhere?</p>
 <p>It looks dead.</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 </div>
 </td>
 </tr>

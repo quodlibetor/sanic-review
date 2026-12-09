@@ -750,6 +750,18 @@
     if (edit) editDraft(edit.closest(".dc"));
   });
 
+  // Picking a comment to 👍 picks the 👍, before the form is sent on the
+  // change, so it doesn't send whichever way was picked before.
+  document.addEventListener(
+    "change",
+    function (e) {
+      if (!e.target.matches(".dc form.choose select")) return;
+      const react = e.target.form.querySelector('input[name="choice"][value="react"]');
+      if (react) react.checked = true;
+    },
+    true
+  );
+
   // An image in Markdown loads only when you ask: its placeholder has
   // where it's from, and becomes the image on a click, or Enter.
   function loadImage(placeholder) {

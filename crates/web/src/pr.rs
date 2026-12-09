@@ -778,6 +778,8 @@ fn whole_pr<'a>(
         me: &app.me,
         own_pr: is_login(&pr.author, &app.me),
         posted,
+        pr_author: &pr.author,
+        now: app.clock.now(),
     }
 }
 
@@ -1347,7 +1349,6 @@ pub fn draft_card(
     let editable = matches!(draft.status.as_str(), "pending" | "accepted" | "rejected");
     // Set aside by the agent: only to restore, or to decide on as it is.
     let dismissed = draft.status == "dismissed";
-    let edit = format!("/drafts/{}/edit", draft.id);
     // A rejected draft folds to one line.
     let open = draft.status != "rejected";
     let context = diff
@@ -1359,6 +1360,10 @@ pub fn draft_card(
         Vec::new()
     };
     let accepted = accepted_label(draft, chosen(draft, existing), !overlapping.is_empty());
+    let shown = shown_threads(draft, existing, &overlapping);
+    // A comment still to decide sits in the thread it overlaps, as a reply.
+    let nested = open && editable && draft.kind == "comment" && !shown.is_empty();
+    let body = draft_body(app, draft, diff, editable);
     let dropped = draft
         .drop_reason
         .as_deref()
@@ -1414,23 +1419,8 @@ pub fn draft_card(
             }
             @if let Some(context) = context { (context) }
             @if let Some(thread) = existing.posted_as(draft.id) { (posted_thread(existing, thread)) }
-            @if open { (in_threads(app, draft, existing, &overlapping, editable)) }
-            div.body data-edit[editable] title=[editable.then_some("click or e to edit")] {
-                (markdown::render(draft.body(), &markdown::Context::draft(diff, draft)))
-            }
-            @if editable {
-                // Queued behind each other, so an edit saved on blur lands
-                // before the Accept click that caused the blur.
-                form.edit method="post" action=(edit) hx-post=(edit) hx-trigger="change"
-                    hx-target="closest article" hx-swap="outerHTML"
-                    hx-sync="closest article:queue all" {
-                    (csrf_field(app))
-                    textarea name="body" rows="4" { (draft.body()) }
-                    // Without the script there's no click-to-edit: the box
-                    // shows, with this.
-                    button.btn.save type="submit" { "Save" }
-                }
-            }
+            @if open { (in_threads(app, draft, existing, &overlapping, &shown, nested.then_some(&body))) }
+            @if !nested { (body) }
             (card_foot(draft, dropped, revise))
             // Once posted, it's settled.
             @if let Some(reason) = draft.obsolete.as_ref().filter(|_| draft.status != "posted") {
@@ -1650,7 +1640,7 @@ fn posted_thread(existing: Existing<'_>, thread: &Thread) -> Markup {
         @if thread.comments.len() > 1 || thread.resolved {
             div.overlaps {
                 div.dim { "On GitHub:" }
-                (threads::thread_box(existing.at(), existing.diff, thread))
+                (threads::thread_box(existing.at(), existing.people(), existing.diff, thread))
             }
         }
     }
@@ -1689,22 +1679,68 @@ fn chosen<'a>(draft: &DraftRow, existing: Existing<'a>) -> Option<&'a Thread> {
     existing.with_comments().find(|t| t.id == choice.thread())
 }
 
+/// A draft's body, which a click or `e` turns into a box that saves as
+/// you leave it.
+fn draft_body(app: &App, draft: &DraftRow, diff: Option<&DiffIndex>, editable: bool) -> Markup {
+    let edit = format!("/drafts/{}/edit", draft.id);
+    html! {
+        div.body data-edit[editable] title=[editable.then_some("click or e to edit")] {
+            (markdown::render(draft.body(), &markdown::Context::draft(diff, draft)))
+        }
+        @if editable {
+            // Queued behind each other, so an edit saved on blur lands
+            // before the Accept click that caused the blur.
+            form.edit method="post" action=(edit) hx-post=(edit) hx-trigger="change"
+                hx-target="closest article" hx-swap="outerHTML"
+                hx-sync="closest article:queue all" {
+                (csrf_field(app))
+                textarea name="body" rows="4" { (draft.body()) }
+                // Without the script there's no click-to-edit: the box
+                // shows, with this.
+                button.btn.save type="submit" { "Save" }
+            }
+        }
+    }
+}
+
+/// The existing threads under `draft`: those it's `overlapping`, then the
+/// one it's accepted to post in, if that overlaps nothing.
+fn shown_threads<'a>(
+    draft: &DraftRow,
+    existing: Existing<'a>,
+    overlapping: &[&'a Thread],
+) -> Vec<&'a Thread> {
+    let mut shown = overlapping.to_vec();
+    if let Some(thread) = chosen(draft, existing).filter(|t| !shown.iter().any(|s| s.id == t.id)) {
+        shown.push(thread);
+    }
+    shown
+}
+
 /// The existing threads under `draft`: those it's `overlapping`, and the
-/// one it's accepted to post in, overlapping or not, marked. While it's
-/// `editable`, a comment gets the choices of what to post in each.
+/// one it's accepted to post in, overlapping or not, marked; `shown` is
+/// both. With `reply` (its body and edit box) the draft sits at the end of
+/// the thread it posts in, else the first, with the choices of what to
+/// post there under it; the others offer to be that one.
 fn in_threads(
     app: &App,
     draft: &DraftRow,
     existing: Existing<'_>,
     overlapping: &[&Thread],
-    editable: bool,
+    shown: &[&Thread],
+    reply: Option<&Markup>,
 ) -> Markup {
     let chosen = chosen(draft, existing);
-    let mut shown = overlapping.to_vec();
-    if let Some(thread) = chosen.filter(|t| !shown.iter().any(|s| s.id == t.id)) {
-        shown.push(thread);
-    }
-    let choosable = editable && draft.kind == "comment";
+    let primary = reply.and_then(|_| {
+        chosen
+            .and_then(|c| shown.iter().find(|t| t.id == c.id))
+            .or(shown.first())
+            .copied()
+    });
+    let ordered = shown
+        .iter()
+        .filter(|t| primary.is_none_or(|p| p.id != t.id))
+        .chain(primary.as_ref());
     html! {
         @if !shown.is_empty() {
             div.overlaps #{ "draft-" (draft.id) "-threads" } {
@@ -1717,10 +1753,22 @@ fn in_threads(
                         "Posts in this thread:"
                     }
                 }
-                @for thread in shown {
-                    @let actions = if choosable { choose_form(app, draft, thread) } else { html! {} };
+                @for thread in ordered {
+                    @let is_primary = primary.is_some_and(|p| p.id == thread.id);
+                    @let around = match reply {
+                        Some(body) if is_primary => threads::Around {
+                            draft: draft_reply(app, draft, thread, body),
+                            ..threads::Around::default()
+                        },
+                        Some(_) => threads::Around {
+                            actions: choose_here(app, draft, thread),
+                            ..threads::Around::default()
+                        },
+                        None => threads::Around::default(),
+                    };
                     (threads::thread_box_with(
                         existing.at(),
+                        existing.people(),
                         existing.diff,
                         thread,
                         existing.mine(thread),
@@ -1728,8 +1776,7 @@ fn in_threads(
                             chosen: chosen.is_some_and(|c| c.id == thread.id),
                             waiting: existing.waiting(thread),
                         },
-                        &html! {},
-                        &actions,
+                        &around,
                     ))
                 }
             }
@@ -1737,39 +1784,92 @@ fn in_threads(
     }
 }
 
-/// What `draft` can post in `thread` instead of a comment of its own: a
-/// thumbs-up on one of its comments, the first unless you pick another,
-/// or itself as a reply there.
+/// `draft`, last in `thread`'s timeline as your reply, with the choices of
+/// what to post there under its `body`.
+fn draft_reply(app: &App, draft: &DraftRow, thread: &Thread, body: &Markup) -> Markup {
+    html! {
+        li.cm.draft-reply {
+            (threads::avatar(&app.me))
+            div.cmb {
+                div.cmh {
+                    b { "you" }
+                    span.stag.held { "Draft reply" }
+                }
+                (body)
+                (choose_form(app, draft, thread))
+            }
+        }
+    }
+}
+
+/// What `draft` posts: a reply in `thread`, a comment of its own, or a
+/// thumbs-up on one of `thread`'s comments instead, one radio group. A
+/// pending draft has none picked; picking one accepts the draft with it.
 fn choose_form(app: &App, draft: &DraftRow, thread: &Thread) -> Markup {
     let action = format!("/drafts/{}/thread", draft.id);
-    let picked = match &draft.choice {
+    let picked = match (draft.status.as_str(), &draft.choice) {
+        ("accepted", Some(ThreadChoice::Reply { thread: t })) if *t == thread.id => "reply",
+        ("accepted", Some(ThreadChoice::React { thread: t, .. })) if *t == thread.id => "react",
+        ("accepted", None) => "separate",
+        _ => "",
+    };
+    let reacted = match &draft.choice {
         Some(ThreadChoice::React { thread: t, comment }) if *t == thread.id => Some(comment),
         _ => None,
     };
     html! {
-        form.choose method="post" action=(action) hx-post=(action)
+        form.choose method="post" action=(action) hx-post=(action) hx-trigger="change"
             hx-target="closest article" hx-swap="outerHTML"
             hx-sync="closest article:queue all" {
             (csrf_field(app))
             input type="hidden" name="thread" value=(thread.id);
-            @if let [only] = &thread.comments[..] {
-                input type="hidden" name="comment" value=(only.id);
-            } @else {
-                select name="comment" title="The comment the 👍 goes on" {
-                    @for (i, c) in thread.comments.iter().enumerate() {
-                        option value=(c.id)
-                            selected[picked.map_or(i == 0, |p| *p == c.id)] {
-                            (c.author) ": " (threads::excerpt_of(&c.body, 40))
+            fieldset {
+                legend.vh { "How to post it" }
+                label.opt {
+                    input type="radio" name="choice" value="reply" checked[picked == "reply"];
+                    "Reply in this thread"
+                }
+                label.opt {
+                    input type="radio" name="choice" value="separate" checked[picked == "separate"];
+                    "Post separately"
+                }
+                label.opt {
+                    input type="radio" name="choice" value="react" checked[picked == "react"];
+                    @if let [only] = &thread.comments[..] {
+                        input type="hidden" name="comment" value=(only.id);
+                        "Thumbs-up " (only.author) " instead"
+                    } @else {
+                        "Thumbs-up "
+                        select name="comment" title="The comment the 👍 goes on" {
+                            @for (i, c) in thread.comments.iter().enumerate() {
+                                option value=(c.id)
+                                    selected[reacted.map_or(i == 0, |p| *p == c.id)] {
+                                    (c.author) ": " (threads::excerpt_of(&c.body, 40))
+                                }
+                            }
                         }
+                        " instead"
                     }
                 }
             }
-            button.btn name="choice" value="react"
-                title="Post a 👍 on that comment, and not the draft's text" {
-                "👍 instead"
-            }
+            // Without the script there's nothing to send a pick.
+            button.btn.save type="submit" { "Save" }
+        }
+    }
+}
+
+/// A way to make `thread`, not the one the draft is nested in, the one it
+/// posts a reply in.
+fn choose_here(app: &App, draft: &DraftRow, thread: &Thread) -> Markup {
+    let action = format!("/drafts/{}/thread", draft.id);
+    html! {
+        form.choose-here method="post" action=(action) hx-post=(action)
+            hx-target="closest article" hx-swap="outerHTML"
+            hx-sync="closest article:queue all" {
+            (csrf_field(app))
+            input type="hidden" name="thread" value=(thread.id);
             button.btn name="choice" value="reply" title="Post the draft as a reply in this thread" {
-                "Reply here instead"
+                "Reply in this thread instead"
             }
         }
     }
@@ -1783,7 +1883,8 @@ pub struct ChoiceForm {
     comment: String,
 }
 
-/// Accepts a draft to post in an existing thread instead of on its own.
+/// Accepts a draft to post in an existing thread instead of on its own, or,
+/// with `separate`, on its own.
 pub async fn choose_thread(
     State(app): State<Shared>,
     Path(id): Path<i64>,
@@ -1795,9 +1896,11 @@ pub async fn choose_thread(
         thread,
         comment,
     } = form;
+    // `None` is the footer's Accept: a comment of its own, in no thread.
     let choice = match choice.as_str() {
-        "react" if !comment.is_empty() => ThreadChoice::React { thread, comment },
-        "reply" => ThreadChoice::Reply { thread },
+        "react" if !comment.is_empty() => Some(ThreadChoice::React { thread, comment }),
+        "reply" => Some(ThreadChoice::Reply { thread }),
+        "separate" => None,
         other => {
             return Err(Error::Refused(format!(
                 "`{other}` isn't a way to post in a thread"
@@ -1805,7 +1908,10 @@ pub async fn choose_thread(
         }
     };
     let _posting = app.posting.lock().await;
-    decided(&app, id, &headers, |store| store.choose_thread(id, &choice))
+    decided(&app, id, &headers, |store| match &choice {
+        Some(choice) => store.choose_thread(id, choice),
+        None => store.set_draft_status(id, DraftStatus::Accepted),
+    })
 }
 
 /// Where `draft`'s lines are on GitHub: see [`links::At::lines`]; for
@@ -2030,7 +2136,7 @@ fn decided(
     headers: &HeaderMap,
     change: impl FnOnce(&sanic_store::Store) -> color_eyre::Result<bool>,
 ) -> Result<Response, Error> {
-    let (draft, threads, posted, head, pr_head, own_pr, revise) = {
+    let (draft, threads, posted, head, pr_head, pr_author, revise) = {
         let store = app.store();
         let Some(draft) = store.draft_row(id)? else {
             return Err(Error::NotFound(format!("there's no draft {id}")));
@@ -2052,12 +2158,10 @@ fn decided(
             };
             let head = run.map_or_default(|run| run.head_sha);
             let page = store.pr_page(&key)?;
-            let own_pr = page
-                .as_ref()
-                .is_some_and(|pr| is_login(&pr.author, &app.me));
+            let pr_author = page.as_ref().map_or_default(|pr| pr.author.clone());
             let pr_head = page.map_or_default(|pr| pr.head_sha);
             let (threads, posted) = threads::load(&store, &key, &app.me)?;
-            Ok((draft, threads, posted, head, pr_head, own_pr, revise))
+            Ok((draft, threads, posted, head, pr_head, pr_author, revise))
         };
         load().map_err(Error::pr(&key))?
     };
@@ -2071,8 +2175,10 @@ fn decided(
             pr_head: &pr_head,
             diff: diff.as_ref(),
             me: &app.me,
-            own_pr,
+            own_pr: !pr_author.is_empty() && is_login(&pr_author, &app.me),
             posted: &posted,
+            pr_author: &pr_author,
+            now: app.clock.now(),
         };
         return Ok(draft_card(app, &draft, diff.as_ref(), existing, &revise).into_response());
     }
