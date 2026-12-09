@@ -82,6 +82,12 @@ pub struct PrSnapshot {
     pub merge_state: Option<String>,
     /// The head commit's combined checks: `SUCCESS`, `PENDING`, `FAILURE`…
     pub checks: Option<String>,
+    /// The head branch's name, and the base branch's. `None` if GitHub
+    /// didn't say.
+    pub head_ref: Option<String>,
+    pub base_ref: Option<String>,
+    /// How many commits the PR has; `None` if GitHub didn't say.
+    pub commits: Option<u32>,
     /// When GitHub last saw activity on the PR, as it writes timestamps.
     /// `None` if it didn't say.
     pub updated_at: Option<String>,
@@ -423,6 +429,9 @@ mod tests {
             requested_teams: vec![],
             request_events: vec![],
             asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
             reviews: vec![],
             threads: vec![],
             files: None,
