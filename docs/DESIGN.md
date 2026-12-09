@@ -1531,9 +1531,25 @@ fonttools (run through `uv`, which only this task needs) to
   link. A draft that isn't on a line of the diff links to its lines in
   the file at that head. When the run's agent was shown your pending
   review on GitHub, a line over the drafts says how many of its comments,
-  and that it's yours to submit there. A draft with a private note from the agent shows
-  it under the draft, muted, dashed and labelled "Reviewer note (not
-  posted)"; nothing in it goes in any request or the preview's review.
+  and that it's yours to submit there. A draft is a framed card, the same
+  in the Review view, the Files changed view and when one card comes back
+  from a decision. Its header bar has a file icon and the `path:line`
+  (the summary has neither) and, to the right, tags for its severity, its
+  confidence and its status: Pending, accepted (with what it posts, as
+  "reply in X's thread"), rejected, dismissed or dropped by the agent,
+  posted. Under it are the dark diff, full-bleed; the existing threads it
+  overlaps; and the body, whose suggestion is a "Suggested change" box
+  with the dark diff in it. A draft with a private note from the agent
+  has it as a strip of its own across the card, between the body and the
+  footer: a lock, "Private note · not posted", a muted ground and a dashed
+  top border, so it can't be taken for part of the draft; nothing in it
+  goes in any request or the preview's review. The footer has Accept
+  (`y`; "Post separately" when it overlaps a thread), Edit (`e`, with the
+  script), "Ask the agent to revise" (`a`, as below) and, apart at the
+  right, Reject (`n`); once decided, Undo or Restore (`u`) and Edit
+  instead. A posted or stale draft has no footer. The selected card has a
+  ring in the selection colour, and a rejected one folds to its header and
+  one line of its body.
 - **Files changed.** The Review and Files changed tabs switch to a view of the whole
   diff the run reviewed, laid out as GitHub's Files changed tab, and back
   (`f`). The URL says which (`?view=files`), so it's linkable, and a page
@@ -1833,7 +1849,7 @@ fonttools (run through `uv`, which only this task needs) to
   of the draft, or the draft as a reply in that thread; its Accept reads
   "Post separately", a comment of its own. Picking one accepts the draft,
   and the choice is stored with it (`drafts.thread_choice`); accepting,
-  rejecting or undoing clears it. For each draft: edit in place (click its text or `e`; the box
+  rejecting or undoing clears it. For each draft: edit in place (click its text, the Edit button or `e`; the box
   has the text's font, colours and place, starts as tall as the text and
   grows to fit what you type, and only its border says it's a box; htmx
   saves on change, or a Save button without the script; a box you leave
@@ -1895,7 +1911,7 @@ fonttools (run through `uv`, which only this task needs) to
   `sanic_web::Control::regenerate`, then shows the new run, saying it's
   queued or running until it has drafts, or the card again with why it
   was refused.
-- **Revise one draft.** Each draft of such a run has "Revise…" (`a`),
+- **Revise one draft.** Each draft of such a run has "Ask the agent to revise" (`a`),
   which opens a short box for your note on it, e.g. "not true because X",
   "focus on the fix" or "reword", and says it spends tokens and makes a new
   run. Its post has `serve` regenerate just that draft through
@@ -2690,7 +2706,7 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   htmx sends draft edits and decisions, clearing an obsolete flag, thread
   choices and the queue's moves. The script sends the dialog's forms and
   those marked `data-in-place`:
-  archive, the recency window, a draft's Revise…, and the confirm pages
+  archive, the recency window, a draft's Ask the agent to revise, and the confirm pages
   for review now, Agent…, cancel, clear stale, manual reviews and the
   title-ignore editor. Each is sent once, and the same checks apply.
   - A redirect back to the page you're on reloads it, keeping your place.

@@ -63,6 +63,8 @@
   --bad-line: #f3cfc8;
   --held-bg: #f3ecd9;
   --held-line: #e4d8b4;
+  --post-bg: #e6f0e6;
+  --post-line: #cfe0cf;
   --drafts: #1d1c1a;
   --add: #e6f4ea;
   --del: #fbe9eb;
@@ -119,6 +121,8 @@
     --bad-line: #5c3532;
     --held-bg: #2d2614;
     --held-line: #4d4120;
+    --post-bg: #1a2b1c;
+    --post-line: #2f4a31;
     --drafts: #ebe8e1;
     --add: #1f3326;
     --del: #3a2224;
@@ -1954,6 +1958,30 @@ main:has(> .prh) {
   border-style: dashed;
 }
 
+.stag.post {
+  background: var(--post-bg);
+  color: var(--ok);
+  border-color: var(--post-line);
+}
+
+.stag.fail {
+  background: var(--bad-bg);
+  color: var(--bad);
+  border-color: var(--bad-line);
+}
+
+.stag.held {
+  background: var(--held-bg);
+  color: var(--held);
+  border-color: var(--held-line);
+}
+
+.stag.run {
+  background: var(--run-bg);
+  color: var(--run-fg);
+  border-color: var(--run-line);
+}
+
 /* The latest run's status: a shape before the words, a tone behind. */
 .runbanner {
   display: flex;
@@ -2411,39 +2439,49 @@ p.seen {
   font-size: var(--text-lg);
 }
 
+/* A draft is a framed card: a header bar, the diff full-bleed, then padded
+   parts, the private note's strip and the footer of actions. */
 .dc {
   border: 1px solid var(--line);
-  border-left: 3px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   margin: var(--space-10) 0;
-  padding: 0.45rem var(--space-10) 0.55rem;
-}
-
-.dc.selected {
-  background: var(--select);
-  border-color: var(--select-line);
+  background: var(--card);
+  overflow: hidden;
 }
 
 .dc.accepted {
-  border-left-color: var(--ok);
+  border-color: var(--post-line);
+}
+
+.dc.accepted .h {
+  background: var(--post-bg);
+  border-bottom-color: var(--post-line);
 }
 
 .dc.rejected,
 .dc.posted,
 .dc.dismissed {
-  border-left-color: var(--dim);
   color: var(--dim);
 }
 
-.dc.summary {
-  border-left-color: var(--accent);
+.dc.selected {
+  border-color: var(--select-line);
+  box-shadow: 0 0 0 1px var(--select-line);
 }
 
 .dc .h {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3) var(--space-8);
-  align-items: baseline;
+  align-items: center;
+  padding: var(--space-8) var(--space-11);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.dc .h .fileicon {
+  flex: none;
+  color: var(--dim);
 }
 
 .dc .h .anc {
@@ -2454,42 +2492,15 @@ p.seen {
 
 .dc .h .sp {
   margin-left: auto;
-}
-
-.dc .h .sp form {
   display: flex;
-  gap: var(--space-6);
-  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  align-items: center;
 }
 
-.dc .conf {
-  font-size: var(--text-sm);
-}
-
-.dc .st {
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.dc .st.accepted {
-  color: var(--ok);
-}
-
-.sev {
-  font-size: var(--text-sm);
-}
-
-.sev.blocker,
-.sev.major {
-  color: var(--bad);
-}
-
-.sev.minor {
-  color: var(--held);
-}
-
-.sev.nit {
-  color: var(--dim);
+.dc .h .sp .gh {
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
 }
 
 .tag-body {
@@ -2511,14 +2522,26 @@ p.seen {
   font-style: italic;
 }
 
-.dc table.diff {
-  margin: var(--space-7) 0 0;
+.dc > table.diff {
+  margin: 0;
+}
+
+.dc .body,
+.dc form.edit,
+.dc > .overlaps,
+.dc .revising,
+.dc .dropped,
+.dc .obsolete {
+  margin: 0;
+  padding: var(--space-9) var(--space-11);
 }
 
 .dc .body {
-  margin: var(--space-6) 0 0 -0.3rem;
-  border-radius: var(--radius-sm);
-  padding: var(--space-2) var(--space-5);
+  border-top: 1px solid var(--line);
+}
+
+.dc > .h + .body {
+  border-top: 0;
 }
 
 .dc .body[data-edit] {
@@ -2526,7 +2549,7 @@ p.seen {
 }
 
 .dc .body[data-edit]:hover {
-  background: var(--raise);
+  background: var(--bg);
 }
 
 /* Its first block, on one line: the first line of a list, a table or a
@@ -2547,45 +2570,102 @@ p.seen {
 
 .dc form.edit {
   display: block;
-  margin-top: var(--space-6);
+  border-top: 1px solid var(--line);
 }
 
-/* The agent's note to you: muted and dashed, so it never reads as part of
-   the draft. */
+/* The agent's note to you, never posted: a strip across the card's foot,
+   on a recessed ground with a dashed edge, so it can't read as the draft. */
 .dc .pnote {
-  margin: 0.45rem 0 0;
-  padding: var(--space-5) var(--space-8);
-  border: 1px dashed var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--raise);
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: var(--space-9);
+  padding: var(--space-10) var(--space-11);
+  border-top: 1px dashed var(--line-strong);
+  background: var(--bg);
+  color: var(--fg-2);
+  font-size: var(--text-lg);
+}
+
+.dc .pnote .lock {
+  margin-top: var(--space-1);
   color: var(--dim);
-  font-size: var(--text-md);
 }
 
 .dc .pnote .lbl {
-  font-size: var(--text-xs);
+  margin-bottom: var(--space-2);
+  font-size: var(--text-sm);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
+  color: var(--dim);
 }
 
-.dc .pnote .lbl span {
-  font-weight: 400;
-  text-transform: none;
-  letter-spacing: 0;
+.dc .pnote .md > :last-child {
+  margin-bottom: 0;
 }
 
-/* Its Markdown's inline code and table heads are raised, as the note
-   itself is, so they take the page's colour instead to stand out from it. */
+/* Its Markdown's inline code and table heads are on the page's ground, as
+   the note is, so they take the raised colour to stand out from it. */
 .dc .pnote .md code,
 .dc .pnote .md th {
-  background: var(--bg);
+  background: var(--raise);
+}
+
+/* The footer: the decision's buttons are the form's, which adds no box of
+   its own, so they lay out here with Edit and the revise box. */
+.dc .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
+  padding: var(--space-8) var(--space-11);
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
+
+.dc form.decide {
+  display: contents;
+}
+
+.dc .acts .btn {
+  align-items: center;
+  min-height: 2rem;
+}
+
+.dc .acts .accept,
+.dc .acts .undo {
+  order: 1;
+}
+
+.dc .acts .editbtn {
+  order: 2;
+}
+
+.dc .acts .reject {
+  order: 5;
+  margin-left: auto;
+  color: var(--bad);
+}
+
+/* Without the script the edit box and its Save show, so there's nothing for
+   Edit to do. */
+.editbtn {
+  display: none;
+}
+
+.js .editbtn {
+  display: inline-flex;
 }
 
 /* Revising one draft with the agent: a button that opens a short box for
    your note. */
 .dc details.revise {
-  margin-top: var(--space-7);
+  order: 3;
+}
+
+.dc details.revise[open] {
+  order: 6;
+  flex: 1 0 100%;
 }
 
 .dc details.revise > summary {
@@ -2596,14 +2676,8 @@ p.seen {
   display: none;
 }
 
-.dc details.revise form {
+.dc details.revise > form {
   margin-top: var(--space-6);
-}
-
-.dc details.revise textarea {
-  width: 100%;
-  margin: 0;
-  padding: var(--space-3) var(--space-7);
 }
 
 .dc details.revise div.go {
@@ -2616,8 +2690,9 @@ p.seen {
 }
 
 .dc .revising,
-.dc .dropped {
-  margin-top: var(--space-7);
+.dc .dropped,
+.dc .obsolete {
+  border-top: 1px solid var(--line);
   font-size: var(--text-md);
 }
 
@@ -2632,8 +2707,7 @@ p.seen {
 
 .dc .dropped {
   color: var(--fg);
-  border-left: 2px solid var(--held);
-  padding-left: var(--space-8);
+  background: var(--held-bg);
 }
 
 .dc .dropped .why,
@@ -2641,31 +2715,23 @@ p.seen {
   margin-top: var(--space-2);
 }
 
-.dc .obsolete {
-  margin-top: var(--space-7);
-  font-size: var(--text-md);
-  border-left: 2px solid var(--dim);
-  padding-left: var(--space-8);
-}
-
 .dc .obsolete.flagged {
   color: var(--fg);
-  border-left-color: var(--bad);
+  background: var(--bad-bg);
 }
 
 .dc .obsolete form {
   margin-top: var(--space-5);
 }
 
-/* A draft's box reads as the text it replaces: the same font, colours and
-   place, its border inside the body's padding so nothing moves. The
-   script grows it to fit, so it doesn't scroll. */
+/* A draft's box reads as the text it replaces: the same font and colours.
+   The script grows it to fit, so it doesn't scroll. */
 .dc textarea {
   display: block;
   box-sizing: border-box;
-  width: calc(100% + 0.3rem);
-  margin: 0 0 0 -0.3rem;
-  padding: calc(var(--space-2) - 1px) calc(var(--space-5) - 1px);
+  width: 100%;
+  margin: 0;
+  padding: var(--space-3) var(--space-7);
   font: inherit;
   color: inherit;
   background: var(--card);
@@ -3514,14 +3580,16 @@ table.diff ::selection,
 
 .md .md-sugg {
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   overflow: hidden;
 }
 
 .md .md-sugg-h {
-  font-size: var(--text-sm);
-  padding: var(--space-2) var(--space-8);
-  background: var(--raise);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--dim);
+  padding: var(--space-4) var(--space-9);
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 

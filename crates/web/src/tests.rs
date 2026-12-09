@@ -1324,7 +1324,10 @@ async fn drafts_the_agent_dismissed_are_set_aside_or_flagged_and_warned_of() {
     let f = fixture(false).await;
     let run = dismissed_run(&f);
     let page = f.get("/pr/org/repo/7").await.body;
-    assert!(page.contains("✕ dismissed by the agent"), "{page}");
+    assert!(
+        page.contains(r#"<span class="stag st dismissed done">dismissed by the agent</span>"#),
+        "{page}"
+    );
     // Counted on its own, not as rejected.
     assert!(
         page.contains(r#"<b data-count="dismissed">1</b> dismissed by the agent"#),
@@ -3788,7 +3791,7 @@ async fn the_run_list_says_what_each_revision_revises_and_how() {
         r#"<a href="/pr/org/repo/7?run={revision}">run 2</a>"#
     )));
     insta::assert_snapshot!("run_list", readable(&f, runs));
-    // Where Revise lands, before the new run has drafts or a diff.
+    // Where Ask the agent to revise lands, before the new run has drafts or a diff.
     let queued = f.get(&format!("/pr/org/repo/7?run={revision}")).await.body;
     assert!(queued.contains("<b>Review queued.</b>"), "{queued}");
     assert!(!queued.contains("diff is gone"), "{queued}");
@@ -4057,7 +4060,7 @@ async fn an_overlapping_draft_offers_a_thumbs_up_a_reply_or_posting_separately()
     assert_eq!(f.status(1), "accepted");
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(
-        card(&page).contains("✓ 👍 on bob's comment instead"),
+        card(&page).contains("👍 on bob's comment instead"),
         "{}",
         card(&page)
     );
@@ -4068,14 +4071,10 @@ async fn an_overlapping_draft_offers_a_thumbs_up_a_reply_or_posting_separately()
     );
     choose(&f, 1, "reply", "t-outdated", "").await;
     let page = f.get("/pr/org/repo/7").await.body;
-    assert!(card(&page).contains("✓ reply in dave"), "{}", card(&page));
+    assert!(card(&page).contains("reply in dave"), "{}", card(&page));
     accept(&f, 1).await;
     let page = f.get("/pr/org/repo/7").await.body;
-    assert!(
-        card(&page).contains("✓ posts separately"),
-        "{}",
-        card(&page)
-    );
+    assert!(card(&page).contains("posts separately"), "{}", card(&page));
     // Posted separately, it's an inline comment as before.
     accept(&f, 0).await;
     let payload: serde_json::Value =
@@ -4769,14 +4768,77 @@ fn noted_regeneration(f: &Fixture) -> (i64, Vec<i64>) {
 }
 
 #[tokio::test]
+async fn a_draft_card_has_its_frame_and_a_private_note_strip() {
+    let f = fixture(false).await;
+    let (_, ids) = noted_regeneration(&f);
+    let at = |card: &str, needle: &str| {
+        card.find(needle)
+            .unwrap_or_else(|| panic!("no {needle}: {card}"))
+    };
+    for uri in ["/pr/org/repo/7", "/pr/org/repo/7?view=files"] {
+        let page = f.get(uri).await.body;
+        let card = card_of_draft(&page, ids[1]);
+        let head = &card[..at(card, r#"class="body""#)];
+        for want in [
+            "<svg",
+            r#"class="anc""#,
+            "src/lib.rs:3",
+            ">major</span>",
+            "high confidence</span>",
+            ">Pending</span>",
+        ] {
+            assert!(head.contains(want), "{uri}: {want}: {head}");
+        }
+        // Full-bleed, between the body and the footer.
+        let body = at(card, r#"class="body""#);
+        let note = at(card, r#"<aside class="pnote">"#);
+        let acts = at(card, r#"class="acts""#);
+        assert!(body < note && note < acts, "{uri}: {card}");
+        let strip = &card[note..at(card, "</aside>")];
+        assert!(strip.contains("<svg"), "{uri}: {strip}");
+        assert!(
+            strip.contains("Private note · not posted"),
+            "{uri}: {strip}"
+        );
+        // Accept, Edit, then Reject.
+        let foot = &card[acts..];
+        let accept = at(foot, r#"value="accepted""#);
+        let edit = at(foot, "data-edit-draft");
+        let reject = at(foot, r#"value="rejected""#);
+        assert!(accept < edit && edit < reject, "{uri}: {foot}");
+        assert!(
+            foot.contains(&format!(r#"action="/drafts/{}/status""#, ids[1])),
+            "{uri}: {foot}"
+        );
+    }
+
+    let reply = f
+        .post(
+            &format!("/drafts/{}/status", ids[1]),
+            &[("status", "accepted")],
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let page = f.get("/pr/org/repo/7").await.body;
+    let card = card_of_draft(&page, ids[1]);
+    let foot = &card[at(card, r#"class="acts""#)..];
+    // Undo is what's left to decide.
+    assert!(foot.contains(r#"value="pending""#), "{foot}");
+    assert!(
+        card.contains(r#"<span class="stag st accepted post">accepted</span>"#),
+        "{card}"
+    );
+}
+
+#[tokio::test]
 async fn a_drafts_private_note_is_shown_on_its_card_in_both_views() {
     let f = fixture(false).await;
     let (_, ids) = noted_regeneration(&f);
     for uri in ["/pr/org/repo/7", "/pr/org/repo/7?view=files"] {
         let page = f.get(uri).await.body;
         let summary = card_of_draft(&page, ids[0]);
-        assert!(summary.contains("Reviewer note"), "{uri}: {summary}");
-        assert!(summary.contains("(not posted)"), "{uri}: {summary}");
+        assert!(summary.contains("Private note"), "{uri}: {summary}");
+        assert!(summary.contains("not posted"), "{uri}: {summary}");
         assert!(
             summary.contains("NOTE-S: low confidence overall."),
             "{uri}: {summary}"
