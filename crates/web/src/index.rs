@@ -18,7 +18,7 @@ use sanic_core::{
     manual::ManualReviews,
     pr::PrKey,
     skip::{PrFacts, Skip},
-    start::ReviewNow,
+    start::{ReviewNow, Why},
     state::{Approval, Block, Checks, Merge, PrState, Urgency},
 };
 use sanic_store::{Decided, List, MyPr, OwedReview, RowFacts};
@@ -417,10 +417,14 @@ fn row_states(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwedGroup {
     /// Drafts to decide on or post, a review you haven't looked at or
-    /// have yet to write, comments to answer, a run that failed or is
-    /// held, or a request your commenting review cleared that nobody has
-    /// approved.
+    /// have yet to write, comments to answer, a run that failed, or a
+    /// request your commenting review cleared that nobody has approved.
     NeedsYou,
+    /// A queued review that won't start until you start it: manual reviews
+    /// or the `.claude` hold hold it, and Review now starts it. Nothing is
+    /// wrong, so it asks nothing else of you. A run that only waits for its
+    /// head's `.claude` check starts by itself and is in flight instead.
+    Held,
     /// A review is on its way: waiting out the quiet period, queued or
     /// running.
     InFlight,
@@ -437,6 +441,7 @@ impl OwedGroup {
     fn status(self) -> &'static str {
         match self {
             Self::NeedsYou => "needs-you",
+            Self::Held => "held",
             Self::InFlight => "in-flight",
             Self::NotQueued => "not-queued",
             Self::Quiet => "nothing-to-do",
@@ -451,12 +456,14 @@ impl OwedGroup {
         } else if pr.pending_drafts > 0
             || overview.unseen.contains(&pr.key)
             || pr.state.urgency() == Urgency::Act
-            || run_needs_you(&label, class)
+            || run_failed(class)
             || overview.to_post(&pr.key) > 0
             || overview.submit_review(&pr.key)
             || request_cleared(pr)
         {
             Self::NeedsYou
+        } else if label == "held" && owed_now(pr, overview) == ReviewNow::Start(Why::Held) {
+            Self::Held
         } else if overview.skipped.contains_key(&pr.key) {
             Self::Quiet
         } else if not_queued(pr, overview) {
@@ -523,12 +530,18 @@ fn approved_block(state: PrState, merge: Option<Merge>) -> Option<Block> {
     }
 }
 
-/// Whether the status [`owed_status`] shows is a run to act on: one that
-/// failed or crashed, or one manual reviews hold. A skip or a wait
-/// out the quiet period, shown in the run's place, says there's nothing
-/// to act on yet.
-fn run_needs_you(label: &str, class: &str) -> bool {
-    class == "bad" || (class == "held" && label == "held")
+/// Whether the status [`owed_status`] shows is a run that failed or
+/// crashed. A skip or a wait out the quiet period, shown in the run's
+/// place, says there's nothing to act on yet.
+fn run_failed(class: &str) -> bool {
+    class == "bad"
+}
+
+/// Whether the status [`owed_status`] shows is a queued run something
+/// holds, whether until you start it or only until its head's `.claude`
+/// check is in.
+fn run_held(label: &str, class: &str) -> bool {
+    class == "held" && label == "held"
 }
 
 /// A row's lead: the one thing to look at next, shown as a status tag with
@@ -635,7 +648,7 @@ fn owed_lead(
     let decided = overview.decided(&pr.key);
     // A newer review on its way says more than the last one's drafts.
     let done = pr.latest_status() == Some("succeeded") && !overview.waiting.contains_key(&pr.key);
-    if run_needs_you(label, class) {
+    if run_failed(class) || run_held(label, class) {
         Lead::run(needs_you_tag(pr, label))
     } else if pr.pending_drafts > 0 {
         drafts_lead(pr.pending_drafts, overview.unseen.contains(&pr.key))
@@ -905,8 +918,9 @@ fn owed_list(
         prs.sort_by_key(|pr| !overview.unseen.contains(&pr.key));
         (prs, listed.iter().filter(|l| l.group == group).count())
     };
-    let (need, flight, unqueued, quiet) = (
+    let (need, held, flight, unqueued, quiet) = (
         group(OwedGroup::NeedsYou),
+        group(OwedGroup::Held),
         group(OwedGroup::InFlight),
         group(OwedGroup::NotQueued),
         group(OwedGroup::Quiet),
@@ -928,21 +942,28 @@ fn owed_list(
             @else if !shown.is_empty() { (columns()) }
             @if !need.0.is_empty() {
                 div.group-h.act { "NEEDS YOU · " (count(need.0.len(), need.1)) }
-                @for pr in &need.0 { (owed_row(app, pr, overview, &back)) }
+                @for pr in &need.0 { (owed_row(app, pr, OwedGroup::NeedsYou, overview, &back)) }
+            }
+            @if !held.0.is_empty() {
+                div.group-h {
+                    "HELD · " (count(held.0.len(), held.1))
+                    span.dim { " — Won't start on its own. Nothing is wrong; start one when you want it." }
+                }
+                @for pr in &held.0 { (owed_row(app, pr, OwedGroup::Held, overview, &back)) }
             }
             @if !flight.0.is_empty() {
                 div.group-h {
                     "IN FLIGHT · " (count(flight.0.len(), flight.1))
                     span.dim { " — nothing to do; it shows up above when drafted" }
                 }
-                @for pr in &flight.0 { (owed_row(app, pr, overview, &back)) }
+                @for pr in &flight.0 { (owed_row(app, pr, OwedGroup::InFlight, overview, &back)) }
             }
             @if !unqueued.0.is_empty() {
                 div.group-h {
                     "NOT QUEUED · " (count(unqueued.0.len(), unqueued.1))
                     span.dim { " — nothing is queued; r reviews one" }
                 }
-                @for pr in &unqueued.0 { (owed_row(app, pr, overview, &back)) }
+                @for pr in &unqueued.0 { (owed_row(app, pr, OwedGroup::NotQueued, overview, &back)) }
             }
             @if !quiet.0.is_empty() {
                 details.grp.quiet #owed-quiet {
@@ -952,7 +973,7 @@ fn owed_list(
                             span.dim { " — skipped, archived, or done; r reviews one anyway" }
                         }
                     }
-                    @for pr in &quiet.0 { (owed_row(app, pr, overview, &back)) }
+                    @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, &back)) }
                 }
             }
             (hidden_foot(app, overview.hidden.owed, query))
@@ -1085,7 +1106,13 @@ fn unseen(overview: &Overview, key: &PrKey) -> Markup {
 }
 
 /// `back` is the index's URL, which archiving goes back to.
-fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Markup {
+fn owed_row(
+    app: &App,
+    pr: &OwedReview,
+    group: OwedGroup,
+    overview: &Overview,
+    back: &str,
+) -> Markup {
     let (label, class) = index_status(pr, overview);
     let now = app.clock.now();
     let lead = owed_lead(pr, overview, &label, class, now);
@@ -1132,7 +1159,9 @@ fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Mark
         is_draft: pr.is_draft,
     };
     let actions = html! {
-        @if starts {
+        @if group == OwedGroup::Held {
+            a.linkbtn.start href={ (href) "/review-now" } data-dialog { "Start " (keycap("r")) }
+        } @else if starts {
             a.linkbtn href={ (href) "/review-now" } data-dialog { "review now " (keycap("r")) }
         }
         a.linkbtn href={ (href) "/ignore" } { "ignore by title " (keycap("i")) }
@@ -1143,7 +1172,7 @@ fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Mark
     };
     html! {
         // Selection follows the PR across refreshes, not the row's place.
-        div.ib.archived[pr.archived] data-row data-key=(pr.key) data-href=(href)
+        div.ib.archived[pr.archived].held-row[group == OwedGroup::Held] data-row data-key=(pr.key) data-href=(href)
             data-review-now={ (href) "/review-now" }
             data-ignore={ (href) "/ignore" }
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
@@ -1430,12 +1459,14 @@ mod tests {
         // A match, so a new group fails to build until it has a status.
         for group in [
             OwedGroup::NeedsYou,
+            OwedGroup::Held,
             OwedGroup::InFlight,
             OwedGroup::NotQueued,
             OwedGroup::Quiet,
         ] {
             match group {
                 OwedGroup::NeedsYou
+                | OwedGroup::Held
                 | OwedGroup::InFlight
                 | OwedGroup::NotQueued
                 | OwedGroup::Quiet => {
