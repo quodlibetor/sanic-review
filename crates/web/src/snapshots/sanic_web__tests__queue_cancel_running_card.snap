@@ -194,6 +194,12 @@ expression: "readable(&f, &started.body)"
 </tr>
 <tr>
 <th>
+<kbd>Y</kbd>
+</th>
+<td>on a PR page: accept every pending draft (Undo puts them back)</td>
+</tr>
+<tr>
+<th>
 <kbd>a</kbd>
 </th>
 <td>on a PR page: revise the selected draft with the agent, from a note</td>

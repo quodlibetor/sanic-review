@@ -59,7 +59,8 @@ expression: "readable(&f, &page.body)"
 <span class="qwhat">
 <a class="t" href="/pr/org/repo/9">My change</a>
 <div class="m">
-<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a> · me · review requested · <code>head9</code> · default</div>
+<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a> · me · review requested · <code>head9</code> · default · <a href="/pr/org/repo/9/runs/3/output">output</a>
+</div>
 </span>
 <span class="qwhen">running · started <time>
 </span>
@@ -85,7 +86,8 @@ expression: "readable(&f, &page.body)"
 <span class="qwhat">
 <a class="t" href="/pr/org/repo/10">WIP: try things</a>
 <div class="m">
-<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol · review requested · <code>head10</code> · default</div>
+<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol · review requested · <code>head10</code> · default · <a href="/pr/org/repo/10/runs/4/output">output</a>
+</div>
 </span>
 <span class="qwhen">queued <time>
 </span>
@@ -236,6 +238,12 @@ expression: "readable(&f, &page.body)"
 <kbd>t</kbd>
 </th>
 <td>on a PR page: jump to its review threads</td>
+</tr>
+<tr>
+<th>
+<kbd>Y</kbd>
+</th>
+<td>on a PR page: accept every pending draft (Undo puts them back)</td>
 </tr>
 <tr>
 <th>

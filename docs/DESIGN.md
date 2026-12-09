@@ -999,6 +999,8 @@ it `superseded`.
    and `stderr.log` under `runs/<id>/` in the data dir. Its worktree is
    `worktrees/<id>/`, unless it resumes a session, whose worktree path it
    uses, since resuming a session needs the same working directory.
+   The dashboard reads these files by run id (Run output under
+   Dashboard), including while the run is still writing them.
 
 A review whose task panics is recorded as `crashed`, with the panic message
 as its error, so it's distinguishable from an ordinary failure. Its worktree
@@ -1567,6 +1569,171 @@ fonttools (run through `uv`, which only this task needs) to
   GitHub), with the old file's numbers worked out from the hunks around
   them; when the mirror doesn't have that commit, there's nothing to
   expand.
+- **Run output.** `/pr/<owner>/<name>/<n>/runs/<run>/output` shows what a
+  run's agent did, for finished runs and live while one runs. It's linked
+  from each run in the PR page's run list ("output"), the status strip's
+  queued and running head ("watch"), the PR page's status chip while its
+  latest run is queued or running, the queue's rows ("output") and the
+  index's in flight rows, whose `queued` or `running` word links to it. A
+  header gives the PR, "run N of M" as the run list numbers them, the run's
+  status, its reviewed head, when it was queued, started and finished, and
+  links to `prompt.md`, `system.md` and, if there is one, `prompt.2.md`, each
+  served as `text/plain`, at most 4 MiB, with a last line saying how much
+  was cut. Below it is one section per agent session: `transcript.jsonl`,
+  and `transcript.2.jsonl` when the procedure check made the agent retry,
+  which starts only after the first has ended.
+  A requeued run keeps its earlier attempt's retry files, so
+  `transcript.2.jsonl` and `prompt.2.md` count only when written no
+  earlier than the run's `started_at`.
+
+  Each `stream-json` event is read leniently and rendered as one block:
+  assistant text as Markdown through the same sanitising renderer as
+  comments (uncached, so a long transcript doesn't push the drafts' renders
+  out); thinking folded; a tool call with its input as JSON, folded when it
+  runs past 600 bytes or 12 lines; a tool result folded with its first line
+  and at most 64 KiB of text, saying how much it left out, and a failed
+  one (`is_error`) open and marked "tool error"; the init event as one
+  line with the model, tool count and skills loaded; the final
+  `StructuredOutput` as "Final answer"; and the result event as a box with
+  its subtype, turns, duration and cost. A `Skill` call is marked with its
+  skill and `args`, an `Agent` call with its subagent type and description.
+  An event with a `parent_tool_use_id` is a sidechain event: it's indented
+  under a rule and labelled "in <that call>", linking the call. Grouping is
+  by marking, not nesting, since the page arrives in pieces; a piece that
+  lacks the call names it by link only. An event of a type this build
+  doesn't know is a dim line with its JSON folded and cut to 4 KiB, and a
+  line that isn't JSON says "unparseable line" with up to 500 characters.
+
+  A response renders at most about 256 KiB of lines, always at least one
+  whole line, and ends in a tail carrying the byte offset to go on from: a
+  "Load more" button that also fires when scrolled to (at once, for a
+  running run) when more complete lines follow. A line over 4 MiB is never
+  held in memory: the reader counts past it and the page says "event of N
+  bytes not shown".
+
+  **Live follow is polling by byte offset, not SSE.** The tail at the end
+  of what's shown asks `/runs/<run>/output/<1|2>?at=<offset>` every 2s while
+  the run is queued or running, and htmx swaps the answer in place of the
+  tail: new events, then a new tail. The server renders it all, so escaping
+  stays in maud and the page needs no rendering script; `app.js` only keeps
+  the view at the bottom if it was within 80px of it. Polling fits the CSP's
+  `connect-src 'self'` and the status strip's pattern, and it's stateless:
+  the offset lives in the page, so there's no per-tab task, file watcher or
+  reconnect protocol (SSE would need offsets for reconnects anyway, and
+  hold a connection and a tail loop per tab). It's cheap: a poll is one
+  store lookup, a `stat` and a read of only the new bytes. It's a GET with
+  no side effects, so every poll is tested like any other handler.
+
+  The state machine, in the order the handler does it: it reads the run's
+  status from the store first and the file after, so a finished status
+  means the file it reads is already final and the last poll can't miss a
+  line. An offset past the end means a requeue re-created the file: the
+  piece says "transcript restarted" and goes on from 0. A last line without
+  its newline while the run is going is held back, since it's still being
+  written, and the next offset stops before it; once the run is over, or
+  the first session has ended with a second there, it's shown as
+  "incomplete last line (N bytes)" with an escaped preview. A run that's
+  going but has no transcript yet says "waiting for the agent to start"
+  and polls; a finished one says it left none and stops. A finished run's
+  tail says how it ended (the error's first line, for failed and
+  crashed) and has no trigger, so polling stops. The tail of a live run
+  says `live · running 4m 05s` (or `queued`), from the dashboard's clock.
+  When the first session ends and `transcript.2.jsonl` exists, the tail is
+  replaced by the second session's heading and first piece; a page that
+  already has that section says so in the URL (`inline=1`) and just
+  ends the first. A run or PR that's gone answers the poll with a tail that
+  stops, not an error, as the status strip's poll does, since htmx
+  doesn't swap an error and the poll would never end.
+- **Notifications.** Opt-in desktop notifications, from the browser
+  (the Web Notification API), when a run ends. Nothing leaves the machine:
+  no webhook, no OS notifier, no push service, and no service worker (the
+  CSP's `default-src 'none'` forbids one, and stays). A tab shows one for
+  each run that goes from running to `succeeded`, `failed` or `crashed`,
+  reviews and regenerations alike; `cancelled` and `superseded` runs don't
+  notify, nor does one that failed without ever starting (a regeneration
+  `serve` found queued at startup). It isn't filtered by the index's
+  window, filter or archive state: every run in the store is yours. The
+  title is the PR's title, the body is `<outcome> · owner/name#N`, and
+  clicking it focuses the tab and goes to a dashboard path the server
+  chose: for `succeeded`, the PR page at that run (`?run=`); for `failed`
+  and `crashed`, the run's output page, where a failure is best read. The
+  outcome is `Ready: N drafts to decide on`, `Ready: nothing new` (a
+  resumed review that found none, with no pending drafts), `Ready: no
+  drafts`, `Failed` or `Crashed`; a regeneration says `Revision ready: …` or
+  `Revision failed`. The run's error text isn't in it: it can carry agent
+  or PR-derived text, and is read on the output page.
+
+  **Turning it on** is a section of the Settings page, "Notifications
+  (this browser)", apart from the settings kept in the config file: the
+  choice is the browser's, kept in `localStorage` (`sanic-review.notify`),
+  and each browser has its own. The server renders the section's text, a
+  state and a button, both hidden until `app.js` runs, which shows the
+  state (`on`, `off`, `blocked by the browser`, or `not supported`) and a
+  Turn on or Turn off button. The browser's permission prompt is asked for
+  in exactly one place, the button's click handler, and only when the
+  permission is still `default`; nothing on page load asks. Turning off
+  only clears the choice, since a page can't revoke a permission. When
+  `localStorage` throws, the choice is held in the page and the section
+  says it won't be remembered. A `storage` event carries the choice to
+  the other tabs.
+
+  **One signal, one tab.** `GET /runs/ended[?after=<cursor>]` answers
+  `{"cursor", "runs": [{"tag", "title", "body", "href"}]}`. The cursor is
+  `<finished_at>~<id>`, the order runs end in, and `after` is parsed
+  strictly: a missing or malformed one (a stale or garbled `localStorage`
+  value) is a baseline, which is the cursor of the latest end of any run
+  and no runs (`null` if none has ever ended, which the script reads as before every run), never an error and never the whole history. After a
+  cursor, it returns up to 10 runs that ended later, oldest first, and a
+  cursor to go on from, so a burst is paged without gaps or repeats; the
+  cursor also passes cancelled and superseded runs. A run requeued and
+  ended again gets a later `finished_at`, so it's reported again, as the
+  new transition it is. One read statement on the dashboard's connection;
+  no write and no migration. The server builds each notification's text and
+  link: the title has control and bidi characters (U+202A to U+202E, U+2066
+  to U+2069) removed, whitespace collapsed and is cut to 100 characters
+  with `…`, or is `owner/name#N` when nothing is left; the `tag` is
+  `sanic-review-run-<id>-<finished_at>`, one per run ending, so two
+  tabs showing the same end collapse into one notification, while a
+  requeued run that ends again isn't swallowed.
+
+  Only one tab polls: when notifications are on, a tab asks for the Web
+  Lock `sanic-review.notify` and polls every 5s, the status strip's and
+  the index's cadence, while it holds it. Closing it or turning
+  notifications off releases the lock and the next tab takes over.
+  Without `navigator.locks`, every enabled tab polls, and the shared
+  cursor and the `tag` still give one notification. The cursor is shared in
+  `localStorage` (`sanic-review.notify-at`) with the time it was written.
+  **Only transitions seen live notify:** a tab that becomes the poller
+  continues from the stored cursor only if it was written in the last 15s,
+  a handoff between tabs, and otherwise asks for a baseline and shows
+  nothing for that answer. So runs that ended with no tab polling (the
+  browser closed, notifications off, storage cleared) never notify on the
+  next load. Before showing runs, a poll re-reads the stored cursor and
+  skips them if another tab has already passed it. A failed fetch (`serve`
+  restarting) is ignored and asked again, from the same cursor. The title
+  and body only ever reach the Notification API, which renders plain text;
+  the script puts nothing from the answer in the page, and follows a
+  notification's link only if it is a path on the dashboard (`/`, not
+  `//` or `/\`).
+
+  **Why a new channel.** None of the existing ones fits. The output
+  follow is per run, and only runs on that run's page while it's open. The
+  index refresh only runs on the index and returns HTML, so a run ending
+  would mean diffing the page between swaps, and it would miss a run the
+  filter or the window hides. The status strip's poll is per PR, and only
+  runs while a review is on its way. A notification needs one signal from
+  any dashboard page, independent of the filter. It's the same stateless
+  polling by an offset the client keeps as the output follow, so the CSP's
+  `connect-src 'self'` covers it, with no per-tab server task.
+
+  Limits, accepted: a browser may throttle a long-hidden tab's timers to
+  about once a minute, so a notification can be that late there, and a
+  throttled leader's cursor can be older than the 15s handoff when its tab
+  closes; a browser whose `Notification` constructor needs a service worker
+  (Android Chrome) may show "on" and nothing; and a wall clock that steps
+  backwards between two run ends can make the later one sort before the
+  cursor and be missed (never repeated), as there is no monotonic end
+  sequence in the store.
 - **Status strip.** Under the bar, one line over either view of the
   drafts says which head they're of and what's become of the PR's since,
   then sums up its existing review threads (see Existing threads). While
@@ -1672,7 +1839,46 @@ fonttools (run through `uv`, which only this task needs) to
   saves on change, or a Save button without the script; a box you leave
   by clicking another draft folds, and its save swaps in, only after that
   click, so the drafts don't move under it), accept (`y`),
-  reject (`n`), and undo back to pending (`u`). The PR's own actions are
+  reject (`n`), and undo back to pending (`u`).
+  **Accept all** (`Y`) is in the review bar beside the tally, "Accept all
+  (N)", and shows only while the shown run has a pending draft it would
+  take. It accepts every pending draft of that run, summary, inline
+  comments and replies alike, as each one's own Accept does, in one
+  statement (`Store::accept_pending`). It leaves every other draft as it
+  is: rejected, posted, dismissed, already accepted, and a pending draft
+  the agent flags probably obsolete, which it no longer stands behind and
+  which stays yours to read, clear or reject. Your edits, and a draft's
+  private note, are untouched. The agent never suggests a thread choice
+  (its output has no such field, so `drafts.thread_choice` is only ever
+  yours, or carried from an earlier draft of yours), and a pending draft
+  has none. So a draft that overlaps an existing thread is accepted as its
+  Accept button would, "Post separately", the comment the agent drafted:
+  that never posts more than it suggested, where a reply or a 👍 would be
+  a choice made for you, and a 👍 would throw its text away. The preview
+  lists every inline comment, so you see where each goes before anything
+  is posted. It posts nothing and doesn't touch Submit: its preview,
+  confirm and approval pick are as they were; it only moves drafts into
+  the set the preview would show. It's one POST,
+  `/pr/{owner}/{name}/{number}/runs/{run}/accept-all`, under the same lock
+  as a status change, so it can't interleave with a submit; the run must
+  be one of that PR's. Its answer, for a form post and htmx alike, is a
+  303 back to the page with `accepted=` the ids it took, and the page
+  says "Accepted N drafts." counting only those listed ids that are
+  drafts of the shown run, plus how many probably-obsolete drafts it left
+  pending, or "Nothing to accept." The files view comes back to itself.
+  Beside that line, Undo posts those ids to `.../accept-all/undo`, which
+  puts back to pending only drafts of that run that are still accepted,
+  with no thread chosen and not sent to GitHub (`Store::unaccept`), so it
+  can't reach a draft you decided on since, or a posted one; it says "Put
+  N drafts back to pending." The query can only choose those words and
+  offer Undo, which still needs the token; it can't change anything. The
+  line is gone after a reload, and per-draft undo (`u`) is the way back
+  then. With the script, the form swaps the page's `main`, so each card
+  and the tally change together and the selected draft is kept; `retally`
+  keeps N current as you decide drafts one by one, hiding the button at
+  0. It's drawn only if something is pending when the page loads, so a
+  draft put back to pending while none was waits for a reload to bring it
+  back. The PR's own actions are
   the TUI's: a review now, with a confirm, ignore by title, chat, and
   archive or unarchive, which writes the store as `sanic-review archive`
   does. Beside them, an effort select sets the PR's effort (see Effort
@@ -2022,8 +2228,10 @@ fonttools (run through `uv`, which only this task needs) to
 - **Settings.** A page of settings the dashboard edits, linked from the
   top bar. Edits are written back to the config file, preserving its
   comments and layout, and take effect through the same reload path as a
-  hand edit. Each is a post behind the token and origin checks. For now
-  it has manual reviews: `runner.manual_reviews` on or off, how many
+  hand edit. Each is a post behind the token and origin checks. It also
+  has a section that isn't in the config file, the browser's
+  notifications (see Notifications). For now the config file's settings
+  are manual reviews: `runner.manual_reviews` on or off, how many
   reviews it holds, and the profiles that set their own, each with its
   value, which the page doesn't switch, and `other_authors`, for the
   runner and for each profile that sets its own, read-only too: it's
@@ -2598,6 +2806,12 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   URL from history, or a second `y`, can't post an approval again: an
   unknown, used or expired pick is refused, before anything is loaded,
   with a note to pick Approve again on the PR page.
+- Accept all and its Undo are POSTs behind the same token and origin
+  checks. They write only the store: neither reaches the GitHub client, so
+  neither posts anything, and Submit's preview, confirm and approval pick
+  are unchanged. The `accepted=` and `unaccepted=` parameters of the page
+  they redirect to only change the words it shows and whether it offers
+  Undo. The security model itself is unchanged.
 - Responses forbid framing, so another page can't trick you into clicking
   Confirm, and the CSP allows only the dashboard's own scripts, styles and
   font. It lets
@@ -2605,6 +2819,40 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   page once you click one (see Markdown under Dashboard). The
   referrer policy is `same-origin`: links out to GitHub carry no
   referrer, and the dashboard's own requests keep theirs.
+- The dashboard serves a run's files only from that run's own directory.
+  The path is always `<data dir>/runs/<id>/<name>`, where the id is a
+  number the store confirms belongs to the PR in the URL, and the name is
+  one of a fixed few (`transcript.jsonl`, `transcript.2.jsonl`,
+  `system.md`, `prompt.md`, `prompt.2.md`): the session and file in a URL
+  are closed sets, and no request string becomes part of a path. A symlink
+  as the run's directory or as the file is refused, and after opening, the
+  file's device and inode must match what `lstat` saw before it, so a file
+  swapped in between is refused too; the directory is checked again after.
+  A refusal is logged with the PR's URL and shown as "can't be read",
+  without a path. Hard links planted in a run directory aren't guarded
+  against: only something already running as you could make one, and it
+  could read those files directly. Transcript content is untrusted: all of
+  it is escaped, Markdown goes only through the sanitising renderer, and
+  the text files are `text/plain` under `nosniff`. Reads are bounded (see
+  Run output under Dashboard), so a large or hostile transcript can't make
+  one response unbounded. The guard, CSP, framing and token rules are
+  unchanged: the output routes are GETs behind them, so a cross-site
+  fetch gets the "elsewhere" page, and they have no side effects.
+- `/runs/ended`, which the notifications poll (see Notifications under
+  Dashboard), is a GET behind the unchanged guard: a non-loopback `Host`
+  is refused, a cross-site navigation gets the "elsewhere" page, and it
+  has no side effects. Its JSON is served under `nosniff`, which keeps a
+  cross-site page from including it as a script, and it exposes only PR
+  titles the dashboard's HTML pages already serve to GETs. The CSP,
+  framing, token, `Origin` and `Sec-Fetch-Site` checks and key settling
+  are unchanged, and there's no service worker. A cross-site page can't
+  trigger the permission prompt (only the dashboard's own script asks, on a
+  click on its own page) or make a notification link elsewhere (the link is
+  a path the server built, checked again in the script). The PR title is
+  the PR author's: it's bounded, stripped of control and bidi characters
+  and shown only as the notification's plain text. Clicking a notification
+  only navigates to a dashboard page; a confirm still needs a click or key
+  on a settled page.
 - Worktrees come from untrusted code. The agent never builds or runs that code
   unless a profile explicitly allows it (the default is off).
 - The agent can read your configured checkouts and `runner.read_paths`,
@@ -2842,6 +3090,17 @@ downcast.
   discovery, workspace and worktree creation and cleanup, and fix amend and
   discard.
 - SQLite tests get a fresh database per test, with migrations applied.
+- `app.js` has no test harness, since adding Node to the gate is a toolchain
+  change. The notifications' signal is tested at the store (`ended_runs`
+  paging, filtering and requeues) and the handler (cursor parsing, the
+  text and link built, the guard); the browser side is checked by hand:
+  loading pages never prompts; Settings shows `off`; Turn on prompts once
+  and Allow shows `on`; with two tabs open and a run finishing there's one
+  notification, titled with the PR's title, whose click focuses a tab on the
+  PR page (the output page for a failure); closing the polling tab hands
+  over to the other; turning off in one tab turns it off in the other;
+  blocking it in the site's settings shows `blocked by the browser`; and
+  finishing a run with every tab closed, then reopening, notifies nothing.
 - `insta` snapshots cover prompt assembly, GitHub payload previews,
   dashboard HTML, and the TUI's and config editor's screens, drawn on
   ratatui's `TestBackend`. Beyond listing a typed path's directory for
