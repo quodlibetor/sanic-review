@@ -7337,6 +7337,387 @@ async fn submit_and_agent_cards_are_never_direct_local_actions_off() {
     assert!(!lock.contains("data-direct"), "{lock}");
 }
 
+// A run's agent output.
+
+const TRANSCRIPT: &str = include_str!("../fixtures/transcript.jsonl");
+const RETRY_TRANSCRIPT: &str = include_str!("../fixtures/transcript.2.jsonl");
+/// A last line the agent hasn't finished writing.
+const PARTIAL: &str =
+    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"cut <i>off"#;
+
+fn run_dir(f: &Fixture, run: i64) -> std::path::PathBuf {
+    let dir = f.data.path().join("runs").join(run.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The fixture transcript in `dir`, then `partial` with no newline.
+fn write_transcript(dir: &std::path::Path, partial: Option<&str>) {
+    std::fs::write(
+        dir.join("transcript.jsonl"),
+        format!("{TRANSCRIPT}{}", partial.unwrap_or("")),
+    )
+    .unwrap();
+}
+
+fn output_uri(pr: u32, run: i64) -> String {
+    format!("/pr/org/repo/{pr}/runs/{run}/output")
+}
+
+/// The offset a tail carries on from.
+fn next_at(body: &str) -> u64 {
+    let start = body.rfind("?at=").expect("a tail with an offset") + 4;
+    let digits: String = body[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().unwrap()
+}
+
+/// Starts of the run's output page up to its tail, for snapshots, with the
+/// long result's body cut down.
+fn output_of(body: &str) -> &str {
+    let start = body.find(r#"<div class="outhead""#).unwrap();
+    let end = body
+        .find("<div hidden")
+        .or_else(|| body.find(r#"<div class="overlay""#));
+    &body[start..end.unwrap_or(body.len())]
+}
+
+fn shorten_big_result(html: &str) -> String {
+    const RUN: &str = "0123456789";
+    let mut out = String::new();
+    let mut rest = html;
+    let long = RUN.repeat(20);
+    while let Some(start) = rest.find(&long) {
+        let mut end = start;
+        while rest[end..].starts_with(RUN) {
+            end += RUN.len();
+        }
+        out.push_str(&rest[..start]);
+        out.push_str("0123456789…");
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[tokio::test]
+async fn output_page_shows_a_finished_runs_transcript_escaped() {
+    let f = fixture(false).await;
+    write_transcript(&run_dir(&f, f.run), Some(PARTIAL));
+    let page = f.get(&output_uri(7, f.run)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let out = output_of(&page.body);
+    insta::assert_snapshot!(readable(&f, &shorten_big_result(out)));
+
+    // Nothing the transcript said is markup.
+    for bad in [
+        "<script>alert",
+        "onerror=",
+        "javascript:",
+        "<b>/work",
+        "<i>at all",
+        "<i>off",
+    ] {
+        assert!(!page.body.contains(bad), "{bad}: {out}");
+    }
+    for escaped in [
+        "&lt;b&gt;/work/missing.rs&lt;/b&gt;",
+        "&lt;i&gt;at all&lt;/i&gt;",
+        "cut &lt;i&gt;off",
+    ] {
+        assert!(out.contains(escaped), "{escaped}: {out}");
+    }
+    for shown in [
+        "Skill: code-review",
+        "Subagent: general-purpose",
+        "Final answer",
+        "tool error",
+        "7 turns",
+        "$0.4213",
+        "4m 05s",
+        "rate_limit_event",
+        "unparseable line",
+        "more bytes not shown",
+    ] {
+        assert!(out.contains(shown), "{shown}: {out}");
+    }
+    // A finished run follows nothing, and has no second session.
+    assert!(!out.contains("hx-trigger"), "{out}");
+    assert!(!out.contains("session-2"), "{out}");
+    // The sidechain is marked, and links its call.
+    assert!(out.contains(r#"id="call-toolu_skill1""#), "{out}");
+    assert!(
+        out.contains(r##"<a href="#call-toolu_skill1">Skill: code-review</a>"##),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn output_shows_a_truncated_last_line_as_incomplete() {
+    let f = fixture(false).await;
+    write_transcript(&run_dir(&f, f.run), Some(PARTIAL));
+    let page = f.get(&output_uri(7, f.run)).await.body;
+    let note = format!("incomplete last line ({} bytes)", PARTIAL.len());
+    assert!(page.contains(&note), "{page}");
+    assert!(page.contains("cut &lt;i&gt;off"), "{page}");
+
+    // While the run runs, the line is held back until it's whole.
+    let (running, _) = f.with_queue();
+    write_transcript(&run_dir(&f, running), Some(PARTIAL));
+    let poll = f
+        .get(&format!("{}/1?at=0", output_uri(9, running)))
+        .await
+        .body;
+    assert!(poll.contains("sess-fixture"), "{poll}");
+    assert!(!poll.contains("incomplete last line"), "{poll}");
+    assert!(!poll.contains("cut &lt;i&gt;off"), "{poll}");
+    assert_eq!(next_at(&poll), TRANSCRIPT.len() as u64);
+    assert!(poll.contains(r#"hx-trigger="every 2s""#), "{poll}");
+}
+
+#[tokio::test]
+async fn output_follows_a_running_run_by_offset() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let page = output_uri(9, run);
+    let poll = format!("{page}/1");
+    // No transcript yet: the page waits for one.
+    let waiting = f.get(&page).await;
+    assert_eq!(waiting.status, StatusCode::OK);
+    assert!(
+        waiting.body.contains("waiting for the agent to start"),
+        "{}",
+        waiting.body
+    );
+    let tail = f.get(&format!("{poll}?at=0")).await.body;
+    assert!(tail.contains(r#"hx-get="/pr/org/repo/9/runs/"#), "{tail}");
+    assert!(tail.contains(r#"hx-trigger="every 2s""#), "{tail}");
+
+    // Time moves, as the tail says.
+    let started = f.store().review_runs(&key(9)).unwrap()[0]
+        .started_at
+        .clone()
+        .unwrap();
+    let began = sanic_core::clock::parse_rfc3339(&started).unwrap();
+    *f.clock.0.lock().unwrap() = began + Duration::from_secs(4 * 60 + 5);
+    let tail = f.get(&format!("{poll}?at=0")).await.body;
+    assert!(tail.contains("live · running 4m 05s"), "{tail}");
+    f.advance(Duration::from_secs(60));
+    let tail = f.get(&format!("{poll}?at=0")).await.body;
+    assert!(tail.contains("live · running 5m 05s"), "{tail}");
+
+    // Three whole lines and the start of a fourth.
+    let lines: Vec<&str> = TRANSCRIPT.lines().collect();
+    let head = format!("{}\n", lines[..3].join("\n"));
+    let file = run_dir(&f, run).join("transcript.jsonl");
+    std::fs::write(&file, format!("{head}{}", &lines[3][..20])).unwrap();
+    let first = f.get(&format!("{poll}?at=0")).await.body;
+    assert!(first.contains("thinking"), "{first}");
+    assert!(!first.contains("call-toolu_read1"), "{first}");
+    assert_eq!(next_at(&first), head.len() as u64);
+
+    // The rest of the line arrives, and the next poll has just it.
+    let through = format!("{head}{}\n", lines[3]);
+    std::fs::write(&file, &through).unwrap();
+    let second = f.get(&format!("{poll}?at={}", head.len())).await.body;
+    assert!(second.contains(r#"id="call-toolu_read1""#), "{second}");
+    assert!(!second.contains("sess-fixture"), "{second}");
+    assert_eq!(next_at(&second), through.len() as u64);
+
+    // The run ends: the rest, then a tail that stops.
+    write_transcript(&run_dir(&f, run), None);
+    finish(&f, run);
+    let last = f.get(&format!("{poll}?at={}", through.len())).await.body;
+    assert!(last.contains("Final answer"), "{last}");
+    assert!(last.contains("$0.4213"), "{last}");
+    assert!(!last.contains("hx-trigger"), "{last}");
+    assert!(
+        last.contains(r#"<span class="ok">succeeded</span>"#),
+        "{last}"
+    );
+    // And at the end of a finished run's file, only the end.
+    let end = f.get(&format!("{poll}?at={}", TRANSCRIPT.len())).await.body;
+    assert!(!end.contains(r#"class="ev"#), "{end}");
+    assert!(!end.contains("hx-trigger"), "{end}");
+}
+
+#[tokio::test]
+async fn output_says_a_finished_run_left_no_transcript_and_why_a_failed_one_ended() {
+    let f = fixture(false).await;
+    // PR 8's review failed before anything was written.
+    let failed = f.store().review_runs(&key(8)).unwrap()[0].id;
+    let tail = f
+        .get(&format!("{}/1?at=0", output_uri(8, failed)))
+        .await
+        .body;
+    assert!(tail.contains("this run left no transcript"), "{tail}");
+    assert!(!tail.contains("hx-trigger"), "{tail}");
+    let page = f.get(&output_uri(8, failed)).await.body;
+    assert!(page.contains("claude exited with 1"), "{page}");
+    assert!(!page.contains("and more detail"), "{page}");
+}
+
+#[tokio::test]
+async fn output_carries_on_into_the_retry_session() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let dir = run_dir(&f, run);
+    write_transcript(&dir, None);
+    let poll = format!("{}/1", output_uri(9, run));
+    // The page was read before the retry started: the first session's end
+    // brings in the second.
+    std::fs::write(dir.join("transcript.2.jsonl"), RETRY_TRANSCRIPT).unwrap();
+    let chained = f.get(&format!("{poll}?at={}", TRANSCRIPT.len())).await.body;
+    assert!(chained.contains(r#"id="session-2""#), "{chained}");
+    assert!(
+        chained.contains("Retrying the skipped skill step"),
+        "{chained}"
+    );
+    assert!(chained.contains("ran out of &lt;turns&gt;"), "{chained}");
+    assert!(chained.contains("/output/2?at="), "{chained}");
+    // A page that has the second session's section already doesn't get it
+    // twice.
+    let inline = f
+        .get(&format!("{poll}?at={}&inline=1", TRANSCRIPT.len()))
+        .await
+        .body;
+    assert!(inline.contains("session 1 ended"), "{inline}");
+    assert!(!inline.contains("session-2"), "{inline}");
+    assert!(!inline.contains("hx-trigger"), "{inline}");
+    // A finished run shows both, each from its own file.
+    finish(&f, run);
+    let page = f.get(&output_uri(9, run)).await.body;
+    assert!(
+        page.contains(r#"id="session-1""#) && page.contains(r#"id="session-2""#),
+        "{page}"
+    );
+    assert!(
+        page.contains("sess-retry") && page.contains("sess-fixture"),
+        "{page}"
+    );
+    assert!(!page.contains("hx-trigger"), "{page}");
+}
+
+#[tokio::test]
+async fn output_starts_again_when_the_offset_is_past_the_end() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    write_transcript(&run_dir(&f, run), None);
+    let poll = f
+        .get(&format!(
+            "{}/1?at={}",
+            output_uri(9, run),
+            TRANSCRIPT.len() * 2
+        ))
+        .await
+        .body;
+    assert!(poll.contains("transcript restarted"), "{poll}");
+    assert!(poll.contains("sess-fixture"), "{poll}");
+}
+
+#[tokio::test]
+async fn output_pages_a_long_transcript_without_losing_or_repeating_a_line() {
+    let f = fixture(false).await;
+    let line = |i: usize| {
+        let text = format!("marker-{i:04} {}", "w".repeat(900));
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{text}"}}]}}}}"#
+        )
+    };
+    let lines = 600;
+    let body = (0..lines).fold(String::new(), |mut all, i| {
+        all.push_str(&line(i));
+        all.push('\n');
+        all
+    });
+    write_transcript(&run_dir(&f, f.run), None);
+    std::fs::write(run_dir(&f, f.run).join("transcript.jsonl"), &body).unwrap();
+    let uri = format!("{}/1", output_uri(7, f.run));
+    let mut at = 0;
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        let piece = f.get(&format!("{uri}?at={at}")).await.body;
+        seen.extend((0..lines).filter(|i| piece.contains(&format!("marker-{i:04} "))));
+        if !piece.contains("Load more") {
+            assert!(!piece.contains("hx-trigger"), "{piece}");
+            at = u64::MAX;
+            break;
+        }
+        assert!(piece.contains(r#"hx-trigger="click, revealed""#), "{piece}");
+        let next = next_at(&piece);
+        assert!(next > at);
+        at = next;
+    }
+    assert_eq!(at, u64::MAX, "never reached the end");
+    assert_eq!(seen, (0..lines).collect::<Vec<_>>());
+
+    // A running run loads the next piece by itself.
+    let (running, _) = f.with_queue();
+    std::fs::write(run_dir(&f, running).join("transcript.jsonl"), &body).unwrap();
+    let piece = f
+        .get(&format!("{}/1?at=0", output_uri(9, running)))
+        .await
+        .body;
+    assert!(piece.contains(r#"hx-trigger="click, load""#), "{piece}");
+}
+
+#[tokio::test]
+async fn output_does_not_buffer_a_line_over_the_cap() {
+    let f = fixture(false).await;
+    let long = "x".repeat(crate::run_files::MAX_LINE + 10);
+    let file = run_dir(&f, f.run).join("transcript.jsonl");
+    std::fs::write(&file, format!("{long}\n{TRANSCRIPT}")).unwrap();
+    let page = f.get(&output_uri(7, f.run)).await.body;
+    assert!(
+        page.contains(&format!("event of {} bytes not shown", long.len())),
+        "{}",
+        &page[..2000.min(page.len())]
+    );
+    assert!(!page.contains("xxxxxxxxxx"));
+    // It fills a piece by itself; the next piece carries on after it.
+    assert!(page.contains("Load more"));
+    let next = f
+        .get(&format!("{}/1?at={}", output_uri(7, f.run), next_at(&page)))
+        .await
+        .body;
+    assert!(next.contains("sess-fixture"), "{next}");
+}
+
+#[tokio::test]
+async fn output_only_serves_a_run_of_the_pr_in_the_url_and_known_files() {
+    let f = fixture(false).await;
+    write_transcript(&run_dir(&f, f.run), None);
+    // Run `f.run` is of PR 7, not 8.
+    assert_eq!(
+        f.get(&output_uri(8, f.run)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let gone = f.get(&format!("{}/1?at=0", output_uri(8, f.run))).await;
+    assert_eq!(gone.status, StatusCode::OK);
+    assert!(gone.body.contains("run not found"), "{}", gone.body);
+    assert!(!gone.body.contains("hx-trigger"), "{}", gone.body);
+    assert!(!gone.body.contains("sess-fixture"));
+    assert_eq!(
+        f.get(&output_uri(7, 999)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // The text files are a closed set; the session is 1 or 2.
+    let base = format!("/pr/org/repo/7/runs/{}", f.run);
+    for uri in [
+        format!("{base}/output/3?at=0"),
+        format!("{base}/output/x?at=0"),
+        format!("{base}/text/..%2Fx"),
+        format!("{base}/text/transcript"),
+        format!("{base}/text/transcript.jsonl"),
+        format!("{base}/text/pr.diff"),
+        format!("/pr/org/repo/8/runs/{}/text/system", f.run),
+    ] {
+        assert_eq!(f.get(&uri).await.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
 /// The row of the PR titled `title` (as HTML escapes it).
 fn lead_row<'a>(index: &'a str, title: &str) -> &'a str {
     let at = index
@@ -7357,6 +7738,7 @@ fn lead_of(index: &str, title: &str) -> (String, String, String) {
         &lead[lead.find(r#"<span class="stag "#).expect(lead) + r#"<span class="stag "#.len()..];
     let (classes, rest) = tag.split_once("\">").unwrap();
     let (word, rest) = rest.split_once("</span>").unwrap();
+    let rest = rest.strip_prefix("</a>").unwrap_or(rest);
     let why = rest
         .strip_prefix(r#"<span class="why">"#)
         .and_then(|rest| rest.split_once(r#"</span><span class="pop""#))
@@ -7601,6 +7983,965 @@ async fn the_status_facet_offers_held_and_filters_to_it() {
     let index = f.get("/?status=needs-you").await.body;
     assert!(!index.contains("Manual hold"), "{index}");
     assert!(!headings(&index).iter().any(|h| h.starts_with("HELD")));
+}
+
+#[tokio::test]
+async fn output_refuses_symlinked_files_and_directories() {
+    let f = fixture(false).await;
+    let outside = TempDir::new().unwrap();
+    let secret = "SECRET-OUTSIDE-THE-RUN";
+    std::fs::write(
+        outside.path().join("transcript.jsonl"),
+        format!("{secret}\n"),
+    )
+    .unwrap();
+    std::fs::write(outside.path().join("system.md"), secret).unwrap();
+
+    // A file that links out of the run's directory.
+    let dir = run_dir(&f, f.run);
+    std::os::unix::fs::symlink(
+        outside.path().join("transcript.jsonl"),
+        dir.join("transcript.jsonl"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(outside.path().join("system.md"), dir.join("system.md")).unwrap();
+    let page = f.get(&output_uri(7, f.run)).await;
+    assert!(
+        page.body.contains("transcript can&#39;t be read")
+            || page.body.contains("transcript can't be read"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains(secret), "{}", page.body);
+    let tail = f.get(&format!("{}/1?at=0", output_uri(7, f.run))).await;
+    assert!(!tail.body.contains(secret));
+    let text = f
+        .get(&format!("/pr/org/repo/7/runs/{}/text/system", f.run))
+        .await;
+    assert_eq!(text.status, StatusCode::NOT_FOUND);
+    assert!(!text.body.contains(secret));
+
+    // A directory that does.
+    let (running, _) = f.with_queue();
+    std::fs::remove_dir_all(f.data.path().join("runs").join(running.to_string())).ok();
+    std::os::unix::fs::symlink(
+        outside.path(),
+        f.data.path().join("runs").join(running.to_string()),
+    )
+    .unwrap();
+    let tail = f.get(&format!("{}/1?at=0", output_uri(9, running))).await;
+    assert!(!tail.body.contains(secret));
+    assert!(
+        !tail.body.contains("hx-trigger"),
+        "a refused run isn't followed: {}",
+        tail.body
+    );
+    let text = f
+        .get(&format!("/pr/org/repo/9/runs/{running}/text/system"))
+        .await;
+    assert_eq!(text.status, StatusCode::NOT_FOUND);
+    assert!(!text.body.contains(secret));
+}
+
+#[tokio::test]
+async fn output_serves_prompts_as_capped_plain_text() {
+    let f = fixture(false).await;
+    let dir = run_dir(&f, f.run);
+    std::fs::write(dir.join("system.md"), "the <b>system</b> prompt").unwrap();
+    let base = format!("/pr/org/repo/7/runs/{}/text", f.run);
+    let reply = f.get(&format!("{base}/system")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.headers[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(reply.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(reply.body, "the <b>system</b> prompt");
+    assert_eq!(
+        f.get(&format!("{base}/prompt")).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    let size = 5 << 20;
+    std::fs::write(dir.join("prompt.md"), "p".repeat(size)).unwrap();
+    let big = f.get(&format!("{base}/prompt")).await;
+    assert_eq!(big.status, StatusCode::OK);
+    let cap = usize::try_from(crate::run_files::TEXT_CAP).unwrap();
+    assert!(big.body.starts_with(&"p".repeat(cap)));
+    assert!(
+        big.body
+            .ends_with(&format!("[cut: showing the first {cap} of {size} bytes]\n"))
+    );
+    assert!(big.body.len() < cap + 100);
+
+    // The retry's prompt is linked only when it's there.
+    let page = f.get(&output_uri(7, f.run)).await.body;
+    assert!(page.contains(&format!("{base}/prompt")), "{page}");
+    assert!(!page.contains("prompt-2"), "{page}");
+    std::fs::write(dir.join("prompt.2.md"), "again").unwrap();
+    let page = f.get(&output_uri(7, f.run)).await.body;
+    assert!(page.contains(&format!("{base}/prompt-2")), "{page}");
+    assert_eq!(f.get(&format!("{base}/prompt-2")).await.body, "again");
+}
+
+#[tokio::test]
+async fn output_is_not_followed_across_sites() {
+    let f = fixture(false).await;
+    write_transcript(&run_dir(&f, f.run), None);
+    for site in ["cross-site", "same-site"] {
+        let reply = f
+            .send(
+                Request::get(format!("{}/1?at=0", output_uri(7, f.run)))
+                    .header(header::HOST, HOST)
+                    .header("sec-fetch-site", site)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert!(
+            reply.body.contains("Another site sent you here"),
+            "{}",
+            reply.body
+        );
+        assert!(!reply.body.contains("sess-fixture"));
+    }
+}
+
+#[tokio::test]
+async fn runs_link_to_their_output() {
+    let f = fixture(false).await;
+    let href = |pr: u32, run: i64| format!(r#"href="/pr/org/repo/{pr}/runs/{run}/output""#);
+    // The PR page's run list.
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(&href(7, f.run)), "{page}");
+    // The queue's rows, running and queued alike.
+    let (running, queued) = f.with_queue();
+    let queue = f.get("/queue").await.body;
+    assert!(queue.contains(&href(9, running)), "{queue}");
+    assert!(queue.contains(&href(10, queued)), "{queue}");
+    // The index's in flight row, from the lead's word.
+    let pushed = f
+        .store()
+        .queue_review(&ReviewRequest {
+            key: key(8),
+            author: "bob".into(),
+            profile: "default".into(),
+            head_sha: "newer8".into(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Push {
+                from_sha: "head8".into(),
+            },
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    f.store().claim_run(pushed).unwrap();
+    let index = f.get("/").await.body;
+    assert!(
+        index.contains(&format!(
+            r#"<a href="/pr/org/repo/8/runs/{pushed}/output" title="watch the agent's output"><span class="stag t-answer s-spinner">Running</span></a>"#
+        )),
+        "{index}"
+    );
+    // The strip over a PR that's moved on, and its header's status.
+    push_pr7(&f, "newer");
+    let run = queue_pr7(&f, "newer");
+    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    assert!(
+        strip.contains(&format!(
+            r#"queued &lt;1m</span> · <a href="/pr/org/repo/7/runs/{run}/output">watch</a>"#
+        )),
+        "{strip}"
+    );
+    f.store().claim_run(run).unwrap();
+    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    assert!(
+        strip.contains(&format!(
+            r#"<a href="/pr/org/repo/7/runs/{run}/output">watch</a>"#
+        )),
+        "{strip}"
+    );
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(&format!(
+            r#"<a href="/pr/org/repo/7/runs/{run}/output" title="watch the agent's output">"#
+        )),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn output_ignores_retry_files_left_by_an_earlier_attempt() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let dir = run_dir(&f, run);
+    // The requeued run's new first session is still being written, with the
+    // retry files of the attempt before it beside it.
+    let lines: Vec<&str> = TRANSCRIPT.lines().collect();
+    let head = format!("{}\n", lines[..3].join("\n"));
+    std::fs::write(
+        dir.join("transcript.jsonl"),
+        format!("{head}{}", &lines[3][..20]),
+    )
+    .unwrap();
+    for (name, body) in [
+        ("transcript.2.jsonl", RETRY_TRANSCRIPT),
+        ("prompt.2.md", "old"),
+    ] {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        std::io::Write::write_all(&mut &file, body.as_bytes()).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+    }
+    let page = output_uri(9, run);
+    let poll = f.get(&format!("{page}/1?at={}", head.len())).await.body;
+    assert!(poll.contains(r#"hx-trigger="every 2s""#), "{poll}");
+    assert!(!poll.contains("session 1 ended"), "{poll}");
+    assert!(
+        !poll.contains("session-2") && !poll.contains("sess-retry"),
+        "{poll}"
+    );
+    assert!(!poll.contains("incomplete last line"), "{poll}");
+    let body = f.get(&page).await.body;
+    assert!(
+        !body.contains("session-2") && !body.contains("prompt-2"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn output_session_two_restarts_when_its_file_is_an_earlier_attempts() {
+    let f = fixture(false).await;
+    let (run, _) = f.with_queue();
+    let dir = run_dir(&f, run);
+    std::fs::write(dir.join("transcript.jsonl"), "").unwrap();
+    let file = std::fs::File::create(dir.join("transcript.2.jsonl")).unwrap();
+    std::io::Write::write_all(&mut &file, RETRY_TRANSCRIPT.as_bytes()).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let page = output_uri(9, run);
+    let at = RETRY_TRANSCRIPT.len();
+    let poll = f.get(&format!("{page}/2?at={at}")).await.body;
+    assert!(poll.contains("transcript restarted"), "{poll}");
+    assert!(poll.contains("/1?at=0"), "{poll}");
+    assert!(poll.contains(r#"hx-trigger="load""#), "{poll}");
+    assert!(
+        !poll.contains("queued") && !poll.contains("live · running"),
+        "{poll}"
+    );
+}
+
+/// What `mixed` made: a run of PR 7 with a draft in each state Accept all
+/// meets, named for the state each is in.
+struct Mixed {
+    run: i64,
+    summary: i64,
+    edited: i64,
+    flagged: i64,
+    dismissed: i64,
+    accepted: i64,
+    rejected: i64,
+    posted: i64,
+}
+
+impl Mixed {
+    fn all(&self) -> [i64; 7] {
+        [
+            self.summary,
+            self.edited,
+            self.flagged,
+            self.dismissed,
+            self.accepted,
+            self.rejected,
+            self.posted,
+        ]
+    }
+}
+
+/// A later run of PR 7, as a review that found nothing new leaves it: its
+/// pending summary, a pending comment you edited, one the agent flags
+/// obsolete, one it dismissed, and comments accepted, rejected and posted.
+fn mixed(f: &Fixture) -> Mixed {
+    let mut store = f.dashboard.app.store();
+    let request = |head: &str, trigger| ReviewRequest {
+        key: key(7),
+        author: "alice".into(),
+        profile: "default".into(),
+        head_sha: head.into(),
+        base_sha: "base".into(),
+        trigger,
+    };
+    let result = |comments, verdict, resumed_from| ReviewResult {
+        summary: "Only a rebase.".into(),
+        summary_note: None,
+        verdict,
+        comments,
+        session_id: Some("sess-mixed".into()),
+        transcript_path: "t".into(),
+        resumed_from,
+    };
+    let first = store
+        .queue_review(&request("head7b", ReviewTrigger::Requested))
+        .unwrap()
+        .unwrap()
+        .id;
+    store.claim_run(first).unwrap();
+    let comments = (1..=6)
+        .map(|i| comment("src/lib.rs", 3, Side::Right, &format!("Remark {i}."), false))
+        .collect();
+    store
+        .finish_review(first, &result(comments, Verdict::Comment, None))
+        .unwrap();
+    let before = store.draft_rows(first).unwrap();
+    // Yours, so the agent's dismissal of it only flags it.
+    store.edit_draft(before[3].id, "My own wording.").unwrap();
+
+    let run = store
+        .queue_review(&request(
+            "head7c",
+            ReviewTrigger::Push {
+                from_sha: "head7b".into(),
+            },
+        ))
+        .unwrap()
+        .unwrap()
+        .id;
+    store.claim_run(run).unwrap();
+    let carried: Vec<Carried> = before
+        .iter()
+        .map(|d| Carried {
+            draft: d.id,
+            start_line: d.start_line,
+            line: d.line,
+            unanchored: d.unanchored,
+        })
+        .collect();
+    let dismissal = |draft: &sanic_store::DraftRow, reason: &str| Dismissal {
+        id: draft.id,
+        reason: reason.into(),
+    };
+    store
+        .finish_no_update(
+            run,
+            &result(vec![], Verdict::None, Some(first)),
+            &carried,
+            &[
+                dismissal(&before[3], "Fixed upstream."),
+                dismissal(&before[4], "Resolved in the thread."),
+            ],
+        )
+        .unwrap();
+    let copies = store.draft_rows(run).unwrap();
+    let copy = |i: usize| {
+        copies
+            .iter()
+            .find(|d| d.based_on == Some(before[i].id))
+            .map(|d| d.id)
+            .unwrap()
+    };
+    let mixed = Mixed {
+        run,
+        summary: copy(0),
+        edited: copy(1),
+        flagged: copy(3),
+        dismissed: copy(4),
+        accepted: copy(5),
+        rejected: copy(6),
+        posted: copy(2),
+    };
+    store.edit_draft(mixed.edited, "Wording of mine.").unwrap();
+    store
+        .set_draft_status(mixed.accepted, DraftStatus::Accepted)
+        .unwrap();
+    store
+        .set_draft_status(mixed.rejected, DraftStatus::Rejected)
+        .unwrap();
+    store
+        .set_draft_status(mixed.posted, DraftStatus::Accepted)
+        .unwrap();
+    store.mark_posted(&[mixed.posted]).unwrap();
+    mixed
+}
+
+impl Fixture {
+    /// Draft `id`'s status, from the store.
+    fn draft_status(&self, id: i64) -> String {
+        self.store().draft_row(id).unwrap().unwrap().status
+    }
+
+    /// Fails the test if anything reaches GitHub while it's held.
+    async fn expecting_no_github(&self) -> wiremock::MockGuard {
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .named("GitHub, for Accept all")
+            .mount_as_scoped(&self.github)
+            .await
+    }
+}
+
+fn accept_all_uri(run: i64) -> String {
+    format!("/pr/org/repo/7/runs/{run}/accept-all")
+}
+
+fn location(reply: &Reply) -> &str {
+    reply.headers[header::LOCATION].to_str().unwrap()
+}
+
+#[tokio::test]
+async fn accept_all_accepts_only_pending_drafts() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let m = mixed(&f);
+    let states = |f: &Fixture| m.all().map(|id| f.draft_status(id));
+    assert_eq!(
+        states(&f),
+        [
+            "pending",
+            "pending",
+            "pending",
+            "dismissed",
+            "accepted",
+            "rejected",
+            "posted"
+        ]
+    );
+
+    let reply = f.post(&accept_all_uri(m.run), &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    // Exactly the summary and the edited comment, in id order.
+    assert_eq!(
+        location(&reply),
+        format!(
+            "/pr/org/repo/7?run={}&accepted={},{}",
+            m.run, m.summary, m.edited
+        )
+    );
+    assert_eq!(
+        states(&f),
+        [
+            "accepted",
+            "accepted",
+            // The agent no longer stands behind it, so it's left to you.
+            "pending",
+            "dismissed",
+            "accepted",
+            "rejected",
+            "posted"
+        ]
+    );
+    // Your edit is as it was.
+    let edited = f.store().draft_row(m.edited).unwrap().unwrap();
+    assert_eq!(edited.body(), "Wording of mine.");
+    assert_eq!(edited.choice, None);
+
+    // Nothing is pending that it could take now.
+    let again = f.post(&accept_all_uri(m.run), &[]).await;
+    assert_eq!(
+        location(&again),
+        format!("/pr/org/repo/7?run={}&accepted=", m.run)
+    );
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_posts_an_overlapping_draft_separately() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let mut snap = fixture_prs().remove(0);
+    snap.threads
+        .push(review_thread("t-over", "src/lib.rs", Some(3), "bob", "hm"));
+    f.store().record(&snap, "me", "default", &[]).unwrap();
+    let uri = format!("/pr/org/repo/7?run={}", f.run);
+    let page = f.get(&uri).await.body;
+    assert!(page.contains("overlaps an existing thread"), "{page}");
+    assert!(page.contains("Post separately"), "{page}");
+
+    let reply = f.post(&accept_all_uri(f.run), &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    for id in f.drafts {
+        let draft = f.store().draft_row(id).unwrap().unwrap();
+        assert_eq!(draft.status, "accepted");
+        // Neither a reply nor a thumbs-up: the agent's comment, as drafted.
+        assert_eq!(draft.choice, None);
+    }
+    // The summary and the inline comment are in what Submit would preview.
+    let preview = f
+        .get(&format!(
+            "/pr/org/repo/7/runs/{}/preview?event=COMMENT",
+            f.run
+        ))
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert!(preview.body.contains("Why `m`?"), "{}", preview.body);
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_needs_the_token_and_the_dashboards_own_origin() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let token = f.token();
+    let refused = |reply: Reply| {
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    };
+    let ids = f.drafts.map(|id| id.to_string()).join(",");
+    for uri in [
+        accept_all_uri(f.run),
+        format!("{}/undo", accept_all_uri(f.run)),
+    ] {
+        let fields = [("ids", ids.as_str())];
+        refused(f.send(form(&uri).body(encode(&fields)).unwrap()).await);
+        let wrong = [("ids", ids.as_str()), ("csrf", "0000")];
+        refused(f.send(form(&uri).body(encode(&wrong)).unwrap()).await);
+        let good = [("ids", ids.as_str()), ("csrf", token.as_str())];
+        let cross_origin = Request::post(&uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "https://evil.example")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        refused(f.send(cross_origin.body(encode(&good)).unwrap()).await);
+        let cross_site = Request::post(&uri)
+            .header(header::HOST, HOST)
+            .header("sec-fetch-site", "cross-site")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        refused(f.send(cross_site.body(encode(&good)).unwrap()).await);
+        let other_port = Request::post(&uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "http://127.0.0.1:8080")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        refused(f.send(other_port.body(encode(&good)).unwrap()).await);
+    }
+    for i in 0..3 {
+        assert_eq!(f.status(i), "pending");
+    }
+    // The link a page could be made to show is only words: it changes nothing.
+    let page = f
+        .get(&format!(
+            "/pr/org/repo/7?run={}&accepted={ids}&unaccepted=3",
+            f.run
+        ))
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    for i in 0..3 {
+        assert_eq!(f.status(i), "pending");
+    }
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_is_hidden_without_pending_drafts() {
+    let f = fixture(false).await;
+    let uri = format!("/pr/org/repo/7?run={}", f.run);
+    let page = f.get(&uri).await.body;
+    assert!(
+        page.contains("Accept all (<span data-accept-count>3</span>)"),
+        "{page}"
+    );
+    assert!(page.contains(r#"id="accept-all""#), "{page}");
+
+    // Rejecting every draft leaves nothing to accept.
+    for id in f.drafts {
+        f.post(&format!("/drafts/{id}/status"), &[("status", "rejected")])
+            .await;
+    }
+    let page = f.get(&uri).await.body;
+    assert!(!page.contains("accept-all"), "{page}");
+    // One put back to pending brings it back.
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[1]),
+        &[("status", "pending")],
+    )
+    .await;
+    let page = f.get(&uri).await.body;
+    assert!(
+        page.contains("Accept all (<span data-accept-count>1</span>)"),
+        "{page}"
+    );
+
+    // Only a draft the agent flags obsolete is pending: it's not taken.
+    let m = mixed(&f);
+    let uri = format!("/pr/org/repo/7?run={}", m.run);
+    assert!(f.get(&uri).await.body.contains("data-accept-count>2<"));
+    f.post(&accept_all_uri(m.run), &[]).await;
+    assert_eq!(f.draft_status(m.flagged), "pending");
+    let page = f.get(&uri).await.body;
+    assert!(!page.contains("accept-all"), "{page}");
+    assert!(page.contains("probably obsolete"), "{page}");
+}
+
+#[tokio::test]
+async fn accept_all_says_how_many_and_undo_puts_them_back() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let m = mixed(&f);
+    // Accepted before, and in another run: neither is Undo's.
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[0]),
+        &[("status", "accepted")],
+    )
+    .await;
+    let other_run = f.post(&accept_all_uri(m.run), &[]).await;
+    assert_eq!(other_run.status, StatusCode::SEE_OTHER);
+
+    let reply = f.post(&accept_all_uri(f.run), &[]).await;
+    let back = location(&reply).to_owned();
+    assert_eq!(
+        back,
+        format!(
+            "/pr/org/repo/7?run={}&accepted={},{}",
+            f.run, f.drafts[1], f.drafts[2]
+        )
+    );
+    let page = f.get(&back).await;
+    assert!(page.body.contains("Accepted 2 drafts."), "{}", page.body);
+    let undo = format!("{}/undo", accept_all_uri(f.run));
+    assert!(page.body.contains(&undo), "{}", page.body);
+    assert_eq!(
+        hidden_value(&page.body, "ids"),
+        format!("{},{}", f.drafts[1], f.drafts[2])
+    );
+
+    // Another run's draft in the list is left as it is.
+    let ids = format!("{},{},{}", f.drafts[1], f.drafts[2], m.edited);
+    let undone = f.post(&undo, &[("ids", &ids)]).await;
+    assert_eq!(undone.status, StatusCode::SEE_OTHER, "{}", undone.body);
+    assert_eq!(
+        location(&undone),
+        format!("/pr/org/repo/7?run={}&unaccepted=2", f.run)
+    );
+    assert_eq!(f.status(0), "accepted");
+    assert_eq!(f.status(1), "pending");
+    assert_eq!(f.status(2), "pending");
+    assert_eq!(f.draft_status(m.edited), "accepted");
+    let page = f.get(location(&undone)).await.body;
+    assert!(page.contains("Put 2 drafts back to pending."), "{page}");
+    assert!(!page.contains(&undo), "{page}");
+
+    // A link naming another run's draft claims nothing of this run's.
+    let claimed = format!("/pr/org/repo/7?run={}&accepted={}", f.run, m.edited);
+    let page = f.get(&claimed).await.body;
+    assert!(page.contains("Nothing to accept."), "{page}");
+    assert!(!page.contains(&undo), "{page}");
+    // And what isn't a list of ids says nothing.
+    let page = f
+        .get(&format!("/pr/org/repo/7?run={}&accepted=x", f.run))
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(!page.body.contains("accept-note"), "{}", page.body);
+    let bad = f.post(&undo, &[("ids", "1,x")]).await;
+    assert_eq!(bad.status, StatusCode::CONFLICT);
+
+    // A draft decided since is no longer Undo's to move.
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[1]),
+        &[("status", "accepted")],
+    )
+    .await;
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[1]),
+        &[("status", "rejected")],
+    )
+    .await;
+    let ids = format!("{}", f.drafts[1]);
+    let reply = f.post(&undo, &[("ids", &ids)]).await;
+    assert!(location(&reply).ends_with("&unaccepted=0"));
+    assert_eq!(f.status(1), "rejected");
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_refuses_a_run_of_another_pr() {
+    let f = fixture(false).await;
+    let failed = f.store().review_runs(&key(8)).unwrap()[0].id;
+    for run in [failed, 9999] {
+        let accept = f.post(&accept_all_uri(run), &[]).await;
+        assert_eq!(accept.status, StatusCode::NOT_FOUND, "{}", accept.body);
+        let undo = f
+            .post(&format!("{}/undo", accept_all_uri(run)), &[("ids", "1")])
+            .await;
+        assert_eq!(undo.status, StatusCode::NOT_FOUND, "{}", undo.body);
+    }
+    // PR 8's own page is no place for a run of PR 7's.
+    let elsewhere = format!("/pr/org/repo/8/runs/{}/accept-all", f.run);
+    let reply = f.post(&elsewhere, &[]).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    for i in 0..3 {
+        assert_eq!(f.status(i), "pending");
+    }
+}
+
+#[tokio::test]
+async fn accept_all_posted_by_htmx_does_the_same() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let m = mixed(&f);
+    let token = f.token();
+    let reply = f
+        .send(
+            form(&accept_all_uri(m.run))
+                .header("hx-request", "true")
+                .body(encode(&[("csrf", token.as_str())]))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(
+        location(&reply),
+        format!(
+            "/pr/org/repo/7?run={}&accepted={},{}",
+            m.run, m.summary, m.edited
+        )
+    );
+    assert_eq!(
+        m.all().map(|id| f.draft_status(id)),
+        [
+            "accepted",
+            "accepted",
+            "pending",
+            "dismissed",
+            "accepted",
+            "rejected",
+            "posted"
+        ]
+    );
+    drop(guard);
+    assert!(f.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn accept_all_in_the_files_view_comes_back_to_it() {
+    let f = fixture(false).await;
+    let token = f.token();
+    let reply = f
+        .send(
+            form(&accept_all_uri(f.run))
+                .body(encode(&[
+                    ("csrf", token.as_str()),
+                    ("view", "files"),
+                    ("layout", "split"),
+                ]))
+                .unwrap(),
+        )
+        .await;
+    let [_, _, third] = f.drafts;
+    assert_eq!(
+        location(&reply),
+        format!(
+            "/pr/org/repo/7?run={}&view=files&layout=split&accepted={},{},{third}",
+            f.run, f.drafts[0], f.drafts[1]
+        )
+    );
+}
+
+#[tokio::test]
+async fn accept_all_review_bar_and_result_line() {
+    let f = fixture(false).await;
+    let bar = |page: &str| {
+        let start = page.find(r#"<form class="rbar""#).unwrap();
+        let form = page.find(r#"id="accept-all-form""#).unwrap();
+        let end = form + page[form..].find("</form>").unwrap() + "</form>".len();
+        page[start..end].to_owned()
+    };
+    let uri = format!("/pr/org/repo/7?run={}", f.run);
+    let before = bar(&f.get(&uri).await.body);
+    let reply = f.post(&accept_all_uri(f.run), &[]).await;
+    let page = f.get(location(&reply)).await.body;
+    let start = page.find(r#"<div class="note" id="accept-note""#).unwrap();
+    let end = start + page[start..].find("</form></div>").unwrap() + "</form></div>".len();
+    let line = &page[start..end];
+    insta::assert_snapshot!(readable(&f, &format!("{before}\n\n{line}")));
+}
+
+/// `/runs/ended`'s answer, as JSON.
+async fn ended_json(f: &Fixture, query: &str) -> serde_json::Value {
+    let reply = f.get(&format!("/runs/ended{query}")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    serde_json::from_str(&reply.body).unwrap()
+}
+
+const LONG_AGO: &str = "2020-01-01T00:00:00.000Z~0";
+
+#[tokio::test]
+async fn ended_runs_without_a_cursor_returns_a_baseline_and_no_runs() {
+    let f = fixture(false).await;
+    let reply = f.get("/runs/ended").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.headers[header::CONTENT_TYPE], "application/json");
+    let answer: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(answer["runs"], json!([]));
+    let cursor = answer["cursor"].as_str().unwrap();
+    // Where the latest run, the failed one of PR 8, ended.
+    let failed = f.store().review_runs(&key(8)).unwrap()[0].clone();
+    assert_eq!(
+        cursor,
+        format!("{}~{}", failed.finished_at.unwrap(), failed.id)
+    );
+    // And from it, nothing has ended since.
+    let next = ended_json(&f, &format!("?after={cursor}")).await;
+    assert_eq!(next, json!({"cursor": cursor, "runs": []}));
+}
+
+#[tokio::test]
+async fn ended_runs_after_a_cursor_builds_title_body_href_and_tag() {
+    let f = fixture(false).await;
+    let first = ended_json(&f, &format!("?after={LONG_AGO}")).await;
+    let failed = f.store().review_runs(&key(8)).unwrap()[0].clone();
+    let runs = first["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "{first}");
+    assert_eq!(runs[0]["title"], "Add the thing");
+    assert_eq!(runs[0]["body"], "Ready: 3 drafts to decide on · org/repo#7");
+    assert_eq!(runs[0]["href"], format!("/pr/org/repo/7?run={}", f.run));
+    assert!(
+        runs[0]["tag"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("sanic-review-run-{}-20", f.run))
+    );
+    // The PR's title as text, and the transcript where a failure is read;
+    // the error itself stays on that page.
+    assert_eq!(runs[1]["title"], "Fix <script> escaping");
+    assert_eq!(runs[1]["body"], "Failed · org/repo#8");
+    assert_eq!(
+        runs[1]["href"],
+        format!("/pr/org/repo/8/runs/{}/output", failed.id)
+    );
+    assert!(!first.to_string().contains("claude exited"));
+
+    // A resumed review that found nothing new, a revision, and a failed one.
+    let (nothing, revised, revision_failed) = {
+        let mut store = f.store();
+        let request = ReviewRequest {
+            key: key(7),
+            author: "alice".into(),
+            profile: "default".into(),
+            head_sha: "head7b".into(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Push {
+                from_sha: "head7".into(),
+            },
+        };
+        let nothing = store.queue_review(&request).unwrap().unwrap().id;
+        store.claim_run(nothing).unwrap();
+        let result = ReviewResult {
+            summary: "Only a rebase.".into(),
+            summary_note: None,
+            verdict: Verdict::None,
+            comments: vec![],
+            session_id: None,
+            transcript_path: "t".into(),
+            resumed_from: Some(f.run),
+        };
+        store.finish_no_update(nothing, &result, &[], &[]).unwrap();
+        drop(store);
+        let (revised, _) = regenerate(&f);
+        let mut store = f.store();
+        let sanic_store::Regeneration::Queued(run) = store
+            .queue_regeneration(f.run, "Again.", |_| false)
+            .unwrap()
+        else {
+            panic!("refused");
+        };
+        store.claim_run(run.id).unwrap();
+        store.fail_run(run.id, "boom").unwrap();
+        (nothing, revised, run.id)
+    };
+    let drafts = f
+        .store()
+        .draft_rows(revised)
+        .unwrap()
+        .iter()
+        .filter(|d| d.status == "pending")
+        .count();
+    let next = ended_json(&f, &format!("?after={}", first["cursor"].as_str().unwrap())).await;
+    let bodies: Vec<_> = next["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["body"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            "Ready: nothing new · org/repo#7".to_owned(),
+            format!("Revision ready: {drafts} drafts to decide on · org/repo#7"),
+            "Revision failed · org/repo#7".to_owned(),
+        ]
+    );
+    let hrefs: Vec<_> = next["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["href"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        hrefs,
+        [
+            format!("/pr/org/repo/7?run={nothing}"),
+            format!("/pr/org/repo/7?run={revised}"),
+            format!("/pr/org/repo/7/runs/{revision_failed}/output"),
+        ]
+    );
+    // Asked again from where it left off, there's nothing more.
+    let cursor = next["cursor"].as_str().unwrap();
+    let last = ended_json(&f, &format!("?after={cursor}")).await;
+    assert_eq!(last, json!({"cursor": cursor, "runs": []}));
+}
+
+#[tokio::test]
+async fn ended_runs_bounds_and_cleans_the_title() {
+    let f = fixture(false).await;
+    // PR 7's title, as its author may write it: long, with a control
+    // character, a right-to-left override and runs of whitespace.
+    let hostile = format!("Add\u{7}  the\u{202e}\n\tthing {}", "x".repeat(500));
+    let mut snap = snapshot(7, "alice", &hostile);
+    snap.review_requested = true;
+    f.store().record(&snap, "me", "default", &[]).unwrap();
+    let answer = ended_json(&f, &format!("?after={LONG_AGO}")).await;
+    let title = answer["runs"][0]["title"].as_str().unwrap();
+    assert!(title.chars().count() <= 101, "{title}");
+    assert!(title.ends_with('…'), "{title}");
+    assert!(title.starts_with("Add the thing xxx"), "{title}");
+    assert!(
+        !title.chars().any(|c| c.is_control() || c == '\u{202e}'),
+        "{title:?}"
+    );
+}
+
+#[tokio::test]
+async fn ended_runs_names_the_pr_when_its_title_cleans_to_nothing() {
+    let f = fixture(false).await;
+    let mut snap = snapshot(7, "alice", "\u{202e}\u{7}");
+    snap.review_requested = true;
+    f.store().record(&snap, "me", "default", &[]).unwrap();
+    let answer = ended_json(&f, &format!("?after={LONG_AGO}")).await;
+    assert_eq!(answer["runs"][0]["title"], "org/repo#7");
+}
+
+#[tokio::test]
+async fn ended_runs_treats_a_malformed_cursor_as_a_baseline() {
+    let f = fixture(false).await;
+    let baseline = ended_json(&f, "").await;
+    assert!(baseline["cursor"].is_string());
+    let overlong = format!("?after={}~1", "1".repeat(40));
+    for query in [
+        "?after=2020-01-01T00:00:00.000Z~abc",
+        "?after=2020-01-01T00:00:00.000Z~",
+        "?after=2020-01-01T00:00:00.000Z~-1",
+        "?after=2020-01-01T00:00:00.000Z~99999999999999999999",
+        "?after=2020-01-01T00:00:00.000Z",
+        "?after=~5",
+        "?after=",
+        "?after=%22%3E%3Cscript%3Ealert(1)%3C/script%3E~1",
+        "?after=2020-01-01%2000:00:00~1",
+        overlong.as_str(),
+    ] {
+        let answer = ended_json(&f, query).await;
+        assert_eq!(answer, baseline, "{query}");
+    }
 }
 
 #[tokio::test]
@@ -7941,6 +9282,66 @@ async fn status_tag_says_where_your_prs_stand() {
     ] {
         assert_eq!(tag(title), expected, "{title}");
     }
+}
+
+#[tokio::test]
+async fn ended_runs_is_guarded_like_other_pages() {
+    let f = fixture(false).await;
+    let csp_and_framing = |reply: &Reply| {
+        assert!(
+            reply.headers[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("default-src 'none'")
+        );
+        assert_eq!(reply.headers[header::X_FRAME_OPTIONS], "DENY");
+        assert_eq!(reply.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    };
+    let own = f.get("/runs/ended").await;
+    csp_and_framing(&own);
+    let elsewhere = f
+        .send(
+            Request::get("/runs/ended")
+                .header(header::HOST, "evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(elsewhere.status, StatusCode::FORBIDDEN);
+    let cross = f
+        .send(
+            Request::get("/runs/ended")
+                .header(header::HOST, HOST)
+                .header("sec-fetch-site", "cross-site")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    csp_and_framing(&cross);
+    assert!(
+        cross.headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert!(!cross.body.contains("cursor"), "{}", cross.body);
+}
+
+#[tokio::test]
+async fn ended_runs_settings_section_is_per_browser() {
+    let f = fixture(false).await;
+    let page = f.get("/settings").await.body;
+    assert!(page.contains(r#"<h2 id="notifications">"#), "{page}");
+    assert!(
+        page.contains(r#"<button class="btn" id="notify-toggle" type="button" hidden></button>"#),
+        "{page}"
+    );
+    assert!(page.contains("It's kept in this browser, not the config file"));
+    // The prompt is the script's to ask for, from the button's click.
+    assert!(!page.contains("requestPermission"));
+    let start = page.find(r#"<h2 id="notifications">"#).unwrap();
+    let end = page.find("</main>").unwrap();
+    insta::assert_snapshot!(readable(&f, &page[start..end]));
 }
 
 #[tokio::test]

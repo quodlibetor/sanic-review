@@ -73,7 +73,7 @@ expression: "readable(&f, &page.body)"
 </summary>
 <ol reversed>
 <li class="current">
-<a href="/pr/org/repo/7?run=1">run 1</a> at <code>head7</code> · <time> · <span class="ok">succeeded</span>
+<a href="/pr/org/repo/7?run=1">run 1</a> at <code>head7</code> · <time> · <span class="ok">succeeded</span> · <a href="/pr/org/repo/7/runs/1/output">output</a>
 </li>
 </ol>
 </details>
@@ -83,6 +83,8 @@ expression: "readable(&f, &page.body)"
 <input type="hidden" name="csrf" value="<token>">
 <span class="tally">
 <b data-count="pending">3</b> pending · <b class="ok" data-count="accepted">0</b> accepted · <b data-count="rejected">0</b> rejected</span>
+<button class="btn" id="accept-all" type="submit" form="accept-all-form" title="Accept every pending draft; nothing is posted until you submit. Undo follows.">Accept all (<span data-accept-count>3</span>)<span class="k">Y</span>
+</button>
 <span class="sp">
 <span class="seg">
 <label>
@@ -96,6 +98,9 @@ expression: "readable(&f, &page.body)"
 <button class="btn go" id="preview" type="submit">Preview the review<span class="k">p</span>
 </button>
 </span>
+</form>
+<form id="accept-all-form" method="post" action="/pr/org/repo/7/runs/1/accept-all" hidden hx-post="/pr/org/repo/7/runs/1/accept-all" hx-target="main" hx-select="main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="<token>">
 </form>
 <div class="strip" id="strip">
 <span class="threads" id="existing">
@@ -337,7 +342,7 @@ expression: "readable(&f, &page.body)"
 </section>
 <p class="help-foot">
 <span class="k">j</span>
-<span class="k">k</span> draft · <span class="k">e</span> edit (<span class="k">Esc</span> saves) · <span class="k">y</span> accept · <span class="k">n</span> reject · <span class="k">u</span> undo · <span class="k">a</span> revise · <span class="k">f</span> files · <span class="k">p</span> preview · <span class="k">t</span> threads · <span class="k">r</span>
+<span class="k">k</span> draft · <span class="k">e</span> edit (<span class="k">Esc</span> saves) · <span class="k">y</span> accept · <span class="k">Y</span> accept all · <span class="k">n</span> reject · <span class="k">u</span> undo · <span class="k">a</span> revise · <span class="k">f</span> files · <span class="k">p</span> preview · <span class="k">t</span> threads · <span class="k">r</span>
 <span class="k">x</span>
 <span class="k">i</span>
 <span class="k">c</span> act on the PR · <span class="k">q</span> index</p>
@@ -459,6 +464,12 @@ expression: "readable(&f, &page.body)"
 <kbd>t</kbd>
 </th>
 <td>on a PR page: jump to its review threads</td>
+</tr>
+<tr>
+<th>
+<kbd>Y</kbd>
+</th>
+<td>on a PR page: accept every pending draft (Undo puts them back)</td>
 </tr>
 <tr>
 <th>

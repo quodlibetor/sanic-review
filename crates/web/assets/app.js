@@ -572,6 +572,17 @@
         button.click();
         break;
       }
+      case "Y": {
+        // Accepts every pending draft, as the bar's button does.
+        if (page !== "pr") return;
+        const all = document.getElementById("accept-all");
+        if (!all || all.hidden) {
+          say("Y accepts every pending draft, when there are some");
+          return;
+        }
+        all.click();
+        break;
+      }
       case "a": {
         // Opens the selected draft's Revise box, ready for your note.
         const row = page === "pr" && currentRow();
@@ -1356,8 +1367,12 @@
 
   // The files view's files: each folds, and ticking one viewed folds it
   // and keeps it folded next time, for this PR at this head.
-  const files = page === "pr" && document.querySelector("#drafts.files");
-  if (files) {
+  // Run again after a swap that replaces `main`, which brings a new element.
+  const filesBound = new WeakSet();
+  function setupFiles() {
+    const files = page === "pr" && document.querySelector("#drafts.files");
+    if (!files || filesBound.has(files)) return;
+    filesBound.add(files);
     const viewedKey = "sanic-review.viewed:" + files.dataset.viewed;
     const viewed = new Set();
     try {
@@ -1412,6 +1427,8 @@
     const tree = files.querySelector(".tree");
     if (tree && window.matchMedia("(max-width: 1000px)").matches) tree.open = false;
   }
+  setupFiles();
+  document.body.addEventListener("htmx:afterSettle", setupFiles);
 
   // A click in the filter's toolbar sends it and leaves the keys with the
   // lists: nothing there keeps focus but the text box. A key's click, such
@@ -1489,5 +1506,229 @@
     document.querySelectorAll("#review-bar [data-count]").forEach(function (b) {
       b.textContent = document.querySelectorAll("#drafts .draft." + b.dataset.count).length;
     });
+    // Accept all leaves a draft the agent flags obsolete, so the count does.
+    const all = document.getElementById("accept-all");
+    if (all) {
+      const n = Array.from(document.querySelectorAll("#drafts .draft.pending")).filter(function (d) {
+        return !d.querySelector(".obsolete.flagged");
+      }).length;
+      all.querySelector("[data-accept-count]").textContent = n;
+      all.hidden = n === 0;
+    }
   }
+
+  // A run's output, followed live: stay at the bottom while you were
+  // there, and leave the view alone once you've scrolled up to read.
+  const output = document.getElementById("output");
+  if (output) {
+    const NEAR = 80;
+    const atEnd = function () {
+      return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - NEAR;
+    };
+    let following = false;
+    document.body.addEventListener("htmx:beforeSwap", function (e) {
+      if (output.contains(e.detail.target)) following = atEnd();
+    });
+    document.body.addEventListener("htmx:afterSwap", function () {
+      if (following) window.scrollTo(0, document.documentElement.scrollHeight);
+      following = false;
+    });
+  }
+
+  // Desktop notifications when a run finishes, on only if this browser
+  // chose them in settings. One tab, the Web Locks holder, polls
+  // /runs/ended and shows what the server built; the rest wait their
+  // turn. The server's answer is shown as notification text, never as
+  // markup.
+  const NOTIFY_KEY = "sanic-review.notify";
+  const NOTIFY_AT_KEY = "sanic-review.notify-at";
+  const NOTIFY_EVERY = 5000;
+  // A cursor this fresh is a tab handing over to the next one; an older
+  // one is from a time nothing was watching, so its runs stay quiet.
+  const NOTIFY_HANDOFF = 15000;
+  // Before every run that has ended, for a store where none has.
+  const NOTIFY_ORIGIN = "0~0";
+
+  // The choice lives in this page alone when storage refuses it.
+  let notifyHeld = false;
+  let notifyKept = true;
+  function notifyWanted() {
+    return notifyKept ? remembered(NOTIFY_KEY) === "on" : notifyHeld;
+  }
+  function notifyWant(on) {
+    notifyHeld = on;
+    remember(NOTIFY_KEY, on ? "on" : "off");
+    notifyKept = remembered(NOTIFY_KEY) === (on ? "on" : "off");
+    // A turned-off, or newly turned-on, tab starts from now.
+    remember(NOTIFY_AT_KEY, "");
+  }
+
+  function notifyState() {
+    if (!("Notification" in window)) return "unsupported";
+    if (Notification.permission === "denied") return "blocked";
+    return notifyWanted() && Notification.permission === "granted" ? "on" : "off";
+  }
+
+  const NOTIFY_WORDS = {
+    on: "on",
+    off: "off",
+    blocked: "blocked by the browser: allow notifications for this site in its settings",
+    unsupported: "not supported by this browser",
+  };
+  const notifyText = document.getElementById("notify-state");
+  const notifyToggle = document.getElementById("notify-toggle");
+  function notifyDraw() {
+    if (!notifyText || !notifyToggle) return;
+    const state = notifyState();
+    document.getElementById("notify-nojs").hidden = true;
+    document.getElementById("notify-line").hidden = false;
+    notifyText.textContent =
+      NOTIFY_WORDS[state] + (notifyKept ? "" : " (won't be remembered in this browser)");
+    notifyToggle.hidden = state === "blocked" || state === "unsupported";
+    notifyToggle.textContent = state === "on" ? "Turn off" : "Turn on";
+  }
+
+  // "<finished_at>~<id>" in the order runs end.
+  function notifyCompare(a, b) {
+    const [stampA, idA] = a.split("~");
+    const [stampB, idB] = b.split("~");
+    if (stampA !== stampB) return stampA < stampB ? -1 : 1;
+    return Number(idA) - Number(idB);
+  }
+
+  function notifySaved() {
+    try {
+      const saved = JSON.parse(remembered(NOTIFY_AT_KEY) || "null");
+      if (saved && typeof saved.cursor === "string" && typeof saved.at === "number") return saved;
+    } catch (err) {
+      // A cursor that doesn't parse is none.
+    }
+    return null;
+  }
+
+  // Where to poll from on taking over: the last cursor if it's fresh,
+  // else none, which asks the server for where things stand now.
+  function notifyStart() {
+    const saved = notifySaved();
+    return saved && Math.abs(Date.now() - saved.at) < NOTIFY_HANDOFF ? saved.cursor : null;
+  }
+
+  function notifyShow(runs) {
+    if (Notification.permission !== "granted") return;
+    runs.forEach(function (run) {
+      try {
+        const n = new Notification(String(run.title), {
+          body: String(run.body),
+          tag: String(run.tag),
+        });
+        n.onclick = function (e) {
+          e.preventDefault();
+          window.focus();
+          n.close();
+          // Only a path on this dashboard, whatever the answer said.
+          if (typeof run.href === "string" && /^\/(?![\/\\])/.test(run.href)) {
+            window.location.assign(run.href);
+          }
+        };
+      } catch (err) {
+        // Some browsers refuse a page's notifications without a worker.
+      }
+    });
+  }
+
+  // One poll from `cursor`; resolves to the cursor to ask from next, or
+  // nothing when the answer is unusable and the same one is asked again.
+  function notifyPoll(cursor, signal) {
+    const url = "/runs/ended" + (cursor ? "?after=" + encodeURIComponent(cursor) : "");
+    return fetch(url, { credentials: "same-origin", signal: signal })
+      .then(function (resp) {
+        return resp.ok ? resp.json() : null;
+      })
+      .then(function (answer) {
+        if (!answer || !Array.isArray(answer.runs) || signal.aborted) return undefined;
+        const next = typeof answer.cursor === "string" ? answer.cursor : NOTIFY_ORIGIN;
+        // Another tab, if there's no lock to keep us apart, may have shown
+        // these already.
+        const saved = notifySaved();
+        const seen = saved !== null && notifyCompare(saved.cursor, next) >= 0;
+        if (cursor !== null && !seen) notifyShow(answer.runs);
+        const keep = seen ? saved.cursor : next;
+        remember(NOTIFY_AT_KEY, JSON.stringify({ cursor: keep, at: Date.now() }));
+        return keep;
+      })
+      .catch(function () {
+        // serve restarting, or the network: ask again next time.
+        return undefined;
+      });
+  }
+
+  function notifyLead(ctl) {
+    return new Promise(function (release) {
+      let cursor = notifyStart();
+      let timer = null;
+      ctl.signal.addEventListener("abort", function () {
+        clearTimeout(timer);
+        release();
+      });
+      const tick = function () {
+        if (ctl.signal.aborted) return;
+        notifyPoll(cursor, ctl.signal).then(function (next) {
+          if (next !== undefined) cursor = next;
+          if (!ctl.signal.aborted) timer = setTimeout(tick, NOTIFY_EVERY);
+        });
+      };
+      tick();
+    });
+  }
+
+  let notifyWatch = null;
+  function notifySync() {
+    if (notifyState() !== "on") {
+      if (notifyWatch) notifyWatch.abort();
+      notifyWatch = null;
+    } else if (!notifyWatch) {
+      const ctl = new AbortController();
+      notifyWatch = ctl;
+      if (navigator.locks && navigator.locks.request) {
+        navigator.locks
+          .request("sanic-review.notify", { signal: ctl.signal }, function () {
+            return notifyLead(ctl);
+          })
+          .catch(function () {
+            // Aborted while waiting its turn.
+          });
+      } else {
+        notifyLead(ctl);
+      }
+    }
+  }
+  function notifyChanged() {
+    notifyDraw();
+    notifySync();
+  }
+
+  if (notifyToggle) {
+    notifyToggle.addEventListener("click", function () {
+      const state = notifyState();
+      if (state === "on") {
+        notifyWant(false);
+        notifyChanged();
+      } else if (state === "off" && Notification.permission === "granted") {
+        notifyWant(true);
+        notifyChanged();
+      } else if (state === "off") {
+        // The one place the browser's permission prompt is asked for, and
+        // only from this click.
+        const done = function () {
+          if (Notification.permission === "granted") notifyWant(true);
+          notifyChanged();
+        };
+        Promise.resolve(Notification.requestPermission()).then(done, done);
+      }
+    });
+  }
+  window.addEventListener("storage", function (e) {
+    if (e.key === NOTIFY_KEY || e.key === null) notifyChanged();
+  });
+  notifyChanged();
 })();
