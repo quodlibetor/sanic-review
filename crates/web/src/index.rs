@@ -270,7 +270,7 @@ pub fn review_now(key: &PrKey, overview: &Overview, yours: bool) -> ReviewNow {
         .map_or(ReviewNow::Nothing, |pr| owed_now(pr, overview))
 }
 
-/// Tells htmx the address bar's URL once the sidebar's request swaps in.
+/// Tells htmx the address bar's URL once the toolbar's request swaps in.
 const HX_REPLACE_URL: HeaderName = HeaderName::from_static("hx-replace-url");
 
 pub async fn index(
@@ -296,7 +296,8 @@ pub async fn index(
             .sum()
     });
     let content = html! {
-        (filter::sidebar(&query, &values, &app.me))
+        (tabs(&listed, &query))
+        (filter::toolbar(&query, &values, &app.me, &window_chip(&app, &query)))
         (lists(&app, &overview, &listed, &query))
     };
     let page = page::layout(
@@ -826,7 +827,6 @@ fn lists(app: &App, overview: &Overview, listed: &Listed, query: &IndexQuery) ->
     html! {
         div #panes hx-get=(query.href()) hx-trigger="every 5s" hx-select="#panes"
             hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled) {
-            (tabs(listed, query))
             (owed_list(app, overview, &listed.owed, query))
             (my_list(app, overview, &listed.mine, query))
             p.help-foot {
@@ -855,7 +855,7 @@ fn tabs(listed: &Listed, query: &IndexQuery) -> Markup {
         .filter(|l| l.group == Some(MyGroup::NeedsYou))
         .count();
     html! {
-        div.tabs {
+        div #tabs .tabs {
             (tab("owed", "Reviews you owe", owed.len(), listed.owed.len(), owed_need))
             (tab("mine", "Your PRs", mine.len(), listed.mine.len(), mine_need))
         }
@@ -1034,12 +1034,69 @@ fn columns() -> Markup {
     }
 }
 
-/// Windows the hidden-PRs line offers, by their words.
+/// Windows the hidden-PRs line and the window chip offer, by their words.
 const WINDOWS: &[(WindowChoice, &str)] = &[
     (WindowChoice::Days(30), "1 month"),
     (WindowChoice::Days(180), "6 months"),
     (WindowChoice::All, "all"),
 ];
+
+/// A form that picks the recency window, `choice` being a
+/// [`WindowChoice`]'s text or `default`, and goes back to the index as it
+/// was.
+fn pick_window(app: &App, query: &IndexQuery, choice: &str, words: &str) -> Markup {
+    html! {
+        form.window method="post" action="/window" data-in-place {
+            (csrf_field(app))
+            input type="hidden" name="back" value=(query.href());
+            input type="hidden" name="window" value=(choice);
+            button.linkbtn type="submit" { (words) }
+        }
+    }
+}
+
+/// The toolbar's chip for the recency window: it says the window in force,
+/// and opens the windows to pick instead.
+fn window_chip(app: &App, query: &IndexQuery) -> Markup {
+    let window = *app.window.borrow();
+    // A configured window of no days is no window.
+    let configured = window.configured.filter(|days| *days > 0);
+    let in_force = window.days().filter(|days| *days > 0);
+    let default = configured.map_or_else(|| "All time".to_owned(), |n| plural(n, "day", "days"));
+    // The configured window first, then those of the fixed ones it isn't.
+    let mut offered = vec![(
+        "default".to_owned(),
+        format!("{default} (default)"),
+        configured,
+    )];
+    for (choice, words) in [
+        (WindowChoice::Days(30), "Last month"),
+        (WindowChoice::Days(180), "Last 6 months"),
+        (WindowChoice::All, "All time"),
+    ] {
+        if choice.days() != configured {
+            offered.push((choice.as_str(), words.to_owned(), choice.days()));
+        }
+    }
+    html! {
+        details.fchip.fixed #fwindow {
+            summary id="fwindow-open" {
+                @if let Some(n) = in_force {
+                    "Updated in the last " (plural(n, "day", "days"))
+                } @else {
+                    "Updated any time"
+                }
+            }
+            div.fdd-panel {
+                @for (choice, words, days) in &offered {
+                    div.fwin aria-current=[(*days == in_force).then_some("true")] {
+                        (pick_window(app, query, choice, words))
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Under a list, dim: how many older PRs the recency window hides, and
 /// wider windows to pick, or the way back to the configured one. Nothing
@@ -1056,17 +1113,7 @@ fn hidden_foot(app: &App, hidden: Option<u32>, query: &IndexQuery) -> Markup {
         .filter(|(choice, _)| wider(*choice))
         .collect();
     let hidden = hidden.filter(|n| *n > 0);
-    let pick = |choice: &str, words: &str| {
-        html! {
-            form.window method="post" action="/window" data-in-place {
-                (csrf_field(app))
-                // Back to the index as it was.
-                input type="hidden" name="back" value=(query.href());
-                input type="hidden" name="window" value=(choice);
-                button.linkbtn type="submit" { (words) }
-            }
-        }
-    };
+    let pick = |choice: &str, words: &str| pick_window(app, query, choice, words);
     html! {
         @if hidden.is_some() || window.choice.is_some() {
             // A div: the forms in it would end a paragraph.

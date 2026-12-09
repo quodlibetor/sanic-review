@@ -1422,21 +1422,26 @@ fonttools (run through `uv`, which only this task needs) to
   reconcile with it as soon as no rate limit pauses polling; "back to
   default" goes back to the config's.
 
-  A sidebar filters both lists by **Status** (the groups above),
-  **Author**, **Reviewed by** (the people the status cell counts),
-  **Repo** and **State** (approved, changes requested, mergeable, ci
-  failing, conflicts, draft PR, a review you haven't looked at), and by
-  words in the title or in `owner/name#N`:
+  A toolbar over the lists filters both by **Status** (the groups above,
+  as segments with how many rows each leaves, Held among them, and `All`
+  to take the status off), by words in the title or in `owner/name#N` (a
+  search box), and by **Author**, **Reviewed by** (the people the status
+  cell counts), **Repo** and **State** (approved, changes requested,
+  mergeable, ci failing, conflicts, draft PR, a review you haven't looked
+  at), each a dropdown with a count badge while it has picks. The tabs
+  sit above it; under it are the active filters as chips:
   - Values within a facet are either-or; the facets and the words all
     apply. Each value says how many rows it would leave, given the other
-    facets and the words. A facet lists its commonest values and folds the
-    rest away, apart from the ones picked.
-  - Each facet's `all` ticks every value it lists, folded ones too, and
-    turns to `none` once they're all ticked, which unticks them. All
-    ticked is still a filter, not none: it leaves out the rows with no
-    value for that facet (a PR nobody has reviewed, a row with no State),
-    and a value that turns up later isn't ticked. It's for ticking all
-    but a few.
+    facets and the words. A dropdown lists its commonest values and folds
+    the rest away, apart from the ones picked.
+  - A dropdown is a `details`, so it opens without the script; with it,
+    one is open at a time, a click outside or Esc closes it (Esc returns
+    focus to its button), and the refresh leaves it open. Its `all` ticks
+    every value it lists, folded ones too, and turns to `none` once
+    they're all ticked, which unticks them. All ticked is still a filter,
+    not none: it leaves out the rows with no value for that facet (a PR
+    nobody has reviewed, a row with no State), and a value that turns up
+    later isn't ticked. It's for ticking all but a few.
   - A pick filters only the list that can have it: Author only the
     reviews you owe, since your PRs are all yours, and a status only the
     list with that group (Held, In flight, Not queued, which the filter
@@ -1445,22 +1450,39 @@ fonttools (run through `uv`, which only this task needs) to
     Archived are both, an archived review you owe being nothing to do
     as well). A list a facet's picks don't apply to isn't filtered by
     that facet, and its heading says what isn't applied there.
-  - The sidebar follows the open tab: it shows that list's facets and
-    values and its counts. A pick that doesn't filter the list stays
-    ticked there, dimmed and tagged with the list it's for, to untick.
+  - Each facet with picks, and the words, is a chip written as a
+    sentence: `Status is Needs you, Held or In flight`, `Author is @alice
+    or @bob`, `Reviewed by you or @carol`, `Repo is org/a or org/b`,
+    `State is approved or ci failing`, `Title or number has “retry”`.
+    Its × is a link to the same query without just those picks, so it
+    works without the script; with it the × unticks them in place.
+    Beside them are a chip for the recency window and `Clear filters`,
+    which is there only while something is picked. `archived` is kept by
+    every one of them.
+  - The recency window's chip says `Updated in the last 14 days`, or
+    `Updated any time`, and opens the windows to pick: the configured
+    one, last month, last 6 months and all time. Each is the same post as
+    the hidden-PRs line's, with the token and `back` to this query; the
+    chips sit beside the filter's form, not in it, because a form can't
+    nest in one.
+  - The toolbar follows the open tab: it shows that list's segments,
+    dropdowns, values and counts, and a chip or pick that doesn't filter
+    the list stays, dimmed and tagged with the list it's for, to remove.
     One that does but leaves nothing shows as a value that would.
     Without the script both lists show, and so do all the values with
-    counts over both. `all`, "N in use", the folded summary and `clear
-    all` are the whole filter's: `all` ticks both lists' values, so
-    unticking one after it narrows only that value's list. Values fold
-    in the same order on both tabs. A status that isn't one filters
-    neither list.
+    counts over both. `all`, `Clear filters` and the chips are the whole
+    filter's: `all` ticks both lists' values, so unticking one after it
+    narrows only that value's list. Values fold in the same order on both
+    tabs. A status that isn't one filters neither list, and its chip
+    shows it as given.
   - The server filters, and the filter is the URL's query
     (`?author=alice&state=unseen&q=retry`), so a filtered index is a
     link. Ticking a value, or typing, rereads the lists in place and puts
     the filter in the URL. The refresh asks with the same query, so it
-    keeps the filter. It replaces the facets but not the text box, so
-    typing isn't lost.
+    keeps the filter. It replaces the tabs, segments, dropdowns and chips
+    but not the text box, so typing isn't lost. Without the script the
+    form's `Filter` button sends the same GET, and the chips and `Clear
+    filters` are plain links.
   - The tab remembers the index's last query, archived view included
     (`sessionStorage`), so the top bar's home link, `q`, and the other
     links to the index go back to it filtered as you left it. A bare `/`
@@ -1474,22 +1496,19 @@ fonttools (run through `uv`, which only this task needs) to
   - A filtered list's heading and its group headers say `2 of 8`, and a
     group the filter empties is left out. Under the heading, `N hidden by
     filter · clear` says what the filter hides. The recency window's line
-    doesn't follow the filter.
+    under each list doesn't follow the filter.
   - Showing or hiding archived PRs, picking a window, and archiving or
     reviewing a PR now from the index all keep the filter.
   - Changing the filter keeps the selected PR selected, as the refresh
-    does, while the filter still shows it; clearing it from either
-    `clear` link does too.
-  - A click in the sidebar leaves the keys with the lists; only the text
+    does, while the filter still shows it; removing a chip, `All` or
+    `Clear filters` does too.
+  - A click in the toolbar leaves the keys with the lists; only the text
     box keeps focus. From the keyboard, `/` focuses the text box, Tab
-    moves through the facets, Space ticks one, and Esc goes back to the
-    lists, where j/k move among the rows the filter leaves.
-  - On a wide window the sidebar sits beside the lists, always open.
-    Below 1000px it's over them, and folds: it starts folded, and folds
-    when the window narrows past that, unless focus is in it. There its
-    heading is a bar that toggles it, and says what's picked (`@alice,
-    approved, “retry”`), cut short when it runs out of room; beside the
-    lists it only counts the facets in use.
+    moves through the segments and dropdowns, Space ticks one, and Esc
+    goes back to the lists, where j/k move among the rows the filter
+    leaves.
+  - The toolbar is one row of segments, search and dropdowns that wraps
+    when the window is narrow.
   - The TUI has no filter.
 - **Top bar.** Every page's: home, where the page is, "manual reviews"
   while they're on, or "manual reviews: <profiles>" while only some

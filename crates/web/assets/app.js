@@ -431,7 +431,21 @@
     opener = null;
   }
 
+  // A filter dropdown, or the recency window's chip.
+  const DROPDOWN = "details.fdd, details#fwindow";
+
   function onKey(e) {
+    // Esc closes an open dropdown and gives its button the focus; a click
+    // blurs the button, so with focus elsewhere it closes the open one.
+    if (e.key === "Escape" && e.target instanceof Element) {
+      const dd = e.target.closest(DROPDOWN) || (typing(e.target) ? null : document.querySelector(":is(" + DROPDOWN + ")[open]"));
+      if (dd && dd.open) {
+        e.preventDefault();
+        dd.open = false;
+        dd.querySelector("summary").focus();
+        return;
+      }
+    }
     // Keys typed into a box act on nothing, so they needn't settle: the
     // Agent card's box, focused as it opens, keeps its first letters.
     if (typing(e.target)) {
@@ -639,7 +653,6 @@
       case "/": {
         const box = document.getElementById("fq");
         if (!box) return;
-        document.getElementById("filter-fold").open = true;
         box.focus();
         box.select();
         break;
@@ -1064,7 +1077,7 @@
     "toggle",
     function (e) {
       const group = e.target;
-      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.grp[id], details.fmore[id]")) return;
+      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.grp[id], details.fmore[id], details.fdd[id], details#fwindow")) return;
       if (group.open) unfolded.add(group.id);
       else unfolded.delete(group.id);
     },
@@ -1122,7 +1135,7 @@
       if (group) group.open = true;
     });
     let was = refocus && document.getElementById(refocus);
-    // An unticked pick for the other tab comes back hidden; stay in the sidebar.
+    // An unticked pick for the other tab comes back hidden; stay in the toolbar.
     if (was && was.closest("#facets") && !was.getClientRects().length) was = document.getElementById("fq");
     if (was && was !== document.activeElement) was.focus({ preventScroll: true });
     refocus = null;
@@ -1293,7 +1306,7 @@
   }
   if (page === "index" && !window.location.search && restoreFilter()) return;
   recall();
-  // The sidebar, its clear links and the refresh all put the filter in
+  // The toolbar, its clear links and the refresh all put the filter in
   // the URL this way, as the server spells it. The panes aren't swapped
   // in yet.
   if (page === "index") {
@@ -1399,7 +1412,7 @@
   setupFiles();
   document.body.addEventListener("htmx:afterSettle", setupFiles);
 
-  // A click in the filter's sidebar sends it and leaves the keys with the
+  // A click in the filter's toolbar sends it and leaves the keys with the
   // lists: nothing there keeps focus but the text box. A key's click, such
   // as Space on a box you tabbed to, has no detail, and keeps it.
   const filterForm = document.getElementById("filter");
@@ -1412,18 +1425,26 @@
       });
     });
   }
-  // Clearing the filter in place keeps the selection, as ticking does.
+  // Clearing the filter in place keeps the selection, as ticking does. A
+  // chip's × or the All segment clears just its facet's picks, or the words.
   document.addEventListener("click", function (e) {
     const clear = e.target.closest("a.fclear");
     if (!clear || !filterForm || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
-    filterForm.querySelectorAll("input[type=checkbox]").forEach(function (box) {
-      box.checked = false;
-    });
+    const facet = clear.dataset.facet;
+    const words = !facet || facet === "q";
+    if (!facet || facet !== "q") {
+      const boxes = facet
+        ? filterForm.querySelectorAll('input[type=checkbox][name="' + facet + '"]')
+        : filterForm.querySelectorAll("input[type=checkbox]");
+      boxes.forEach(function (box) {
+        box.checked = false;
+      });
+    }
     // Words are emptied as typing would, so htmx's `changed` knows the box
     // is empty and the same words typed again are sent.
     const box = document.getElementById("fq");
-    if (box.value) {
+    if (words && box.value) {
       box.value = "";
       htmx.trigger(box, "input");
     } else {
@@ -1438,30 +1459,30 @@
     if (!toggle || !filterForm || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
     const tick = toggle.dataset.tick === "true";
-    toggle.closest("fieldset").querySelectorAll("input[type=checkbox]").forEach(function (box) {
+    toggle.closest(".fdd-panel").querySelectorAll("input[type=checkbox]").forEach(function (box) {
       box.checked = tick;
     });
     htmx.trigger(filterForm, "change");
   });
 
-  // The filter's sidebar: on a narrow window it starts folded, over the
-  // lists; on a wide one it stays open.
-  const fold = document.getElementById("filter-fold");
-  if (fold) {
-    const narrow = window.matchMedia("(max-width: 1000px)");
-    if (narrow.matches) fold.open = false;
-    // Widened past it, the sidebar opens again, since there its summary
-    // no longer toggles it; narrowed past it, it folds, as it starts,
-    // unless focus is in it: folding would drop focus to the page, and
-    // the next letter typed would be a key to the lists.
-    narrow.addEventListener("change", function () {
-      if (!narrow.matches) fold.open = true;
-      else if (!fold.contains(document.activeElement)) fold.open = false;
+  // One dropdown or the window chip is open at a time; a click outside it
+  // closes it.
+  document.addEventListener(
+    "toggle",
+    function (e) {
+      const opened = e.target;
+      if (!(opened instanceof HTMLDetailsElement) || !opened.open || !opened.matches(DROPDOWN)) return;
+      document.querySelectorAll(DROPDOWN).forEach(function (other) {
+        if (other !== opened) other.open = false;
+      });
+    },
+    true
+  );
+  document.addEventListener("click", function (e) {
+    document.querySelectorAll(DROPDOWN).forEach(function (dd) {
+      if (dd.open && !dd.contains(e.target)) dd.open = false;
     });
-    fold.querySelector("summary").addEventListener("click", function (e) {
-      if (!narrow.matches) e.preventDefault();
-    });
-  }
+  });
 
   function retally() {
     document.querySelectorAll("#review-bar [data-count]").forEach(function (b) {

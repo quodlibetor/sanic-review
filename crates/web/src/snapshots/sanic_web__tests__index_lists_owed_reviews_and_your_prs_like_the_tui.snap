@@ -25,51 +25,61 @@ expression: "readable(&f, &page.body)"
 <b>0</b> queued · <b>0</b> running</a> · <b class="cnt">3</b> pending drafts <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
 </header>
 <main>
-<form class="fside" id="filter" method="get" action="/" role="search" aria-label="Filter the lists" hx-get="/" hx-trigger="change, submit" hx-target="#panes" hx-select="#panes" hx-select-oob="#counts,#facets,#filter-n" hx-swap="outerHTML" hx-sync="#panes:replace">
-<details id="filter-fold" open>
-<summary>
-<span class="fsh">Filter</span> <span class="fcount" id="filter-n">
-</span>
-<span class="ftoggle" aria-hidden="true">
-</span>
-</summary>
-<div class="fsbody">
-<input id="fq" type="search" name="q" value="" placeholder="title or #number" autocomplete="off" aria-label="words in the title or owner/name#N" hx-get="/" hx-trigger="input changed delay:250ms, search" hx-include="#filter">
-<button class="btn fapply" type="submit">Filter</button>
-<div id="facets">
-<fieldset class="facet" data-on="owed mine">
-<legend>Status<a class="fall" id="facet-all-status" href="/?status=needs-you&amp;status=nothing-to-do&amp;status=ready" data-tick="true">all</a>
-</legend>
-<label class="fopt" for="f-status-6e656564732d796f75" data-on="owed mine" data-applies="owed mine" data-zero="mine">
+<div class="tabs" id="tabs">
+<button class="tab" type="button" data-tab="owed" aria-controls="owed" aria-pressed="false">Reviews you owe <span class="dim">3</span> <span class="chip u-act">2 need you</span>
+</button>
+<button class="tab" type="button" data-tab="mine" aria-controls="mine" aria-pressed="false">Your PRs <span class="dim">1</span>
+</button>
+</div>
+<div class="ftoolbar">
+<form class="ftool" id="filter" method="get" action="/" role="search" aria-label="Filter the lists" hx-get="/" hx-trigger="change, submit" hx-target="#panes" hx-select="#panes" hx-select-oob="#counts,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" hx-sync="#panes:replace">
+<div class="fbar">
+<div class="fseg" id="fstatus" role="group" aria-label="Status">
+<a class="fseg-all fclear on" data-facet="status" aria-current="true" href="/">All<span class="fn" data-side="all">4</span>
+<span class="fn" data-side="owed">3</span>
+<span class="fn" data-side="mine">1</span>
+</a>
+<label class="fsegv" for="f-status-6e656564732d796f75" data-on="owed mine" data-applies="owed mine" data-zero="mine">
 <input id="f-status-6e656564732d796f75" type="checkbox" name="status" value="needs-you">
 <span class="fv">Needs you</span>
 <span class="fn" data-side="all">2</span>
 <span class="fn" data-side="owed">2</span>
 <span class="fn" data-side="mine">0</span>
 </label>
-<label class="fopt" for="f-status-6e6f7468696e672d746f2d646f" data-on="owed" data-applies="owed" data-zero="">
+<label class="fsegv" for="f-status-6e6f7468696e672d746f2d646f" data-on="owed" data-applies="owed" data-zero="">
 <input id="f-status-6e6f7468696e672d746f2d646f" type="checkbox" name="status" value="nothing-to-do">
-<span class="fv">Nothing to do now <span class="ftag">· reviews you owe</span>
-</span>
+<span class="fv">Nothing to do now</span>
 <span class="fn" data-side="all">1</span>
 <span class="fn" data-side="owed">1</span>
 <span class="fn" data-side="mine">
 </span>
 </label>
-<label class="fopt" for="f-status-7265616479" data-on="mine" data-applies="mine" data-zero="">
+<label class="fsegv" for="f-status-7265616479" data-on="mine" data-applies="mine" data-zero="">
 <input id="f-status-7265616479" type="checkbox" name="status" value="ready">
-<span class="fv">Ready <span class="ftag">· your PRs</span>
-</span>
+<span class="fv">Ready</span>
 <span class="fn" data-side="all">1</span>
 <span class="fn" data-side="owed">
 </span>
 <span class="fn" data-side="mine">1</span>
 </label>
-</fieldset>
-<fieldset class="facet" data-on="owed">
-<legend>Author <span class="dim">reviews you owe</span>
+</div>
+<label class="fsearch">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+<circle cx="7" cy="7" r="4.5">
+</circle>
+<path d="M10.5 10.5 14 14">
+</path>
+</svg>
+<input id="fq" type="search" name="q" value="" placeholder="Filter by title or #number" autocomplete="off" aria-label="words in the title or owner/name#N" hx-get="/" hx-trigger="input changed delay:250ms, search" hx-include="#filter">
+</label>
+<div class="fdds" id="facets">
+<details class="fdd" id="fdd-author" data-on="owed">
+<summary id="fdd-author-open">Author</summary>
+<div class="fdd-panel" role="group" aria-label="Author">
+<div class="fdd-head">
+<span class="dim">reviews you owe</span>
 <a class="fall" id="facet-all-author" href="/?author=alice&amp;author=bob&amp;author=carol" data-tick="true">all</a>
-</legend>
+</div>
 <label class="fopt" for="f-author-616c696365" data-on="owed" data-applies="owed" data-zero="">
 <input id="f-author-616c696365" type="checkbox" name="author" value="alice">
 <span class="fv">@alice <span class="ftag">· reviews you owe</span>
@@ -97,10 +107,16 @@ expression: "readable(&f, &page.body)"
 <span class="fn" data-side="mine">
 </span>
 </label>
-</fieldset>
-<fieldset class="facet" data-on="owed mine">
-<legend>Repo<a class="fall" id="facet-all-repo" href="/?repo=org%2Frepo" data-tick="true">all</a>
-</legend>
+</div>
+</details>
+<details class="fdd" id="fdd-repo" data-on="owed mine">
+<summary id="fdd-repo-open">Repo</summary>
+<div class="fdd-panel" role="group" aria-label="Repo">
+<div class="fdd-head">
+<span class="dim">
+</span>
+<a class="fall" id="facet-all-repo" href="/?repo=org%2Frepo" data-tick="true">all</a>
+</div>
 <label class="fopt" for="f-repo-6f72672f7265706f" data-on="owed mine" data-applies="owed mine" data-zero="">
 <input id="f-repo-6f72672f7265706f" type="checkbox" name="repo" value="org/repo">
 <span class="fv">org/repo</span>
@@ -108,10 +124,16 @@ expression: "readable(&f, &page.body)"
 <span class="fn" data-side="owed">3</span>
 <span class="fn" data-side="mine">1</span>
 </label>
-</fieldset>
-<fieldset class="facet" data-on="owed mine">
-<legend>State<a class="fall" id="facet-all-state" href="/?state=changes-requested&amp;state=mergeable&amp;state=draft-pr&amp;state=unseen" data-tick="true">all</a>
-</legend>
+</div>
+</details>
+<details class="fdd" id="fdd-state" data-on="owed mine">
+<summary id="fdd-state-open">State</summary>
+<div class="fdd-panel" role="group" aria-label="State">
+<div class="fdd-head">
+<span class="dim">
+</span>
+<a class="fall" id="facet-all-state" href="/?state=changes-requested&amp;state=mergeable&amp;state=draft-pr&amp;state=unseen" data-tick="true">all</a>
+</div>
 <label class="fopt" for="f-state-6368616e6765732d726571756573746564" data-on="owed mine" data-applies="owed mine" data-zero="mine">
 <input id="f-state-6368616e6765732d726571756573746564" type="checkbox" name="state" value="changes-requested">
 <span class="fv">changes requested</span>
@@ -142,18 +164,53 @@ expression: "readable(&f, &page.body)"
 <span class="fn" data-side="owed">1</span>
 <span class="fn" data-side="mine">0</span>
 </label>
-</fieldset>
+</div>
+</details>
+</div>
+<button class="btn fapply" type="submit">Filter</button>
+</div>
+</form>
+<div class="fchips" id="fchips">
+<details class="fchip fixed" id="fwindow">
+<summary id="fwindow-open">Updated in the last 14 days</summary>
+<div class="fdd-panel">
+<div class="fwin" aria-current="true">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="default">
+<button class="linkbtn" type="submit">14 days (default)</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="30">
+<button class="linkbtn" type="submit">Last month</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="180">
+<button class="linkbtn" type="submit">Last 6 months</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="all">
+<button class="linkbtn" type="submit">All time</button>
+</form>
 </div>
 </div>
 </details>
-</form>
-<div id="panes" hx-get="/" hx-trigger="every 5s" hx-select="#panes" hx-select-oob="#counts,#facets,#filter-n" hx-swap="outerHTML" data-archived-href="/?archived=true">
-<div class="tabs">
-<button class="tab" type="button" data-tab="owed" aria-controls="owed" aria-pressed="false">Reviews you owe <span class="dim">3</span> <span class="chip u-act">2 need you</span>
-</button>
-<button class="tab" type="button" data-tab="mine" aria-controls="mine" aria-pressed="false">Your PRs <span class="dim">1</span>
-</button>
 </div>
+</div>
+<div id="panes" hx-get="/" hx-trigger="every 5s" hx-select="#panes" hx-select-oob="#counts,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" data-archived-href="/?archived=true">
 <section class="list" id="owed">
 <h2>
 <span class="ttl">Reviews you owe <span class="dim">3</span>
