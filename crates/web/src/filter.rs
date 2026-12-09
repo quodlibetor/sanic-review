@@ -594,14 +594,15 @@ fn dropdown(query: &IndexQuery, facet: Facet, choices: &[Choice]) -> Markup {
     }
 }
 
-/// What's picked, each facet as a sentence with a × that drops just it, the
-/// recency window's chip, and a link that clears the lot. Outside the
+/// The recency window's chip, then what's picked, each facet as a sentence
+/// with a × that drops just it, and a link that clears the lot. Outside the
 /// filter's form: the window chip's forms mustn't nest in it.
 fn chips(query: &IndexQuery, me: &str, window: &Markup) -> Markup {
     let filter = &query.filter;
     let text = filter.text.trim();
     html! {
         div #fchips .fchips {
+            (window)
             @for facet in Facet::ALL {
                 @let values: Vec<&str> = filter.picked(facet).collect();
                 @if !values.is_empty() {
@@ -625,7 +626,6 @@ fn chips(query: &IndexQuery, me: &str, window: &Markup) -> Markup {
                     &sides_where(|_| true),
                 ))
             }
-            (window)
             @if filter.is_active() {
                 a #fclear-all .fclear href=(query.unfiltered().href()) { "Clear filters" }
             }

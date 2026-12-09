@@ -431,14 +431,16 @@
     opener = null;
   }
 
-  // A filter dropdown, or the recency window's chip.
-  const DROPDOWN = "details.fdd, details#fwindow";
+  // Wide windows lay the facets out as open sections in a column; only
+  // the recency window's chip, and narrow windows' facets, are dropdowns.
+  const wide = window.matchMedia("(width > 1000px)");
+  const dropdown = () => (wide.matches ? "details#fwindow" : "details.fdd, details#fwindow");
 
   function onKey(e) {
     // Esc closes an open dropdown and gives its button the focus; a click
     // blurs the button, so with focus elsewhere it closes the open one.
     if (e.key === "Escape" && e.target instanceof Element) {
-      const dd = e.target.closest(DROPDOWN) || (typing(e.target) ? null : document.querySelector(":is(" + DROPDOWN + ")[open]"));
+      const dd = e.target.closest(dropdown()) || (typing(e.target) ? null : document.querySelector(":is(" + dropdown() + ")[open]"));
       if (dd && dd.open) {
         e.preventDefault();
         dd.open = false;
@@ -1078,11 +1080,46 @@
     function (e) {
       const group = e.target;
       if (!(group instanceof HTMLDetailsElement) || !group.matches("details.grp[id], details.fmore[id], details.fdd[id], details#fwindow")) return;
+      if (wide.matches && group.matches("details.fdd")) return;
       if (group.open) unfolded.add(group.id);
       else unfolded.delete(group.id);
     },
     true
   );
+  // The facet sections on a wide window start open, and the refresh brings
+  // them back closed; the ones you folded, by id, stay folded.
+  const folded = new Set();
+  const sections = () => document.querySelectorAll("details.fdd[id]");
+  function openSections() {
+    if (!wide.matches) return;
+    sections().forEach(function (section) {
+      if (!folded.has(section.id)) section.open = true;
+    });
+  }
+  // A click on the heading folds or unfolds it, as the script's own opening
+  // and closing don't.
+  document.addEventListener("click", function (e) {
+    const heading = e.target.closest && e.target.closest("details.fdd[id] > summary");
+    if (!heading || !wide.matches) return;
+    const section = heading.parentElement;
+    if (section.open) folded.add(section.id);
+    else folded.delete(section.id);
+  });
+  // Narrow windows start with every dropdown closed. Headless Chrome
+  // reports a brief narrow window while it captures a tall screenshot, so
+  // the match is read again before they close.
+  wide.addEventListener("change", function () {
+    if (wide.matches) openSections();
+    else
+      setTimeout(function () {
+        if (wide.matches) return;
+        sections().forEach(function (section) {
+          section.open = false;
+          unfolded.delete(section.id);
+        });
+      }, 100);
+  });
+  openSections();
   // A popover v, d or Tab opened, by its id, so the refresh can open it
   // again on the row that comes back.
   let reopen = null;
@@ -1130,9 +1167,10 @@
     });
   }
   document.body.addEventListener("htmx:afterSwap", function (e) {
+    openSections();
     unfolded.forEach(function (id) {
       const group = document.getElementById(id);
-      if (group) group.open = true;
+      if (group && !(wide.matches && group.matches("details.fdd"))) group.open = true;
     });
     let was = refocus && document.getElementById(refocus);
     // An unticked pick for the other tab comes back hidden; stay in the toolbar.
@@ -1471,15 +1509,15 @@
     "toggle",
     function (e) {
       const opened = e.target;
-      if (!(opened instanceof HTMLDetailsElement) || !opened.open || !opened.matches(DROPDOWN)) return;
-      document.querySelectorAll(DROPDOWN).forEach(function (other) {
+      if (!(opened instanceof HTMLDetailsElement) || !opened.open || !opened.matches(dropdown())) return;
+      document.querySelectorAll(dropdown()).forEach(function (other) {
         if (other !== opened) other.open = false;
       });
     },
     true
   );
   document.addEventListener("click", function (e) {
-    document.querySelectorAll(DROPDOWN).forEach(function (dd) {
+    document.querySelectorAll(dropdown()).forEach(function (dd) {
       if (dd.open && !dd.contains(e.target)) dd.open = false;
     });
   });

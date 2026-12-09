@@ -1434,19 +1434,27 @@ fonttools (run through `uv`, which only this task needs) to
   has nothing to say. It sits inside the refreshed panes, and is a div
   with no live-region role, so the refresh doesn't announce it again.
 
-  A toolbar over the lists filters both by **Status** (the groups above,
-  as segments with how many rows each leaves, Held among them, and `All`
-  to take the status off), by words in the title or in `owner/name#N` (a
-  search box), and by **Author**, **Reviewed by** (the people the status
-  cell counts), **Repo** and **State** (approved, changes requested,
-  mergeable, ci failing, conflicts, draft PR, a review you haven't looked
-  at), each a dropdown with a count badge while it has picks. The tabs
-  sit above it; under it are the active filters as chips:
+  A toolbar in a column left of the lists filters both by **Status**
+  (the groups above, as a vertical list of segments with how many rows
+  each leaves, Held among them, and `All` to take the status off), by
+  words in the title or in `owner/name#N` (a search box), and by
+  **Author**, **Reviewed by** (the people the status cell counts),
+  **Repo** and **State** (approved, changes requested, mergeable, ci
+  failing, conflicts, draft PR, a review you haven't looked at), each
+  with a count badge while it has picks. The column is about 16rem wide
+  and a rule separates it from the tabs, the hidden-PRs banners and the
+  lists on its right. Top to bottom it holds the status segments, the
+  search box, the four facets, then the recency window's chip and the
+  active filters as chips:
   - Values within a facet are either-or; the facets and the words all
     apply. Each value says how many rows it would leave, given the other
     facets and the words. A dropdown lists its commonest values and folds
     the rest away, apart from the ones picked.
-  - A dropdown is a `details`, so it opens without the script; with it,
+  - A facet is a `details`. On wide windows it is an open section of
+    checkboxes with counts, like a sidebar: its heading folds it, it
+    starts open, and the refresh leaves it as you left it for as long as
+    the page lives (the fold isn't stored). Without the script the
+    sections are always open. On narrow windows (below) it is a dropdown:
     one is open at a time, a click outside or Esc closes it (Esc returns
     focus to its button), and the refresh leaves it open. Its `all` ticks
     every value it lists, folded ones too, and turns to `none` once
@@ -1468,8 +1476,8 @@ fonttools (run through `uv`, which only this task needs) to
     `State is approved or ci failing`, `Title or number has “retry”`.
     Its × is a link to the same query without just those picks, so it
     works without the script; with it the × unticks them in place.
-    Beside them are a chip for the recency window and `Clear filters`,
-    which is there only while something is picked. `archived` is kept by
+    Before them is a chip for the recency window; after them is `Clear
+    filters`, which is there only while something is picked. `archived` is kept by
     every one of them.
   - The recency window's chip says `Updated in the last 14 days`, or
     `Updated any time`, and opens the windows to pick: the configured
@@ -1517,11 +1525,15 @@ fonttools (run through `uv`, which only this task needs) to
     `Clear filters` does too.
   - A click in the toolbar leaves the keys with the lists; only the text
     box keeps focus. From the keyboard, `/` focuses the text box, Tab
-    moves through the segments and dropdowns, Space ticks one, and Esc
+    moves through the segments and facets, Space ticks one, and Esc
     goes back to the lists, where j/k move among the rows the filter
     leaves.
-  - The toolbar is one row of segments, search and dropdowns that wraps
-    when the window is narrow.
+  - Wide windows (wider than 1000px, where rows reflow) put the toolbar
+    in a sticky left column, which scrolls on its own if it is taller
+    than the window; the recency window's chip opens inline in it. At
+    1000px and narrower the toolbar sits above the lists as one row of
+    segments, search and dropdowns that wraps, as it did before the
+    column.
   - The TUI has no filter.
 - **Top bar.** Every page's: home, where the page is, "manual reviews"
   while they're on, or "manual reviews: <profiles>" while only some

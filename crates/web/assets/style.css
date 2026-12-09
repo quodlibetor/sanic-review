@@ -830,6 +830,182 @@ details.fmore > summary {
   font-weight: 600;
 }
 
+/* Wide windows: the filter is a column left of the tabs and lists, sticky
+   while they scroll. At 1000px and under the toolbar stays above them. */
+@media (width > 1000px) {
+  main:has(> #panes) {
+    display: grid;
+    grid-template-columns: 16rem minmax(0, 1fr);
+    grid-template-areas: "side tabs" "side lists";
+    grid-template-rows: auto 1fr;
+    max-width: 96rem;
+  }
+
+  main:has(> #panes) > #tabs {
+    grid-area: tabs;
+  }
+
+  main:has(> #panes) > #panes {
+    grid-area: lists;
+  }
+
+  /* The rule is the lists' own, so it runs their full height while the column sticks. */
+  main:has(> #panes) > :is(#tabs, #panes) {
+    border-left: 1px solid var(--line);
+    padding-left: var(--space-11);
+  }
+
+  main:has(> #panes) > .ftoolbar {
+    grid-area: side;
+    position: sticky;
+    top: 0;
+    align-self: start;
+    box-sizing: border-box;
+    /* Main's bottom padding, so the column still fits where the page ends. */
+    max-height: calc(100vh - 4rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-11) var(--space-11) var(--space-11) var(--space-5);
+  }
+
+  .fbar {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+  }
+
+  #fstatus.fseg {
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+  }
+
+  .fseg > a,
+  .fsegv {
+    display: flex;
+    border: 1px solid transparent;
+    border-top-color: var(--line);
+  }
+
+  .fseg > :first-child {
+    border-top-color: transparent;
+  }
+
+  .fseg > a.on,
+  .fsegv.on {
+    border-color: var(--select-line);
+    color: var(--fg);
+    box-shadow: none;
+  }
+
+  .fseg .fn {
+    margin-left: auto;
+  }
+
+  .fsearch {
+    flex: none;
+    width: 100%;
+  }
+
+  #fq {
+    text-overflow: ellipsis;
+  }
+
+  #facets.fdds {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .fdd {
+    border-top: 1px solid var(--line);
+  }
+
+  .fdd > summary {
+    display: flex;
+    width: 100%;
+    box-sizing: border-box;
+    padding: var(--space-7) var(--space-4);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    font-weight: 600;
+  }
+
+  .fdd[open] > summary {
+    background: transparent;
+  }
+
+  .fdd > summary:hover,
+  .fdd[open] > summary:hover {
+    background: var(--raise);
+  }
+
+  .fdd > summary::after {
+    margin-left: auto;
+  }
+
+  .fdd:not([open]) > summary::after {
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    border-left: 5px solid currentColor;
+    border-right: 0;
+  }
+
+  .fdd-panel {
+    position: static;
+    min-width: 0;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    padding: 0 0 var(--space-5) var(--space-5);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .fchips {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .fchip:not(.fixed) {
+    justify-content: space-between;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .fchips #fclear-all {
+    align-self: flex-start;
+  }
+
+  details.fchip.fixed {
+    display: block;
+  }
+
+  .fchip.fixed > summary {
+    display: flex;
+  }
+
+  .fchip.fixed > summary::after {
+    margin-left: auto;
+  }
+
+  /* Without the script the sections can't fold: show their values. */
+  html:not(.js) details.fdd::details-content {
+    content-visibility: visible;
+    display: block;
+  }
+
+  html:not(.js) .fdd > summary {
+    cursor: default;
+  }
+
+  html:not(.js) .fdd > summary::after {
+    display: none;
+  }
+}
+
 /* Under a list's heading: the PRs the filter and the recency window hide. */
 .hidden-banner {
   display: flex;
