@@ -1,0 +1,210 @@
+---
+source: crates/web/src/tests.rs
+expression: "readable(&f, &shorten_big_result(out))"
+---
+<div class="outhead">
+<h1>Agent output</h1>
+<p class="meta">
+<a href="/pr/org/repo/7">org/repo#7</a> · <a href="/pr/org/repo/7?run=1">Add the thing</a>
+</p>
+<p class="meta">run 1 of 1 · <span class="chip ok">succeeded</span> · reviewed <code>head7</code> · queued <time> · started <time> · finished <time>
+</p>
+<p class="meta">as text: <a href="/pr/org/repo/7/runs/1/text/prompt">prompt</a> · <a href="/pr/org/repo/7/runs/1/text/system">system prompt</a>
+</p>
+</div>
+<div id="output" data-follow="/pr/org/repo/7/runs/1/output">
+<h2 class="session" id="session-1">Session 1</h2>
+<div class="ev dim init">session <code>sess-fixture</code> · model claude-test · 4 tools · skills: sanic:review, code-review</div>
+<div class="ev text">
+<div class="md">
+<p>I'll read the diff first.</p>
+&lt;script&gt;alert('md')&lt;/script&gt;
+<span class="md-img dead">🖼 image</span>
+<p>
+<a target="_blank" rel="noopener noreferrer nofollow">click me</a>
+</p>
+<p>
+<strong>bold</strong> and <code>code</code>.</p>
+</div>
+</div>
+<div class="ev">
+<details class="thinking">
+<summary>thinking</summary>
+<pre>The change renames n; check &lt;b&gt;callers&lt;/b&gt;.</pre>
+</details>
+</div>
+<div class="ev call" id="call-toolu_read1">
+<details open>
+<summary>
+<span class="tool">Read</span> <span class="gist">/work/src/lib.rs</span>
+</summary>
+<pre>{
+  &quot;file_path&quot;: &quot;/work/src/lib.rs&quot;
+}</pre>
+</details>
+</div>
+<div class="ev">
+<details class="result">
+<summary>result <a href="#call-toolu_read1">↑ Read</a> <span class="gist">fn main() {…</span>
+</summary>
+<pre>fn main() {
+    let n = 2;
+}
+</pre>
+</details>
+</div>
+<div class="ev call skill" id="call-toolu_skill1">
+<details open>
+<summary>
+<span class="tool">Skill: code-review</span> <span class="gist">args: high Review the diff at /data/runs/1/pr.diff</span>
+</summary>
+<pre>{
+  &quot;args&quot;: &quot;high Review the diff at /data/runs/1/pr.diff&quot;,
+  &quot;skill&quot;: &quot;code-review&quot;
+}</pre>
+</details>
+</div>
+<div class="ev sidechain">
+<div class="side">↳ in <a href="#call-toolu_skill1">Skill: code-review</a>
+</div>
+<div class="ev text">
+<div class="md">
+<p>Looking at the diff from inside the skill.</p>
+</div>
+</div>
+</div>
+<div class="ev sidechain">
+<div class="side">↳ in <a href="#call-toolu_skill1">Skill: code-review</a>
+</div>
+<div class="ev call" id="call-toolu_inner1">
+<details open>
+<summary>
+<span class="tool">Read</span> <span class="gist">/data/runs/1/pr.diff</span>
+</summary>
+<pre>{
+  &quot;file_path&quot;: &quot;/data/runs/1/pr.diff&quot;
+}</pre>
+</details>
+</div>
+</div>
+<div class="ev sidechain">
+<div class="side">↳ in <a href="#call-toolu_skill1">Skill: code-review</a>
+</div>
+<div class="ev">
+<details class="result">
+<summary>result <a href="#call-toolu_inner1">↑ Read</a> <span class="gist">diff --git a/src/lib.rs b/src/lib.rs</span>
+</summary>
+<pre>diff --git a/src/lib.rs b/src/lib.rs</pre>
+</details>
+</div>
+</div>
+<div class="ev">
+<details class="result">
+<summary>result <a href="#call-toolu_skill1">↑ Skill: code-review</a> <span class="gist">No findings.</span>
+</summary>
+<pre>No findings.</pre>
+</details>
+</div>
+<div class="ev call subagent" id="call-toolu_agent1">
+<details open>
+<summary>
+<span class="tool">Subagent: general-purpose</span> <span class="gist">— Check callers of n</span>
+</summary>
+<pre>{
+  &quot;description&quot;: &quot;Check callers of n&quot;,
+  &quot;prompt&quot;: &quot;Find every caller.&quot;,
+  &quot;subagent_type&quot;: &quot;general-purpose&quot;
+}</pre>
+</details>
+</div>
+<div class="ev sidechain">
+<div class="side">↳ in <a href="#call-toolu_agent1">Subagent: general-purpose</a>
+</div>
+<div class="ev text">
+<div class="md">
+<p>No other callers found.</p>
+</div>
+</div>
+</div>
+<div class="ev">
+<details class="result">
+<summary>result <a href="#call-toolu_agent1">↑ Subagent: general-purpose</a> <span class="gist">Nothing calls it.</span>
+</summary>
+<pre>Nothing calls it.</pre>
+</details>
+</div>
+<div class="ev call" id="call-toolu_read2">
+<details open>
+<summary>
+<span class="tool">Read</span> <span class="gist">/work/missing.rs</span>
+</summary>
+<pre>{
+  &quot;file_path&quot;: &quot;/work/missing.rs&quot;
+}</pre>
+</details>
+</div>
+<div class="ev">
+<details class="result error" open>
+<summary>
+<span class="bad">tool error</span> <a href="#call-toolu_read2">↑ Read</a> <span class="gist">File does not exist: &lt;b&gt;/work/missing.rs&lt;/b&gt;</span>
+</summary>
+<pre>File does not exist: &lt;b&gt;/work/missing.rs&lt;/b&gt;</pre>
+</details>
+</div>
+<div class="ev call" id="call-toolu_read3">
+<details open>
+<summary>
+<span class="tool">Read</span> <span class="gist">/work/big.txt</span>
+</summary>
+<pre>{
+  &quot;file_path&quot;: &quot;/work/big.txt&quot;
+}</pre>
+</details>
+</div>
+<div class="ev">
+<details class="result">
+<summary>result <a href="#call-toolu_read3">↑ Read</a> <span class="gist">BIGLINE-012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901…</span>
+</summary>
+<pre>BIGLINE-0123456789…01234567</pre>
+<div class="dim">… 14476 more bytes not shown</div>
+</details>
+</div>
+<div class="ev call answer" id="call-toolu_final">
+<details open>
+<summary>
+<span class="tool">Final answer</span>
+</summary>
+<pre>{
+  &quot;comments&quot;: [],
+  &quot;summary&quot;: &quot;Mostly fine.&quot;,
+  &quot;verdict&quot;: &quot;COMMENT&quot;
+}</pre>
+</details>
+</div>
+<div class="ev dim">
+<details>
+<summary>
+<code>rate_limit_event</code> event</summary>
+<pre>{&quot;info&quot;:{&quot;status&quot;:&quot;allowed&quot;},&quot;type&quot;:&quot;rate_limit_event&quot;}</pre>
+</details>
+</div>
+<div class="ev dim">unparseable line (35 bytes)<pre>this line is not json &lt;i&gt;at all&lt;/i&gt;</pre>
+</div>
+<div class="ev resultbox">
+<h3>Result: success</h3>
+<p class="stats">
+<span>7 turns</span> · <span>4m 05s</span> · <span>$0.4213</span>
+</p>
+<pre class="answer">{
+  &quot;summary&quot;: &quot;Mostly fine.&quot;
+}</pre>
+<div class="md">
+<p>Done.</p>
+</div>
+</div>
+<div class="ev dim incomplete">incomplete last line (75 bytes)<pre>{&quot;type&quot;:&quot;assistant&quot;,&quot;message&quot;:{&quot;content&quot;:[{&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;cut &lt;i&gt;off</pre>
+</div>
+<div class="tail done">run <span class="ok">succeeded</span>
+</div>
+</div>
+</main>
