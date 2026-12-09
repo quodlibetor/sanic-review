@@ -1543,7 +1543,8 @@ fonttools (run through `uv`, which only this task needs) to
   review on GitHub, a line over the drafts says how many of its comments,
   and that it's yours to submit there. A draft is a framed card, the same
   in the Review view, the Files changed view and when one card comes back
-  from a decision. Its header bar has a file icon and the `path:line`
+  from a decision, except that the Files changed view (with the script)
+  shows an accepted one as a single line (see Files changed). Its header bar has a file icon and the `path:line`
   (the Review body card has neither) and, to the right, tags for its severity, its
   confidence and its status: Pending, accepted (with what it posts, as
   "reply in X's thread"), rejected, dismissed or dropped by the agent,
@@ -1583,11 +1584,22 @@ fonttools (run through `uv`, which only this task needs) to
   same dark palette in both themes), except in files too big for it and
   on very long lines. A big file with no draft or thread on it, or any
   such file once the page has shown a lot, is folded to a Load diff
-  button that fetches it on its own. Each file's header links to it on
-  GitHub, as its lines link.
-  Beside the files, a list of them with each one's added and removed
-  lines, and how many drafts and threads are on it, jumps to a file on a
-  click; on a narrow window it's over the files, folded. Each file
+  button that fetches it on its own. Each file's header has a fold
+  chevron, what changed (added, deleted, renamed), its path, its `+`/`−`
+  counts, View on GitHub (as its lines link) and a Viewed box. Under a
+  line, the drafts and threads sit in a band of the subtle surface, their
+  cards inset past the number gutters in unified. With the script, an
+  accepted draft is one line there: its tag, the first line of its body
+  as plain text, Expand and Undo. Expand opens the card (so does `e`);
+  a card that comes back from a decision collapses again. Without the
+  script nothing collapses.
+  Beside the files, a list of them, headed by their folders (as the diff
+  lists them, so a folder the diff comes back to is headed again), shows
+  each file's base name, its added and removed lines, and tags for how
+  many of your drafts (pending tone) and existing threads (thread tone)
+  are on it, with a legend under the list; a click jumps to the file, and
+  a viewed file is ticked. On a narrow window it's over the files,
+  folded. Each file
   folds, and a Viewed box folds it and keeps it folded for this PR at
   this head, which the browser remembers. Unified or Split (`s`) lays
   the lines out in one column or the old beside the new; like the view,

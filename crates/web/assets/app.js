@@ -717,6 +717,8 @@
   function editDraft(card) {
     const box = card.querySelector(".edit textarea");
     if (!box) return false;
+    // An accepted draft collapsed to one line opens before it's edited.
+    card.classList.add("expanded");
     const body = card.querySelector(".body");
     box.dataset.minHeight = body ? body.offsetHeight : 0;
     card.classList.add("editing");
@@ -748,6 +750,9 @@
     // The footer's Edit button, as the e key.
     const edit = e.target.closest("[data-edit-draft]");
     if (edit) editDraft(edit.closest(".dc"));
+    // An accepted draft's one line, in the files view, opens to the card.
+    const expand = e.target.closest("[data-expand-draft]");
+    if (expand) expand.closest(".dc").classList.add("expanded");
   });
 
   // Picking a comment to 👍 picks the 👍, before the form is sent on the

@@ -3197,10 +3197,12 @@ main:has(#drafts.files) {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3) var(--space-11);
-  align-items: baseline;
+  align-items: center;
   font-size: var(--text-md);
   color: var(--dim);
-  margin: var(--space-9) 0;
+  margin: var(--space-9) 0 0;
+  padding: var(--space-9) 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .stats .a {
@@ -3211,9 +3213,16 @@ main:has(#drafts.files) {
   color: var(--bad);
 }
 
+.fv-head .stats .a,
+.fv-head .stats .d,
+.file .fh .stats .a,
+.file .fh .stats .d {
+  font-weight: 600;
+}
+
 .file {
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   margin: var(--space-10) 0;
   /* Long lines scroll inside the file, never the page. */
   overflow: hidden;
@@ -3223,9 +3232,9 @@ main:has(#drafts.files) {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3) var(--space-9);
-  align-items: baseline;
-  padding: var(--space-6) var(--space-9);
-  background: var(--raise);
+  align-items: center;
+  padding: var(--space-6) var(--space-11);
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
   font-size: var(--text-md);
 }
@@ -3242,9 +3251,13 @@ main:has(#drafts.files) {
   font-size: var(--text-sm);
 }
 
+/* Pushes the file's links and Viewed to the right. */
+.file .fh .sp {
+  flex: 1;
+}
+
 .file .fh .gh {
-  margin-left: auto;
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
 }
 
 .chip.fadd {
@@ -3338,9 +3351,9 @@ table.d tr.inl > td {
   font-family: var(--font-sans);
   font-size: var(--text-lg);
   white-space: normal;
-  padding: var(--space-5) var(--space-9);
-  border-top: 1px solid var(--line-soft);
-  border-bottom: 1px solid var(--line-soft);
+  padding: var(--space-5) var(--space-11);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
 table.d tr.inl .dc,
@@ -3348,6 +3361,13 @@ table.d tr.inl .thread {
   max-width: min(60rem, calc(100vw - 4rem));
   position: sticky;
   left: 0.6rem;
+}
+
+/* Unified: inset past the number gutters, whose widths vary, so a fixed
+   amount; split's two halves have none to clear. */
+table.d:not(.split) tr.inl .dc,
+table.d:not(.split) tr.inl .thread {
+  margin-left: 6.5rem;
 }
 
 /* The diff is right there, so an inline draft leaves out its excerpt. */
@@ -3388,9 +3408,9 @@ details.tree ul {
 details.tree a {
   display: flex;
   gap: var(--space-7);
-  align-items: baseline;
-  padding: var(--space-2) var(--space-5);
-  border-radius: var(--radius-sm);
+  align-items: center;
+  padding: var(--space-3) var(--space-5);
+  border-radius: var(--radius-md);
   color: var(--fg);
   text-decoration: none;
 }
@@ -3403,22 +3423,60 @@ details.tree a.done {
   color: var(--dim);
 }
 
-details.tree a.done .nm::before {
-  content: "✓ ";
+/* A folder heading, over the files the diff lists under it. */
+details.tree li.dir {
+  padding: var(--space-5) var(--space-5) var(--space-1);
+  font-size: var(--text-md);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+details.tree .vtick {
+  display: none;
+  flex: none;
   color: var(--ok);
+}
+
+details.tree a.done .vtick {
+  display: block;
 }
 
 details.tree .nm {
   min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
   overflow-wrap: anywhere;
 }
 
 details.tree .marks {
   margin-left: auto;
   display: flex;
-  gap: var(--space-6);
+  gap: var(--space-4);
+  align-items: center;
   white-space: nowrap;
   font-size: var(--text-sm);
+}
+
+details.tree .marks .stag {
+  line-height: 16px;
+  padding: 0 6px;
+}
+
+/* What the tags mean, under the list. */
+details.tree .legend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-10);
+  padding: var(--space-8) var(--space-5);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-md);
+  color: var(--dim);
+}
+
+details.tree .legend .stag {
+  line-height: 16px;
+  padding: 0 6px;
 }
 
 @media (max-width: 1000px) {
@@ -3443,7 +3501,8 @@ details.tree .marks {
 }
 
 .js .file .fold {
-  display: inline;
+  display: inline-flex;
+  align-items: center;
   background: none;
   border: 0;
   padding: 0;
@@ -3452,13 +3511,22 @@ details.tree .marks {
   font: inherit;
 }
 
+/* Like a secondary button. */
 .js .file .viewed {
   display: inline-flex;
-  gap: var(--space-3);
-  align-items: baseline;
-  font-size: var(--text-sm);
-  color: var(--dim);
+  gap: var(--space-5);
+  align-items: center;
+  padding: var(--space-1) var(--space-8);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  font-size: var(--text-md);
+  color: var(--fg);
   cursor: pointer;
+}
+
+.js .file .viewed:hover {
+  background: var(--raise);
 }
 
 .file.folded .fb {
@@ -3515,23 +3583,65 @@ table.d td.c.mark {
   background: var(--code-target);
 }
 
+.fv-head .layouts {
+  border-color: var(--line-strong);
+  border-radius: var(--radius-md);
+}
+
 .fv-head .layouts a {
-  font-size: var(--text-md);
-  padding: 0.12rem var(--space-9);
+  font-size: var(--text-lg);
+  padding: var(--space-3) var(--space-10);
   text-decoration: none;
   color: var(--fg);
-  border-left: 1px solid var(--line);
+  background: var(--card);
+  border-left: 1px solid var(--line-strong);
 }
 
 .fv-head .layouts a:first-child {
   border-left: 0;
 }
 
+.fv-head .layouts a:hover {
+  background: var(--raise);
+}
+
 .fv-head .layouts a.cur {
-  background: var(--select);
-  box-shadow: inset 0 0 0 1px var(--select-line);
-  color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 600;
+}
+
+/* An accepted draft, in the files view, is one line until it's expanded:
+   its tag, what it says, and Expand and Undo. Without the script the full
+   card stays. */
+.dc .oneline {
+  display: none;
+}
+
+.js #drafts.files .dc.accepted:not(.expanded) > :not(.oneline) {
+  display: none;
+}
+
+.js #drafts.files .dc.accepted:not(.expanded) > .oneline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
+  padding: var(--space-6) var(--space-11);
+  font-size: var(--text-lg);
+}
+
+.dc .oneline .first {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+
+.dc .oneline form {
+  display: contents;
 }
 
 /* Expanders: show the unchanged lines a hunk's header leaves out. They
