@@ -1450,6 +1450,11 @@
     document.querySelectorAll("#review-bar [data-count]").forEach(function (b) {
       b.textContent = document.querySelectorAll("#drafts .draft." + b.dataset.count).length;
     });
+    document.querySelectorAll("#drafts [data-ccount]").forEach(function (b) {
+      b.textContent = document.querySelectorAll(
+        "#drafts .draft:not(.summary)." + b.dataset.ccount,
+      ).length;
+    });
     // Accept all leaves a draft the agent flags obsolete, so the count does.
     const all = document.getElementById("accept-all");
     if (all) {

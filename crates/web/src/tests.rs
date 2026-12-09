@@ -4767,6 +4767,125 @@ fn noted_regeneration(f: &Fixture) -> (i64, Vec<i64>) {
     (run.id, ids)
 }
 
+/// A regeneration of the fixture's run with `comments` and a summary that
+/// has a private note. Its drafts, summary first.
+fn regeneration_with(f: &Fixture, comments: Vec<DraftComment>) -> (i64, Vec<i64>) {
+    let mut store = f.dashboard.app.store();
+    let sanic_store::Regeneration::Queued(run) = store
+        .queue_regeneration(f.run, "Say it again.", |_| false)
+        .unwrap()
+    else {
+        panic!("refused");
+    };
+    store.claim_run(run.id).unwrap();
+    let basis = Basis {
+        summary: None,
+        comments: vec![None; comments.len()],
+        dismissed: vec![],
+    };
+    let result = ReviewResult {
+        summary: "Mostly fine.".into(),
+        summary_note: Some("NOTE-S: low confidence overall.".into()),
+        verdict: Verdict::Comment,
+        comments,
+        session_id: Some("sess-7".into()),
+        transcript_path: "t".into(),
+        resumed_from: None,
+    };
+    store
+        .finish_revision(run.id, &result, run.revision.as_ref().unwrap(), &basis)
+        .unwrap();
+    let run_dir = f.data.path().join("runs").join(run.id.to_string());
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(run_dir.join("pr.diff"), DIFF).unwrap();
+    let ids = store
+        .draft_rows(run.id)
+        .unwrap()
+        .iter()
+        .map(|d| d.id)
+        .collect();
+    (run.id, ids)
+}
+
+#[tokio::test]
+async fn the_review_tab_heads_what_will_be_posted_before_the_review_body() {
+    let f = fixture(false).await;
+    let comments = (1..=4)
+        .map(|n| comment("src/lib.rs", 3, Side::Right, &format!("Point {n}?"), false))
+        .collect();
+    let (_, ids) = regeneration_with(&f, comments);
+    for (id, status) in [(ids[3], "accepted"), (ids[4], "rejected")] {
+        let reply = f
+            .post(&format!("/drafts/{id}/status"), &[("status", status)])
+            .await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    }
+    let page = f.get("/pr/org/repo/7").await.body;
+    let list = &page[page.find(r#"id="drafts""#).expect("no #drafts")..];
+    let mut from = 0;
+    for want in [
+        "What will be posted",
+        "The cards are posted to GitHub when you submit.",
+        "Private note · not posted",
+        "Review body",
+        "from you, as the top of the review",
+        r#"<aside class="pnote">"#,
+        "Comments on the code",
+        &format!(r#"id="draft-{}""#, ids[1]),
+    ] {
+        let at = list[from..]
+            .find(want)
+            .unwrap_or_else(|| panic!("no {want} after byte {from}: {list}"));
+        from += at;
+    }
+    // The summary stays first, and out of the counts.
+    let heading = &list[list.find("Comments on the code").unwrap()..];
+    let heading = &heading[..heading.find("<article").unwrap()];
+    for want in [
+        r#"data-ccount="pending">2<"#,
+        r#"data-ccount="accepted">1<"#,
+        r#"data-ccount="rejected">1<"#,
+    ] {
+        assert!(heading.contains(want), "{want}: {heading}");
+    }
+    for absent in ["posted\"", "dismissed", "No comments on the code"] {
+        assert!(!heading.contains(absent), "{absent}: {heading}");
+    }
+    assert!(!list.contains("No comments on the code"), "{list}");
+}
+
+#[tokio::test]
+async fn the_comments_heading_says_when_a_run_has_none() {
+    let f = fixture(false).await;
+    let (_, ids) = regeneration_with(&f, vec![]);
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let page = f.get("/pr/org/repo/7").await.body;
+    let list = &page[page.find(r#"id="drafts""#).expect("no #drafts")..];
+    let heading = &list[list.find("Comments on the code").expect("no heading")..];
+    for want in [
+        r#"data-ccount="pending">0<"#,
+        r#"data-ccount="accepted">0<"#,
+        r#"data-ccount="rejected">0<"#,
+        "No comments on the code in this run.",
+    ] {
+        assert!(heading.contains(want), "{want}: {heading}");
+    }
+}
+
+#[tokio::test]
+async fn the_files_view_has_no_posting_headings() {
+    let f = fixture(false).await;
+    let (_, _) = regeneration_with(
+        &f,
+        vec![comment("src/lib.rs", 3, Side::Right, "Why?", false)],
+    );
+    let page = f.get("/pr/org/repo/7?view=files").await.body;
+    assert!(page.contains("Review body"), "{page}");
+    for absent in ["What will be posted", "Comments on the code"] {
+        assert!(!page.contains(absent), "{absent}");
+    }
+}
+
 #[tokio::test]
 async fn a_draft_card_has_its_frame_and_a_private_note_strip() {
     let f = fixture(false).await;

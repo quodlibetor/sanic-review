@@ -75,8 +75,8 @@ expression: "readable(&f, view)"
 <div class="fv-top">
 <article class="draft dc pending summary" id="draft-1">
 <div class="h">
-<span class="anc">Summary</span>
-<span class="tag-sum">the review body</span>
+<span class="anc">Review body</span>
+<span class="tag-sum">from you, as the top of the review</span>
 <span class="sp">
 <span class="stag st pending held">Pending</span>
 </span>
