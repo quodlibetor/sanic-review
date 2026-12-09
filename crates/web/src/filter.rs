@@ -386,24 +386,6 @@ pub fn count(shown: usize, total: usize) -> String {
     }
 }
 
-/// Under a list's heading: how many rows the filter hides, and a way to
-/// clear it; `note` says what of the filter this list ignores.
-pub fn hidden_line(query: &IndexQuery, hidden: usize, note: Option<&str>) -> Markup {
-    html! {
-        @if hidden > 0 || note.is_some() {
-            p.fhidden {
-                @if hidden > 0 {
-                    b { (hidden) } " hidden by filter"
-                    @if let Some(note) = note { " · " (note) }
-                    " · " a.fclear href=(query.unfiltered().href()) { "clear" }
-                } @else if let Some(note) = note {
-                    (note)
-                }
-            }
-        }
-    }
-}
-
 /// What of the filter `list` ignores, for under its heading: the picks
 /// that don't apply to it.
 pub fn not_applied(filter: &Filter, list: Side, me: &str) -> Option<String> {

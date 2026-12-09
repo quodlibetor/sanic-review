@@ -1694,7 +1694,8 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
         index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">1 of 3</span>"#),
         "{index}"
     );
-    assert!(index.contains(r#"<b>2</b> hidden by filter · <a class="fclear" href="/">clear</a>"#));
+    assert!(index.contains("<strong>2 PRs are hidden</strong> by these filters.</span>"));
+    assert!(index.contains(r#"<a class="fclear" href="/">Show them</a>"#));
     // Your PRs are all yours: author leaves them be, and says so.
     assert!(index.contains("My change"));
     assert!(index.contains(r#"<span class="ttl">Your PRs <span class="dim">1</span>"#));
@@ -1760,7 +1761,7 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
     let index = f.get("/?state=mergeable").await.body;
     assert!(index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">0 of 3</span>"#));
     assert!(index.contains(r#"Reviews you owe <span class="dim">0 of 3</span></button>"#));
-    assert!(index.contains("<b>3</b> hidden by filter"));
+    assert!(index.contains("<strong>3 PRs are hidden</strong> by these filters"));
     assert_eq!(headings(&index), ["READY · 1"]);
     assert!(index.contains(r#"<b class="cnt">0</b> of <b>3</b> pending drafts"#));
     // Each author's count is of what the rest of the filter leaves.
@@ -3245,34 +3246,47 @@ async fn rows_say_what_waits_on_the_author_or_the_reviewer() {
     ));
 }
 
+/// The banners in `index`, each up to its closing `</div>`.
+fn banners(index: &str) -> Vec<&str> {
+    index
+        .split(r#"<div class="hidden-banner"#)
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</div>").unwrap()])
+        .collect()
+}
+
 #[tokio::test]
 async fn the_hidden_count_offers_wider_windows_until_reset() {
     let f = fixture(false).await;
     // Nothing counted yet: nothing to say.
-    assert!(!f.get("/").await.body.contains("hidden-foot"));
+    assert!(!f.get("/").await.body.contains("hidden-banner"));
     f.dashboard
         .app
         .store()
         .set_hidden(sanic_store::List::Owed, 14, 9)
         .unwrap();
     let index = f.get("/").await.body;
-    let foot = &index[index.find(r#"<div class="hidden-foot">"#).unwrap()..];
-    let foot = &foot[..foot.find("</div>").unwrap()];
+    let banner = &index[index.find(r#"<div class="hidden-banner">"#).unwrap()..];
+    let banner = &banner[..banner.find("</div>").unwrap()];
     assert!(
-        foot.starts_with(r#"<div class="hidden-foot">9 older PRs hidden · show last "#),
-        "{foot}"
+        banner.contains("<strong>9 older PRs are hidden</strong> by the 14-day window."),
+        "{banner}"
     );
-    for (value, words) in [("30", "1 month"), ("180", "6 months"), ("all", "all")] {
+    for (value, words) in [
+        ("30", "Last month"),
+        ("180", "Last 6 months"),
+        ("all", "All time"),
+    ] {
         assert!(
-            foot.contains(&format!(
+            banner.contains(&format!(
                 r#"<input type="hidden" name="window" value="{value}"><button class="linkbtn" type="submit">{words}</button>"#
             )),
-            "{foot}"
+            "{banner}"
         );
     }
-    assert!(!foot.contains("back to default"));
+    assert!(!banner.contains("Back to default") && !banner.contains("Show them"));
     // Your PRs had none counted.
-    assert_eq!(index.matches(r#"class="hidden-foot""#).count(), 1);
+    assert_eq!(banners(&index).len(), 1);
 
     // Picking one needs the token, like every write.
     let refused = f
@@ -3283,12 +3297,19 @@ async fn the_hidden_count_offers_wider_windows_until_reset() {
     assert_eq!(picked.status, StatusCode::SEE_OTHER);
     assert_eq!(picked.headers[header::LOCATION], "/");
     let index = f.get("/").await.body;
-    assert!(index.contains("showing the last 180 days"), "{index}");
-    assert!(index.contains(">all</button>"));
-    assert!(!index.contains(">1 month</button>"));
-    assert!(index.contains(">back to default</button></form> (14 days)"));
-    // The window is shared: both lists offer the way back.
-    assert_eq!(index.matches(r#"class="hidden-foot""#).count(), 2);
+    assert!(
+        index.contains("Showing PRs updated in the last 180 days"),
+        "{index}"
+    );
+    // The toolbar's chip lists every window; the banners offer only wider ones.
+    let banners = banners(&index);
+    assert_eq!(banners.len(), 2);
+    for banner in &banners {
+        assert!(banner.contains(">All time</button>"), "{banner}");
+        assert!(!banner.contains(">Last month<") && !banner.contains(">Last 6 months<"));
+        assert!(banner.contains(">Back to default (14 days)</button>"));
+    }
+    assert!(banners.iter().all(|b| b.starts_with(r#" quiet">"#)));
 
     assert_eq!(
         f.post("/window", &[("window", "soon")]).await.status,
@@ -3320,8 +3341,72 @@ async fn the_hidden_count_offers_wider_windows_until_reset() {
         .await;
     assert_eq!(elsewhere.headers[header::LOCATION], "/");
     let index = f.get("/").await.body;
-    assert!(index.contains("9 older PRs hidden"));
-    assert!(!index.contains("back to default"));
+    assert!(index.contains("9 older PRs are hidden"));
+    assert!(!index.contains("Back to default"));
+}
+
+#[tokio::test]
+async fn the_banner_says_how_many_are_hidden_by_the_filter_and_the_window() {
+    let f = fixture(false).await;
+    f.dashboard
+        .app
+        .store()
+        .set_hidden(sanic_store::List::Owed, 14, 3)
+        .unwrap();
+    // Two owed rows the filter hides, three the window.
+    let index = f.get("/?author=Alice").await.body;
+    let owed = banners(&index)[0];
+    assert!(
+        owed.contains(
+            "<strong>2 PRs are hidden</strong> by these filters, 3 more by the 14-day window."
+        ),
+        "{owed}"
+    );
+    assert!(owed.contains(r#"<a class="fclear" href="/">Show them</a>"#));
+    for words in ["Last month", "Last 6 months", "All time"] {
+        assert!(owed.contains(&format!(">{words}</button>")), "{owed}");
+    }
+    // Show them keeps archived PRs shown.
+    let index = f.get("/?author=Alice&archived=true").await.body;
+    assert!(index.contains(r#"<a class="fclear" href="/?archived=true">Show them</a>"#));
+    // Your PRs are all one author's: Author is no filter there, and it says so.
+    let mine = banners(&index)[1];
+    assert!(
+        mine.contains("quiet") && mine.contains("not applied here"),
+        "{mine}"
+    );
+    assert!(!mine.contains("Show them") && !mine.contains("hidden</strong>"));
+
+    // A filter that hides one row.
+    let index = f.get("/?q=thing").await.body;
+    assert!(
+        banners(&index)[0].contains("<strong>1 PR is hidden</strong> by these filters, 3 more"),
+        "{index}"
+    );
+
+    // The window alone, one PR on Your PRs.
+    f.dashboard
+        .app
+        .store()
+        .set_hidden(sanic_store::List::Mine, 14, 1)
+        .unwrap();
+    let index = f.get("/").await.body;
+    assert!(
+        index.contains("<strong>1 older PR is hidden</strong> by the 14-day window."),
+        "{index}"
+    );
+    assert!(banners(&index).iter().all(|b| !b.contains("Show them")));
+
+    // A count made under another window says nothing of this one.
+    f.dashboard
+        .app
+        .store()
+        .set_hidden(sanic_store::List::Owed, 30, 5)
+        .unwrap();
+    let index = f.get("/?author=Alice").await.body;
+    let owed = banners(&index)[0];
+    assert!(owed.contains(" by these filters.</span>"), "{owed}");
+    assert!(!owed.contains("-day window") && !owed.contains(">Last month<"));
 }
 
 /// Moves fixture PR `number` to the head `newer`, checked for `.claude`

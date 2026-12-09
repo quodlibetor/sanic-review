@@ -28,7 +28,7 @@ use tracing::info;
 use crate::{
     App, Error, Shared,
     cells::{self, LeadPop, ReviewedBy, dot_since, plural},
-    filter::{self, IndexQuery, RowValues, Side, count, hidden_line},
+    filter::{self, IndexQuery, RowValues, Side, count},
     hold, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref},
     pr_href,
@@ -933,9 +933,11 @@ fn owed_list(
                 span.ttl { "Reviews you owe " span.dim { (count(shown.len(), listed.len())) } }
                 (archived_toggle(query, archived))
             }
-            (hidden_line(
+            (hidden_banner(
+                app,
                 query,
                 listed.len() - shown.len(),
+                overview.hidden.owed,
                 filter::not_applied(&query.filter, Side::Owed, &app.me).as_deref(),
             ))
             @if listed.is_empty() { p.dim { "No reviews requested." } }
@@ -976,7 +978,6 @@ fn owed_list(
                     @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, &back)) }
                 }
             }
-            (hidden_foot(app, overview.hidden.owed, query))
         }
     }
 }
@@ -1005,7 +1006,13 @@ fn my_list(
                 span.ttl { "Your PRs " span.dim { (count(shown.len(), listed.len())) } }
                 (archived_toggle(query, archived))
             }
-            (hidden_line(query, listed.len() - shown.len(), note.as_deref()))
+            (hidden_banner(
+                app,
+                query,
+                listed.len() - shown.len(),
+                overview.hidden.mine,
+                note.as_deref(),
+            ))
             @if listed.is_empty() { p.dim { "No open PRs of yours." } }
             @else if !shown.is_empty() { (columns()) }
             @for (which, heading, act) in [
@@ -1020,7 +1027,6 @@ fn my_list(
                     @for pr in &prs { (my_row(app, pr, overview, &back)) }
                 }
             }
-            (hidden_foot(app, overview.hidden.mine, query))
         }
     }
 }
@@ -1034,11 +1040,11 @@ fn columns() -> Markup {
     }
 }
 
-/// Windows the hidden-PRs line and the window chip offer, by their words.
+/// Windows the hidden-PRs banner and the window chip offer, by their words.
 const WINDOWS: &[(WindowChoice, &str)] = &[
-    (WindowChoice::Days(30), "1 month"),
-    (WindowChoice::Days(180), "6 months"),
-    (WindowChoice::All, "all"),
+    (WindowChoice::Days(30), "Last month"),
+    (WindowChoice::Days(180), "Last 6 months"),
+    (WindowChoice::All, "All time"),
 ];
 
 /// A form that picks the recency window, `choice` being a
@@ -1069,13 +1075,9 @@ fn window_chip(app: &App, query: &IndexQuery) -> Markup {
         format!("{default} (default)"),
         configured,
     )];
-    for (choice, words) in [
-        (WindowChoice::Days(30), "Last month"),
-        (WindowChoice::Days(180), "Last 6 months"),
-        (WindowChoice::All, "All time"),
-    ] {
+    for (choice, words) in WINDOWS {
         if choice.days() != configured {
-            offered.push((choice.as_str(), words.to_owned(), choice.days()));
+            offered.push(((*choice).as_str(), (*words).to_owned(), choice.days()));
         }
     }
     html! {
@@ -1098,44 +1100,96 @@ fn window_chip(app: &App, query: &IndexQuery) -> Markup {
     }
 }
 
-/// Under a list, dim: how many older PRs the recency window hides, and
-/// wider windows to pick, or the way back to the configured one. Nothing
-/// while the configured window is in force and hides nothing.
-fn hidden_foot(app: &App, hidden: Option<u32>, query: &IndexQuery) -> Markup {
+/// Under a list's heading: how many rows the filter hides and how many the
+/// recency window does, with the ways to see them, or the way back to the
+/// configured window. `note` says what of the filter this list ignores.
+/// Nothing while there is nothing to say.
+fn hidden_banner(
+    app: &App,
+    query: &IndexQuery,
+    filtered: usize,
+    window_hidden: Option<u32>,
+    note: Option<&str>,
+) -> Markup {
     let window = *app.window.borrow();
-    let wider = |choice: WindowChoice| match (choice.days(), window.days()) {
+    // A window of no days is no window.
+    let days = window.days().filter(|days| *days > 0);
+    let by_window = window_hidden.filter(|n| *n > 0);
+    let picked = window.choice.is_some();
+    if filtered == 0 && by_window.is_none() && !picked && note.is_none() {
+        return html! {};
+    }
+    let hiding = filtered > 0 || by_window.is_some();
+    let wider = |choice: WindowChoice| match (choice.days(), days) {
         (_, None) => false,
         (None, Some(_)) => true,
-        (Some(days), Some(now)) => days > now,
+        (Some(wide), Some(now)) => wide > now,
     };
-    let offered: Vec<&(WindowChoice, &str)> = WINDOWS
-        .iter()
-        .filter(|(choice, _)| wider(*choice))
-        .collect();
-    let hidden = hidden.filter(|n| *n > 0);
-    let pick = |choice: &str, words: &str| pick_window(app, query, choice, words);
+    let mut actions = Vec::new();
+    if filtered > 0 {
+        actions.push(html! {
+            a.fclear href=(query.unfiltered().href()) { "Show them" }
+        });
+    }
+    if by_window.is_some() || picked {
+        for (choice, words) in WINDOWS.iter().filter(|(choice, _)| wider(*choice)) {
+            actions.push(pick_window(app, query, &choice.as_str(), words));
+        }
+    }
+    if picked {
+        let default = match window.configured.filter(|days| *days > 0) {
+            Some(days) => format!("Back to default ({})", plural(days, "day", "days")),
+            None => "Back to default (any time)".to_owned(),
+        };
+        actions.push(pick_window(app, query, "default", &default));
+    }
+    let by_window_days = by_window.zip(days);
+    let filtered = u32::try_from(filtered).unwrap_or(u32::MAX);
+    let are_hidden = |n: u32, one: &str, many: &str| {
+        format!(
+            "{} {}",
+            plural(n, one, many),
+            if n == 1 { "is hidden" } else { "are hidden" }
+        )
+    };
     html! {
-        @if hidden.is_some() || window.choice.is_some() {
-            // A div: the forms in it would end a paragraph.
-            div.hidden-foot {
-                @if let Some(n) = hidden {
-                    (plural(n, "older PR", "older PRs")) " hidden"
-                } @else if window.days().is_none() {
-                    "showing PRs of any age"
-                } @else {
-                    "showing the last " (window.days().unwrap_or_default()) " days"
+        // A div: the forms in it would end a paragraph.
+        div.hidden-banner.quiet[!hiding] {
+            @if hiding {
+                svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none"
+                    stroke="currentColor" stroke-width="1.6" {
+                    path d="M2 3h12l-4.5 5.5V13L6.5 14V8.5z" {}
                 }
-                @if !offered.is_empty() {
-                    " · show last "
-                    @for (i, (choice, words)) in offered.iter().enumerate() {
-                        @if i > 0 { " · " }
-                        (pick(&choice.as_str(), words))
+            }
+            @if filtered > 0 {
+                span.say {
+                    strong { (are_hidden(filtered, "PR", "PRs")) }
+                    " by these filters"
+                    @if let Some((n, days)) = by_window_days {
+                        ", " (n) " more by the " (days) "-day window"
+                    }
+                    "."
+                }
+            } @else if let Some((n, days)) = by_window_days {
+                span.say {
+                    strong { (are_hidden(n, "older PR", "older PRs")) }
+                    " by the " (days) "-day window."
+                }
+            } @else if picked {
+                span.say {
+                    @if let Some(days) = days {
+                        "Showing PRs updated in the last " (days) " days."
+                    } @else {
+                        "Showing PRs updated any time."
                     }
                 }
-                @if window.choice.is_some() {
-                    " · " (pick("default", "back to default"))
-                    @if let Some(days) = window.configured { " (" (days) " days)" }
-                }
+            }
+            @if let Some(note) = note {
+                span.note { (note) }
+            }
+            @for (i, action) in actions.iter().enumerate() {
+                @if i > 0 { span.sep aria-hidden="true" { "·" } }
+                (action)
             }
         }
     }
@@ -1451,7 +1505,7 @@ pub struct WindowForm {
     back: Option<String>,
 }
 
-/// Picks the recency window from the hidden-PRs line, then goes back to
+/// Picks the recency window from the hidden-PRs banner or the toolbar, then goes back to
 /// the index. `serve` stores it and reconciles with it.
 pub async fn set_window(
     State(app): State<Shared>,
