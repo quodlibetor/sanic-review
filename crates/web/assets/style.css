@@ -90,6 +90,30 @@
   --code-hunk: #2a2926;
   --code-hunk-fg: #9a968d;
   --code-none: #181715;
+  --tag-ready-bg: #1d1c1a;
+  --tag-ready-fg: #ffffff;
+  --tag-ready-line: #1d1c1a;
+  --tag-post-bg: #e6f0e6;
+  --tag-post-fg: #2c5f2d;
+  --tag-post-line: #cfe0cf;
+  --tag-answer-bg: #e8eef6;
+  --tag-answer-fg: #2f4a6d;
+  --tag-answer-line: #d3deeb;
+  --tag-fail-bg: #fbe9e6;
+  --tag-fail-fg: #a32816;
+  --tag-fail-line: #f3cfc8;
+  --tag-held-manual-bg: #f3ecd9;
+  --tag-held-manual-fg: #7a5a12;
+  --tag-held-manual-line: #e4d8b4;
+  --tag-held-claude-bg: #f8e5dc;
+  --tag-held-claude-fg: #9a3412;
+  --tag-held-claude-line: #efc9b6;
+  --tag-quiet-bg: #ffffff;
+  --tag-quiet-fg: #5b5852;
+  --tag-quiet-line: #d6d3cc;
+  --tag-done-bg: #f7f6f3;
+  --tag-done-fg: #6b6862;
+  --tag-done-line: #d6d3cc;
   color-scheme: light dark;
   accent-color: var(--accent);
 }
@@ -129,6 +153,30 @@
     --mark: #3d3515;
     --top-bg: #0e0d0c;
     --top-line: #2a2926;
+    --tag-ready-bg: #ebe8e1;
+    --tag-ready-fg: #151412;
+    --tag-ready-line: #ebe8e1;
+    --tag-post-bg: #1f3326;
+    --tag-post-fg: #a6d8a6;
+    --tag-post-line: #2f4a35;
+    --tag-answer-bg: #1c2738;
+    --tag-answer-fg: #a9c3e6;
+    --tag-answer-line: #2c3d57;
+    --tag-fail-bg: #3a2224;
+    --tag-fail-fg: #f2a092;
+    --tag-fail-line: #5a3230;
+    --tag-held-manual-bg: #352c14;
+    --tag-held-manual-fg: #e0b65a;
+    --tag-held-manual-line: #54451f;
+    --tag-held-claude-bg: #3a2418;
+    --tag-held-claude-fg: #f0a578;
+    --tag-held-claude-line: #5c3824;
+    --tag-quiet-bg: var(--card);
+    --tag-quiet-fg: #c9c5bc;
+    --tag-quiet-line: var(--line-strong);
+    --tag-done-bg: var(--bg);
+    --tag-done-fg: #a5a197;
+    --tag-done-line: var(--line-strong);
   }
 }
 
@@ -854,7 +902,7 @@ details.grp[open] > summary .group-h::before {
    them. */
 .ib {
   display: grid;
-  grid-template-columns: 0.9rem 8.5rem 17rem minmax(0, 1fr);
+  grid-template-columns: 0.9rem 11rem 17rem minmax(0, 1fr);
   grid-template-areas: "n x y t" "n x y m" "n x y .";
   grid-template-rows: auto auto 1fr;
   column-gap: var(--space-9);
@@ -888,13 +936,6 @@ details.grp[open] > summary .group-h::before {
 .ib > .x {
   grid-area: x;
   align-self: start;
-  font-weight: 600;
-}
-
-.ib > .x .cnt,
-.ib > .x .chip,
-.ib > .x .sig {
-  font-size: var(--text-md);
 }
 
 .ib > .y {
@@ -987,7 +1028,7 @@ details.grp[open] > summary .group-h::before {
 /* The lists' column heads. */
 .colh {
   display: grid;
-  grid-template-columns: 0.9rem 8.5rem 17rem minmax(0, 1fr);
+  grid-template-columns: 0.9rem 11rem 17rem minmax(0, 1fr);
   column-gap: var(--space-9);
   padding: 0 var(--space-8);
   font-size: var(--text-xs);
@@ -997,7 +1038,7 @@ details.grp[open] > summary .group-h::before {
 
 /* Folded rows take one line, without the PR's second line. */
 .quiet .ib {
-  grid-template-columns: 0.9rem 8.5rem 17rem minmax(0, 1fr);
+  grid-template-columns: 0.9rem 11rem 17rem minmax(0, 1fr);
   grid-template-areas: "n x y t";
   grid-template-rows: none;
   padding: 0.12rem var(--space-8);
@@ -1089,16 +1130,139 @@ details.grp[open] > summary .group-h::before {
   opacity: 0.6;
 }
 
-/* The lead opens a popover too: a dotted underline says so. */
+/* The lead opens a popover too, from the tag or the line under it. */
 .pp {
   position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
   border-radius: var(--radius-xs);
   cursor: default;
 }
 
-.pp > span:first-child {
-  text-decoration: underline dotted var(--line);
-  text-underline-offset: 3px;
+/* Status tags: a shape, then a word, coloured by how much the state asks
+   of you. */
+.stag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 7px;
+  border: 1px solid var(--tag-line);
+  border-radius: var(--radius-xs);
+  background: var(--tag-bg);
+  color: var(--tag-fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.stag::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.stag.t-ready { --tag-bg: var(--tag-ready-bg); --tag-fg: var(--tag-ready-fg); --tag-line: var(--tag-ready-line); }
+.stag.t-post { --tag-bg: var(--tag-post-bg); --tag-fg: var(--tag-post-fg); --tag-line: var(--tag-post-line); }
+.stag.t-answer { --tag-bg: var(--tag-answer-bg); --tag-fg: var(--tag-answer-fg); --tag-line: var(--tag-answer-line); }
+.stag.t-fail { --tag-bg: var(--tag-fail-bg); --tag-fg: var(--tag-fail-fg); --tag-line: var(--tag-fail-line); }
+.stag.t-held-manual { --tag-bg: var(--tag-held-manual-bg); --tag-fg: var(--tag-held-manual-fg); --tag-line: var(--tag-held-manual-line); }
+.stag.t-held-claude { --tag-bg: var(--tag-held-claude-bg); --tag-fg: var(--tag-held-claude-fg); --tag-line: var(--tag-held-claude-line); }
+.stag.t-quiet { --tag-bg: var(--tag-quiet-bg); --tag-fg: var(--tag-quiet-fg); --tag-line: var(--tag-quiet-line); }
+
+.stag.t-done {
+  --tag-bg: var(--tag-done-bg);
+  --tag-fg: var(--tag-done-fg);
+  --tag-line: var(--tag-done-line);
+  border-style: dashed;
+}
+
+.s-dot::before {
+  /* The default: a filled dot. */
+  width: 8px;
+  height: 8px;
+}
+
+.s-ring::before {
+  width: 9px;
+  height: 9px;
+  background: none;
+  border: 2px solid currentColor;
+}
+
+.s-clock::before {
+  width: 10px;
+  height: 10px;
+  background: none;
+  border: 2px dotted currentColor;
+}
+
+.s-spinner::before {
+  width: 10px;
+  height: 10px;
+  background: none;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: stag-spin 0.9s linear infinite;
+}
+
+.s-pause::before {
+  width: 3px;
+  height: 10px;
+  margin-right: 5px;
+  border-radius: 1px;
+  box-shadow: 5px 0 0 currentColor;
+}
+
+.s-dash::before {
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.s-diamond::before {
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+.s-check::before {
+  width: 5px;
+  height: 10px;
+  margin: 0 2px -2px 1px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  border-radius: 0;
+  background: none;
+  transform: rotate(45deg);
+}
+
+@keyframes stag-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .s-spinner::before {
+    animation: none;
+  }
+}
+
+/* The line under a tag: why, and what a click does. */
+.pp > .why {
+  display: block;
+  margin-top: 3px;
+  padding-left: 4px;
+  color: var(--dim);
+  font-size: var(--text-md);
+  font-weight: 400;
+  overflow-wrap: anywhere;
 }
 
 /* A popover: shown on hover and on focus. The script pins it to the
@@ -1265,7 +1429,7 @@ details.grp[open] > summary .group-h::before {
   .ib,
   .quiet .ib,
   .quiet .ib.selected {
-    grid-template-columns: 0.9rem 7rem minmax(0, 1fr);
+    grid-template-columns: 0.9rem 10rem minmax(0, 1fr);
     grid-template-areas: "n x y" "n t t" "n m m" "n a a";
     grid-template-rows: none;
   }

@@ -23,7 +23,7 @@ use sanic_core::{
         ReviewState, TeamRef, Thread,
     },
     repo::RepoName,
-    reviewers::{REQUEST_CLEARED_LEAD, REQUEST_CLEARED_NOTE},
+    reviewers::REQUEST_CLEARED_NOTE,
     run::{
         Basis, Carried, Confidence, Dismissal, DraftComment, InlineComment, ReviewRequest,
         ReviewResult, ReviewTrigger, Severity, Side, Verdict,
@@ -713,8 +713,19 @@ async fn index_counts_down_waiting_reviews_and_marks_held_ones() {
     )]));
     let page = f.get("/").await;
     assert!(page.body.contains("manual reviews"), "{}", page.body);
-    assert!(page.body.contains(r#"<span class="chip held">held</span>"#));
-    assert!(page.body.contains("waiting 1:00:00"), "{}", page.body);
+    // A `.claude` hold, still checking the head, wins over manual reviews.
+    assert!(
+        page.body.contains(
+            r#"<span class="stag t-held-claude s-diamond">Held</span><span class="why">checking for .claude changes</span>"#
+        ),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("quiet period · 1:00:00 left"),
+        "{}",
+        page.body
+    );
 }
 
 #[tokio::test]
@@ -1860,7 +1871,7 @@ async fn archiving_writes_the_store_and_the_index_hides_archived_prs() {
     );
     let all = f.get("/?archived=true").await.body;
     assert!(all.contains("Fix &lt;script&gt; escaping"));
-    assert!(all.contains(r#"<span class="chip dim">archived</span>"#));
+    assert!(all.contains(r#"<span class="stag t-done s-dash">Archived</span>"#));
 
     let reply = f
         .post(
@@ -2418,7 +2429,7 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
         ">1 to answer</span>",
         r#"<span class="u-quiet">changes requested</span>"#,
         // Yours leads with it.
-        r#"<span class="chip u-good">mergeable</span><span class="pop""#,
+        r#"<span class="stag t-post s-check">Mergeable</span><span class="why">ready to merge</span><span class="pop""#,
     ] {
         assert!(index.contains(cell), "{cell}: {index}");
     }
@@ -2465,7 +2476,9 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
     .await;
     let all = f.get("/?archived=true").await.body;
     assert!(
-        all.contains(r#"<span class="chip dim">archived</span><span class="pop""#),
+        all.contains(
+            r#"<span class="stag t-done s-dash">Archived</span><span class="why">by you · unarchive?</span><span class="pop""#
+        ),
         "{all}"
     );
 }
@@ -2499,9 +2512,15 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     assert_eq!(group("Held one"), "NEEDS YOU");
     assert_eq!(group("Waiting one"), "IN FLIGHT");
     assert_eq!(group("WIP: try things"), "NOTHING TO DO NOW");
-    // The held one leads with it; the waiting one with its wait.
-    assert!(index.contains(r#"<span class="chip held">held</span>"#));
-    assert!(index.contains(r#"<span class="chip dim">waiting</span>"#));
+    // The held one leads with it; the waiting one says no review is queued.
+    assert!(
+        index.contains(r#"<span class="stag t-held-claude s-diamond">Held</span>"#),
+        "{index}"
+    );
+    assert!(
+        index.contains(r#"<span class="stag t-quiet s-ring">Waiting</span>"#),
+        "{index}"
+    );
     // Rows carry the PR they're about, for selection to follow.
     assert!(index.contains(r#"data-key="org/repo#13""#));
 
@@ -2652,11 +2671,11 @@ async fn decided_drafts_and_blocked_approvals_are_grouped_by_whose_move_it_is() 
         assert_eq!(group_of(&index, title), group, "{title}");
     }
     for lead in [
-        r#"<span class="chip bad">ci failing</span>"#,
-        r#"<span class="chip bad">conflicts</span>"#,
-        r#"<span class="sig post">2 to post</span>"#,
-        r#"<span class="sig post">submit review</span>"#,
-        r#"<span class="chip ok">posted</span>"#,
+        r#"<span class="stag t-fail s-dot">CI failing</span>"#,
+        r#"<span class="stag t-fail s-dot">Conflicts</span>"#,
+        r#"<span class="stag t-post s-check">2 to post</span>"#,
+        r#"<span class="stag t-ready s-check">Submit review</span>"#,
+        r#"<span class="stag t-post s-check">Posted</span>"#,
     ] {
         assert!(index.contains(lead), "{lead}: {index}");
     }
@@ -2712,7 +2731,7 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
     assert_eq!(rows(&index).1, "NEEDS YOU");
     assert_eq!(group_of(&index, "Listed, but a draft"), "NOTHING TO DO NOW");
     assert!(
-        index.contains(r#"<span class="chip dim">not queued</span>"#),
+        index.contains(r#"<span class="stag t-quiet s-dash">Not queued</span>"#),
         "{index}"
     );
     assert!(
@@ -2801,8 +2820,8 @@ async fn a_review_request_your_comment_cleared_is_needs_you_with_a_note() {
 
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Cleared by a comment"), "NEEDS YOU");
-    let lead = format!(r#"<span class="chip u-act">{REQUEST_CLEARED_LEAD}</span>"#);
-    assert!(index.contains(&lead), "{index}");
+    let lead = r#"<span class="stag t-answer s-ring">Not approved</span>"#;
+    assert!(index.contains(lead), "{index}");
     // The popover and the PR page say why.
     assert!(index.contains(REQUEST_CLEARED_NOTE), "{index}");
     let page = f.get("/pr/org/repo/61").await.body;
@@ -2897,7 +2916,10 @@ async fn a_direct_request_your_comment_cleared_is_needs_you() {
         .unwrap();
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Asked directly"), "NEEDS YOU");
-    assert!(index.contains(REQUEST_CLEARED_LEAD), "{index}");
+    assert!(
+        index.contains(r#"<span class="stag t-answer s-ring">Not approved</span>"#),
+        "{index}"
+    );
 }
 
 #[tokio::test]
@@ -3027,7 +3049,7 @@ async fn rows_say_who_reviewed_with_their_verdicts() {
     let at = index.find(r#"title="PR 42""#).unwrap();
     let row = &index[index[..at].rfind(r#"<div class="ib"#).unwrap()..at];
     assert!(
-        row.contains(r#"<span class="chip dim">skipped</span>"#),
+        row.contains(r#"<span class="stag t-done s-dash">Skipped</span>"#),
         "{row}"
     );
     assert!(row.contains("someone reviewed the current head"), "{row}");
@@ -3418,7 +3440,7 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
     queue_then_move("h3", "ring", "default");
     let row = row_of_8(&f.get("/").await.body);
     assert!(
-        row.contains(r#"<span class="chip held">held</span>"#),
+        row.contains(r#"<span class="stag t-held-manual s-pause">Held</span>"#),
         "{row}"
     );
     assert!(row.contains("review now "), "{row}");
@@ -3471,7 +3493,7 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
         "{index}"
     );
     assert!(
-        index.contains(r#"<span class="chip held">held</span>"#),
+        index.contains(r#"<span class="stag t-held-manual s-pause">Held</span>"#),
         "{index}"
     );
     assert!(
@@ -8017,6 +8039,107 @@ async fn output_only_serves_a_run_of_the_pr_in_the_url_and_known_files() {
     }
 }
 
+/// The row of the PR titled `title` (as HTML escapes it).
+fn lead_row<'a>(index: &'a str, title: &str) -> &'a str {
+    let at = index
+        .find(&format!(r#"title="{title}""#))
+        .unwrap_or_else(|| panic!("no {title}: {index}"));
+    let start = index[..at].rfind(r#"<div class="ib"#).unwrap();
+    let end = index[at..]
+        .find(r#"<div class="ib"#)
+        .map_or(index.len(), |n| at + n);
+    &index[start..end]
+}
+
+/// The tag classes, word and reason markup of `title`'s lead.
+fn lead_of(index: &str, title: &str) -> (String, String, String) {
+    let row = lead_row(index, title);
+    let lead = &row[row.find(r#"<span class="x">"#).unwrap()..];
+    let tag =
+        &lead[lead.find(r#"<span class="stag "#).expect(lead) + r#"<span class="stag "#.len()..];
+    let (classes, rest) = tag.split_once("\">").unwrap();
+    let (word, rest) = rest.split_once("</span>").unwrap();
+    let rest = rest.strip_prefix("</a>").unwrap_or(rest);
+    let why = rest
+        .strip_prefix(r#"<span class="why">"#)
+        .and_then(|rest| rest.split_once(r#"</span><span class="pop""#))
+        .map_or("", |(why, _)| why);
+    (classes.into(), word.into(), why.into())
+}
+
+/// Records PR `number` and a queued review of it. `check` is the result of
+/// its `.claude` check, or none yet.
+fn queue_pr(f: &Fixture, number: u32, title: &str, check: Option<Result<&[Finding], &str>>) -> i64 {
+    let snap = snapshot(number, "alice", title);
+    let mut store = f.store();
+    store.record(&snap, "me", "default", &[]).unwrap();
+    if let Some(check) = check {
+        store
+            .record_check(&snap.key, &snap.base_sha, &snap.head_sha, check)
+            .unwrap();
+    }
+    store
+        .queue_review(&ReviewRequest {
+            key: snap.key.clone(),
+            author: "alice".into(),
+            profile: "default".into(),
+            head_sha: snap.head_sha.clone(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Requested,
+        })
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
+    let f = fixture(true).await;
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    queue_pr(&f, 52, "Claude findings", Some(Ok(&found)));
+    queue_pr(&f, 53, "Claude check failed", Some(Err("no network")));
+    queue_pr(&f, 54, "Claude checking", None);
+    let index = f.get("/").await.body;
+    let lead = |title| {
+        let (classes, word, why) = lead_of(&index, title);
+        (classes, word, why)
+    };
+    assert_eq!(
+        lead("Fix &lt;script&gt; escaping"),
+        (
+            "t-fail s-dot".into(),
+            "Failed".into(),
+            "failed · retry?".into()
+        )
+    );
+    // Manual reviews hold a run: a pause, in the held tone.
+    assert_eq!(
+        lead("Manual hold"),
+        (
+            "t-held-manual s-pause".into(),
+            "Held".into(),
+            "manual reviews · start?".into()
+        )
+    );
+    // `.claude` holds win over manual reviews, and stay orange.
+    for (title, why) in [
+        ("Claude findings", "touches .claude · start?"),
+        ("Claude check failed", ".claude check failed · start?"),
+        ("Claude checking", "checking for .claude changes"),
+    ] {
+        assert_eq!(
+            lead(title),
+            ("t-held-claude s-diamond".into(), "Held".into(), why.into()),
+            "{title}"
+        );
+    }
+    // Held rows are Needs you, as before.
+    for title in ["Manual hold", "Claude findings", "Claude checking"] {
+        assert_eq!(group_of(&index, title), "NEEDS YOU", "{title}");
+    }
+}
+
 #[tokio::test]
 async fn output_refuses_symlinked_files_and_directories() {
     let f = fixture(false).await;
@@ -8171,7 +8294,7 @@ async fn runs_link_to_their_output() {
     let index = f.get("/").await.body;
     assert!(
         index.contains(&format!(
-            r#"<a href="/pr/org/repo/8/runs/{pushed}/output" title="watch the agent's output">running</a>"#
+            r#"<a href="/pr/org/repo/8/runs/{pushed}/output" title="watch the agent's output"><span class="stag t-answer s-spinner">Running</span></a>"#
         )),
         "{index}"
     );
@@ -9293,6 +9416,346 @@ async fn ended_runs_treats_a_malformed_cursor_as_a_baseline() {
 }
 
 #[tokio::test]
+async fn status_tag_follows_a_review_from_queued_to_done() {
+    let f = fixture(false).await;
+    queue_pr(&f, 51, "Queued one", Some(Ok(&[])));
+    let running = queue_pr(&f, 52, "Running one", Some(Ok(&[])));
+    f.store().claim_run(running).unwrap();
+    for (number, title) in [(53, "Waiting one"), (54, "Nothing queued yet")] {
+        let snap = snapshot(number, "alice", title);
+        f.store().record(&snap, "me", "default", &[]).unwrap();
+    }
+    f.due.send_replace(HashMap::from([(
+        key(53),
+        Instant::now() + Duration::from_millis(3_600_500),
+    )]));
+    reviewed_pr(&f, &snapshot(55, "dave", "Pending one"), &["pending"]);
+    reviewed_pr(
+        &f,
+        &snapshot(56, "dave", "Pending two"),
+        &["pending", "pending"],
+    );
+    let index = f.get("/").await.body;
+    let tag = |title| lead_of(&index, title);
+    let owned = |classes: &str, word: &str, why: &str| (classes.into(), word.into(), why.into());
+    assert_eq!(
+        tag("Queued one"),
+        owned("t-quiet s-ring", "Queued", "waits for a free slot")
+    );
+    let (classes, word, why) = tag("Running one");
+    assert_eq!(
+        (classes.as_str(), word.as_str()),
+        ("t-answer s-spinner", "Running")
+    );
+    assert!(why.starts_with("started <time class=\"ago\""), "{why}");
+    assert_eq!(
+        tag("Waiting one"),
+        owned("t-quiet s-clock", "Waiting", "quiet period · 1:00:00 left")
+    );
+    assert_eq!(
+        tag("Nothing queued yet"),
+        owned("t-quiet s-ring", "Waiting", "no review queued yet")
+    );
+    // Drafts: the tag is the count, and the reason says whether it's new.
+    assert_eq!(
+        tag("Add the thing"),
+        owned("t-ready s-check", "3 drafts", "review ready · new")
+    );
+    assert_eq!(
+        tag("Pending one"),
+        owned("t-ready s-check", "1 draft", "review ready")
+    );
+    f.store().record_view(&key(7)).unwrap();
+    let index = f.get("/").await.body;
+    assert_eq!(
+        lead_of(&index, "Add the thing"),
+        owned("t-ready s-check", "3 drafts", "review ready")
+    );
+}
+
+fn owned(classes: &str, word: &str, why: &str) -> (String, String, String) {
+    (classes.into(), word.into(), why.into())
+}
+
+#[tokio::test]
+async fn status_tag_says_what_waits_on_you() {
+    let f = fixture(true).await;
+    let said = |id: &str, author: &str, at: &str| Comment {
+        id: id.into(),
+        author: author.into(),
+        body: "?".into(),
+        created_at: at.into(),
+        url: None,
+        by_bot: false,
+        reacted_at: None,
+        reactions: vec![],
+    };
+    let asked = PrSnapshot {
+        threads: vec![Thread {
+            id: "t61".into(),
+            path: Some("src/lib.rs".into()),
+            line: Some(2),
+            resolved: false,
+            diff_hunk: None,
+            place: Placement::default(),
+            comments: vec![
+                said("c61a", "me", "2026-09-20T00:00:00Z"),
+                said("c61b", "dave", "2026-09-21T00:00:00Z"),
+            ],
+        }],
+        ..snapshot(61, "dave", "Replied to")
+    };
+    f.store().record(&asked, "me", "default", &[]).unwrap();
+    let cleared = cleared_request(62, "Cleared one", backend_team(), ReviewState::Commented);
+    f.store().record(&cleared, "me", "default", &[]).unwrap();
+    reviewed_pr(
+        &f,
+        &snapshot(63, "dave", "Two to post"),
+        &["accepted", "rejected", "accepted"],
+    );
+    reviewed_pr(&f, &snapshot(64, "dave", "All rejected"), &["rejected"]);
+    let index = f.get("/").await.body;
+    let tag = |title| lead_of(&index, title);
+    assert_eq!(
+        tag("Replied to"),
+        owned("t-answer s-ring", "1 to answer", "replies waiting on you")
+    );
+    assert_eq!(
+        tag("Cleared one"),
+        owned(
+            "t-answer s-ring",
+            "Not approved",
+            "your review cleared the request"
+        )
+    );
+    assert_eq!(
+        tag("Two to post"),
+        owned("t-post s-check", "2 to post", "accepted, not submitted")
+    );
+    assert_eq!(
+        tag("All rejected"),
+        owned(
+            "t-ready s-check",
+            "Submit review",
+            "every draft rejected · write yours"
+        )
+    );
+    for title in ["Replied to", "Cleared one", "Two to post", "All rejected"] {
+        assert_eq!(group_of(&index, title), "NEEDS YOU", "{title}");
+    }
+}
+
+#[tokio::test]
+async fn status_tag_says_what_is_done_and_why_it_is_skipped() {
+    let f = fixture(true).await;
+    let yours = Review {
+        id: "r65".into(),
+        author: "me".into(),
+        state: ReviewState::Commented,
+        body: String::new(),
+        submitted_at: "2026-09-22T00:00:00Z".into(),
+        commit: Some("head65".into()),
+        by_bot: false,
+    };
+    let posted = PrSnapshot {
+        reviews: vec![yours],
+        ..snapshot(65, "dave", "Posted one")
+    };
+    reviewed_pr(&f, &posted, &["posted", "rejected"]);
+    let archived = snapshot(66, "dave", "Archived one");
+    f.store().record(&archived, "me", "default", &[]).unwrap();
+    f.store().set_archived(&archived.key, true).unwrap();
+    // A title with markup in the pattern is escaped.
+    let text = "[review_requests]\nskip_titles = [\"Bump <*\"]\n\
+                [profile.default]\nrepos = [{ github = \"org\" }]\n";
+    let config = Config::parse(text, std::path::Path::new("/"), &NoCheckouts).unwrap();
+    f.skips.send_replace(config.skip_rules());
+    f.store()
+        .record(&snapshot(67, "dave", "Bump <deps>"), "me", "default", &[])
+        .unwrap();
+
+    let index = f.get("/?archived=true").await.body;
+    let tag = |title| lead_of(&index, title);
+    let (classes, word, why) = tag("Posted one");
+    assert_eq!(
+        (classes.as_str(), word.as_str()),
+        ("t-post s-check", "Posted")
+    );
+    assert!(why.starts_with("on GitHub · <time class=\"ago\""), "{why}");
+    assert_eq!(
+        tag("Archived one"),
+        owned("t-done s-dash", "Archived", "by you · unarchive?")
+    );
+    assert_eq!(
+        tag("Bump &lt;deps&gt;"),
+        owned(
+            "t-done s-dash",
+            "Skipped",
+            "title matches &quot;<code>Bump &lt;*</code>&quot;"
+        )
+    );
+    // Skipped for being a draft.
+    assert_eq!(
+        tag("WIP: try things"),
+        owned("t-done s-dash", "Skipped", "draft PR")
+    );
+    for title in ["Archived one", "Bump &lt;deps&gt;", "WIP: try things"] {
+        assert_eq!(group_of(&index, title), "NOTHING TO DO NOW", "{title}");
+    }
+}
+
+#[tokio::test]
+async fn status_tag_says_a_pr_is_listed_but_not_queued() {
+    let f = fixture(true).await;
+    f.store()
+        .record(&snapshot(41, "dave", "Listed only"), "me", "default", &[])
+        .unwrap();
+    let list = ManualReviews {
+        other_authors: OtherAuthors::List,
+        ..ManualReviews::runner(true)
+    };
+    f.serve
+        .manual
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .send_replace(list);
+    let index = f.get("/").await.body;
+    assert_eq!(
+        lead_of(&index, "Listed only"),
+        owned(
+            "t-quiet s-dash",
+            "Not queued",
+            "author not on the auto list · review?"
+        )
+    );
+    assert_eq!(group_of(&index, "Listed only"), "NOT QUEUED");
+}
+
+/// Records PRs 21 to 28 of yours, in the states [`status_tag_says_where_your_prs_stand`]
+/// reads.
+fn record_your_prs(f: &Fixture) {
+    let mine =
+        |number, title, decision: Option<&str>, merge: &str, checks: &str, draft| PrSnapshot {
+            review_decision: decision.map(Into::into),
+            merge_state: Some(merge.into()),
+            checks: Some(checks.into()),
+            in_progress: None,
+            is_draft: draft,
+            ..snapshot(number, "me", title)
+        };
+    {
+        let mut store = f.store();
+        for snap in [
+            mine(
+                21,
+                "Mine, ci failing",
+                Some("APPROVED"),
+                "UNSTABLE",
+                "FAILURE",
+                false,
+            ),
+            mine(
+                22,
+                "Mine, conflicts",
+                Some("APPROVED"),
+                "DIRTY",
+                "SUCCESS",
+                false,
+            ),
+            mine(
+                23,
+                "Mine, blocked",
+                Some("APPROVED"),
+                "BLOCKED",
+                "SUCCESS",
+                false,
+            ),
+            mine(
+                24,
+                "Mine, behind",
+                Some("APPROVED"),
+                "BEHIND",
+                "SUCCESS",
+                false,
+            ),
+            mine(
+                25,
+                "Mine, ci pending",
+                Some("APPROVED"),
+                "BLOCKED",
+                "PENDING",
+                false,
+            ),
+            mine(26, "Mine, a draft", None, "CLEAN", "SUCCESS", true),
+            mine(27, "Mine, unreviewed", None, "CLEAN", "SUCCESS", false),
+            mine(
+                28,
+                "Mine, changes",
+                Some("CHANGES_REQUESTED"),
+                "CLEAN",
+                "SUCCESS",
+                false,
+            ),
+        ] {
+            store.record(&snap, "me", "default", &[]).unwrap();
+            store
+                .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn status_tag_says_where_your_prs_stand() {
+    let f = fixture(false).await;
+    record_your_prs(&f);
+    let index = f.get("/").await.body;
+    let tag = |title| lead_of(&index, title);
+    for (title, expected) in [
+        (
+            "Mine, ci failing",
+            owned("t-fail s-dot", "CI failing", "approved · fix CI to merge"),
+        ),
+        (
+            "Mine, conflicts",
+            owned("t-fail s-dot", "Conflicts", "approved · resolve to merge"),
+        ),
+        (
+            "Mine, blocked",
+            owned("t-post s-check", "Approved", "blocked"),
+        ),
+        (
+            "Mine, behind",
+            owned("t-post s-check", "Approved", "behind its base"),
+        ),
+        (
+            "Mine, ci pending",
+            owned("t-post s-check", "Approved", "ci pending"),
+        ),
+        (
+            "My change",
+            owned("t-post s-check", "Mergeable", "ready to merge"),
+        ),
+        (
+            "Mine, a draft",
+            owned("t-quiet s-dash", "Draft PR", "not ready for review"),
+        ),
+        (
+            "Mine, unreviewed",
+            owned("t-quiet s-ring", "Waiting", "on reviewers"),
+        ),
+        (
+            "Mine, changes",
+            owned("t-fail s-ring", "Changes requested", "push a fix"),
+        ),
+    ] {
+        assert_eq!(tag(title), expected, "{title}");
+    }
+}
+
+#[tokio::test]
 async fn ended_runs_is_guarded_like_other_pages() {
     let f = fixture(false).await;
     let csp_and_framing = |reply: &Reply| {
@@ -9350,4 +9813,61 @@ async fn ended_runs_settings_section_is_per_browser() {
     let start = page.find(r#"<h2 id="notifications">"#).unwrap();
     let end = page.find("</main>").unwrap();
     insta::assert_snapshot!(readable(&f, &page[start..end]));
+}
+
+#[tokio::test]
+async fn a_signal_the_lead_already_says_is_not_said_again() {
+    let f = fixture(false).await;
+    let approved = |number, merge: &str, checks: &str, title| PrSnapshot {
+        review_decision: Some("APPROVED".into()),
+        merge_state: Some(merge.into()),
+        checks: Some(checks.into()),
+        in_progress: None,
+        ..snapshot(number, "me", title)
+    };
+    {
+        let mut store = f.store();
+        let mut draft = snapshot(26, "me", "Mine, a draft");
+        draft.is_draft = true;
+        for snap in [
+            approved(22, "DIRTY", "SUCCESS", "Mine, conflicts"),
+            approved(23, "BLOCKED", "SUCCESS", "Mine, blocked"),
+            draft,
+        ] {
+            store.record(&snap, "me", "default", &[]).unwrap();
+            store
+                .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
+                .unwrap();
+        }
+    }
+    let index = f.get("/").await.body;
+    // `3 drafts` leads, so reviewed-by doesn't count them again.
+    let row = lead_row(&index, "Add the thing");
+    assert_eq!(row.matches("3 drafts").count(), 1, "{row}");
+    // `Conflicts` leads: no `conflicts` signal, but the approval still shows.
+    let row = lead_row(&index, "Mine, conflicts");
+    assert!(!row.contains(">conflicts<"), "{row}");
+    assert!(
+        row.contains(r#"<span class="u-good">approved</span>"#),
+        "{row}"
+    );
+    // `Approved` leads, and what blocks it is still said.
+    let row = lead_row(&index, "Mine, blocked");
+    assert!(
+        row.contains(r#"<span class="sig cipend">blocked</span>"#),
+        "{row}"
+    );
+    assert!(
+        !row.contains(r#"<span class="u-good">approved</span>"#),
+        "{row}"
+    );
+    // `Draft PR` leads, so the PR cell doesn't say it too; a skipped draft
+    // you owe, whose lead says `Skipped`, does.
+    let row = lead_row(&index, "Mine, a draft");
+    assert!(!row.contains("tagpr"), "{row}");
+    let row = lead_row(&index, "WIP: try things");
+    assert!(
+        row.contains(r#"<span class="tagpr">draft PR</span>"#),
+        "{row}"
+    );
 }
