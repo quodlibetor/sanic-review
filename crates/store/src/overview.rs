@@ -201,6 +201,7 @@ pub struct HeadRuns {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LatestRun {
+    pub id: i64,
     pub status: String,
     /// The profile it was queued under.
     pub profile: String,
@@ -411,7 +412,8 @@ impl Store {
                     EXISTS (SELECT 1 FROM reviews a
                             WHERE a.repo = p.repo AND a.number = p.number
                               AND lower(a.author) = lower(?1) AND a.state = 'APPROVED'
-                              AND NOT a.by_bot)
+                              AND NOT a.by_bot),
+                    latest.id
              FROM prs p
              LEFT JOIN runs latest ON latest.id = (
                  SELECT id FROM runs r
@@ -427,12 +429,6 @@ impl Store {
             .query_map(
                 params![me, since, only_repo, only.map(|key| key.number)],
                 |row| {
-                    let status: Option<String> = row.get(7)?;
-                    let error: Option<String> = row.get(8)?;
-                    let no_update: bool = row.get(13)?;
-                    let run_profile: Option<String> = row.get(14)?;
-                    let run_head: Option<String> = row.get(15)?;
-                    let run_kind: Option<String> = row.get(17)?;
                     let review_requested: bool = row.get(20)?;
                     let asked_at: Option<String> = row.get(21)?;
                     let decision: Option<String> = row.get(22)?;
@@ -444,18 +440,7 @@ impl Store {
                         profile: row.get(4)?,
                         is_draft: row.get(5)?,
                         archived: row.get(6)?,
-                        latest_run: status.map(|status| LatestRun {
-                            status,
-                            profile: run_profile.unwrap_or_default(),
-                            head_sha: run_head.unwrap_or_default(),
-                            kind: if run_kind.as_deref() == Some(RunKind::Regenerate.as_str()) {
-                                RunKind::Regenerate
-                            } else {
-                                RunKind::Review
-                            },
-                            error,
-                            no_update,
-                        }),
+                        latest_run: latest_run(row)?,
                         pending_drafts: row.get(9)?,
                         body: row.get(10)?,
                         head_sha: row.get(11)?,
@@ -802,6 +787,27 @@ pub(crate) fn key(repo: &str, number: u32) -> Result<PrKey> {
     })
 }
 
+/// The latest run's columns of an [`Store::owed`] row, if the PR has a run.
+fn latest_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<LatestRun>> {
+    let Some(status) = row.get::<_, Option<String>>(7)? else {
+        return Ok(None);
+    };
+    let run_kind: Option<String> = row.get(17)?;
+    Ok(Some(LatestRun {
+        id: row.get::<_, Option<i64>>(24)?.unwrap_or_default(),
+        status,
+        profile: row.get::<_, Option<String>>(14)?.unwrap_or_default(),
+        head_sha: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+        kind: if run_kind.as_deref() == Some(RunKind::Regenerate.as_str()) {
+            RunKind::Regenerate
+        } else {
+            RunKind::Review
+        },
+        error: row.get(8)?,
+        no_update: row.get(13)?,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use sanic_core::{
@@ -952,6 +958,7 @@ mod tests {
         assert_eq!(
             latest(&store),
             Some(LatestRun {
+                id: run.id,
                 status: "crashed".into(),
                 profile: pushed.profile.clone(),
                 head_sha: "h2".into(),
