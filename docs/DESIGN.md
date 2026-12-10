@@ -1269,16 +1269,39 @@ fonttools (run through `uv`, which only this task needs) to
     that nobody has approved), **Held**, **In flight**
     (waiting out the quiet period, queued or running), **Not queued**
     (list-only PRs; see `other_authors` under Process model) and **Nothing
-    to do now**, folded (skipped, archived, posted, or reviewed with
-    nothing left). Not queued is shown unfolded, between In flight and
-    Nothing to do now, and isn't Needs you: it asks nothing of you until
-    you want it. Its rows lead with a `Not queued` tag, whose popover says
+    to do now** (skipped, archived, posted, or reviewed with nothing
+    left). Not queued sits between In flight and Nothing to do now, and
+    isn't Needs you: it asks nothing of you until you want it. Its rows lead with a `Not queued` tag, whose popover says
     "Nothing is queued: <author> isn't in `auto_review_authors`. Review
     now starts a review." A listed PR with a Needs-you signal (an unseen
     review, drafts, unanswered comments) is still Needs you, and a skipped
     or archived one stays under Nothing to do now. Drafts count from the
     latest review or regeneration that succeeded, the one the PR page
     shows.
+
+    Every group, on both lists, is a `<details>` whose heading is its
+    `<summary>`, so a click folds and unfolds it, and the heading keeps
+    its count when folded. Tab is the tab switch, so focus doesn't reach a
+    heading by Tab; `z` is the keyboard way: it folds or unfolds the
+    selected row's group, and with nothing selected (folding drops the
+    selection) it unfolds the group last folded with it. A screen
+    reader's browse mode can still activate the summary. All start open
+    except Nothing to do now, which starts folded; those are the defaults
+    the server renders, with or without the script, and they never vary
+    with the request. The browser remembers each group's last state by its
+    fixed id (`owed-needs-you`, `owed-held`, `owed-in-flight`,
+    `owed-not-queued`, `owed-quiet`, `mine-needs-you`, `mine-ready`,
+    `mine-waiting`, `mine-archived`) in `localStorage`
+    (`sanic-review.groups`, a JSON map of id to open, like the tab), and
+    the page keeps the map in memory too, so the live refresh, which swaps
+    the lists in with the defaults, puts each group back as you left it
+    before it paints, even where storage refuses writes. Only a click on a
+    heading is a choice: the script's own opening and closing aren't. What
+    is stored is read as booleans keyed by ids the page rendered, and
+    never reaches HTML, a selector or the server, so folding adds no
+    route and no state-changing request. A reload paints the defaults for
+    a frame before the script applies the remembered ones. Without the
+    script the groups still fold natively, for that page view.
 
     **Held** sits between Needs you and In flight: queued reviews held by
     manual reviews or the `.claude` hold, which won't start until you start
@@ -2410,7 +2433,8 @@ fonttools (run through `uv`, which only this task needs) to
   Revise box, and
   on the index `v` and `d` open the selected row's reviewers and lead
   popovers, which `Esc` closes.
-  `Enter` opens the selected PR, and `j`/`k` skip a folded group.
+  `Enter` opens the selected PR, `j`/`k` skip a folded group, and `z`
+  folds or unfolds the selected row's group.
   Clicking an index row opens its PR, as its title does, unless the click
   is on something of its own (a link, a button or other control, an
   action, or a popover or its opener) or ends a text selection; with Ctrl,

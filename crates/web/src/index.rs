@@ -943,41 +943,77 @@ fn owed_list(
             @if listed.is_empty() { p.dim { "No reviews requested." } }
             @else if !shown.is_empty() { (columns()) }
             @if !need.0.is_empty() {
-                div.group-h.act { "NEEDS YOU · " (count(need.0.len(), need.1)) }
-                @for pr in &need.0 { (owed_row(app, pr, OwedGroup::NeedsYou, overview, &back)) }
+                (group_section(
+                    "owed-needs-you",
+                    true,
+                    &html! { span.group-h.act { "NEEDS YOU · " (count(need.0.len(), need.1)) } },
+                    &html! { @for pr in &need.0 { (owed_row(app, pr, OwedGroup::NeedsYou, overview, &back)) } },
+                ))
             }
             @if !held.0.is_empty() {
-                div.group-h {
-                    "HELD · " (count(held.0.len(), held.1))
-                    span.dim { " — Won't start on its own. Nothing is wrong; start one when you want it." }
-                }
-                @for pr in &held.0 { (owed_row(app, pr, OwedGroup::Held, overview, &back)) }
+                (group_section(
+                    "owed-held",
+                    true,
+                    &html! {
+                        span.group-h {
+                            "HELD · " (count(held.0.len(), held.1))
+                            span.dim { " — Won't start on its own. Nothing is wrong; start one when you want it." }
+                        }
+                    },
+                    &html! { @for pr in &held.0 { (owed_row(app, pr, OwedGroup::Held, overview, &back)) } },
+                ))
             }
             @if !flight.0.is_empty() {
-                div.group-h {
-                    "IN FLIGHT · " (count(flight.0.len(), flight.1))
-                    span.dim { " — nothing to do; it shows up above when drafted" }
-                }
-                @for pr in &flight.0 { (owed_row(app, pr, OwedGroup::InFlight, overview, &back)) }
+                (group_section(
+                    "owed-in-flight",
+                    true,
+                    &html! {
+                        span.group-h {
+                            "IN FLIGHT · " (count(flight.0.len(), flight.1))
+                            span.dim { " — nothing to do; it shows up above when drafted" }
+                        }
+                    },
+                    &html! { @for pr in &flight.0 { (owed_row(app, pr, OwedGroup::InFlight, overview, &back)) } },
+                ))
             }
             @if !unqueued.0.is_empty() {
-                div.group-h {
-                    "NOT QUEUED · " (count(unqueued.0.len(), unqueued.1))
-                    span.dim { " — nothing is queued; r reviews one" }
-                }
-                @for pr in &unqueued.0 { (owed_row(app, pr, OwedGroup::NotQueued, overview, &back)) }
+                (group_section(
+                    "owed-not-queued",
+                    true,
+                    &html! {
+                        span.group-h {
+                            "NOT QUEUED · " (count(unqueued.0.len(), unqueued.1))
+                            span.dim { " — nothing is queued; r reviews one" }
+                        }
+                    },
+                    &html! { @for pr in &unqueued.0 { (owed_row(app, pr, OwedGroup::NotQueued, overview, &back)) } },
+                ))
             }
             @if !quiet.0.is_empty() {
-                details.grp.quiet #owed-quiet {
-                    summary {
-                        div.group-h {
+                (group_section(
+                    "owed-quiet",
+                    false,
+                    &html! {
+                        span.group-h {
                             "NOTHING TO DO NOW · " (count(quiet.0.len(), quiet.1))
                             span.dim { " — skipped, archived, or done; r reviews one anyway" }
                         }
-                    }
-                    @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, &back)) }
-                }
+                    },
+                    &html! { @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, &back)) } },
+                ))
             }
+        }
+    }
+}
+
+/// A group of a list: its heading is the `<summary>`, so a click or the
+/// keyboard folds it. `id` is fixed, never from PR data; the script
+/// remembers each group's state by it. The Quiet group alone is `.quiet`.
+fn group_section(id: &str, open: bool, heading: &Markup, rows: &Markup) -> Markup {
+    html! {
+        details.grp.quiet[id == "owed-quiet"] #(id) open[open] {
+            summary { (heading) }
+            (rows)
         }
     }
 }
@@ -1015,16 +1051,20 @@ fn my_list(
             ))
             @if listed.is_empty() { p.dim { "No open PRs of yours." } }
             @else if !shown.is_empty() { (columns()) }
-            @for (which, heading, act) in [
-                (Some(MyGroup::NeedsYou), "NEEDS YOU", true),
-                (Some(MyGroup::Ready), "READY", false),
-                (Some(MyGroup::WaitingOnReviewers), "WAITING ON REVIEWERS", false),
-                (None, "ARCHIVED", false),
+            @for (which, id, heading, act) in [
+                (Some(MyGroup::NeedsYou), "mine-needs-you", "NEEDS YOU", true),
+                (Some(MyGroup::Ready), "mine-ready", "READY", false),
+                (Some(MyGroup::WaitingOnReviewers), "mine-waiting", "WAITING ON REVIEWERS", false),
+                (None, "mine-archived", "ARCHIVED", false),
             ] {
                 @let (prs, all) = group(which);
                 @if !prs.is_empty() {
-                    div.group-h.act[act] { (heading) " · " (count(prs.len(), all)) }
-                    @for pr in &prs { (my_row(app, pr, overview, &back)) }
+                    (group_section(
+                        id,
+                        true,
+                        &html! { span.group-h.act[act] { (heading) " · " (count(prs.len(), all)) } },
+                        &html! { @for pr in &prs { (my_row(app, pr, overview, &back)) } },
+                    ))
                 }
             }
         }
