@@ -843,18 +843,21 @@ async fn a_suggested_approval_is_checked_only_by_accept_all() {
 
     // Accept all is your act, so it picks the suggestion, Approve too.
     let f = &f;
-    let accept_all = |number: u32, run: i64| async move {
+    let accept_all = |number: u32, run: i64, view: &'static [(&'static str, &'static str)]| async move {
         let reply = f
-            .post(&format!("/pr/org/repo/{number}/runs/{run}/accept-all"), &[])
+            .post(
+                &format!("/pr/org/repo/{number}/runs/{run}/accept-all"),
+                view,
+            )
             .await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
         f.get(location(&reply)).await.body
     };
-    let theirs = accept_all(41, theirs_run).await;
+    let theirs = accept_all(41, theirs_run, &[]).await;
     assert!(radio(&theirs, "APPROVE").contains("checked"), "{theirs}");
     assert!(!radio(&theirs, "COMMENT").contains("checked"), "{theirs}");
     // GitHub won't take an approval of your own PR, so there's none to pick.
-    let yours = accept_all(42, yours_run).await;
+    let yours = accept_all(42, yours_run, &[]).await;
     assert!(radio(&yours, "COMMENT").contains("checked"), "{yours}");
     assert!(!radio(&yours, "APPROVE").contains("checked"), "{yours}");
 
@@ -880,19 +883,7 @@ async fn a_suggested_approval_is_checked_only_by_accept_all() {
     }
 
     // The files view's compact bar follows the same way.
-    let reply = f
-        .post(
-            &format!("/pr/org/repo/43/runs/{files_run}/accept-all"),
-            &[("view", "files")],
-        )
-        .await;
-    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
-    assert!(
-        location(&reply).contains("view=files"),
-        "{}",
-        location(&reply)
-    );
-    let files = f.get(location(&reply)).await.body;
+    let files = accept_all(43, files_run, &[("view", "files")]).await;
     assert!(files.contains(r#"data-view="files""#), "{files}");
     assert!(!files.contains("diff is gone"), "{files}");
     assert!(radio(&files, "APPROVE").contains("checked"), "{files}");
