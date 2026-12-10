@@ -267,6 +267,7 @@ fn key(number: u32) -> PrKey {
 
 fn snapshot(number: u32, author: &str, title: &str) -> PrSnapshot {
     PrSnapshot {
+        stack: None,
         key: key(number),
         title: title.into(),
         body: format!("{title}, in detail."),

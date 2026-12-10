@@ -1189,6 +1189,7 @@ mod tests {
     fn store_with_queued_review() -> (Store, QueuedRun) {
         let mut store = Store::open_in_memory().unwrap();
         let snapshot = PrSnapshot {
+            stack: None,
             key: queued(0).request.key,
             title: "t".into(),
             body: String::new(),
@@ -1415,6 +1416,7 @@ mod tests {
         };
         let mut store = Store::open_in_memory().unwrap();
         let mut snapshot = sanic_core::pr::PrSnapshot {
+            stack: None,
             key: key.clone(),
             title: "t".into(),
             body: String::new(),
@@ -1535,6 +1537,7 @@ mod tests {
         source.request.base_sha.clone_from(&base);
         let mut store = Store::open_in_memory().unwrap();
         let snapshot = sanic_core::pr::PrSnapshot {
+            stack: None,
             key: source.request.key.clone(),
             title: "t".into(),
             body: String::new(),
@@ -1719,6 +1722,7 @@ mod tests {
         request.base_sha.clone_from(&base);
         let mut store = Store::open_in_memory().unwrap();
         let snapshot = sanic_core::pr::PrSnapshot {
+            stack: None,
             key: request.key.clone(),
             title: "t".into(),
             body: String::new(),
@@ -2031,6 +2035,7 @@ mod tests {
         };
         let mut store = Store::open_in_memory().unwrap();
         let snapshot = sanic_core::pr::PrSnapshot {
+            stack: None,
             key: key.clone(),
             title: "t".into(),
             body: String::new(),

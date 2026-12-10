@@ -1581,6 +1581,7 @@ mod tests {
 
     fn pr_snapshot(key: &PrKey) -> PrSnapshot {
         PrSnapshot {
+            stack: None,
             key: key.clone(),
             title: "t".into(),
             body: String::new(),

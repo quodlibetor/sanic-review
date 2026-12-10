@@ -777,6 +777,7 @@ fn snapshot((name, number): (&str, u32), author: &str, title: &str, hours: u32) 
         number,
     };
     PrSnapshot {
+        stack: None,
         url: key.url(),
         title: title.into(),
         body: format!("{title}. It's all in the diff."),

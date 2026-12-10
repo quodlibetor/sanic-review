@@ -868,6 +868,7 @@ mod tests {
 
     fn snapshot() -> PrSnapshot {
         PrSnapshot {
+            stack: None,
             key: key(),
             title: "Add thing".into(),
             body: "Adds the thing.".into(),

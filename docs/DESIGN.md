@@ -510,6 +510,14 @@ against stored state, never from notification payloads.
   missed until pagination lands; the warning is the signal. Changed files
   are paginated in full, and only fetched when a path-scoped entry covers
   the repo.
+- **Stacks.** The PR query also asks which of GitHub's stacks the PR is
+  in: the stack's number, the PR's position (1 nearest the base) and the
+  stack's size, and the first 20 members it lists. A stack's members the
+  token can't see are left out of the list but counted in the size. An
+  error on a PR's `stackEntry` is ignored, logged with the PR's URL, and
+  the PR polls without its stack, so a token or server that can't read the
+  newer field doesn't stop the PR from polling. Errors on any other field
+  fail the fetch as before.
 - **Sequential refreshes.** Both loops queue PR keys, and one task refreshes
   the queue in turn, most urgent first: PRs the reconcile found requesting
   your review, then the rest it found involving you, then PRs only a
@@ -1190,7 +1198,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), how a refresh last found it not open (`closed_as`: merged, closed or gone), matched profile, the head and base branch names and the commit count as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), how a refresh last found it not open (`closed_as`: merged, closed or gone), matched profile, the head and base branch names and the commit count as last polled, and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |

@@ -9,6 +9,7 @@ use sanic_core::{
     },
     repo::RepoName,
     run::Side,
+    stack::{GitHubStack, StackMember, StackPlace},
     state::reactions_wanted,
 };
 use std::num::NonZeroUsize;
@@ -29,6 +30,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       number title body url isDraft state headRefOid baseRefOid updatedAt
       headRefName baseRefName
+      stackEntry { position stack { number entries(first: 20) { totalCount nodes { position pullRequest { number } } } } }
       reviewDecision mergeStateStatus
       commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
       author { login }
@@ -204,6 +206,18 @@ struct GqlError {
     message: String,
     #[serde(rename = "type")]
     kind: Option<String>,
+    /// Where in the response the error is: field names and list indexes.
+    #[serde(default)]
+    path: Vec<serde_json::Value>,
+}
+
+impl GqlError {
+    /// Whether the error is on the field `name`, or beneath it.
+    fn is_under(&self, name: &str) -> bool {
+        self.path
+            .iter()
+            .any(|segment| segment.as_str() == Some(name))
+    }
 }
 
 impl Client {
@@ -472,12 +486,24 @@ impl Client {
                 &what,
             )
             .await?;
-        let not_found = resp
+        // A token or server that can't read the newer stack fields gets
+        // an error there and a null field; the PR still polls without it.
+        let (stack_errors, errors): (Vec<GqlError>, Vec<GqlError>) = resp
             .errors
+            .into_iter()
+            .partition(|e| e.is_under("stackEntry"));
+        if !stack_errors.is_empty() {
+            tracing::warn!(
+                url = %key.url(),
+                "polling without the PR's stack: {}",
+                messages(&stack_errors)
+            );
+        }
+        let not_found = errors
             .iter()
             .all(|e| e.kind.as_deref() == Some("NOT_FOUND"));
-        if !resp.errors.is_empty() && !not_found {
-            return Err(eyre!("GraphQL errors for {what}: {}", messages(&resp.errors)).into());
+        if !errors.is_empty() && !not_found {
+            return Err(eyre!("GraphQL errors for {what}: {}", messages(&errors)).into());
         }
         let Some(raw) = resp
             .data
@@ -717,6 +743,68 @@ impl<T> Connection<T> {
 }
 
 #[derive(Deserialize)]
+struct RawStackEntry {
+    position: u32,
+    stack: Option<RawStack>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawStack {
+    number: u32,
+    entries: RawStackEntries,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawStackEntries {
+    total_count: u32,
+    #[serde(default)]
+    nodes: Option<Vec<Option<RawStackMember>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawStackMember {
+    position: u32,
+    /// Null when the token can't see the PR.
+    pull_request: Option<RawStackPr>,
+}
+
+#[derive(Deserialize)]
+struct RawStackPr {
+    number: u32,
+}
+
+impl RawStackEntry {
+    /// `None` when the PR is in no stack.
+    fn into_stack(self) -> Option<GitHubStack> {
+        let stack = self.stack?;
+        let members = stack
+            .entries
+            .nodes
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| {
+                Some(StackMember {
+                    position: n.position,
+                    number: n.pull_request?.number,
+                })
+            })
+            .collect();
+        Some(GitHubStack {
+            place: StackPlace {
+                number: stack.number,
+                position: self.position,
+                size: stack.entries.total_count,
+            },
+            members,
+        })
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawPr {
     title: String,
@@ -735,6 +823,9 @@ struct RawPr {
     head_ref_name: Option<String>,
     #[serde(default)]
     base_ref_name: Option<String>,
+    // Always asked for; hand-written mocks may omit it.
+    #[serde(default)]
+    stack_entry: Option<RawStackEntry>,
     // Always sent by GitHub; hand-written mocks may omit it.
     #[serde(default)]
     updated_at: Option<String>,
@@ -1134,6 +1225,7 @@ impl RawPr {
             });
         }
         PrSnapshot {
+            stack: self.stack_entry.and_then(RawStackEntry::into_stack),
             title: self.title,
             body: self.body,
             url: self.url,
@@ -1258,6 +1350,63 @@ mod tests {
         );
         let nodes_only = pr(json!({ "commits": { "nodes": [] } }));
         assert_eq!(nodes_only.commits, None);
+    }
+
+    #[test]
+    fn a_stack_entry_maps_to_the_place_and_the_visible_members() {
+        let pr = |extra: serde_json::Value| {
+            let mut raw = json!({
+                "title": "t", "url": "u", "isDraft": false,
+                "headRefOid": "h", "baseRefOid": "b",
+                "reviewRequests": { "nodes": [] },
+                "reviews": { "nodes": [] },
+                "comments": { "nodes": [] },
+                "reviewThreads": { "nodes": [] }
+            });
+            raw.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let raw: RawPr = serde_json::from_value(raw).unwrap();
+            let key = PrKey {
+                repo: RepoName::parse("o/r").unwrap(),
+                number: 7,
+            };
+            raw.into_snapshot(key, "me", None).stack
+        };
+        let stacked = pr(json!({ "stackEntry": {
+            "position": 2,
+            "stack": { "number": 7, "entries": { "totalCount": 3, "nodes": [
+                { "position": 1, "pullRequest": { "number": 5 } },
+                { "position": 2, "pullRequest": { "number": 7 } },
+                { "position": 3, "pullRequest": null },
+                null
+            ] } }
+        } }));
+        assert_eq!(
+            stacked,
+            Some(GitHubStack {
+                place: StackPlace {
+                    number: 7,
+                    position: 2,
+                    size: 3
+                },
+                members: vec![
+                    StackMember {
+                        position: 1,
+                        number: 5
+                    },
+                    StackMember {
+                        position: 2,
+                        number: 7
+                    },
+                ],
+            })
+        );
+
+        let no_stack = pr(json!({ "stackEntry": { "position": 1, "stack": null } }));
+        assert_eq!(no_stack, None);
+        assert_eq!(pr(json!({ "stackEntry": null })), None);
+        assert_eq!(pr(json!({})), None);
     }
 
     #[test]
