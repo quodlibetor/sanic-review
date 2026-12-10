@@ -185,6 +185,7 @@ mod tests {
 
     fn snapshot(author: &str) -> PrSnapshot {
         PrSnapshot {
+            stack: None,
             key: PrKey {
                 repo: RepoName::new("org", "repo"),
                 number: 1,

@@ -9,6 +9,7 @@ pub mod repo;
 pub mod reviewers;
 pub mod run;
 pub mod skip;
+pub mod stack;
 pub mod start;
 pub mod state;
 pub mod trigger;

@@ -191,6 +191,7 @@ mod tests {
     /// A PR nobody asked you to review, quiet since before the window.
     fn quiet(number: u32, author: &str) -> PrSnapshot {
         PrSnapshot {
+            stack: None,
             key: key(number),
             title: format!("PR {number}"),
             body: String::new(),

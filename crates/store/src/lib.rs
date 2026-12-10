@@ -19,6 +19,7 @@ use sanic_core::{
     config::Effort,
     pr::{PrKey, PrSnapshot, is_login},
     run::Side,
+    stack::StackPlace,
     state::{PrState, ReviewFact, StateFacts},
     trigger::{Known, Trigger},
 };
@@ -61,6 +62,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0033_pr_asked_at.sql"),
     include_str!("migrations/0034_pr_refs.sql"),
     include_str!("migrations/0035_pr_pinned.sql"),
+    include_str!("migrations/0037_pr_stack.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -394,6 +396,30 @@ impl Store {
         Ok(reviewers)
     }
 
+    /// The GitHub stack `key` was last polled in, `None` when it wasn't in
+    /// one, isn't tracked, or hasn't been polled since stacks were stored.
+    pub fn stack_place(&self, key: &PrKey) -> Result<Option<StackPlace>> {
+        let place = self
+            .conn
+            .query_row(
+                "SELECT stack_number, stack_position, stack_size FROM prs
+                 WHERE repo = ?1 AND number = ?2",
+                params![key.repo.to_string(), key.number],
+                |row| {
+                    Ok(match (row.get(0)?, row.get(1)?, row.get(2)?) {
+                        (Some(number), Some(position), Some(size)) => Some(StackPlace {
+                            number,
+                            position,
+                            size,
+                        }),
+                        _ => None,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(place.flatten())
+    }
+
     /// Archives or unarchives `key`. Archiving also unpins it and
     /// supersedes every run of the PR that's queued but not started,
     /// whatever its kind: an archived PR is meant to be silent. A running one finishes. `false` if the PR
@@ -584,9 +610,11 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
             "INSERT INTO prs (repo, number, title, url, author, head_sha, base_sha, is_draft,
                               review_requested, reviewer, profile, body, open,
                               github_updated_at, review_decision, merge_state, checks,
-                              asked_at, head_ref, base_ref, commits, first_seen_at, updated_at)
+                              asked_at, head_ref, base_ref, commits,
+                              stack_number, stack_position, stack_size,
+                              first_seen_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, {NOW}, {NOW})
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, {NOW}, {NOW})
              ON CONFLICT (repo, number) DO UPDATE SET
                  title = excluded.title, body = excluded.body, url = excluded.url,
                  author = excluded.author,
@@ -598,6 +626,9 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
                  merge_state = excluded.merge_state, checks = excluded.checks,
                  asked_at = excluded.asked_at, head_ref = excluded.head_ref,
                  base_ref = excluded.base_ref, commits = excluded.commits,
+                 stack_number = excluded.stack_number,
+                 stack_position = excluded.stack_position,
+                 stack_size = excluded.stack_size,
                  updated_at = excluded.updated_at"
         ),
         params![
@@ -620,7 +651,10 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
             snap.asked_at,
             snap.head_ref,
             snap.base_ref,
-            snap.commits
+            snap.commits,
+            snap.stack.as_ref().map(|s| s.place.number),
+            snap.stack.as_ref().map(|s| s.place.position),
+            snap.stack.as_ref().map(|s| s.place.size)
         ],
     )?;
     tx.execute(
@@ -749,12 +783,14 @@ mod tests {
     use sanic_core::{
         pr::{Comment, Placement, Review, ReviewState, Thread},
         repo::RepoName,
+        stack::GitHubStack,
     };
 
     use super::*;
 
     fn snapshot() -> PrSnapshot {
         PrSnapshot {
+            stack: None,
             key: PrKey {
                 repo: RepoName::new("org", "repo"),
                 number: 7,
@@ -1056,6 +1092,32 @@ mod tests {
         store.record(&snap, "me", "default", &[]).unwrap();
         let page = store.pr_page(&snap.key).unwrap().unwrap();
         assert_eq!((page.head_ref, page.commits), (None, None));
+    }
+
+    #[test]
+    fn the_prs_stack_round_trips_and_clears() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = snapshot();
+        assert_eq!(store.stack_place(&snap.key).unwrap(), None);
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert_eq!(store.stack_place(&snap.key).unwrap(), None);
+
+        let place = StackPlace {
+            number: 7,
+            position: 2,
+            size: 3,
+        };
+        snap.stack = Some(GitHubStack {
+            place,
+            members: vec![],
+        });
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert_eq!(store.stack_place(&snap.key).unwrap(), Some(place));
+
+        // A poll where GitHub reports no stack leaves nothing stale behind.
+        snap.stack = None;
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert_eq!(store.stack_place(&snap.key).unwrap(), None);
     }
 
     #[test]

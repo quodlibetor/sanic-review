@@ -709,6 +709,7 @@ pub(crate) mod tests {
 
     pub(crate) fn snapshot(key: &PrKey, author: &str, files: &[&str]) -> PrSnapshot {
         PrSnapshot {
+            stack: None,
             key: key.clone(),
             title: "t".into(),
             body: String::new(),

@@ -2467,6 +2467,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         for (number, updated) in [(1, "2026-09-01T00:00:00Z"), (2, "2026-09-20T00:00:00Z")] {
             let snapshot = sanic_core::pr::PrSnapshot {
+                stack: None,
                 key: pr("org/repo", number),
                 title: "t".into(),
                 body: String::new(),
@@ -2529,6 +2530,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         for (number, author) in [(1, "dependabot"), (2, "alice")] {
             let snapshot = sanic_core::pr::PrSnapshot {
+                stack: None,
                 key: pr("org/repo", number),
                 title: "t".into(),
                 body: String::new(),

@@ -578,6 +578,69 @@ async fn my_orgs_are_lowercased_logins() {
 }
 
 #[tokio::test]
+async fn a_stack_is_read_with_the_pull_request() {
+    let mut pr = fixture("pr.json");
+    pr["data"]["repository"]["pullRequest"]["stackEntry"] = json!({
+        "position": 2,
+        "stack": { "number": 4, "entries": { "totalCount": 2, "nodes": [
+            { "position": 1, "pullRequest": { "number": 6 } },
+            { "position": 2, "pullRequest": { "number": 7 } }
+        ] } }
+    });
+    let server = pr_server_answering(pr).await;
+    let snap = client(&server)
+        .pull_request(&key("org/repo", 7), "me", false)
+        .await
+        .unwrap()
+        .unwrap();
+    let stack = snap.stack.unwrap();
+    assert_eq!(
+        (stack.place.number, stack.place.position, stack.place.size),
+        (4, 2, 2)
+    );
+    assert_eq!(stack.members.len(), 2);
+}
+
+#[tokio::test]
+async fn an_error_on_the_stack_leaves_the_pull_request_without_one() {
+    let mut pr = fixture("pr.json");
+    pr["data"]["repository"]["pullRequest"]["stackEntry"] = Value::Null;
+    pr["errors"] = json!([{
+        "type": "FORBIDDEN",
+        "message": "Resource not accessible",
+        "path": ["repository", "pullRequest", "stackEntry"]
+    }]);
+    let server = pr_server_answering(pr).await;
+    let snap = client(&server)
+        .pull_request(&key("org/repo", 7), "me", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap.stack, None);
+    assert_eq!(snap.title, "Add retries");
+}
+
+#[tokio::test]
+async fn an_error_elsewhere_still_fails_the_pull_request() {
+    let mut pr = fixture("pr.json");
+    pr["errors"] = json!([{
+        "type": "FORBIDDEN",
+        "message": "Resource not accessible",
+        "path": ["repository", "pullRequest", "reviews"]
+    }]);
+    let server = MockServer::start().await;
+    Mock::given(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(pr))
+        .mount(&server)
+        .await;
+    let err = client(&server)
+        .pull_request(&key("org/repo", 7), "me", false)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Resource not accessible"), "{err}");
+}
+
+#[tokio::test]
 async fn closed_pull_requests_are_none() {
     let server = MockServer::start().await;
     let mut pr = fixture("pr.json");

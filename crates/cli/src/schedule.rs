@@ -566,6 +566,7 @@ mod tests {
 
     fn snapshot(author: &str, review_requested: bool) -> PrSnapshot {
         PrSnapshot {
+            stack: None,
             key: key(1),
             title: "t".into(),
             body: String::new(),

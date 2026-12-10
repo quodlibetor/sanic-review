@@ -827,6 +827,7 @@ mod tests {
 
     fn snapshot(number: u32, author: &str) -> PrSnapshot {
         PrSnapshot {
+            stack: None,
             key: PrKey {
                 repo: RepoName::new("org", "repo"),
                 number,

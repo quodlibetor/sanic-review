@@ -4,7 +4,7 @@ use std::fmt;
 
 use color_eyre::eyre::{Result, eyre};
 
-use crate::{repo::RepoName, run::Side};
+use crate::{repo::RepoName, run::Side, stack::GitHubStack};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PrKey {
@@ -194,6 +194,9 @@ pub struct PrSnapshot {
     /// didn't say.
     pub head_ref: Option<String>,
     pub base_ref: Option<String>,
+    /// GitHub's stack this PR is in, `None` when it isn't in one or GitHub
+    /// didn't say.
+    pub stack: Option<GitHubStack>,
     /// How many commits the PR has; `None` if GitHub didn't say.
     pub commits: Option<u32>,
     /// When GitHub last saw activity on the PR, as it writes timestamps.
@@ -522,6 +525,7 @@ mod tests {
 
     fn bare() -> PrSnapshot {
         PrSnapshot {
+            stack: None,
             key: PrKey {
                 repo: RepoName::new("org", "repo"),
                 number: 1,
