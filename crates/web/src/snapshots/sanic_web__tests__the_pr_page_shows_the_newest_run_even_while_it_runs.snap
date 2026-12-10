@@ -16,6 +16,18 @@ expression: "readable(&f, main)"
 </b> since <time>. Its drafts show here once it finishes; reload to see them. <a href="/pr/org/repo/7/runs/3/output">Watch the output</a>
 </span>
 </p>
+<div class="runlog-wrap">
+<div class="runlog-head">
+<b>Agent output</b>
+<span class="chip running">running</span>
+<a href="/pr/org/repo/7/runs/3/output">Open on its own page</a>
+</div>
+<div class="runlog" role="log" aria-live="off" aria-label="Agent output" tabindex="0" data-follow-box>
+<h2 class="session" id="session-1">Session 1</h2>
+<div class="tail live" hx-get="/pr/org/repo/7/runs/3/output/1?at=0" hx-trigger="load" hx-swap="outerHTML">Loading the output… · <a href="/pr/org/repo/7/runs/3/output">open the output page</a>
+</div>
+</div>
+</div>
 <p class="dim">The drafts of run 1, the latest that succeeded, are at <a href="/pr/org/repo/7?run=1">run 1</a>.</p>
 </section>
 <section id="threads">

@@ -1692,6 +1692,22 @@
     });
   }
 
+  // A run log box follows its newest line while it was within a few pixels
+  // of the bottom before a swap, and stays put once you've scrolled up.
+  const BOX_NEAR = 24;
+  const pinned = new Set();
+  document.body.addEventListener("htmx:beforeSwap", function (e) {
+    const target = e.detail.target;
+    const box = target && target.closest ? target.closest("[data-follow-box]") : null;
+    if (box && box.scrollTop + box.clientHeight >= box.scrollHeight - BOX_NEAR) pinned.add(box);
+  });
+  document.body.addEventListener("htmx:afterSwap", function () {
+    pinned.forEach(function (box) {
+      box.scrollTop = box.scrollHeight;
+    });
+    pinned.clear();
+  });
+
   // Desktop notifications when a run finishes, on only if this browser
   // chose them in settings. One tab, the Web Locks holder, polls
   // /runs/ended and shows what the server built; the rest wait their

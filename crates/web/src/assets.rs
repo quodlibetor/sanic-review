@@ -188,6 +188,11 @@ mod tests {
         for bg in ["--code-del", "--code-del-gutter", "--code-target"] {
             check("--code-del-ln", token("--code-del-ln"), bg, 4.5);
         }
+        for name in ["--code-ok", "--code-bad", "--code-held"] {
+            check(name, token(name), "--code-bg", 4.5);
+            check(name, token(name), "--code-none", 4.5);
+        }
+        check("--code-marker", token("--code-marker"), "--code-none", 4.5);
         check("--code-marker", token("--code-marker"), "--code-hunk", 4.5);
         check(
             "--code-marker",

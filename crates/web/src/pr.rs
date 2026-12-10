@@ -871,6 +871,7 @@ fn run_pending(key: &PrKey, run: &ReviewRun, runs: &[ReviewRun]) -> Markup {
     html! {
         section #drafts.runpending {
             p.words { (shape(icon)) span { (body) } }
+            (output::run_log(key, run, matches!(run.status.as_str(), "queued" | "running")))
             @if let Some(done) = latest_succeeded(runs) {
                 p.dim {
                     "The drafts of run " (run_number(runs, done.id)) ", the latest that succeeded, are at "
@@ -956,6 +957,7 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
                                 }
                             }
                         }
+                        (output::run_log(key, r.run, false))
                         (after)
                     }
                     (side.sidebar(Some(r)))

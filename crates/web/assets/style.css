@@ -92,6 +92,9 @@
   --code-hunk: #2a2926;
   --code-hunk-fg: #9a968d;
   --code-none: #181715;
+  --code-ok: #8fc98f;
+  --code-bad: #f0907f;
+  --code-held: #e0b65a;
   --tag-ready-bg: #1d1c1a;
   --tag-ready-fg: #ffffff;
   --tag-ready-line: #1d1c1a;
@@ -4569,22 +4572,22 @@ form.qmove {
   margin: 0.2rem 0;
 }
 
-#output .session {
+:is(#output, .runlog) .session {
   margin: 1.4rem 0 0.4rem;
   font-size: 15px;
   border-bottom: 1px solid var(--line);
 }
 
-#output .ev {
+:is(#output, .runlog) .ev {
   margin: 0.45rem 0;
   min-width: 0;
 }
 
-#output .ev.dim {
+:is(#output, .runlog) .ev.dim {
   font-size: 13px;
 }
 
-#output .ev pre {
+:is(#output, .runlog) .ev pre {
   margin: 0.2rem 0;
   padding: 0.35rem 0.5rem;
   background: var(--raise);
@@ -4593,99 +4596,99 @@ form.qmove {
   overflow: auto;
 }
 
-#output .ev.init {
+:is(#output, .runlog) .ev.init {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-#output .ev.text {
+:is(#output, .runlog) .ev.text {
   border-left: 3px solid var(--line);
   padding-left: 0.7rem;
 }
 
-#output .ev.usertext {
+:is(#output, .runlog) .ev.usertext {
   border-left: 3px solid var(--accent);
   padding-left: 0.7rem;
 }
 
-#output .call > details > summary,
-#output .result > summary {
+:is(#output, .runlog) .call > details > summary,
+:is(#output, .runlog) .result > summary {
   cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-#output .tool {
+:is(#output, .runlog) .tool {
   font-weight: 600;
 }
 
-#output .gist {
+:is(#output, .runlog) .gist {
   color: var(--dim);
   font-weight: normal;
 }
 
-#output .call.skill {
+:is(#output, .runlog) .call.skill {
   border-left: 3px solid var(--drafts);
   padding-left: 0.6rem;
 }
 
-#output .call.subagent {
+:is(#output, .runlog) .call.subagent {
   border-left: 3px solid var(--held);
   padding-left: 0.6rem;
 }
 
-#output .call.answer {
+:is(#output, .runlog) .call.answer {
   border-left: 3px solid var(--ok);
   padding-left: 0.6rem;
 }
 
-#output .result.error {
+:is(#output, .runlog) .result.error {
   border-left: 3px solid var(--bad);
   padding-left: 0.6rem;
 }
 
-#output .sidechain {
+:is(#output, .runlog) .sidechain {
   margin-left: 1.2rem;
   padding-left: 0.7rem;
   border-left: 2px dotted var(--line);
 }
 
-#output .sidechain > .side {
+:is(#output, .runlog) .sidechain > .side {
   font-size: 12px;
   color: var(--dim);
 }
 
-#output .resultbox {
+:is(#output, .runlog) .resultbox {
   border: 1px solid var(--line);
   border-radius: 4px;
   padding: 0.4rem 0.8rem;
   background: var(--raise);
 }
 
-#output .resultbox.bad {
+:is(#output, .runlog) .resultbox.bad {
   border-color: var(--bad);
 }
 
-#output .resultbox h3 {
+:is(#output, .runlog) .resultbox h3 {
   margin: 0.2rem 0;
   font-size: 14px;
 }
 
-#output .resultbox .stats {
+:is(#output, .runlog) .resultbox .stats {
   margin: 0.2rem 0;
   color: var(--dim);
 }
 
-#output .tail {
+:is(#output, .runlog) .tail {
   display: block;
   margin: 0.6rem 0;
   font-size: 13px;
   color: var(--dim);
 }
 
-#output button.tail {
+:is(#output, .runlog) button.tail {
   background: none;
   border: 1px solid var(--line);
   border-radius: 3px;
@@ -4694,7 +4697,70 @@ form.qmove {
   cursor: pointer;
 }
 
-#output .tail.live::before {
+:is(#output, .runlog) .tail.live::before {
   content: "● ";
   color: var(--accent);
+}
+
+/* A run's output as a log on the PR page: a fixed box that follows the
+   newest line. It is a code panel, so the transcript rules above read their
+   palette from the code tokens. The :is() ties with their id selector. */
+.runlog-wrap {
+  margin: var(--space-10) 0;
+}
+
+.runlog-wrap > summary,
+.runlog-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-4) var(--space-9);
+  margin-bottom: var(--space-5);
+}
+
+.runlog-wrap > summary {
+  cursor: pointer;
+}
+
+.runlog-head b,
+.runlog-wrap > summary b {
+  font-weight: 600;
+}
+
+.runlog {
+  --fg: var(--code-fg);
+  --fg-2: var(--code-fg);
+  --dim: var(--code-ln);
+  --line: var(--code-hunk);
+  --raise: var(--code-none);
+  --accent: var(--code-marker);
+  --ok: var(--code-ok);
+  --bad: var(--code-bad);
+  --held: var(--code-held);
+  --drafts: var(--code-fg);
+  height: min(28rem, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-md);
+  background: var(--code-bg);
+  color: var(--code-fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+}
+
+.runlog a {
+  color: var(--code-marker);
+}
+
+:is(#output, .runlog).runlog .session {
+  margin-top: 0;
+}
+
+:is(#output, .runlog).runlog .ev {
+  margin: var(--space-4) 0;
+}
+
+:is(#output, .runlog).runlog .tail {
+  margin: var(--space-5) 0;
 }

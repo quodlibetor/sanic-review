@@ -9637,6 +9637,173 @@ async fn the_pr_page_shows_the_newest_run_even_while_it_runs() {
     assert!(older.contains(r#"id="review-bar""#), "{older}");
 }
 
+/// The run log's box in a page, from its opening tag to the end of its placeholder.
+fn run_log_of(page: &str) -> &str {
+    let start = page.find(r#"<div class="runlog""#).expect("a run log");
+    let end = page[start..].find("</div></div>").expect("its end");
+    &page[start..start + end]
+}
+
+/// The fragment URL the run log's placeholder polls.
+fn run_log_url(page: &str) -> String {
+    let log = run_log_of(page);
+    let at = log.find(r#"hx-get=""#).expect("a placeholder") + 8;
+    log[at..at + log[at..].find('"').unwrap()].to_string()
+}
+
+#[tokio::test]
+async fn run_log_is_front_and_center_for_a_running_run() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    for running in [false, true] {
+        if running {
+            f.store().claim_run(run).unwrap();
+        }
+        let page = f.get("/pr/org/repo/7").await.body;
+        let main = main_column(&page);
+        let section = &main[main
+            .find(r#"<section class="runpending" id="drafts">"#)
+            .unwrap()..];
+        let section = &section[..section.find("</section>").unwrap()];
+        let status = section.find("Watch the output").unwrap();
+        let log = section.find(r#"<div class="runlog""#).expect("a run log");
+        let drafts = section.find("The drafts of run 1").unwrap();
+        assert!(status < log && log < drafts, "{section}");
+        assert!(!section.contains("<details"), "{section}");
+        let log = run_log_of(section);
+        for part in [
+            r#"role="log""#,
+            r#"aria-live="off""#,
+            r#"tabindex="0""#,
+            "data-follow-box",
+            r#"<h2 class="session" id="session-1">Session 1</h2>"#,
+            &format!(r#"hx-get="/pr/org/repo/7/runs/{run}/output/1?at=0""#),
+            r#"hx-trigger="load""#,
+            r#"hx-swap="outerHTML""#,
+            &format!(r#"<a href="/pr/org/repo/7/runs/{run}/output">open the output page</a>"#),
+        ] {
+            assert!(log.contains(part), "{part}: {log}");
+        }
+        assert!(
+            section.contains(&format!(
+                r#"<a href="/pr/org/repo/7/runs/{run}/output">Open on its own page</a>"#
+            )),
+            "{section}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn run_log_is_folded_for_a_finished_run() {
+    let f = fixture(false).await;
+    // A failed newest run: in the panel.
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    f.store().fail_run(run, "boom").unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    let main = main_column(&page);
+    let section = &main[main.find(r#"<section class="runpending""#).unwrap()..];
+    let section = &section[..section.find("</section>").unwrap()];
+    let details = section
+        .find(r#"<details class="runlog-wrap">"#)
+        .expect("a fold");
+    assert!(
+        details < section.find(r#"<div class="runlog""#).unwrap(),
+        "{section}"
+    );
+    let log = run_log_of(section);
+    assert!(log.contains(r#"hx-trigger="intersect once""#), "{log}");
+    assert!(!log.contains(r#"hx-trigger="load""#), "{log}");
+
+    // A succeeded run: on the Review tab, after the drafts, before the threads.
+    let page = f.get(&format!("/pr/org/repo/7?run={}", f.run)).await.body;
+    let main = main_column(&page);
+    let draft = main.rfind(r#"id="draft-"#).expect("drafts");
+    let fold = main
+        .find(r#"<details class="runlog-wrap">"#)
+        .expect("a fold");
+    assert!(draft < fold, "{main}");
+    assert_eq!(main.matches("runlog-wrap").count(), 1, "{main}");
+    assert!(
+        run_log_of(&main[fold..]).contains(r#"hx-trigger="intersect once""#),
+        "{main}"
+    );
+    assert!(
+        !page[..page.find("<details class=\"runlog-wrap\">").unwrap()].contains("class=\"runlog\""),
+        "{page}"
+    );
+
+    // The files view has no room for it.
+    let files = f
+        .get(&format!("/pr/org/repo/7?run={}&view=files", f.run))
+        .await
+        .body;
+    assert!(files.contains(r#"id="views""#), "{files}");
+    assert!(!files.contains("runlog"), "{files}");
+}
+
+#[tokio::test]
+async fn run_log_polls_through_the_existing_fragment() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    let url = run_log_url(&f.get("/pr/org/repo/7").await.body);
+    assert_eq!(url, format!("/pr/org/repo/7/runs/{run}/output/1?at=0"));
+
+    // Before any transcript: the waiting tail, which polls.
+    let waiting = f.get(&url).await.body;
+    assert!(
+        waiting.contains("waiting for the agent to start"),
+        "{waiting}"
+    );
+    assert!(waiting.contains(r#"hx-trigger="every 2s""#), "{waiting}");
+
+    write_transcript(&run_dir(&f, run), None);
+    let live = f.get(&url).await.body;
+    assert!(live.contains("Final answer"), "{live}");
+    assert!(live.contains(r#"hx-trigger="every 2s""#), "{live}");
+    assert!(
+        live.contains(&format!(
+            "/pr/org/repo/7/runs/{run}/output/1?at={}",
+            TRANSCRIPT.len()
+        )),
+        "{live}"
+    );
+
+    finish(&f, run);
+    let done = f.get(&url).await.body;
+    assert!(done.contains("Final answer"), "{done}");
+    assert!(!done.contains("hx-trigger"), "{done}");
+
+    // A queued run polls too, before it has started.
+    let queued = queue_pr7(&f, "newest");
+    let url = run_log_url(&f.get("/pr/org/repo/7").await.body);
+    assert_eq!(url, format!("/pr/org/repo/7/runs/{queued}/output/1?at=0"));
+    let tail = f.get(&url).await.body;
+    assert!(tail.contains(r#"hx-trigger="every 2s""#), "{tail}");
+    assert!(tail.contains("queued"), "{tail}");
+}
+
+#[tokio::test]
+async fn run_log_page_reads_no_transcript() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    std::fs::write(
+        run_dir(&f, run).join("transcript.jsonl"),
+        concat!(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"SENTINEL-7f3a"}]}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<div class="runlog""#), "{page}");
+    assert!(!page.contains("SENTINEL-7f3a"), "{page}");
+    let fragment = f.get(&run_log_url(&page)).await.body;
+    assert!(fragment.contains("SENTINEL-7f3a"), "{fragment}");
+}
+
 #[tokio::test]
 async fn a_failed_newest_run_shows_its_error_and_links_the_drafts_before_it() {
     let f = fixture(false).await;
