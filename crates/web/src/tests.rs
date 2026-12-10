@@ -46,6 +46,8 @@ use wiremock::{
 
 use crate::{App, Context, Control, Dashboard, Sources, Tracked};
 
+mod home_sections;
+
 const HOST: &str = "127.0.0.1:7117";
 
 /// A PR on the fake GitHub, with what its head's `.claude` check found.

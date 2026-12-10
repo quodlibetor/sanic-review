@@ -1098,14 +1098,14 @@
     const option = form.querySelector("select").selectedOptions[0];
     say((option ? option.textContent : "Effort") + " saved; it applies from the next review that starts.");
   });
-  // The groups you've unfolded, by id: the index's refresh swaps in its
-  // lists folded, so they're unfolded again as you left them.
+  // The disclosures you've unfolded, by id: the index's refresh swaps them
+  // in closed, so they're unfolded again as you left them.
   const unfolded = new Set();
   document.addEventListener(
     "toggle",
     function (e) {
       const group = e.target;
-      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.grp[id], details.fmore[id], details.fdd[id], details#fwindow")) return;
+      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.fmore[id], details.fdd[id], details#fwindow")) return;
       if (wide.matches && group.matches("details.fdd")) return;
       if (group.open) unfolded.add(group.id);
       else unfolded.delete(group.id);
@@ -1194,6 +1194,7 @@
   }
   document.body.addEventListener("htmx:afterSwap", function (e) {
     openSections();
+    applyGroups();
     unfolded.forEach(function (id) {
       const group = document.getElementById(id);
       if (group && !(wide.matches && group.matches("details.fdd"))) group.open = true;
@@ -1239,6 +1240,46 @@
     } catch (err) {
       // Private windows may refuse; it's only a convenience.
     }
+  }
+  // The index's groups, folded or open, remembered for this browser by id:
+  // a map of id to open. The in-memory copy is the truth, so the refresh
+  // keeps a fold even where storage refuses writes.
+  const GROUPS_KEY = "sanic-review.groups";
+  const groupState = Object.create(null);
+  // Reads a stored value into the map, keeping only boolean entries.
+  function readGroups(text) {
+    try {
+      const stored = JSON.parse(text);
+      if (!stored || typeof stored !== "object" || Array.isArray(stored)) return;
+      Object.keys(stored).forEach(function (id) {
+        if (typeof stored[id] === "boolean") groupState[id] = stored[id];
+      });
+    } catch (err) {
+      // A garbled value means the server's defaults.
+    }
+  }
+  readGroups(remembered(GROUPS_KEY));
+  function applyGroups() {
+    document.querySelectorAll("details.grp[id]").forEach(function (group) {
+      if (typeof groupState[group.id] === "boolean") group.open = groupState[group.id];
+    });
+  }
+  if (page === "index") {
+    // A click or Enter/Space on the heading is the user's choice; the
+    // script's own opening and closing don't count.
+    document.addEventListener("click", function (e) {
+      if (e.defaultPrevented) return;
+      const heading = e.target.closest && e.target.closest("details.grp[id] > summary");
+      if (!heading) return;
+      groupState[heading.parentElement.id] = !heading.parentElement.open;
+      remember(GROUPS_KEY, JSON.stringify(groupState));
+    });
+    window.addEventListener("storage", function (e) {
+      if (e.key !== GROUPS_KEY) return;
+      readGroups(e.newValue);
+      applyGroups();
+    });
+    applyGroups();
   }
   // The index's tab, the list you move in, remembered the same way; the
   // page's style shows only the list named on <html>, which refreshes keep.

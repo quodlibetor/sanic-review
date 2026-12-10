@@ -247,7 +247,10 @@ expression: "readable(&f, &page.body)"
 <span>REVIEWED BY · WAITING ON</span>
 <span>PR</span>
 </div>
-<div class="group-h act">NEEDS YOU · 2</div>
+<details class="grp" id="owed-needs-you" open>
+<summary>
+<span class="group-h act">NEEDS YOU · 2</span>
+</summary>
 <div class="ib" data-row data-key="org/repo#7" data-href="/pr/org/repo/7" data-review-now="/pr/org/repo/7/review-now" data-ignore="/pr/org/repo/7/ignore" data-chat="/pr/org/repo/7#chat">
 <span class="n">
 <span class="newdot" title="a review you haven't looked at yet">
@@ -362,10 +365,11 @@ and more detail</pre>
 </form>
 </span>
 </div>
+</details>
 <details class="grp quiet" id="owed-quiet">
 <summary>
-<div class="group-h">NOTHING TO DO NOW · 1<span class="dim"> — skipped, archived, or done; r reviews one anyway</span>
-</div>
+<span class="group-h">NOTHING TO DO NOW · 1<span class="dim"> — skipped, archived, or done; r reviews one anyway</span>
+</span>
 </summary>
 <div class="ib" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-review-now="/pr/org/repo/10/review-now" data-ignore="/pr/org/repo/10/ignore">
 <span class="n">
@@ -439,7 +443,10 @@ and more detail</pre>
 <span>REVIEWED BY · WAITING ON</span>
 <span>PR</span>
 </div>
-<div class="group-h">READY · 1</div>
+<details class="grp" id="mine-ready" open>
+<summary>
+<span class="group-h">READY · 1</span>
+</summary>
 <div class="ib" data-row data-key="org/repo#9" data-href="/pr/org/repo/9" data-review-now="/pr/org/repo/9/review-now">
 <span class="n">
 </span>
@@ -487,6 +494,7 @@ and more detail</pre>
 </form>
 </span>
 </div>
+</details>
 </section>
 <p class="help-foot">
 <span class="k">j</span>

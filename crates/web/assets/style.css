@@ -1221,6 +1221,7 @@ details.fmore > summary {
 }
 
 .group-h {
+  display: block;
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--dim);
@@ -1243,6 +1244,11 @@ details.grp > summary {
 
 details.grp > summary::-webkit-details-marker {
   display: none;
+}
+
+details.grp > summary:focus-visible {
+  outline: 2px solid var(--held);
+  outline-offset: 2px;
 }
 
 details.grp > summary .group-h::before {
