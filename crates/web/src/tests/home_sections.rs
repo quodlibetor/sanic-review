@@ -163,3 +163,13 @@ async fn the_refresh_renders_groups_like_the_page() {
     assert!(!page.is_empty());
     assert_eq!(groups(&poll.body), page, "{}", poll.body);
 }
+
+#[tokio::test]
+async fn the_help_lists_the_fold_key() {
+    let f = busy().await;
+    let page = f.get(ALL).await.body;
+    assert!(
+        page.contains("<th><kbd>z</kbd></th><td>on the index: fold or unfold"),
+        "{page}"
+    );
+}

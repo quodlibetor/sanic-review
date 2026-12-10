@@ -572,6 +572,20 @@
         else editDraft(row);
         break;
       }
+      case "z": {
+        if (page !== "index") return;
+        const row = currentRow();
+        const group = row ? row.closest("details.grp[id]") : lastFolded && document.getElementById(lastFolded);
+        if (!group || !group.matches("details.grp[id]") || (!row && group.open)) {
+          say("Select a row first; z folds its group");
+          break;
+        }
+        group.open = !group.open;
+        recordGroup(group, group.open);
+        if (!group.open) lastFolded = group.id;
+        draw(true);
+        break;
+      }
       case "e": {
         const row = page === "pr" && currentRow();
         if (!row || !editDraft(row)) return;
@@ -1259,6 +1273,12 @@
     }
   }
   readGroups(remembered(GROUPS_KEY));
+  // The group `z` last folded, so `z` can unfold it once folding has dropped the selection.
+  let lastFolded = null;
+  function recordGroup(group, open) {
+    groupState[group.id] = open;
+    remember(GROUPS_KEY, JSON.stringify(groupState));
+  }
   function applyGroups() {
     document.querySelectorAll("details.grp[id]").forEach(function (group) {
       if (typeof groupState[group.id] === "boolean") group.open = groupState[group.id];
@@ -1271,8 +1291,9 @@
       if (e.defaultPrevented) return;
       const heading = e.target.closest && e.target.closest("details.grp[id] > summary");
       if (!heading) return;
-      groupState[heading.parentElement.id] = !heading.parentElement.open;
-      remember(GROUPS_KEY, JSON.stringify(groupState));
+      // The click lands before the toggle, so the group's state is still the old one.
+      const group = heading.parentElement;
+      recordGroup(group, !group.open);
     });
     window.addEventListener("storage", function (e) {
       if (e.key !== GROUPS_KEY) return;
