@@ -1,0 +1,102 @@
+---
+source: crates/web/src/tests.rs
+expression: "readable(&f, main)"
+---
+<div class="prmain">
+<section class="runpending" id="drafts">
+<p class="words">
+<svg class="shape spin" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+<circle class="track" cx="8" cy="8" r="6.5">
+</circle>
+<path d="M8 1.5a6.5 6.5 0 0 1 6.5 6.5">
+</path>
+</svg>
+<span>
+<b>Run 2 is <span class="running">running</span>
+</b> since <time>. Its drafts show here once it finishes; reload to see them. <a href="/pr/org/repo/7/runs/3/output">Watch the output</a>
+</span>
+</p>
+<p class="dim">The drafts of run 1, the latest that succeeded, are at <a href="/pr/org/repo/7?run=1">run 1</a>.</p>
+</section>
+<section id="threads">
+<h2>Review threads · <span class="hot">1 waiting on you</span>
+</h2>
+<div class="thread waiting">
+<div class="th">
+<span class="anc">src/lib.rs:2</span>
+<span class="dim" title="Lines of another commit than the one reviewed, so they aren't compared with the drafts'.">on another commit</span>
+<span class="chip dim" title="You started it on GitHub.">yours</span>
+<span class="chip hot" title="Someone's comment here is newer than your last answer.">waiting on you</span>
+<span class="dim">2 comments</span>
+</div>
+<ol class="tl">
+<li class="cm">
+<span class="av av-5" aria-hidden="true">ME</span>
+<div class="cmb">
+<div class="cmh">
+<b>me</b>
+<span class="dim">commented</span>
+<time>
+</div>
+<div class="md">
+<p>hm</p>
+</div>
+</div>
+</li>
+<li class="cm">
+<span class="av av-5" aria-hidden="true">AL</span>
+<div class="cmb">
+<div class="cmh">
+<b>alice</b>
+<span class="stag quiet" title="Opened the PR">Author</span>
+<span class="dim">replied</span>
+<time>
+</div>
+<div class="md">
+<p>hm</p>
+</div>
+</div>
+</li>
+</ol>
+<p class="thread-act">
+<a class="linkbtn" data-dialog href="/pr/org/repo/7/review-now">Agent…</a>
+<span class="dim">drafts an answer you review before it's posted</span>
+</p>
+</div>
+</section>
+<section class="chat" id="chat">
+<h2>Chat with the reviewer <span class="dim">run 1 · paste into a terminal</span>
+</h2>
+<div class="copyrow">
+<pre id="chat-command">$EXE chat 1 --config '/config/sanic review.toml' --data-dir $DATA</pre>
+<button class="btn" type="button" data-copy="#chat-command" aria-describedby="chat-command">Copy</button>
+</div>
+<p class="note">Checks the review's worktree out again and removes it when the chat ends. Read-only, no GitHub token; add <code>--allow-edits</code> to let it edit that copy.</p>
+<details>
+<summary>Run claude yourself instead</summary>
+<ol>
+<li>
+<span>Check out the worktree and print the claude line</span>
+<div class="copyrow">
+<pre id="print-command">$EXE chat --print-command 1 --config '/config/sanic review.toml' --data-dir $DATA</pre>
+<button class="btn" type="button" data-copy="#print-command" aria-describedby="print-command">Copy</button>
+</div>
+</li>
+<li>
+<span>Run it</span>
+<div class="copyrow">
+<pre id="claude-command">cd $DATA/worktrees/1 &amp;&amp; env -u GITHUB_TOKEN -u GH_TOKEN -u GITHUB_ENTERPRISE_TOKEN -u GH_ENTERPRISE_TOKEN '/opt/my claude' --resume sess-7 --restricted --strict-mcp-config --tools Read,Grep,Glob,Agent,Skill --allowedTools Read,Grep,Glob,Agent,Skill --append-system-prompt 'You are in a chat, resumed from a sanic-review review session, with the reviewer who triages your drafts. Do not post to GitHub, run `gh` or reach the network. Your drafts are edited, accepted and posted from the sanic-review dashboard, not from here: to change one, say what you would change, and the reviewer makes it there or asks you to revise it. The comments by the reviewer that you were shown, those posted from an earlier draft of the review included, are points the reviewer made, some first drafted by you: never agree with them or credit them as if someone else had made them.' --add-dir $DATA/runs/1 --add-dir /skills/review</pre>
+<button class="btn" type="button" data-copy="#claude-command" aria-describedby="claude-command">Copy</button>
+</div>
+</li>
+<li>
+<span>Remove the worktree afterwards</span>
+<div class="copyrow">
+<pre id="cleanup-command">$EXE chat --cleanup 1 --config '/config/sanic review.toml' --data-dir $DATA</pre>
+<button class="btn" type="button" data-copy="#cleanup-command" aria-describedby="cleanup-command">Copy</button>
+</div>
+</li>
+</ol>
+</details>
+</section>
+</div>

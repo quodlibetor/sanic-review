@@ -19,10 +19,10 @@ use sanic_core::{
 
 use crate::Store;
 
-/// The run whose drafts a PR's page shows, and so the one whose drafts the
-/// lists and counts count: the PR's latest review or regeneration that
-/// succeeded, as [`Store::review_runs`] orders them. `repo` and `number`
-/// are SQL for the PR's columns. A regeneration copies drafts it keeps, and
+/// The run whose drafts the lists and counts count, and you're deciding on:
+/// the PR's latest review or regeneration that succeeded, as
+/// [`Store::review_runs`] orders them. `repo` and `number` are SQL for the
+/// PR's columns. A regeneration copies drafts it keeps, and
 /// a review with no update the drafts of the run it resumed, so counting
 /// every run's would count them again.
 pub(crate) fn current_run(repo: &str, number: &str) -> String {
@@ -245,7 +245,7 @@ pub struct RowFacts {
     /// The latest run of any kind, as [`OwedReview::latest_run`] picks it.
     pub latest_run: Option<RunTimes>,
     /// The drafts of the latest review or regeneration that succeeded,
-    /// whose drafts the PR page shows.
+    /// which are the ones you're deciding on.
     pub decided: Option<Decided>,
 }
 

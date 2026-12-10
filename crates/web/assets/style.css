@@ -2577,6 +2577,19 @@ main:has(> .prh) {
   color: var(--held);
 }
 
+.runpending .words {
+  display: flex;
+  align-items: center;
+  gap: var(--space-9);
+  font-size: var(--text-lg);
+}
+
+.runpending .shape {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .shape.spin {
     animation: spin 1s linear infinite;

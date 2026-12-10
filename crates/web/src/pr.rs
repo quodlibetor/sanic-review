@@ -42,7 +42,7 @@ use crate::{
 
 #[derive(Debug, Deserialize)]
 pub struct PageQuery {
-    /// The run whose drafts to show; the latest that succeeded by default.
+    /// The run to show; the newest, whatever its status, by default.
     run: Option<i64>,
     /// `files` for the files view; see [`View`].
     view: Option<String>,
@@ -116,7 +116,7 @@ pub async fn page(
     };
     let content = html! {
         (pr_header(&app, &header))
-        @if let Some(run) = &shown {
+        @if let Some(run) = shown.as_ref().filter(|run| run.status == "succeeded") {
             (review(&Review {
                 app: &app,
                 pr: &pr,
@@ -135,7 +135,9 @@ pub async fn page(
         } @else {
             div.prcols {
                 div.prmain {
-                    @if runs.is_empty() {
+                    @if let Some(run) = &shown {
+                        (run_pending(&pr.key, run, &runs))
+                    } @else if runs.is_empty() {
                         p.dim { "No reviews yet." }
                     } @else {
                         p.dim { "No review has finished yet, so there are no drafts." }
@@ -201,7 +203,7 @@ fn load(
     let runs = store.review_runs(key)?;
     let shown = match query.run {
         Some(id) => runs.iter().find(|run| run.id == id),
-        None => runs.iter().find(|run| run.status == "succeeded"),
+        None => runs.first(),
     }
     .cloned();
     let drafts = match &shown {
@@ -819,6 +821,65 @@ struct Review<'a> {
     drift: Option<&'a Drift<'a>>,
     /// Whether the page follows an Accept all that took drafts of this run.
     accepted_all: bool,
+}
+
+/// The newest of `runs`, which are newest first, that succeeded: the one
+/// whose drafts there are to decide on.
+fn latest_succeeded(runs: &[ReviewRun]) -> Option<&ReviewRun> {
+    runs.iter().find(|run| run.status == "succeeded")
+}
+
+/// Where the drafts would be, for a run that hasn't succeeded and so has
+/// none: its status, a way to its output, and the way to the drafts of the
+/// latest run that did succeed.
+fn run_pending(key: &PrKey, run: &ReviewRun, runs: &[ReviewRun]) -> Markup {
+    let n = run_number(runs, run.id);
+    let output = |words: &'static str| html! { a href=(output::href(key, run.id)) { (words) } };
+    let (icon, body) = match run.status.as_str() {
+        "queued" => (
+            Shape::Ring,
+            html! {
+                b { "Run " (n) " is " span.(run_class(&run.status)) { "queued" } "." }
+                " Its drafts show here once it has run. " (output("Watch the output"))
+            },
+        ),
+        "running" => (
+            Shape::Spinner,
+            html! {
+                b { "Run " (n) " is " span.(run_class(&run.status)) { "running" } }
+                @if let Some(at) = &run.started_at { " since " (when(at)) }
+                ". Its drafts show here once it finishes; reload to see them. "
+                (output("Watch the output"))
+            },
+        ),
+        status => (
+            if matches!(status, "failed" | "crashed") {
+                Shape::Cross
+            } else {
+                Shape::Dash
+            },
+            html! {
+                b { "Run " (n) " " span.(run_class(status)) { (status) } "," }
+                " so it has no drafts."
+                @if matches!(status, "failed" | "crashed") {
+                    @if let Some(error) = &run.error { " " (first_line(error)) }
+                }
+                " " (output("Output"))
+            },
+        ),
+    };
+    html! {
+        section #drafts.runpending {
+            p.words { (shape(icon)) span { (body) } }
+            @if let Some(done) = latest_succeeded(runs) {
+                p.dim {
+                    "The drafts of run " (run_number(runs, done.id)) ", the latest that succeeded, are at "
+                    a href={ (pr_href(key)) "?run=" (done.id) } { "run " (run_number(runs, done.id)) }
+                    "."
+                }
+            }
+        }
+    }
 }
 
 /// What the page's sidebar draws from, besides the review itself.
@@ -2098,21 +2159,28 @@ fn back_to(key: &PrKey, run: i64, form: &AcceptAllForm, result: &str) -> Respons
 }
 
 /// The PR `path` names, if it has that run.
-fn run_of(app: &App, path: &submit::RunPath) -> Result<PrKey, Error> {
+fn run_of(app: &App, path: &submit::RunPath) -> Result<(PrKey, ReviewRun), Error> {
     let key = path.pr().key()?;
-    let known = app
+    let run = app
         .store()
         .review_runs(&key)
         .map_err(Error::pr(&key))?
-        .iter()
-        .any(|run| run.id == path.run);
-    if known {
+        .into_iter()
+        .find(|run| run.id == path.run);
+    run.map(|run| (key.clone(), run))
+        .ok_or_else(|| Error::NotFound(format!("{} has no run {}", key.url(), path.run)))
+}
+
+/// As [`run_of`], for a run whose drafts there are to act on: one that
+/// succeeded.
+fn drafted_run_of(app: &App, path: &submit::RunPath) -> Result<PrKey, Error> {
+    let (key, run) = run_of(app, path)?;
+    if run.status == "succeeded" {
         Ok(key)
     } else {
-        Err(Error::NotFound(format!(
-            "{} has no run {}",
-            key.url(),
-            path.run
+        Err(Error::Refused(format!(
+            "run {} is {}, so it has no drafts to accept",
+            path.run, run.status
         )))
     }
 }
@@ -2125,7 +2193,7 @@ pub async fn accept_all(
     Path(path): Path<submit::RunPath>,
     Form(form): Form<AcceptAllForm>,
 ) -> Result<Response, Error> {
-    let key = run_of(&app, &path)?;
+    let key = drafted_run_of(&app, &path)?;
     // As a status change is: not while a submit is reading the drafts.
     let _posting = app.posting.lock().await;
     let ids = app
@@ -2155,7 +2223,7 @@ pub async fn undo_accept_all(
     Path(path): Path<submit::RunPath>,
     Form(form): Form<UndoAcceptAllForm>,
 ) -> Result<Response, Error> {
-    let key = run_of(&app, &path)?;
+    let key = drafted_run_of(&app, &path)?;
     let ids = parse_ids(&form.ids)?;
     let _posting = app.posting.lock().await;
     let undone = app

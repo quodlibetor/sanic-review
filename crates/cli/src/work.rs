@@ -804,8 +804,8 @@ impl Worker {
         if run.revision.is_some() || !matches!(run.request.trigger, ReviewTrigger::Push { .. }) {
             return Ok(None);
         }
-        // The run whose drafts the PR's page shows, so the drafts it's told
-        // of, and carries with no update, are those you've been deciding on.
+        // The latest review or regeneration that succeeded, whose drafts you've
+        // been deciding on, so those are the drafts it's told of and carries.
         let Some(session) = self.store().current_session_run(&run.request.key)? else {
             return Ok(None);
         };
