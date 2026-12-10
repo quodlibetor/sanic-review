@@ -1125,8 +1125,10 @@ included (see Prompt assembly).
 
 The agent may suggest `approve`. The dashboard labels Approve as its
 suggestion, except on your own PR, which GitHub won't let you approve,
-but never preselects it: picking Approve stays your own act (see
-Security).
+but never preselects it on an ordinary load: picking Approve stays your
+own act (see Security). Clicking Accept all is such an act, so the page it
+returns to checks the suggestion, Approve included, when it accepted drafts
+of that run.
 
 `summary_note`, and each comment's `note`, are the agent's private notes to
 you, which are never posted: why it matters, how confident it is, what it
@@ -2054,9 +2056,11 @@ fonttools (run through `uv`, which only this task needs) to
   that never posts more than it suggested, where a reply or a 👍 would be
   a choice made for you, and a 👍 would throw its text away. The preview
   lists every inline comment, so you see where each goes before anything
-  is posted. It posts nothing and doesn't touch Submit: its preview,
-  confirm and approval pick are as they were; it only moves drafts into
-  the set the preview would show. It's one POST,
+  is posted. It posts nothing: its preview, confirm and approval pick
+  are as they were; it moves drafts into the set the preview would show.
+  The page it returns to checks the agent's suggested verdict, Approve
+  included, as long as the `accepted=` ids name drafts of that run; your
+  own PR has no Approve to suggest, so Comment stays checked. It's one POST,
   `/pr/{owner}/{name}/{number}/runs/{run}/accept-all`, under the same lock
   as a status change, so it can't interleave with a submit; the run must
   be one of that PR's. Its answer, for a form post and htmx alike, is a
@@ -2270,7 +2274,8 @@ fonttools (run through `uv`, which only this task needs) to
   the TUI does, unless it's already there; the config reload picks it up.
 - **Submit.** You pick the verdict: comment, request changes or approve.
   The agent's suggestion is preselected, except approve, which is only
-  labelled. An approval has to be picked on the PR page's verdict form
+  labelled on an ordinary load and is checked on the page Accept all
+  returns to. An approval has to be picked on the PR page's verdict form
   (see Security), so Approve in a URL alone is refused; the preview's
   button then reads "Approve this PR", or "Approve this PR with the above
   comments" when there are any. The preview shows the review as it'll read, rendered as
@@ -2994,11 +2999,11 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   and the post refuses a direct one if a hold has appeared since (see
   Review now). Writes to GitHub and the approval pick are untouched: their
   cards are never marked.
-- An approval is picked, never taken from a URL or preselected, even
-  when the agent suggests it. The PR page's verdict form is a post,
-  behind the token and origin checks, and sent with Approve it gets a
-  random pick id, kept in memory with the run and a short expiry, which
-  the preview URL and its confirm form carry. The
+- An approval is picked, never taken from a URL or preselected on an
+  ordinary load, even when the agent suggests it. The PR page's verdict
+  form is a post, behind the token and origin checks, and sent with
+  Approve it gets a random pick id, kept in memory with the run and a
+  short expiry, which the preview URL and its confirm form carry. The
   preview records the payload it shows under the pick, and the confirm
   uses the pick up, posting only that payload from that run. So a preview
   URL from history, or a second `y`, can't post an approval again: an
@@ -3008,8 +3013,13 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   checks. They write only the store: neither reaches the GitHub client, so
   neither posts anything, and Submit's preview, confirm and approval pick
   are unchanged. The `accepted=` and `unaccepted=` parameters of the page
-  they redirect to only change the words it shows and whether it offers
-  Undo. The security model itself is unchanged.
+  they redirect to only change the words it shows, whether it offers Undo,
+  and, when `accepted=` names drafts of the shown run, that the verdict
+  form's default is the suggestion, Approve included. A link with such ids
+  (in text the dashboard renders, or a reloaded redirect) therefore checks
+  Approve without a click on Accept all. The risk is accepted: only the
+  default radio moves, and Approve still takes the form post, the preview's
+  "Approve this PR" button and the confirm, under a pick.
 - Responses forbid framing, so another page can't trick you into clicking
   Confirm, and the CSP allows only the dashboard's own scripts, styles and
   font. It lets

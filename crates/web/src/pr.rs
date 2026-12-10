@@ -127,6 +127,10 @@ pub async fn page(
                 views: &views,
                 revise: &revise,
                 drift: drift.as_ref(),
+                accepted_all: views
+                    .accept
+                    .as_ref()
+                    .is_some_and(|note| note.accepted_any(&drafts)),
             }, &side, &after))
         } @else {
             div.prcols {
@@ -813,6 +817,8 @@ struct Review<'a> {
     views: &'a Views,
     revise: &'a Revise,
     drift: Option<&'a Drift<'a>>,
+    /// Whether the page follows an Accept all that took drafts of this run.
+    accepted_all: bool,
 }
 
 /// What the page's sidebar draws from, besides the review itself.
@@ -939,9 +945,13 @@ fn comments_heading(drafts: &[DraftRow]) -> Markup {
     }
 }
 
-/// The verdict the agent suggested for `run`, as GitHub names it, and the
-/// one the form starts on.
-fn verdicts(run: &ReviewRun, own_pr: bool) -> (Option<&'static str>, &'static str) {
+/// The verdict the agent suggested for `run`, as GitHub names it, and the one the
+/// form starts on: the suggestion, Approve only when `accepted_all`.
+fn verdicts(
+    run: &ReviewRun,
+    own_pr: bool,
+    accepted_all: bool,
+) -> (Option<&'static str>, &'static str) {
     let suggested = match run.suggested_verdict.as_deref() {
         Some("comment") => Some("COMMENT"),
         Some("request_changes") => Some("REQUEST_CHANGES"),
@@ -949,8 +959,10 @@ fn verdicts(run: &ReviewRun, own_pr: bool) -> (Option<&'static str>, &'static st
         Some("approve") if !own_pr => Some("APPROVE"),
         _ => None,
     };
-    // Approve is only labelled, never checked: picking it stays your own act.
-    let preselect = suggested.filter(|&s| s != "APPROVE").unwrap_or("COMMENT");
+    // Approve is only labelled on load; Accept all is the user's act, so it may check it.
+    let preselect = suggested
+        .filter(|&s| accepted_all || s != "APPROVE")
+        .unwrap_or("COMMENT");
     (suggested, preselect)
 }
 
@@ -984,7 +996,7 @@ fn progress(accepted: usize, rejected: usize, total: usize, label: &str) -> Mark
 /// posted until the preview is confirmed. `compact` is the one-line bar
 /// the files view keeps above its diff.
 fn review_form(r: &Review<'_>, compact: bool) -> Markup {
-    let (suggested, preselect) = verdicts(r.run, r.existing.own_pr);
+    let (suggested, preselect) = verdicts(r.run, r.existing.own_pr, r.accepted_all);
     let preview = format!("{}/runs/{}/preview", pr_href(&r.pr.key), r.run.id);
     let count = |status: &str| r.drafts.iter().filter(|d| d.status == status).count();
     let total = r.drafts.len();
@@ -1247,6 +1259,17 @@ impl AcceptNote {
         }
     }
 
+    /// The drafts of `drafts` that an Accept all named, as the run's own only:
+    /// a made-up URL can't claim another run's.
+    fn named<'d>(ids: &[i64], drafts: &'d [DraftRow]) -> Vec<&'d DraftRow> {
+        drafts.iter().filter(|d| ids.contains(&d.id)).collect()
+    }
+
+    /// Whether this is an Accept all that took at least one of `drafts`.
+    fn accepted_any(&self, drafts: &[DraftRow]) -> bool {
+        matches!(self, Self::Accepted(ids) if !Self::named(ids, drafts).is_empty())
+    }
+
     fn line(
         &self,
         app: &App,
@@ -1265,8 +1288,7 @@ impl AcceptNote {
                 Vec::new(),
             ),
             Self::Accepted(ids) => {
-                // Only the run's own: a made-up URL can't claim another's.
-                let mine: Vec<_> = drafts.iter().filter(|d| ids.contains(&d.id)).collect();
+                let mine = Self::named(ids, drafts);
                 let said = if mine.is_empty() {
                     String::from("Nothing to accept.")
                 } else {
