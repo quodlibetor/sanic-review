@@ -1697,20 +1697,24 @@ async fn the_top_bar_counts_the_pending_drafts_the_lists_show() {
     f.post("/window", &[("window", "all")]).await;
     assert_eq!(pending_in_top_bar(&f, "/").await, "3");
     // Archived, it's counted only where archived PRs are shown.
-    f.dashboard.app.store().set_archived(&key(7), true).unwrap();
+    f.dashboard
+        .app
+        .store()
+        .set_archived(&key(7), true, "me")
+        .unwrap();
     assert_eq!(pending_in_top_bar(&f, "/").await, "0");
     assert_eq!(pending_in_top_bar(&f, "/?archived=true").await, "3");
     assert_eq!(pending_in_top_bar(&f, "/pr/org/repo/8").await, "0");
     f.dashboard
         .app
         .store()
-        .set_archived(&key(7), false)
+        .set_archived(&key(7), false, "me")
         .unwrap();
     // Closed, it's off the lists, and out of the count.
     f.dashboard
         .app
         .store()
-        .mark_closed(&key(7), sanic_core::pr::ClosedAs::Closed)
+        .mark_closed(&key(7), sanic_core::pr::ClosedAs::Closed, "me")
         .unwrap();
     assert_eq!(pending_in_top_bar(&f, "/?archived=true").await, "0");
 }
@@ -3127,7 +3131,7 @@ async fn an_archived_cleared_request_stays_nothing_to_do() {
     {
         let mut store = f.dashboard.app.store();
         store.record(&snap, "me", "default", &[]).unwrap();
-        store.set_archived(&snap.key, true).unwrap();
+        store.set_archived(&snap.key, true, "me").unwrap();
     }
     let index = f.get("/?archived=true").await.body;
     assert_eq!(group_of(&index, "Archived"), "NOTHING TO DO NOW");
@@ -10345,7 +10349,7 @@ async fn status_tag_says_what_is_done_and_why_it_is_skipped() {
     reviewed_pr(&f, &posted, &["posted", "rejected"]);
     let archived = snapshot(66, "dave", "Archived one");
     f.store().record(&archived, "me", "default", &[]).unwrap();
-    f.store().set_archived(&archived.key, true).unwrap();
+    f.store().set_archived(&archived.key, true, "me").unwrap();
     // A title with markup in the pattern is escaped.
     let text = "[review_requests]\nskip_titles = [\"Bump <*\"]\n\
                 [profile.default]\nrepos = [{ github = \"org\" }]\n";

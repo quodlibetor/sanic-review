@@ -488,7 +488,7 @@ impl<G: GithubApi> Poller<G> {
             closed_as = how.as_str(),
             "not open or not visible; skipping"
         );
-        self.store.mark_closed(key, how)?;
+        self.store.mark_closed(key, how, &self.me)?;
         self.store
             .remember_closed(key, &rfc3339(self.clock.now()))?;
         Ok(None)
@@ -582,6 +582,7 @@ pub(crate) mod tests {
     };
 
     use color_eyre::eyre::{Result, eyre};
+    use sanic_core::label::LabelName;
     use sanic_core::{
         clock::WindowChoice,
         config::{CheckoutResolver, Vcs},
@@ -1357,6 +1358,60 @@ pub(crate) mod tests {
         poller.set_config(config);
         assert!(poller.refresh(&pr).await.unwrap().is_none());
         assert!(poller.store().pinned_prs().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn label_quiet_member_is_recorded_and_its_merge_closes_the_group() {
+        let (member, stranger) = (key("org/other", 7), key("org/other", 8));
+        let github = FakeGithub::default();
+        for pr in [&member, &stranger] {
+            github.prs.borrow_mut().insert(pr.clone(), quiet_pr(pr));
+        }
+        let mut poller = poller(github);
+        // As intake leaves a pasted PR: stored, in a group, polled whatever its age.
+        let label = {
+            let store = poller.store_mut();
+            let (label, _) = store
+                .create_or_reuse_label(&LabelName::parse("paste").unwrap(), None, "me")
+                .unwrap();
+            store
+                .record_labelled(&quiet_pr(&member), None, "me", "default", &[], &[label])
+                .unwrap();
+            label
+        };
+        assert!(poller.store().is_pinned(&member).unwrap());
+
+        // A push to the quiet member is recorded; a quiet stranger is skipped.
+        let mut pushed = quiet_pr(&member);
+        pushed.head_sha = "h2".into();
+        poller
+            .github()
+            .prs
+            .borrow_mut()
+            .insert(member.clone(), pushed);
+        assert!(poller.refresh(&member).await.unwrap().is_some());
+        assert!(poller.refresh(&stranger).await.unwrap().is_none());
+        assert_eq!(
+            poller.store().known(&member).unwrap().unwrap().head_sha,
+            "h2"
+        );
+        assert!(poller.store().known(&stranger).unwrap().is_none());
+
+        // Its merge is seen and recorded, and the group, now settled, closes.
+        poller
+            .github()
+            .closed
+            .borrow_mut()
+            .insert(member.clone(), true);
+        assert!(poller.refresh(&member).await.unwrap().is_none());
+        assert_eq!(
+            poller.store().closed_as(&member).unwrap(),
+            Some(ClosedAs::Merged)
+        );
+        assert!(poller.store().pinned_prs().unwrap().is_empty());
+        let group = poller.store().label(label).unwrap().unwrap();
+        assert!(!group.is_open());
+        assert_eq!(group.closed_why, Some(sanic_store::ClosedWhy::Done));
     }
 
     #[tokio::test]

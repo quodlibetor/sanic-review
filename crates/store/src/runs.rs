@@ -15,7 +15,7 @@ use sanic_core::{
     },
 };
 
-use crate::{NOW, Posted, Store, hold::claude_held, posted::same_body};
+use crate::{NOW, Posted, Store, hold::claude_held, labels::in_open_label, posted::same_body};
 
 const REVIEW: &str = RunKind::Review.as_str();
 
@@ -231,13 +231,15 @@ impl std::fmt::Display for Stale {
 }
 
 /// [`Stale`]'s code for the `prs` row `p` when the user is `?1`, or NULL.
-/// An empty COMMENTED review is how a thread reply is stored, so it doesn't
-/// count as reviewing.
-const STALE: &str = "CASE
+/// A member of an open label counts as asked to review. An empty COMMENTED
+/// review is how a thread reply is stored, so it doesn't count as reviewing.
+fn stale() -> String {
+    format!(
+        "CASE
     WHEN EXISTS (SELECT 1 FROM closed_prs c WHERE c.repo = p.repo AND c.number = p.number)
         THEN 'closed'
     WHEN lower(p.author) = lower(?1) THEN 'mine'
-    WHEN NOT p.reviewer THEN 'not_reviewer'
+    WHEN NOT (p.reviewer OR {member}) THEN 'not_reviewer'
     WHEN EXISTS (
         SELECT 1 FROM reviews v
         WHERE v.repo = p.repo AND v.number = p.number AND v.commit_sha = p.head_sha
@@ -245,7 +247,10 @@ const STALE: &str = "CASE
               AND (v.state IN ('APPROVED', 'CHANGES_REQUESTED')
                    OR (v.state = 'COMMENTED' AND trim(v.body, ' ' || char(9, 10, 13)) != ''))
     ) THEN 'reviewed'
-END";
+END",
+        member = in_open_label("p.repo", "p.number")
+    )
+}
 
 /// A run whose agent session can be resumed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1397,7 +1402,7 @@ impl Store {
     /// `pick` picks by the profile and author it was queued under, as
     /// [`Store::supersede_stale_reviews`] leaves by-hand ones alone. Also
     /// left alone are those of PRs you've started a review of by hand
-    /// ([`Store::started_by_hand`]). Returns the runs it superseded.
+    /// ([`Store::started_by_hand`]) and of members of an open label. Returns the runs it superseded.
     pub fn supersede_automatic_reviews(
         &mut self,
         pick: impl Fn(&QueuedRun) -> bool,
@@ -1415,7 +1420,9 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM runs h
                                        WHERE h.repo = runs.repo AND h.number = runs.number
                                              AND h.kind = ?1 AND h.hand_started)
-                 ORDER BY queue_pos, id"
+                       AND NOT {member}
+                 ORDER BY queue_pos, id",
+                member = in_open_label("runs.repo", "runs.number")
             ))?;
             stmt.query_map([REVIEW], queued_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?
@@ -1455,12 +1462,13 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let stale: Vec<(i64, String, u32, String)> = {
             let mut stmt = tx.prepare_cached(&format!(
-                "SELECT r.id, r.repo, r.number, {STALE} AS why
+                "SELECT r.id, r.repo, r.number, {stale} AS why
                  FROM runs r JOIN prs p ON p.repo = r.repo AND p.number = r.number
                  WHERE r.status = 'queued' AND r.kind = ?2 AND NOT r.by_hand
                        AND (?3 IS NULL OR (r.repo = ?3 AND r.number = ?4))
                        AND why IS NOT NULL
-                 ORDER BY r.repo, r.number, r.id"
+                 ORDER BY r.repo, r.number, r.id",
+                stale = stale()
             ))?;
             stmt.query_map(params![me, REVIEW, repo, number], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -1498,7 +1506,8 @@ impl Store {
             &format!(
                 "SELECT count(*) FROM runs r JOIN prs p ON p.repo = r.repo AND p.number = r.number
                  WHERE r.status = 'queued' AND r.kind = ?2 AND NOT r.by_hand
-                       AND ({STALE}) IS NOT NULL"
+                       AND ({stale}) IS NOT NULL",
+                stale = stale()
             ),
             params![me, REVIEW],
             |row| row.get(0),
@@ -1510,7 +1519,10 @@ impl Store {
         let code: Option<Option<String>> = self
             .conn
             .query_row(
-                &format!("SELECT {STALE} FROM prs p WHERE p.repo = ?2 AND p.number = ?3"),
+                &format!(
+                    "SELECT {} FROM prs p WHERE p.repo = ?2 AND p.number = ?3",
+                    stale()
+                ),
                 params![me, key.repo.to_string(), key.number],
                 |row| row.get(0),
             )
@@ -3802,11 +3814,15 @@ mod tests {
             .remember_closed(&closed.request.key, "2026-09-01T00:00:00Z")
             .unwrap();
         store
-            .mark_closed(&closed.request.key, sanic_core::pr::ClosedAs::Closed)
+            .mark_closed(&closed.request.key, sanic_core::pr::ClosedAs::Closed, "me")
             .unwrap();
         // Not open either, but never remembered in `closed_prs`.
         store
-            .mark_closed(&out_of_window.request.key, sanic_core::pr::ClosedAs::Closed)
+            .mark_closed(
+                &out_of_window.request.key,
+                sanic_core::pr::ClosedAs::Closed,
+                "me",
+            )
             .unwrap();
         let mut snap = snapshot();
         snap.key = withdrawn.request.key.clone();

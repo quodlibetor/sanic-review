@@ -2,7 +2,10 @@
 //! UI.
 
 use color_eyre::eyre::Result;
-use rusqlite::{OptionalExtension, Row, params, types::Type};
+use rusqlite::{
+    OptionalExtension, Row, params, params_from_iter,
+    types::{Type, Value},
+};
 use sanic_core::{
     hold::ClaudeHold,
     manual::ManualReviews,
@@ -17,7 +20,10 @@ use sanic_core::{
     state::{Awaiting, Merge, PrState, awaiting},
 };
 
-use crate::Store;
+use crate::{
+    Store,
+    labels::{PINNED, in_open_label},
+};
 
 /// The run whose drafts a PR's page shows, and so the one whose drafts the
 /// lists and counts count: the PR's latest review or regeneration that
@@ -37,18 +43,64 @@ pub(crate) fn current_run(repo: &str, number: &str) -> String {
 }
 
 /// The PRs of the reviews-you-owe list, as SQL over a `prs` row `p`: open
-/// PRs by others you review or pinned, which GitHub saw activity on since
-/// `?2`, if it's set, or has no timestamp stored for; a pinned one is
-/// listed whatever the window. `?1` is you; `lower()` on both sides is
-/// `is_login`'s rule.
-const OWED: &str = "p.open AND (p.reviewer OR p.pinned_at IS NOT NULL)
-    AND lower(p.author) != lower(?1)
-    AND (?2 IS NULL OR p.pinned_at IS NOT NULL OR p.github_updated_at IS NULL
-         OR p.github_updated_at >= ?2)";
+/// PRs by others you review or that are pinned (by URL or by a label),
+/// which GitHub saw activity on since `?2`, if it's set, or has no
+/// timestamp stored for; a pinned one is listed whatever the window. `?1`
+/// is you; `lower()` on both sides is `is_login`'s rule.
+fn owed_terms() -> String {
+    format!(
+        "p.open AND (p.reviewer OR {PINNED})
+         AND lower(p.author) != lower(?1)
+         AND (?2 IS NULL OR {PINNED} OR p.github_updated_at IS NULL
+              OR p.github_updated_at >= ?2)"
+    )
+}
 
-/// The PRs of your-PRs list, as [`OWED`] is for its list.
+/// The PRs of your-PRs list, as [`owed_terms`] is for its list.
 const MINE: &str = "p.open AND lower(p.author) = lower(?1)
     AND (?2 IS NULL OR p.github_updated_at IS NULL OR p.github_updated_at >= ?2)";
+
+/// Which PRs a list is built over.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Scope<'a> {
+    /// The index's list: open PRs, limited by the recency window `since`.
+    Listed { since: Option<&'a str> },
+    /// Just this PR, if it's in the list, whatever the window.
+    One(&'a PrKey),
+    /// The members of a label, open or not, whatever the window.
+    Label(i64),
+}
+
+impl Scope<'_> {
+    /// The WHERE terms over a `prs` row `p` and their parameters after
+    /// `?1`, which is you. `list` is the list's own terms, and `author` the
+    /// comparison of the PR's author with you that puts a label's member in
+    /// this list.
+    fn filter(&self, list: &str, author: &str) -> (String, Vec<Value>) {
+        match self {
+            Self::Listed { since } => (
+                list.to_owned(),
+                vec![since.map_or(Value::Null, |s| Value::Text(s.to_owned()))],
+            ),
+            Self::One(key) => (
+                format!("({list}) AND p.repo = ?3 AND p.number = ?4"),
+                vec![
+                    Value::Null,
+                    Value::Text(key.repo.to_string()),
+                    Value::Integer(i64::from(key.number)),
+                ],
+            ),
+            Self::Label(label) => (
+                format!(
+                    "lower(p.author) {author} lower(?1)
+                     AND EXISTS (SELECT 1 FROM pr_labels m
+                                 WHERE m.label_id = ?2 AND m.repo = p.repo AND m.number = p.number)"
+                ),
+                vec![Value::Integer(*label)],
+            ),
+        }
+    }
+}
 
 /// How many pending drafts `p`'s current run has: see [`current_run`].
 fn pending_drafts() -> String {
@@ -101,6 +153,9 @@ pub struct OwedReview {
     pub approved_by_me: bool,
     /// A request to you is pending now.
     pub review_requested: bool,
+    /// It's in an open label, which counts as being asked to review it, and
+    /// as consent to queue its review, so it's never list-only.
+    pub in_open_label: bool,
 }
 
 impl OwedReview {
@@ -125,10 +180,28 @@ impl OwedReview {
     }
 
     /// Whether nothing is queued for it: `manual` lists it by its profile
-    /// and author, and you haven't started a review of it by hand.
+    /// and author, and you haven't started a review of it by hand or put it
+    /// in an open label.
     #[must_use]
     pub fn listed(&self, manual: &ManualReviews) -> bool {
-        !self.hand_started && manual.lists(&self.profile, &self.author)
+        !self.hand_started && !self.in_open_label && manual.lists(&self.profile, &self.author)
+    }
+
+    /// What holds its latest run, if it's queued: see [`Holding`].
+    #[must_use]
+    pub fn holding(&self, manual: &ManualReviews) -> Holding {
+        // As the dashboard's strip decides: a run that only waits for its
+        // head's check starts by itself, unless manual reviews hold it.
+        match &self.latest_run {
+            _ if !self.held(manual) => Holding::Nothing,
+            Some(run)
+                if !manual.holds(&run.profile, &self.author)
+                    && self.claude_hold.as_ref().is_some_and(|h| !h.warns()) =>
+            {
+                Holding::Check
+            }
+            _ => Holding::Held,
+        }
     }
 
     /// Whether its latest run succeeded on a head the PR has since moved
@@ -164,22 +237,10 @@ impl OwedReview {
         manual: &ManualReviews,
         waiting: bool,
     ) -> ReviewNow {
-        // As the dashboard's strip decides: a run that only waits for its
-        // head's check starts by itself, unless manual reviews hold it.
-        let holding = match &self.latest_run {
-            _ if !self.held(manual) => Holding::Nothing,
-            Some(run)
-                if !manual.holds(&run.profile, &self.author)
-                    && self.claude_hold.as_ref().is_some_and(|h| !h.warns()) =>
-            {
-                Holding::Check
-            }
-            _ => Holding::Held,
-        };
         ReviewNow::owed(Owed {
             skip,
             latest_run: self.latest_status(),
-            holding,
+            holding: self.holding(manual),
             behind: self.behind(),
             waiting,
             revision_failed: self.revision_failed(),
@@ -357,13 +418,13 @@ impl Store {
     /// With `since`, only those GitHub saw activity on from then on, or
     /// that have no GitHub timestamp stored.
     pub fn owed_reviews(&self, me: &str, since: Option<&str>) -> Result<Vec<OwedReview>> {
-        self.owed(me, since, None)
+        self.owed(me, Scope::Listed { since })
     }
 
     /// `key`, if it's a review you owe, whatever the recency window: a PR
     /// you act on is one you're looking at.
     pub fn owed_review(&self, key: &PrKey, me: &str) -> Result<Option<OwedReview>> {
-        Ok(self.owed(me, None, Some(key))?.pop())
+        Ok(self.owed(me, Scope::One(key))?.pop())
     }
 
     /// Whether `me`'s approval of `key` stands, as the stored reviews say;
@@ -386,8 +447,10 @@ impl Store {
         ))
     }
 
-    /// [`Store::owed_reviews`], or with `only`, just that PR.
-    fn owed(&self, me: &str, since: Option<&str>, only: Option<&PrKey>) -> Result<Vec<OwedReview>> {
+    /// The reviews you owe in `scope`: [`Store::owed_reviews`] and
+    /// [`Store::owed_review`], and a label's members that aren't yours.
+    pub(crate) fn owed(&self, me: &str, scope: Scope<'_>) -> Result<Vec<OwedReview>> {
+        let (filter, params) = scope.filter(&owed_terms(), "!=");
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT p.repo, p.number, p.title, p.author, p.profile, p.is_draft, p.archived,
                     latest.status, latest.error, {pending},
@@ -413,21 +476,21 @@ impl Store {
                             WHERE a.repo = p.repo AND a.number = p.number
                               AND lower(a.author) = lower(?1) AND a.state = 'APPROVED'
                               AND NOT a.by_bot),
-                    latest.id
+                    latest.id, {in_label}
              FROM prs p
              LEFT JOIN runs latest ON latest.id = (
                  SELECT id FROM runs r
                  WHERE r.repo = p.repo AND r.number = p.number
                  ORDER BY r.queued_at DESC, r.id DESC LIMIT 1)
-             WHERE {OWED} AND (?3 IS NULL OR (p.repo = ?3 AND p.number = ?4))
+             WHERE {filter}
              ORDER BY p.repo, p.number",
             pending = pending_drafts(),
-            review = RunKind::Review.as_str()
+            review = RunKind::Review.as_str(),
+            in_label = in_open_label("p.repo", "p.number")
         ))?;
-        let only_repo = only.map(|key| key.repo.to_string());
         let rows = stmt
             .query_map(
-                params![me, since, only_repo, only.map(|key| key.number)],
+                params_from_iter(std::iter::once(Value::Text(me.to_owned())).chain(params)),
                 |row| {
                     let review_requested: bool = row.get(20)?;
                     let asked_at: Option<String> = row.get(21)?;
@@ -456,6 +519,7 @@ impl Store {
                         request_cleared: false,
                         approved_by_me: false,
                         review_requested,
+                        in_open_label: row.get(25)?,
                     };
                     Ok((pr, asked_at, decision, has_approval))
                 },
@@ -509,24 +573,34 @@ impl Store {
     /// Open PRs you authored, by repo and number, limited by `since` as
     /// [`Store::owed_reviews`] is.
     pub fn my_prs(&self, me: &str, since: Option<&str>) -> Result<Vec<MyPr>> {
+        self.mine(me, Scope::Listed { since })
+    }
+
+    /// Your PRs in `scope`: [`Store::my_prs`], and a label's members that
+    /// you wrote.
+    pub(crate) fn mine(&self, me: &str, scope: Scope<'_>) -> Result<Vec<MyPr>> {
+        let (filter, params) = scope.filter(MINE, "=");
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT p.repo, p.number, p.title, p.is_draft, p.archived, {pending}
              FROM prs p
-             WHERE {MINE}
+             WHERE {filter}
              ORDER BY p.repo, p.number",
             pending = pending_drafts()
         ))?;
         let rows = stmt
-            .query_map(params![me, since], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            })?
+            .query_map(
+                params_from_iter(std::iter::once(Value::Text(me.to_owned())).chain(params)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
             .map(
@@ -561,9 +635,10 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT profile, author, n FROM (
                  SELECT p.profile, p.author, {pending} AS n FROM prs p
-                 WHERE (({OWED}) OR ({MINE})) AND (?3 OR NOT p.archived))
+                 WHERE (({owed}) OR ({MINE})) AND (?3 OR NOT p.archived))
              WHERE n > 0",
-            pending = pending_drafts()
+            pending = pending_drafts(),
+            owed = owed_terms()
         ))?;
         let rows = stmt.query_map(params![me, since, with_archived], |row| {
             Ok((
@@ -660,7 +735,7 @@ impl Store {
     }
 
     /// The drafts of `key`'s current run, by status: see [`current_run`].
-    fn decided(&self, key: &PrKey, me: &str) -> Result<Option<Decided>> {
+    pub(crate) fn decided(&self, key: &PrKey, me: &str) -> Result<Option<Decided>> {
         let repo = key.repo.to_string();
         Ok(self
             .conn
@@ -908,7 +983,7 @@ mod tests {
         merged.review_requested = true;
         store.record(&merged, "me", "default", &[]).unwrap();
         store
-            .mark_closed(&merged.key, sanic_core::pr::ClosedAs::Merged)
+            .mark_closed(&merged.key, sanic_core::pr::ClosedAs::Merged, "me")
             .unwrap();
         store.check_all_heads();
 
@@ -935,13 +1010,14 @@ mod tests {
                 request_cleared: false,
                 approved_by_me: false,
                 review_requested: true,
+                in_open_label: false,
             }]
         );
 
         // Archived PRs are still listed, flagged, for the UI to hide.
-        store.set_archived(&requested.key, true).unwrap();
+        store.set_archived(&requested.key, true, "me").unwrap();
         assert!(store.owed_reviews("me", None).unwrap()[0].archived);
-        store.set_archived(&requested.key, false).unwrap();
+        store.set_archived(&requested.key, false, "me").unwrap();
 
         let run = store.queue_review(&request(&requested)).unwrap().unwrap();
         let latest = |store: &Store| {
@@ -1186,13 +1262,13 @@ mod tests {
         // What the recency window leaves out of the lists.
         assert_eq!(total(&store, Some("2026-09-10T00:00:00Z"), false), 2);
         // Archived ones only when they're shown.
-        store.set_archived(&mine.key, true).unwrap();
+        store.set_archived(&mine.key, true, "me").unwrap();
         assert_eq!(total(&store, None, false), 2);
         assert_eq!(total(&store, None, true), 4);
-        store.set_archived(&mine.key, false).unwrap();
+        store.set_archived(&mine.key, false, "me").unwrap();
         // A closed PR drops out of the lists, and of the total.
         store
-            .mark_closed(&owed.key, sanic_core::pr::ClosedAs::Closed)
+            .mark_closed(&owed.key, sanic_core::pr::ClosedAs::Closed, "me")
             .unwrap();
         assert!(store.owed_reviews("me", None).unwrap().is_empty());
         assert_eq!(total(&store, None, false), 2);
@@ -1383,7 +1459,7 @@ mod tests {
         let merged = snapshot(6, "me");
         store.record(&merged, "me", "default", &[]).unwrap();
         store
-            .mark_closed(&merged.key, sanic_core::pr::ClosedAs::Merged)
+            .mark_closed(&merged.key, sanic_core::pr::ClosedAs::Merged, "me")
             .unwrap();
 
         let states: Vec<_> = store
