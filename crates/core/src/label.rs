@@ -80,11 +80,19 @@ pub fn clean_source(text: &str) -> Option<String> {
     (!kept.is_empty()).then_some(kept)
 }
 
-/// The characters `submit.rs` refuses in a review, and control characters.
+/// Control characters (Cc) and Unicode's format characters (Cf), which
+/// include every bidi control and zero-width or invisible character: they
+/// let a name read as something other than what it is.
 fn forbidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        || matches!(c,
+            '\u{00ad}' | '\u{0600}'..='\u{0605}' | '\u{061c}' | '\u{06dd}' | '\u{070f}'
+            | '\u{0890}'..='\u{0891}' | '\u{08e2}' | '\u{180e}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
 #[cfg(test)]
@@ -143,5 +151,80 @@ mod tests {
             LabelName::parse("name\u{200e}"),
             Err(LabelNameError::Forbidden)
         );
+    }
+
+    /// Each character of every range, inside a name. (At its ends,
+    /// whitespace is trimmed rather than refused.)
+    fn refuses_all(ranges: &[(u32, u32)]) {
+        for &(from, to) in ranges {
+            for code in from..=to {
+                let c = char::from_u32(code).unwrap();
+                assert_eq!(
+                    LabelName::parse(&format!("a{c}b")),
+                    Err(LabelNameError::Forbidden),
+                    "U+{code:04X}"
+                );
+                for source in [format!("a{c}b"), format!("{c}ab"), format!("ab{c}")] {
+                    assert_eq!(clean_source(&source).as_deref(), Some("ab"), "U+{code:04X}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn names_refuse_every_bidi_control() {
+        refuses_all(&[
+            (0x061c, 0x061c),
+            (0x200e, 0x200f),
+            (0x202a, 0x202e),
+            (0x2066, 0x2069),
+        ]);
+    }
+
+    #[test]
+    fn names_refuse_zero_width_and_invisible_formatting() {
+        refuses_all(&[
+            (0x00ad, 0x00ad),
+            (0x180e, 0x180e),
+            (0x200b, 0x200d),
+            (0x2060, 0x2064),
+            (0xfeff, 0xfeff),
+        ]);
+    }
+
+    #[test]
+    fn names_refuse_the_other_control_characters() {
+        refuses_all(&[(0x00, 0x1f), (0x7f, 0x9f)]);
+    }
+
+    #[test]
+    fn names_refuse_the_other_format_characters() {
+        refuses_all(&[
+            (0x0600, 0x0605),
+            (0x06dd, 0x06dd),
+            (0x070f, 0x070f),
+            (0x0890, 0x0891),
+            (0x08e2, 0x08e2),
+            (0x2065, 0x206f),
+            (0xfff9, 0xfffb),
+            (0x110bd, 0x110bd),
+            (0x13430, 0x1343f),
+            (0x1d173, 0x1d17a),
+            (0xe0001, 0xe0001),
+            (0xe0020, 0xe007f),
+        ]);
+    }
+
+    #[test]
+    fn names_keep_ordinary_text() {
+        for ok in [
+            "spark rollout",
+            "VULN-3368 · Dec 9",
+            "café",
+            "日本語",
+            "👍 done",
+        ] {
+            assert_eq!(LabelName::parse(ok).unwrap().as_str(), ok);
+        }
     }
 }
