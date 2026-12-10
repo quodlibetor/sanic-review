@@ -69,7 +69,11 @@ const KEYS: &[(&str, &str)] = &[
     ),
     (
         "f",
-        "on a PR page: the drafts, or the files changed with the drafts in them",
+        "on a PR page: the drafts, or the files changed with the drafts in them; on the index: the filter",
+    ),
+    (
+        "/",
+        "review any PR: a URL or owner/repo#N, from the top bar",
     ),
     ("s", "in the files changed: one column, or old beside new"),
     ("t", "on a PR page: jump to its review threads"),
@@ -119,6 +123,7 @@ pub fn layout_in(
                 header.topbar {
                     a.home href="/" { "sanic-review" }
                     @for crumb in crumbs { span.crumb { "/ " (crumb) } }
+                    (review_any(app))
                     @if let Kind::Index { archived, pending } = kind {
                         (counts(app, archived, pending))
                     } @else {
@@ -131,6 +136,33 @@ pub fn layout_in(
                 div #dialog .overlay hidden { div.popup.dialog role="dialog" aria-modal="true" {} }
                 div #notice hidden {}
             }
+        }
+    }
+}
+
+/// The top bar's Review any PR form: a plain POST to `/review-any`, which
+/// parses and checks the text; the page's script only sends it in place.
+/// It sits outside `#counts`, so the index's refresh can't wipe what's typed.
+fn review_any(app: &App) -> Markup {
+    html! {
+        form #review-any method="post" action="/review-any" data-in-place
+            data-working="Looking up the PR…" {
+            (csrf_field(app))
+            label.vh for="review-any-pr" { "Review any PR" }
+            span.field {
+                svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
+                    fill="none" stroke="currentColor" stroke-width="1.5" {
+                    circle cx="5" cy="4" r="2" {}
+                    circle cx="5" cy="12" r="2" {}
+                    circle cx="11" cy="12" r="2" {}
+                    path d="M5 6v4M11 10V7c0-1.5-1-2.5-2.5-2.5H7" {}
+                }
+                input #review-any-pr type="text" name="pr" required maxlength="512"
+                    autocomplete="off" spellcheck="false"
+                    placeholder="Review any PR: URL or owner/repo#123";
+                span aria-hidden="true" { (keycap("/")) }
+            }
+            button.btn.primary type="submit" { "Review now" }
         }
     }
 }

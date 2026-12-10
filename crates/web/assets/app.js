@@ -393,14 +393,21 @@
     }
     e.preventDefault();
     const data = new FormData(form, e.submitter);
+    // data-working: a form that may take a while and is safe to send again
+    // (the top bar's Review any PR): say so while it runs, keep the notice
+    // and the typed text on an error, and offer it again if it never got an
+    // answer.
+    const working = form.dataset.working;
+    if (working && typeof data.get("pr") === "string") data.set("pr", data.get("pr").trim());
     if (spend(form)) return;
+    if (working) say(working, true);
     send(
       form,
       data,
       function (resp, answer) {
         const main = document.querySelector("main");
         const theirs = answer.querySelector("main");
-        if (resp.ok && page === "confirm" && main && theirs) {
+        if (resp.ok && page === "confirm" && main && theirs && !working) {
           main.replaceChildren.apply(
             main,
             Array.from(theirs.childNodes).map(function (node) {
@@ -415,10 +422,16 @@
           return;
         }
         unspend(form);
-        say(trouble(resp, answer));
+        say(trouble(resp, answer), Boolean(working));
+        const box = working && form.querySelector("input[name=pr]");
+        if (box) box.focus();
       },
-      // It may have been sent all the same, so it isn't offered again.
-      failed
+      // It may have been sent all the same, so it isn't offered again,
+      // unless sending it again is harmless.
+      function (err) {
+        if (working) unspend(form);
+        failed(err);
+      }
     );
   }
 
@@ -501,7 +514,10 @@
       if (e.key === "y" && confirm) confirm.requestSubmit();
       else if (e.key === "Escape" || e.key === "q" || e.key === "n") go(cancel && cancel.href);
       else if (e.key === "?") help.hidden = false;
-      else return;
+      else if (e.key === "/" && document.getElementById("review-any-pr")) {
+        document.getElementById("review-any-pr").focus();
+        document.getElementById("review-any-pr").select();
+      } else return;
       e.preventDefault();
       return;
     }
@@ -653,7 +669,9 @@
         break;
       }
       case "/": {
-        const box = document.getElementById("fq");
+        // The top bar's Review any PR box; the preventDefault below keeps
+        // the slash out of it, and Firefox's quick find shut.
+        const box = document.getElementById("review-any-pr");
         if (!box) return;
         box.focus();
         box.select();
@@ -691,6 +709,14 @@
         break;
       }
       case "f": {
+        // On the index, the filter's text box.
+        if (page === "index") {
+          const box = document.getElementById("fq");
+          if (!box) return;
+          box.focus();
+          box.select();
+          break;
+        }
         // The PR page's other view of its drafts.
         const other = page === "pr" && document.querySelector("#views a[data-view]:not(.cur)");
         if (!other) return;
