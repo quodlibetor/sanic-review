@@ -3800,9 +3800,13 @@ mod tests {
         store
             .remember_closed(&closed.request.key, "2026-09-01T00:00:00Z")
             .unwrap();
-        store.mark_closed(&closed.request.key).unwrap();
+        store
+            .mark_closed(&closed.request.key, sanic_core::pr::ClosedAs::Closed)
+            .unwrap();
         // Out of the reconcile's window: not open, but not found closed.
-        store.mark_closed(&out_of_window.request.key).unwrap();
+        store
+            .mark_closed(&out_of_window.request.key, sanic_core::pr::ClosedAs::Closed)
+            .unwrap();
         let mut snap = snapshot();
         snap.key = withdrawn.request.key.clone();
         snap.threads.clear();

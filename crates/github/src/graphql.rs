@@ -163,6 +163,20 @@ query($q: String!) {
   search(query: $q, type: REPOSITORY, first: 1) { repositoryCount }
 }";
 
+/// How [`Client::pull_request`] found a PR.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrFetch {
+    /// Open: files (when asked for) and reactions included.
+    Open(Box<PrSnapshot>),
+    /// Merged or closed. The snapshot has no files or reactions.
+    Closed {
+        merged: bool,
+        snapshot: Box<PrSnapshot>,
+    },
+    /// The repository or PR doesn't exist, or your token can't see it.
+    NotVisible,
+}
+
 /// What [`Client::search_prs_pages`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Searched {
@@ -427,17 +441,19 @@ impl Client {
         Ok(data.search.repository_count)
     }
 
-    /// A full snapshot of the PR from `me`'s point of view, or `None` if it
-    /// doesn't exist, isn't visible or isn't open. Closed and merged PRs
-    /// keep their pending review requests, and notifications about them stay
-    /// unread, so they'd otherwise look like fresh requests. Changed files
-    /// are fetched only when `with_files` is set.
+    /// A snapshot of the PR from `me`'s point of view, and how it stands.
+    /// [`PrFetch::Open`] has changed files when `with_files` is set, and
+    /// your reactions. [`PrFetch::Closed`] is a merged or closed PR, whose
+    /// snapshot has no files or reactions: closed PRs keep their pending
+    /// review requests, and notifications about them stay unread, so callers
+    /// must not treat the snapshot as a fresh request. [`PrFetch::NotVisible`]
+    /// is a PR or repository that doesn't exist or that your token can't see.
     pub async fn pull_request(
         &self,
         key: &PrKey,
         me: &str,
         with_files: bool,
-    ) -> Result<Option<PrSnapshot>, ApiError> {
+    ) -> Result<PrFetch, ApiError> {
         #[derive(Deserialize)]
         struct Data {
             repository: Option<Repository>,
@@ -468,10 +484,16 @@ impl Client {
             .and_then(|d| d.repository)
             .and_then(|r| r.pull_request)
         else {
-            return Ok(None);
+            return Ok(PrFetch::NotVisible);
         };
-        if raw.state.as_deref().is_some_and(|state| state != "OPEN") {
-            return Ok(None);
+        // An unknown state is closed, not merged: only `OPEN` is polled.
+        match raw.state.as_deref() {
+            None | Some("OPEN") => {}
+            Some(state) => {
+                let merged = state == "MERGED";
+                let snapshot = Box::new(raw.into_snapshot(key.clone(), me, None));
+                return Ok(PrFetch::Closed { merged, snapshot });
+            }
         }
         let files = if with_files {
             Some(self.pull_files(key).await?)
@@ -480,7 +502,7 @@ impl Client {
         };
         let mut snapshot = raw.into_snapshot(key.clone(), me, files);
         self.add_reactions(&mut snapshot, me).await?;
-        Ok(Some(snapshot))
+        Ok(PrFetch::Open(Box::new(snapshot)))
     }
 
     /// Fetches the reactions to your review-thread comments that wait on
