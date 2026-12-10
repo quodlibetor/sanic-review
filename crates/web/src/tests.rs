@@ -817,6 +817,9 @@ async fn a_suggested_approval_is_checked_only_by_accept_all() {
     let theirs_run = approved(41, "dave");
     let yours_run = approved(42, "me");
     let files_run = approved(43, "erin");
+    let run_dir = f.data.path().join("runs").join(files_run.to_string());
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(run_dir.join("pr.diff"), DIFF).unwrap();
     let suggested = r#"<span class="sugg" title="The agent's suggestion.">Agent suggests</span>"#;
     let radio = |page: &str, value: &str| {
         let at = page
@@ -890,6 +893,8 @@ async fn a_suggested_approval_is_checked_only_by_accept_all() {
         location(&reply)
     );
     let files = f.get(location(&reply)).await.body;
+    assert!(files.contains(r#"data-view="files""#), "{files}");
+    assert!(!files.contains("diff is gone"), "{files}");
     assert!(radio(&files, "APPROVE").contains("checked"), "{files}");
     assert!(!radio(&files, "COMMENT").contains("checked"), "{files}");
 }
