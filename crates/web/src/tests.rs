@@ -1761,7 +1761,11 @@ async fn the_top_bar_counts_the_pending_drafts_the_lists_show() {
         .set_archived(&key(7), false)
         .unwrap();
     // Closed, it's off the lists, and out of the count.
-    f.dashboard.app.store().mark_closed(&key(7)).unwrap();
+    f.dashboard
+        .app
+        .store()
+        .mark_closed(&key(7), sanic_core::pr::ClosedAs::Closed)
+        .unwrap();
     assert_eq!(pending_in_top_bar(&f, "/?archived=true").await, "0");
 }
 

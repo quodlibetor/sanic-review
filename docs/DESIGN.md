@@ -451,6 +451,11 @@ against stored state, never from notification payloads.
   again. The same happens to a PR that stops involving you or whose repo
   stops being watched. The next refresh that finds it marks it open
   again.
+  A refresh that finds a PR not open records how, as `closed_as`:
+  `merged`, `closed` or `gone` (not visible with your token). A reconcile
+  that doesn't return it marks it not open without setting `closed_as`,
+  since that PR wasn't found closed. Finding it open again clears
+  `closed_as`. Closed PRs are still never stored from a refresh.
   Every PR a refresh finds closed or not visible, tracked or not, is
   remembered with the time it was checked, in `closed_prs`. A later
   notification about it is dropped without fetching unless the
@@ -1185,7 +1190,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), matched profile, the head and base branch names and the commit count as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), how a refresh last found it not open (`closed_as`: merged, closed or gone), matched profile, the head and base branch names and the commit count as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |

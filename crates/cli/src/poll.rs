@@ -13,10 +13,10 @@ use sanic_core::{
     clock::{Clock, SystemClock, rfc3339, window_start},
     config::Config,
     manual::TeamMembers,
-    pr::{PrKey, PrSnapshot},
+    pr::{ClosedAs, PrKey, PrSnapshot},
     trigger::{Trigger, detect},
 };
-use sanic_github::{ApiError, Client, NotificationPoll};
+use sanic_github::{ApiError, Client, NotificationPoll, PrFetch};
 use sanic_store::{List, Pinned, Store};
 
 const LAST_MODIFIED_KEY: &str = "notifications.last_modified";
@@ -87,7 +87,7 @@ pub trait GithubApi {
         key: &PrKey,
         me: &str,
         with_files: bool,
-    ) -> impl Future<Output = Result<Option<PrSnapshot>, ApiError>>;
+    ) -> impl Future<Output = Result<PrFetch, ApiError>>;
 }
 
 impl GithubApi for Client {
@@ -122,7 +122,7 @@ impl GithubApi for Client {
         key: &PrKey,
         me: &str,
         with_files: bool,
-    ) -> impl Future<Output = Result<Option<PrSnapshot>, ApiError>> {
+    ) -> impl Future<Output = Result<PrFetch, ApiError>> {
         Client::pull_request(self, key, me, with_files)
     }
 }
@@ -470,20 +470,28 @@ impl<G: GithubApi> Poller<G> {
         }
     }
 
-    /// `key` from GitHub, open, or `None`: it's closed, gone or not visible
-    /// to the token, which is marked as such.
+    /// `key` from GitHub, open, or `None`: it's merged, closed, gone or not
+    /// visible to the token, which is marked as such.
     async fn fetch(&mut self, key: &PrKey) -> Result<Option<PrSnapshot>, ApiError> {
         let with_files = self.config.needs_files(&key.repo);
-        let Some(snapshot) = self.github.pull_request(key, &self.me, with_files).await? else {
-            tracing::debug!("not open or not visible; skipping");
-            self.store.mark_closed(key)?;
-            self.store
-                .remember_closed(key, &rfc3339(self.clock.now()))?;
-            return Ok(None);
+        let how = match self.github.pull_request(key, &self.me, with_files).await? {
+            PrFetch::Open(snapshot) => {
+                // Open, whether or not the checks after this skip it.
+                self.store.forget_closed(key)?;
+                return Ok(Some(*snapshot));
+            }
+            PrFetch::Closed { merged: true, .. } => ClosedAs::Merged,
+            PrFetch::Closed { merged: false, .. } => ClosedAs::Closed,
+            PrFetch::NotVisible => ClosedAs::Gone,
         };
-        // Open, whether or not the checks after this skip it.
-        self.store.forget_closed(key)?;
-        Ok(Some(snapshot))
+        tracing::debug!(
+            closed_as = how.as_str(),
+            "not open or not visible; skipping"
+        );
+        self.store.mark_closed(key, how)?;
+        self.store
+            .remember_closed(key, &rfc3339(self.clock.now()))?;
+        Ok(None)
     }
 
     /// Adds what the config says to `snapshot`: whether a team's request
@@ -596,6 +604,9 @@ pub(crate) mod tests {
         /// Every search and count, in order.
         searched: RefCell<Vec<String>>,
         pub(crate) prs: RefCell<HashMap<PrKey, PrSnapshot>>,
+        /// PRs answered as merged (`true`) or closed (`false`), ahead of
+        /// `prs`; a key in neither map is not visible.
+        pub(crate) closed: RefCell<HashMap<PrKey, bool>>,
         notifications: Vec<Notification>,
         seen_since: RefCell<Vec<Option<String>>>,
         /// Every PR `pull_request` was asked for, in order, and when.
@@ -657,16 +668,25 @@ pub(crate) mod tests {
             key: &PrKey,
             _me: &str,
             with_files: bool,
-        ) -> Result<Option<PrSnapshot>, ApiError> {
+        ) -> Result<PrFetch, ApiError> {
             self.fetched.borrow_mut().push(key.clone());
             self.fetched_at
                 .borrow_mut()
                 .push(tokio::time::Instant::now());
-            Ok(self.prs.borrow().get(key).cloned().map(|mut s| {
+            let found = self.prs.borrow().get(key).cloned();
+            if let Some(merged) = self.closed.borrow().get(key).copied() {
+                let mut snapshot = found.unwrap_or_else(|| snapshot(key, "alice", &[]));
+                snapshot.files = None;
+                return Ok(PrFetch::Closed {
+                    merged,
+                    snapshot: Box::new(snapshot),
+                });
+            }
+            Ok(found.map_or(PrFetch::NotVisible, |mut s| {
                 if !with_files {
                     s.files = None;
                 }
-                s
+                PrFetch::Open(Box::new(s))
             }))
         }
     }
@@ -1341,7 +1361,9 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn by_url_fetch_refuses_closed_and_unmatched_prs() {
         let (closed, unmatched) = (key("org/other", 1), key("elsewhere/x", 2));
+        let merged = key("org/other", 3);
         let github = FakeGithub::default();
+        github.closed.borrow_mut().insert(merged.clone(), true);
         github
             .prs
             .borrow_mut()
@@ -1354,10 +1376,15 @@ pub(crate) mod tests {
         ));
         assert!(poller.store().closed_at(&closed).unwrap().is_some());
         assert!(matches!(
+            poller.fetch_pinned(&merged).await.unwrap(),
+            Fetched::NotOpen
+        ));
+        assert!(poller.store().closed_at(&merged).unwrap().is_some());
+        assert!(matches!(
             poller.fetch_pinned(&unmatched).await.unwrap(),
             Fetched::NoProfile
         ));
-        for pr in [&closed, &unmatched] {
+        for pr in [&closed, &merged, &unmatched] {
             assert!(poller.store().known(pr).unwrap().is_none(), "{pr}");
         }
         assert!(poller.store().pinned_prs().unwrap().is_empty());
@@ -1449,6 +1476,57 @@ pub(crate) mod tests {
         poller.github.prs.borrow_mut().insert(closed.clone(), snap);
         assert!(poller.refresh(&closed).await.unwrap().is_none());
         assert_eq!(poller.store().closed_at(&closed).unwrap(), None);
+        // Too quiet to record, so it was never tracked.
+        assert!(poller.store().known(&closed).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_records_merged_closed_and_gone_then_reopened() {
+        let pr = key("org/other", 5);
+        let mut snap = snapshot(&pr, "alice", &[]);
+        snap.review_requested = true;
+        let github = FakeGithub::default();
+        github.prs.borrow_mut().insert(pr.clone(), snap);
+        let mut poller = poller(github);
+        assert!(poller.refresh(&pr).await.unwrap().is_some());
+        assert_eq!(poller.store().owed_reviews("me", None).unwrap().len(), 1);
+        assert_eq!(poller.store().closed_as(&pr).unwrap(), None);
+
+        // The fake answers `closed` ahead of `prs`, and nothing for gone.
+        let gone = poller.github.prs.borrow_mut().remove(&pr).unwrap();
+        for (merged, want) in [
+            (Some(true), ClosedAs::Merged),
+            (Some(false), ClosedAs::Closed),
+            (None, ClosedAs::Gone),
+        ] {
+            poller.github.closed.borrow_mut().clear();
+            if let Some(merged) = merged {
+                poller.github.closed.borrow_mut().insert(pr.clone(), merged);
+            }
+            assert!(poller.refresh(&pr).await.unwrap().is_none(), "{want:?}");
+            assert!(poller.store().owed_reviews("me", None).unwrap().is_empty());
+            assert_eq!(poller.store().closed_as(&pr).unwrap(), Some(want));
+            assert!(poller.store().closed_at(&pr).unwrap().is_some());
+        }
+
+        // Found open again but too quiet to record: still forgotten.
+        poller.github.closed.borrow_mut().clear();
+        let mut quiet = gone.clone();
+        quiet.updated_at = Some("2026-01-01T00:00:00Z".into());
+        poller.github.prs.borrow_mut().insert(pr.clone(), quiet);
+        assert!(poller.refresh(&pr).await.unwrap().is_none());
+        assert_eq!(poller.store().closed_as(&pr).unwrap(), None);
+        assert_eq!(poller.store().closed_at(&pr).unwrap(), None);
+
+        // Closed again, then open and recent.
+        poller.github.prs.borrow_mut().remove(&pr);
+        assert!(poller.refresh(&pr).await.unwrap().is_none());
+        assert_eq!(poller.store().closed_as(&pr).unwrap(), Some(ClosedAs::Gone));
+        poller.github.prs.borrow_mut().insert(pr.clone(), gone);
+        assert!(poller.refresh(&pr).await.unwrap().is_some());
+        assert_eq!(poller.store().owed_reviews("me", None).unwrap().len(), 1);
+        assert_eq!(poller.store().closed_as(&pr).unwrap(), None);
+        assert_eq!(poller.store().closed_at(&pr).unwrap(), None);
     }
 
     #[tokio::test]
