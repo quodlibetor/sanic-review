@@ -37,8 +37,7 @@ fn claude_line(app: &App, session: &SessionRun) -> Result<String, String> {
 }
 
 /// The PR page's chat section, if a review of `key` has a session: the
-/// run whose drafts the page shows, `shown`, if it has one, else the
-/// latest that does. A failed read shows in the section, not instead of
+/// run the page shows, `shown`, if it has one, else the latest that does. A failed read shows in the section, not instead of
 /// the page.
 pub fn section(app: &App, key: &PrKey, shown: Option<i64>) -> Option<Markup> {
     let found = {

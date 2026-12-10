@@ -1136,7 +1136,7 @@ impl Store {
     }
 
     /// `key`'s current run, its latest review or regeneration that
-    /// succeeded, whose drafts its page shows, if it has a session to
+    /// succeeded, whose drafts you're deciding on, if it has a session to
     /// resume.
     pub fn current_session_run(&self, key: &PrKey) -> Result<Option<SessionRun>> {
         self.session_run_where(

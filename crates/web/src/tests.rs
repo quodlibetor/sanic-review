@@ -4052,7 +4052,7 @@ async fn a_draft_being_revised_says_so_and_a_dropped_one_can_be_restored() {
         run
     };
     // While it's queued, its card says so and offers no second revision.
-    let page = f.get("/pr/org/repo/7").await.body;
+    let page = f.get(&format!("/pr/org/repo/7?run={}", f.run)).await.body;
     let card = card_of_draft(&page, draft);
     assert!(card.contains("The agent is revising this draft"), "{card}");
     assert!(card.contains(&format!("?run={}", run.id)), "{card}");
@@ -6999,7 +6999,7 @@ async fn the_strip_follows_a_review_of_the_new_head_until_its_drafts_are_ready()
         key(7),
         Instant::now() + Duration::from_secs(90),
     )]));
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
         strip.contains("⟳ <code>newer</code> waiting for the PR to go quiet ("),
         "{strip}"
@@ -7016,7 +7016,7 @@ async fn the_strip_follows_a_review_of_the_new_head_until_its_drafts_are_ready()
 
     // Queued, then running.
     let run = queue_pr7(&f, "newer");
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(strip.contains("⟳ <code>newer</code> queued"), "{strip}");
     assert!(strip.contains("coming"), "{strip}");
     refused().await;
@@ -7068,7 +7068,7 @@ async fn the_strip_says_when_the_new_heads_review_failed_or_is_held() {
     accept(&f, 0).await;
     push_pr7(&f, "newer");
     let run = queue_pr7(&f, "newer");
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
         strip.contains(r#"<span class="held"><code>newer</code> held by manual reviews</span> · <a class="linkbtn" data-dialog href="/pr/org/repo/7/review-now">Start it</a>"#),
         "{strip}"
@@ -7080,7 +7080,7 @@ async fn the_strip_says_when_the_new_heads_review_failed_or_is_held() {
 
     f.store().claim_run(run).unwrap();
     f.store().fail_run(run, "claude exited with 1").unwrap();
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
         strip.contains(&format!(
             r#"<span class="bad">✗ <code>newer</code> failed</span> → <a href="/pr/org/repo/7?run={run}">see why</a> · <a class="linkbtn" data-dialog href="/pr/org/repo/7/review-now">Review again</a>"#
@@ -7101,7 +7101,7 @@ async fn previewing_drafts_of_an_older_head_asks_first_while_its_review_is_on_it
     let run = queue_pr7(&f, "newer");
     f.store().claim_run(run).unwrap();
     // The drafts still work, dimmed.
-    let page = f.get("/pr/org/repo/7").await.body;
+    let page = f.get(&format!("/pr/org/repo/7?run={}", f.run)).await.body;
     assert!(page.contains(r#"class="head coming""#), "{page}");
     assert_eq!(accept(&f, 1).await.status, StatusCode::SEE_OTHER);
 
@@ -7144,7 +7144,7 @@ async fn the_strip_says_when_the_new_heads_review_waits_on_or_is_held_for_claude
     };
     f.store().record(&pushed, "me", "default", &[]).unwrap();
     queue_pr7(&f, "newer");
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
         strip.contains("⟳ <code>newer</code> waiting until its head is checked for <code>.claude</code> changes"),
         "{strip}"
@@ -7171,7 +7171,7 @@ async fn the_strip_says_when_the_new_heads_review_waits_on_or_is_held_for_claude
             Err("no such commit"),
         )
         .unwrap();
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
         strip.contains(r#"<span class="held"><code>newer</code> held: checking it for <code>.claude</code> changes failed</span> · <a class="linkbtn" data-dialog href="/pr/org/repo/7/review-now">Start it</a>"#),
         "{strip}"
@@ -7183,7 +7183,7 @@ async fn the_strip_says_when_the_new_heads_review_waits_on_or_is_held_for_claude
     f.store()
         .record_check(&pushed.key, &pushed.base_sha, "newer", Ok(&found))
         .unwrap();
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
         strip.contains(r#"<span class="held"><code>newer</code> held for its <code>.claude</code> changes</span> · <a class="linkbtn" data-dialog href="/pr/org/repo/7/review-now">Start it</a>"#),
         "{strip}"
@@ -7202,7 +7202,7 @@ async fn the_strip_says_manual_reviews_hold_a_review_whose_head_is_being_checked
     f.store().record(&pushed, "me", "default", &[]).unwrap();
     queue_pr7(&f, "newer");
     // It won't start by itself once checked, so it isn't on its way.
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
         strip.contains(r#"<span class="held"><code>newer</code> held by manual reviews</span>"#),
         "{strip}"
@@ -8814,7 +8814,7 @@ async fn runs_link_to_their_output() {
     // The strip over a PR that's moved on, and its header's banner.
     push_pr7(&f, "newer");
     let run = queue_pr7(&f, "newer");
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
         strip.contains(&format!(
             r#"queued &lt;1m</span> · <a href="/pr/org/repo/7/runs/{run}/output">watch</a>"#
@@ -8822,7 +8822,7 @@ async fn runs_link_to_their_output() {
         "{strip}"
     );
     f.store().claim_run(run).unwrap();
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
         strip.contains(&format!(
             r#"<a href="/pr/org/repo/7/runs/{run}/output">watch</a>"#
@@ -9561,6 +9561,128 @@ async fn accept_all_refuses_a_run_of_another_pr() {
     let elsewhere = format!("/pr/org/repo/8/runs/{}/accept-all", f.run);
     let reply = f.post(&elsewhere, &[]).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    for i in 0..3 {
+        assert_eq!(f.status(i), "pending");
+    }
+}
+
+/// A page's main column: what's beside the sidebar.
+fn main_column(page: &str) -> &str {
+    let start = page.find(r#"<div class="prmain">"#).unwrap();
+    &page[start..start + page[start..].find(r#"<aside class="prside">"#).unwrap()]
+}
+
+/// What a page shows only for a run with drafts to decide on.
+const DRAFT_CONTROLS: [&str; 5] = [
+    r#"id="review-bar""#,
+    "accept-all",
+    r#"name="event""#,
+    "/preview\"",
+    r#"id="views""#,
+];
+
+#[tokio::test]
+async fn the_pr_page_shows_the_newest_run_even_while_it_runs() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    let queued = f.get("/pr/org/repo/7").await.body;
+    assert!(queued.contains("Run 2 of 2"), "{queued}");
+    assert!(
+        queued.contains("is <span class=\"held\">queued</span>"),
+        "{queued}"
+    );
+    f.store().claim_run(run).unwrap();
+
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("Run 2 of 2"), "{page}");
+    let main = main_column(&page);
+    assert!(
+        main.contains(r#"<section class="runpending" id="drafts">"#),
+        "{main}"
+    );
+    assert!(
+        main.contains("<span class=\"running\">running</span>"),
+        "{main}"
+    );
+    assert!(
+        main.contains(&format!(
+            r#"<a href="/pr/org/repo/7/runs/{run}/output">Watch the output</a>"#
+        )),
+        "{main}"
+    );
+    assert!(
+        main.contains(&format!(
+            r#"The drafts of run 1, the latest that succeeded, are at <a href="/pr/org/repo/7?run={}">run 1</a>"#,
+            f.run
+        )),
+        "{main}"
+    );
+    for control in DRAFT_CONTROLS {
+        assert!(!page.contains(control), "{control}: {page}");
+    }
+    for draft in &f.drafts {
+        assert!(!page.contains(&format!(r#"id="draft-{draft}""#)), "{page}");
+    }
+    insta::assert_snapshot!(readable(&f, main));
+
+    // The older run's drafts are one link away, with everything to act on them.
+    let older = f.get(&format!("/pr/org/repo/7?run={}", f.run)).await.body;
+    assert!(older.contains("Run 1 of 2"), "{older}");
+    assert!(!older.contains("runpending"), "{older}");
+    for draft in &f.drafts {
+        assert!(older.contains(&format!(r#"id="draft-{draft}""#)), "{older}");
+    }
+    assert!(older.contains(r#"id="review-bar""#), "{older}");
+}
+
+#[tokio::test]
+async fn a_failed_newest_run_shows_its_error_and_links_the_drafts_before_it() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    f.store().fail_run(run, "boom\nmore").unwrap();
+
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("Run 2 of 2"), "{page}");
+    let main = main_column(&page);
+    assert!(main.contains("<span class=\"bad\">failed</span>"), "{main}");
+    assert!(main.contains("so it has no drafts."), "{main}");
+    assert!(main.contains(" boom "), "{main}");
+    assert!(!main.contains("more"), "{main}");
+    assert!(
+        main.contains(&format!(
+            r#"<a href="/pr/org/repo/7/runs/{run}/output">Output</a>"#
+        )),
+        "{main}"
+    );
+    assert!(
+        main.contains(&format!(
+            r#"<a href="/pr/org/repo/7?run={}">run 1</a>"#,
+            f.run
+        )),
+        "{main}"
+    );
+    for control in DRAFT_CONTROLS {
+        assert!(!page.contains(control), "{control}: {page}");
+    }
+}
+
+#[tokio::test]
+async fn accept_all_refuses_a_run_that_hasnt_succeeded() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    let accept = f.post(&accept_all_uri(run), &[]).await;
+    assert_eq!(accept.status, StatusCode::CONFLICT, "{}", accept.body);
+    assert!(
+        accept.body.contains("so it has no drafts to accept"),
+        "{}",
+        accept.body
+    );
+    let undo = f
+        .post(&format!("{}/undo", accept_all_uri(run)), &[("ids", "1")])
+        .await;
+    assert_eq!(undo.status, StatusCode::CONFLICT, "{}", undo.body);
     for i in 0..3 {
         assert_eq!(f.status(i), "pending");
     }

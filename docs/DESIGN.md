@@ -923,8 +923,8 @@ it `superseded`.
    with the agent's reason, which the card shows until you decide on it
    again; restoring it puts it back to pending.
    **Push reviews** resume the session of the PR's current run (its
-   latest review or regeneration that succeeded, whose drafts its page
-   shows), forked as a regeneration does, rather than reviewing the whole PR
+   latest review or regeneration that succeeded, whose drafts you're
+   deciding on), forked as a regeneration does, rather than reviewing the whole PR
    afresh, so the agent keeps what it learned. The brief is short: the new
    head, what changed since the head that run reviewed, that run's drafts
    with what you did with each (as a regeneration is shown them), and the
@@ -1279,8 +1279,8 @@ fonttools (run through `uv`, which only this task needs) to
     now starts a review." A listed PR with a Needs-you signal (an unseen
     review, drafts, unanswered comments) is still Needs you, and a skipped
     or archived one stays under Nothing to do now. Drafts count from the
-    latest review or regeneration that succeeded, the one the PR page
-    shows.
+    latest review or regeneration that succeeded, the one whose drafts
+    you're deciding on.
 
     **Held** sits between Needs you and In flight: queued reviews held by
     manual reviews or the `.claude` hold, which won't start until you start
@@ -1560,7 +1560,8 @@ fonttools (run through `uv`, which only this task needs) to
   profiles' own hold theirs (see Manual reviews), the queued, running and pending draft counts, and a
   link to Settings. Pending drafts are counted, here, in
   the lists and in the TUI, only from each PR's current run: its latest
-  review or regeneration that succeeded, the one its page shows. A
+  review or regeneration that succeeded, the one whose drafts you're
+  deciding on; the page shows it unless a newer run hasn't succeeded. A
   regeneration copies the drafts it keeps, and a review with no update
   those it carries, so counting every run's would count them again. The total, here and in the TUI's status bar, is of the
   PRs the lists show: open, within the recency window, archived only
@@ -1640,8 +1641,11 @@ fonttools (run through `uv`, which only this task needs) to
   opens the same confirm card, which goes through the `.claude` hold, and
   starts nothing itself. A `.claude` hold's warning, unchanged, follows the
   banner. Then the description and the review runs folded away, the runs'
-  summary saying which one's drafts are shown ("Run 2 of 3", when it
-  finished and the commit it reviewed). The list (`#runs`, which the
+  summary saying which run is shown ("Run 2 of 3", when it finished and
+  the commit it reviewed). The page shows the newest run by default,
+  whatever its status; `?run=N` picks another, so a run that is queued or
+  running is what you see while it goes, and the drafts of the run before
+  it stay at its `?run=` link and in the list. The list (`#runs`, which the
   sidebar's Run history link opens) numbers the runs the same
   way, and a regeneration says which run it revises, linked, or for one
   draft, which draft of which run, and your instruction's first line,
@@ -1663,8 +1667,16 @@ fonttools (run through `uv`, which only this task needs) to
   long it took, a link to the run list and one to its output); and the
   actions: Agent…, Ignore by title, the effort and Archive. They are in
   `#pr-actions`, which `r`, `x`, `i` and `c` act on, as they did in the
-  header. The main column has then the drafts of the latest run that
-  succeeded (or of any run you pick). It opens with
+  header. The main column has then the drafts of the shown run. A shown
+  run that hasn't succeeded (queued, running, failed, crashed or
+  cancelled) has none, and no tabs or Your review: its main column holds a
+  status panel where the drafts would be, with the run's status (and since
+  when, while it runs; the first line of its error, when it failed), a
+  link to its output, and, when the PR has a run that succeeded, a link to
+  that run's drafts. The sidebar then has Reviewers, Run details and the
+  actions, with no Agent… (that needs a succeeded run's session). The
+  panel is a label and a link; it doesn't refresh itself, so reload to see
+  a run's drafts once it finishes. A succeeded run's drafts open with
   "What will be posted" and a line saying the cards are posted when you
   submit and the strips marked "Private note · not posted" are the
   agent's reasoning, for you only (in words, as colour alone wouldn't say
@@ -2063,7 +2075,8 @@ fonttools (run through `uv`, which only this task needs) to
   own PR has no Approve to suggest, so Comment stays checked. It's one POST,
   `/pr/{owner}/{name}/{number}/runs/{run}/accept-all`, under the same lock
   as a status change, so it can't interleave with a submit; the run must
-  be one of that PR's. Its answer, for a form post and htmx alike, is a
+  be one of that PR's and one that succeeded: a run that hasn't has no
+  drafts, and Accept all and its Undo refuse it. Its answer, for a form post and htmx alike, is a
   303 back to the page with `accepted=` the ids it took, and the page
   says "Accepted N drafts." counting only those listed ids that are
   drafts of the shown run, plus how many probably-obsolete drafts it left
