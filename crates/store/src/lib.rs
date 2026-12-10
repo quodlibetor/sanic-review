@@ -329,6 +329,7 @@ impl Store {
             .flatten()
             .map(|how| ClosedAs::parse(&how))
             .transpose()
+            .wrap_err_with(|| format!("reading how {} was closed", key.url()))
     }
 
     /// Marks `key` as no longer open, found `how` by a refresh, if it's

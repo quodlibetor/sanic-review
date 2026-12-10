@@ -3803,7 +3803,7 @@ mod tests {
         store
             .mark_closed(&closed.request.key, sanic_core::pr::ClosedAs::Closed)
             .unwrap();
-        // Out of the reconcile's window: not open, but not found closed.
+        // Not open either, but never remembered in `closed_prs`.
         store
             .mark_closed(&out_of_window.request.key, sanic_core::pr::ClosedAs::Closed)
             .unwrap();

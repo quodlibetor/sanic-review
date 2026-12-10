@@ -1476,7 +1476,8 @@ pub(crate) mod tests {
         poller.github.prs.borrow_mut().insert(closed.clone(), snap);
         assert!(poller.refresh(&closed).await.unwrap().is_none());
         assert_eq!(poller.store().closed_at(&closed).unwrap(), None);
-        assert_eq!(poller.store().closed_as(&closed).unwrap(), None);
+        // Too quiet to record, so it was never tracked.
+        assert!(poller.store().known(&closed).unwrap().is_none());
     }
 
     #[tokio::test]
