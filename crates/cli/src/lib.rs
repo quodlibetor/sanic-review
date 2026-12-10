@@ -137,7 +137,7 @@ impl Stdout {
 impl Cli {
     pub async fn run(self) -> Result<()> {
         match self.command {
-            Command::Serve(args) => serve::run(args).await,
+            Command::Serve(args) => Box::pin(serve::run(args)).await,
             // The editor has the terminal, so nothing logs there.
             Command::Setup(args) => setup::run(args).await,
             Command::Archive(args) => {
