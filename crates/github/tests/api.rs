@@ -9,14 +9,14 @@ use std::{num::NonZeroUsize, time::Duration};
 use sanic_core::run::Side;
 use sanic_core::{
     pr::{
-        CONVERSATION_THREAD, InProgressComment, InProgressReview, Placement, PrKey, Reaction,
-        ReviewState, TeamRef,
+        CONVERSATION_THREAD, InProgressComment, InProgressReview, Placement, PrKey, PrSnapshot,
+        Reaction, ReviewState, TeamRef,
     },
     repo::RepoName,
 };
 use sanic_github::{
     ApiError, Client, NewComment, NewReaction, NewReply, NewReview, NotificationPoll,
-    PostedComment, ReviewEvent, ReviewStatus, Token,
+    PostedComment, PrFetch, ReviewEvent, ReviewStatus, Token,
 };
 
 use serde_json::{Value, json};
@@ -331,11 +331,12 @@ async fn pr_server_answering(pr: Value) -> MockServer {
 #[tokio::test]
 async fn pull_request_snapshot_says_who_reacted_and_when() {
     let server = pr_server().await;
-    let snap = client(&server)
-        .pull_request(&key("org/repo", 7), "me", true)
-        .await
-        .unwrap()
-        .unwrap();
+    let snap = open(
+        client(&server)
+            .pull_request(&key("org/repo", 7), "me", true)
+            .await
+            .unwrap(),
+    );
     let conversation = &snap.threads[0].comments;
     // Your reaction, not someone else's, by its own time.
     assert_eq!(
@@ -385,11 +386,12 @@ async fn pull_request_snapshot_says_who_reacted_and_when() {
 #[tokio::test]
 async fn pull_request_snapshot_includes_threads_reviews_and_files() {
     let server = pr_server().await;
-    let snap = client(&server)
-        .pull_request(&key("org/repo", 7), "me", true)
-        .await
-        .unwrap()
-        .unwrap();
+    let snap = open(
+        client(&server)
+            .pull_request(&key("org/repo", 7), "me", true)
+            .await
+            .unwrap(),
+    );
     assert_eq!(snap.author, "alice");
     assert_eq!(snap.body, "Retries flaky fetches.\n\nCloses #3.");
     assert_eq!(snap.head_sha, "aaa111");
@@ -466,11 +468,12 @@ async fn pull_request_snapshot_has_your_pending_review_with_its_comments() {
         }
     }] });
     let server = pr_server_answering(pr).await;
-    let snap = client(&server)
-        .pull_request(&key("org/repo", 7), "me", false)
-        .await
-        .unwrap()
-        .unwrap();
+    let snap = open(
+        client(&server)
+            .pull_request(&key("org/repo", 7), "me", false)
+            .await
+            .unwrap(),
+    );
     assert_eq!(
         snap.in_progress,
         Some(InProgressReview {
@@ -588,11 +591,12 @@ async fn a_stack_is_read_with_the_pull_request() {
         ] } }
     });
     let server = pr_server_answering(pr).await;
-    let snap = client(&server)
-        .pull_request(&key("org/repo", 7), "me", false)
-        .await
-        .unwrap()
-        .unwrap();
+    let snap = open(
+        client(&server)
+            .pull_request(&key("org/repo", 7), "me", false)
+            .await
+            .unwrap(),
+    );
     let stack = snap.stack.unwrap();
     assert_eq!(
         (stack.place.number, stack.place.position, stack.place.size),
@@ -611,11 +615,12 @@ async fn an_error_on_the_stack_leaves_the_pull_request_without_one() {
         "path": ["repository", "pullRequest", "stackEntry"]
     }]);
     let server = pr_server_answering(pr).await;
-    let snap = client(&server)
-        .pull_request(&key("org/repo", 7), "me", false)
-        .await
-        .unwrap()
-        .unwrap();
+    let snap = open(
+        client(&server)
+            .pull_request(&key("org/repo", 7), "me", false)
+            .await
+            .unwrap(),
+    );
     assert_eq!(snap.stack, None);
     assert_eq!(snap.title, "Add retries");
 }
@@ -640,24 +645,52 @@ async fn an_error_elsewhere_still_fails_the_pull_request() {
     assert!(err.to_string().contains("Resource not accessible"), "{err}");
 }
 
-#[tokio::test]
-async fn closed_pull_requests_are_none() {
+fn open(fetched: PrFetch) -> PrSnapshot {
+    let PrFetch::Open(snapshot) = fetched else {
+        panic!("not open: {fetched:?}");
+    };
+    *snapshot
+}
+
+async fn closed_pr_fetch(state: &str) -> PrFetch {
     let server = MockServer::start().await;
     let mut pr = fixture("pr.json");
-    pr["data"]["repository"]["pullRequest"]["state"] = json!("MERGED");
+    pr["data"]["repository"]["pullRequest"]["state"] = json!(state);
+    // Only the GraphQL query is mounted, so a files request would fail.
     Mock::given(path("/graphql"))
         .respond_with(ResponseTemplate::new(200).set_body_json(pr))
         .mount(&server)
         .await;
-    let snap = client(&server)
-        .pull_request(&key("org/repo", 7), "me", false)
+    client(&server)
+        .pull_request(&key("org/repo", 7), "me", true)
         .await
-        .unwrap();
-    assert_eq!(snap, None);
+        .unwrap()
 }
 
 #[tokio::test]
-async fn missing_pull_request_is_none() {
+async fn merged_pull_request_is_closed_and_merged() {
+    let PrFetch::Closed { merged, snapshot } = closed_pr_fetch("MERGED").await else {
+        panic!("not closed");
+    };
+    assert!(merged);
+    assert_eq!(
+        snapshot.title,
+        fixture("pr.json")["data"]["repository"]["pullRequest"]["title"]
+    );
+    assert_eq!(snapshot.head_sha, "aaa111");
+    assert_eq!(snapshot.files, None);
+}
+
+#[tokio::test]
+async fn closed_pull_request_is_closed_not_merged() {
+    let PrFetch::Closed { merged, .. } = closed_pr_fetch("CLOSED").await else {
+        panic!("not closed");
+    };
+    assert!(!merged);
+}
+
+#[tokio::test]
+async fn missing_pull_request_is_not_visible() {
     let server = MockServer::start().await;
     Mock::given(path("/graphql"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -666,11 +699,11 @@ async fn missing_pull_request_is_none() {
         })))
         .mount(&server)
         .await;
-    let snap = client(&server)
+    let fetched = client(&server)
         .pull_request(&key("org/gone", 1), "me", false)
         .await
         .unwrap();
-    assert_eq!(snap, None);
+    assert_eq!(fetched, PrFetch::NotVisible);
 }
 
 fn new_review() -> NewReview {

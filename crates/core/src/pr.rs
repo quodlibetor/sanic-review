@@ -310,6 +310,37 @@ impl ReviewState {
     }
 }
 
+/// How a refresh last found a PR not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedAs {
+    Merged,
+    Closed,
+    /// Not visible with your token, or deleted.
+    Gone,
+}
+
+impl ClosedAs {
+    /// The name the store keeps.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Merged => "merged",
+            Self::Closed => "closed",
+            Self::Gone => "gone",
+        }
+    }
+
+    /// Reads a stored name back; an unknown one is an error.
+    pub fn parse(text: &str) -> Result<Self> {
+        match text {
+            "merged" => Ok(Self::Merged),
+            "closed" => Ok(Self::Closed),
+            "gone" => Ok(Self::Gone),
+            _ => Err(eyre!("`{text}` isn't a closed-as value")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thread {
     pub id: String,
@@ -479,6 +510,16 @@ pub fn without_bot_suffix(login: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_as_round_trips_and_refuses_unknown_names() {
+        for how in [ClosedAs::Merged, ClosedAs::Closed, ClosedAs::Gone] {
+            assert_eq!(ClosedAs::parse(how.as_str()).unwrap(), how);
+        }
+        assert!(ClosedAs::parse("open").is_err());
+        assert!(ClosedAs::parse("").is_err());
+        assert!(ClosedAs::parse("Merged").is_err());
+    }
 
     #[test]
     fn urls_parse_back_to_keys() {

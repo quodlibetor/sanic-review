@@ -312,7 +312,9 @@ mod tests {
         let (closed, unmatched) = (quiet(1, "alice"), quiet(2, "alice"));
         pin(&mut store, &closed);
         pin(&mut store, &unmatched);
-        store.mark_closed(&closed.key).unwrap();
+        store
+            .mark_closed(&closed.key, sanic_core::pr::ClosedAs::Closed)
+            .unwrap();
         assert_eq!(
             store.pinned_prs().unwrap(),
             std::slice::from_ref(&unmatched.key)

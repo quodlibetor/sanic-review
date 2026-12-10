@@ -17,7 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use sanic_core::{
     clock::WindowChoice,
     config::Effort,
-    pr::{PrKey, PrSnapshot, is_login},
+    pr::{ClosedAs, PrKey, PrSnapshot, is_login},
     run::Side,
     stack::StackPlace,
     state::{PrState, ReviewFact, StateFacts},
@@ -62,6 +62,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0033_pr_asked_at.sql"),
     include_str!("migrations/0034_pr_refs.sql"),
     include_str!("migrations/0035_pr_pinned.sql"),
+    include_str!("migrations/0036_pr_closed_as.sql"),
     include_str!("migrations/0037_pr_stack.sql"),
 ];
 
@@ -290,11 +291,17 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets that `key` was found closed: a refresh found it open.
+    /// Forgets that `key` was found closed: a refresh found it open. Clears
+    /// its [`Store::closed_as`] too, which covers a PR too quiet to record.
     pub fn forget_closed(&self, key: &PrKey) -> Result<()> {
+        let repo = key.repo.to_string();
         self.conn.execute(
             "DELETE FROM closed_prs WHERE repo = ?1 AND number = ?2",
-            params![key.repo.to_string(), key.number],
+            params![repo, key.number],
+        )?;
+        self.conn.execute(
+            "UPDATE prs SET closed_as = NULL WHERE repo = ?1 AND number = ?2",
+            params![repo, key.number],
         )?;
         Ok(())
     }
@@ -311,12 +318,29 @@ impl Store {
             .optional()?)
     }
 
-    /// Marks `key` as no longer open, if it's tracked. A later
-    /// [`Store::record`] marks it open again.
-    pub fn mark_closed(&self, key: &PrKey) -> Result<()> {
+    /// How a refresh last found `key` not open, or `None` if it's untracked,
+    /// open, or was marked not open by a reconcile that didn't return it.
+    pub fn closed_as(&self, key: &PrKey) -> Result<Option<ClosedAs>> {
+        self.conn
+            .query_row(
+                "SELECT closed_as FROM prs WHERE repo = ?1 AND number = ?2",
+                params![key.repo.to_string(), key.number],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .map(|how| ClosedAs::parse(&how))
+            .transpose()
+            .wrap_err_with(|| format!("reading how {} was closed", key.url()))
+    }
+
+    /// Marks `key` as no longer open, found `how` by a refresh, if it's
+    /// tracked. A later [`Store::record`] marks it open again.
+    pub fn mark_closed(&self, key: &PrKey, how: ClosedAs) -> Result<()> {
         self.conn.execute(
-            "UPDATE prs SET open = 0, pinned_at = NULL WHERE repo = ?1 AND number = ?2",
-            params![key.repo.to_string(), key.number],
+            "UPDATE prs SET open = 0, pinned_at = NULL, closed_as = ?3
+             WHERE repo = ?1 AND number = ?2",
+            params![key.repo.to_string(), key.number, how.as_str()],
         )?;
         Ok(())
     }
@@ -621,7 +645,7 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
                  head_sha = excluded.head_sha, base_sha = excluded.base_sha,
                  is_draft = excluded.is_draft, review_requested = excluded.review_requested,
                  reviewer = excluded.reviewer, profile = excluded.profile, open = 1,
-                 github_updated_at = excluded.github_updated_at,
+                 closed_as = NULL, github_updated_at = excluded.github_updated_at,
                  review_decision = excluded.review_decision,
                  merge_state = excluded.merge_state, checks = excluded.checks,
                  asked_at = excluded.asked_at, head_ref = excluded.head_ref,
@@ -916,7 +940,9 @@ mod tests {
 
         store.keep_open(std::slice::from_ref(&other.key)).unwrap();
         assert_eq!(open(&store), [8]);
-        store.mark_closed(&other.key).unwrap();
+        store
+            .mark_closed(&other.key, sanic_core::pr::ClosedAs::Closed)
+            .unwrap();
         assert_eq!(open(&store), Vec::<u32>::new());
         // Seen open again.
         store.record(&snap, "me", "default", &[]).unwrap();
@@ -1029,6 +1055,53 @@ mod tests {
         );
         store.forget_closed(&snap.key).unwrap();
         assert_eq!(store.closed_at(&snap.key).unwrap(), None);
+    }
+
+    #[test]
+    fn closed_as_is_recorded_and_cleared() {
+        use sanic_core::pr::ClosedAs;
+        let mut store = Store::open_in_memory().unwrap();
+        let snap = snapshot();
+        let is_open = |store: &Store| -> bool {
+            store
+                .conn
+                .query_row("SELECT open FROM prs WHERE number = 7", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(store.closed_as(&snap.key).unwrap(), None);
+        store
+            .record_pinned(&snap, "me", "default", &[], "2026-09-01T00:00:00Z")
+            .unwrap();
+        assert!(store.is_pinned(&snap.key).unwrap());
+
+        for how in [ClosedAs::Merged, ClosedAs::Closed, ClosedAs::Gone] {
+            store.record(&snap, "me", "default", &[]).unwrap();
+            assert!(is_open(&store));
+            assert_eq!(store.closed_as(&snap.key).unwrap(), None);
+            store.mark_closed(&snap.key, how).unwrap();
+            assert!(!is_open(&store));
+            assert_eq!(store.closed_as(&snap.key).unwrap(), Some(how));
+            assert!(!store.is_pinned(&snap.key).unwrap());
+        }
+
+        // Found open again but too quiet to record.
+        store.forget_closed(&snap.key).unwrap();
+        assert_eq!(store.closed_as(&snap.key).unwrap(), None);
+
+        // A reconcile that didn't return it is not "found closed".
+        store.record(&snap, "me", "default", &[]).unwrap();
+        store.keep_open(&[]).unwrap();
+        assert!(!is_open(&store));
+        assert_eq!(store.closed_as(&snap.key).unwrap(), None);
+
+        // Untracked: nothing is stored.
+        let mut stranger = snapshot();
+        stranger.key.number = 99;
+        store.mark_closed(&stranger.key, ClosedAs::Merged).unwrap();
+        assert_eq!(store.closed_as(&stranger.key).unwrap(), None);
+        assert_eq!(store.tracked_prs().unwrap(), 1);
     }
 
     #[test]

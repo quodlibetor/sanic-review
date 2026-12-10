@@ -907,7 +907,9 @@ mod tests {
         let mut merged = snapshot(4, "alice");
         merged.review_requested = true;
         store.record(&merged, "me", "default", &[]).unwrap();
-        store.mark_closed(&merged.key).unwrap();
+        store
+            .mark_closed(&merged.key, sanic_core::pr::ClosedAs::Merged)
+            .unwrap();
         store.check_all_heads();
 
         let owed = store.owed_reviews("me", None).unwrap();
@@ -1189,7 +1191,9 @@ mod tests {
         assert_eq!(total(&store, None, true), 4);
         store.set_archived(&mine.key, false).unwrap();
         // A closed PR drops out of the lists, and of the total.
-        store.mark_closed(&owed.key).unwrap();
+        store
+            .mark_closed(&owed.key, sanic_core::pr::ClosedAs::Closed)
+            .unwrap();
         assert!(store.owed_reviews("me", None).unwrap().is_empty());
         assert_eq!(total(&store, None, false), 2);
     }
@@ -1378,7 +1382,9 @@ mod tests {
             .unwrap();
         let merged = snapshot(6, "me");
         store.record(&merged, "me", "default", &[]).unwrap();
-        store.mark_closed(&merged.key).unwrap();
+        store
+            .mark_closed(&merged.key, sanic_core::pr::ClosedAs::Merged)
+            .unwrap();
 
         let states: Vec<_> = store
             .my_prs("me", None)
