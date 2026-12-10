@@ -721,6 +721,9 @@ pub(crate) mod tests {
             requested_teams: vec![],
             request_events: vec![],
             asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
             reviews: vec![],
             threads: vec![Thread {
                 id: CONVERSATION_THREAD.into(),

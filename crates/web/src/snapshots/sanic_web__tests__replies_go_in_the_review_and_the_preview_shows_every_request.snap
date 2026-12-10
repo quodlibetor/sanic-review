@@ -30,15 +30,22 @@ expression: "readable(&f, cols)"
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-range">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-2" aria-hidden="true">BO</span>
+<div class="cmb">
+<div class="cmh">
 <b>bob</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>Is <code>m</code> used anywhere?</p>
 <p>It looks dead.</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 </div>
 <div class="dim">draft 2, in reply:</div>
 <div class="md">

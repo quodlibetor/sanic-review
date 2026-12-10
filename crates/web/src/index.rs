@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use axum::{
@@ -14,12 +14,11 @@ use axum::{
 use color_eyre::eyre::Result;
 use maud::{Markup, html};
 use sanic_core::{
-    clock::{WindowChoice, window_start},
+    clock::{WindowChoice, parse_rfc3339, window_start},
     manual::ManualReviews,
     pr::PrKey,
-    reviewers::REQUEST_CLEARED_LEAD,
     skip::{PrFacts, Skip},
-    start::ReviewNow,
+    start::{ReviewNow, Why},
     state::{Approval, Block, Checks, Merge, PrState, Urgency},
 };
 use sanic_store::{Decided, List, MyPr, OwedReview, RowFacts};
@@ -28,11 +27,12 @@ use tracing::info;
 
 use crate::{
     App, Error, Shared,
-    cells::{LeadPop, ReviewedBy, plural},
-    filter::{self, IndexQuery, RowValues, Side, count, hidden_line},
+    cells::{self, LeadPop, ReviewedBy, dot_since, plural},
+    filter::{self, IndexQuery, RowValues, Side, count},
     hold, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref},
     pr_href,
+    status::{Shape, Tag, Tone},
 };
 
 /// What the index shows, read from the store and `serve`'s shared state.
@@ -270,7 +270,7 @@ pub fn review_now(key: &PrKey, overview: &Overview, yours: bool) -> ReviewNow {
         .map_or(ReviewNow::Nothing, |pr| owed_now(pr, overview))
 }
 
-/// Tells htmx the address bar's URL once the sidebar's request swaps in.
+/// Tells htmx the address bar's URL once the toolbar's request swaps in.
 const HX_REPLACE_URL: HeaderName = HeaderName::from_static("hx-replace-url");
 
 pub async fn index(
@@ -296,7 +296,8 @@ pub async fn index(
             .sum()
     });
     let content = html! {
-        (filter::sidebar(&query, &values, &app.me))
+        (tabs(&listed, &query))
+        (filter::toolbar(&query, &values, &app.me, &window_chip(&app, &query)))
         (lists(&app, &overview, &listed, &query))
     };
     let page = page::layout(
@@ -417,10 +418,14 @@ fn row_states(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwedGroup {
     /// Drafts to decide on or post, a review you haven't looked at or
-    /// have yet to write, comments to answer, a run that failed or is
-    /// held, or a request your commenting review cleared that nobody has
-    /// approved.
+    /// have yet to write, comments to answer, a run that failed, or a
+    /// request your commenting review cleared that nobody has approved.
     NeedsYou,
+    /// A queued review that won't start until you start it: manual reviews
+    /// or the `.claude` hold hold it, and Review now starts it. Nothing is
+    /// wrong, so it asks nothing else of you. A run that only waits for its
+    /// head's `.claude` check starts by itself and is in flight instead.
+    Held,
     /// A review is on its way: waiting out the quiet period, queued or
     /// running.
     InFlight,
@@ -437,6 +442,7 @@ impl OwedGroup {
     fn status(self) -> &'static str {
         match self {
             Self::NeedsYou => "needs-you",
+            Self::Held => "held",
             Self::InFlight => "in-flight",
             Self::NotQueued => "not-queued",
             Self::Quiet => "nothing-to-do",
@@ -451,12 +457,14 @@ impl OwedGroup {
         } else if pr.pending_drafts > 0
             || overview.unseen.contains(&pr.key)
             || pr.state.urgency() == Urgency::Act
-            || run_needs_you(&label, class)
+            || run_failed(class)
             || overview.to_post(&pr.key) > 0
             || overview.submit_review(&pr.key)
             || request_cleared(pr)
         {
             Self::NeedsYou
+        } else if label == "held" && owed_now(pr, overview) == ReviewNow::Start(Why::Held) {
+            Self::Held
         } else if overview.skipped.contains_key(&pr.key) {
             Self::Quiet
         } else if not_queued(pr, overview) {
@@ -523,86 +531,281 @@ fn approved_block(state: PrState, merge: Option<Merge>) -> Option<Block> {
     }
 }
 
-/// Whether the status [`owed_status`] shows is a run to act on: one that
-/// failed or crashed, or one manual reviews hold. A skip or a wait
-/// out the quiet period, shown in the run's place, says there's nothing
-/// to act on yet.
-fn run_needs_you(label: &str, class: &str) -> bool {
-    class == "bad" || (class == "held" && label == "held")
+/// Whether the status [`owed_status`] shows is a run that failed or
+/// crashed. A skip or a wait out the quiet period, shown in the run's
+/// place, says there's nothing to act on yet.
+fn run_failed(class: &str) -> bool {
+    class == "bad"
 }
 
-/// A row's lead: the one thing to look at next, and how it's shown.
+/// Whether the status [`owed_status`] shows is a queued run something
+/// holds, whether until you start it or only until its head's `.claude`
+/// check is in.
+fn run_held(label: &str, class: &str) -> bool {
+    class == "held" && label == "held"
+}
+
+/// A row's lead: the one thing to look at next, shown as a status tag with
+/// a line saying why.
 struct Lead {
-    text: String,
-    class: &'static str,
+    tag: Tag,
+    kind: LeadKind,
+}
+
+/// What a lead says, for the cells under it to leave out what it already
+/// shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeadKind {
+    Drafts,
+    Answer,
+    ChangesRequested,
+    ToPost,
+    SubmitReview,
+    RequestCleared,
+    /// Conflicts or failing CI holding up an approval.
+    Block(Block),
+    /// Mergeable, or approved and waiting.
+    Approval,
+    DraftPr,
+    /// A run's status, a skip, a wait or an archived PR.
+    Run,
+}
+
+impl Lead {
+    fn new(kind: LeadKind, tag: Tag) -> Self {
+        Self { tag, kind }
+    }
+
+    fn run(tag: Tag) -> Self {
+        Self::new(LeadKind::Run, tag)
+    }
+}
+
+fn plain(words: &str) -> Markup {
+    html! { (words) }
+}
+
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// What your own PR's state asks of you, as a lead: comments to answer,
-/// else the changes requested.
-fn pressing(state: PrState) -> String {
+/// else the changes requested. On a review you owe, the author makes the
+/// changes; on your PR, you do.
+fn pressing(state: PrState, owed: bool) -> Lead {
     if state.unanswered > 0 {
-        format!("{} to answer", state.unanswered)
+        let word = format!("{} to answer", state.unanswered);
+        Lead::new(
+            LeadKind::Answer,
+            Tag::new(word, Tone::Answer, Shape::Ring).why(plain("replies waiting on you")),
+        )
     } else {
-        "changes requested".into()
+        let why = if owed {
+            "waiting on a push"
+        } else {
+            "push a fix"
+        };
+        Lead::new(
+            LeadKind::ChangesRequested,
+            Tag::new("Changes requested", Tone::Fail, Shape::Ring).why(plain(why)),
+        )
     }
 }
 
-fn owed_lead(pr: &OwedReview, overview: &Overview, label: &str, class: &'static str) -> Lead {
-    let lead = |text: String, class| Lead { text, class };
+fn to_post(n: u32) -> Lead {
+    Lead::new(
+        LeadKind::ToPost,
+        Tag::new(format!("{n} to post"), Tone::Post, Shape::Check)
+            .why(plain("accepted, not submitted")),
+    )
+}
+
+fn drafts_lead(n: u32, unseen: bool) -> Lead {
+    let why = if unseen {
+        "review ready · new"
+    } else {
+        "review ready"
+    };
+    Lead::new(
+        LeadKind::Drafts,
+        Tag::new(drafts(n), Tone::Ready, Shape::Check).why(plain(why)),
+    )
+}
+
+fn archived_tag() -> Tag {
+    Tag::new("Archived", Tone::Done, Shape::Dash).why(plain("by you · unarchive?"))
+}
+
+fn owed_lead(
+    pr: &OwedReview,
+    overview: &Overview,
+    label: &str,
+    class: &str,
+    now: SystemTime,
+) -> Lead {
     let decided = overview.decided(&pr.key);
     // A newer review on its way says more than the last one's drafts.
     let done = pr.latest_status() == Some("succeeded") && !overview.waiting.contains_key(&pr.key);
-    if run_needs_you(label, class) {
-        lead(label.to_owned(), chip(class))
+    if run_failed(class) || run_held(label, class) {
+        Lead::run(needs_you_tag(pr, label))
     } else if pr.pending_drafts > 0 {
-        lead(drafts(pr.pending_drafts), "cnt")
+        drafts_lead(pr.pending_drafts, overview.unseen.contains(&pr.key))
     } else if pr.state.urgency() == Urgency::Act {
-        lead(pressing(pr.state), "chip u-act")
+        pressing(pr.state, true)
     } else if let Some(n) = decided.map(|d| d.accepted).filter(|n| *n > 0) {
-        lead(format!("{n} to post"), "sig post")
+        to_post(n)
     } else if overview.submit_review(&pr.key) {
-        lead("submit review".into(), "sig post")
+        Lead::new(
+            LeadKind::SubmitReview,
+            Tag::new("Submit review", Tone::Ready, Shape::Check)
+                .why(plain("every draft rejected · write yours")),
+        )
     } else if request_cleared(pr) {
-        lead(REQUEST_CLEARED_LEAD.into(), "chip u-act")
+        Lead::new(
+            LeadKind::RequestCleared,
+            Tag::new("Not approved", Tone::Answer, Shape::Ring)
+                .why(plain("your review cleared the request")),
+        )
     } else if done && decided.is_some_and(|d| d.posted > 0) {
-        lead("posted".into(), "chip ok")
+        let at = decided.and_then(|d| d.posted_at.as_deref());
+        let why = html! { "on GitHub" (dot_since(now, at)) };
+        Lead::run(Tag::new("Posted", Tone::Post, Shape::Check).why(why))
     } else {
-        lead(label.to_owned(), chip(class))
+        Lead::run(owed_run_tag(pr, overview, now))
     }
 }
 
-/// The chip a status's CSS class is shown as.
-fn chip(class: &str) -> &'static str {
-    match class {
-        "ok" => "chip ok",
-        "bad" => "chip bad",
-        "held" => "chip held",
-        "running" => "chip running",
-        _ => "chip dim",
+/// A run that failed or crashed, or one something holds until you start it.
+fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
+    if label != "held" {
+        let why = format!("{label} · retry?");
+        return Tag::new("Failed", Tone::Fail, Shape::Dot).why(plain(&why));
+    }
+    // A `.claude` hold wins over manual reviews, as in the popover.
+    match &pr.claude_hold {
+        Some(hold) => {
+            let why = if !hold.findings.is_empty() {
+                "touches .claude · start?"
+            } else if hold.warns() {
+                ".claude check failed · start?"
+            } else {
+                "checking for .claude changes"
+            };
+            Tag::new("Held", Tone::HeldClaude, Shape::Diamond).why(plain(why))
+        }
+        None => {
+            Tag::new("Held", Tone::HeldManual, Shape::Pause).why(plain("manual reviews · start?"))
+        }
+    }
+}
+
+/// An owed review's tag when nothing of yours is pending: the arms follow
+/// [`owed_status`].
+fn owed_run_tag(pr: &OwedReview, overview: &Overview, now: SystemTime) -> Tag {
+    let key = &pr.key;
+    let times = overview.facts.get(key).and_then(|f| f.latest_run.as_ref());
+    if pr.archived {
+        return archived_tag();
+    }
+    if let Some(skip) = overview.skipped.get(key) {
+        return skip_tag(skip);
+    }
+    if let Some(left) = overview.waiting.get(key) {
+        let why = format!("quiet period · {} left", countdown(left.as_secs()));
+        return Tag::new("Waiting", Tone::Quiet, Shape::Clock).why(plain(&why));
+    }
+    if not_queued(pr, overview) {
+        return Tag::new("Not queued", Tone::Quiet, Shape::Dash)
+            .why(plain("author not on the auto list · review?"));
+    }
+    let quiet = |word: &str, shape, why: &str| Tag::new(word, Tone::Quiet, shape).why(plain(why));
+    let done = |word: &str, why: &str| Tag::new(word, Tone::Done, Shape::Dash).why(plain(why));
+    match pr.latest_status() {
+        None => quiet("Waiting", Shape::Ring, "no review queued yet"),
+        Some("queued") => quiet("Queued", Shape::Ring, "waits for a free slot"),
+        Some("running") => {
+            let why = match times.and_then(|t| t.started_at.as_deref()) {
+                Some(at) if parse_rfc3339(at).is_some() => {
+                    html! { "started " (cells::since(now, at)) }
+                }
+                _ => plain("running now"),
+            };
+            Tag::new("Running", Tone::Answer, Shape::Spinner).why(why)
+        }
+        Some("succeeded") if pr.latest_run.as_ref().is_some_and(|r| r.no_update) => quiet(
+            "No update",
+            Shape::Check,
+            "nothing new since the last review",
+        ),
+        Some("succeeded") => quiet("Reviewed", Shape::Check, "nothing left to decide"),
+        Some("cancelled") => done("Cancelled", "you stopped it"),
+        Some("superseded") => done("Superseded", "a newer push replaced it"),
+        Some(other) => Tag::new(capitalised(other), Tone::Quiet, Shape::Ring),
+    }
+}
+
+/// Why a PR isn't reviewed automatically, as a tag.
+fn skip_tag(skip: &Skip) -> Tag {
+    let skipped = |why: Markup| Tag::new("Skipped", Tone::Done, Shape::Dash).why(why);
+    match skip {
+        Skip::Archived => archived_tag(),
+        Skip::Approved => skipped(plain("you approved it")),
+        Skip::Reviewed { .. } => skipped(plain("someone reviewed this head")),
+        Skip::Title { pattern } => skipped(html! { "title matches \"" code { (pattern) } "\"" }),
+        Skip::Author { login, .. } => {
+            skipped(html! { code { "authors" } " excludes " code { (login) } })
+        }
+        Skip::Draft => skipped(plain("draft PR")),
     }
 }
 
 fn my_lead(pr: &MyPr, overview: &Overview) -> Lead {
-    let lead = |text: String, class| Lead { text, class };
     if pr.archived {
-        return lead("archived".into(), "chip dim");
+        return Lead::run(archived_tag());
     }
-    let to_post = overview.to_post(&pr.key);
+    let to_post_n = overview.to_post(&pr.key);
     match pr.state.urgency() {
-        Urgency::Act => lead(pressing(pr.state), "chip u-act"),
-        _ if pr.pending_drafts > 0 => lead(drafts(pr.pending_drafts), "cnt"),
-        _ if to_post > 0 => lead(format!("{to_post} to post"), "sig post"),
+        Urgency::Act => pressing(pr.state, false),
+        _ if pr.pending_drafts > 0 => drafts_lead(pr.pending_drafts, false),
+        _ if to_post_n > 0 => to_post(to_post_n),
         Urgency::Good => {
             let block = approved_block(pr.state, overview.merge(&pr.key));
-            if let Some(block @ (Block::Conflicts | Block::CiFailing)) = block {
-                return lead(block.word().into(), "chip bad");
+            let blocked = |word: &str, why: &str, block| {
+                Lead::new(
+                    LeadKind::Block(block),
+                    Tag::new(word, Tone::Fail, Shape::Dot).why(plain(why)),
+                )
+            };
+            let approved = |word: &str, why: &str| {
+                Lead::new(
+                    LeadKind::Approval,
+                    Tag::new(word, Tone::Post, Shape::Check).why(plain(why)),
+                )
+            };
+            match (block, pr.state.approval) {
+                (Some(block @ Block::Conflicts), _) => {
+                    blocked("Conflicts", "approved · resolve to merge", block)
+                }
+                (Some(block @ Block::CiFailing), _) => {
+                    blocked("CI failing", "approved · fix CI to merge", block)
+                }
+                (_, Approval::Mergeable) => approved("Mergeable", "ready to merge"),
+                (Some(Block::CiPending), _) => approved("Approved", "ci pending"),
+                (Some(Block::Behind), _) => approved("Approved", "behind its base"),
+                (Some(Block::Blocked), _) => approved("Approved", "blocked"),
+                _ => approved("Approved", "waiting to merge"),
             }
-            let status = pr.state.status();
-            let first = status.split(" · ").next().unwrap_or(&status);
-            lead(first.to_owned(), "chip u-good")
         }
-        Urgency::Quiet if pr.is_draft => lead("draft PR".into(), "chip dim"),
-        Urgency::Quiet => lead("waiting".into(), "chip dim"),
+        Urgency::Quiet if pr.is_draft => Lead::new(
+            LeadKind::DraftPr,
+            Tag::new("Draft PR", Tone::Quiet, Shape::Dash).why(plain("not ready for review")),
+        ),
+        Urgency::Quiet => {
+            Lead::run(Tag::new("Waiting", Tone::Quiet, Shape::Ring).why(plain("on reviewers")))
+        }
     }
 }
 
@@ -624,7 +827,6 @@ fn lists(app: &App, overview: &Overview, listed: &Listed, query: &IndexQuery) ->
     html! {
         div #panes hx-get=(query.href()) hx-trigger="every 5s" hx-select="#panes"
             hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled) {
-            (tabs(listed, query))
             (owed_list(app, overview, &listed.owed, query))
             (my_list(app, overview, &listed.mine, query))
             p.help-foot {
@@ -653,7 +855,7 @@ fn tabs(listed: &Listed, query: &IndexQuery) -> Markup {
         .filter(|l| l.group == Some(MyGroup::NeedsYou))
         .count();
     html! {
-        div.tabs {
+        div #tabs .tabs {
             (tab("owed", "Reviews you owe", owed.len(), listed.owed.len(), owed_need))
             (tab("mine", "Your PRs", mine.len(), listed.mine.len(), mine_need))
         }
@@ -716,8 +918,9 @@ fn owed_list(
         prs.sort_by_key(|pr| !overview.unseen.contains(&pr.key));
         (prs, listed.iter().filter(|l| l.group == group).count())
     };
-    let (need, flight, unqueued, quiet) = (
+    let (need, held, flight, unqueued, quiet) = (
         group(OwedGroup::NeedsYou),
+        group(OwedGroup::Held),
         group(OwedGroup::InFlight),
         group(OwedGroup::NotQueued),
         group(OwedGroup::Quiet),
@@ -730,30 +933,39 @@ fn owed_list(
                 span.ttl { "Reviews you owe " span.dim { (count(shown.len(), listed.len())) } }
                 (archived_toggle(query, archived))
             }
-            (hidden_line(
+            (hidden_banner(
+                app,
                 query,
                 listed.len() - shown.len(),
+                overview.hidden.owed,
                 filter::not_applied(&query.filter, Side::Owed, &app.me).as_deref(),
             ))
             @if listed.is_empty() { p.dim { "No reviews requested." } }
             @else if !shown.is_empty() { (columns()) }
             @if !need.0.is_empty() {
                 div.group-h.act { "NEEDS YOU · " (count(need.0.len(), need.1)) }
-                @for pr in &need.0 { (owed_row(app, pr, overview, &back)) }
+                @for pr in &need.0 { (owed_row(app, pr, OwedGroup::NeedsYou, overview, &back)) }
+            }
+            @if !held.0.is_empty() {
+                div.group-h {
+                    "HELD · " (count(held.0.len(), held.1))
+                    span.dim { " — Won't start on its own. Nothing is wrong; start one when you want it." }
+                }
+                @for pr in &held.0 { (owed_row(app, pr, OwedGroup::Held, overview, &back)) }
             }
             @if !flight.0.is_empty() {
                 div.group-h {
                     "IN FLIGHT · " (count(flight.0.len(), flight.1))
                     span.dim { " — nothing to do; it shows up above when drafted" }
                 }
-                @for pr in &flight.0 { (owed_row(app, pr, overview, &back)) }
+                @for pr in &flight.0 { (owed_row(app, pr, OwedGroup::InFlight, overview, &back)) }
             }
             @if !unqueued.0.is_empty() {
                 div.group-h {
                     "NOT QUEUED · " (count(unqueued.0.len(), unqueued.1))
                     span.dim { " — nothing is queued; r reviews one" }
                 }
-                @for pr in &unqueued.0 { (owed_row(app, pr, overview, &back)) }
+                @for pr in &unqueued.0 { (owed_row(app, pr, OwedGroup::NotQueued, overview, &back)) }
             }
             @if !quiet.0.is_empty() {
                 details.grp.quiet #owed-quiet {
@@ -763,10 +975,9 @@ fn owed_list(
                             span.dim { " — skipped, archived, or done; r reviews one anyway" }
                         }
                     }
-                    @for pr in &quiet.0 { (owed_row(app, pr, overview, &back)) }
+                    @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, &back)) }
                 }
             }
-            (hidden_foot(app, overview.hidden.owed, query))
         }
     }
 }
@@ -795,7 +1006,13 @@ fn my_list(
                 span.ttl { "Your PRs " span.dim { (count(shown.len(), listed.len())) } }
                 (archived_toggle(query, archived))
             }
-            (hidden_line(query, listed.len() - shown.len(), note.as_deref()))
+            (hidden_banner(
+                app,
+                query,
+                listed.len() - shown.len(),
+                overview.hidden.mine,
+                note.as_deref(),
+            ))
             @if listed.is_empty() { p.dim { "No open PRs of yours." } }
             @else if !shown.is_empty() { (columns()) }
             @for (which, heading, act) in [
@@ -810,7 +1027,6 @@ fn my_list(
                     @for pr in &prs { (my_row(app, pr, overview, &back)) }
                 }
             }
-            (hidden_foot(app, overview.hidden.mine, query))
         }
     }
 }
@@ -824,61 +1040,156 @@ fn columns() -> Markup {
     }
 }
 
-/// Windows the hidden-PRs line offers, by their words.
+/// Windows the hidden-PRs banner and the window chip offer, by their words.
 const WINDOWS: &[(WindowChoice, &str)] = &[
-    (WindowChoice::Days(30), "1 month"),
-    (WindowChoice::Days(180), "6 months"),
-    (WindowChoice::All, "all"),
+    (WindowChoice::Days(30), "Last month"),
+    (WindowChoice::Days(180), "Last 6 months"),
+    (WindowChoice::All, "All time"),
 ];
 
-/// Under a list, dim: how many older PRs the recency window hides, and
-/// wider windows to pick, or the way back to the configured one. Nothing
-/// while the configured window is in force and hides nothing.
-fn hidden_foot(app: &App, hidden: Option<u32>, query: &IndexQuery) -> Markup {
-    let window = *app.window.borrow();
-    let wider = |choice: WindowChoice| match (choice.days(), window.days()) {
-        (_, None) => false,
-        (None, Some(_)) => true,
-        (Some(days), Some(now)) => days > now,
-    };
-    let offered: Vec<&(WindowChoice, &str)> = WINDOWS
-        .iter()
-        .filter(|(choice, _)| wider(*choice))
-        .collect();
-    let hidden = hidden.filter(|n| *n > 0);
-    let pick = |choice: &str, words: &str| {
-        html! {
-            form.window method="post" action="/window" data-in-place {
-                (csrf_field(app))
-                // Back to the index as it was.
-                input type="hidden" name="back" value=(query.href());
-                input type="hidden" name="window" value=(choice);
-                button.linkbtn type="submit" { (words) }
-            }
-        }
-    };
+/// A form that picks the recency window, `choice` being a
+/// [`WindowChoice`]'s text or `default`, and goes back to the index as it
+/// was.
+fn pick_window(app: &App, query: &IndexQuery, choice: &str, words: &str) -> Markup {
     html! {
-        @if hidden.is_some() || window.choice.is_some() {
-            // A div: the forms in it would end a paragraph.
-            div.hidden-foot {
-                @if let Some(n) = hidden {
-                    (plural(n, "older PR", "older PRs")) " hidden"
-                } @else if window.days().is_none() {
-                    "showing PRs of any age"
+        form.window method="post" action="/window" data-in-place {
+            (csrf_field(app))
+            input type="hidden" name="back" value=(query.href());
+            input type="hidden" name="window" value=(choice);
+            button.linkbtn type="submit" { (words) }
+        }
+    }
+}
+
+/// The toolbar's chip for the recency window: it says the window in force,
+/// and opens the windows to pick instead.
+fn window_chip(app: &App, query: &IndexQuery) -> Markup {
+    let window = *app.window.borrow();
+    // A configured window of no days is no window.
+    let configured = window.configured.filter(|days| *days > 0);
+    let in_force = window.days().filter(|days| *days > 0);
+    let default = configured.map_or_else(|| "All time".to_owned(), |n| plural(n, "day", "days"));
+    // The configured window first, then those of the fixed ones it isn't.
+    let mut offered = vec![(
+        "default".to_owned(),
+        format!("{default} (default)"),
+        configured,
+    )];
+    for (choice, words) in WINDOWS {
+        if choice.days() != configured {
+            offered.push(((*choice).as_str(), (*words).to_owned(), choice.days()));
+        }
+    }
+    html! {
+        details.fchip.fixed #fwindow {
+            summary id="fwindow-open" {
+                @if let Some(n) = in_force {
+                    "Updated in the last " (plural(n, "day", "days"))
                 } @else {
-                    "showing the last " (window.days().unwrap_or_default()) " days"
+                    "Updated any time"
                 }
-                @if !offered.is_empty() {
-                    " · show last "
-                    @for (i, (choice, words)) in offered.iter().enumerate() {
-                        @if i > 0 { " · " }
-                        (pick(&choice.as_str(), words))
+            }
+            div.fdd-panel {
+                @for (choice, words, days) in &offered {
+                    div.fwin aria-current=[(*days == in_force).then_some("true")] {
+                        (pick_window(app, query, choice, words))
                     }
                 }
-                @if window.choice.is_some() {
-                    " · " (pick("default", "back to default"))
-                    @if let Some(days) = window.configured { " (" (days) " days)" }
+            }
+        }
+    }
+}
+
+/// Under a list's heading: how many rows the filter hides and how many the
+/// recency window does, with the ways to see them, or the way back to the
+/// configured window. `note` says what of the filter this list ignores.
+/// Nothing while there is nothing to say.
+fn hidden_banner(
+    app: &App,
+    query: &IndexQuery,
+    filtered: usize,
+    window_hidden: Option<u32>,
+    note: Option<&str>,
+) -> Markup {
+    let window = *app.window.borrow();
+    // A window of no days is no window.
+    let days = window.days().filter(|days| *days > 0);
+    let by_window = window_hidden.filter(|n| *n > 0);
+    let picked = window.choice.is_some();
+    if filtered == 0 && by_window.is_none() && !picked && note.is_none() {
+        return html! {};
+    }
+    let hiding = filtered > 0 || by_window.is_some();
+    let wider = |choice: WindowChoice| match (choice.days(), days) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(wide), Some(now)) => wide > now,
+    };
+    let mut actions = Vec::new();
+    if filtered > 0 {
+        actions.push(html! {
+            a.fclear href=(query.unfiltered().href()) { "Show them" }
+        });
+    }
+    if by_window.is_some() || picked {
+        for (choice, words) in WINDOWS.iter().filter(|(choice, _)| wider(*choice)) {
+            actions.push(pick_window(app, query, &choice.as_str(), words));
+        }
+    }
+    if picked {
+        let default = match window.configured.filter(|days| *days > 0) {
+            Some(days) => format!("Back to default ({})", plural(days, "day", "days")),
+            None => "Back to default (any time)".to_owned(),
+        };
+        actions.push(pick_window(app, query, "default", &default));
+    }
+    let by_window_days = by_window.zip(days);
+    let filtered = u32::try_from(filtered).unwrap_or(u32::MAX);
+    let are_hidden = |n: u32, one: &str, many: &str| {
+        format!(
+            "{} {}",
+            plural(n, one, many),
+            if n == 1 { "is hidden" } else { "are hidden" }
+        )
+    };
+    html! {
+        // A div: the forms in it would end a paragraph.
+        div.hidden-banner.quiet[!hiding] {
+            @if hiding {
+                svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none"
+                    stroke="currentColor" stroke-width="1.6" {
+                    path d="M2 3h12l-4.5 5.5V13L6.5 14V8.5z" {}
                 }
+            }
+            @if filtered > 0 {
+                span.say {
+                    strong { (are_hidden(filtered, "PR", "PRs")) }
+                    " by these filters"
+                    @if let Some((n, days)) = by_window_days {
+                        ", " (n) " more by the " (days) "-day window"
+                    }
+                    "."
+                }
+            } @else if let Some((n, days)) = by_window_days {
+                span.say {
+                    strong { (are_hidden(n, "older PR", "older PRs")) }
+                    " by the " (days) "-day window."
+                }
+            } @else if picked {
+                span.say {
+                    @if let Some(days) = days {
+                        "Showing PRs updated in the last " (days) " days."
+                    } @else {
+                        "Showing PRs updated any time."
+                    }
+                }
+            }
+            @if let Some(note) = note {
+                span.note { (note) }
+            }
+            @for (i, action) in actions.iter().enumerate() {
+                @if i > 0 { span.sep aria-hidden="true" { "·" } }
+                (action)
             }
         }
     }
@@ -896,9 +1207,16 @@ fn unseen(overview: &Overview, key: &PrKey) -> Markup {
 }
 
 /// `back` is the index's URL, which archiving goes back to.
-fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Markup {
+fn owed_row(
+    app: &App,
+    pr: &OwedReview,
+    group: OwedGroup,
+    overview: &Overview,
+    back: &str,
+) -> Markup {
     let (label, class) = index_status(pr, overview);
-    let lead = owed_lead(pr, overview, &label, class);
+    let now = app.clock.now();
+    let lead = owed_lead(pr, overview, &label, class, now);
     let starts = owed_now(pr, overview).starts();
     let href = pr_href(&pr.key);
     let facts = overview.facts.get(&pr.key);
@@ -906,10 +1224,9 @@ fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Mark
         .waiting
         .get(&pr.key)
         .map(|left| format!("queued in {}", countdown(left.as_secs())));
-    let lead = LeadPop {
+    let lead_pop = LeadPop {
         key: &pr.key,
-        text: &lead.text,
-        class: lead.class,
+        tag: &lead.tag,
         facts,
         status: pr.latest_status(),
         // Only the latest run's error: an older failure a later run
@@ -926,13 +1243,14 @@ fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Mark
             .latest_run
             .as_ref()
             .filter(|run| matches!(run.status.as_str(), "queued" | "running"))
-            .filter(|run| lead.text == run.status)
+            .filter(|run| lead.tag.word.eq_ignore_ascii_case(&run.status))
             .map(|run| output::href(&pr.key, run.id)),
-        now: app.clock.now(),
+        now,
     };
     let row = Row {
         key: &pr.key,
-        lead: &lead,
+        lead: &lead_pop,
+        lead_kind: lead.kind,
         head: &pr.head_sha,
         state: pr.state,
         pending: pr.pending_drafts,
@@ -942,7 +1260,9 @@ fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Mark
         is_draft: pr.is_draft,
     };
     let actions = html! {
-        @if starts {
+        @if group == OwedGroup::Held {
+            a.linkbtn.start href={ (href) "/review-now" } data-dialog { "Start " (keycap("r")) }
+        } @else if starts {
             a.linkbtn href={ (href) "/review-now" } data-dialog { "review now " (keycap("r")) }
         }
         a.linkbtn href={ (href) "/ignore" } { "ignore by title " (keycap("i")) }
@@ -953,7 +1273,7 @@ fn owed_row(app: &App, pr: &OwedReview, overview: &Overview, back: &str) -> Mark
     };
     html! {
         // Selection follows the PR across refreshes, not the row's place.
-        div.ib.archived[pr.archived] data-row data-key=(pr.key) data-href=(href)
+        div.ib.archived[pr.archived].held-row[group == OwedGroup::Held] data-row data-key=(pr.key) data-href=(href)
             data-review-now={ (href) "/review-now" }
             data-ignore={ (href) "/ignore" }
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
@@ -970,10 +1290,9 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
     let lead = my_lead(pr, overview);
     let facts = overview.facts.get(&pr.key);
     let run = facts.and_then(|f| f.latest_run.as_ref());
-    let lead = LeadPop {
+    let lead_pop = LeadPop {
         key: &pr.key,
-        text: &lead.text,
-        class: lead.class,
+        tag: &lead.tag,
         facts,
         status: run.map(|run| run.status.as_str()),
         error: None,
@@ -989,7 +1308,8 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
     };
     let row = Row {
         key: &pr.key,
-        lead: &lead,
+        lead: &lead_pop,
+        lead_kind: lead.kind,
         head: facts.map_or("", |f| f.head_sha.as_str()),
         state: pr.state,
         pending: pr.pending_drafts,
@@ -1020,6 +1340,7 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
 struct Row<'a> {
     key: &'a PrKey,
     lead: &'a LeadPop<'a>,
+    lead_kind: LeadKind,
     head: &'a str,
     state: PrState,
     pending: u32,
@@ -1062,14 +1383,14 @@ impl Row<'_> {
 
     /// What the PR asks of you, or waits on, that the lead doesn't say.
     fn needs(&self) -> Vec<Markup> {
-        let lead = self.lead.text;
+        let lead = self.lead_kind;
         let decided = self.facts.and_then(|f| f.decided.as_ref());
         let mut out = Vec::new();
-        if self.pending > 0 && lead != drafts(self.pending) {
+        if self.pending > 0 && lead != LeadKind::Drafts {
             out.push(html! { span.cnt { (drafts(self.pending)) } });
         }
         let unanswered = self.state.unanswered;
-        if unanswered > 0 && lead != pressing(self.state) {
+        if unanswered > 0 && lead != LeadKind::Answer {
             out.push(html! {
                 span.sig.you title="comments by others you haven't answered" {
                     (unanswered) " to answer"
@@ -1077,10 +1398,10 @@ impl Row<'_> {
             });
         }
         let to_post = decided.map_or(0, |d| d.accepted);
-        if to_post > 0 && lead != format!("{to_post} to post") {
+        if to_post > 0 && lead != LeadKind::ToPost {
             out.push(html! { span.sig.post { (to_post) " to post" } });
         }
-        if self.submit_review && lead != "submit review" {
+        if self.submit_review && lead != LeadKind::SubmitReview {
             out.push(html! { span.sig.post { "submit review" } });
         }
         let tip = if self.author.is_some() {
@@ -1102,7 +1423,7 @@ impl Row<'_> {
             let ci = (merge.ci == Checks::Failing && block != Some(Block::CiFailing))
                 .then_some(Block::CiFailing);
             for block in ci.into_iter().chain(block) {
-                if block.word() != lead {
+                if lead != LeadKind::Block(block) {
                     out.push(html! { span.sig.(block_class(block)) { (block.word()) } });
                 }
             }
@@ -1114,15 +1435,15 @@ impl Row<'_> {
     /// else's PR, CI and what holds up the approval; then whether it's a
     /// draft.
     fn state_words(&self) -> Vec<Markup> {
-        let lead = self.lead.text;
+        let lead = self.lead_kind;
         let mut out = Vec::new();
-        let approval = match self.state.approval {
-            Approval::Mergeable => Some("mergeable"),
-            Approval::Approved(_) => Some("approved"),
-            Approval::ChangesRequested => Some("changes requested"),
-            Approval::None => None,
+        let (approval, shown) = match self.state.approval {
+            Approval::Mergeable => (Some("mergeable"), LeadKind::Approval),
+            Approval::Approved(_) => (Some("approved"), LeadKind::Approval),
+            Approval::ChangesRequested => (Some("changes requested"), LeadKind::ChangesRequested),
+            Approval::None => (None, LeadKind::Run),
         };
-        if let Some(word) = approval.filter(|word| *word != lead) {
+        if let Some(word) = approval.filter(|_| lead != shown) {
             out.push(html! { span.(approval_class(self.state)) { (word) } });
         }
         let merge = self.merge();
@@ -1143,7 +1464,7 @@ impl Row<'_> {
         } else if ci == Checks::Pending && block.is_none() {
             out.push(html! { span.sig.cipend { "ci pending" } });
         }
-        if self.is_draft && lead != "draft PR" {
+        if self.is_draft && lead != LeadKind::DraftPr {
             out.push(html! { span.tagpr { "draft PR" } });
         }
         out
@@ -1184,7 +1505,7 @@ pub struct WindowForm {
     back: Option<String>,
 }
 
-/// Picks the recency window from the hidden-PRs line, then goes back to
+/// Picks the recency window from the hidden-PRs banner or the toolbar, then goes back to
 /// the index. `serve` stores it and reconciles with it.
 pub async fn set_window(
     State(app): State<Shared>,
@@ -1239,12 +1560,14 @@ mod tests {
         // A match, so a new group fails to build until it has a status.
         for group in [
             OwedGroup::NeedsYou,
+            OwedGroup::Held,
             OwedGroup::InFlight,
             OwedGroup::NotQueued,
             OwedGroup::Quiet,
         ] {
             match group {
                 OwedGroup::NeedsYou
+                | OwedGroup::Held
                 | OwedGroup::InFlight
                 | OwedGroup::NotQueued
                 | OwedGroup::Quiet => {

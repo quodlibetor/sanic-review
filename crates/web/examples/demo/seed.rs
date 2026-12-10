@@ -13,6 +13,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, ensure, eyre};
 use sanic_core::{
     clock::rfc3339,
+    hold::Finding,
     pr::{Comment, Placement, PrKey, PrSnapshot, Review, ReviewState, Thread},
     repo::RepoName,
     run::{
@@ -29,13 +30,21 @@ pub const ME: &str = "quodlibetor";
 /// The demo clock's time: 2026-06-12T15:00:00Z.
 pub const NOW: u64 = 1_781_276_400;
 
-/// The demo's config: every repo is reviewed, dependency bumps aren't.
+/// The demo's config: every repo is reviewed, dependency bumps aren't, and
+/// only the `careful` profile holds its reviews for you to start.
 pub const CONFIG: &str = r#"
+[runner]
+manual_reviews = false
+
 [review_requests]
 skip_titles = ["build(deps)*"]
 
 [profile.default]
 repos = [{ github = "quodlibetor" }]
+
+[profile.careful]
+manual_reviews = true
+repos = [{ github = "quodlibetor/nursery" }]
 "#;
 
 /// The dashboard's recency window, in days. The index says how many PRs it
@@ -75,6 +84,8 @@ fn owed(store: &mut Store, s: &mut Seeded) -> Result<()> {
     to_answer(store, s)?;
     to_post(store, s)?;
     failed(store, s)?;
+    // Held.
+    held(store, s)?;
     // In flight.
     let pr = snapshot(
         ("flock", 19),
@@ -245,6 +256,9 @@ fn mine_prs(store: &mut Store, s: &mut Seeded) -> Result<()> {
 fn showcase(store: &mut Store, s: &mut Seeded) -> Result<()> {
     let pr = PrSnapshot {
         body: SHOWCASE_BODY.into(),
+        head_ref: Some("count-past-three".into()),
+        commits: Some(3),
+        checks: Some("SUCCESS".into()),
         ..snapshot(
             (SHOWCASE.1, SHOWCASE.2),
             "gotta-go-fast",
@@ -487,6 +501,46 @@ fn failed(store: &mut Store, s: &mut Seeded) -> Result<()> {
         "claude exited with status 1\nError: the globs went all the way down",
     )?;
     s.pins.run(run, 0.9, Some(0.85), Some(0.6));
+    Ok(())
+}
+
+/// Queued reviews that wait for you to start them: one held by manual
+/// reviews, one by what its changes do to `.claude`.
+fn held(store: &mut Store, s: &mut Seeded) -> Result<()> {
+    let pr = snapshot(
+        ("nursery", 8),
+        "ringcollector",
+        "Teach the nursery rhymes to retry",
+        2,
+    );
+    store.record(&pr, ME, "careful", &[])?;
+    s.pins.head(&pr.key, &pr.head_sha, 2);
+    store.record_check(&pr.key, &pr.base_sha, &pr.head_sha, Ok(&[]))?;
+    let request = ReviewRequest {
+        key: pr.key.clone(),
+        author: pr.author.clone(),
+        profile: "careful".into(),
+        head_sha: pr.head_sha.clone(),
+        base_sha: pr.base_sha.clone(),
+        trigger: ReviewTrigger::Requested,
+    };
+    let run = store
+        .queue_review(&request)?
+        .ok_or_else(|| eyre!("{} was already reviewed", pr.key.url()))?
+        .id;
+    s.pins.run(run, 1.5, None, None);
+
+    let pr = snapshot(
+        ("flock", 27),
+        "chilidog-enjoyer",
+        "Give the agents a shared skill for flock tuning",
+        3,
+    );
+    record(store, s, &pr, &[("tuning", 3)])?;
+    let found = [Finding::Path(".claude/skills/flock-tuning/SKILL.md".into())];
+    store.record_check(&pr.key, &pr.base_sha, &pr.head_sha, Ok(&found))?;
+    let run = queue(store, &pr)?;
+    s.pins.run(run, 2.5, None, None);
     Ok(())
 }
 
@@ -734,6 +788,9 @@ fn snapshot((name, number): (&str, u32), author: &str, title: &str, hours: u32) 
         requested_teams: vec![],
         request_events: vec![],
         asked_at: None,
+        head_ref: Some(branch(title)),
+        base_ref: Some("main".into()),
+        commits: Some(1 + number % 4),
         reviews: vec![],
         threads: vec![],
         files: None,
@@ -744,6 +801,17 @@ fn snapshot((name, number): (&str, u32), author: &str, title: &str, hours: u32) 
         in_progress: None,
         key,
     }
+}
+
+/// A branch name for a PR titled `title`: its first few words, as a slug.
+fn branch(title: &str) -> String {
+    let words: Vec<String> = title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(4)
+        .map(str::to_lowercase)
+        .collect();
+    words.join("-")
 }
 
 /// One of your own PRs.

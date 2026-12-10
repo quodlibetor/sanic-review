@@ -105,7 +105,7 @@ head) makes the PR an ordinary one from then on: later review triggers on it
 (a push, ready for review, a new request) are queued and held, as under
 `"hold"`, never run automatically. A hand start is consent to spend tokens
 on one review, not standing consent, and the held run puts the PR under
-Needs you, so you see that one you engaged with has moved. Reviews made only
+Held, so you see that one you engaged with has moved. Reviews made only
 on GitHub don't count as started by hand. `reply` and `respond` runs aren't
 reviews, and are unaffected. Where the rule sits among the skips is under
 Triggers.
@@ -1183,7 +1183,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), matched profile |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), matched profile, the head and base branch names and the commit count as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |
@@ -1264,15 +1264,15 @@ fonttools (run through `uv`, which only this task needs) to
   stack. The groups:
   - reviews you owe: **Needs you** (pending drafts, accepted drafts not
     yet posted, every draft rejected with no review of yours on that
-    commit, a review you haven't looked at, comments to answer, or a run
-    that failed, crashed or is held by manual reviews, or a request your
-    commenting review cleared that nobody has approved), **In flight**
+    commit, a review you haven't looked at, comments to answer, a run
+    that failed or crashed, or a request your commenting review cleared
+    that nobody has approved), **Held**, **In flight**
     (waiting out the quiet period, queued or running), **Not queued**
     (list-only PRs; see `other_authors` under Process model) and **Nothing
     to do now**, folded (skipped, archived, posted, or reviewed with
     nothing left). Not queued is shown unfolded, between In flight and
     Nothing to do now, and isn't Needs you: it asks nothing of you until
-    you want it. Its rows lead with `not queued`, whose popover says
+    you want it. Its rows lead with a `Not queued` tag, whose popover says
     "Nothing is queued: <author> isn't in `auto_review_authors`. Review
     now starts a review." A listed PR with a Needs-you signal (an unseen
     review, drafts, unanswered comments) is still Needs you, and a skipped
@@ -1280,10 +1280,25 @@ fonttools (run through `uv`, which only this task needs) to
     latest review or regeneration that succeeded, the one the PR page
     shows.
 
+    **Held** sits between Needs you and In flight: queued reviews held by
+    manual reviews or the `.claude` hold, which won't start until you start
+    them. Its heading reads "Won't start on its own. Nothing is wrong;
+    start one when you want it." Each row has a `Start` that stays visible
+    (the other actions show on hover, as on any row), the same link as
+    Review now, so it opens the Review now card, with the
+    `.claude` warning where one applies and never a direct start. A row is
+    Held when it's `Start(Held)` in Review now's terms, so every Held row
+    has a Start. A run that only waits for its head's `.claude` check, with
+    manual reviews not holding it, starts by itself once the check finds
+    nothing, so it's In flight, not Held. A Needs-you signal wins: a held
+    PR with drafts, an unseen review, comments to answer or a cleared
+    request stays under Needs you, with its lead unchanged. Held doesn't
+    count toward a tab's "need you".
+
     A PR whose request your review cleared is Needs you while nobody has
     approved it: it would otherwise fold into Nothing to do now as
-    reviewed, though it still needs review. It leads with `not approved`
-    (after the other Needs-you leads, before `posted` and the run's
+    reviewed, though it still needs review. It leads with a `Not approved`
+    tag (after the other Needs-you leads, before `Posted` and the run's
     status); its popover and the PR page, under the meta line, say "Not
     approved: your review cleared the request for it, and nobody has
     approved it yet." The popover shows that in place of a skip's reason,
@@ -1320,17 +1335,65 @@ fonttools (run through `uv`, which only this task needs) to
 
   Within a group, PRs with a review you haven't looked at come first, marked
   with a dot. Each row has three cells, and says each fact once:
-  - **The lead**: its one next thing (`3 drafts`, `failed`, `held`,
-    `2 to answer`, `2 to post`, `submit review`, `not approved`, `posted`, `skipped`,
-    `mergeable`, `conflicts`). It's underlined dotted: hovering or
-    focusing it, or `d`, opens a popover with the latest run's status and
+  - **The lead**: its one next thing, as a status tag with one muted line
+    under it. The tag is mono 12px with a 3px radius and a 1px border: a
+    shape, then a sentence-case word. The tone says how much it asks of
+    you; the shape says what kind of state it is, so it reads without
+    colour. Shapes: a check (a result is ready), a ring (waiting on
+    someone), a dotted ring (the quiet period), a spinner (working; it
+    stops under `prefers-reduced-motion`), a pause (held for you), a
+    diamond (held for safety), a dash (won't be reviewed on its own) and a
+    filled dot (something went wrong). They're drawn by CSS, so the markup
+    holds only the word. Tones: ready (ink: drafts, submit review), post
+    (green: to post, posted, approved), answer (blue: to answer, not
+    approved, running), fail (red), held by manual reviews (amber), held
+    for `.claude` (orange: a safety hold stays distinct from a routine
+    one), quiet (white) and done (dashed grey). Each tone has light and
+    dark values, every pair at least 4.5:1. The line under the tag says
+    why and what acting on it does, in one vocabulary; the same word
+    always means the same state, on both lists. The first match wins, in
+    this order. On reviews you owe:
+    - `Failed` (`failed · retry?`, `crashed · retry?`); `Held`, with a
+      `.claude` hold ahead of manual reviews (`touches .claude · start?`,
+      `.claude check failed · start?`, `checking for .claude changes`,
+      else `manual reviews · start?`);
+    - `N drafts` (`review ready · new` while unseen, else `review ready`);
+      `N to answer` (`replies waiting on you`); `Changes requested`
+      (`waiting on a push`); `N to post` (`accepted, not submitted`);
+      `Submit review` (`every draft rejected · write yours`); `Not
+      approved` (`your review cleared the request`); `Posted` (`on GitHub
+      · 3h ago`);
+    - `Archived` (`by you · unarchive?`); `Skipped` (`someone reviewed
+      this head`, `you approved it`, `title matches "…"`, `authors
+      excludes <login>`, `draft PR`); `Waiting` (`quiet period · 2:10
+      left`, or `no review queued yet`); `Not queued` (`author not on the
+      auto list · review?`); `Queued` (`waits for a free slot`);
+      `Running` (`started 3m ago`); `No update` (`nothing new since the
+      last review`); `Reviewed` (`nothing left to decide`); `Cancelled`
+      (`you stopped it`); `Superseded` (`a newer push replaced it`); any
+      other run status, capitalised, with no line.
+
+    On your PRs: `Archived`; `N to answer` (`replies waiting on you`);
+    `Changes requested` (`push a fix`); `N drafts` (`review ready`); `N to
+    post`; `Conflicts` (`approved · resolve to merge`); `CI failing`
+    (`approved · fix CI to merge`); `Mergeable` (`ready to merge`);
+    `Approved` (`ci pending`, `behind its base`, `blocked` or `waiting to
+    merge`); `Draft PR` (`not ready for review`); `Waiting` (`on
+    reviewers`). A reason never includes a run's error text, which stays
+    in the popover. These words are the dashboard's own; the TUI keeps its
+    status words. The cells under the lead leave out what it already says
+    (a `3 drafts` lead means no `3 drafts` under reviewed by), by what
+    kind of lead it is, not by its words. Hovering or focusing the tag or
+    its line, or `d`, opens a popover with the latest run's status and
     when, why it's skipped (for a PR you approved, "not reviewed
     automatically: you approved it, and your approval still stands (a
-    re-request or a dismissed approval brings reviews back)"), the latest succeeded review's drafts by status
-    (pending, accepted but not posted, rejected, posted and when), and a
-    failed run's whole error. A PR skipped because someone reviewed its
-    head, or because you approved it, leads with `skipped`: the status
-    cell already says who, and your ✓ with the pushes since.
+    re-request or a dismissed approval brings reviews back)"), the latest
+    succeeded review's drafts by status (pending, accepted but not posted,
+    rejected, posted and when), and a failed run's whole error. A PR
+    skipped because someone reviewed its head, or because you approved it,
+    leads with `Skipped`: the status cell already says who, and your ✓
+    with the pushes since. Folded rows show the line too, so a wrong skip
+    is easy to spot.
   - **The status cell**: who reviewed it, always, on both lists: `no
     reviews`, `you`, `@alice`, `you and @alice`, `@alice and @bob`,
     `@alice + 2 others`, `you and 2 others`. Each name has a mark, ✓
@@ -1354,7 +1417,8 @@ fonttools (run through `uv`, which only this task needs) to
     `behind`, `blocked`, `ci failing`, `ci pending`), and `draft PR`.
 
   Folded rows leave out the PR's dim line. On a narrower window the lead
-  and status share a line over the PR; on a phone they stack, and nothing
+  and status share a line over the PR (the lead column is `10rem`, `11rem`
+  on a wide one, so a tag never clips); on a phone they stack, and nothing
   scrolls sideways. A row's actions show on hover and on the selected
   row: on a wide window over the end of the PR's dim line, which
   otherwise has the cell's whole width. A status cell taller than the
@@ -1368,53 +1432,95 @@ fonttools (run through `uv`, which only this task needs) to
   page's header shows it too, for an open PR whether or not either list
   has it, and leaves out `—`.
 
-  Under each list a dim line says how many older PRs the recency window
-  hides, from a count-only search per list on each reconcile, and offers
-  wider windows. Picking one, a post behind the token and origin checks,
-  has `serve` keep it in `poll_state`, never the config file, in place of
-  `poll.updated_within_days` for the lists, the TUI and the poller, and
-  reconcile with it as soon as no rate limit pauses polling; "back to
-  default" goes back to the config's.
+  When something is hidden, a banner under each list's heading, above its
+  rows, says so: `N PRs are hidden by these filters`, with `, M more by
+  the 14-day window` when the window hides some too, or `M older PRs are
+  hidden by the 14-day window` alone. `Show them`, there while the
+  filter hides rows, clears the filter in place (it keeps `archived`, and
+  never touches the window). The window's count is from a count-only
+  search per list on each reconcile, and the banner offers the wider
+  windows, last month, last 6 months and all time, while the window
+  hides some or one is picked. Picking one, a post behind the token and
+  origin checks, has `serve` keep it in `poll_state`, never the config
+  file, in place of `poll.updated_within_days` for the lists, the TUI and
+  the poller, and reconcile with it as soon as no rate limit pauses
+  polling; once one is picked the banner says `Showing PRs updated in the
+  last 180 days` if nothing is hidden, and offers `Back to default (14
+  days)`, the config's. A filter picked on something the list doesn't
+  have adds `not applied here: …`. The banner is tinted like a held
+  status while it hides rows and quiet otherwise, and is absent when it
+  has nothing to say. It sits inside the refreshed panes, and is a div
+  with no live-region role, so the refresh doesn't announce it again.
 
-  A sidebar filters both lists by **Status** (the groups above),
+  A toolbar in a column left of the lists filters both by **Status**
+  (the groups above, as a vertical list of segments with how many rows
+  each leaves, Held among them, and `All` to take the status off), by
+  words in the title or in `owner/name#N` (a search box), and by
   **Author**, **Reviewed by** (the people the status cell counts),
   **Repo** and **State** (approved, changes requested, mergeable, ci
-  failing, conflicts, draft PR, a review you haven't looked at), and by
-  words in the title or in `owner/name#N`:
+  failing, conflicts, draft PR, a review you haven't looked at), each
+  with a count badge while it has picks. The column is about 16rem wide
+  and a rule separates it from the tabs, the hidden-PRs banners and the
+  lists on its right. Top to bottom it holds the status segments, the
+  search box, the four facets, then the recency window's chip and the
+  active filters as chips:
   - Values within a facet are either-or; the facets and the words all
     apply. Each value says how many rows it would leave, given the other
-    facets and the words. A facet lists its commonest values and folds the
-    rest away, apart from the ones picked.
-  - Each facet's `all` ticks every value it lists, folded ones too, and
-    turns to `none` once they're all ticked, which unticks them. All
-    ticked is still a filter, not none: it leaves out the rows with no
-    value for that facet (a PR nobody has reviewed, a row with no State),
-    and a value that turns up later isn't ticked. It's for ticking all
-    but a few.
+    facets and the words. A dropdown lists its commonest values and folds
+    the rest away, apart from the ones picked.
+  - A facet is a `details`. On wide windows it is an open section of
+    checkboxes with counts, like a sidebar: its heading folds it, it
+    starts open, and the refresh leaves it as you left it for as long as
+    the page lives (the fold isn't stored). Without the script the
+    sections are always open. On narrow windows (below) it is a dropdown:
+    one is open at a time, a click outside or Esc closes it (Esc returns
+    focus to its button), and the refresh leaves it open. Its `all` ticks
+    every value it lists, folded ones too, and turns to `none` once
+    they're all ticked, which unticks them. All ticked is still a filter,
+    not none: it leaves out the rows with no value for that facet (a PR
+    nobody has reviewed, a row with no State), and a value that turns up
+    later isn't ticked. It's for ticking all but a few.
   - A pick filters only the list that can have it: Author only the
     reviews you owe, since your PRs are all yours, and a status only the
-    list with that group (In flight, Not queued, which the filter
+    list with that group (Held, In flight, Not queued, which the filter
     writes `not-queued`, and Nothing to do now are reviews
     you owe; Ready and Waiting on reviewers are yours; Needs you and
     Archived are both, an archived review you owe being nothing to do
     as well). A list a facet's picks don't apply to isn't filtered by
     that facet, and its heading says what isn't applied there.
-  - The sidebar follows the open tab: it shows that list's facets and
-    values and its counts. A pick that doesn't filter the list stays
-    ticked there, dimmed and tagged with the list it's for, to untick.
+  - Each facet with picks, and the words, is a chip written as a
+    sentence: `Status is Needs you, Held or In flight`, `Author is @alice
+    or @bob`, `Reviewed by you or @carol`, `Repo is org/a or org/b`,
+    `State is approved or ci failing`, `Title or number has “retry”`.
+    Its × is a link to the same query without just those picks, so it
+    works without the script; with it the × unticks them in place.
+    Before them is a chip for the recency window; after them is `Clear
+    filters`, which is there only while something is picked. `archived` is kept by
+    every one of them.
+  - The recency window's chip says `Updated in the last 14 days`, or
+    `Updated any time`, and opens the windows to pick: the configured
+    one, last month, last 6 months and all time. Each is the same post as
+    the hidden-PRs banner's, with the token and `back` to this query; the
+    chips sit beside the filter's form, not in it, because a form can't
+    nest in one.
+  - The toolbar follows the open tab: it shows that list's segments,
+    dropdowns, values and counts, and a chip or pick that doesn't filter
+    the list stays, dimmed and tagged with the list it's for, to remove.
     One that does but leaves nothing shows as a value that would.
     Without the script both lists show, and so do all the values with
-    counts over both. `all`, "N in use", the folded summary and `clear
-    all` are the whole filter's: `all` ticks both lists' values, so
-    unticking one after it narrows only that value's list. Values fold
-    in the same order on both tabs. A status that isn't one filters
-    neither list.
+    counts over both. `all`, `Clear filters` and the chips are the whole
+    filter's: `all` ticks both lists' values, so unticking one after it
+    narrows only that value's list. Values fold in the same order on both
+    tabs. A status that isn't one filters neither list, and its chip
+    shows it as given.
   - The server filters, and the filter is the URL's query
     (`?author=alice&state=unseen&q=retry`), so a filtered index is a
     link. Ticking a value, or typing, rereads the lists in place and puts
     the filter in the URL. The refresh asks with the same query, so it
-    keeps the filter. It replaces the facets but not the text box, so
-    typing isn't lost.
+    keeps the filter. It replaces the tabs, segments, dropdowns and chips
+    but not the text box, so typing isn't lost. Without the script the
+    form's `Filter` button sends the same GET, and the chips and `Clear
+    filters` are plain links.
   - The tab remembers the index's last query, archived view included
     (`sessionStorage`), so the top bar's home link, `q`, and the other
     links to the index go back to it filtered as you left it. A bare `/`
@@ -1426,24 +1532,26 @@ fonttools (run through `uv`, which only this task needs) to
     any tab (`localStorage`). Without the script, or with storage off,
     those links go to a bare `/`.
   - A filtered list's heading and its group headers say `2 of 8`, and a
-    group the filter empties is left out. Under the heading, `N hidden by
-    filter · clear` says what the filter hides. The recency window's line
-    doesn't follow the filter.
+    group the filter empties is left out. Under the heading, the
+    hidden-PRs banner says what the filter hides, and by how many the
+    recency window does too. The window's count is of PRs outside the
+    window, which the filter never sees, so it doesn't follow the filter.
   - Showing or hiding archived PRs, picking a window, and archiving or
     reviewing a PR now from the index all keep the filter.
   - Changing the filter keeps the selected PR selected, as the refresh
-    does, while the filter still shows it; clearing it from either
-    `clear` link does too.
-  - A click in the sidebar leaves the keys with the lists; only the text
+    does, while the filter still shows it; removing a chip, `All` or
+    `Clear filters` does too.
+  - A click in the toolbar leaves the keys with the lists; only the text
     box keeps focus. From the keyboard, `/` focuses the text box, Tab
-    moves through the facets, Space ticks one, and Esc goes back to the
-    lists, where j/k move among the rows the filter leaves.
-  - On a wide window the sidebar sits beside the lists, always open.
-    Below 1000px it's over them, and folds: it starts folded, and folds
-    when the window narrows past that, unless focus is in it. There its
-    heading is a bar that toggles it, and says what's picked (`@alice,
-    approved, “retry”`), cut short when it runs out of room; beside the
-    lists it only counts the facets in use.
+    moves through the segments and facets, Space ticks one, and Esc
+    goes back to the lists, where j/k move among the rows the filter
+    leaves.
+  - Wide windows (wider than 1000px, where rows reflow) put the toolbar
+    in a sticky left column, which scrolls on its own if it is taller
+    than the window; the recency window's chip opens inline in it. At
+    1000px and narrower the toolbar sits above the lists as one row of
+    segments, search and dropdowns that wraps, as it did before the
+    column.
   - The TUI has no filter.
 - **Top bar.** Every page's: home, where the page is, "manual reviews"
   while they're on, or "manual reviews: <profiles>" while only some
@@ -1493,17 +1601,60 @@ fonttools (run through `uv`, which only this task needs) to
   list out mid-reorder. Cancel is only here, not on index rows: a PR can
   have a queued review and a running regeneration at once, so a per-PR
   button wouldn't say which run it kills.
-- **PR page.** Drafts first. A header with the PR, its state and actions;
-  under it the description and the review runs folded away, the runs'
+- **PR page.** A header, tabs, and under them the drafts beside a sidebar.
+  The header has the title and its `#N`, with View on GitHub; a line of
+  the PR's state (Open, Draft or Closed, and Archived), `by <author>`,
+  `<head> → <base>`, its commit count, its checks (`CI passing`,
+  `CI pending`, `CI failing`) and where it stands for you. The branch
+  names, count and checks are as last polled (see Storage), and a piece
+  GitHub hasn't sent is left out, not guessed; branch names are text,
+  never links. Under it a status banner for the latest run, a shape
+  before its words: `Review ready.` (run N, when it finished, its commit
+  and whether that's still the PR's head, its effort if set, how long it
+  took, and a word for what stops another review, such as a skip); `Review
+  running` since it started, or `Review queued.`, linking its output;
+  `Held: manual reviews.`; the first line of a failed run's error with its
+  output; or `Not reviewed yet.` with the PR's status word. Its buttons:
+  Chat with the agent (`c`), when the PR has a chat, and Re-run (`r`),
+  when Review now would start a review. Re-run is the Review now link: it
+  opens the same confirm card, which goes through the `.claude` hold, and
+  starts nothing itself. A `.claude` hold's warning, unchanged, follows the
+  banner. Then the description and the review runs folded away, the runs'
   summary saying which one's drafts are shown ("Run 2 of 3", when it
-  finished and the commit it reviewed). The list numbers the runs the same
+  finished and the commit it reviewed). The list (`#runs`, which the
+  sidebar's Run history link opens) numbers the runs the same
   way, and a regeneration says which run it revises, linked, or for one
   draft, which draft of which run, and your instruction's first line,
   which opens to all of it. A run with no update says so in place of its
-  status, with its note's first line, which opens to all of it. Then a bar that stays in
-  view: the tally of accepted, pending and rejected drafts, the verdict
-  and Preview. Then the drafts of the latest run that succeeded (or of any
-  run you pick). Each comment draft shows the lines around its anchor from
+  status, with its note's first line, which opens to all of it. Then the
+  tabs, Review and Files changed (see Files changed), the shown one
+  underlined in the accent colour, with the run's draft and file counts;
+  they show only when the run has a diff. Under Review, the main column
+  and a sidebar, which stays in view while it fits the window. The sidebar
+  has, in order: Your review (how many drafts are decided, "D of T
+  decided" and how many are left, a bar of accepted and rejected, the
+  tally, Accept all, the verdict as three cards (Comment, Approve, Request
+  changes) with "Agent suggests" on the suggested one, Preview and submit,
+  and "Nothing is posted until you confirm the preview."); Reviewers (each
+  person's latest submitted review, newest first, bots left out, and
+  you as Requested while a request to you stands; none, no section);
+  Run details (the shown run's commit and whether it's the head, profile,
+  effort or "profile's", the skills its procedure check reported, how
+  long it took, a link to the run list and one to its output); and the
+  actions: Agent…, Ignore by title, the effort and Archive. They are in
+  `#pr-actions`, which `r`, `x`, `i` and `c` act on, as they did in the
+  header. The main column has then the drafts of the latest run that
+  succeeded (or of any run you pick). It opens with
+  "What will be posted" and a line saying the cards are posted when you
+  submit and the strips marked "Private note · not posted" are the
+  agent's reasoning, for you only (in words, as colour alone wouldn't say
+  it in both themes). Under it is the summary, as the "Review body" card
+  ("from you, as the top of the review", with its private-note strip),
+  then "Comments on the code" with how many of the comments are pending, accepted and
+  rejected (and posted or dismissed, when some are; the summary is in
+  none of them), which the script keeps current as you decide, and the
+  comment cards; a run with none says so. A run with no drafts has no
+  headings. Each comment draft shows the lines around its anchor from
   the run's `pr.diff`; one that isn't on a line of the diff is flagged as
   going in the body, and one a regeneration kept links the draft it
   revises. Each draft's `path:line`, and each thread's on the reviewed
@@ -1515,17 +1666,43 @@ fonttools (run through `uv`, which only this task needs) to
   the file at the reviewed head, for new lines only; old ones get no
   link. A draft that isn't on a line of the diff links to its lines in
   the file at that head. When the run's agent was shown your pending
-  review on GitHub, a line under the bar says how many of its comments,
-  and that it's yours to submit there. A draft with a private note from the agent shows
-  it under the draft, muted, dashed and labelled "Reviewer note (not
-  posted)"; nothing in it goes in any request or the preview's review.
-- **Files changed.** Tabs over the drafts switch to a view of the whole
+  review on GitHub, a line over the drafts says how many of its comments,
+  and that it's yours to submit there. A draft is a framed card, the same
+  in the Review view, the Files changed view and when one card comes back
+  from a decision, except that the Files changed view (with the script)
+  shows an accepted one as a single line (see Files changed). Its header bar has a file icon and the `path:line`
+  (the Review body card has neither) and, to the right, tags for its severity, its
+  confidence and its status: Pending, accepted (with what it posts, as
+  "reply in X's thread"), rejected, dismissed or dropped by the agent,
+  posted. Under it are the dark diff, full-bleed; the existing threads it
+  overlaps, each as a timeline; and the body, whose suggestion is a
+  "Suggested change" box with the dark diff in it. A comment still to
+  decide that overlaps a thread has its body in that thread, nested at
+  the end of the timeline as a "Draft reply" (your avatar, "you", the
+  tag), with the way it posts as one radio group under it, in the thread; the
+  footer stays below. With no thread to sit in it has its body under the diff as
+  ever. A draft with a private note from the agent
+  has it as a strip of its own across the card, between the body and the
+  footer: a lock, "Private note · not posted", a muted ground and a dashed
+  top border, so it can't be taken for part of the draft; nothing in it
+  goes in any request or the preview's review. The footer has Accept
+  (`y`; "Post separately" when it overlaps a thread), Edit (`e`, with the
+  script), "Ask the agent to revise" (`a`, as below) and, apart at the
+  right, Reject (`n`); once decided, Undo or Restore (`u`) and Edit
+  instead. A posted or stale draft has no footer. The selected card has a
+  ring in the selection colour, and a rejected one folds to its header and
+  one line of its body.
+- **Files changed.** The Review and Files changed tabs switch to a view of the whole
   diff the run reviewed, laid out as GitHub's Files changed tab, and back
   (`f`). The URL says which (`?view=files`), so it's linkable, and a page
   opened without one shows the view this browser last picked. It says
   which head the diff is at; the status strip over both views says when
-  the PR has moved on since. The
-  summary and the drafts that aren't on a line of the diff come first;
+  the PR has moved on since. It has no sidebar, so the diff has the width:
+  Your review is one line above it instead (progress, tally, Accept all,
+  the verdict and Preview, the same form and rules), which stays in view,
+  and the actions are in a folded "PR actions" under the files. The
+  Review body card and the drafts that aren't on a line of the diff come
+  first, with no headings of the Review view's;
   every other draft is under the line it ends on, its lines marked, with
   the drafts view's card and controls, and each existing thread on the
   reviewed head is under the line it ends on. Lines are highlighted
@@ -1533,11 +1710,22 @@ fonttools (run through `uv`, which only this task needs) to
   same dark palette in both themes), except in files too big for it and
   on very long lines. A big file with no draft or thread on it, or any
   such file once the page has shown a lot, is folded to a Load diff
-  button that fetches it on its own. Each file's header links to it on
-  GitHub, as its lines link.
-  Beside the files, a list of them with each one's added and removed
-  lines, and how many drafts and threads are on it, jumps to a file on a
-  click; on a narrow window it's over the files, folded. Each file
+  button that fetches it on its own. Each file's header has a fold
+  chevron, what changed (added, deleted, renamed), its path, its `+`/`−`
+  counts, View on GitHub (as its lines link) and a Viewed box. Under a
+  line, the drafts and threads sit in a band of the subtle surface, their
+  cards inset past the number gutters in unified. With the script, an
+  accepted draft is one line there: its tag, the first line of its body
+  as plain text, Expand and Undo. Expand opens the card (so does `e`);
+  a card that comes back from a decision collapses again. Without the
+  script nothing collapses.
+  Beside the files, a list of them, headed by their folders (as the diff
+  lists them, so a folder the diff comes back to is headed again), shows
+  each file's base name, its added and removed lines, and tags for how
+  many of your drafts (pending tone) and existing threads (thread tone)
+  are on it, with a legend under the list; a click jumps to the file, and
+  a viewed file is ticked. On a narrow window it's over the files,
+  folded. Each file
   folds, and a Viewed box folds it and keeps it folded for this PR at
   this head, which the browser remembers. Unified or Split (`s`) lays
   the lines out in one column or the old beside the new; like the view,
@@ -1554,7 +1742,7 @@ fonttools (run through `uv`, which only this task needs) to
 - **Run output.** `/pr/<owner>/<name>/<n>/runs/<run>/output` shows what a
   run's agent did, for finished runs and live while one runs. It's linked
   from each run in the PR page's run list ("output"), the status strip's
-  queued and running head ("watch"), the PR page's status chip while its
+  queued and running head ("watch"), the PR page's banner while its
   latest run is queued or running, the queue's rows ("output") and the
   index's in flight rows, whose `queued` or `running` word links to it. A
   header gives the PR, "run N of M" as the run list numbers them, the run's
@@ -1716,8 +1904,8 @@ fonttools (run through `uv`, which only this task needs) to
   backwards between two run ends can make the later one sort before the
   cursor and be missed (never repeated), as there is no monotonic end
   sequence in the store.
-- **Status strip.** Under the bar, one line over either view of the
-  drafts says which head they're of and what's become of the PR's since,
+- **Status strip.** Over the drafts in the main column, and over the
+  files, one line says which head they're of and what's become of the PR's since,
   then sums up its existing review threads (see Existing threads). While
   the shown run's head is still the PR's, it's only the threads part, and
   with no threads either, there's no strip. Once the PR has moved on, it
@@ -1785,10 +1973,16 @@ fonttools (run through `uv`, which only this task needs) to
   with "on another commit". Resolved threads never overlap and are
   dimmed. A draft that overlaps a thread says so, and the thread is
   shown under the draft's diff lines. Each thread shows where it is,
-  whether it's resolved or outdated, its link on GitHub, and each
-  comment's author and body, as Markdown; the diff shows each
-  thread on the reviewed head under the line it ends on, with its first
-  comment. The conversation isn't on lines, so it isn't listed.
+  whether it's resolved or outdated, its link on GitHub, and its comments
+  as a timeline, here, in the Review threads section, in the Files view
+  and in the preview's replies: each comment has a small square avatar
+  (its login's initials, on one of six muted fills that the login always
+  gets; no image is fetched), the login, an Author badge when it's the
+  PR author's, "commented" or "replied", how long ago (the time on
+  hover; none if GitHub's didn't parse), and its body as Markdown. The
+  diff shows each thread on the reviewed head under the line it ends on,
+  with its first comment. The conversation isn't on lines, so it isn't
+  listed.
 - **Review threads.** Under the drafts, every review thread the PR has,
   whether or not anything here has reviewed it: the ones waiting on your
   answer first, marked and counted in the heading, then the rest, with
@@ -1810,12 +2004,16 @@ fonttools (run through `uv`, which only this task needs) to
   for you to edit; with no review to revise it offers Review now instead.
   Nothing here posts: the agent drafts, and you submit as always. `t`
   jumps to the section.
-  An overlapping draft offers, in each thread it overlaps, a 👍 on one
-  of the thread's comments (the first unless you pick another) instead
-  of the draft, or the draft as a reply in that thread; its Accept reads
-  "Post separately", a comment of its own. Picking one accepts the draft,
-  and the choice is stored with it (`drafts.thread_choice`); accepting,
-  rejecting or undoing clears it. For each draft: edit in place (click its text or `e`; the box
+  An overlapping draft is nested in one thread, the one it posts in, else
+  the first it overlaps, and offers one radio group under it: "Reply in
+  this thread", "Post separately" (a comment of its own, as its Accept
+  reads) or a 👍 on one of the thread's comments instead of the draft
+  (the first unless you pick another in the list, which picks the 👍).
+  A pending draft has none picked. Picking one accepts the draft, and
+  the choice is stored with it (`drafts.thread_choice`); "Post separately"
+  is the footer's Accept, storing none. Any other thread it overlaps
+  offers "Reply in this thread instead", which makes it the one the draft
+  is nested in. Accepting, rejecting or undoing clears the choice. For each draft: edit in place (click its text, the Edit button or `e`; the box
   has the text's font, colours and place, starts as tall as the text and
   grows to fit what you type, and only its border says it's a box; htmx
   saves on change, or a Save button without the script; a box you leave
@@ -1877,7 +2075,7 @@ fonttools (run through `uv`, which only this task needs) to
   `sanic_web::Control::regenerate`, then shows the new run, saying it's
   queued or running until it has drafts, or the card again with why it
   was refused.
-- **Revise one draft.** Each draft of such a run has "Revise…" (`a`),
+- **Revise one draft.** Each draft of such a run has "Ask the agent to revise" (`a`),
   which opens a short box for your note on it, e.g. "not true because X",
   "focus on the fix" or "reword", and says it spends tokens and makes a new
   run. Its post has `serve` regenerate just that draft through
@@ -2734,7 +2932,7 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   htmx sends draft edits and decisions, clearing an obsolete flag, thread
   choices and the queue's moves. The script sends the dialog's forms and
   those marked `data-in-place`:
-  archive, the recency window, a draft's Revise…, and the confirm pages
+  archive, the recency window, a draft's Ask the agent to revise, and the confirm pages
   for review now, Agent…, cancel, clear stale, manual reviews and the
   title-ignore editor. Each is sent once, and the same checks apply.
   - A redirect back to the page you're on reloads it, keeping your place.

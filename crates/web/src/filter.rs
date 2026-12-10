@@ -1,5 +1,5 @@
 //! The index's filter: which rows the lists show, read from the URL's
-//! query, and the sidebar that picks it. The server filters, so a filtered
+//! query, and the toolbar that picks it. The server filters, so a filtered
 //! index is a link and the lists' refresh keeps it.
 
 use std::{collections::HashMap, fmt::Write};
@@ -7,7 +7,7 @@ use std::{collections::HashMap, fmt::Write};
 use maud::{Markup, html};
 use sanic_core::pr::is_login;
 
-/// A group of values the sidebar picks from, and its key in the URL.
+/// A group of values the toolbar picks from, and its key in the URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Facet {
     Status,
@@ -18,7 +18,7 @@ pub enum Facet {
 }
 
 impl Facet {
-    /// In the sidebar's order, which is also the URL's.
+    /// In the toolbar's order, which is also the URL's.
     pub const ALL: [Self; 5] = [
         Self::Status,
         Self::Author,
@@ -26,6 +26,9 @@ impl Facet {
         Self::Repo,
         Self::State,
     ];
+
+    /// The facets that are dropdowns; status is the segments beside them.
+    const DROPDOWNS: [Self; 4] = [Self::Author, Self::Reviewer, Self::Repo, Self::State];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -51,6 +54,17 @@ impl Facet {
         }
     }
 
+    /// How a chip starts the sentence about a pick of this facet.
+    fn lead(self) -> &'static str {
+        match self {
+            Self::Status => "Status is",
+            Self::Author => "Author is",
+            Self::Reviewer => "Reviewed by",
+            Self::Repo => "Repo is",
+            Self::State => "State is",
+        }
+    }
+
     /// The values a facet always has, in order, with their words; `None`
     /// for people and repos, which come from the rows.
     fn fixed(self) -> Option<&'static [(&'static str, &'static str)]> {
@@ -73,9 +87,10 @@ impl Facet {
 }
 
 /// The groups of both lists, as the Status facet names them. Needs you is
-/// both lists' first group.
+/// both lists' first group; only the reviews you owe have Held.
 pub const STATUSES: &[(&str, &str)] = &[
     ("needs-you", "Needs you"),
+    ("held", "Held"),
     ("in-flight", "In flight"),
     ("not-queued", "Not queued"),
     ("nothing-to-do", "Nothing to do now"),
@@ -88,6 +103,7 @@ pub const STATUSES: &[(&str, &str)] = &[
 /// archived and nothing to do.
 pub const OWED_STATUSES: &[&str] = &[
     "needs-you",
+    "held",
     "in-flight",
     "not-queued",
     "nothing-to-do",
@@ -210,15 +226,6 @@ impl Filter {
         self.picked(facet).any(|v| same(facet, v, value))
     }
 
-    /// How many facets have a value picked, the words counting as one.
-    fn in_use(&self) -> usize {
-        let facets = Facet::ALL
-            .iter()
-            .filter(|facet| self.picked(**facet).next().is_some())
-            .count();
-        facets + usize::from(!self.text.trim().is_empty())
-    }
-
     pub fn matches(&self, row: &RowValues) -> bool {
         self.matches_but(row, None)
     }
@@ -284,7 +291,7 @@ impl IndexQuery {
             }
         }
         out.filter.text = words.join(" ");
-        // Facets in the sidebar's order, as `href` writes them; a facet's
+        // Facets in the toolbar's order, as `href` writes them; a facet's
         // values stay in the order picked, which the URL keeps.
         out.filter
             .picked
@@ -352,6 +359,16 @@ impl IndexQuery {
         }
     }
 
+    /// This query without the words.
+    pub fn without_text(&self) -> Self {
+        let mut filter = self.filter.clone();
+        filter.text.clear();
+        Self {
+            archived: self.archived,
+            filter,
+        }
+    }
+
     pub fn unfiltered(&self) -> Self {
         Self {
             archived: self.archived,
@@ -366,24 +383,6 @@ pub fn count(shown: usize, total: usize) -> String {
         total.to_string()
     } else {
         format!("{shown} of {total}")
-    }
-}
-
-/// Under a list's heading: how many rows the filter hides, and a way to
-/// clear it; `note` says what of the filter this list ignores.
-pub fn hidden_line(query: &IndexQuery, hidden: usize, note: Option<&str>) -> Markup {
-    html! {
-        @if hidden > 0 || note.is_some() {
-            p.fhidden {
-                @if hidden > 0 {
-                    b { (hidden) } " hidden by filter"
-                    @if let Some(note) = note { " · " (note) }
-                    " · " a.fclear href=(query.unfiltered().href()) { "clear" }
-                } @else if let Some(note) = note {
-                    (note)
-                }
-            }
-        }
     }
 }
 
@@ -402,7 +401,7 @@ pub fn not_applied(filter: &Filter, list: Side, me: &str) -> Option<String> {
     (!picks.is_empty()).then(|| format!("not applied here: {}", picks.join(", ")))
 }
 
-/// One value of a facet in the sidebar.
+/// One value of a facet in the toolbar.
 struct Choice {
     value: String,
     words: String,
@@ -449,66 +448,95 @@ fn sides_where(f: impl Fn(Side) -> bool) -> String {
     keys.join(" ")
 }
 
-/// The sidebar: a form whose query is the index's, sent as you tick a
-/// value or type. The lists' refresh replaces [`facets`] and the count in
-/// its heading, never the text box, so typing isn't lost.
-pub fn sidebar(query: &IndexQuery, rows: &[RowValues], me: &str) -> Markup {
+/// The toolbar over the lists: a form whose query is the index's, sent as
+/// you tick a value or type, and under it the chips that say what's picked.
+/// The lists' refresh replaces [`REFRESHED`], never the text box, so typing
+/// isn't lost. `window` is the recency window's chip, which has forms of its
+/// own and so sits beside the form, not in it.
+pub fn toolbar(query: &IndexQuery, rows: &[RowValues], me: &str, window: &Markup) -> Markup {
     html! {
-        form #filter .fside method="get" action="/" role="search" aria-label="Filter the lists"
-            hx-get="/" hx-trigger="change, submit" hx-target="#panes" hx-select="#panes"
-            hx-select-oob=(REFRESHED) hx-swap="outerHTML" hx-sync="#panes:replace" {
-            // Open, and always so on a wide window; the script folds it on
-            // a narrow one.
-            details #filter-fold open {
-                summary {
-                    span.fsh { "Filter" } " " (in_use(&query.filter, me))
-                    // Only where it folds: what a click on it does.
-                    span.ftoggle aria-hidden="true" {}
-                }
-                div.fsbody {
-                    input #fq type="search" name="q" value=(query.filter.text)
-                        placeholder="title or #number" autocomplete="off"
-                        aria-label="words in the title or owner/name#N"
-                        hx-get="/" hx-trigger="input changed delay:250ms, search"
-                        hx-include="#filter";
+        div.ftoolbar {
+            form #filter .ftool method="get" action="/" role="search" aria-label="Filter the lists"
+                hx-get="/" hx-trigger="change, submit" hx-target="#panes" hx-select="#panes"
+                hx-select-oob=(REFRESHED) hx-swap="outerHTML" hx-sync="#panes:replace" {
+                div.fbar {
+                    (segments(query, rows, me))
+                    label.fsearch {
+                        svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
+                            fill="none" stroke="currentColor" stroke-width="1.5" {
+                            circle cx="7" cy="7" r="4.5" {}
+                            path d="M10.5 10.5 14 14" {}
+                        }
+                        input #fq type="search" name="q" value=(query.filter.text)
+                            placeholder="Filter by title or #number" autocomplete="off"
+                            aria-label="words in the title or owner/name#N"
+                            hx-get="/" hx-trigger="input changed delay:250ms, search"
+                            hx-include="#filter";
+                    }
+                    (facets(query, rows, me))
                     @if query.archived { input type="hidden" name="archived" value="true"; }
                     // Without the script's htmx, a plain GET.
                     button.btn.fapply type="submit" { "Filter" }
-                    (facets(query, rows, me))
                 }
             }
+            (chips(query, me, window))
         }
     }
 }
 
-/// What the lists' refresh replaces besides them: the top bar's counts,
-/// and the sidebar's facets and the count in its heading.
-pub const REFRESHED: &str = "#counts,#facets,#filter-n";
+/// What the lists' refresh replaces besides them: the top bar's counts, the
+/// lists' tabs, and the toolbar's segments, dropdowns and chips.
+pub const REFRESHED: &str = "#counts,#tabs,#fstatus,#facets,#fchips";
 
-/// The sidebar heading's word on the filter: how many facets are in use
-/// beside the lists, and what's picked when the sidebar is over them,
-/// where it folds away.
-fn in_use(filter: &Filter, me: &str) -> Markup {
-    let n = filter.in_use();
-    let text = filter.text.trim();
-    let picks: Vec<String> = Facet::ALL
-        .into_iter()
-        .flat_map(|facet| filter.picked(facet).map(move |v| words(facet, v, me)))
-        .chain((!text.is_empty()).then(|| format!("“{text}”")))
-        .collect();
+/// The status segments: All, then one per status, each with how many rows
+/// it would leave, under the other facets and the words.
+fn segments(query: &IndexQuery, rows: &[RowValues], me: &str) -> Markup {
+    let filter = &query.filter;
+    let choices = choices(filter, Facet::Status, rows, me);
+    let none = filter.picked(Facet::Status).next().is_none();
+    let leaves = |side: Option<Side>| {
+        rows.iter()
+            .filter(|r| side.is_none_or(|s| r.list == s))
+            .filter(|r| filter.matches_but(r, Some(Facet::Status)))
+            .count()
+    };
     html! {
-        span #filter-n .fcount {
-            @if n > 0 {
-                span.fnum { (n) " in use" }
-                span.fpicks { (picks.join(", ")) }
+        div #fstatus .fseg role="group" aria-label="Status" {
+            a.fseg-all.fclear.on[none] data-facet="status" aria-current=[none.then_some("true")]
+                href=(query.with_facet(Facet::Status, &[]).href()) {
+                "All"
+                span.fn data-side="all" { (leaves(None)) }
+                @for side in Side::ALL {
+                    span.fn data-side=(side.key()) { (leaves(Some(side))) }
+                }
+            }
+            @for choice in &choices { (segment(choice)) }
+        }
+    }
+}
+
+/// One status as a segment: a ticked, hidden box in a label that shows it.
+fn segment(choice: &Choice) -> Markup {
+    let id = format!("f-status-{}", hex(&choice.value));
+    let applies = |s: Side| choice.side(s).is_some_and(|s| s.applies);
+    let zero = sides_where(|s| choice.side(s).is_some_and(|s| s.applies && s.rows == 0));
+    html! {
+        label.fsegv.on[choice.picked].zero[choice.rows == 0] for=(id)
+            data-on=(choice.on_keys()) data-applies=(sides_where(applies)) data-zero=(zero) {
+            input id=(id) type="checkbox" name="status" value=(choice.value)
+                checked[choice.picked];
+            span.fv { (choice.words) }
+            span.fn data-side="all" { (choice.rows) }
+            @for s in &choice.sides {
+                span.fn data-side=(s.side.key()) { @if s.applies { (s.rows) } }
             }
         }
     }
 }
 
-/// The facets, each value with how many rows it would leave. Everything
-/// in them that takes focus has an id, so htmx puts focus back on it when
-/// they're replaced.
+/// The dropdowns, each facet's values with how many rows they would leave.
+/// Everything in them that takes focus has an id, so htmx puts focus back on
+/// it when they're replaced.
 ///
 /// Each value says which lists have it (`data-on`) and which a pick of it
 /// filters (`data-applies`), and carries its count for each list and for
@@ -517,40 +545,116 @@ fn in_use(filter: &Filter, me: &str) -> Markup {
 pub fn facets(query: &IndexQuery, rows: &[RowValues], me: &str) -> Markup {
     let filter = &query.filter;
     html! {
-        div #facets {
-            @if filter.is_active() {
-                a #fclear-all .fsclear.fclear href=(query.unfiltered().href()) { "clear all" }
-            }
-            @for facet in Facet::ALL {
+        div #facets .fdds {
+            @for facet in Facet::DROPDOWNS {
                 @let choices = choices(filter, facet, rows, me);
-                @if !choices.is_empty() {
-                    @let (shown, more) = fold(&choices);
-                    fieldset.facet data-on=(sides_where(|s| choices.iter().any(|c| c.on(s)))) {
-                        legend {
-                            (facet.label())
-                            @if facet == Facet::Author { " " span.dim { "reviews you owe" } }
-                            (toggle(query, facet, &choices))
-                        }
-                        @for choice in shown { (option(facet, choice)) }
-                        @if !more.is_empty() {
-                            details.fmore id={ "facet-more-" (facet.key()) }
-                                data-on=(sides_where(|s| more.iter().any(|c| c.on(s)))) {
-                                summary id={ "facet-more-" (facet.key()) "-open" } {
-                                    span data-side="all" { (more.len()) }
-                                    @for side in Side::ALL {
-                                        span data-side=(side.key()) {
-                                            (more.iter().filter(|c| c.on(side)).count())
-                                        }
-                                    }
-                                    " more"
+                @if !choices.is_empty() { (dropdown(query, facet, &choices)) }
+            }
+        }
+    }
+}
+
+/// A facet as a dropdown: a button with the number of picks, and the values
+/// in a panel under it. A `details`, so it opens without the script.
+fn dropdown(query: &IndexQuery, facet: Facet, choices: &[Choice]) -> Markup {
+    let picks = choices.iter().filter(|c| c.picked).count();
+    let (shown, more) = fold(choices);
+    let key = facet.key();
+    html! {
+        details.fdd id={ "fdd-" (key) }
+            data-on=(sides_where(|s| choices.iter().any(|c| c.on(s)))) {
+            summary id={ "fdd-" (key) "-open" }
+                aria-label=[(picks > 0).then(|| format!("{}, {picks} picked", facet.label()))] {
+                (facet.label())
+                @if picks > 0 { span.fbadge { (picks) } }
+            }
+            div.fdd-panel role="group" aria-label=(facet.label()) {
+                div.fdd-head {
+                    span.dim { @if facet == Facet::Author { "reviews you owe" } }
+                    (toggle(query, facet, choices))
+                }
+                @for choice in shown { (option(facet, choice)) }
+                @if !more.is_empty() {
+                    details.fmore id={ "facet-more-" (key) }
+                        data-on=(sides_where(|s| more.iter().any(|c| c.on(s)))) {
+                        summary id={ "facet-more-" (key) "-open" } {
+                            span data-side="all" { (more.len()) }
+                            @for side in Side::ALL {
+                                span data-side=(side.key()) {
+                                    (more.iter().filter(|c| c.on(side)).count())
                                 }
-                                @for choice in more { (option(facet, choice)) }
                             }
+                            " more"
                         }
+                        @for choice in more { (option(facet, choice)) }
                     }
                 }
             }
         }
+    }
+}
+
+/// The recency window's chip, then what's picked, each facet as a sentence
+/// with a × that drops just it, and a link that clears the lot. Outside the
+/// filter's form: the window chip's forms mustn't nest in it.
+fn chips(query: &IndexQuery, me: &str, window: &Markup) -> Markup {
+    let filter = &query.filter;
+    let text = filter.text.trim();
+    html! {
+        div #fchips .fchips {
+            (window)
+            @for facet in Facet::ALL {
+                @let values: Vec<&str> = filter.picked(facet).collect();
+                @if !values.is_empty() {
+                    @let picks: Vec<String> = values.iter().map(|v| words(facet, v, me)).collect();
+                    @let applies = sides_where(|s| values.iter().any(|v| facet.applies(v, s)));
+                    (chip(
+                        &format!("{} {}", facet.lead(), join_or(&picks)),
+                        facet.key(),
+                        &format!("Remove {} filter", facet.label().to_lowercase()),
+                        &query.with_facet(facet, &[]).href(),
+                        &applies,
+                    ))
+                }
+            }
+            @if !text.is_empty() {
+                (chip(
+                    &format!("Title or number has “{text}”"),
+                    "q",
+                    "Remove words filter",
+                    &query.without_text().href(),
+                    &sides_where(|_| true),
+                ))
+            }
+            @if filter.is_active() {
+                a #fclear-all .fclear href=(query.unfiltered().href()) { "Clear filters" }
+            }
+        }
+    }
+}
+
+/// One chip: a sentence and the × that removes it. `applies` says which
+/// lists its pick filters, for the stylesheet to dim it on the other tab.
+fn chip(sentence: &str, facet: &str, label: &str, remove: &str, applies: &str) -> Markup {
+    html! {
+        span.fchip data-applies=(applies) {
+            (sentence)
+            a.fclear data-facet=(facet) href=(remove) aria-label=(label) {
+                svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" {
+                    path d="M2 2 8 8M8 2 2 8" {}
+                }
+            }
+        }
+    }
+}
+
+/// `A`, `A or B`, `A, B or C`.
+fn join_or(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} or {last}", init.join(", ")),
     }
 }
 
@@ -607,7 +711,7 @@ fn option(facet: Facet, choice: &Choice) -> Markup {
     }
 }
 
-/// How the sidebar words one of a facet's values.
+/// How the toolbar words one of a facet's values.
 fn words(facet: Facet, value: &str, me: &str) -> String {
     match facet.fixed() {
         Some(fixed) => fixed
@@ -716,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn the_query_round_trips_in_the_sidebars_order() {
+    fn the_query_round_trips_in_the_toolbars_order() {
         let q = query("q=retry&author=bob&archived=true&author=Alice&status=ready&author=alice");
         assert_eq!(
             q.href(),
@@ -908,5 +1012,85 @@ mod tests {
             .map(|c| (c.value.as_str(), c.rows))
             .collect();
         assert_eq!(got, [("org/repo", 3), ("org/gone", 0)]);
+    }
+
+    #[test]
+    fn a_chip_says_its_picks_as_a_sentence_and_its_x_drops_only_them() {
+        let q = query(
+            "archived=true&status=needs-you&status=held&status=in-flight&author=alice&author=Bob&reviewer=me&repo=org/a&q=retry",
+        );
+        let html = chips(&q, "me", &html! {}).into_string();
+        for sentence in [
+            "Status is Needs you, Held or In flight",
+            "Author is @alice or @Bob",
+            "Reviewed by you",
+            "Repo is org/a",
+            "Title or number has “retry”",
+        ] {
+            assert!(html.contains(sentence), "{sentence}: {html}");
+        }
+        // Each × leaves everything else, `archived` too.
+        let drops = [
+            (
+                "status",
+                "/?archived=true&amp;author=alice&amp;author=Bob&amp;reviewer=me&amp;repo=org%2Fa&amp;q=retry",
+            ),
+            (
+                "author",
+                "/?archived=true&amp;status=needs-you&amp;status=held&amp;status=in-flight&amp;reviewer=me&amp;repo=org%2Fa&amp;q=retry",
+            ),
+            (
+                "q",
+                "/?archived=true&amp;status=needs-you&amp;status=held&amp;status=in-flight&amp;author=alice&amp;author=Bob&amp;reviewer=me&amp;repo=org%2Fa",
+            ),
+        ];
+        for (facet, href) in drops {
+            let at = html
+                .find(&format!(r#"data-facet="{facet}" href=""#))
+                .unwrap();
+            let got = &html[at..];
+            let got = &got[got.find("href=\"").unwrap() + 6..];
+            assert_eq!(&got[..got.find('"').unwrap()], href, "{facet}");
+        }
+        assert!(html.contains(r#"id="fclear-all" href="/?archived=true">Clear filters"#));
+        // Nothing picked: no chips, and nothing to clear.
+        let none = chips(&query("archived=true&q=+"), "me", &html! {}).into_string();
+        assert!(
+            !none.contains(r#"class="fchip""#) && !none.contains("Clear filters"),
+            "{none}"
+        );
+        // A status that isn't one is shown as given.
+        assert!(
+            chips(&query("status=bogus"), "me", &html! {})
+                .into_string()
+                .contains("Status is bogus")
+        );
+    }
+
+    #[test]
+    fn a_chips_values_join_with_commas_and_or() {
+        assert_eq!(join_or(&["a".into()]), "a");
+        assert_eq!(join_or(&["a".into(), "b".into()]), "a or b");
+        assert_eq!(join_or(&["a".into(), "b".into(), "c".into()]), "a, b or c");
+    }
+
+    #[test]
+    fn the_all_segment_drops_only_status_picks_and_is_on_with_none() {
+        let rows = [row(Side::Owed, Some("alice"), vec![])];
+        let some = segments(
+            &query("archived=true&status=ready&author=alice"),
+            &rows,
+            "me",
+        )
+        .into_string();
+        assert!(
+            some.contains(r#"<a class="fseg-all fclear" data-facet="status" href="/?archived=true&amp;author=alice">"#),
+            "{some}"
+        );
+        let none = segments(&query("author=alice"), &rows, "me").into_string();
+        assert!(
+            none.contains(r#"<a class="fseg-all fclear on" data-facet="status" aria-current="true" href="/?author=alice">"#),
+            "{none}"
+        );
     }
 }

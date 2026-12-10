@@ -56,6 +56,15 @@
   --ok: #2c5f2d;
   --bad: #a32816;
   --held: #7a5a12;
+  --run-fg: #2f4a6d;
+  --run-bg: #e8eef6;
+  --run-line: #d3deeb;
+  --bad-bg: #fbe9e6;
+  --bad-line: #f3cfc8;
+  --held-bg: #f3ecd9;
+  --held-line: #e4d8b4;
+  --post-bg: #e6f0e6;
+  --post-line: #cfe0cf;
   --drafts: #1d1c1a;
   --add: #e6f4ea;
   --del: #fbe9eb;
@@ -81,6 +90,30 @@
   --code-hunk: #2a2926;
   --code-hunk-fg: #9a968d;
   --code-none: #181715;
+  --tag-ready-bg: #1d1c1a;
+  --tag-ready-fg: #ffffff;
+  --tag-ready-line: #1d1c1a;
+  --tag-post-bg: #e6f0e6;
+  --tag-post-fg: #2c5f2d;
+  --tag-post-line: #cfe0cf;
+  --tag-answer-bg: #e8eef6;
+  --tag-answer-fg: #2f4a6d;
+  --tag-answer-line: #d3deeb;
+  --tag-fail-bg: #fbe9e6;
+  --tag-fail-fg: #a32816;
+  --tag-fail-line: #f3cfc8;
+  --tag-held-manual-bg: #f3ecd9;
+  --tag-held-manual-fg: #7a5a12;
+  --tag-held-manual-line: #e4d8b4;
+  --tag-held-claude-bg: #f8e5dc;
+  --tag-held-claude-fg: #9a3412;
+  --tag-held-claude-line: #efc9b6;
+  --tag-quiet-bg: #ffffff;
+  --tag-quiet-fg: #5b5852;
+  --tag-quiet-line: #d6d3cc;
+  --tag-done-bg: #f7f6f3;
+  --tag-done-fg: #6b6862;
+  --tag-done-line: #d6d3cc;
   color-scheme: light dark;
   accent-color: var(--accent);
 }
@@ -105,12 +138,45 @@
     --ok: #8fc98f;
     --bad: #f2a092;
     --held: #e0b65a;
+    --run-fg: #a9c4ea;
+    --run-bg: #1a2535;
+    --run-line: #2d3f58;
+    --bad-bg: #3a2224;
+    --bad-line: #5c3532;
+    --held-bg: #2d2614;
+    --held-line: #4d4120;
+    --post-bg: #1a2b1c;
+    --post-line: #2f4a31;
     --drafts: #ebe8e1;
     --add: #1f3326;
     --del: #3a2224;
     --mark: #3d3515;
     --top-bg: #0e0d0c;
     --top-line: #2a2926;
+    --tag-ready-bg: #ebe8e1;
+    --tag-ready-fg: #151412;
+    --tag-ready-line: #ebe8e1;
+    --tag-post-bg: #1f3326;
+    --tag-post-fg: #a6d8a6;
+    --tag-post-line: #2f4a35;
+    --tag-answer-bg: #1c2738;
+    --tag-answer-fg: #a9c3e6;
+    --tag-answer-line: #2c3d57;
+    --tag-fail-bg: #3a2224;
+    --tag-fail-fg: #f2a092;
+    --tag-fail-line: #5a3230;
+    --tag-held-manual-bg: #352c14;
+    --tag-held-manual-fg: #e0b65a;
+    --tag-held-manual-line: #54451f;
+    --tag-held-claude-bg: #3a2418;
+    --tag-held-claude-fg: #f0a578;
+    --tag-held-claude-line: #5c3824;
+    --tag-quiet-bg: var(--card);
+    --tag-quiet-fg: #c9c5bc;
+    --tag-quiet-line: var(--line-strong);
+    --tag-done-bg: var(--bg);
+    --tag-done-fg: #a5a197;
+    --tag-done-line: var(--line-strong);
   }
 }
 
@@ -409,115 +475,213 @@ main:has(> #panes) {
   max-width: 80rem;
 }
 
-/* The filter's sidebar, beside the lists; on a narrower window it's over
-   them, and folds. */
-main:has(> #filter) {
-  max-width: 94rem;
-  display: grid;
-  grid-template-columns: 13.5rem minmax(0, 1fr);
-  gap: 0 1.6rem;
-  align-items: start;
+/* The filter's toolbar over the lists: status segments, the search and
+   the dropdowns on a row, and under it what's picked, as chips. */
+.ftoolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-10) 0 var(--space-4);
+  font-size: var(--text-lg);
 }
 
-.fside {
-  position: sticky;
-  top: 0.5rem;
-  max-height: calc(100vh - 1rem);
-  overflow-y: auto;
-  margin-top: var(--space-11);
-  font-size: var(--text-md);
+.fbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
 }
 
-#filter-fold > summary {
-  list-style: none;
-  padding-bottom: var(--space-5);
-  border-bottom: 2px solid var(--line);
-}
-
-#filter-fold > summary::-webkit-details-marker {
-  display: none;
-}
-
-.fside .fsh {
-  font-weight: 700;
-  font-size: var(--text-2xl);
-}
-
-.fside .fcount {
-  font-size: var(--text-sm);
-  color: var(--accent);
-}
-
-/* Beside the lists the ticks show what's picked, so the heading only
-   counts; over them, it says what, since it folds away. */
-.fside .fpicks,
-.fside .ftoggle {
-  display: none;
-}
-
-.fsbody {
-  padding-top: var(--space-8);
-}
-
-#fq {
-  width: 100%;
-  box-sizing: border-box;
-  font: inherit;
-  font-size: var(--text-md);
-  padding: var(--space-3) var(--space-7);
+.fseg {
+  display: inline-flex;
+  flex-wrap: wrap;
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
+  overflow: hidden;
   background: var(--card);
+}
+
+.fseg > a,
+.fsegv {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-5) var(--space-10);
+  border-left: 1px solid var(--line);
+  color: var(--fg);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.fseg > :first-child {
+  border-left: 0;
+}
+
+.fseg > a:hover,
+.fsegv:hover {
+  background: var(--raise);
+}
+
+.fseg > a.on,
+.fsegv.on {
+  background: var(--select);
+  color: var(--accent-hover);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* The box is the label's: hidden, but still the tab stop. */
+.fsegv input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fsegv:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.fseg .fn {
+  min-width: 1.25rem;
+  padding: 0 var(--space-5);
+  border-radius: var(--radius-xs);
+  background: var(--raise);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.15rem;
+  text-align: center;
+}
+
+.fseg .on .fn {
+  background: var(--select-line);
   color: var(--fg);
 }
 
-/* Without the script, ticking a box sends nothing: this does. */
-.fapply {
-  margin-top: var(--space-7);
+.fsearch {
+  flex: 1 1 10rem;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  height: 2rem;
+  box-sizing: border-box;
+  padding: 0 var(--space-10);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--dim);
 }
 
+#fq {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--text-lg);
+  outline: none;
+}
+
+.fsearch:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Without the script, ticking a box sends nothing: this does. */
 .js .fapply {
   display: none;
 }
 
-.fsclear {
-  display: inline-block;
-  font-size: var(--text-sm-plus);
-  margin-top: var(--space-7);
+.fdds {
+  display: contents;
 }
 
-.facet {
-  border: 0;
-  padding: 0;
-  margin: 0.8rem 0 0;
-  min-width: 0;
+.fdd,
+.fchip.fixed {
+  position: relative;
 }
 
-.facet legend {
+.fdd > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-3) var(--space-9);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--fg);
+  font-size: var(--text-lg);
+  cursor: pointer;
+  list-style: none;
+  white-space: nowrap;
+}
+
+.fdd > summary::-webkit-details-marker,
+.fchip > summary::-webkit-details-marker {
+  display: none;
+}
+
+.fdd > summary::after,
+.fchip.fixed > summary::after {
+  content: "";
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  margin-left: var(--space-2);
+}
+
+.fdd > summary:hover,
+.fdd[open] > summary {
+  background: var(--raise);
+}
+
+.fbadge {
+  min-width: 1.15rem;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-xs);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--dim);
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  padding: 0;
-  margin-bottom: var(--space-1);
+  line-height: 1.15rem;
+  text-align: center;
+}
+
+.fdd-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  min-width: 14rem;
+  max-width: 24rem;
+  max-height: min(24rem, 70vh);
+  overflow-y: auto;
+  padding: var(--space-6);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.16);
+  font-size: var(--text-md);
+}
+
+.fdd:nth-last-child(-n + 2) > .fdd-panel {
+  left: auto;
+  right: 0;
+}
+
+.fdd-head {
   display: flex;
-  align-items: baseline;
-  gap: 0.3em;
-  width: 100%;
-}
-
-.facet legend .fall {
-  margin-left: auto;
-  font-weight: normal;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.facet legend .dim {
-  text-transform: none;
-  font-weight: normal;
-  letter-spacing: 0;
+  justify-content: space-between;
+  gap: var(--space-9);
+  padding: var(--space-2) var(--space-5) var(--space-4);
+  font-size: var(--text-sm);
 }
 
 .fopt {
@@ -555,22 +719,22 @@ main:has(> #filter) {
   vertical-align: middle;
 }
 
-/* The sidebar follows the open tab: its list's counts, links and values,
+/* The toolbar follows the open tab: its list's counts, links and values,
    and both lists' without the script, where there are no tabs. */
-.fside [data-side="owed"],
-.fside [data-side="mine"],
-.js .fside [data-side="all"] {
+#filter [data-side="owed"],
+#filter [data-side="mine"],
+.js #filter [data-side="all"] {
   display: none;
 }
 
-.js:not([data-tab="mine"]) .fside [data-side="owed"],
-.js[data-tab="mine"] .fside [data-side="mine"] {
+.js:not([data-tab="mine"]) #filter [data-side="owed"],
+.js[data-tab="mine"] #filter [data-side="mine"] {
   display: revert;
 }
 
 /* Picks stay shown until the refresh, so unticking one keeps focus. */
-.js:not([data-tab="mine"]) .fside :is(.facet, .fopt, .fmore):not([data-on~="owed"]):not(.picked, :has(.picked)),
-.js[data-tab="mine"] .fside :is(.facet, .fopt, .fmore):not([data-on~="mine"]):not(.picked, :has(.picked)) {
+.js:not([data-tab="mine"]) #filter :is(.fdd, .fopt, .fmore, .fsegv):not([data-on~="owed"]):not(.on, .picked, :has(.picked)),
+.js[data-tab="mine"] #filter :is(.fdd, .fopt, .fmore, .fsegv):not([data-on~="mine"]):not(.on, .picked, :has(.picked)) {
   display: none;
 }
 
@@ -580,8 +744,8 @@ main:has(> #filter) {
   font-size: var(--text-sm);
 }
 
-.js:not([data-tab="mine"]) .fopt:not([data-applies~="owed"]),
-.js[data-tab="mine"] .fopt:not([data-applies~="mine"]) {
+.js:not([data-tab="mine"]) :is(.fopt, .fsegv, .fchip):not(.fixed):not([data-applies~="owed"]),
+.js[data-tab="mine"] :is(.fopt, .fsegv, .fchip):not(.fixed):not([data-applies~="mine"]) {
   color: var(--dim);
 }
 
@@ -594,8 +758,8 @@ main:has(> #filter) {
   color: inherit;
 }
 
-.js:not([data-tab="mine"]) .fopt[data-zero~="owed"],
-.js[data-tab="mine"] .fopt[data-zero~="mine"] {
+.js:not([data-tab="mine"]) :is(.fopt, .fsegv)[data-zero~="owed"],
+.js[data-tab="mine"] :is(.fopt, .fsegv)[data-zero~="mine"] {
   color: var(--dim);
 }
 
@@ -606,90 +770,274 @@ details.fmore > summary {
   padding: var(--space-1) var(--space-5);
 }
 
-/* Under a list's heading: what the filter hides. */
-.fhidden {
-  font-size: var(--text-sm-plus);
-  margin: var(--space-6) 0 var(--space-3) 1.4rem;
-  padding: var(--space-3) var(--space-8);
-  border-left: 3px solid var(--accent);
-  background: var(--raise);
-  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+/* What's picked, as sentences, each with a × that takes it off. */
+.fchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
 }
 
-@media (max-width: 1000px) {
-  main:has(> #filter) {
-    display: block;
+.fchip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-8);
+  border: 1px solid var(--select-line);
+  border-radius: var(--radius-sm);
+  background: var(--select);
+  color: var(--accent-hover);
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.fchip a.fclear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  color: inherit;
+}
+
+.fchip a.fclear:hover {
+  background: var(--select-line);
+}
+
+.fchip.fixed {
+  padding: 0;
+  background: var(--card);
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+
+.fchip.fixed > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-2) var(--space-8);
+  cursor: pointer;
+  list-style: none;
+}
+
+.fwin {
+  padding: var(--space-2) var(--space-5);
+}
+
+.fwin[aria-current="true"] .linkbtn {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* Wide windows: the filter is a column left of the tabs and lists, sticky
+   while they scroll. At 1000px and under the toolbar stays above them. */
+@media (width > 1000px) {
+  main:has(> #panes) {
+    display: grid;
+    grid-template-columns: 16rem minmax(0, 1fr);
+    grid-template-areas: "side tabs" "side lists";
+    grid-template-rows: auto 1fr;
+    max-width: 96rem;
   }
 
-  .fside {
-    position: static;
-    max-height: none;
+  main:has(> #panes) > #tabs {
+    grid-area: tabs;
   }
 
-  /* Over the lists, the heading is a bar that folds the sidebar. */
-  #filter-fold > summary {
-    cursor: pointer;
+  main:has(> #panes) > #panes {
+    grid-area: lists;
+  }
+
+  /* The rule is the lists' own, so it runs their full height while the column sticks. */
+  main:has(> #panes) > :is(#tabs, #panes) {
+    border-left: 1px solid var(--line);
+    padding-left: var(--space-11);
+  }
+
+  main:has(> #panes) > .ftoolbar {
+    grid-area: side;
+    position: sticky;
+    top: 0;
+    align-self: start;
+    box-sizing: border-box;
+    /* Main's bottom padding, so the column still fits where the page ends. */
+    max-height: calc(100vh - 4rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-11) var(--space-11) var(--space-11) var(--space-5);
+  }
+
+  .fbar {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+  }
+
+  #fstatus.fseg {
     display: flex;
-    align-items: baseline;
-    gap: var(--space-8);
-    padding: var(--space-6) var(--space-9);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
+    flex-direction: column;
+    flex-wrap: nowrap;
   }
 
-  #filter-fold > summary:hover {
-    background: var(--raise);
+  .fseg > a,
+  .fsegv {
+    display: flex;
+    border: 1px solid transparent;
+    border-top-color: var(--line);
   }
 
-  #filter-fold > summary::before {
-    content: "▸";
-    color: var(--accent);
-    font-size: var(--text-xl);
+  .fseg > :first-child {
+    border-top-color: transparent;
   }
 
-  #filter-fold[open] > summary::before {
-    content: "▾";
+  .fseg > a.on,
+  .fsegv.on {
+    border-color: var(--select-line);
+    color: var(--fg);
+    box-shadow: none;
   }
 
-  .fside .fcount {
-    flex: 1;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
+  .fseg .fn {
+    margin-left: auto;
+  }
+
+  .fsearch {
+    flex: none;
+    width: 100%;
+  }
+
+  #fq {
     text-overflow: ellipsis;
   }
 
-  .fside .fnum {
+  #facets.fdds {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .fdd {
+    border-top: 1px solid var(--line);
+  }
+
+  .fdd > summary {
+    display: flex;
+    width: 100%;
+    box-sizing: border-box;
+    padding: var(--space-7) var(--space-4);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    font-weight: 600;
+  }
+
+  .fdd[open] > summary {
+    background: transparent;
+  }
+
+  .fdd > summary:hover,
+  .fdd[open] > summary:hover {
+    background: var(--raise);
+  }
+
+  .fdd > summary::after {
+    margin-left: auto;
+  }
+
+  .fdd:not([open]) > summary::after {
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    border-left: 5px solid currentColor;
+    border-right: 0;
+  }
+
+  .fdd-panel {
+    position: static;
+    min-width: 0;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    padding: 0 0 var(--space-5) var(--space-5);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .fchips {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .fchip:not(.fixed) {
+    justify-content: space-between;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .fchips #fclear-all {
+    align-self: flex-start;
+  }
+
+  details.fchip.fixed {
+    display: block;
+  }
+
+  .fchip.fixed > summary {
+    display: flex;
+  }
+
+  .fchip.fixed > summary::after {
+    margin-left: auto;
+  }
+
+  /* Without the script the sections can't fold: show their values. */
+  html:not(.js) details.fdd::details-content {
+    content-visibility: visible;
+    display: block;
+  }
+
+  html:not(.js) .fdd > summary {
+    cursor: default;
+  }
+
+  html:not(.js) .fdd > summary::after {
     display: none;
   }
+}
 
-  .fside .fpicks,
-  .fside .ftoggle {
-    display: inline;
-  }
+/* Under a list's heading: the PRs the filter and the recency window hide. */
+.hidden-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8) var(--space-9);
+  margin: var(--space-6) 0 var(--space-8);
+  padding: var(--space-8) var(--space-10) var(--space-8) 0.9rem;
+  border: 1px solid var(--tag-held-manual-line);
+  border-radius: var(--radius-md);
+  background: var(--tag-held-manual-bg);
+  color: var(--fg);
+  font-size: var(--text-lg);
+}
 
-  .fside .ftoggle {
-    font-size: var(--text-sm);
-    color: var(--dim);
-  }
+.hidden-banner svg {
+  flex: none;
+  color: var(--tag-held-manual-fg);
+}
 
-  .fside .ftoggle::after {
-    content: "show";
-  }
+.hidden-banner.quiet {
+  border-color: var(--line);
+  background: var(--bg);
+  color: var(--fg-2);
+}
 
-  #filter-fold[open] .ftoggle::after {
-    content: "hide";
-  }
+.hidden-banner .sep {
+  color: var(--dim);
+}
 
-  #facets {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
-    gap: 0 var(--space-11);
-  }
-
-  #facets > .fsclear {
-    grid-column: 1 / -1;
-  }
+.hidden-banner .linkbtn {
+  font-size: inherit;
 }
 
 .list {
@@ -836,7 +1184,7 @@ details.grp[open] > summary .group-h::before {
    them. */
 .ib {
   display: grid;
-  grid-template-columns: 0.9rem 8.5rem 17rem minmax(0, 1fr);
+  grid-template-columns: 0.9rem 11rem 17rem minmax(0, 1fr);
   grid-template-areas: "n x y t" "n x y m" "n x y .";
   grid-template-rows: auto auto 1fr;
   column-gap: var(--space-9);
@@ -870,13 +1218,6 @@ details.grp[open] > summary .group-h::before {
 .ib > .x {
   grid-area: x;
   align-self: start;
-  font-weight: 600;
-}
-
-.ib > .x .cnt,
-.ib > .x .chip,
-.ib > .x .sig {
-  font-size: var(--text-md);
 }
 
 .ib > .y {
@@ -962,6 +1303,30 @@ details.grp[open] > summary .group-h::before {
   visibility: visible;
 }
 
+/* A held row's Start is always there; its other actions wait for the
+   hover, selection or focus the rest do. */
+.ib.held-row > .a {
+  visibility: visible;
+}
+
+.ib.held-row:not(:hover, .selected, :focus-within) > .a > :not(.start) {
+  display: none;
+}
+
+.ib.held-row > .a > .start {
+  order: 1;
+  padding: var(--space-1) var(--space-8);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--fg);
+}
+
+.ib.held-row > .a > .start:hover {
+  background: var(--raise);
+  text-decoration: none;
+}
+
 .ib.archived > .t a {
   color: var(--dim);
 }
@@ -969,7 +1334,7 @@ details.grp[open] > summary .group-h::before {
 /* The lists' column heads. */
 .colh {
   display: grid;
-  grid-template-columns: 0.9rem 8.5rem 17rem minmax(0, 1fr);
+  grid-template-columns: 0.9rem 11rem 17rem minmax(0, 1fr);
   column-gap: var(--space-9);
   padding: 0 var(--space-8);
   font-size: var(--text-xs);
@@ -979,7 +1344,7 @@ details.grp[open] > summary .group-h::before {
 
 /* Folded rows take one line, without the PR's second line. */
 .quiet .ib {
-  grid-template-columns: 0.9rem 8.5rem 17rem minmax(0, 1fr);
+  grid-template-columns: 0.9rem 11rem 17rem minmax(0, 1fr);
   grid-template-areas: "n x y t";
   grid-template-rows: none;
   padding: 0.12rem var(--space-8);
@@ -1071,16 +1436,139 @@ details.grp[open] > summary .group-h::before {
   opacity: 0.6;
 }
 
-/* The lead opens a popover too: a dotted underline says so. */
+/* The lead opens a popover too, from the tag or the line under it. */
 .pp {
   position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
   border-radius: var(--radius-xs);
   cursor: default;
 }
 
-.pp > span:first-child {
-  text-decoration: underline dotted var(--line);
-  text-underline-offset: 3px;
+/* Status tags: a shape, then a word, coloured by how much the state asks
+   of you. */
+.stag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 7px;
+  border: 1px solid var(--tag-line);
+  border-radius: var(--radius-xs);
+  background: var(--tag-bg);
+  color: var(--tag-fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.stag::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.stag.t-ready { --tag-bg: var(--tag-ready-bg); --tag-fg: var(--tag-ready-fg); --tag-line: var(--tag-ready-line); }
+.stag.t-post { --tag-bg: var(--tag-post-bg); --tag-fg: var(--tag-post-fg); --tag-line: var(--tag-post-line); }
+.stag.t-answer { --tag-bg: var(--tag-answer-bg); --tag-fg: var(--tag-answer-fg); --tag-line: var(--tag-answer-line); }
+.stag.t-fail { --tag-bg: var(--tag-fail-bg); --tag-fg: var(--tag-fail-fg); --tag-line: var(--tag-fail-line); }
+.stag.t-held-manual { --tag-bg: var(--tag-held-manual-bg); --tag-fg: var(--tag-held-manual-fg); --tag-line: var(--tag-held-manual-line); }
+.stag.t-held-claude { --tag-bg: var(--tag-held-claude-bg); --tag-fg: var(--tag-held-claude-fg); --tag-line: var(--tag-held-claude-line); }
+.stag.t-quiet { --tag-bg: var(--tag-quiet-bg); --tag-fg: var(--tag-quiet-fg); --tag-line: var(--tag-quiet-line); }
+
+.stag.t-done {
+  --tag-bg: var(--tag-done-bg);
+  --tag-fg: var(--tag-done-fg);
+  --tag-line: var(--tag-done-line);
+  border-style: dashed;
+}
+
+.s-dot::before {
+  /* The default: a filled dot. */
+  width: 8px;
+  height: 8px;
+}
+
+.s-ring::before {
+  width: 9px;
+  height: 9px;
+  background: none;
+  border: 2px solid currentColor;
+}
+
+.s-clock::before {
+  width: 10px;
+  height: 10px;
+  background: none;
+  border: 2px dotted currentColor;
+}
+
+.s-spinner::before {
+  width: 10px;
+  height: 10px;
+  background: none;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: stag-spin 0.9s linear infinite;
+}
+
+.s-pause::before {
+  width: 3px;
+  height: 10px;
+  margin-right: 5px;
+  border-radius: 1px;
+  box-shadow: 5px 0 0 currentColor;
+}
+
+.s-dash::before {
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.s-diamond::before {
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+.s-check::before {
+  width: 5px;
+  height: 10px;
+  margin: 0 2px -2px 1px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  border-radius: 0;
+  background: none;
+  transform: rotate(45deg);
+}
+
+@keyframes stag-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .s-spinner::before {
+    animation: none;
+  }
+}
+
+/* The line under a tag: why, and what a click does. */
+.pp > .why {
+  display: block;
+  margin-top: 3px;
+  padding-left: 4px;
+  color: var(--dim);
+  font-size: var(--text-md);
+  font-weight: 400;
+  overflow-wrap: anywhere;
 }
 
 /* A popover: shown on hover and on focus. The script pins it to the
@@ -1224,30 +1712,13 @@ details.grp[open] > summary .group-h::before {
   white-space: nowrap;
 }
 
-/* Under each list, low-key: the PRs the recency window hides. */
-.hidden-foot {
-  font-size: var(--text-sm);
-  color: var(--dim);
-  margin: var(--space-8) 0 0 1.4rem;
-}
-
-.hidden-foot .linkbtn {
-  font-size: var(--text-sm);
-  color: var(--dim);
-  text-decoration: underline dotted;
-}
-
-.hidden-foot .linkbtn:hover {
-  color: var(--accent);
-}
-
 /* Narrower: the lead and status share the first line, and the PR goes
    under them. */
 @media (max-width: 1000px) {
   .ib,
   .quiet .ib,
   .quiet .ib.selected {
-    grid-template-columns: 0.9rem 7rem minmax(0, 1fr);
+    grid-template-columns: 0.9rem 10rem minmax(0, 1fr);
     grid-template-areas: "n x y" "n t t" "n m m" "n a a";
     grid-template-rows: none;
   }
@@ -1304,10 +1775,6 @@ details.grp[open] > summary .group-h::before {
     display: block;
   }
 
-  .fhidden {
-    margin-left: 0;
-  }
-
   .ib,
   .quiet .ib,
   .quiet .ib.selected {
@@ -1327,10 +1794,6 @@ details.grp[open] > summary .group-h::before {
   .ib > .t,
   .ib > .m {
     white-space: normal;
-  }
-
-  .hidden-foot {
-    margin-left: 1.1rem;
   }
 
   .help-foot {
@@ -1847,37 +2310,321 @@ form.foot .dim {
   align-items: center;
 }
 
-/* The PR page: a short header, a review bar that stays in view, and quiet
-   draft cards. */
+/* The PR page: a header with the latest run's status, tabs, and the drafts
+   beside a sidebar that keeps your review in view. */
 main:has(> .prh) {
-  max-width: 64rem;
+  max-width: 80rem;
 }
 
 .prh {
-  margin: 0.9rem 0 var(--space-7);
+  margin: 0.9rem 0 0;
+}
+
+.prh .title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-11);
+  align-items: flex-start;
 }
 
 .prh h1 {
+  flex: 1 1 30rem;
   font-size: var(--text-5xl);
   font-weight: 600;
-  margin: 0 0 var(--space-3);
-  line-height: 1.25;
+  margin: 0;
+  line-height: 1.3;
+}
+
+.prh h1 .num {
+  color: var(--dim);
+  font-weight: 400;
+}
+
+.btn.ghbtn,
+.btn.sm {
+  align-items: center;
+  gap: 6px;
+}
+
+.btn.ghbtn {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: var(--text-lg);
+  font-weight: 500;
+}
+
+.btn.sm {
+  min-height: 28px;
+  padding: 0 10px;
+}
+
+.ghbtn .ext {
+  width: 14px;
+  height: 14px;
 }
 
 .prh .meta {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-3) var(--space-8);
-  align-items: baseline;
+  gap: var(--space-3) var(--space-9);
+  align-items: center;
   color: var(--dim);
+  font-size: var(--text-body);
+  padding: var(--space-8) 0 var(--space-10);
+}
+
+.prh .meta b {
+  color: var(--fg);
+}
+
+.prh .meta .mono {
+  font-size: var(--text-md);
+}
+
+.stag {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 20px;
+  padding: 1px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+}
+
+.stag.quiet {
+  background: var(--card);
+  color: var(--fg-2);
+}
+
+.stag.done {
+  background: var(--bg);
+  color: var(--dim);
+  border-style: dashed;
+}
+
+.stag.post {
+  background: var(--post-bg);
+  color: var(--ok);
+  border-color: var(--post-line);
+}
+
+.stag.fail {
+  background: var(--bad-bg);
+  color: var(--bad);
+  border-color: var(--bad-line);
+}
+
+.stag.held {
+  background: var(--held-bg);
+  color: var(--held);
+  border-color: var(--held-line);
+}
+
+.stag.run {
+  background: var(--run-bg);
+  color: var(--run-fg);
+  border-color: var(--run-line);
+}
+
+/* The latest run's status: a shape before the words, a tone behind. */
+.runbanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-9) var(--space-10);
+  padding: var(--space-9) var(--space-11);
+  margin: var(--space-8) 0 var(--space-10);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--fg);
   font-size: var(--text-lg);
 }
 
-.prh .meta .sp {
-  margin-left: auto;
+.runbanner .words {
+  flex: 1 1 24rem;
+  min-width: 0;
+}
+
+.runbanner .shape {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--dim);
+}
+
+.runbanner .shape .track {
+  opacity: 0.3;
+}
+
+.runbanner.ready {
+  background: var(--select);
+  border-color: var(--select-line);
+}
+
+.runbanner.ready .shape {
+  color: var(--accent);
+}
+
+.runbanner.run {
+  background: var(--run-bg);
+  border-color: var(--run-line);
+}
+
+.runbanner.run .shape {
+  color: var(--run-fg);
+}
+
+.runbanner.fail {
+  background: var(--bad-bg);
+  border-color: var(--bad-line);
+}
+
+.runbanner.fail .shape {
+  color: var(--bad);
+}
+
+.runbanner.held {
+  background: var(--held-bg);
+  border-color: var(--held-line);
+}
+
+.runbanner.held .shape {
+  color: var(--held);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .shape.spin {
+    animation: spin 1s linear infinite;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.prcols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 19rem;
+  gap: 0 2rem;
+  align-items: start;
+  margin-top: var(--space-10);
+}
+
+.prmain {
+  min-width: 0;
+}
+
+.prside {
+  position: sticky;
+  top: var(--space-10);
+  max-height: calc(100vh - 1.5rem);
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.sidesec {
+  padding: var(--space-11) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.sidesec:first-child {
+  padding-top: 0;
+}
+
+.sidesec:last-child {
+  border-bottom: 0;
+}
+
+.sidesec h3 {
+  margin: 0 0 var(--space-8);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.prside select {
+  max-width: 100%;
+}
+
+.pract {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-7);
+  gap: var(--space-8);
+  align-items: center;
+}
+
+ul.reviewers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  font-size: var(--text-lg);
+}
+
+ul.reviewers li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+dl.rundl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-4) var(--space-10);
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+dl.rundl dt {
+  color: var(--dim);
+}
+
+dl.rundl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+p.rundl-links {
+  margin: var(--space-8) 0 0;
+  font-size: var(--text-lg);
+}
+
+details.prmore {
+  margin: var(--space-10) 0;
+  font-size: var(--text-md);
+}
+
+details.prmore summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 1000px) {
+  .prcols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .prside {
+    position: static;
+    max-height: none;
+  }
 }
 
 .subnav {
@@ -1917,7 +2664,122 @@ main:has(> .prh) {
   color: inherit;
 }
 
-.rbar {
+/* Your review: in the sidebar, how far you are and the verdict; over the
+   files, the same as one line that stays in view. */
+.yourreview .decided {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: var(--text-lg);
+  margin-bottom: var(--space-5);
+}
+
+.progress {
+  height: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--raise);
+  overflow: hidden;
+}
+
+.progress svg {
+  display: block;
+}
+
+.progress .acc {
+  fill: var(--ok);
+}
+
+.progress .rej {
+  fill: var(--dim);
+}
+
+.yourreview .tally {
+  display: block;
+  margin-top: var(--space-8);
+  font-size: var(--text-md);
+  color: var(--dim);
+}
+
+.yourreview .tally b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.yourreview .tally b.ok {
+  color: var(--ok);
+}
+
+.yourreview #accept-all {
+  margin-top: var(--space-8);
+}
+
+.verdict {
+  border: 0;
+  margin: var(--space-11) 0 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.vcard {
+  display: flex;
+  gap: var(--space-9);
+  align-items: flex-start;
+  padding: var(--space-8) var(--space-9);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  font-size: var(--text-lg);
+  cursor: pointer;
+}
+
+.vcard:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--select);
+}
+
+.vcard:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.vcard input {
+  margin: 3px 0 0;
+}
+
+.vcard .about {
+  font-size: var(--text-md);
+}
+
+/* The agent's pick, in the tag's reversed ink. */
+.sugg {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  background: var(--fg);
+  color: var(--bg);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.yourreview #preview {
+  width: 100%;
+  justify-content: center;
+  align-items: center;
+  min-height: 36px;
+  margin-top: var(--space-10);
+}
+
+.yourreview .nopost {
+  margin: var(--space-8) 0 0;
+  font-size: var(--text-md);
+}
+
+.yourreview.compact {
   position: sticky;
   top: 0;
   z-index: 5;
@@ -1931,18 +2793,32 @@ main:has(> .prh) {
   margin-top: var(--space-8);
 }
 
-.rbar .tally {
+.yourreview.compact .decided {
+  justify-content: flex-start;
+  margin: 0;
   font-size: var(--text-md);
-  color: var(--dim);
 }
 
-.rbar .tally b {
-  color: var(--fg);
-  font-weight: 600;
+.yourreview.compact .tally,
+.yourreview.compact #accept-all {
+  margin: 0;
 }
 
-.rbar .tally b.ok {
-  color: var(--ok);
+.yourreview.compact .verdict {
+  flex-direction: row;
+  margin: 0 0 0 auto;
+  gap: var(--space-5);
+}
+
+.yourreview.compact .vcard {
+  padding: var(--space-1) var(--space-9);
+  font-size: var(--text-md);
+}
+
+.yourreview.compact #preview {
+  width: auto;
+  min-height: 0;
+  margin: 0;
 }
 
 #accept-note {
@@ -1954,14 +2830,6 @@ main:has(> .prh) {
 #accept-note form {
   display: inline;
   margin-left: 0.4rem;
-}
-
-.rbar .sp {
-  margin-left: auto;
-  display: flex;
-  gap: var(--space-9);
-  align-items: center;
-  flex-wrap: wrap;
 }
 
 .seg {
@@ -2001,13 +2869,6 @@ main:has(> .prh) {
   outline-offset: 2px;
 }
 
-.seg .sugg {
-  font-size: var(--text-2xs);
-  color: var(--dim);
-  font-weight: normal;
-  margin-left: var(--space-4);
-}
-
 p.seen {
   margin: var(--space-8) 0;
   font-size: var(--text-md);
@@ -2023,39 +2884,49 @@ p.seen {
   font-size: var(--text-lg);
 }
 
+/* A draft is a framed card: a header bar, the diff full-bleed, then padded
+   parts, the private note's strip and the footer of actions. */
 .dc {
   border: 1px solid var(--line);
-  border-left: 3px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   margin: var(--space-10) 0;
-  padding: 0.45rem var(--space-10) 0.55rem;
-}
-
-.dc.selected {
-  background: var(--select);
-  border-color: var(--select-line);
+  background: var(--card);
+  overflow: hidden;
 }
 
 .dc.accepted {
-  border-left-color: var(--ok);
+  border-color: var(--post-line);
+}
+
+.dc.accepted .h {
+  background: var(--post-bg);
+  border-bottom-color: var(--post-line);
 }
 
 .dc.rejected,
 .dc.posted,
 .dc.dismissed {
-  border-left-color: var(--dim);
   color: var(--dim);
 }
 
-.dc.summary {
-  border-left-color: var(--accent);
+.dc.selected {
+  border-color: var(--select-line);
+  box-shadow: 0 0 0 1px var(--select-line);
 }
 
 .dc .h {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3) var(--space-8);
-  align-items: baseline;
+  align-items: center;
+  padding: var(--space-8) var(--space-11);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.dc .h .fileicon {
+  flex: none;
+  color: var(--dim);
 }
 
 .dc .h .anc {
@@ -2066,42 +2937,15 @@ p.seen {
 
 .dc .h .sp {
   margin-left: auto;
-}
-
-.dc .h .sp form {
   display: flex;
-  gap: var(--space-6);
-  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  align-items: center;
 }
 
-.dc .conf {
-  font-size: var(--text-sm);
-}
-
-.dc .st {
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.dc .st.accepted {
-  color: var(--ok);
-}
-
-.sev {
-  font-size: var(--text-sm);
-}
-
-.sev.blocker,
-.sev.major {
-  color: var(--bad);
-}
-
-.sev.minor {
-  color: var(--held);
-}
-
-.sev.nit {
-  color: var(--dim);
+.dc .h .sp .gh {
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
 }
 
 .tag-body {
@@ -2114,7 +2958,36 @@ p.seen {
 
 .tag-sum {
   font-size: var(--text-sm);
-  color: var(--accent);
+  color: var(--dim);
+}
+
+.posting-h,
+.comments-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-5) var(--space-9);
+  margin: var(--space-11) 0 var(--space-10);
+}
+
+.posting-h h2,
+.comments-h h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.posting-h p {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--dim);
+}
+
+.comments-h {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-11);
+  margin-top: var(--space-11);
 }
 
 .edited {
@@ -2123,14 +2996,26 @@ p.seen {
   font-style: italic;
 }
 
-.dc table.diff {
-  margin: var(--space-7) 0 0;
+.dc > table.diff {
+  margin: 0;
+}
+
+.dc .body,
+.dc form.edit,
+.dc > .overlaps,
+.dc .revising,
+.dc .dropped,
+.dc .obsolete {
+  margin: 0;
+  padding: var(--space-9) var(--space-11);
 }
 
 .dc .body {
-  margin: var(--space-6) 0 0 -0.3rem;
-  border-radius: var(--radius-sm);
-  padding: var(--space-2) var(--space-5);
+  border-top: 1px solid var(--line);
+}
+
+.dc > .h + .body {
+  border-top: 0;
 }
 
 .dc .body[data-edit] {
@@ -2138,7 +3023,7 @@ p.seen {
 }
 
 .dc .body[data-edit]:hover {
-  background: var(--raise);
+  background: var(--bg);
 }
 
 /* Its first block, on one line: the first line of a list, a table or a
@@ -2159,45 +3044,102 @@ p.seen {
 
 .dc form.edit {
   display: block;
-  margin-top: var(--space-6);
+  border-top: 1px solid var(--line);
 }
 
-/* The agent's note to you: muted and dashed, so it never reads as part of
-   the draft. */
+/* The agent's note to you, never posted: a strip across the card's foot,
+   on a recessed ground with a dashed edge, so it can't read as the draft. */
 .dc .pnote {
-  margin: 0.45rem 0 0;
-  padding: var(--space-5) var(--space-8);
-  border: 1px dashed var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--raise);
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: var(--space-9);
+  padding: var(--space-10) var(--space-11);
+  border-top: 1px dashed var(--line-strong);
+  background: var(--bg);
+  color: var(--fg-2);
+  font-size: var(--text-lg);
+}
+
+.dc .pnote .lock {
+  margin-top: var(--space-1);
   color: var(--dim);
-  font-size: var(--text-md);
 }
 
 .dc .pnote .lbl {
-  font-size: var(--text-xs);
+  margin-bottom: var(--space-2);
+  font-size: var(--text-sm);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
+  color: var(--dim);
 }
 
-.dc .pnote .lbl span {
-  font-weight: 400;
-  text-transform: none;
-  letter-spacing: 0;
+.dc .pnote .md > :last-child {
+  margin-bottom: 0;
 }
 
-/* Its Markdown's inline code and table heads are raised, as the note
-   itself is, so they take the page's colour instead to stand out from it. */
+/* Its Markdown's inline code and table heads are on the page's ground, as
+   the note is, so they take the raised colour to stand out from it. */
 .dc .pnote .md code,
 .dc .pnote .md th {
-  background: var(--bg);
+  background: var(--raise);
+}
+
+/* The footer: the decision's buttons are the form's, which adds no box of
+   its own, so they lay out here with Edit and the revise box. */
+.dc .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
+  padding: var(--space-8) var(--space-11);
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
+
+.dc form.decide {
+  display: contents;
+}
+
+.dc .acts .btn {
+  align-items: center;
+  min-height: 2rem;
+}
+
+.dc .acts .accept,
+.dc .acts .undo {
+  order: 1;
+}
+
+.dc .acts .editbtn {
+  order: 2;
+}
+
+.dc .acts .reject {
+  order: 5;
+  margin-left: auto;
+  color: var(--bad);
+}
+
+/* Without the script the edit box and its Save show, so there's nothing for
+   Edit to do. */
+.editbtn {
+  display: none;
+}
+
+.js .editbtn {
+  display: inline-flex;
 }
 
 /* Revising one draft with the agent: a button that opens a short box for
    your note. */
 .dc details.revise {
-  margin-top: var(--space-7);
+  order: 3;
+}
+
+.dc details.revise[open] {
+  order: 6;
+  flex: 1 0 100%;
 }
 
 .dc details.revise > summary {
@@ -2208,14 +3150,8 @@ p.seen {
   display: none;
 }
 
-.dc details.revise form {
+.dc details.revise > form {
   margin-top: var(--space-6);
-}
-
-.dc details.revise textarea {
-  width: 100%;
-  margin: 0;
-  padding: var(--space-3) var(--space-7);
 }
 
 .dc details.revise div.go {
@@ -2228,8 +3164,9 @@ p.seen {
 }
 
 .dc .revising,
-.dc .dropped {
-  margin-top: var(--space-7);
+.dc .dropped,
+.dc .obsolete {
+  border-top: 1px solid var(--line);
   font-size: var(--text-md);
 }
 
@@ -2244,8 +3181,7 @@ p.seen {
 
 .dc .dropped {
   color: var(--fg);
-  border-left: 2px solid var(--held);
-  padding-left: var(--space-8);
+  background: var(--held-bg);
 }
 
 .dc .dropped .why,
@@ -2253,31 +3189,23 @@ p.seen {
   margin-top: var(--space-2);
 }
 
-.dc .obsolete {
-  margin-top: var(--space-7);
-  font-size: var(--text-md);
-  border-left: 2px solid var(--dim);
-  padding-left: var(--space-8);
-}
-
 .dc .obsolete.flagged {
   color: var(--fg);
-  border-left-color: var(--bad);
+  background: var(--bad-bg);
 }
 
 .dc .obsolete form {
   margin-top: var(--space-5);
 }
 
-/* A draft's box reads as the text it replaces: the same font, colours and
-   place, its border inside the body's padding so nothing moves. The
-   script grows it to fit, so it doesn't scroll. */
+/* A draft's box reads as the text it replaces: the same font and colours.
+   The script grows it to fit, so it doesn't scroll. */
 .dc textarea {
   display: block;
   box-sizing: border-box;
-  width: calc(100% + 0.3rem);
-  margin: 0 0 0 -0.3rem;
-  padding: calc(var(--space-2) - 1px) calc(var(--space-5) - 1px);
+  width: 100%;
+  margin: 0;
+  padding: var(--space-3) var(--space-7);
   font: inherit;
   color: inherit;
   background: var(--card);
@@ -2416,10 +3344,114 @@ main:has(#run-state.coming) .dc:not(:hover, .selected) {
   font-size: var(--text-sm);
 }
 
-.thread ul.said {
+/* A thread as a timeline: each comment is a square avatar and its text. */
+.thread ol.tl {
   list-style: none;
-  margin: var(--space-3) 0 0;
+  margin: var(--space-5) 0 0;
   padding: 0;
+}
+
+.tl li.cm {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: var(--space-9);
+  padding: var(--space-7) 0;
+}
+
+.tl li.cm + li.cm {
+  border-top: 1px solid var(--line-soft);
+}
+
+.tl .av {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1;
+  color: #ffffff;
+  background: #3f6597;
+  user-select: none;
+}
+
+/* Muted fills, each 4.5:1 or better under the white initials. */
+.tl .av-1 {
+  background: #566b2f;
+}
+
+.tl .av-2 {
+  background: #8a4a3a;
+}
+
+.tl .av-3 {
+  background: #6a4f8f;
+}
+
+.tl .av-4 {
+  background: #2d6e6b;
+}
+
+.tl .av-5 {
+  background: #8a6212;
+}
+
+.tl .cmh {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-7);
+  align-items: baseline;
+  color: var(--dim);
+  font-size: var(--text-sm);
+}
+
+.tl .cmh b {
+  color: var(--fg);
+  font-size: var(--text-md);
+}
+
+.tl .cmh .stag {
+  align-self: center;
+}
+
+.tl .md {
+  margin: var(--space-2) 0 0;
+}
+
+.tl .md > :last-child {
+  margin-bottom: 0;
+}
+
+/* Your draft, last in the thread: an inset block on the held tint, with
+   what to post under it. */
+.tl li.draft-reply {
+  border-top: 0;
+  margin-top: var(--space-5);
+  padding: var(--space-8) var(--space-9);
+  background: var(--held-bg);
+  border: 1px solid var(--held-line);
+  border-radius: var(--radius-sm);
+}
+
+.tl li.draft-reply .cmh {
+  margin-bottom: var(--space-3);
+}
+
+.dc .tl li.draft-reply .body,
+.dc .tl li.draft-reply form.edit {
+  padding: 0;
+  border-top: 0;
+  background: none;
+}
+
+.dc .tl li.draft-reply .body[data-edit]:hover {
+  background: none;
+}
+
+.dc .tl li.draft-reply textarea {
+  font-size: var(--text-body);
 }
 
 .overlaps {
@@ -2499,17 +3531,53 @@ p.thread-act {
   margin: var(--space-5) 0 var(--space-1);
 }
 
+/* What a draft posts, as one group of bordered options under it. */
 form.choose {
+  margin-top: var(--space-10);
+}
+
+form.choose fieldset {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-6);
-  align-items: baseline;
-  margin-top: var(--space-5);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+form.choose label.opt {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-6);
+  align-items: center;
+  padding: var(--space-4) var(--space-8);
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+
+form.choose label.opt:has(input:checked) {
+  background: var(--select);
+  border-color: var(--select-line);
+}
+
+form.choose label.opt:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 form.choose select {
-  max-width: 22rem;
+  max-width: 18rem;
   font-size: var(--text-sm);
+}
+
+form.choose .save,
+form.choose-here {
+  margin-top: var(--space-6);
 }
 
 /* Sized like the `.btn`s it sits among in the PR's actions. */
@@ -2533,13 +3601,13 @@ nav.views {
   gap: var(--space-3) var(--space-11);
   align-items: baseline;
   border-bottom: 1px solid var(--line);
-  margin: var(--space-10) 0 0;
-  font-size: var(--text-lg);
+  margin: var(--space-11) 0 0;
+  font-size: var(--text-body);
 }
 
 nav.views a,
 nav.views > span.dim {
-  padding: var(--space-4) var(--space-1);
+  padding: var(--space-7) var(--space-8);
   text-decoration: none;
   color: var(--dim);
   border-bottom: 2px solid transparent;
@@ -2552,6 +3620,18 @@ nav.views a.cur {
   border-bottom-color: var(--accent);
 }
 
+nav.views .cnt {
+  display: inline-block;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg);
+  font-weight: 500;
+  line-height: 18px;
+  text-align: center;
+}
+
 /* The files view: the whole diff, as GitHub lays it out, with room for
    it. */
 main:has(#drafts.files) {
@@ -2562,10 +3642,12 @@ main:has(#drafts.files) {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3) var(--space-11);
-  align-items: baseline;
+  align-items: center;
   font-size: var(--text-md);
   color: var(--dim);
-  margin: var(--space-9) 0;
+  margin: var(--space-9) 0 0;
+  padding: var(--space-9) 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .stats .a {
@@ -2576,9 +3658,16 @@ main:has(#drafts.files) {
   color: var(--bad);
 }
 
+.fv-head .stats .a,
+.fv-head .stats .d,
+.file .fh .stats .a,
+.file .fh .stats .d {
+  font-weight: 600;
+}
+
 .file {
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   margin: var(--space-10) 0;
   /* Long lines scroll inside the file, never the page. */
   overflow: hidden;
@@ -2588,9 +3677,9 @@ main:has(#drafts.files) {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3) var(--space-9);
-  align-items: baseline;
-  padding: var(--space-6) var(--space-9);
-  background: var(--raise);
+  align-items: center;
+  padding: var(--space-6) var(--space-11);
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
   font-size: var(--text-md);
 }
@@ -2607,9 +3696,13 @@ main:has(#drafts.files) {
   font-size: var(--text-sm);
 }
 
+/* Pushes the file's links and Viewed to the right. */
+.file .fh .sp {
+  flex: 1;
+}
+
 .file .fh .gh {
-  margin-left: auto;
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
 }
 
 .chip.fadd {
@@ -2703,9 +3796,9 @@ table.d tr.inl > td {
   font-family: var(--font-sans);
   font-size: var(--text-lg);
   white-space: normal;
-  padding: var(--space-5) var(--space-9);
-  border-top: 1px solid var(--line-soft);
-  border-bottom: 1px solid var(--line-soft);
+  padding: var(--space-5) var(--space-11);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
 table.d tr.inl .dc,
@@ -2713,6 +3806,13 @@ table.d tr.inl .thread {
   max-width: min(60rem, calc(100vw - 4rem));
   position: sticky;
   left: 0.6rem;
+}
+
+/* Unified: inset past the number gutters, whose widths vary, so a fixed
+   amount; split's two halves have none to clear. */
+table.d:not(.split) tr.inl .dc,
+table.d:not(.split) tr.inl .thread {
+  margin-left: 6.5rem;
 }
 
 /* The diff is right there, so an inline draft leaves out its excerpt. */
@@ -2753,9 +3853,9 @@ details.tree ul {
 details.tree a {
   display: flex;
   gap: var(--space-7);
-  align-items: baseline;
-  padding: var(--space-2) var(--space-5);
-  border-radius: var(--radius-sm);
+  align-items: center;
+  padding: var(--space-3) var(--space-5);
+  border-radius: var(--radius-md);
   color: var(--fg);
   text-decoration: none;
 }
@@ -2768,22 +3868,60 @@ details.tree a.done {
   color: var(--dim);
 }
 
-details.tree a.done .nm::before {
-  content: "✓ ";
+/* A folder heading, over the files the diff lists under it. */
+details.tree li.dir {
+  padding: var(--space-5) var(--space-5) var(--space-1);
+  font-size: var(--text-md);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+details.tree .vtick {
+  display: none;
+  flex: none;
   color: var(--ok);
+}
+
+details.tree a.done .vtick {
+  display: block;
 }
 
 details.tree .nm {
   min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
   overflow-wrap: anywhere;
 }
 
 details.tree .marks {
   margin-left: auto;
   display: flex;
-  gap: var(--space-6);
+  gap: var(--space-4);
+  align-items: center;
   white-space: nowrap;
   font-size: var(--text-sm);
+}
+
+details.tree .marks .stag {
+  line-height: 16px;
+  padding: 0 6px;
+}
+
+/* What the tags mean, under the list. */
+details.tree .legend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-10);
+  padding: var(--space-8) var(--space-5);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-md);
+  color: var(--dim);
+}
+
+details.tree .legend .stag {
+  line-height: 16px;
+  padding: 0 6px;
 }
 
 @media (max-width: 1000px) {
@@ -2808,7 +3946,8 @@ details.tree .marks {
 }
 
 .js .file .fold {
-  display: inline;
+  display: inline-flex;
+  align-items: center;
   background: none;
   border: 0;
   padding: 0;
@@ -2817,13 +3956,22 @@ details.tree .marks {
   font: inherit;
 }
 
+/* Like a secondary button. */
 .js .file .viewed {
   display: inline-flex;
-  gap: var(--space-3);
-  align-items: baseline;
-  font-size: var(--text-sm);
-  color: var(--dim);
+  gap: var(--space-5);
+  align-items: center;
+  padding: var(--space-1) var(--space-8);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  font-size: var(--text-md);
+  color: var(--fg);
   cursor: pointer;
+}
+
+.js .file .viewed:hover {
+  background: var(--raise);
 }
 
 .file.folded .fb {
@@ -2880,23 +4028,65 @@ table.d td.c.mark {
   background: var(--code-target);
 }
 
+.fv-head .layouts {
+  border-color: var(--line-strong);
+  border-radius: var(--radius-md);
+}
+
 .fv-head .layouts a {
-  font-size: var(--text-md);
-  padding: 0.12rem var(--space-9);
+  font-size: var(--text-lg);
+  padding: var(--space-3) var(--space-10);
   text-decoration: none;
   color: var(--fg);
-  border-left: 1px solid var(--line);
+  background: var(--card);
+  border-left: 1px solid var(--line-strong);
 }
 
 .fv-head .layouts a:first-child {
   border-left: 0;
 }
 
+.fv-head .layouts a:hover {
+  background: var(--raise);
+}
+
 .fv-head .layouts a.cur {
-  background: var(--select);
-  box-shadow: inset 0 0 0 1px var(--select-line);
-  color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 600;
+}
+
+/* An accepted draft, in the files view, is one line until it's expanded:
+   its tag, what it says, and Expand and Undo. Without the script the full
+   card stays. */
+.dc .oneline {
+  display: none;
+}
+
+.js #drafts.files .dc.accepted:not(.expanded) > :not(.oneline) {
+  display: none;
+}
+
+.js #drafts.files .dc.accepted:not(.expanded) > .oneline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  align-items: center;
+  padding: var(--space-6) var(--space-11);
+  font-size: var(--text-lg);
+}
+
+.dc .oneline .first {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+
+.dc .oneline form {
+  display: contents;
 }
 
 /* Expanders: show the unchanged lines a hunk's header leaves out. They
@@ -3114,14 +4304,16 @@ table.diff ::selection,
 
 .md .md-sugg {
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   overflow: hidden;
 }
 
 .md .md-sugg-h {
-  font-size: var(--text-sm);
-  padding: var(--space-2) var(--space-8);
-  background: var(--raise);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--dim);
+  padding: var(--space-4) var(--space-9);
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 
@@ -3140,10 +4332,6 @@ table.diff ::selection,
 .md .md-sugg table.diff td {
   border: 0;
   padding: 0 var(--space-8);
-}
-
-.thread ul.said .md {
-  margin: 0.05rem 0 var(--space-5);
 }
 
 /* The queue: what's running, then what's next in order. */
