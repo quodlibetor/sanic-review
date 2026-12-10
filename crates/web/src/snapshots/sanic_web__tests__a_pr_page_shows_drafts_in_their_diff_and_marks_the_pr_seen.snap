@@ -311,6 +311,20 @@ expression: "readable(&f, &page.body)"
 </div>
 </article>
 </section>
+<details class="runlog-wrap">
+<summary>
+<b>Agent output</b>
+<span class="chip ok">succeeded</span>
+</summary>
+<div class="runlog-head">
+<a href="/pr/org/repo/7/runs/1/output">Open on its own page</a>
+</div>
+<div class="runlog" role="log" aria-live="off" aria-label="Agent output" tabindex="0" data-follow-box>
+<h2 class="session" id="session-1">Session 1</h2>
+<div class="tail" hx-get="/pr/org/repo/7/runs/1/output/1?at=0" hx-trigger="intersect once" hx-swap="outerHTML">Loading the output… · <a href="/pr/org/repo/7/runs/1/output">open the output page</a>
+</div>
+</div>
+</details>
 <section id="threads">
 <h2>Review threads · <span class="hot">1 waiting on you</span>
 </h2>

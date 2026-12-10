@@ -1672,11 +1672,34 @@ fonttools (run through `uv`, which only this task needs) to
   cancelled) has none, and no tabs or Your review: its main column holds a
   status panel where the drafts would be, with the run's status (and since
   when, while it runs; the first line of its error, when it failed), a
-  link to its output, and, when the PR has a run that succeeded, a link to
-  that run's drafts. The sidebar then has Reviewers, Run details and the
-  actions, with no Agent… (that needs a succeeded run's session). The
-  panel is a label and a link; it doesn't refresh itself, so reload to see
-  a run's drafts once it finishes. A succeeded run's drafts open with
+  link to its output, the run log (below) and, when the PR has a run that
+  succeeded, a link to that run's drafts. The sidebar then has Reviewers,
+  Run details and the actions, with no Agent… (that needs a succeeded
+  run's session). The panel's status line doesn't refresh itself, so
+  reload to see a run's drafts once it finishes; only the run log is live.
+  The **run log** is the shown run's agent output as a CI-style log: a
+  fixed-height (`min(28rem, 60vh)`), scrollable, dark monospace box, a
+  code panel the same in both themes, headed "Agent output" with the
+  run's status and a link to the output page. For a queued or running run
+  it is open in the panel, between the status line and the link to the
+  drafts, and loads at once; for a failed, crashed, cancelled or
+  superseded run it is a closed `<details>` in the panel, and for a
+  succeeded run one at the end of the Review tab's main column, after the
+  drafts and before the threads (not on the Files view). A folded one
+  loads when first opened (`hx-trigger="intersect once"`, which a closed
+  `details` doesn't satisfy), so the page never reads a transcript: the
+  server renders only the box's shell, with a placeholder tail whose
+  `hx-get` is the output page's fragment URL from offset 0. That is the
+  same route, renderer and 2s poll as Run output, not a second mechanism,
+  so retries into session 2, long transcripts and a run that ends or
+  disappears behave as there (a finished run's "Load more" is a click in
+  the box). `app.js` keeps a box pinned to its newest line: before a swap
+  into it, it notes whether the box was within 24px of the bottom, and
+  after it scrolls to the bottom if so; scroll up and it leaves the box
+  alone until you scroll back down (GitHub Actions' behaviour). The box is
+  a `role="log"` with `aria-live="off"`, focusable for keyboard scrolling,
+  and without JS shows "Loading the output…" and a link to the output
+  page. A succeeded run's drafts open with
   "What will be posted" and a line saying the cards are posted when you
   submit and the strips marked "Private note · not posted" are the
   agent's reasoning, for you only (in words, as colour alone wouldn't say
@@ -1773,7 +1796,8 @@ fonttools (run through `uv`, which only this task needs) to
   expand.
 - **Run output.** `/pr/<owner>/<name>/<n>/runs/<run>/output` shows what a
   run's agent did, for finished runs and live while one runs. It's linked
-  from each run in the PR page's run list ("output"), the status strip's
+  from each run in the PR page's run list ("output"), the PR page's run
+  log (which fills itself from this page's fragment route), the status strip's
   queued and running head ("watch"), the PR page's banner while its
   latest run is queued or running, the queue's rows ("output") and the
   index's in flight rows, whose `queued` or `running` word links to it. A
@@ -1818,7 +1842,8 @@ fonttools (run through `uv`, which only this task needs) to
   the run is queued or running, and htmx swaps the answer in place of the
   tail: new events, then a new tail. The server renders it all, so escaping
   stays in maud and the page needs no rendering script; `app.js` only keeps
-  the view at the bottom if it was within 80px of it. Polling fits the CSP's
+  the view at the bottom if it was within 80px of it (the run log's box
+  has its own rule, under PR page). Polling fits the CSP's
   `connect-src 'self'` and the status strip's pattern, and it's stateless:
   the offset lives in the page, so there's no per-tab task, file watcher or
   reconnect protocol (SSE would need offsets for reconnects anyway, and

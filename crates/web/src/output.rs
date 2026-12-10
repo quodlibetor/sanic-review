@@ -365,6 +365,41 @@ async fn fragment_for(
     }
 }
 
+/// The run's output as a box on the PR page: the shell only, which the
+/// fragment route then fills and keeps current. Reads no file. `open` is a
+/// run still going, loaded at once; otherwise it is folded away and loaded
+/// when first opened.
+pub fn run_log(key: &PrKey, run: &ReviewRun, open: bool) -> Markup {
+    let base = href(key, run.id);
+    let trigger = if open { "load" } else { "intersect once" };
+    let chip = html! { span.chip.(run_class(&run.status)) { (run.status) } };
+    let link = html! { a href=(base) { "Open on its own page" } };
+    let log = html! {
+        div.runlog role="log" aria-live="off" aria-label="Agent output" tabindex="0"
+            data-follow-box {
+            (session_heading(Session::One))
+            div.tail.live[open] hx-get=(tail_url(&base, Session::One, 0, false))
+                hx-trigger=(trigger) hx-swap="outerHTML" {
+                "Loading the output… · " a href=(base) { "open the output page" }
+            }
+        }
+    };
+    html! {
+        @if open {
+            div.runlog-wrap {
+                div.runlog-head { b { "Agent output" } (chip) (link) }
+                (log)
+            }
+        } @else {
+            details.runlog-wrap {
+                summary { b { "Agent output" } (chip) }
+                div.runlog-head { (link) }
+                (log)
+            }
+        }
+    }
+}
+
 /// The output page: the run's header, and its sessions' first pieces.
 pub async fn page(State(app): State<Shared>, Path(path): Path<RunPath>) -> Result<Markup, Error> {
     let Some(found) = find(&app, &path.pr(), path.run)? else {
