@@ -25,7 +25,7 @@ use sanic_core::{
         ReviewState, TeamRef, Thread,
     },
     repo::RepoName,
-    reviewers::{REQUEST_CLEARED_LEAD, REQUEST_CLEARED_NOTE},
+    reviewers::REQUEST_CLEARED_NOTE,
     run::{
         Basis, Carried, Confidence, Dismissal, DraftComment, InlineComment, ReviewRequest,
         ReviewResult, ReviewTrigger, Severity, Side, Verdict,
@@ -277,6 +277,9 @@ fn snapshot(number: u32, author: &str, title: &str) -> PrSnapshot {
         requested_teams: vec![],
         request_events: vec![],
         asked_at: None,
+        head_ref: None,
+        base_ref: None,
+        commits: None,
         reviews: vec![],
         threads: vec![],
         files: None,
@@ -605,6 +608,16 @@ impl Fixture {
         self.send(form(uri).body(encode(&fields)).unwrap()).await
     }
 
+    /// Draft `i`, as the store has it.
+    fn draft(&self, i: usize) -> sanic_store::DraftRow {
+        self.dashboard
+            .app
+            .store()
+            .draft_row(self.drafts[i])
+            .unwrap()
+            .unwrap()
+    }
+
     /// Draft `i`'s current status, from the store.
     fn status(&self, i: usize) -> String {
         let store = self.dashboard.app.store();
@@ -742,8 +755,19 @@ async fn index_counts_down_waiting_reviews_and_marks_held_ones() {
     )]));
     let page = f.get("/").await;
     assert!(page.body.contains("manual reviews"), "{}", page.body);
-    assert!(page.body.contains(r#"<span class="chip held">held</span>"#));
-    assert!(page.body.contains("waiting 1:00:00"), "{}", page.body);
+    // A `.claude` hold, still checking the head, wins over manual reviews.
+    assert!(
+        page.body.contains(
+            r#"<span class="stag t-held-claude s-diamond">Held</span><span class="why">checking for .claude changes</span>"#
+        ),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("quiet period · 1:00:00 left"),
+        "{}",
+        page.body
+    );
 }
 
 #[tokio::test]
@@ -791,25 +815,25 @@ async fn a_suggested_approval_is_labelled_but_never_checked() {
     };
     approved(41, "dave");
     approved(42, "me");
-    let suggested = r#"<span class="sugg" title="The agent's suggestion.">suggested</span>"#;
+    let suggested = r#"<span class="sugg" title="The agent's suggestion.">Agent suggests</span>"#;
+    let radio = |page: &str, value: &str| {
+        let at = page
+            .find(&format!(
+                r#"<input type="radio" name="event" value="{value}""#
+            ))
+            .unwrap_or_else(|| panic!("no {value} radio: {page}"));
+        let card = &page[at..];
+        card[..card.find("</label>").unwrap()].to_owned()
+    };
 
     let theirs = f.get("/pr/org/repo/41").await.body;
-    let approve = format!(r#"<input type="radio" name="event" value="APPROVE">Approve{suggested}"#);
-    assert!(theirs.contains(&approve), "{theirs}");
-    assert!(
-        theirs.contains(r#"value="COMMENT" checked>Comment</label>"#),
-        "{theirs}"
-    );
+    assert!(radio(&theirs, "APPROVE").contains(suggested), "{theirs}");
+    assert!(!radio(&theirs, "APPROVE").contains("checked"), "{theirs}");
+    assert!(radio(&theirs, "COMMENT").contains("checked"), "{theirs}");
 
     let yours = f.get("/pr/org/repo/42").await.body;
-    assert!(
-        yours.contains(r#"value="COMMENT" checked>Comment</label>"#),
-        "{yours}"
-    );
-    assert!(
-        yours.contains(r#"value="APPROVE">Approve</label>"#),
-        "{yours}"
-    );
+    assert!(radio(&yours, "COMMENT").contains("checked"), "{yours}");
+    assert!(!radio(&yours, "APPROVE").contains("checked"), "{yours}");
     assert!(!yours.contains(suggested), "{yours}");
 }
 
@@ -1363,7 +1387,10 @@ async fn drafts_the_agent_dismissed_are_set_aside_or_flagged_and_warned_of() {
     let f = fixture(false).await;
     let run = dismissed_run(&f);
     let page = f.get("/pr/org/repo/7").await.body;
-    assert!(page.contains("✕ dismissed by the agent"), "{page}");
+    assert!(
+        page.contains(r#"<span class="stag st dismissed done">dismissed by the agent</span>"#),
+        "{page}"
+    );
     // Counted on its own, not as rejected.
     assert!(
         page.contains(r#"<b data-count="dismissed">1</b> dismissed by the agent"#),
@@ -1696,7 +1723,20 @@ fn headings(index: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_sidebar_filters_the_lists_from_the_query() {
+async fn the_window_chip_leads_the_chips_of_what_is_picked() {
+    let f = fixture(false).await;
+    let index = f.get("/?author=Alice&q=retry").await.body;
+    let chips = &index[index.find(r#"id="fchips""#).unwrap()..index.find(r#"id="panes""#).unwrap()];
+    let window = chips.find(r#"id="fwindow""#).unwrap();
+    assert!(
+        window < chips.find(r#"data-facet="author""#).unwrap(),
+        "{chips}"
+    );
+    assert!(window < chips.find(r#"data-facet="q""#).unwrap(), "{chips}");
+}
+
+#[tokio::test]
+async fn the_toolbar_filters_the_lists_from_the_query() {
     let f = fixture(false).await;
     let page = f.get("/?author=Alice&q=").await;
     assert_eq!(page.status, StatusCode::OK);
@@ -1709,7 +1749,8 @@ async fn the_sidebar_filters_the_lists_from_the_query() {
         index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">1 of 3</span>"#),
         "{index}"
     );
-    assert!(index.contains(r#"<b>2</b> hidden by filter · <a class="fclear" href="/">clear</a>"#));
+    assert!(index.contains("<strong>2 PRs are hidden</strong> by these filters.</span>"));
+    assert!(index.contains(r#"<a class="fclear" href="/">Show them</a>"#));
     // Your PRs are all yours: author leaves them be, and says so.
     assert!(index.contains("My change"));
     assert!(index.contains(r#"<span class="ttl">Your PRs <span class="dim">1</span>"#));
@@ -1732,26 +1773,50 @@ async fn the_sidebar_filters_the_lists_from_the_query() {
         index.contains(r#"name="author" value="alice" checked>"#),
         "{index}"
     );
-    assert!(index.contains(
-        r#"<span class="fcount" id="filter-n"><span class="fnum">1 in use</span><span class="fpicks">@Alice</span></span>"#
-    ));
-    // Folded over the lists, the heading says what's picked, in the
-    // sidebar's order, the words last.
+    // The chip says it as a sentence, and its × drops just that.
+    assert!(
+        index.contains(
+            r#"<span class="fchip" data-applies="owed">Author is @Alice<a class="fclear" data-facet="author" href="/" aria-label="Remove author filter">"#
+        ),
+        "{index}"
+    );
+    assert!(index.contains(r#"<a class="fclear" id="fclear-all" href="/">Clear filters</a>"#));
+    // The Author dropdown counts its picks.
+    let author = &index[index
+        .find(r#"<details class="fdd" id="fdd-author""#)
+        .unwrap()..];
+    let author = &author[..author.find("</summary>").unwrap()];
+    assert!(
+        author.contains(r#"aria-label="Author, 1 picked">Author<span class="fbadge">1</span>"#),
+        "{author}"
+    );
+    // In the toolbar's order, the words last.
     let picked = f
         .get("/?q=retry&state=unseen&reviewer=me&status=ready")
         .await
         .body;
-    assert!(
-        picked.contains(r#"<span class="fpicks">Ready, you, unseen review, “retry”</span>"#),
-        "{picked}"
-    );
+    let chips =
+        &picked[picked.find(r#"id="fchips""#).unwrap()..picked.find(r#"id="panes""#).unwrap()];
+    let at: Vec<_> = [
+        "Status is Ready",
+        "Reviewed by you",
+        "State is unseen review",
+        "Title or number has “retry”",
+    ]
+    .map(|sentence| {
+        chips
+            .find(sentence)
+            .unwrap_or_else(|| panic!("{sentence}: {chips}"))
+    })
+    .into();
+    assert!(at.is_sorted(), "{chips}");
     // PR 7's pending drafts are all of them.
     assert!(index.contains(r#"<b class="cnt">3</b> of <b>3</b> pending drafts"#));
 
     let index = f.get("/?state=mergeable").await.body;
     assert!(index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">0 of 3</span>"#));
     assert!(index.contains(r#"Reviews you owe <span class="dim">0 of 3</span></button>"#));
-    assert!(index.contains("<b>3</b> hidden by filter"));
+    assert!(index.contains("<strong>3 PRs are hidden</strong> by these filters"));
     assert_eq!(headings(&index), ["READY · 1"]);
     assert!(index.contains(r#"<b class="cnt">0</b> of <b>3</b> pending drafts"#));
     // Each author's count is of what the rest of the filter leaves.
@@ -1788,6 +1853,103 @@ async fn the_sidebar_filters_the_lists_from_the_query() {
         f.get("/?archived=maybe").await.status,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[tokio::test]
+async fn the_held_status_is_a_segment_between_needs_you_and_in_flight() {
+    let f = fixture(true).await;
+    {
+        let mut store = f.dashboard.app.store();
+        store
+            .record(&snapshot(13, "dave", "Held one"), "me", "default", &[])
+            .unwrap();
+        store
+            .queue_review(&ReviewRequest {
+                key: key(13),
+                author: "alice".into(),
+                profile: "default".into(),
+                head_sha: "head13".into(),
+                base_sha: "base".into(),
+                trigger: ReviewTrigger::Requested,
+            })
+            .unwrap();
+    }
+    let index = f.get("/").await.body;
+    let seg = &index[index.find(r#"id="fstatus""#).unwrap()..];
+    let seg = &seg[..seg.find(r#"<label class="fsearch">"#).unwrap()];
+    let at = |words: &str| {
+        seg.find(&format!(r#"<span class="fv">{words}</span>"#))
+            .unwrap_or_else(|| panic!("{words}: {seg}"))
+    };
+    assert!(at("Needs you") < at("Held"), "{seg}");
+    let held = &seg[at("Held")..];
+    assert!(
+        held.starts_with(
+            r#"<span class="fv">Held</span><span class="fn" data-side="all">1</span>"#
+        ),
+        "{held}"
+    );
+    // Picked, it's a chip, and the segment is on.
+    let picked = f.get("/?status=needs-you&status=held").await.body;
+    assert!(picked.contains("Status is Needs you or Held<a"), "{picked}");
+    assert!(picked.contains(r#"<label class="fsegv on""#), "{picked}");
+}
+
+#[tokio::test]
+async fn the_window_chip_names_the_window_and_posts_a_pick() {
+    let f = fixture(false).await;
+    let index = f.get("/?author=bob&archived=true").await.body;
+    let chips = &index[index.find(r#"id="fchips""#).unwrap()..index.find(r#"id="panes""#).unwrap()];
+    assert!(
+        chips.contains(r#"<summary id="fwindow-open">Updated in the last 14 days</summary>"#),
+        "{chips}"
+    );
+    // The configured window leads, the one in force is marked, and a
+    // fixed window that is the configured one isn't offered twice.
+    assert!(chips.contains(
+        r#"<div class="fwin" aria-current="true"><form class="window" method="post" action="/window" data-in-place>"#
+    ));
+    for words in [
+        "14 days (default)",
+        "Last month",
+        "Last 6 months",
+        "All time",
+    ] {
+        assert!(chips.contains(&format!(">{words}</button>")), "{chips}");
+    }
+    assert_eq!(chips.matches(r#"aria-current="true""#).count(), 1);
+    let token = f.token();
+    assert!(chips.contains(&format!(
+        r#"<input type="hidden" name="csrf" value="{token}"><input type="hidden" name="back" value="/?archived=true&amp;author=bob"><input type="hidden" name="window" value="30">"#
+    )));
+
+    // Picked, it's the window in force.
+    f.post("/window", &[("window", "all")]).await;
+    let index = f.get("/").await.body;
+    assert!(index.contains(r#"<summary id="fwindow-open">Updated any time</summary>"#));
+    f.post("/window", &[("window", "30")]).await;
+    let index = f.get("/").await.body;
+    assert!(index.contains(">Updated in the last 30 days</summary>"));
+    let chips = &index[index.find(r#"id="fchips""#).unwrap()..];
+    let now = &chips[chips.find(r#"aria-current="true""#).unwrap()..];
+    assert!(now[..300].contains(r#"name="window" value="30""#));
+}
+
+#[tokio::test]
+async fn the_chips_sit_beside_the_filter_form_and_every_refreshed_id_is_once() {
+    let f = fixture(false).await;
+    for uri in ["/", "/?repo=org/repo&status=needs-you&q=retry"] {
+        let index = f.get(uri).await.body;
+        let form = &index[index.find(r#"id="filter""#).unwrap()..];
+        let form = &form[..form.find("</form>").unwrap()];
+        // A form in a form is dropped by the parser, so the chips' mustn't be in it.
+        assert!(!form.contains("<form"), "{form}");
+        assert!(!form.contains(r#"id="fchips""#), "{form}");
+        for id in crate::filter::REFRESHED.split(',') {
+            let attr = format!(r#"id="{}""#, id.trim_start_matches('#'));
+            assert_eq!(index.matches(&attr).count(), 1, "{uri}: {attr}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1886,7 +2048,7 @@ async fn archiving_writes_the_store_and_the_index_hides_archived_prs() {
     );
     let all = f.get("/?archived=true").await.body;
     assert!(all.contains("Fix &lt;script&gt; escaping"));
-    assert!(all.contains(r#"<span class="chip dim">archived</span>"#));
+    assert!(all.contains(r#"<span class="stag t-done s-dash">Archived</span>"#));
 
     let reply = f
         .post(
@@ -2180,11 +2342,7 @@ async fn prs_by_skipped_authors_are_unlisted_but_their_pages_work() {
     assert!(page.body.contains("skipped: author"), "{}", page.body);
     // Its review is of its head, which `serve` won't queue again: there's
     // only revising it.
-    assert!(
-        !page.body.contains("data-dialog>Review now"),
-        "{}",
-        page.body
-    );
+    assert!(!page.body.contains("data-dialog>Re-run"), "{}", page.body);
     assert!(
         f.get("/pr/org/repo/7/review-now")
             .await
@@ -2448,7 +2606,7 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
         ">1 to answer</span>",
         r#"<span class="u-quiet">changes requested</span>"#,
         // Yours leads with it.
-        r#"<span class="chip u-good">mergeable</span><span class="pop""#,
+        r#"<span class="stag t-post s-check">Mergeable</span><span class="why">ready to merge</span><span class="pop""#,
     ] {
         assert!(index.contains(cell), "{cell}: {index}");
     }
@@ -2495,7 +2653,9 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
     .await;
     let all = f.get("/?archived=true").await.body;
     assert!(
-        all.contains(r#"<span class="chip dim">archived</span><span class="pop""#),
+        all.contains(
+            r#"<span class="stag t-done s-dash">Archived</span><span class="why">by you · unarchive?</span><span class="pop""#
+        ),
         "{all}"
     );
 }
@@ -2526,12 +2686,18 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     let group = |title: &str| group_of(&index, title);
     assert_eq!(group("Add the thing"), "NEEDS YOU", "{index}");
     assert_eq!(group("Fix &lt;script&gt; escaping"), "NEEDS YOU");
-    assert_eq!(group("Held one"), "NEEDS YOU");
+    assert_eq!(group("Held one"), "HELD");
     assert_eq!(group("Waiting one"), "IN FLIGHT");
     assert_eq!(group("WIP: try things"), "NOTHING TO DO NOW");
-    // The held one leads with it; the waiting one with its wait.
-    assert!(index.contains(r#"<span class="chip held">held</span>"#));
-    assert!(index.contains(r#"<span class="chip dim">waiting</span>"#));
+    // The held one leads with it; the waiting one says no review is queued.
+    assert!(
+        index.contains(r#"<span class="stag t-held-claude s-diamond">Held</span>"#),
+        "{index}"
+    );
+    assert!(
+        index.contains(r#"<span class="stag t-quiet s-ring">Waiting</span>"#),
+        "{index}"
+    );
     // Rows carry the PR they're about, for selection to follow.
     assert!(index.contains(r#"data-key="org/repo#13""#));
 
@@ -2682,11 +2848,11 @@ async fn decided_drafts_and_blocked_approvals_are_grouped_by_whose_move_it_is() 
         assert_eq!(group_of(&index, title), group, "{title}");
     }
     for lead in [
-        r#"<span class="chip bad">ci failing</span>"#,
-        r#"<span class="chip bad">conflicts</span>"#,
-        r#"<span class="sig post">2 to post</span>"#,
-        r#"<span class="sig post">submit review</span>"#,
-        r#"<span class="chip ok">posted</span>"#,
+        r#"<span class="stag t-fail s-dot">CI failing</span>"#,
+        r#"<span class="stag t-fail s-dot">Conflicts</span>"#,
+        r#"<span class="stag t-post s-check">2 to post</span>"#,
+        r#"<span class="stag t-ready s-check">Submit review</span>"#,
+        r#"<span class="stag t-post s-check">Posted</span>"#,
     ] {
         assert!(index.contains(lead), "{lead}: {index}");
     }
@@ -2742,7 +2908,7 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
     assert_eq!(rows(&index).1, "NEEDS YOU");
     assert_eq!(group_of(&index, "Listed, but a draft"), "NOTHING TO DO NOW");
     assert!(
-        index.contains(r#"<span class="chip dim">not queued</span>"#),
+        index.contains(r#"<span class="stag t-quiet s-dash">Not queued</span>"#),
         "{index}"
     );
     assert!(
@@ -2831,8 +2997,8 @@ async fn a_review_request_your_comment_cleared_is_needs_you_with_a_note() {
 
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Cleared by a comment"), "NEEDS YOU");
-    let lead = format!(r#"<span class="chip u-act">{REQUEST_CLEARED_LEAD}</span>"#);
-    assert!(index.contains(&lead), "{index}");
+    let lead = r#"<span class="stag t-answer s-ring">Not approved</span>"#;
+    assert!(index.contains(lead), "{index}");
     // The popover and the PR page say why.
     assert!(index.contains(REQUEST_CLEARED_NOTE), "{index}");
     let page = f.get("/pr/org/repo/61").await.body;
@@ -2927,7 +3093,10 @@ async fn a_direct_request_your_comment_cleared_is_needs_you() {
         .unwrap();
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Asked directly"), "NEEDS YOU");
-    assert!(index.contains(REQUEST_CLEARED_LEAD), "{index}");
+    assert!(
+        index.contains(r#"<span class="stag t-answer s-ring">Not approved</span>"#),
+        "{index}"
+    );
 }
 
 #[tokio::test]
@@ -3057,7 +3226,7 @@ async fn rows_say_who_reviewed_with_their_verdicts() {
     let at = index.find(r#"title="PR 42""#).unwrap();
     let row = &index[index[..at].rfind(r#"<div class="ib"#).unwrap()..at];
     assert!(
-        row.contains(r#"<span class="chip dim">skipped</span>"#),
+        row.contains(r#"<span class="stag t-done s-dash">Skipped</span>"#),
         "{row}"
     );
     assert!(row.contains("someone reviewed the current head"), "{row}");
@@ -3132,34 +3301,47 @@ async fn rows_say_what_waits_on_the_author_or_the_reviewer() {
     ));
 }
 
+/// The banners in `index`, each up to its closing `</div>`.
+fn banners(index: &str) -> Vec<&str> {
+    index
+        .split(r#"<div class="hidden-banner"#)
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</div>").unwrap()])
+        .collect()
+}
+
 #[tokio::test]
 async fn the_hidden_count_offers_wider_windows_until_reset() {
     let f = fixture(false).await;
     // Nothing counted yet: nothing to say.
-    assert!(!f.get("/").await.body.contains("hidden-foot"));
+    assert!(!f.get("/").await.body.contains("hidden-banner"));
     f.dashboard
         .app
         .store()
         .set_hidden(sanic_store::List::Owed, 14, 9)
         .unwrap();
     let index = f.get("/").await.body;
-    let foot = &index[index.find(r#"<div class="hidden-foot">"#).unwrap()..];
-    let foot = &foot[..foot.find("</div>").unwrap()];
+    let banner = &index[index.find(r#"<div class="hidden-banner">"#).unwrap()..];
+    let banner = &banner[..banner.find("</div>").unwrap()];
     assert!(
-        foot.starts_with(r#"<div class="hidden-foot">9 older PRs hidden · show last "#),
-        "{foot}"
+        banner.contains("<strong>9 older PRs are hidden</strong> by the 14-day window."),
+        "{banner}"
     );
-    for (value, words) in [("30", "1 month"), ("180", "6 months"), ("all", "all")] {
+    for (value, words) in [
+        ("30", "Last month"),
+        ("180", "Last 6 months"),
+        ("all", "All time"),
+    ] {
         assert!(
-            foot.contains(&format!(
+            banner.contains(&format!(
                 r#"<input type="hidden" name="window" value="{value}"><button class="linkbtn" type="submit">{words}</button>"#
             )),
-            "{foot}"
+            "{banner}"
         );
     }
-    assert!(!foot.contains("back to default"));
+    assert!(!banner.contains("Back to default") && !banner.contains("Show them"));
     // Your PRs had none counted.
-    assert_eq!(index.matches(r#"class="hidden-foot""#).count(), 1);
+    assert_eq!(banners(&index).len(), 1);
 
     // Picking one needs the token, like every write.
     let refused = f
@@ -3170,12 +3352,19 @@ async fn the_hidden_count_offers_wider_windows_until_reset() {
     assert_eq!(picked.status, StatusCode::SEE_OTHER);
     assert_eq!(picked.headers[header::LOCATION], "/");
     let index = f.get("/").await.body;
-    assert!(index.contains("showing the last 180 days"), "{index}");
-    assert!(index.contains(">all</button>"));
-    assert!(!index.contains(">1 month</button>"));
-    assert!(index.contains(">back to default</button></form> (14 days)"));
-    // The window is shared: both lists offer the way back.
-    assert_eq!(index.matches(r#"class="hidden-foot""#).count(), 2);
+    assert!(
+        index.contains("Showing PRs updated in the last 180 days"),
+        "{index}"
+    );
+    // The toolbar's chip lists every window; the banners offer only wider ones.
+    let banners = banners(&index);
+    assert_eq!(banners.len(), 2);
+    for banner in &banners {
+        assert!(banner.contains(">All time</button>"), "{banner}");
+        assert!(!banner.contains(">Last month<") && !banner.contains(">Last 6 months<"));
+        assert!(banner.contains(">Back to default (14 days)</button>"));
+    }
+    assert!(banners.iter().all(|b| b.starts_with(r#" quiet">"#)));
 
     assert_eq!(
         f.post("/window", &[("window", "soon")]).await.status,
@@ -3207,8 +3396,72 @@ async fn the_hidden_count_offers_wider_windows_until_reset() {
         .await;
     assert_eq!(elsewhere.headers[header::LOCATION], "/");
     let index = f.get("/").await.body;
-    assert!(index.contains("9 older PRs hidden"));
-    assert!(!index.contains("back to default"));
+    assert!(index.contains("9 older PRs are hidden"));
+    assert!(!index.contains("Back to default"));
+}
+
+#[tokio::test]
+async fn the_banner_says_how_many_are_hidden_by_the_filter_and_the_window() {
+    let f = fixture(false).await;
+    f.dashboard
+        .app
+        .store()
+        .set_hidden(sanic_store::List::Owed, 14, 3)
+        .unwrap();
+    // Two owed rows the filter hides, three the window.
+    let index = f.get("/?author=Alice").await.body;
+    let owed = banners(&index)[0];
+    assert!(
+        owed.contains(
+            "<strong>2 PRs are hidden</strong> by these filters, 3 more by the 14-day window."
+        ),
+        "{owed}"
+    );
+    assert!(owed.contains(r#"<a class="fclear" href="/">Show them</a>"#));
+    for words in ["Last month", "Last 6 months", "All time"] {
+        assert!(owed.contains(&format!(">{words}</button>")), "{owed}");
+    }
+    // Show them keeps archived PRs shown.
+    let index = f.get("/?author=Alice&archived=true").await.body;
+    assert!(index.contains(r#"<a class="fclear" href="/?archived=true">Show them</a>"#));
+    // Your PRs are all one author's: Author is no filter there, and it says so.
+    let mine = banners(&index)[1];
+    assert!(
+        mine.contains("quiet") && mine.contains("not applied here"),
+        "{mine}"
+    );
+    assert!(!mine.contains("Show them") && !mine.contains("hidden</strong>"));
+
+    // A filter that hides one row.
+    let index = f.get("/?q=thing").await.body;
+    assert!(
+        banners(&index)[0].contains("<strong>1 PR is hidden</strong> by these filters, 3 more"),
+        "{index}"
+    );
+
+    // The window alone, one PR on Your PRs.
+    f.dashboard
+        .app
+        .store()
+        .set_hidden(sanic_store::List::Mine, 14, 1)
+        .unwrap();
+    let index = f.get("/").await.body;
+    assert!(
+        index.contains("<strong>1 older PR is hidden</strong> by the 14-day window."),
+        "{index}"
+    );
+    assert!(banners(&index).iter().all(|b| !b.contains("Show them")));
+
+    // A count made under another window says nothing of this one.
+    f.dashboard
+        .app
+        .store()
+        .set_hidden(sanic_store::List::Owed, 30, 5)
+        .unwrap();
+    let index = f.get("/?author=Alice").await.body;
+    let owed = banners(&index)[0];
+    assert!(owed.contains(" by these filters.</span>"), "{owed}");
+    assert!(!owed.contains("-day window") && !owed.contains(">Last month<"));
 }
 
 /// Moves fixture PR `number` to the head `newer`, checked for `.claude`
@@ -3430,7 +3683,7 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
     let row_of_8 = |index: &str| {
         let at = index.find(r#"data-key="org/repo#8""#).unwrap();
         let end = index[at..]
-            .find(r#"<div class="ib""#)
+            .find(r#"<div class="ib"#)
             .map_or(index.len(), |n| at + n);
         index[at..end].to_owned()
     };
@@ -3448,10 +3701,10 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
     queue_then_move("h3", "ring", "default");
     let row = row_of_8(&f.get("/").await.body);
     assert!(
-        row.contains(r#"<span class="chip held">held</span>"#),
+        row.contains(r#"<span class="stag t-held-manual s-pause">Held</span>"#),
         "{row}"
     );
-    assert!(row.contains("review now "), "{row}");
+    assert!(row.contains(r#"class="linkbtn start""#), "{row}");
     let reply = f.post("/pr/org/repo/8/review-now", &[]).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     assert_eq!(*f.serve.started.lock().unwrap(), [key(8)]);
@@ -3501,7 +3754,7 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
         "{index}"
     );
     assert!(
-        index.contains(r#"<span class="chip held">held</span>"#),
+        index.contains(r#"<span class="stag t-held-manual s-pause">Held</span>"#),
         "{index}"
     );
     assert!(
@@ -3831,9 +4084,9 @@ async fn the_run_list_says_what_each_revision_revises_and_how() {
         r#"<a href="/pr/org/repo/7?run={revision}">run 2</a>"#
     )));
     insta::assert_snapshot!("run_list", readable(&f, runs));
-    // Where Revise lands, before the new run has drafts or a diff.
+    // Where Ask the agent to revise lands, before the new run has drafts or a diff.
     let queued = f.get(&format!("/pr/org/repo/7?run={revision}")).await.body;
-    assert!(queued.contains("This run is queued"), "{queued}");
+    assert!(queued.contains("<b>Review queued.</b>"), "{queued}");
     assert!(!queued.contains("diff is gone"), "{queued}");
 
     // Its drafts say which of the first run's they revise.
@@ -4088,7 +4341,19 @@ async fn an_overlapping_draft_offers_a_thumbs_up_a_reply_or_posting_separately()
     let page = f.get("/pr/org/repo/7").await.body;
     let pending = card(&page);
     assert!(pending.contains(">Post separately<"), "{pending}");
-    assert_eq!(pending.matches(r#"<form class="choose""#).count(), 2);
+    // One group of ways to post it, in the thread it's nested in; the
+    // other thread offers to be that one.
+    assert_eq!(pending.matches(r#"<form class="choose""#).count(), 1);
+    assert_eq!(pending.matches(r#"<form class="choose-here""#).count(), 1);
+    for way in ["reply", "separate", "react"] {
+        assert!(
+            pending.contains(&format!(
+                r#"<input type="radio" name="choice" value="{way}">"#
+            )),
+            "{way}: {pending}"
+        );
+    }
+    assert!(!pending.contains(" checked"), "{pending}");
     assert!(pending.contains(r#"value="t-range-c1""#), "{pending}");
     // Drafts that overlap nothing are accepted as ever.
     assert!(card_of_draft(&page, f.drafts[2]).contains(">Accept<"));
@@ -4100,7 +4365,7 @@ async fn an_overlapping_draft_offers_a_thumbs_up_a_reply_or_posting_separately()
     assert_eq!(f.status(1), "accepted");
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(
-        card(&page).contains("✓ 👍 on bob's comment instead"),
+        card(&page).contains("👍 on bob's comment instead"),
         "{}",
         card(&page)
     );
@@ -4109,13 +4374,24 @@ async fn an_overlapping_draft_offers_a_thumbs_up_a_reply_or_posting_separately()
         "{}",
         card(&page)
     );
+    assert!(
+        card(&page).contains(r#"value="react" checked>"#),
+        "{}",
+        card(&page)
+    );
     choose(&f, 1, "reply", "t-outdated", "").await;
     let page = f.get("/pr/org/repo/7").await.body;
-    assert!(card(&page).contains("✓ reply in dave"), "{}", card(&page));
+    assert!(card(&page).contains("reply in dave"), "{}", card(&page));
+    assert!(
+        card(&page).contains(r#"value="reply" checked>"#),
+        "{}",
+        card(&page)
+    );
     accept(&f, 1).await;
     let page = f.get("/pr/org/repo/7").await.body;
+    assert!(card(&page).contains("posts separately"), "{}", card(&page));
     assert!(
-        card(&page).contains("✓ posts separately"),
+        card(&page).contains(r#"value="separate" checked>"#),
         "{}",
         card(&page)
     );
@@ -4141,6 +4417,121 @@ async fn an_overlapping_draft_offers_a_thumbs_up_a_reply_or_posting_separately()
             "{choice} {thread} {comment}"
         );
     }
+}
+
+#[tokio::test]
+async fn choosing_post_separately_from_the_radio_group_accepts_without_a_thread_choice() {
+    let f = fixture(false).await;
+    record_threads(&f);
+    let reply = choose(&f, 1, "react", "t-range", "t-range-c1").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert!(f.draft(1).choice.is_some());
+
+    // The thread and comment, sent along with it, are ignored.
+    let reply = choose(&f, 1, "separate", "t-range", "").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let draft = f.draft(1);
+    assert_eq!(draft.status, "accepted");
+    assert!(draft.choice.is_none(), "{:?}", draft.choice);
+    let page = f.get("/pr/org/repo/7").await.body;
+    let card = card_of_draft(&page, f.drafts[1]);
+    assert!(card.contains("posts separately"), "{card}");
+    assert!(card.contains(r#"value="separate" checked>"#), "{card}");
+    assert!(!card.contains(r#"value="react" checked>"#), "{card}");
+
+    // The same as the footer's Accept: an inline comment, no reply or 👍.
+    accept(&f, 0).await;
+    let payload: serde_json::Value =
+        serde_json::from_str(&f.previewed_payload("COMMENT").await).unwrap();
+    assert_eq!(payload["review"]["comments"][0]["body"], "Why `m`?");
+    assert_eq!(payload["replies"], json!([]));
+    assert_eq!(payload["reactions"], json!([]));
+}
+
+#[tokio::test]
+async fn an_overlapping_draft_sits_in_its_thread_as_a_draft_reply() {
+    let f = fixture(false).await;
+    record_threads(&f);
+    let page = f.get("/pr/org/repo/7").await.body;
+    let card = card_of_draft(&page, f.drafts[1]);
+    // Said once, at the end of the thread's timeline, inside the thread.
+    let text = "Why <code>m</code>?";
+    assert_eq!(card.matches(text).count(), 1, "{card}");
+    assert_eq!(card.matches("Draft reply").count(), 1, "{card}");
+    let thread = card.find(r#"<div class="thread"#).unwrap();
+    let last_comment = card.rfind(r#"<li class="cm">"#).unwrap();
+    let nested = card.find(r#"<li class="cm draft-reply">"#).unwrap();
+    let body = card.find(text).unwrap();
+    assert!(
+        thread < last_comment && last_comment < nested && nested < body,
+        "{card}"
+    );
+    let after = card.rfind("</ol>").unwrap();
+    assert!(body < after && card.find(r#"<form class="choose""#).unwrap() < after);
+    // Editing it in place is still the card's.
+    assert!(
+        card.contains(r#"data-edit title="click or e to edit""#),
+        "{card}"
+    );
+    assert_eq!(card.matches(r#"<form class="edit""#).count(), 1, "{card}");
+
+    // Nothing to reply to, or already decided or posted: no reply, no group.
+    let plain = card_of_draft(&page, f.drafts[2]);
+    assert!(!plain.contains("Draft reply"), "{plain}");
+    assert!(!plain.contains(r#"class="choose""#), "{plain}");
+    let status = format!("/drafts/{}/status", f.drafts[1]);
+    f.post(&status, &[("status", "rejected")]).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    let rejected = card_of_draft(&page, f.drafts[1]);
+    assert!(!rejected.contains("Draft reply"), "{rejected}");
+    assert!(!rejected.contains(r#"class="choose""#), "{rejected}");
+}
+
+#[tokio::test]
+async fn a_thread_reads_as_a_timeline_of_its_comments() {
+    let f = fixture(false).await;
+    let mut thread = review_thread("t-tl", "src/other.rs", Some(3), "bob", "First.");
+    let mut reply = thread.comments[0].clone();
+    reply.id = "t-tl-c2".into();
+    reply.author = "alice".into();
+    reply.body = "Second.".into();
+    let mut third = reply.clone();
+    third.id = "t-tl-c3".into();
+    third.author = "gotta-go-fast".into();
+    third.body = "Third.".into();
+    third.created_at = "not a time".into();
+    thread.comments.extend([reply, third]);
+    record_pr7_threads(&f, vec![thread]);
+    let page = f.get("/pr/org/repo/7").await.body;
+    // The fixture's own thread comes first; this is the one on another file.
+    let section = threads_section(&page);
+    let section = &section[section.find("src/other.rs").unwrap()..];
+    assert_eq!(
+        section.matches(r#"<li class="cm">"#).count(),
+        3,
+        "{section}"
+    );
+    for initials in ["BO", "AL", "GF"] {
+        assert!(
+            section.contains(&format!(r#"aria-hidden="true">{initials}</span>"#)),
+            "{initials}: {section}"
+        );
+    }
+    // The PR's author, only, wears the badge; its comment is the second.
+    assert_eq!(section.matches(">Author</span>").count(), 1, "{section}");
+    let badge = section.find(">Author</span>").unwrap();
+    assert!(section.find("<b>alice</b>").unwrap() < badge, "{section}");
+    assert!(
+        badge < section.find("<b>gotta-go-fast</b>").unwrap(),
+        "{section}"
+    );
+    assert!(section.find("commented").unwrap() < section.find("replied").unwrap());
+    // A time on each comment, but one that isn't a time has none.
+    assert_eq!(
+        section.matches(r#"<time class="ago""#).count(),
+        2,
+        "{section}"
+    );
 }
 
 #[tokio::test]
@@ -4811,6 +5202,188 @@ fn noted_regeneration(f: &Fixture) -> (i64, Vec<i64>) {
     (run.id, ids)
 }
 
+/// A regeneration of the fixture's run with `comments` and a summary that
+/// has a private note. Its drafts, summary first.
+fn regeneration_with(f: &Fixture, comments: Vec<DraftComment>) -> (i64, Vec<i64>) {
+    let mut store = f.dashboard.app.store();
+    let sanic_store::Regeneration::Queued(run) = store
+        .queue_regeneration(f.run, "Say it again.", |_| false)
+        .unwrap()
+    else {
+        panic!("refused");
+    };
+    store.claim_run(run.id).unwrap();
+    let basis = Basis {
+        summary: None,
+        comments: vec![None; comments.len()],
+        dismissed: vec![],
+    };
+    let result = ReviewResult {
+        summary: "Mostly fine.".into(),
+        summary_note: Some("NOTE-S: low confidence overall.".into()),
+        verdict: Verdict::Comment,
+        comments,
+        session_id: Some("sess-7".into()),
+        transcript_path: "t".into(),
+        resumed_from: None,
+    };
+    store
+        .finish_revision(run.id, &result, run.revision.as_ref().unwrap(), &basis)
+        .unwrap();
+    let run_dir = f.data.path().join("runs").join(run.id.to_string());
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(run_dir.join("pr.diff"), DIFF).unwrap();
+    let ids = store
+        .draft_rows(run.id)
+        .unwrap()
+        .iter()
+        .map(|d| d.id)
+        .collect();
+    (run.id, ids)
+}
+
+#[tokio::test]
+async fn the_review_tab_heads_what_will_be_posted_before_the_review_body() {
+    let f = fixture(false).await;
+    let comments = (1..=4)
+        .map(|n| comment("src/lib.rs", 3, Side::Right, &format!("Point {n}?"), false))
+        .collect();
+    let (_, ids) = regeneration_with(&f, comments);
+    for (id, status) in [(ids[3], "accepted"), (ids[4], "rejected")] {
+        let reply = f
+            .post(&format!("/drafts/{id}/status"), &[("status", status)])
+            .await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    }
+    let page = f.get("/pr/org/repo/7").await.body;
+    let list = &page[page.find(r#"id="drafts""#).expect("no #drafts")..];
+    let mut from = 0;
+    for want in [
+        "What will be posted",
+        "The cards are posted to GitHub when you submit.",
+        "Private note · not posted",
+        "Review body",
+        "from you, as the top of the review",
+        r#"<aside class="pnote">"#,
+        "Comments on the code",
+        &format!(r#"id="draft-{}""#, ids[1]),
+    ] {
+        let at = list[from..]
+            .find(want)
+            .unwrap_or_else(|| panic!("no {want} after byte {from}: {list}"));
+        from += at;
+    }
+    // The summary stays first, and out of the counts.
+    let heading = &list[list.find("Comments on the code").unwrap()..];
+    let heading = &heading[..heading.find("<article").unwrap()];
+    for want in [
+        r#"data-ccount="pending">2<"#,
+        r#"data-ccount="accepted">1<"#,
+        r#"data-ccount="rejected">1<"#,
+    ] {
+        assert!(heading.contains(want), "{want}: {heading}");
+    }
+    for absent in ["posted\"", "dismissed", "No comments on the code"] {
+        assert!(!heading.contains(absent), "{absent}: {heading}");
+    }
+    assert!(!list.contains("No comments on the code"), "{list}");
+}
+
+#[tokio::test]
+async fn the_comments_heading_says_when_a_run_has_none() {
+    let f = fixture(false).await;
+    let (_, ids) = regeneration_with(&f, vec![]);
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let page = f.get("/pr/org/repo/7").await.body;
+    let list = &page[page.find(r#"id="drafts""#).expect("no #drafts")..];
+    let heading = &list[list.find("Comments on the code").expect("no heading")..];
+    for want in [
+        r#"data-ccount="pending">0<"#,
+        r#"data-ccount="accepted">0<"#,
+        r#"data-ccount="rejected">0<"#,
+        "No comments on the code in this run.",
+    ] {
+        assert!(heading.contains(want), "{want}: {heading}");
+    }
+}
+
+#[tokio::test]
+async fn the_files_view_has_no_posting_headings() {
+    let f = fixture(false).await;
+    let (_, _) = regeneration_with(
+        &f,
+        vec![comment("src/lib.rs", 3, Side::Right, "Why?", false)],
+    );
+    let page = f.get("/pr/org/repo/7?view=files").await.body;
+    assert!(page.contains("Review body"), "{page}");
+    for absent in ["What will be posted", "Comments on the code"] {
+        assert!(!page.contains(absent), "{absent}");
+    }
+}
+
+#[tokio::test]
+async fn a_draft_card_has_its_frame_and_a_private_note_strip() {
+    let f = fixture(false).await;
+    let (_, ids) = noted_regeneration(&f);
+    let at = |card: &str, needle: &str| {
+        card.find(needle)
+            .unwrap_or_else(|| panic!("no {needle}: {card}"))
+    };
+    for uri in ["/pr/org/repo/7", "/pr/org/repo/7?view=files"] {
+        let page = f.get(uri).await.body;
+        let card = card_of_draft(&page, ids[1]);
+        let head = &card[..at(card, r#"class="body""#)];
+        for want in [
+            "<svg",
+            r#"class="anc""#,
+            "src/lib.rs:3",
+            ">major</span>",
+            "high confidence</span>",
+            ">Pending</span>",
+        ] {
+            assert!(head.contains(want), "{uri}: {want}: {head}");
+        }
+        // Full-bleed, between the body and the footer.
+        let body = at(card, r#"class="body""#);
+        let note = at(card, r#"<aside class="pnote">"#);
+        let acts = at(card, r#"class="acts""#);
+        assert!(body < note && note < acts, "{uri}: {card}");
+        let strip = &card[note..at(card, "</aside>")];
+        assert!(strip.contains("<svg"), "{uri}: {strip}");
+        assert!(
+            strip.contains("Private note · not posted"),
+            "{uri}: {strip}"
+        );
+        // Accept, Edit, then Reject.
+        let foot = &card[acts..];
+        let accept = at(foot, r#"value="accepted""#);
+        let edit = at(foot, "data-edit-draft");
+        let reject = at(foot, r#"value="rejected""#);
+        assert!(accept < edit && edit < reject, "{uri}: {foot}");
+        assert!(
+            foot.contains(&format!(r#"action="/drafts/{}/status""#, ids[1])),
+            "{uri}: {foot}"
+        );
+    }
+
+    let reply = f
+        .post(
+            &format!("/drafts/{}/status", ids[1]),
+            &[("status", "accepted")],
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let page = f.get("/pr/org/repo/7").await.body;
+    let card = card_of_draft(&page, ids[1]);
+    let foot = &card[at(card, r#"class="acts""#)..];
+    // Undo is what's left to decide.
+    assert!(foot.contains(r#"value="pending""#), "{foot}");
+    assert!(
+        card.contains(r#"<span class="stag st accepted post">accepted</span>"#),
+        "{card}"
+    );
+}
+
 #[tokio::test]
 async fn a_drafts_private_note_is_shown_on_its_card_in_both_views() {
     let f = fixture(false).await;
@@ -4818,8 +5391,8 @@ async fn a_drafts_private_note_is_shown_on_its_card_in_both_views() {
     for uri in ["/pr/org/repo/7", "/pr/org/repo/7?view=files"] {
         let page = f.get(uri).await.body;
         let summary = card_of_draft(&page, ids[0]);
-        assert!(summary.contains("Reviewer note"), "{uri}: {summary}");
-        assert!(summary.contains("(not posted)"), "{uri}: {summary}");
+        assert!(summary.contains("Private note"), "{uri}: {summary}");
+        assert!(summary.contains("not posted"), "{uri}: {summary}");
         assert!(
             summary.contains("NOTE-S: low confidence overall."),
             "{uri}: {summary}"
@@ -5064,7 +5637,9 @@ async fn the_pr_page_links_each_view_keeping_the_run() {
     let tabs = &page.body[page.body.find(r#"<nav class="views""#).unwrap()..];
     let tabs = &tabs[..tabs.find("</nav>").unwrap()];
     assert!(
-        tabs.contains(r#"<a class="cur" href="/pr/org/repo/7?view=drafts" data-view="drafts">"#),
+        tabs.contains(
+            r#"<a class="cur" href="/pr/org/repo/7?view=drafts" data-view="drafts" role="tab" aria-selected="true">"#
+        ),
         "{tabs}"
     );
     assert!(
@@ -5080,7 +5655,7 @@ async fn the_pr_page_links_each_view_keeping_the_run() {
     let tabs = &tabs[..tabs.find("</nav>").unwrap()];
     assert!(
         tabs.contains(&format!(
-            r#"<a class="cur" href="/pr/org/repo/7?run={}&amp;view=files" data-view="files">"#,
+            r#"<a class="cur" href="/pr/org/repo/7?run={}&amp;view=files" data-view="files" role="tab" aria-selected="true">"#,
             f.run
         )),
         "{tabs}"
@@ -5182,6 +5757,212 @@ async fn the_file_list_marks_files_with_drafts_and_threads() {
     let tree = &body[body.find(r#"<details class="tree" open>"#).unwrap()..];
     let tree = &tree[..tree.find("</details>").unwrap() + "</details>".len()];
     insta::assert_snapshot!(readable(&f, tree));
+}
+
+/// A run's diff of four files, in two folders and the root: `src/lib.rs`
+/// (the fixture's), `src/util.rs`, `README.md` and `tests/it.rs`.
+const FOUR_FILES: &str = "\
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,5 @@
+ fn main() {
+-    let n = 1;
++    let n = 2;
++    let m = n + 1;
+     println!(\"{n}\");
+ }
+diff --git a/src/util.rs b/src/util.rs
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -1,2 +1,3 @@
+ pub fn id() {}
++pub fn two() {}
+ // end
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -1 +1,2 @@
+ # Thing
++It does things.
+diff --git a/tests/it.rs b/tests/it.rs
+--- a/tests/it.rs
++++ b/tests/it.rs
+@@ -1 +1,2 @@
+ #[test]
++fn t() {}
+";
+
+#[tokio::test]
+async fn the_file_list_groups_files_by_folder_with_count_tags() {
+    let f = fixture(false).await;
+    record_threads(&f);
+    let run_dir = f.data.path().join("runs").join(f.run.to_string());
+    std::fs::write(run_dir.join("pr.diff"), FOUR_FILES).unwrap();
+    let page = f.get("/pr/org/repo/7?view=files").await;
+    let body = &page.body;
+    let tree = &body[body.find(r#"<details class="tree" open>"#).unwrap()..];
+    let tree = &tree[..tree.find("</details>").unwrap() + "</details>".len()];
+    // One heading per change of folder, none for the root's file.
+    let headings: Vec<&str> = tree
+        .split(r#"<li class="dir">"#)
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</li>").unwrap()])
+        .collect();
+    assert_eq!(headings, ["src", "tests"], "{tree}");
+    // The links show base names and keep the anchors the files have.
+    for (path, name) in [
+        ("src/lib.rs", "lib.rs"),
+        ("src/util.rs", "util.rs"),
+        ("README.md", "README.md"),
+        ("tests/it.rs", "it.rs"),
+    ] {
+        let anchor = crate::links::file_anchor(path);
+        let link =
+            format!(r##"<a href="#{anchor}" title="{path}"><span class="nm">{name}</span>"##);
+        assert!(tree.contains(&link), "{link}\n{tree}");
+        assert!(body.contains(&format!(r#"id="{anchor}""#)), "{anchor}");
+    }
+    // What the tags count is in their labels, not only their colour.
+    assert!(
+        tree.contains(r#"class="stag held cnt" role="img" title="1 draft" aria-label="1 draft""#),
+        "{tree}"
+    );
+    assert!(
+        tree.contains(r#"aria-label="4 existing threads""#),
+        "{tree}"
+    );
+    assert_eq!(tree.matches("stag held cnt").count(), 1, "{tree}");
+    // The legend names each kind that's shown.
+    assert!(tree.contains(" your drafts"), "{tree}");
+    assert!(tree.contains(" existing threads"), "{tree}");
+    // The glyphs the tags replaced.
+    assert!(!tree.contains('\u{1F4AC}'), "{tree}");
+}
+
+#[tokio::test]
+async fn the_file_list_has_no_legend_when_no_file_has_a_tag() {
+    let f = fixture(false).await;
+    let run_dir = f.data.path().join("runs").join(f.run.to_string());
+    std::fs::write(
+        run_dir.join("pr.diff"),
+        FOUR_FILES.replace("src/lib.rs", "src/other.rs"),
+    )
+    .unwrap();
+    let page = f.get("/pr/org/repo/7?view=files").await;
+    assert!(!page.body.contains(r#"class="legend""#), "{}", page.body);
+}
+
+#[tokio::test]
+async fn the_files_view_keeps_the_hooks_the_script_uses() {
+    let f = fixture(false).await;
+    for layout in ["unified", "split"] {
+        let page = f
+            .get(&format!("/pr/org/repo/7?view=files&layout={layout}"))
+            .await;
+        let view = files_view(&page.body);
+        let section = &view[view.find("<section").unwrap()..];
+        let section = &section[..section.find('>').unwrap()];
+        assert!(section.contains(r#"id="drafts""#), "{section}");
+        assert!(section.contains(r#"class="files""#), "{section}");
+        assert!(
+            section.contains(&format!(r#"data-layout="{layout}""#)),
+            "{section}"
+        );
+        assert!(section.contains("data-viewed="), "{section}");
+        let anchor = crate::links::file_anchor("src/lib.rs");
+        assert!(
+            view.contains(&format!(
+                r#"<div class="file" id="{anchor}" data-path="src/lib.rs">"#
+            )),
+            "{view}"
+        );
+        assert!(
+            view.contains(r#"<button class="fold" type="button" title="Fold or unfold this file" aria-expanded="true">"#),
+            "{view}"
+        );
+        assert!(view.contains(r#"<label class="viewed""#), "{view}");
+        assert!(view.contains(r#"<input type="checkbox">"#), "{view}");
+        assert!(view.contains(r#"<details class="tree" open>"#), "{view}");
+        assert!(
+            view.contains(&format!(r##"<a href="#{anchor}""##)),
+            "{view}"
+        );
+        for to in ["unified", "split"] {
+            assert!(
+                view.contains(&format!(r#"data-layout="{to}""#)),
+                "{to}: {view}"
+            );
+        }
+        assert!(view.contains(r#"id="layouts""#), "{view}");
+    }
+}
+
+#[tokio::test]
+async fn an_accepted_draft_has_a_one_line_form_with_expand_and_undo() {
+    let f = fixture(false).await;
+    // A first line that is markup, under a fence marker and a blank line.
+    let hostile = "```\n\n<script>alert(1)</script> Why `m`?\nSecond line.";
+    assert!(
+        f.dashboard
+            .app
+            .store()
+            .edit_draft(f.drafts[1], hostile)
+            .unwrap()
+    );
+    let before = f.get("/pr/org/repo/7?view=files").await;
+    let card = card_of_draft(&before.body, f.drafts[1]);
+    assert!(!card.contains("oneline"), "{card}");
+    assert_eq!(accept(&f, 1).await.status, StatusCode::SEE_OTHER);
+    let page = f.get("/pr/org/repo/7?view=files").await;
+    let card = card_of_draft(&page.body, f.drafts[1]);
+    let strip = &card[card.find(r#"<div class="oneline">"#).unwrap()..];
+    assert!(
+        strip.contains(r#"class="stag st accepted post""#),
+        "{strip}"
+    );
+    assert!(strip.contains("accepted</span>"), "{strip}");
+    // The first line that says something, as plain text, escaped.
+    assert!(
+        strip.contains(
+            r#"<span class="first">&lt;script&gt;alert(1)&lt;/script&gt; Why `m`?</span>"#
+        ),
+        "{strip}"
+    );
+    assert!(!strip.contains("<script"), "{strip}");
+    assert!(!strip.contains("Second line"), "{strip}");
+    assert!(
+        strip.contains(
+            r#"<button class="btn sm expand" type="button" data-expand-draft>Expand</button>"#
+        ),
+        "{strip}"
+    );
+    // Undo is its own copy of the decision, with the CSRF field.
+    let status = format!("/drafts/{}/status", f.drafts[1]);
+    assert!(
+        strip.contains(&format!(r#"action="{status}" hx-post="{status}""#)),
+        "{strip}"
+    );
+    assert!(
+        strip.contains(&format!(r#"name="csrf" value="{}""#, f.token())),
+        "{strip}"
+    );
+    assert!(
+        strip.contains(r#"<button class="btn sm" name="status" value="pending">Undo</button>"#),
+        "{strip}"
+    );
+    // The strip is the card's last child, after its footer.
+    assert!(
+        card.ends_with("</form></div></article>") && !strip[1..].contains("<article"),
+        "{card}"
+    );
+    assert!(
+        card.contains(r#"</details></div><div class="oneline">"#),
+        "{card}"
+    );
+    // Pending drafts have none.
+    let other = card_of_draft(&page.body, f.drafts[2]);
+    assert!(!other.contains("oneline"), "{other}");
 }
 
 /// `n` lines of a file, `line 1` to `line n`.
@@ -5412,7 +6193,7 @@ async fn a_posted_comments_thread_is_its_draft_and_not_an_existing_thread() {
     // Answered, so the thread's under it.
     assert!(card.contains("used below."), "{card}");
     assert!(!card.contains("overlaps an existing thread"), "{card}");
-    assert!(!card.contains("👍 instead"), "{card}");
+    assert!(!card.contains("Thumbs-up"), "{card}");
     assert!(!card.contains("#discussion_t-bob"), "{card}");
 }
 
@@ -5457,7 +6238,7 @@ async fn your_own_thread_written_on_github_is_yours_and_still_overlaps() {
     let card = card_of_draft(&page.body, f.drafts[1]);
     assert!(card.contains("overlaps an existing thread"), "{card}");
     assert!(card.contains(">yours</span>"), "{card}");
-    assert!(card.contains("👍 instead"), "{card}");
+    assert!(card.contains("Thumbs-up me instead"), "{card}");
     assert!(!card.contains("Posted from here"), "{card}");
 }
 
@@ -5511,7 +6292,7 @@ async fn a_thread_you_posted_is_its_drafts_and_an_existing_thread_to_the_rest() 
         other.contains(&format!("you posted this from run {}", f.run)),
         "{other}"
     );
-    assert!(other.contains("👍 instead"), "{other}");
+    assert!(other.contains("Thumbs-up me instead"), "{other}");
     let copy = card_of_draft(&page.body, ids[1]);
     assert!(copy.contains("Posted from here ↗"), "{copy}");
 
@@ -5978,7 +6759,7 @@ async fn a_threads_code_comes_from_githubs_hunk_without_a_review() {
     assert!(section.contains(r#"<td class="num">8</td>"#), "{section}");
     // Above the conversation, as GitHub shows it.
     let code = section.find("<table class=\"diff\"").unwrap();
-    let said = section.find("<ul class=\"said\"").unwrap();
+    let said = section.find("<ol class=\"tl\"").unwrap();
     assert!(code < said, "the code goes above the comments: {section}");
     // Nothing was asked of the mirror.
     assert!(!std::path::Path::new(&f.data.path().join("mirrors")).exists());
@@ -6674,7 +7455,7 @@ async fn review_now_starts_a_review_outside_the_recency_window() {
     );
     let page = f.get("/pr/org/repo/8").await.body;
     assert!(
-        page.contains(r#"href="/pr/org/repo/8/review-now" data-dialog>Review now"#),
+        page.contains(r#"href="/pr/org/repo/8/review-now" data-dialog>Re-run"#),
         "{page}"
     );
     let card = f.get("/pr/org/repo/8/review-now").await.body;
@@ -7552,6 +8333,273 @@ async fn output_only_serves_a_run_of_the_pr_in_the_url_and_known_files() {
     }
 }
 
+/// The row of the PR titled `title` (as HTML escapes it).
+fn lead_row<'a>(index: &'a str, title: &str) -> &'a str {
+    let at = index
+        .find(&format!(r#"title="{title}""#))
+        .unwrap_or_else(|| panic!("no {title}: {index}"));
+    let start = index[..at].rfind(r#"<div class="ib"#).unwrap();
+    let end = index[at..]
+        .find(r#"<div class="ib"#)
+        .map_or(index.len(), |n| at + n);
+    &index[start..end]
+}
+
+/// The tag classes, word and reason markup of `title`'s lead.
+fn lead_of(index: &str, title: &str) -> (String, String, String) {
+    let row = lead_row(index, title);
+    let lead = &row[row.find(r#"<span class="x">"#).unwrap()..];
+    let tag =
+        &lead[lead.find(r#"<span class="stag "#).expect(lead) + r#"<span class="stag "#.len()..];
+    let (classes, rest) = tag.split_once("\">").unwrap();
+    let (word, rest) = rest.split_once("</span>").unwrap();
+    let rest = rest.strip_prefix("</a>").unwrap_or(rest);
+    let why = rest
+        .strip_prefix(r#"<span class="why">"#)
+        .and_then(|rest| rest.split_once(r#"</span><span class="pop""#))
+        .map_or("", |(why, _)| why);
+    (classes.into(), word.into(), why.into())
+}
+
+/// Records PR `number` and a queued review of it. `check` is the result of
+/// its `.claude` check, or none yet.
+fn queue_pr(f: &Fixture, number: u32, title: &str, check: Option<Result<&[Finding], &str>>) -> i64 {
+    let snap = snapshot(number, "alice", title);
+    let mut store = f.store();
+    store.record(&snap, "me", "default", &[]).unwrap();
+    if let Some(check) = check {
+        store
+            .record_check(&snap.key, &snap.base_sha, &snap.head_sha, check)
+            .unwrap();
+    }
+    store
+        .queue_review(&ReviewRequest {
+            key: snap.key.clone(),
+            author: "alice".into(),
+            profile: "default".into(),
+            head_sha: snap.head_sha.clone(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Requested,
+        })
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
+    let f = fixture(true).await;
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    queue_pr(&f, 52, "Claude findings", Some(Ok(&found)));
+    queue_pr(&f, 53, "Claude check failed", Some(Err("no network")));
+    queue_pr(&f, 54, "Claude checking", None);
+    let index = f.get("/").await.body;
+    let lead = |title| {
+        let (classes, word, why) = lead_of(&index, title);
+        (classes, word, why)
+    };
+    assert_eq!(
+        lead("Fix &lt;script&gt; escaping"),
+        (
+            "t-fail s-dot".into(),
+            "Failed".into(),
+            "failed · retry?".into()
+        )
+    );
+    // Manual reviews hold a run: a pause, in the held tone.
+    assert_eq!(
+        lead("Manual hold"),
+        (
+            "t-held-manual s-pause".into(),
+            "Held".into(),
+            "manual reviews · start?".into()
+        )
+    );
+    // `.claude` holds win over manual reviews, and stay orange.
+    for (title, why) in [
+        ("Claude findings", "touches .claude · start?"),
+        ("Claude check failed", ".claude check failed · start?"),
+        ("Claude checking", "checking for .claude changes"),
+    ] {
+        assert_eq!(
+            lead(title),
+            ("t-held-claude s-diamond".into(), "Held".into(), why.into()),
+            "{title}"
+        );
+    }
+    // Manual reviews are on, so even the one only checking is held.
+    for title in [
+        "Manual hold",
+        "Claude findings",
+        "Claude check failed",
+        "Claude checking",
+    ] {
+        assert_eq!(group_of(&index, title), "HELD", "{title}");
+    }
+}
+
+/// The owed tab's "N need you" chip, if it has one.
+fn owed_need_chip(index: &str) -> Option<&str> {
+    let tab = &index[index.find(r#"data-tab="owed""#).unwrap()..];
+    let tab = &tab[..tab.find("</button>").unwrap()];
+    let chip = r#"<span class="chip u-act">"#;
+    let at = tab.find(chip)? + chip.len();
+    Some(&tab[at..at + tab[at..].find("</span>").unwrap()])
+}
+
+/// The link a held row offers for `number`.
+fn start_link(number: u32) -> String {
+    format!(
+        r#"<a class="linkbtn start" href="/pr/org/repo/{number}/review-now" data-dialog>Start <span class="k">r</span></a>"#
+    )
+}
+
+#[tokio::test]
+async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
+    let f = fixture(true).await;
+    let before = owed_need_chip(&f.get("/").await.body).map(str::to_owned);
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Manual hold"), "HELD", "{index}");
+    assert_eq!(
+        lead_of(&index, "Manual hold"),
+        (
+            "t-held-manual s-pause".into(),
+            "Held".into(),
+            "manual reviews · start?".into()
+        )
+    );
+    // Held doesn't count toward the tab's "need you".
+    assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
+    // The group sits between Needs you and In flight, with its words.
+    let held = "HELD · 1";
+    let heads = headings(&index);
+    assert_eq!(heads[1], held, "{heads:?}");
+    assert!(
+        index.contains("Won't start on its own. Nothing is wrong; start one when you want it."),
+        "{index}"
+    );
+    // Its row offers Start, to the same address Review now has.
+    let row = lead_row(&index, "Manual hold");
+    assert!(row.contains(&start_link(51)), "{row}");
+    assert!(row.contains(r#"class="ib held-row""#), "{row}");
+    assert!(!row.contains("review now "), "{row}");
+    assert!(row.contains(r#"data-review-now="/pr/org/repo/51/review-now""#));
+}
+
+#[tokio::test]
+async fn start_on_a_manual_hold_goes_through_the_confirm_card() {
+    let f = fixture(true).await;
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    let ask = f.get("/pr/org/repo/51/review-now").await.body;
+    assert!(ask.contains("Start the held review now?"), "{ask}");
+    // Nothing starts on the GET.
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    let reply = f.post("/pr/org/repo/51/review-now", &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(*f.serve.started.lock().unwrap(), [key(51)]);
+}
+
+#[tokio::test]
+async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
+    let f = fixture(false).await;
+    let before = owed_need_chip(&f.get("/").await.body).map(str::to_owned);
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    queue_pr(&f, 52, "Claude findings", Some(Ok(&found)));
+    queue_pr(&f, 53, "Claude check failed", Some(Err("no network")));
+    let index = f.get("/").await.body;
+    for (number, title) in [(52, "Claude findings"), (53, "Claude check failed")] {
+        assert_eq!(group_of(&index, title), "HELD", "{title}");
+        let (classes, word, _) = lead_of(&index, title);
+        assert_eq!(
+            (classes.as_str(), word.as_str()),
+            ("t-held-claude s-diamond", "Held")
+        );
+        assert!(
+            lead_row(&index, title).contains(&start_link(number)),
+            "{title}"
+        );
+    }
+    assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
+
+    // Start opens the card with the warning, even with confirmations off,
+    // and never as a direct start.
+    f.confirm_local_actions(false);
+    let uri = "/pr/org/repo/52/review-now";
+    let ask = f.get(uri).await.body;
+    assert!(
+        ask.contains("Held: this PR changes <code>.claude</code>"),
+        "{ask}"
+    );
+    assert!(ask.contains("Start the held review now?"), "{ask}");
+    assert!(!confirm_tag(&ask).contains("data-direct"), "{ask}");
+    assert!(!ask.contains(r#"name="direct""#), "{ask}");
+    let reply = f.post(uri, &[("direct", "true")]).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    // A post from the card that warned starts it.
+    let reply = f.post(uri, &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(*f.serve.started.lock().unwrap(), [key(52)]);
+}
+
+#[tokio::test]
+async fn a_run_only_waiting_for_its_claude_check_is_in_flight_with_nothing_to_start() {
+    let f = fixture(false).await;
+    queue_pr(&f, 54, "Claude checking", None);
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Claude checking"), "IN FLIGHT", "{index}");
+    let row = lead_row(&index, "Claude checking");
+    assert!(!row.contains("linkbtn start"), "{row}");
+    assert!(!row.contains("held-row"), "{row}");
+    assert!(!row.contains("data-dialog"), "{row}");
+    assert!(!headings(&index).iter().any(|h| h.starts_with("HELD")));
+}
+
+#[tokio::test]
+async fn a_held_pr_with_something_to_do_stays_in_needs_you() {
+    let f = fixture(true).await;
+    // A review with a pending draft, then a newer run held while its head
+    // is checked for `.claude` changes.
+    reviewed_pr(&f, &snapshot(61, "dave", "Held with drafts"), &["pending"]);
+    f.store()
+        .queue_review(&ReviewRequest {
+            key: key(61),
+            author: "dave".into(),
+            profile: "default".into(),
+            head_sha: "newer".into(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Requested,
+        })
+        .unwrap()
+        .unwrap();
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Held with drafts"), "NEEDS YOU", "{index}");
+    let (classes, word, _) = lead_of(&index, "Held with drafts");
+    assert_eq!(
+        (classes.as_str(), word.as_str()),
+        ("t-held-claude s-diamond", "Held")
+    );
+}
+
+#[tokio::test]
+async fn the_status_facet_offers_held_and_filters_to_it() {
+    let f = fixture(true).await;
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    let index = f.get("/?status=held").await.body;
+    assert!(index.contains("Manual hold"), "{index}");
+    assert!(!index.contains("Add the thing"), "{index}");
+    assert!(!index.contains("Fix &lt;script&gt; escaping"), "{index}");
+    assert_eq!(headings(&index)[0], "HELD · 1", "{index}");
+    assert!(index.contains(r#"value="held""#), "{index}");
+    assert!(index.contains("not applied here: Held"), "{index}");
+    // A filter that hides every held row hides the group.
+    let index = f.get("/?status=needs-you").await.body;
+    assert!(!index.contains("Manual hold"), "{index}");
+    assert!(!headings(&index).iter().any(|h| h.starts_with("HELD")));
+}
+
 #[tokio::test]
 async fn output_refuses_symlinked_files_and_directories() {
     let f = fixture(false).await;
@@ -7706,11 +8754,11 @@ async fn runs_link_to_their_output() {
     let index = f.get("/").await.body;
     assert!(
         index.contains(&format!(
-            r#"<a href="/pr/org/repo/8/runs/{pushed}/output" title="watch the agent's output">running</a>"#
+            r#"<a href="/pr/org/repo/8/runs/{pushed}/output" title="watch the agent's output"><span class="stag t-answer s-spinner">Running</span></a>"#
         )),
         "{index}"
     );
-    // The strip over a PR that's moved on, and its header's status.
+    // The strip over a PR that's moved on, and its header's banner.
     push_pr7(&f, "newer");
     let run = queue_pr7(&f, "newer");
     let strip = strip_of(&f, "/pr/org/repo/7").await;
@@ -7729,9 +8777,10 @@ async fn runs_link_to_their_output() {
         "{strip}"
     );
     let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("<b>Review running</b>"), "{page}");
     assert!(
         page.contains(&format!(
-            r#"<a href="/pr/org/repo/7/runs/{run}/output" title="watch the agent's output">"#
+            r#"<a href="/pr/org/repo/7/runs/{run}/output">Watch the output</a>"#
         )),
         "{page}"
     );
@@ -8528,13 +9577,328 @@ async fn accept_all_in_the_files_view_comes_back_to_it() {
 }
 
 #[tokio::test]
+async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() {
+    let f = fixture(false).await;
+    let pr = PrSnapshot {
+        head_ref: Some("count-past-three".into()),
+        base_ref: Some("main".into()),
+        commits: Some(3),
+        checks: Some("SUCCESS".into()),
+        ..fixture_prs().swap_remove(0)
+    };
+    f.store().record(&pr, "me", "default", &[]).unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(r#"<h1>Add the thing <span class="num">#7</span></h1>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            r#"<a class="btn ghbtn" href="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">View on GitHub"#
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<span class="stag quiet">Open</span>"#),
+        "{page}"
+    );
+    assert!(page.contains("<span>by <b>alice</b></span>"), "{page}");
+    assert!(
+        page.contains(r#"<span class="mono">count-past-three → main</span>"#),
+        "{page}"
+    );
+    assert!(page.contains("<span>3 commits</span>"), "{page}");
+    assert!(
+        page.contains(r#"<span class="ok">CI passing</span>"#),
+        "{page}"
+    );
+
+    for (checks, words) in [("PENDING", "CI pending"), ("FAILURE", "CI failing")] {
+        let pr = PrSnapshot {
+            checks: Some(checks.into()),
+            commits: Some(1),
+            ..pr.clone()
+        };
+        f.store().record(&pr, "me", "default", &[]).unwrap();
+        let page = f.get("/pr/org/repo/7").await.body;
+        assert!(page.contains(words), "{page}");
+        assert!(page.contains("<span>1 commit</span>"), "{page}");
+    }
+
+    // Branch names are untrusted text.
+    let pr = PrSnapshot {
+        head_ref: Some("<script>alert(1)</script>".into()),
+        ..pr
+    };
+    f.store().record(&pr, "me", "default", &[]).unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains("&lt;script&gt;alert(1)&lt;/script&gt; → main"),
+        "{page}"
+    );
+    assert!(!page.contains("<script>alert(1)"), "{page}");
+
+    // A PR not polled since the refs were stored has none to show.
+    let page = f.get("/pr/org/repo/8").await.body;
+    assert!(!page.contains(" → "), "{page}");
+    assert!(!page.contains("commit"), "{page}");
+    assert!(!page.contains("CI "), "{page}");
+    assert!(page.contains(r#"<span class="num">#8</span>"#), "{page}");
+}
+
+#[tokio::test]
+async fn the_banner_says_where_the_latest_run_stands() {
+    let f = fixture(false).await;
+    // Ready, on the head it reviewed; nothing to re-run.
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("<b>Review ready.</b> Run 1"), "{page}");
+    assert!(
+        page.contains("<code>head7</code>, the current head"),
+        "{page}"
+    );
+    assert!(
+        page.contains(r##"<a class="btn sm" href="#chat">Chat with the agent"##),
+        "{page}"
+    );
+    assert!(!page.contains("data-dialog>Re-run"), "{page}");
+
+    // Failed: its first error line and its output; Re-run is offered.
+    let page = f.get("/pr/org/repo/8").await.body;
+    assert!(
+        page.contains("<b>Review failed.</b> claude exited with 1 <a href="),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<a class="btn sm" href="/pr/org/repo/8/review-now" data-dialog>Re-run"#),
+        "{page}"
+    );
+    assert!(!page.contains("and more detail"), "{page}");
+
+    // Never reviewed.
+    let page = f.get("/pr/org/repo/10").await.body;
+    assert!(page.contains("<b>Not reviewed yet.</b>"), "{page}");
+
+    // Queued, then running, on a head the review has moved past.
+    push_pr7(&f, "newer");
+    let run = queue_pr7(&f, "newer");
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<div class="runbanner run""#), "{page}");
+    assert!(page.contains("<b>Review queued.</b>"), "{page}");
+    f.store().claim_run(run).unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("<b>Review running</b> since <time"), "{page}");
+
+    // Ready on an older head says the PR has moved on.
+    f.store().fail_run(run, "boom").unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<div class="runbanner fail""#), "{page}");
+    assert!(page.contains("<b>Review failed.</b> boom"), "{page}");
+}
+
+#[tokio::test]
+async fn the_banner_says_when_manual_reviews_hold_the_latest_run() {
+    let f = fixture(true).await;
+    push_pr7(&f, "newer");
+    queue_pr7(&f, "newer");
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<div class="runbanner held""#), "{page}");
+    assert!(page.contains("<b>Held: manual reviews.</b>"), "{page}");
+    // Re-run is the card, which asks; the page starts nothing.
+    assert!(
+        page.contains(r#"href="/pr/org/repo/7/review-now" data-dialog>Re-run"#),
+        "{page}"
+    );
+    assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_claude_hold_still_warns_and_re_run_only_opens_the_card() {
+    let f = fixture(false).await;
+    claude_hold(&f, 1);
+    let page = f.get("/pr/org/repo/8").await.body;
+    assert!(
+        page.contains("Held: this PR changes <code>.claude</code>"),
+        "{page}"
+    );
+    // The warning follows the banner, ahead of the description.
+    let banner = page.find(r#"<div class="runbanner"#).unwrap();
+    let hold = page.find(r#"<div class="claudehold""#).unwrap();
+    assert!(banner < hold && hold < page.find(r#"<div class="subnav""#).unwrap());
+    assert!(
+        page.contains(r#"<a class="btn sm" href="/pr/org/repo/8/review-now" data-dialog>Re-run"#),
+        "{page}"
+    );
+    // A link: nothing starts until the card is confirmed.
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    let card = f.get("/pr/org/repo/8/review-now").await.body;
+    assert!(
+        card.contains("Held: this PR changes <code>.claude</code>"),
+        "{card}"
+    );
+    assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_sidebar_counts_decided_drafts_and_keeps_the_verdict_unchosen_for_approve() {
+    let f = fixture(false).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(r#"<span data-prog="decided">0</span> of <span data-prog="total">3</span>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<span data-prog="left">3</span> left"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"aria-label="0 accepted, 0 rejected, 3 pending""#),
+        "{page}"
+    );
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[0]),
+        &[("status", "accepted")],
+    )
+    .await;
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[1]),
+        &[("status", "rejected")],
+    )
+    .await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(r#"<span data-prog="decided">2</span> of <span data-prog="total">3</span>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"aria-label="1 accepted, 1 rejected, 1 pending""#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<rect class="acc" x="0" y="0" width="33.33%""#),
+        "{page}"
+    );
+    // The agent asked for changes: that's the one checked and labelled.
+    let radio = |value: &str| {
+        let at = page
+            .find(&format!(
+                r#"<input type="radio" name="event" value="{value}""#
+            ))
+            .unwrap();
+        page[at..at + page[at..].find("</label>").unwrap()].to_owned()
+    };
+    assert!(radio("REQUEST_CHANGES").contains("checked"), "{page}");
+    assert!(
+        radio("REQUEST_CHANGES").contains("Agent suggests"),
+        "{page}"
+    );
+    assert!(!radio("COMMENT").contains("checked"), "{page}");
+    assert!(!radio("APPROVE").contains("checked"), "{page}");
+    // Nothing is posted from here: the form is the preview's.
+    assert!(
+        page.contains("Nothing is posted until you confirm the preview."),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<form class="yourreview" id="review-bar" method="post" action="/pr/org/repo/7/runs/1/preview">"#),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn reviewers_lists_each_persons_latest_review_and_your_request() {
+    let f = fixture(false).await;
+    let review = |id: &str, author: &str, state: ReviewState, at: &str, by_bot: bool| Review {
+        id: id.into(),
+        author: author.into(),
+        state,
+        body: "A body.".into(),
+        submitted_at: format!("2026-09-0{at}T00:00:00Z"),
+        commit: Some("head7".into()),
+        by_bot,
+    };
+    let pr = PrSnapshot {
+        reviews: vec![
+            review("r1", "carol", ReviewState::Commented, "1", false),
+            review("r2", "carol", ReviewState::Approved, "2", false),
+            review("r3", "dave", ReviewState::ChangesRequested, "3", false),
+            review("r4", "renovate[bot]", ReviewState::Approved, "4", true),
+            // The author's own comment, and replies in threads, which are
+            // stored as empty COMMENTED reviews.
+            review("r5", "alice", ReviewState::Commented, "5", false),
+            Review {
+                body: String::new(),
+                ..review("r6", "carol", ReviewState::Commented, "6", false)
+            },
+            Review {
+                body: String::new(),
+                ..review("r7", "me", ReviewState::Commented, "7", false)
+            },
+        ],
+        ..fixture_prs().swap_remove(0)
+    };
+    f.store().record(&pr, "me", "default", &[]).unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    let start = page.find("<h3>Reviewers</h3>").unwrap();
+    let list = &page[start..start + page[start..].find("</ul>").unwrap()];
+    assert_eq!(
+        list,
+        r#"<h3>Reviewers</h3><ul class="reviewers"><li><b>dave</b><span class="bad">Changes requested</span></li><li><b>carol</b><span class="ok">Approved</span></li><li><b>you</b><span class="held">Requested</span></li>"#
+    );
+    assert!(!page.contains("renovate"), "{page}");
+
+    // Nobody has, and nobody asked: no section.
+    let page = f.get("/pr/org/repo/9").await.body;
+    assert!(!page.contains("<h3>Reviewers</h3>"), "{page}");
+}
+
+#[tokio::test]
+async fn run_details_name_the_commit_profile_effort_and_the_way_to_the_runs() {
+    let f = fixture(false).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains("<h3>Run details</h3>"), "{page}");
+    assert!(
+        page.contains(r#"<dt>Commit</dt><dd><code>head7</code> <span class="ok">head</span></dd>"#),
+        "{page}"
+    );
+    assert!(page.contains("<dt>Profile</dt><dd>default</dd>"), "{page}");
+    assert!(page.contains("<dt>Effort</dt><dd>profile's</dd>"), "{page}");
+    assert!(
+        page.contains(r##"<a href="#runs">Run history (1)</a>"##),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<details class="runs" id="runs">"#),
+        "{page}"
+    );
+    // Where the keys act, in the sidebar.
+    let actions = page.find(r#"<div class="pract" id="pr-actions""#).unwrap();
+    assert!(
+        actions > page.find(r#"<aside class="prside">"#).unwrap(),
+        "{page}"
+    );
+    assert!(page[actions..].contains("Ignore by title"), "{page}");
+
+    // Without a finished run there's no review form, but the sidebar stays.
+    let page = f.get("/pr/org/repo/8").await.body;
+    assert!(!page.contains(r#"id="review-bar""#), "{page}");
+    assert!(page.contains(r#"id="pr-actions""#), "{page}");
+}
+
+#[tokio::test]
 async fn accept_all_review_bar_and_result_line() {
     let f = fixture(false).await;
+    // The form Accept all submits, and the review bar with its button.
     let bar = |page: &str| {
-        let start = page.find(r#"<form class="rbar""#).unwrap();
-        let form = page.find(r#"id="accept-all-form""#).unwrap();
-        let end = form + page[form..].find("</form>").unwrap() + "</form>".len();
-        page[start..end].to_owned()
+        let cut = |from: &str| {
+            let start = page.find(from).unwrap();
+            let end = start + page[start..].find("</form>").unwrap() + "</form>".len();
+            page[start..end].to_owned()
+        };
+        format!(
+            "{}\n\n{}",
+            cut(r#"<form id="accept-all-form""#),
+            cut(r#"<form class="yourreview" id="review-bar""#)
+        )
     };
     let uri = format!("/pr/org/repo/7?run={}", f.run);
     let before = bar(&f.get(&uri).await.body);
@@ -8828,6 +10192,346 @@ async fn ended_runs_treats_a_malformed_cursor_as_a_baseline() {
 }
 
 #[tokio::test]
+async fn status_tag_follows_a_review_from_queued_to_done() {
+    let f = fixture(false).await;
+    queue_pr(&f, 51, "Queued one", Some(Ok(&[])));
+    let running = queue_pr(&f, 52, "Running one", Some(Ok(&[])));
+    f.store().claim_run(running).unwrap();
+    for (number, title) in [(53, "Waiting one"), (54, "Nothing queued yet")] {
+        let snap = snapshot(number, "alice", title);
+        f.store().record(&snap, "me", "default", &[]).unwrap();
+    }
+    f.due.send_replace(HashMap::from([(
+        key(53),
+        Instant::now() + Duration::from_millis(3_600_500),
+    )]));
+    reviewed_pr(&f, &snapshot(55, "dave", "Pending one"), &["pending"]);
+    reviewed_pr(
+        &f,
+        &snapshot(56, "dave", "Pending two"),
+        &["pending", "pending"],
+    );
+    let index = f.get("/").await.body;
+    let tag = |title| lead_of(&index, title);
+    let owned = |classes: &str, word: &str, why: &str| (classes.into(), word.into(), why.into());
+    assert_eq!(
+        tag("Queued one"),
+        owned("t-quiet s-ring", "Queued", "waits for a free slot")
+    );
+    let (classes, word, why) = tag("Running one");
+    assert_eq!(
+        (classes.as_str(), word.as_str()),
+        ("t-answer s-spinner", "Running")
+    );
+    assert!(why.starts_with("started <time class=\"ago\""), "{why}");
+    assert_eq!(
+        tag("Waiting one"),
+        owned("t-quiet s-clock", "Waiting", "quiet period · 1:00:00 left")
+    );
+    assert_eq!(
+        tag("Nothing queued yet"),
+        owned("t-quiet s-ring", "Waiting", "no review queued yet")
+    );
+    // Drafts: the tag is the count, and the reason says whether it's new.
+    assert_eq!(
+        tag("Add the thing"),
+        owned("t-ready s-check", "3 drafts", "review ready · new")
+    );
+    assert_eq!(
+        tag("Pending one"),
+        owned("t-ready s-check", "1 draft", "review ready")
+    );
+    f.store().record_view(&key(7)).unwrap();
+    let index = f.get("/").await.body;
+    assert_eq!(
+        lead_of(&index, "Add the thing"),
+        owned("t-ready s-check", "3 drafts", "review ready")
+    );
+}
+
+fn owned(classes: &str, word: &str, why: &str) -> (String, String, String) {
+    (classes.into(), word.into(), why.into())
+}
+
+#[tokio::test]
+async fn status_tag_says_what_waits_on_you() {
+    let f = fixture(true).await;
+    let said = |id: &str, author: &str, at: &str| Comment {
+        id: id.into(),
+        author: author.into(),
+        body: "?".into(),
+        created_at: at.into(),
+        url: None,
+        by_bot: false,
+        reacted_at: None,
+        reactions: vec![],
+    };
+    let asked = PrSnapshot {
+        threads: vec![Thread {
+            id: "t61".into(),
+            path: Some("src/lib.rs".into()),
+            line: Some(2),
+            resolved: false,
+            diff_hunk: None,
+            place: Placement::default(),
+            comments: vec![
+                said("c61a", "me", "2026-09-20T00:00:00Z"),
+                said("c61b", "dave", "2026-09-21T00:00:00Z"),
+            ],
+        }],
+        ..snapshot(61, "dave", "Replied to")
+    };
+    f.store().record(&asked, "me", "default", &[]).unwrap();
+    let cleared = cleared_request(62, "Cleared one", backend_team(), ReviewState::Commented);
+    f.store().record(&cleared, "me", "default", &[]).unwrap();
+    reviewed_pr(
+        &f,
+        &snapshot(63, "dave", "Two to post"),
+        &["accepted", "rejected", "accepted"],
+    );
+    reviewed_pr(&f, &snapshot(64, "dave", "All rejected"), &["rejected"]);
+    let index = f.get("/").await.body;
+    let tag = |title| lead_of(&index, title);
+    assert_eq!(
+        tag("Replied to"),
+        owned("t-answer s-ring", "1 to answer", "replies waiting on you")
+    );
+    assert_eq!(
+        tag("Cleared one"),
+        owned(
+            "t-answer s-ring",
+            "Not approved",
+            "your review cleared the request"
+        )
+    );
+    assert_eq!(
+        tag("Two to post"),
+        owned("t-post s-check", "2 to post", "accepted, not submitted")
+    );
+    assert_eq!(
+        tag("All rejected"),
+        owned(
+            "t-ready s-check",
+            "Submit review",
+            "every draft rejected · write yours"
+        )
+    );
+    for title in ["Replied to", "Cleared one", "Two to post", "All rejected"] {
+        assert_eq!(group_of(&index, title), "NEEDS YOU", "{title}");
+    }
+}
+
+#[tokio::test]
+async fn status_tag_says_what_is_done_and_why_it_is_skipped() {
+    let f = fixture(true).await;
+    let yours = Review {
+        id: "r65".into(),
+        author: "me".into(),
+        state: ReviewState::Commented,
+        body: String::new(),
+        submitted_at: "2026-09-22T00:00:00Z".into(),
+        commit: Some("head65".into()),
+        by_bot: false,
+    };
+    let posted = PrSnapshot {
+        reviews: vec![yours],
+        ..snapshot(65, "dave", "Posted one")
+    };
+    reviewed_pr(&f, &posted, &["posted", "rejected"]);
+    let archived = snapshot(66, "dave", "Archived one");
+    f.store().record(&archived, "me", "default", &[]).unwrap();
+    f.store().set_archived(&archived.key, true).unwrap();
+    // A title with markup in the pattern is escaped.
+    let text = "[review_requests]\nskip_titles = [\"Bump <*\"]\n\
+                [profile.default]\nrepos = [{ github = \"org\" }]\n";
+    let config = Config::parse(text, std::path::Path::new("/"), &NoCheckouts).unwrap();
+    f.skips.send_replace(config.skip_rules());
+    f.store()
+        .record(&snapshot(67, "dave", "Bump <deps>"), "me", "default", &[])
+        .unwrap();
+
+    let index = f.get("/?archived=true").await.body;
+    let tag = |title| lead_of(&index, title);
+    let (classes, word, why) = tag("Posted one");
+    assert_eq!(
+        (classes.as_str(), word.as_str()),
+        ("t-post s-check", "Posted")
+    );
+    assert!(why.starts_with("on GitHub · <time class=\"ago\""), "{why}");
+    assert_eq!(
+        tag("Archived one"),
+        owned("t-done s-dash", "Archived", "by you · unarchive?")
+    );
+    assert_eq!(
+        tag("Bump &lt;deps&gt;"),
+        owned(
+            "t-done s-dash",
+            "Skipped",
+            "title matches &quot;<code>Bump &lt;*</code>&quot;"
+        )
+    );
+    // Skipped for being a draft.
+    assert_eq!(
+        tag("WIP: try things"),
+        owned("t-done s-dash", "Skipped", "draft PR")
+    );
+    for title in ["Archived one", "Bump &lt;deps&gt;", "WIP: try things"] {
+        assert_eq!(group_of(&index, title), "NOTHING TO DO NOW", "{title}");
+    }
+}
+
+#[tokio::test]
+async fn status_tag_says_a_pr_is_listed_but_not_queued() {
+    let f = fixture(true).await;
+    f.store()
+        .record(&snapshot(41, "dave", "Listed only"), "me", "default", &[])
+        .unwrap();
+    let list = ManualReviews {
+        other_authors: OtherAuthors::List,
+        ..ManualReviews::runner(true)
+    };
+    f.serve
+        .manual
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .send_replace(list);
+    let index = f.get("/").await.body;
+    assert_eq!(
+        lead_of(&index, "Listed only"),
+        owned(
+            "t-quiet s-dash",
+            "Not queued",
+            "author not on the auto list · review?"
+        )
+    );
+    assert_eq!(group_of(&index, "Listed only"), "NOT QUEUED");
+}
+
+/// Records PRs 21 to 28 of yours, in the states [`status_tag_says_where_your_prs_stand`]
+/// reads.
+fn record_your_prs(f: &Fixture) {
+    let mine =
+        |number, title, decision: Option<&str>, merge: &str, checks: &str, draft| PrSnapshot {
+            review_decision: decision.map(Into::into),
+            merge_state: Some(merge.into()),
+            checks: Some(checks.into()),
+            in_progress: None,
+            is_draft: draft,
+            ..snapshot(number, "me", title)
+        };
+    {
+        let mut store = f.store();
+        for snap in [
+            mine(
+                21,
+                "Mine, ci failing",
+                Some("APPROVED"),
+                "UNSTABLE",
+                "FAILURE",
+                false,
+            ),
+            mine(
+                22,
+                "Mine, conflicts",
+                Some("APPROVED"),
+                "DIRTY",
+                "SUCCESS",
+                false,
+            ),
+            mine(
+                23,
+                "Mine, blocked",
+                Some("APPROVED"),
+                "BLOCKED",
+                "SUCCESS",
+                false,
+            ),
+            mine(
+                24,
+                "Mine, behind",
+                Some("APPROVED"),
+                "BEHIND",
+                "SUCCESS",
+                false,
+            ),
+            mine(
+                25,
+                "Mine, ci pending",
+                Some("APPROVED"),
+                "BLOCKED",
+                "PENDING",
+                false,
+            ),
+            mine(26, "Mine, a draft", None, "CLEAN", "SUCCESS", true),
+            mine(27, "Mine, unreviewed", None, "CLEAN", "SUCCESS", false),
+            mine(
+                28,
+                "Mine, changes",
+                Some("CHANGES_REQUESTED"),
+                "CLEAN",
+                "SUCCESS",
+                false,
+            ),
+        ] {
+            store.record(&snap, "me", "default", &[]).unwrap();
+            store
+                .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn status_tag_says_where_your_prs_stand() {
+    let f = fixture(false).await;
+    record_your_prs(&f);
+    let index = f.get("/").await.body;
+    let tag = |title| lead_of(&index, title);
+    for (title, expected) in [
+        (
+            "Mine, ci failing",
+            owned("t-fail s-dot", "CI failing", "approved · fix CI to merge"),
+        ),
+        (
+            "Mine, conflicts",
+            owned("t-fail s-dot", "Conflicts", "approved · resolve to merge"),
+        ),
+        (
+            "Mine, blocked",
+            owned("t-post s-check", "Approved", "blocked"),
+        ),
+        (
+            "Mine, behind",
+            owned("t-post s-check", "Approved", "behind its base"),
+        ),
+        (
+            "Mine, ci pending",
+            owned("t-post s-check", "Approved", "ci pending"),
+        ),
+        (
+            "My change",
+            owned("t-post s-check", "Mergeable", "ready to merge"),
+        ),
+        (
+            "Mine, a draft",
+            owned("t-quiet s-dash", "Draft PR", "not ready for review"),
+        ),
+        (
+            "Mine, unreviewed",
+            owned("t-quiet s-ring", "Waiting", "on reviewers"),
+        ),
+        (
+            "Mine, changes",
+            owned("t-fail s-ring", "Changes requested", "push a fix"),
+        ),
+    ] {
+        assert_eq!(tag(title), expected, "{title}");
+    }
+}
+
+#[tokio::test]
 async fn ended_runs_is_guarded_like_other_pages() {
     let f = fixture(false).await;
     let csp_and_framing = |reply: &Reply| {
@@ -8885,6 +10589,63 @@ async fn ended_runs_settings_section_is_per_browser() {
     let start = page.find(r#"<h2 id="notifications">"#).unwrap();
     let end = page.find("</main>").unwrap();
     insta::assert_snapshot!(readable(&f, &page[start..end]));
+}
+
+#[tokio::test]
+async fn a_signal_the_lead_already_says_is_not_said_again() {
+    let f = fixture(false).await;
+    let approved = |number, merge: &str, checks: &str, title| PrSnapshot {
+        review_decision: Some("APPROVED".into()),
+        merge_state: Some(merge.into()),
+        checks: Some(checks.into()),
+        in_progress: None,
+        ..snapshot(number, "me", title)
+    };
+    {
+        let mut store = f.store();
+        let mut draft = snapshot(26, "me", "Mine, a draft");
+        draft.is_draft = true;
+        for snap in [
+            approved(22, "DIRTY", "SUCCESS", "Mine, conflicts"),
+            approved(23, "BLOCKED", "SUCCESS", "Mine, blocked"),
+            draft,
+        ] {
+            store.record(&snap, "me", "default", &[]).unwrap();
+            store
+                .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
+                .unwrap();
+        }
+    }
+    let index = f.get("/").await.body;
+    // `3 drafts` leads, so reviewed-by doesn't count them again.
+    let row = lead_row(&index, "Add the thing");
+    assert_eq!(row.matches("3 drafts").count(), 1, "{row}");
+    // `Conflicts` leads: no `conflicts` signal, but the approval still shows.
+    let row = lead_row(&index, "Mine, conflicts");
+    assert!(!row.contains(">conflicts<"), "{row}");
+    assert!(
+        row.contains(r#"<span class="u-good">approved</span>"#),
+        "{row}"
+    );
+    // `Approved` leads, and what blocks it is still said.
+    let row = lead_row(&index, "Mine, blocked");
+    assert!(
+        row.contains(r#"<span class="sig cipend">blocked</span>"#),
+        "{row}"
+    );
+    assert!(
+        !row.contains(r#"<span class="u-good">approved</span>"#),
+        "{row}"
+    );
+    // `Draft PR` leads, so the PR cell doesn't say it too; a skipped draft
+    // you owe, whose lead says `Skipped`, does.
+    let row = lead_row(&index, "Mine, a draft");
+    assert!(!row.contains("tagpr"), "{row}");
+    let row = lead_row(&index, "WIP: try things");
+    assert!(
+        row.contains(r#"<span class="tagpr">draft PR</span>"#),
+        "{row}"
+    );
 }
 
 #[tokio::test]

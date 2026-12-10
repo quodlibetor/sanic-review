@@ -13,6 +13,8 @@ use sanic_core::{
 };
 use sanic_store::{Decided, RowFacts};
 
+use crate::status::Tag;
+
 /// How long ago `at` was, e.g. `3h ago`, with the time itself on hover.
 /// Nothing if `at` isn't a time.
 pub fn since(now: SystemTime, at: &str) -> Markup {
@@ -24,6 +26,15 @@ pub fn since(now: SystemTime, at: &str) -> Markup {
                     ago => { (ago) " ago" }
                 }
             }
+        }
+    }
+}
+
+/// ` · 3h ago`, or nothing if `at` is missing or isn't a time.
+pub fn dot_since(now: SystemTime, at: Option<&str>) -> Markup {
+    html! {
+        @if let Some(at) = at.filter(|at| parse_rfc3339(at).is_some()) {
+            " · " (since(now, at))
         }
     }
 }
@@ -49,12 +60,11 @@ pub fn plural(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The lead, with a popover of what's behind it: the latest run, why the
+/// The lead's status tag and reason, with a popover of what's behind it: the latest run, why the
 /// PR is skipped, its drafts by status, and a failed run's whole error.
 pub struct LeadPop<'a> {
     pub key: &'a PrKey,
-    pub text: &'a str,
-    pub class: &'a str,
+    pub tag: &'a Tag,
     pub facts: Option<&'a RowFacts>,
     /// The latest run's status and error, if it has run.
     pub status: Option<&'a str>,
@@ -132,13 +142,12 @@ impl LeadPop<'_> {
         let decided = facts.and_then(|f| f.decided.as_ref());
         html! {
             span.pp tabindex="0" aria-describedby=(pid) {
-                span.(self.class) {
-                    @if let Some(output) = &self.output {
-                        a href=(output) title="watch the agent's output" { (self.text) }
-                    } @else {
-                        (self.text)
-                    }
+                @if let Some(output) = &self.output {
+                    a href=(output) title="watch the agent's output" { (self.tag.render_tag()) }
+                } @else {
+                    (self.tag.render_tag())
                 }
+                @if let Some(why) = &self.tag.why { span.why { (why) } }
                 span.pop role="tooltip" id=(pid) {
                     table {
                         @if self.request_cleared {
@@ -354,5 +363,20 @@ impl ReviewedBy<'_> {
             }
             div.foot { "Each person's latest review; bots and dismissed reviews left out." }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dot_since_drops_a_missing_or_malformed_time() {
+        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_181_231);
+        assert_eq!(dot_since(now, None).into_string(), "");
+        assert_eq!(dot_since(now, Some("later")).into_string(), "");
+        let at = "2026-09-23T00:00:00Z";
+        let said = dot_since(now, Some(at)).into_string();
+        assert!(said.starts_with(" · <time class=\"ago\""), "{said}");
     }
 }

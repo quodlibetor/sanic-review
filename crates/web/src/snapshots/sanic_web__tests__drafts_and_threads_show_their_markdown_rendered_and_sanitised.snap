@@ -4,19 +4,17 @@ expression: "readable(&f, card)"
 ---
 <article class="draft dc pending" id="draft-2">
 <div class="h">
+<svg class="fileicon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3">
+</path>
+</svg>
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit">src/lib.rs:3</a>
-<span class="sev major">major</span>
-<span class="dim conf">high conf.</span>
 <a class="tag-overlap" href="#draft-2-threads" title="An existing review thread is on these lines.">overlaps an existing thread</a>
 <span class="edited">edited</span>
 <span class="sp">
-<form class="decide" method="post" action="/drafts/2/status" hx-post="/drafts/2/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<button class="btn" name="status" value="accepted" title="As a comment of its own, not in the existing thread.">Post separately<span class="k">y</span>
-</button>
-<button class="btn" name="status" value="rejected">Reject<span class="k">n</span>
-</button>
-</form>
+<span class="stag sev major fail">major</span>
+<span class="stag quiet conf">high confidence</span>
+<span class="stag st pending held">Pending</span>
 </span>
 </div>
 <table class="diff">
@@ -76,9 +74,15 @@ expression: "readable(&f, card)"
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-md">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-1" aria-hidden="true">MA</span>
+<div class="cmb">
+<div class="cmh">
 <b>mallory</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>
 <strong>Careful</strong> <span class="md-img dead">🖼 image</span> <a target="_blank" rel="noopener noreferrer nofollow">x</a>
@@ -104,16 +108,14 @@ expression: "readable(&f, card)"
 </table>
 </div>
 </div>
-</li>
-</ul>
-<form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<input type="hidden" name="thread" value="t-md">
-<input type="hidden" name="comment" value="t-md-c1">
-<button class="btn" name="choice" value="react" title="Post a 👍 on that comment, and not the draft's text">👍 instead</button>
-<button class="btn" name="choice" value="reply" title="Post the draft as a reply in this thread">Reply here instead</button>
-</form>
 </div>
+</li>
+<li class="cm draft-reply">
+<span class="av av-5" aria-hidden="true">ME</span>
+<div class="cmb">
+<div class="cmh">
+<b>you</b>
+<span class="stag held">Draft reply</span>
 </div>
 <div class="body" data-edit title="click or e to edit">
 <div class="md">
@@ -162,8 +164,38 @@ expression: "readable(&f, card)"
 ![graph](https://img.example.com/g.png)&lt;/div&gt;</textarea>
 <button class="btn save" type="submit">Save</button>
 </form>
+<form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-trigger="change" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="thread" value="t-md">
+<fieldset>
+<legend class="vh">How to post it</legend>
+<label class="opt">
+<input type="radio" name="choice" value="reply">Reply in this thread</label>
+<label class="opt">
+<input type="radio" name="choice" value="separate">Post separately</label>
+<label class="opt">
+<input type="radio" name="choice" value="react">
+<input type="hidden" name="comment" value="t-md-c1">Thumbs-up mallory instead</label>
+</fieldset>
+<button class="btn save" type="submit">Save</button>
+</form>
+</div>
+</li>
+</ol>
+</div>
+</div>
+<div class="acts">
+<form class="decide" method="post" action="/drafts/2/status" hx-post="/drafts/2/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<button class="btn primary accept" name="status" value="accepted" title="As a comment of its own, not in the existing thread.">Post separately<span class="k">y</span>
+</button>
+<button class="btn editbtn" type="button" data-edit-draft>Edit<span class="k">e</span>
+</button>
+<button class="btn reject" name="status" value="rejected">Reject<span class="k">n</span>
+</button>
+</form>
 <details class="revise">
-<summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
+<summary class="btn" title="Revise just this draft with the agent, from your note">Ask the agent to revise<span class="k">a</span>
 </summary>
 <form method="post" action="/drafts/2/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
@@ -175,4 +207,5 @@ expression: "readable(&f, card)"
 </div>
 </form>
 </details>
+</div>
 </article>

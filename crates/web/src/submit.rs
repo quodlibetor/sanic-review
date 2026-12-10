@@ -22,7 +22,6 @@ use sanic_github::{
     ApiError, CreatedReview, NewComment, NewReaction, NewReply, NewReview, PostError, ReviewEvent,
     ReviewStatus, Step, find_review_step, review_state_step,
 };
-use sanic_runner::diff::DiffIndex;
 use sanic_store::{DraftRow, OnGithub, PendingReview, PrPage, ReviewRun, SentReview, ThreadChoice};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -590,15 +589,7 @@ pub async fn preview(
         div.cols {
             div {
                 (checklist(&built, &pr, &back))
-                (readable_review(
-                    links::At {
-                        key: &pr.key,
-                        reviewed: &built.head,
-                        current: &pr.head_sha,
-                    },
-                    pr::read_diff(&app, path.run).as_ref(),
-                    &built,
-                ))
+                (readable_review(&app, &pr, path.run, &built))
             }
             div.wirecol {
                 @for (i, step) in steps.iter().enumerate() {
@@ -868,7 +859,18 @@ fn checklist(built: &Built, pr: &PrPage, back: &str) -> Markup {
 /// The review as GitHub will show it: its body, then each inline comment;
 /// then the replies in existing threads, and the thumbs-ups. Their
 /// suggestions are against the lines of the run's `diff`.
-fn readable_review(at: links::At<'_>, diff: Option<&DiffIndex>, built: &Built) -> Markup {
+fn readable_review(app: &App, pr: &PrPage, run: i64, built: &Built) -> Markup {
+    let at = links::At {
+        key: &pr.key,
+        reviewed: &built.head,
+        current: &pr.head_sha,
+    };
+    let people = threads::People {
+        pr_author: Some(&pr.author),
+        now: app.clock.now(),
+    };
+    let diff = pr::read_diff(app, run);
+    let diff = diff.as_ref();
     html! {
     @if let Some(review) = &built.review {
         @let comments = review.comments.len();
@@ -903,7 +905,7 @@ fn readable_review(at: links::At<'_>, diff: Option<&DiffIndex>, built: &Built) -
         h2.sec { "Replies in existing threads " span.dim { (built.replies.len()) } }
         @for reply in &built.replies {
             div.rv {
-                (threads::thread_box(at, diff, &reply.thread))
+                (threads::thread_box(at, people, diff, &reply.thread))
                 div.dim { "draft " (reply.draft) ", in reply:" }
                 (markdown::render(&reply.new.body, &Context::thread(diff, &reply.thread, at.reviewed)))
             }

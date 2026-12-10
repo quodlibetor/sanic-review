@@ -18,6 +18,10 @@ const REGENERATE: &str = RunKind::Regenerate.as_str();
 
 /// A tracked PR, as last polled, for its dashboard page.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the PR"
+)]
 pub struct PrPage {
     pub key: PrKey,
     pub title: String,
@@ -34,6 +38,25 @@ pub struct PrPage {
     pub profile: String,
     /// The effort you chose for its reviews; `None` follows the profile's.
     pub effort: Option<Effort>,
+    /// The head and base branch names, as last polled; `None` until the
+    /// PR's next poll after they were first stored.
+    pub head_ref: Option<String>,
+    pub base_ref: Option<String>,
+    /// How many commits it has, on the same terms.
+    pub commits: Option<u32>,
+    /// The head commit's combined checks: `SUCCESS`, `PENDING`, `FAILURE`…
+    pub checks: Option<String>,
+    /// Review is requested from you, as last polled.
+    pub review_requested: bool,
+}
+
+/// Someone's latest review of a PR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reviewer {
+    pub login: String,
+    /// GitHub's name for the state: `APPROVED`, `CHANGES_REQUESTED`,
+    /// `COMMENTED` or `DISMISSED`.
+    pub state: String,
 }
 
 /// One review run of a PR.
@@ -52,6 +75,8 @@ pub struct ReviewRun {
     /// The profile it was queued under, which says whether manual reviews
     /// hold it.
     pub profile: String,
+    /// The effort it was started at, when not its profile's.
+    pub effort: Option<Effort>,
     pub finished_at: Option<String>,
     /// For a regeneration: the review it revises, and what you asked for.
     pub source_run: Option<i64>,
@@ -306,7 +331,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT title, body, url, author, head_sha, is_draft, archived, open, profile,
-                        effort
+                        effort, head_ref, base_ref, commits, checks, review_requested
                  FROM prs WHERE repo = ?1 AND number = ?2",
                 params![key.repo.to_string(), key.number],
                 |row| {
@@ -324,10 +349,45 @@ impl Store {
                         effort: row
                             .get::<_, Option<String>>(9)?
                             .and_then(|e| e.parse().ok()),
+                        head_ref: row.get(10)?,
+                        base_ref: row.get(11)?,
+                        commits: row.get(12)?,
+                        checks: row.get(13)?,
+                        review_requested: row.get(14)?,
                     })
                 },
             )
             .optional()?)
+    }
+
+    /// Each person who has reviewed `key`, by their latest review that was
+    /// submitted, newest first. Bots, the PR's author and pending reviews
+    /// aren't counted, nor is an empty COMMENTED review, which is how a
+    /// thread reply is stored.
+    pub fn pr_reviewers(&self, key: &PrKey) -> Result<Vec<Reviewer>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT v.author, v.state FROM reviews v
+             WHERE v.repo = ?1 AND v.number = ?2 AND NOT v.by_bot AND v.state != 'PENDING'
+                   AND lower(v.author) != coalesce(
+                       (SELECT lower(p.author) FROM prs p WHERE p.repo = ?1 AND p.number = ?2), '')
+                   AND (v.state != 'COMMENTED'
+                        OR trim(v.body, ' ' || char(9, 10, 13)) != '')
+             ORDER BY v.submitted_at DESC, v.rowid DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![key.repo.to_string(), key.number], |row| {
+                Ok(Reviewer {
+                    login: row.get(0)?,
+                    state: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Newest first, so a person's first row is their latest.
+        let mut seen = HashSet::new();
+        Ok(rows
+            .into_iter()
+            .filter(|r| seen.insert(r.login.to_lowercase()))
+            .collect())
     }
 
     /// `key`'s review runs, regenerations included, most recently queued
@@ -337,7 +397,8 @@ impl Store {
             "SELECT id, status, error, suggested_verdict, head_sha, queued_at, finished_at,
                     source_run, instruction, draft_id,
                     (SELECT run_id FROM drafts WHERE drafts.id = runs.draft_id),
-                    in_progress_comments, no_update, started_at, profile, procedure_check
+                    in_progress_comments, no_update, started_at, profile, procedure_check,
+                    effort
              FROM runs
              WHERE repo = ?1 AND number = ?2 AND kind IN (?3, ?4)
              ORDER BY queued_at DESC, id DESC",
@@ -366,6 +427,9 @@ impl Store {
                         procedure_check: row
                             .get::<_, Option<String>>(15)?
                             .and_then(|json| serde_json::from_str(&json).ok()),
+                        effort: row
+                            .get::<_, Option<String>>(16)?
+                            .and_then(|e| e.parse().ok()),
                     })
                 },
             )?
@@ -816,6 +880,9 @@ mod tests {
             requested_teams: vec![],
             request_events: vec![],
             asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
             reviews: vec![],
             threads: vec![],
             files: None,

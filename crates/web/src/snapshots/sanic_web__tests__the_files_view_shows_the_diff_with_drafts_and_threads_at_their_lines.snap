@@ -2,12 +2,64 @@
 source: crates/web/src/tests.rs
 expression: "readable(&f, view)"
 ---
-<nav class="views" id="views">
-<a href="/pr/org/repo/7?view=drafts" data-view="drafts">Drafts</a>
-<a class="cur" href="/pr/org/repo/7?view=files" data-view="files">Files changed <span class="cnt">1</span>
+<nav class="views" id="views" role="tablist">
+<a href="/pr/org/repo/7?view=drafts" data-view="drafts" role="tab" aria-selected="false">Review <span class="cnt">3</span>
 </a>
+<a class="cur" href="/pr/org/repo/7?view=files" data-view="files" role="tab" aria-selected="true">Files changed <span class="cnt">1</span>
+</a>
+<span aria-hidden="true">
 <span class="k">f</span>
+</span>
 </nav>
+<form class="yourreview compact" id="review-bar" method="post" action="/pr/org/repo/7/runs/1/preview">
+<input type="hidden" name="csrf" value="<token>">
+<div class="decided">
+<span>
+<b>
+<span data-prog="decided">0</span> of <span data-prog="total">3</span>
+</b> decided</span>
+<span class="dim">
+<span data-prog="left">3</span> left</span>
+</div>
+<span class="tally">
+<b data-count="pending">3</b> pending · <b class="ok" data-count="accepted">0</b> accepted · <b data-count="rejected">0</b> rejected</span>
+<button class="btn" id="accept-all" type="submit" form="accept-all-form" title="Accept every pending draft; nothing is posted until you submit. Undo follows.">Accept all (<span data-accept-count>3</span>)<span class="k">Y</span>
+</button>
+<fieldset class="verdict">
+<legend class="vh">Review verdict</legend>
+<label class="vcard">
+<input type="radio" name="event" value="COMMENT">
+<span>
+<b>Comment</b>
+</span>
+</label>
+<label class="vcard">
+<input type="radio" name="event" value="APPROVE">
+<span>
+<b>Approve</b>
+</span>
+</label>
+<label class="vcard">
+<input type="radio" name="event" value="REQUEST_CHANGES" checked>
+<span>
+<b>Request changes</b> <span class="sugg" title="The agent's suggestion.">Agent suggests</span>
+</span>
+</label>
+</fieldset>
+<button class="btn primary" id="preview" type="submit">Preview and submit<span class="k">p</span>
+</button>
+</form>
+<form id="accept-all-form" method="post" action="/pr/org/repo/7/runs/1/accept-all" hidden hx-post="/pr/org/repo/7/runs/1/accept-all" hx-target="main" hx-select="main" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="view" value="files">
+<input type="hidden" name="layout" value="unified">
+</form>
+<div class="strip" id="strip">
+<span class="threads" id="existing" title="Each is shown beside the drafts it overlaps.">
+<span class="lead">💬 </span>
+<b>6</b> existing review threads · <b class="hot">2</b> overlap your drafts · 1 resolved · <a class="threads-rest" href="#threads">4 threads don't overlap a draft</a>
+</span>
+</div>
 <section class="files" id="drafts" data-layout="unified" data-viewed="org/repo#7@head7">
 <div class="fv-head">
 <span>The diff this run reviewed, at <code>head7</code>
@@ -23,16 +75,10 @@ expression: "readable(&f, view)"
 <div class="fv-top">
 <article class="draft dc pending summary" id="draft-1">
 <div class="h">
-<span class="anc">Summary</span>
-<span class="tag-sum">the review body</span>
+<span class="anc">Review body</span>
+<span class="tag-sum">from you, as the top of the review</span>
 <span class="sp">
-<form class="decide" method="post" action="/drafts/1/status" hx-post="/drafts/1/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<button class="btn" name="status" value="accepted">Accept<span class="k">y</span>
-</button>
-<button class="btn" name="status" value="rejected">Reject<span class="k">n</span>
-</button>
-</form>
+<span class="stag st pending held">Pending</span>
 </span>
 </div>
 <div class="body" data-edit title="click or e to edit">
@@ -45,8 +91,18 @@ expression: "readable(&f, view)"
 <textarea name="body" rows="4">Mostly fine.</textarea>
 <button class="btn save" type="submit">Save</button>
 </form>
+<div class="acts">
+<form class="decide" method="post" action="/drafts/1/status" hx-post="/drafts/1/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<button class="btn primary accept" name="status" value="accepted">Accept<span class="k">y</span>
+</button>
+<button class="btn editbtn" type="button" data-edit-draft>Edit<span class="k">e</span>
+</button>
+<button class="btn reject" name="status" value="rejected">Reject<span class="k">n</span>
+</button>
+</form>
 <details class="revise">
-<summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
+<summary class="btn" title="Revise just this draft with the agent, from your note">Ask the agent to revise<span class="k">a</span>
 </summary>
 <form method="post" action="/drafts/1/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
@@ -58,21 +114,20 @@ expression: "readable(&f, view)"
 </div>
 </form>
 </details>
+</div>
 </article>
 <article class="draft dc pending" id="draft-3">
 <div class="h">
+<svg class="fileicon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3">
+</path>
+</svg>
 <a class="anc" href="https://github.com/org/repo/blob/head7/src/gone.rs?plain=1#L40" title="On GitHub, at the reviewed commit">src/gone.rs:40</a>
-<span class="sev major">major</span>
-<span class="dim conf">high conf.</span>
 <span class="tag-body" title="Not on a line of the diff, so GitHub won't take it inline. If you accept it, it's posted in the review body.">not in the diff → goes in the body</span>
 <span class="sp">
-<form class="decide" method="post" action="/drafts/3/status" hx-post="/drafts/3/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<button class="btn" name="status" value="accepted">Accept<span class="k">y</span>
-</button>
-<button class="btn" name="status" value="rejected">Reject<span class="k">n</span>
-</button>
-</form>
+<span class="stag sev major fail">major</span>
+<span class="stag quiet conf">high confidence</span>
+<span class="stag st pending held">Pending</span>
 </span>
 </div>
 <div class="body" data-edit title="click or e to edit">
@@ -85,8 +140,18 @@ expression: "readable(&f, view)"
 <textarea name="body" rows="4">This file isn't in the diff.</textarea>
 <button class="btn save" type="submit">Save</button>
 </form>
+<div class="acts">
+<form class="decide" method="post" action="/drafts/3/status" hx-post="/drafts/3/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<button class="btn primary accept" name="status" value="accepted">Accept<span class="k">y</span>
+</button>
+<button class="btn editbtn" type="button" data-edit-draft>Edit<span class="k">e</span>
+</button>
+<button class="btn reject" name="status" value="rejected">Reject<span class="k">n</span>
+</button>
+</form>
 <details class="revise">
-<summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
+<summary class="btn" title="Revise just this draft with the agent, from your note">Ask the agent to revise<span class="k">a</span>
 </summary>
 <form method="post" action="/drafts/3/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
@@ -98,6 +163,7 @@ expression: "readable(&f, view)"
 </div>
 </form>
 </details>
+</div>
 </article>
 </div>
 <div class="fv-body">
@@ -105,13 +171,17 @@ expression: "readable(&f, view)"
 <summary>Files <span class="dim">1</span>
 </summary>
 <ul>
+<li class="dir">src</li>
 <li>
 <a href="#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759" title="src/lib.rs">
-<span class="nm">
-<span class="dim">src/</span>lib.rs</span>
+<span class="nm">lib.rs</span>
+<svg class="vtick" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3.5 8.5l3 3 6-7">
+</path>
+</svg>
 <span class="marks">
-<span class="cnt" title="Drafts on this file">1</span>
-<span class="th" title="Existing threads on this file">💬4</span>
+<span class="stag held cnt" role="img" title="1 draft" aria-label="1 draft">1</span>
+<span class="stag run th" role="img" title="4 existing threads" aria-label="4 existing threads">4</span>
 <span class="stats">
 <span class="a">+2</span> <span class="d">−1</span>
 </span>
@@ -119,16 +189,29 @@ expression: "readable(&f, view)"
 </a>
 </li>
 </ul>
+<div class="legend">
+<span>
+<span class="stag held">N</span> your drafts</span>
+<span>
+<span class="stag run">N</span> existing threads</span>
+</div>
 </details>
 <div class="fv-files">
 <div class="file" id="diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759" data-path="src/lib.rs">
 <div class="fh">
-<button class="fold" type="button" title="Fold or unfold this file" aria-expanded="true">▾</button>
+<button class="fold" type="button" title="Fold or unfold this file" aria-expanded="true">
+<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 6l4 4 4-4">
+</path>
+</svg>
+</button>
 <span class="fp">src/lib.rs</span>
 <span class="stats">
 <span class="a">+2</span> <span class="d">−1</span>
 </span>
-<a class="gh" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759" title="This file on GitHub">on GitHub ↗</a>
+<span class="sp">
+</span>
+<a class="gh" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759" title="This file on GitHub">View on GitHub</a>
 <label class="viewed" title="Viewed: fold it, here and next time">
 <input type="checkbox"> Viewed</label>
 </div>
@@ -209,20 +292,35 @@ expression: "readable(&f, view)"
 <span class="dim">2 comments</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t1">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-5" aria-hidden="true">ME</span>
+<div class="cmb">
+<div class="cmh">
 <b>me</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>hm</p>
 </div>
+</div>
 </li>
-<li>
+<li class="cm">
+<span class="av av-5" aria-hidden="true">AL</span>
+<div class="cmb">
+<div class="cmh">
 <b>alice</b>
+<span class="stag quiet" title="Opened the PR">Author</span>
+<span class="dim">replied</span>
+<time>
+</div>
 <div class="md">
 <p>hm</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 </div>
 </td>
 </tr>
@@ -250,14 +348,21 @@ expression: "readable(&f, view)"
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-resolved">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-2" aria-hidden="true">CA</span>
+<div class="cmb">
+<div class="cmh">
 <b>carol</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>Name it?</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 </div>
 <div class="thread">
 <div class="th">
@@ -266,29 +371,34 @@ expression: "readable(&f, view)"
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-outdated">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-1" aria-hidden="true">DA</span>
+<div class="cmb">
+<div class="cmh">
 <b>dave</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>Why 2?</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 </div>
 <article class="draft dc pending" id="draft-2">
 <div class="h">
+<svg class="fileicon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3">
+</path>
+</svg>
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit">src/lib.rs:3</a>
-<span class="sev major">major</span>
-<span class="dim conf">high conf.</span>
 <a class="tag-overlap" href="#draft-2-threads" title="An existing review thread is on these lines.">overlaps an existing thread</a>
 <span class="sp">
-<form class="decide" method="post" action="/drafts/2/status" hx-post="/drafts/2/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<button class="btn" name="status" value="accepted" title="As a comment of its own, not in the existing thread.">Post separately<span class="k">y</span>
-</button>
-<button class="btn" name="status" value="rejected">Reject<span class="k">n</span>
-</button>
-</form>
+<span class="stag sev major fail">major</span>
+<span class="stag quiet conf">high confidence</span>
+<span class="stag st pending held">Pending</span>
 </span>
 </div>
 <table class="diff">
@@ -355,50 +465,59 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <div class="dim">Already said on these lines:</div>
 <div class="thread">
 <div class="th">
-<a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3-R4" title="On GitHub, at the reviewed commit">src/lib.rs:3-4</a>
-<span class="dim">1 comment</span>
-<a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-range">on GitHub ↗</a>
-</div>
-<ul class="said">
-<li>
-<b>bob</b>
-<div class="md">
-<p>Is <code>m</code> used anywhere?</p>
-<p>It looks dead.</p>
-</div>
-</li>
-</ul>
-<form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
-<input type="hidden" name="csrf" value="<token>">
-<input type="hidden" name="thread" value="t-range">
-<input type="hidden" name="comment" value="t-range-c1">
-<button class="btn" name="choice" value="react" title="Post a 👍 on that comment, and not the draft's text">👍 instead</button>
-<button class="btn" name="choice" value="reply" title="Post the draft as a reply in this thread">Reply here instead</button>
-</form>
-</div>
-<div class="thread">
-<div class="th">
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit">src/lib.rs:3</a>
 <span class="chip dim">outdated</span>
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-outdated">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-1" aria-hidden="true">DA</span>
+<div class="cmb">
+<div class="cmh">
 <b>dave</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>Why 2?</p>
 </div>
+</div>
 </li>
-</ul>
-<form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+</ol>
+<form class="choose-here" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="thread" value="t-outdated">
-<input type="hidden" name="comment" value="t-outdated-c1">
-<button class="btn" name="choice" value="react" title="Post a 👍 on that comment, and not the draft's text">👍 instead</button>
-<button class="btn" name="choice" value="reply" title="Post the draft as a reply in this thread">Reply here instead</button>
+<button class="btn" name="choice" value="reply" title="Post the draft as a reply in this thread">Reply in this thread instead</button>
 </form>
 </div>
+<div class="thread">
+<div class="th">
+<a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3-R4" title="On GitHub, at the reviewed commit">src/lib.rs:3-4</a>
+<span class="dim">1 comment</span>
+<a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-range">on GitHub ↗</a>
+</div>
+<ol class="tl">
+<li class="cm">
+<span class="av av-2" aria-hidden="true">BO</span>
+<div class="cmb">
+<div class="cmh">
+<b>bob</b>
+<span class="dim">commented</span>
+<time>
+</div>
+<div class="md">
+<p>Is <code>m</code> used anywhere?</p>
+<p>It looks dead.</p>
+</div>
+</div>
+</li>
+<li class="cm draft-reply">
+<span class="av av-5" aria-hidden="true">ME</span>
+<div class="cmb">
+<div class="cmh">
+<b>you</b>
+<span class="stag held">Draft reply</span>
 </div>
 <div class="body" data-edit title="click or e to edit">
 <div class="md">
@@ -410,8 +529,38 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <textarea name="body" rows="4">Why `m`?</textarea>
 <button class="btn save" type="submit">Save</button>
 </form>
+<form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-trigger="change" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="thread" value="t-range">
+<fieldset>
+<legend class="vh">How to post it</legend>
+<label class="opt">
+<input type="radio" name="choice" value="reply">Reply in this thread</label>
+<label class="opt">
+<input type="radio" name="choice" value="separate">Post separately</label>
+<label class="opt">
+<input type="radio" name="choice" value="react">
+<input type="hidden" name="comment" value="t-range-c1">Thumbs-up bob instead</label>
+</fieldset>
+<button class="btn save" type="submit">Save</button>
+</form>
+</div>
+</li>
+</ol>
+</div>
+</div>
+<div class="acts">
+<form class="decide" method="post" action="/drafts/2/status" hx-post="/drafts/2/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
+<input type="hidden" name="csrf" value="<token>">
+<button class="btn primary accept" name="status" value="accepted" title="As a comment of its own, not in the existing thread.">Post separately<span class="k">y</span>
+</button>
+<button class="btn editbtn" type="button" data-edit-draft>Edit<span class="k">e</span>
+</button>
+<button class="btn reject" name="status" value="rejected">Reject<span class="k">n</span>
+</button>
+</form>
 <details class="revise">
-<summary class="btn" title="Revise just this draft with the agent, from your note">Revise…<span class="k">a</span>
+<summary class="btn" title="Revise just this draft with the agent, from your note">Ask the agent to revise<span class="k">a</span>
 </summary>
 <form method="post" action="/drafts/2/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
@@ -423,6 +572,7 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 </div>
 </form>
 </details>
+</div>
 </article>
 </td>
 </tr>
@@ -461,15 +611,22 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-range">on GitHub ↗</a>
 </div>
-<ul class="said">
-<li>
+<ol class="tl">
+<li class="cm">
+<span class="av av-2" aria-hidden="true">BO</span>
+<div class="cmb">
+<div class="cmh">
 <b>bob</b>
+<span class="dim">commented</span>
+<time>
+</div>
 <div class="md">
 <p>Is <code>m</code> used anywhere?</p>
 <p>It looks dead.</p>
 </div>
+</div>
 </li>
-</ul>
+</ol>
 </div>
 </td>
 </tr>

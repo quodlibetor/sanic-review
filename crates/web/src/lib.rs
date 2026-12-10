@@ -31,6 +31,7 @@ mod review_any;
 mod review_now;
 mod run_files;
 mod settings;
+mod status;
 mod strip;
 mod submit;
 #[cfg(test)]

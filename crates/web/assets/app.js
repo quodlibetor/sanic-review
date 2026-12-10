@@ -444,7 +444,23 @@
     opener = null;
   }
 
+  // Wide windows lay the facets out as open sections in a column; only
+  // the recency window's chip, and narrow windows' facets, are dropdowns.
+  const wide = window.matchMedia("(width > 1000px)");
+  const dropdown = () => (wide.matches ? "details#fwindow" : "details.fdd, details#fwindow");
+
   function onKey(e) {
+    // Esc closes an open dropdown and gives its button the focus; a click
+    // blurs the button, so with focus elsewhere it closes the open one.
+    if (e.key === "Escape" && e.target instanceof Element) {
+      const dd = e.target.closest(dropdown()) || (typing(e.target) ? null : document.querySelector(":is(" + dropdown() + ")[open]"));
+      if (dd && dd.open) {
+        e.preventDefault();
+        dd.open = false;
+        dd.querySelector("summary").focus();
+        return;
+      }
+    }
     // Keys typed into a box act on nothing, so they needn't settle: the
     // Agent card's box, focused as it opens, keeps its first letters.
     if (typing(e.target)) {
@@ -584,7 +600,7 @@
         break;
       }
       case "a": {
-        // Opens the selected draft's Revise box, ready for your note.
+        // Opens the selected draft's Ask the agent to revise box, ready for your note.
         const row = page === "pr" && currentRow();
         const revise = row && row.querySelector("details.revise");
         if (!revise) {
@@ -697,7 +713,6 @@
         if (page === "index") {
           const box = document.getElementById("fq");
           if (!box) return;
-          document.getElementById("filter-fold").open = true;
           box.focus();
           box.select();
           break;
@@ -743,6 +758,8 @@
   function editDraft(card) {
     const box = card.querySelector(".edit textarea");
     if (!box) return false;
+    // An accepted draft collapsed to one line opens before it's edited.
+    card.classList.add("expanded");
     const body = card.querySelector(".body");
     box.dataset.minHeight = body ? body.offsetHeight : 0;
     card.classList.add("editing");
@@ -771,7 +788,25 @@
     const body = e.target.closest(".dc .body[data-edit]");
     // Links, folds and images in its Markdown are for reading it.
     if (body && !e.target.closest(".md a, .md summary, .md .md-img, .md img")) editDraft(body.closest(".dc"));
+    // The footer's Edit button, as the e key.
+    const edit = e.target.closest("[data-edit-draft]");
+    if (edit) editDraft(edit.closest(".dc"));
+    // An accepted draft's one line, in the files view, opens to the card.
+    const expand = e.target.closest("[data-expand-draft]");
+    if (expand) expand.closest(".dc").classList.add("expanded");
   });
+
+  // Picking a comment to 👍 picks the 👍, before the form is sent on the
+  // change, so it doesn't send whichever way was picked before.
+  document.addEventListener(
+    "change",
+    function (e) {
+      if (!e.target.matches(".dc form.choose select")) return;
+      const react = e.target.form.querySelector('input[name="choice"][value="react"]');
+      if (react) react.checked = true;
+    },
+    true
+  );
 
   // An image in Markdown loads only when you ask: its placeholder has
   // where it's from, and becomes the image on a click, or Enter.
@@ -1070,12 +1105,47 @@
     "toggle",
     function (e) {
       const group = e.target;
-      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.grp[id], details.fmore[id]")) return;
+      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.grp[id], details.fmore[id], details.fdd[id], details#fwindow")) return;
+      if (wide.matches && group.matches("details.fdd")) return;
       if (group.open) unfolded.add(group.id);
       else unfolded.delete(group.id);
     },
     true
   );
+  // The facet sections on a wide window start open, and the refresh brings
+  // them back closed; the ones you folded, by id, stay folded.
+  const folded = new Set();
+  const sections = () => document.querySelectorAll("details.fdd[id]");
+  function openSections() {
+    if (!wide.matches) return;
+    sections().forEach(function (section) {
+      if (!folded.has(section.id)) section.open = true;
+    });
+  }
+  // A click on the heading folds or unfolds it, as the script's own opening
+  // and closing don't.
+  document.addEventListener("click", function (e) {
+    const heading = e.target.closest && e.target.closest("details.fdd[id] > summary");
+    if (!heading || !wide.matches) return;
+    const section = heading.parentElement;
+    if (section.open) folded.add(section.id);
+    else folded.delete(section.id);
+  });
+  // Narrow windows start with every dropdown closed. Headless Chrome
+  // reports a brief narrow window while it captures a tall screenshot, so
+  // the match is read again before they close.
+  wide.addEventListener("change", function () {
+    if (wide.matches) openSections();
+    else
+      setTimeout(function () {
+        if (wide.matches) return;
+        sections().forEach(function (section) {
+          section.open = false;
+          unfolded.delete(section.id);
+        });
+      }, 100);
+  });
+  openSections();
   // A popover v, d or Tab opened, by its id, so the refresh can open it
   // again on the row that comes back.
   let reopen = null;
@@ -1123,12 +1193,13 @@
     });
   }
   document.body.addEventListener("htmx:afterSwap", function (e) {
+    openSections();
     unfolded.forEach(function (id) {
       const group = document.getElementById(id);
-      if (group) group.open = true;
+      if (group && !(wide.matches && group.matches("details.fdd"))) group.open = true;
     });
     let was = refocus && document.getElementById(refocus);
-    // An unticked pick for the other tab comes back hidden; stay in the sidebar.
+    // An unticked pick for the other tab comes back hidden; stay in the toolbar.
     if (was && was.closest("#facets") && !was.getClientRects().length) was = document.getElementById("fq");
     if (was && was !== document.activeElement) was.focus({ preventScroll: true });
     refocus = null;
@@ -1299,7 +1370,7 @@
   }
   if (page === "index" && !window.location.search && restoreFilter()) return;
   recall();
-  // The sidebar, its clear links and the refresh all put the filter in
+  // The toolbar, its clear links and the refresh all put the filter in
   // the URL this way, as the server spells it. The panes aren't swapped
   // in yet.
   if (page === "index") {
@@ -1405,7 +1476,7 @@
   setupFiles();
   document.body.addEventListener("htmx:afterSettle", setupFiles);
 
-  // A click in the filter's sidebar sends it and leaves the keys with the
+  // A click in the filter's toolbar sends it and leaves the keys with the
   // lists: nothing there keeps focus but the text box. A key's click, such
   // as Space on a box you tabbed to, has no detail, and keeps it.
   const filterForm = document.getElementById("filter");
@@ -1418,18 +1489,26 @@
       });
     });
   }
-  // Clearing the filter in place keeps the selection, as ticking does.
+  // Clearing the filter in place keeps the selection, as ticking does. A
+  // chip's × or the All segment clears just its facet's picks, or the words.
   document.addEventListener("click", function (e) {
     const clear = e.target.closest("a.fclear");
     if (!clear || !filterForm || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
-    filterForm.querySelectorAll("input[type=checkbox]").forEach(function (box) {
-      box.checked = false;
-    });
+    const facet = clear.dataset.facet;
+    const words = !facet || facet === "q";
+    if (!facet || facet !== "q") {
+      const boxes = facet
+        ? filterForm.querySelectorAll('input[type=checkbox][name="' + facet + '"]')
+        : filterForm.querySelectorAll("input[type=checkbox]");
+      boxes.forEach(function (box) {
+        box.checked = false;
+      });
+    }
     // Words are emptied as typing would, so htmx's `changed` knows the box
     // is empty and the same words typed again are sent.
     const box = document.getElementById("fq");
-    if (box.value) {
+    if (words && box.value) {
       box.value = "";
       htmx.trigger(box, "input");
     } else {
@@ -1444,34 +1523,39 @@
     if (!toggle || !filterForm || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
     const tick = toggle.dataset.tick === "true";
-    toggle.closest("fieldset").querySelectorAll("input[type=checkbox]").forEach(function (box) {
+    toggle.closest(".fdd-panel").querySelectorAll("input[type=checkbox]").forEach(function (box) {
       box.checked = tick;
     });
     htmx.trigger(filterForm, "change");
   });
 
-  // The filter's sidebar: on a narrow window it starts folded, over the
-  // lists; on a wide one it stays open.
-  const fold = document.getElementById("filter-fold");
-  if (fold) {
-    const narrow = window.matchMedia("(max-width: 1000px)");
-    if (narrow.matches) fold.open = false;
-    // Widened past it, the sidebar opens again, since there its summary
-    // no longer toggles it; narrowed past it, it folds, as it starts,
-    // unless focus is in it: folding would drop focus to the page, and
-    // the next letter typed would be a key to the lists.
-    narrow.addEventListener("change", function () {
-      if (!narrow.matches) fold.open = true;
-      else if (!fold.contains(document.activeElement)) fold.open = false;
+  // One dropdown or the window chip is open at a time; a click outside it
+  // closes it.
+  document.addEventListener(
+    "toggle",
+    function (e) {
+      const opened = e.target;
+      if (!(opened instanceof HTMLDetailsElement) || !opened.open || !opened.matches(dropdown())) return;
+      document.querySelectorAll(dropdown()).forEach(function (other) {
+        if (other !== opened) other.open = false;
+      });
+    },
+    true
+  );
+  document.addEventListener("click", function (e) {
+    document.querySelectorAll(dropdown()).forEach(function (dd) {
+      if (dd.open && !dd.contains(e.target)) dd.open = false;
     });
-    fold.querySelector("summary").addEventListener("click", function (e) {
-      if (!narrow.matches) e.preventDefault();
-    });
-  }
+  });
 
   function retally() {
     document.querySelectorAll("#review-bar [data-count]").forEach(function (b) {
       b.textContent = document.querySelectorAll("#drafts .draft." + b.dataset.count).length;
+    });
+    document.querySelectorAll("#drafts [data-ccount]").forEach(function (b) {
+      b.textContent = document.querySelectorAll(
+        "#drafts .draft:not(.summary)." + b.dataset.ccount,
+      ).length;
     });
     // Accept all leaves a draft the agent flags obsolete, so the count does.
     const all = document.getElementById("accept-all");
@@ -1482,7 +1566,51 @@
       all.querySelector("[data-accept-count]").textContent = n;
       all.hidden = n === 0;
     }
+    // How far through the drafts you are: decided is all but the pending.
+    const bar = document.getElementById("review-bar");
+    if (!bar) return;
+    const count = function (status) {
+      return document.querySelectorAll("#drafts .draft." + status).length;
+    };
+    const total = document.querySelectorAll("#drafts .draft").length;
+    const pending = count("pending");
+    const accepted = count("accepted");
+    const rejected = count("rejected");
+    const dismissed = count("dismissed");
+    const shown = { decided: total - pending, total: total, left: pending };
+    bar.querySelectorAll("[data-prog]").forEach(function (el) {
+      el.textContent = shown[el.dataset.prog];
+    });
+    const progress = bar.querySelector(".progress");
+    if (!progress) return;
+    const pct = function (n) {
+      return total ? (n * 100) / total : 0;
+    };
+    const good = pct(accepted + count("posted"));
+    const acc = progress.querySelector("rect.acc");
+    const rej = progress.querySelector("rect.rej");
+    if (acc) acc.setAttribute("width", good.toFixed(2) + "%");
+    if (rej) {
+      rej.setAttribute("x", good.toFixed(2) + "%");
+      rej.setAttribute("width", pct(rejected + dismissed).toFixed(2) + "%");
+    }
+    progress.setAttribute(
+      "aria-label",
+      accepted + " accepted, " + rejected + " rejected, " + pending + " pending" +
+        (dismissed ? ", " + dismissed + " dismissed" : ""),
+    );
   }
+
+  // The run list folds under the header; the sidebar's link to it, or a
+  // page opened at #runs, opens it.
+  function openRuns() {
+    const runs = page === "pr" && document.getElementById("runs");
+    if (runs && "open" in runs) runs.open = true;
+  }
+  if (window.location.hash === "#runs") openRuns();
+  document.addEventListener("click", function (e) {
+    if (e.target.closest("a[href='#runs']")) openRuns();
+  });
 
   // A run's output, followed live: stay at the bottom while you were
   // there, and leave the view alone once you've scrolled up to read.

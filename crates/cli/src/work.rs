@@ -630,11 +630,15 @@ impl Worker {
                 resume,
                 moved,
                 check,
-            })) => self
-                .store()
-                .finish_resumed(run.id, &result, &resume, &basis, &moved)
-                .inspect(|()| log_result(&result))
-                .and_then(|()| self.record_check(run, check.as_ref())),
+            })) => {
+                let stored = self
+                    .store()
+                    .finish_resumed(run.id, &result, &resume, &basis, &moved);
+                if stored.is_ok() {
+                    log_result(&result);
+                }
+                stored.and_then(|()| self.record_check(run, check.as_ref()))
+            }
             Ok(Some(Reviewed::NoUpdate {
                 result,
                 carried,
@@ -1197,6 +1201,9 @@ mod tests {
             requested_teams: vec![],
             request_events: vec![],
             asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
             reviews: vec![],
             threads: vec![],
             files: None,
@@ -1420,6 +1427,9 @@ mod tests {
             requested_teams: vec![],
             request_events: vec![],
             asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
             reviews: vec![],
             threads: vec![],
             files: None,
@@ -1537,6 +1547,9 @@ mod tests {
             requested_teams: vec![],
             request_events: vec![],
             asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
             reviews: vec![],
             threads: vec![],
             files: None,
@@ -1601,7 +1614,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_push_review_resumes_the_last_reviews_session() {
-        let pushed = review_a_push(Some(&nothing_new())).await;
+        let pushed = review_a_push(Some(&nothing_new()), "").await;
         let store = pushed.store.lock().unwrap();
         let record = store.run(pushed.run).unwrap().unwrap();
         assert_eq!(record.status, "succeeded");
@@ -1640,7 +1653,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_push_review_whose_session_is_gone_reviews_afresh() {
-        let pushed = review_a_push(None).await;
+        let pushed = review_a_push(None, "").await;
         let store = pushed.store.lock().unwrap();
         assert_eq!(store.run(pushed.run).unwrap().unwrap().status, "succeeded");
         // A fresh review's `none` is a review, with its summary to post.
@@ -1679,12 +1692,13 @@ mod tests {
 
     /// Reviews the first head, with session `sess-0`, then a push of the
     /// second, answered `none` with no comments, by a fake `claude` that
-    /// says the session is gone when `gone`.
+    /// says the session is gone when `resumed` is `None`. `profile` is
+    /// more TOML for `[profile.p]`.
     #[allow(
         clippy::too_many_lines,
         reason = "a full PR snapshot literal, then the scenario"
     )]
-    async fn review_a_push(resumed: Option<&serde_json::Value>) -> Pushed {
+    async fn review_a_push(resumed: Option<&serde_json::Value>, profile: &str) -> Pushed {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, second) = pushed_twice(&dir.path().join("github"));
         let fake = dir.path().join("fake");
@@ -1692,7 +1706,7 @@ mod tests {
         let config = Config::parse(
             &format!(
                 "[github]\ngit_url = \"{}\"\n[runner]\nclaude = \"{}\"\n\
-                 [profile.p]\nrepos = [{{ github = \"org\" }}]\n",
+                 [profile.p]\nrepos = [{{ github = \"org\" }}]\n{profile}",
                 dir.path().join("github").display(),
                 script.display()
             ),
@@ -1717,6 +1731,9 @@ mod tests {
             requested_teams: vec![],
             request_events: vec![],
             asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
             reviews: vec![],
             threads: vec![],
             files: None,
@@ -1827,7 +1844,7 @@ mod tests {
             "summary": "Only a rebase.", "suggested_verdict": "none", "comments": [],
             "dismiss": [{ "id": 1, "reason": "The concern it describes was resolved." }]
         });
-        let pushed = review_a_push(Some(&answer)).await;
+        let pushed = review_a_push(Some(&answer), "").await;
         let store = pushed.store.lock().unwrap();
         let drafts = store.draft_rows(pushed.run).unwrap();
         let states: Vec<(&str, &str, Option<&str>)> = drafts
@@ -1851,6 +1868,62 @@ mod tests {
         assert!(sent.contains("list it in `dismiss`"), "{sent}");
     }
 
+    /// A resumed review of a profile with a procedure check records the
+    /// check. Run on its own thread and runtime, so a store deadlock fails
+    /// the test instead of hanging the process.
+    #[test]
+    fn a_resumed_review_with_a_procedure_check_is_recorded() {
+        let answer = serde_json::json!({
+            "summary": "One nit.", "suggested_verdict": "comment",
+            "comments": [{ "path": "lib.rs", "line": 1, "side": "RIGHT", "body": "A new nit.",
+                           "severity": "nit", "confidence": "high" }],
+            "run_report": [{ "skill": "code-review", "status": "failed", "reason": "no diff" }]
+        });
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            let seen = runtime.block_on(async {
+                let pushed = review_a_push(
+                    Some(&answer),
+                    "tools = [\"Read\", \"Grep\", \"Glob\", \"Skill\"]\n\
+                     finders = [\"code-review\"]\n",
+                )
+                .await;
+                let store = pushed.store.lock().unwrap();
+                let status = store.run(pushed.run).unwrap().unwrap().status;
+                let bodies: Vec<String> = store
+                    .drafts(pushed.run)
+                    .unwrap()
+                    .into_iter()
+                    .map(|d| d.body)
+                    .collect();
+                let runs = store.review_runs(&queued(0).request.key).unwrap();
+                let check = runs
+                    .iter()
+                    .find(|r| r.id == pushed.run)
+                    .and_then(|r| r.procedure_check.clone());
+                let args = std::fs::read_to_string(pushed.fake.join("args")).unwrap();
+                (status, bodies, check, args)
+            });
+            // Left to leak with the runtime if the scenario never got here.
+            let _ = done.send(seen);
+        });
+        let (status, bodies, check, args) = result
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the review didn't finish: the store lock deadlocked");
+        assert_eq!(status, "succeeded");
+        assert_eq!(bodies, ["One nit.", "A new nit."]);
+        assert!(args.contains("--resume\nsess-0"), "{args}");
+        let check = check.expect("the procedure check wasn't recorded");
+        assert_eq!(check.attempts, 1);
+        assert_eq!(check.misses, ["`code-review` failed: no diff"]);
+        assert_eq!(check.report.len(), 1);
+    }
+
     /// A resumed review's answer when nothing changed.
     fn nothing_new() -> serde_json::Value {
         serde_json::json!({ "summary": "fine", "suggested_verdict": "none", "comments": [] })
@@ -1870,7 +1943,7 @@ mod tests {
             })
         };
         // The source's drafts are 1 and 2, the comment accepted.
-        let pushed = review_a_push(Some(&reissued(2))).await;
+        let pushed = review_a_push(Some(&reissued(2)), "").await;
         let store = pushed.store.lock().unwrap();
         assert_eq!(pushed.source_comment, 2);
         let drafts = store.drafts(pushed.run).unwrap();
@@ -1970,6 +2043,9 @@ mod tests {
             requested_teams: vec![],
             request_events: vec![],
             asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
             reviews: vec![],
             threads: vec![],
             files: None,
