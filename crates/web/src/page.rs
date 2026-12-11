@@ -61,6 +61,10 @@ const KEYS: &[(&str, &str)] = &[
         "on the index: fold or unfold the selected PR's group; with none selected, unfold the one you folded",
     ),
     ("Q", "the run queue: what's running and what's next"),
+    (
+        "l",
+        "on the index: the Groups strip; j/k move, Enter opens, Esc goes back",
+    ),
     ("R", "on a group page: Review all left (always asks first)"),
     ("K/J", "in the queue: move the selected queued run up, down"),
     ("c", "in the queue: cancel the selected run (asks first)"),

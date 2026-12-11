@@ -1,5 +1,6 @@
 ---
 source: crates/web/src/tests.rs
+assertion_line: 10822
 expression: "readable(&f, &shown)"
 ---
 <!DOCTYPE html>
@@ -20,7 +21,8 @@ expression: "readable(&f, &shown)"
 <body data-page="label" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}">
 <header class="topbar">
 <a class="home" href="/">sanic-review</a>
-<span class="crumb">/ Groups</span>
+<span class="crumb">/ <a href="/labels">Groups</a>
+</span>
 <span class="crumb">/ VULN-3368</span>
 <form id="review-any" method="post" action="/review-any" data-in-place data-working="Looking up the PR…">
 <input type="hidden" name="csrf" value="<token>">
@@ -629,6 +631,12 @@ and more detail</pre>
 <kbd>Q</kbd>
 </th>
 <td>the run queue: what's running and what's next</td>
+</tr>
+<tr>
+<th>
+<kbd>l</kbd>
+</th>
+<td>on the index: the Groups strip; j/k move, Enter opens, Esc goes back</td>
 </tr>
 <tr>
 <th>

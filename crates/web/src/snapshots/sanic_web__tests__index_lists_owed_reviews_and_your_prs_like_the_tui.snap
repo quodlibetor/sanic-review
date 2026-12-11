@@ -1,5 +1,6 @@
 ---
 source: crates/web/src/tests.rs
+assertion_line: 740
 expression: "readable(&f, &page.body)"
 ---
 <!DOCTYPE html>
@@ -48,6 +49,8 @@ expression: "readable(&f, &page.body)"
 <b>0</b> queued · <b>0</b> running</a> · <b class="cnt">3</b> pending drafts <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
 </header>
 <main>
+<section id="groups" hidden>
+</section>
 <div class="tabs" id="tabs">
 <button class="tab" type="button" data-tab="owed" aria-controls="owed" aria-pressed="false">Reviews you owe <span class="dim">3</span> <span class="chip u-act">2 need you</span>
 </button>
@@ -55,7 +58,7 @@ expression: "readable(&f, &page.body)"
 </button>
 </div>
 <div class="ftoolbar">
-<form class="ftool" id="filter" method="get" action="/" role="search" aria-label="Filter the lists" hx-get="/" hx-trigger="change, submit" hx-target="#panes" hx-select="#panes" hx-select-oob="#counts,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" hx-sync="#panes:replace">
+<form class="ftool" id="filter" method="get" action="/" role="search" aria-label="Filter the lists" hx-get="/" hx-trigger="change, submit" hx-target="#panes" hx-select="#panes" hx-select-oob="#counts,#groups,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" hx-sync="#panes:replace">
 <div class="fbar">
 <div class="fseg" id="fstatus" role="group" aria-label="Status">
 <a class="fseg-all fclear on" data-facet="status" aria-current="true" href="/">All<span class="fn" data-side="all">4</span>
@@ -233,7 +236,7 @@ expression: "readable(&f, &page.body)"
 </details>
 </div>
 </div>
-<div id="panes" hx-get="/" hx-trigger="every 5s" hx-select="#panes" hx-select-oob="#counts,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" data-archived-href="/?archived=true">
+<div id="panes" hx-get="/" hx-trigger="every 5s" hx-select="#panes" hx-select-oob="#counts,#groups,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" data-archived-href="/?archived=true">
 <section class="list" id="owed">
 <h2>
 <span class="ttl">Reviews you owe <span class="dim">3</span>
@@ -503,7 +506,7 @@ and more detail</pre>
 <span class="k">k</span> move (a folded group is skipped) · <span class="k">Tab</span> other tab · <span class="k">Enter</span> open · <span class="k">r</span>
 <span class="k">x</span>
 <span class="k">i</span>
-<span class="k">c</span> act on the selected row · <span class="k">v</span> reviewers · <span class="k">d</span> details · <span class="k">X</span> archived · <span class="k">?</span> all keys</p>
+<span class="k">c</span> act on the selected row · <span class="k">v</span> reviewers · <span class="k">d</span> details · <span class="k">l</span> groups · <span class="k">X</span> archived · <span class="k">?</span> all keys</p>
 </div>
 </main>
 <div class="overlay" id="help" hidden>
@@ -569,6 +572,12 @@ and more detail</pre>
 <kbd>Q</kbd>
 </th>
 <td>the run queue: what's running and what's next</td>
+</tr>
+<tr>
+<th>
+<kbd>l</kbd>
+</th>
+<td>on the index: the Groups strip; j/k move, Enter opens, Esc goes back</td>
 </tr>
 <tr>
 <th>
