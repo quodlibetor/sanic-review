@@ -33,6 +33,7 @@ use crate::{
     page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref},
     pr_href,
     review_now::{COST, RESUME},
+    slack::{self, Block, CopyState, Line},
     status::{Shape, Tag, Tone as TagTone},
 };
 
@@ -190,6 +191,8 @@ pub async fn page(
     let content = html! {
         (header(&app, &group))
         (note_line(&app, &group, &note))
+        (summary(&group))
+        (slack_panel(&app, &group))
         (body(&app, &group))
     };
     Ok(page::layout_in(
@@ -252,6 +255,11 @@ fn header(app: &App, group: &Group) -> Markup {
                 }
             }
             div.lb-buttons {
+                // Shown by the script, so nothing dead shows without it.
+                button.btn type="button" data-slack-copy hidden {
+                    "Copy for Slack " (keycap("C"))
+                }
+                span #slack-said.dim role="status" aria-live="polite" {}
                 span #lb-left {
                     @if included.is_empty() {
                         button.btn type="button" disabled { "Review all left 0" }
@@ -478,7 +486,7 @@ pub(crate) fn counts(group: &Group) -> Counts {
 fn summary(group: &Group) -> Markup {
     let c = counts(group);
     html! {
-        div.lb-summary {
+        div #lb-summary.lb-summary {
             @for segment in &SEGMENTS {
                 @let n = (segment.count)(&c);
                 span.lb-seg.(format!("lb-{}", segment.class)).dim[n == 0] {
@@ -497,8 +505,7 @@ fn body(app: &App, group: &Group) -> Markup {
     let arranged = arrange(group.members.clone());
     html! {
         div #group hx-get=(href(id)) hx-trigger="every 5s" hx-select="#group"
-            hx-select-oob="#lb-left" hx-swap="outerHTML" {
-            (summary(group))
+            hx-select-oob="#lb-left,#lb-summary,#slack-copy" hx-swap="outerHTML" {
             @if group.members.is_empty() {
                 p.dim { "This group has no PRs." }
             }
@@ -614,6 +621,16 @@ impl Rail {
     }
 }
 
+/// Your latest stance on a member, as the reviewers GitHub lists say.
+fn my_stance(app: &App, group: &Group, member: &MemberRow) -> Option<Stance> {
+    group
+        .overview
+        .facts
+        .get(member.member.key())
+        .and_then(|facts| facts.reviewers.iter().find(|r| is_login(&r.login, &app.me)))
+        .map(|you| you.stance)
+}
+
 /// The fixed tag of a member a refresh found merged, closed or gone.
 fn closed_tag(app: &App, group: &Group, member: &MemberRow, how: ClosedAs) -> Tag {
     let word = match how {
@@ -621,12 +638,7 @@ fn closed_tag(app: &App, group: &Group, member: &MemberRow, how: ClosedAs) -> Ta
         ClosedAs::Closed => "Closed",
         ClosedAs::Gone => "Gone",
     };
-    let stance = group
-        .overview
-        .facts
-        .get(member.member.key())
-        .and_then(|facts| facts.reviewers.iter().find(|r| is_login(&r.login, &app.me)))
-        .map(|you| you.stance);
+    let stance = my_stance(app, group, member);
     let why = match (how, &member.member, stance) {
         (ClosedAs::Gone, _, _) => "not visible with your token",
         (_, Member::Mine(_), _) => "your PR",
@@ -705,6 +717,86 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
                     form method="post" action=(action("poll-again")) data-in-place {
                         (csrf_field(app))
                         button.linkbtn type="submit" { "poll again" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Copy for Slack.
+
+/// How a member reads in the copy.
+fn copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
+    match group.progress(member) {
+        Progress::Yours => CopyState::Yours,
+        Progress::Posted => {
+            let approved = matches!(&member.member, Member::Owed(pr) if pr.approved_by_me)
+                || my_stance(app, group, member) == Some(Stance::Approved);
+            if approved {
+                CopyState::Approved
+            } else {
+                CopyState::Commented
+            }
+        }
+        Progress::Drafted => CopyState::Drafted,
+        Progress::Running | Progress::Queued | Progress::Held => CopyState::InReview,
+        Progress::Left => CopyState::Left,
+        Progress::Merged => CopyState::Merged,
+        Progress::Closed => CopyState::Closed,
+    }
+}
+
+/// The group as Copy for Slack writes it, with the emoji as configured.
+fn slack_copy(app: &App, group: &Group) -> slack::SlackCopy {
+    let line = |member: &MemberRow| Line {
+        key: member.member.key().clone(),
+        title: match &member.member {
+            Member::Owed(pr) => pr.title.clone(),
+            Member::Mine(pr) => pr.title.clone(),
+        },
+        state: copy_state(app, group, member),
+    };
+    let blocks: Vec<Block> = arrange(group.members.clone())
+        .iter()
+        .map(|repo| Block {
+            repo: repo.repo.clone(),
+            stacks: repo
+                .stacks
+                .iter()
+                .map(|stack| stack.members.iter().map(line).collect::<Vec<_>>())
+                .chain(repo.loose.iter().map(|m| vec![line(m)]))
+                .collect(),
+        })
+        .collect();
+    slack::render(&group.label.name, &blocks, &app.slack_emoji())
+}
+
+/// The folded panel under the summary: what the button puts on the
+/// clipboard, to read or to select by hand. Only `#slack-copy` is reread, so
+/// the `<details>` stays as it was left.
+fn slack_panel(app: &App, group: &Group) -> Markup {
+    let copy = slack_copy(app, group);
+    let emoji = app.slack_emoji();
+    html! {
+        details.lb-slack {
+            summary { "What Copy for Slack puts on your clipboard" }
+            div #slack-copy {
+                pre.lb-code #slack-plain { (copy.plain) }
+                // Read as text by the script: never inserted into the page as markup.
+                pre #slack-html hidden { (copy.html) }
+                @if copy.name_defanged || !copy.defanged.is_empty() {
+                    p.lb-defanged {
+                        "Slack mentions defanged in: "
+                        @let places = copy.defanged.iter().map(ToString::to_string).chain(
+                            copy.name_defanged.then(|| "the group's name".to_owned()),
+                        );
+                        (places.collect::<Vec<_>>().join(", "))
+                    }
+                }
+                table.lb-legend {
+                    @for (shortcode, state) in slack::legend(&emoji) {
+                        tr { td { code { (shortcode) } } td { (state) } }
                     }
                 }
             }

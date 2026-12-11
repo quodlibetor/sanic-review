@@ -365,6 +365,13 @@ impl ConfigEditor {
     /// The keys a table has that the config doesn't take, as the file
     /// writes them, to edit by hand.
     fn unknown_key_lines(&self, table: &Table, out: &mut Vec<FileLine>) {
+        let subtables = self.doc.subtable_items(table);
+        if !subtables.is_empty() {
+            out.push(comment_line("set by hand in the file:", HELP_STYLE));
+            for lines in subtables {
+                out.extend(lines.iter().map(raw_line));
+            }
+        }
         let keys = self.doc.unknown_keys(table);
         if keys.is_empty() {
             return;

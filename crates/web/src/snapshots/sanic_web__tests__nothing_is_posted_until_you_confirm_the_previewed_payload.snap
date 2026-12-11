@@ -201,6 +201,12 @@ expression: "readable(&f, &preview.body)"
 </tr>
 <tr>
 <th>
+<kbd>C</kbd>
+</th>
+<td>on a group page: Copy for Slack</td>
+</tr>
+<tr>
+<th>
 <kbd>K/J</kbd>
 </th>
 <td>in the queue: move the selected queued run up, down</td>

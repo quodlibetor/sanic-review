@@ -215,8 +215,8 @@ fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
     Ok(())
 }
 
-/// The spark rollout: queued, left, yours, and one a refresh found no
-/// profile covers.
+/// The spark rollout: queued, left (its title pings @here), yours, and one a
+/// refresh found no profile covers.
 fn rollout(store: &mut Store, s: &mut Seeded) -> Result<()> {
     let rollout = label(store, s, "spark rollout", "Brandon's Slack post", 20.0)?;
     let queued = snapshot(
@@ -228,7 +228,13 @@ fn rollout(store: &mut Store, s: &mut Seeded) -> Result<()> {
     add(store, s, &queued, "default", None, rollout, 18)?;
     let run = queue(store, &queued)?;
     s.pins.run(run, 0.5, None, None);
-    let idle = snapshot(("flock", 212), "chilidog-enjoyer", "Add a canary bird", 17);
+    // A broadcast mention, so Copy for Slack's panel shows it defanged.
+    let idle = snapshot(
+        ("flock", 212),
+        "chilidog-enjoyer",
+        "@here Add a canary bird",
+        17,
+    );
     add(store, s, &idle, "default", None, rollout, 17)?;
     let own = mine(("flock", 213), "Document the rollout order", 16);
     add(store, s, &own, "default", None, rollout, 16)?;

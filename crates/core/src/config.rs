@@ -246,6 +246,75 @@ pub struct DashboardSettings {
     /// Whether the dashboard asks before an action that changes only
     /// sanic-review's own state; see `dashboard.confirm_local_actions`.
     pub confirm_local_actions: bool,
+    /// The emoji the Copy for Slack text uses per state.
+    pub slack_emoji: SlackEmoji,
+}
+
+/// The Slack shortcode Copy for Slack writes for each state of a group's PR;
+/// see `dashboard.slack_emoji`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackEmoji {
+    /// Posted, and your stance is approved.
+    pub approved: String,
+    /// Posted, and your stance is commented or changes requested.
+    pub commented: String,
+    pub drafted: String,
+    /// Running, queued or held.
+    pub in_review: String,
+    pub left: String,
+    pub merged: String,
+    pub closed: String,
+}
+
+impl Default for SlackEmoji {
+    fn default() -> Self {
+        Self {
+            approved: ":white_check_mark:".into(),
+            commented: ":speech_balloon:".into(),
+            drafted: ":memo:".into(),
+            in_review: ":eyes:".into(),
+            left: ":hourglass:".into(),
+            merged: ":merged:".into(),
+            closed: ":no_entry_sign:".into(),
+        }
+    }
+}
+
+impl SlackEmoji {
+    fn from_raw(raw: Option<RawSlackEmoji>) -> Result<Self> {
+        let mut emoji = Self::default();
+        let Some(raw) = raw else { return Ok(emoji) };
+        let slots = [
+            ("approved", raw.approved, &mut emoji.approved),
+            ("commented", raw.commented, &mut emoji.commented),
+            ("drafted", raw.drafted, &mut emoji.drafted),
+            ("in_review", raw.in_review, &mut emoji.in_review),
+            ("left", raw.left, &mut emoji.left),
+            ("merged", raw.merged, &mut emoji.merged),
+            ("closed", raw.closed, &mut emoji.closed),
+        ];
+        for (key, value, slot) in slots {
+            let Some(value) = value else { continue };
+            if !is_shortcode(&value) {
+                bail!("`dashboard.slack_emoji.{key}` must be a Slack shortcode such as `:eyes:`");
+            }
+            *slot = value;
+        }
+        Ok(emoji)
+    }
+}
+
+/// `:name:` with a name of lowercase letters, digits, `_`, `+` and `-`: a
+/// value that can't carry markup or a mention into the copy.
+fn is_shortcode(text: &str) -> bool {
+    text.strip_prefix(':')
+        .and_then(|rest| rest.strip_suffix(':'))
+        .is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '+' | '-'))
+        })
 }
 
 /// Which editing keys a text field takes.
@@ -720,6 +789,8 @@ impl Config {
                     .dashboard
                     .confirm_local_actions
                     .unwrap_or(DEFAULT_CONFIRM_LOCAL_ACTIONS),
+                slack_emoji: SlackEmoji::from_raw(raw.dashboard.slack_emoji)
+                    .wrap_err("in `dashboard.slack_emoji`")?,
             },
             profiles,
         })
@@ -1056,6 +1127,19 @@ struct RawTui {
 #[serde(deny_unknown_fields)]
 struct RawDashboard {
     confirm_local_actions: Option<bool>,
+    slack_emoji: Option<RawSlackEmoji>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawSlackEmoji {
+    approved: Option<String>,
+    commented: Option<String>,
+    drafted: Option<String>,
+    in_review: Option<String>,
+    left: Option<String>,
+    merged: Option<String>,
+    closed: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1384,6 +1468,57 @@ mod tests {
         let text = format!("[dashboard]\nconfirm_local_actions = \"no\"\n{EXAMPLE}");
         let err = format!("{:#}", parse(&text).unwrap_err());
         assert!(err.contains("invalid type"), "{err}");
+    }
+
+    #[test]
+    fn dashboard_slack_emoji_defaults_and_overrides_one_key() {
+        let config = parse(EXAMPLE).unwrap();
+        assert_eq!(config.dashboard.slack_emoji, SlackEmoji::default());
+        assert_eq!(config.dashboard.slack_emoji.approved, ":white_check_mark:");
+        assert_eq!(config.dashboard.slack_emoji.in_review, ":eyes:");
+        assert_eq!(config.dashboard.slack_emoji.merged, ":merged:");
+
+        let text = format!("[dashboard.slack_emoji]\nmerged = \":tada:\"\n{EXAMPLE}");
+        let emoji = parse(&text).unwrap().dashboard.slack_emoji;
+        assert_eq!(emoji.merged, ":tada:");
+        assert_eq!(
+            SlackEmoji {
+                merged: ":merged:".into(),
+                ..emoji
+            },
+            SlackEmoji::default()
+        );
+    }
+
+    #[test]
+    fn dashboard_slack_emoji_refuses_unknown_keys_and_non_shortcodes() {
+        let unknown = format!("[dashboard.slack_emoji]\nmerge = \":x:\"\n{EXAMPLE}");
+        let err = format!("{:#}", parse(&unknown).unwrap_err());
+        assert!(err.contains("unknown field `merge`"), "{err}");
+
+        for bad in ["merged", ":Merged:", "::", ":a b:", ":x:y:", "", ":x:\n"] {
+            let text = format!(
+                "[dashboard.slack_emoji]\nclosed = {}\n{EXAMPLE}",
+                toml_string(bad)
+            );
+            let err = format!("{:#}", parse(&text).unwrap_err());
+            assert!(
+                err.contains("`dashboard.slack_emoji.closed` must be a Slack shortcode"),
+                "{bad:?}: {err}"
+            );
+        }
+
+        for good in [":+1:", ":white-check_mark2:", ":a:"] {
+            let text = format!(
+                "[dashboard.slack_emoji]\ndrafted = {}\n{EXAMPLE}",
+                toml_string(good)
+            );
+            assert_eq!(parse(&text).unwrap().dashboard.slack_emoji.drafted, good);
+        }
+    }
+
+    fn toml_string(text: &str) -> String {
+        format!("{text:?}")
     }
 
     #[test]
