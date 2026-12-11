@@ -437,6 +437,9 @@ pub struct Card<'a> {
     pub cost: Option<Markup>,
     pub go: Markup,
     pub back: (&'a str, &'a str),
+    /// Marks the back link as the way back to the list, which the script
+    /// points at the group page the tab last showed, if any.
+    pub back_to_list: bool,
     pub tone: Tone,
 }
 
@@ -454,7 +457,7 @@ pub fn card(card: &Card<'_>) -> Markup {
             @if let Some(cost) = &card.cost { p.cost { (cost) } }
             div.btns {
                 (card.go)
-                a.btn #cancel href=(back) { (back_label) (keycap("Esc")) }
+                a.btn #cancel href=(back) data-list[card.back_to_list] { (back_label) (keycap("Esc")) }
             }
         }
     }

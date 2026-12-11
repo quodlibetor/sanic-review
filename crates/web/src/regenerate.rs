@@ -70,6 +70,7 @@ fn card(pr: &PrPage, (run, number): (&ReviewRun, usize), extra: Markup, go: Mark
         cost: Some(html! { (COST) }),
         go,
         back: (&back, "Cancel"),
+        back_to_list: false,
         tone: Tone::Ask,
     })
 }
