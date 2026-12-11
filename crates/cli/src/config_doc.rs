@@ -61,6 +61,16 @@ impl Table {
         }
     }
 
+    /// Nested tables the config takes that the editor doesn't edit: it shows
+    /// them as the file writes them, to set by hand.
+    #[must_use]
+    pub fn subtables(&self) -> &'static [&'static str] {
+        match self {
+            Self::Dashboard => &["slack_emoji"],
+            _ => &[],
+        }
+    }
+
     fn section(&self) -> Option<&'static str> {
         match self {
             Self::Github => Some("github"),
@@ -582,7 +592,22 @@ impl ConfigDoc {
         found
             .iter()
             .filter(|(name, _)| !table.fields().iter().any(|f| f.name == *name))
+            .filter(|(name, _)| !table.subtables().contains(name))
             .filter_map(|(name, item)| Some(self.raw_item(found.key(name)?, item)))
+            .collect()
+    }
+
+    /// The nested tables `table` takes but the editor doesn't edit
+    /// ([`Table::subtables`]), each as the file writes it.
+    #[must_use]
+    pub fn subtable_items(&self, table: &Table) -> Vec<RawLines> {
+        let Some(found) = self.table(table) else {
+            return Vec::new();
+        };
+        table
+            .subtables()
+            .iter()
+            .filter_map(|name| Some(self.raw_item(found.get_key_value(name)?.0, found.get(name)?)))
             .collect()
     }
 
@@ -1227,6 +1252,35 @@ repos = [{ github = "org" }]
 
     fn profile(name: &str) -> Table {
         Table::Profile(name.into())
+    }
+
+    #[test]
+    fn dashboard_slack_emoji_is_set_by_hand_not_unknown() {
+        let text = format!(
+            "[dashboard]\nconfirm_local_actions = false\nstale = 1\n\n[dashboard.slack_emoji]\nmerged = \":tada:\"\n{CONFIG}"
+        );
+        let doc = ConfigDoc::parse(Some(&text)).unwrap();
+        let lines = |all: Vec<RawLines>| -> String {
+            all.iter()
+                .flatten()
+                .map(|(line, _)| line.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let unknown = lines(doc.unknown_keys(&Table::Dashboard));
+        assert!(unknown.contains("stale = 1"), "{unknown}");
+        assert!(!unknown.contains("slack_emoji"), "{unknown}");
+        assert!(!unknown.contains("tada"), "{unknown}");
+        let by_hand = lines(doc.subtable_items(&Table::Dashboard));
+        assert!(by_hand.contains("slack_emoji"), "{by_hand}");
+        assert!(by_hand.contains("merged = \":tada:\""), "{by_hand}");
+        assert!(doc.subtable_items(&Table::Runner).is_empty());
+
+        let clean = ConfigDoc::parse(Some(
+            "[dashboard.slack_emoji]\nmerged = \":tada:\"\n[dashboard]\nconfirm_local_actions = true\n",
+        ))
+        .unwrap();
+        assert!(clean.unknown_keys(&Table::Dashboard).is_empty());
     }
 
     #[test]

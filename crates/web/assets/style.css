@@ -5136,6 +5136,41 @@ details.more > .menu .linkbtn {
   font-size: var(--text-md);
 }
 
+/* Copy for Slack's folded panel: the text the button copies, as it is, and
+   what each shortcode stands for. */
+details.lb-slack {
+  margin: 0 0 var(--space-10);
+}
+
+details.lb-slack > summary {
+  cursor: pointer;
+  color: var(--dim);
+  font-size: var(--text-md);
+}
+
+.lb-code {
+  margin: var(--space-6) 0;
+  padding: var(--space-6) var(--space-8);
+  background: var(--raise);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+}
+
+.lb-defanged {
+  margin: var(--space-4) 0;
+  font-size: var(--text-md);
+}
+
+.lb-legend {
+  border-collapse: collapse;
+  font-size: var(--text-md);
+}
+
+.lb-legend td {
+  padding: var(--space-1) var(--space-8) var(--space-1) 0;
+}
+
 .lb-repo > h2 {
   margin-top: var(--space-11);
 }

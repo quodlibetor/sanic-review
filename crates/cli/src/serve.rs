@@ -26,7 +26,8 @@ use color_eyre::{
 use sanic_core::{
     clock::{RecencyWindow, SystemClock, WindowChoice},
     config::{
-        Config, DEFAULT_API_URL, Effort, Keys, Unloadable, default_config_path, default_data_dir,
+        Config, DEFAULT_API_URL, Effort, Keys, SlackEmoji, Unloadable, default_config_path,
+        default_data_dir,
     },
     hold::HeadCheck,
     label::LabelName,
@@ -370,6 +371,9 @@ struct Live {
     /// `dashboard.confirm_local_actions`, which the dashboard reads on each
     /// request. Sent only when it changes.
     confirm_local_actions: watch::Sender<bool>,
+    /// `dashboard.slack_emoji`, which the dashboard reads on each request.
+    /// Sent only when it changes.
+    slack_emoji: watch::Sender<SlackEmoji>,
     /// The recency window in force, in days, for the TUI.
     window: watch::Sender<Option<u32>>,
     /// The same, with where it comes from, for the dashboard.
@@ -393,6 +397,7 @@ impl Live {
             manual_reviews: watch::Sender::new(config.manual_reviews()),
             keys: watch::Sender::new(config.tui.keys),
             confirm_local_actions: watch::Sender::new(config.dashboard.confirm_local_actions),
+            slack_emoji: watch::Sender::new(config.dashboard.slack_emoji.clone()),
             window: watch::Sender::new(recency.days()),
             recency: watch::Sender::new(recency),
             progress: watch::Sender::new(None),
@@ -410,6 +415,13 @@ impl Live {
         self.confirm_local_actions.send_if_modified(|was| {
             std::mem::replace(was, config.dashboard.confirm_local_actions)
                 != config.dashboard.confirm_local_actions
+        });
+        self.slack_emoji.send_if_modified(|was| {
+            let changed = *was != config.dashboard.slack_emoji;
+            if changed {
+                was.clone_from(&config.dashboard.slack_emoji);
+            }
+            changed
         });
         self.set_recency(|w| w.configured = config.poll.updated_within_days);
     }
@@ -454,6 +466,7 @@ impl Live {
             me: me.to_owned(),
             manual_reviews: self.manual_reviews.subscribe(),
             confirm_local_actions: self.confirm_local_actions.subscribe(),
+            slack_emoji: self.slack_emoji.subscribe(),
             data_dir: data_dir.to_owned(),
             config_path: control.config_path.clone(),
             store: Store::open(&data_dir.join("state.db"))?,

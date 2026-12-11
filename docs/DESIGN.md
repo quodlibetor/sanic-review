@@ -350,6 +350,19 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 [dashboard]
 # confirm_local_actions = true         # ask before actions that change only our own state
 
+# Copy for Slack's emoji per state. Optional; each value must be a Slack
+# shortcode (`:` then lowercase letters, digits, `_`, `+` or `-`, then `:`),
+# and an unknown key is refused when the config loads. The config editor
+# shows this table as set by hand in the file and doesn't edit it.
+# [dashboard.slack_emoji]
+# approved = ":white_check_mark:"      # posted, your stance approved
+# commented = ":speech_balloon:"       # posted, commented or changes requested
+# drafted = ":memo:"
+# in_review = ":eyes:"                 # running, queued or held
+# left = ":hourglass:"
+# merged = ":merged:"                  # a custom emoji a workspace may not have
+# closed = ":no_entry_sign:"
+
 # When several `repos` entries match a PR, the most specific wins:
 # path-scoped, then repo, then org. Between equally specific ones, the
 # first in the file wins, so order matters; the config editor's K/J
@@ -2730,6 +2743,40 @@ fonttools (run through `uv`, which only this task needs) to
     failed: such a run stays queued and held (see The `.claude` hold). A run
     still waiting for its check shows `Queued · checking for .claude changes
     · starts after`.
+  - **Copy for Slack.** The header's button (and `C`) puts the group on the
+    clipboard as a status post, in two flavours the server renders into the
+    page: `text/plain` and `text/html`. The heading is the name and the
+    counts, "VULN-3368: 3 posted, 1 drafted, 3 in review, 2 left" (zero
+    counts left out; merged and closed aren't counted). Then each repo as
+    `owner/name`, with its stacks top first and then its loose PRs; a line
+    is `<emoji> <title> <url>`. Within a repo each stack's lines are
+    adjacent and stacks (a loose PR is a stack of one) are separated by one
+    blank line; repos are separated by a blank line too. The emoji is
+    `dashboard.slack_emoji`'s for the PR's state: posted with your stance
+    approved, posted otherwise, drafted, running, queued or held,
+    left, merged, closed. Your own PRs are left out, as are the drafts,
+    notes and run output: a line says `:memo:`, never what the drafts say.
+    The plain text has no Slack markup, which would make Slack paste it in
+    place of the HTML and lose the links; the HTML has the name in `<b>`,
+    repos in `<i>`, one `<ul>` per stack and the titles as links. The
+    button is hidden without the script. A folded "What Copy for Slack puts
+    on your clipboard" panel under the summary shows the plain text, which
+    can be selected by hand without the script, and a legend of
+    shortcode to state; the HTML sits in it as escaped text that the script
+    reads, never as markup. The 5-second reread swaps only the text and
+    legend inside the panel, so it stays open or folded as left, and the
+    text follows config reloads of the emoji. A reread is skipped while
+    part of the panel's text is selected. The page shows shortcodes,
+    never emoji glyphs. The button writes `text/plain` and `text/html` with
+    one `ClipboardItem` (plain text alone where the browser has none) and
+    says "Copied" or "Copy failed" in a live region beside it. Titles and the
+    group's name are other people's text, so both flavours turn line breaks
+    and tabs into spaces, strip other control and bidi characters, collapse
+    whitespace and defang Slack broadcast mentions (`@here`, `@channel` and
+    `@everyone`, in any case and wherever they occur, lose the `@`; `<!` is
+    dropped wherever it appears, terminated or not, with the `>` that ends
+    its token), and the panel lists the PRs, and the name, it changed under
+    "Slack mentions defanged in". A name with nothing left reads "Group".
 - **Keys.** The TUI's, where they make sense in a browser: `?` help, `Tab`
   and Shift-Tab switch tab, `j`/`k` or the arrows move, `g`/`G` jump, `r`
   opens the review-now confirm, `x` archives or unarchives, `X` shows
@@ -2747,7 +2794,8 @@ fonttools (run through `uv`, which only this task needs) to
   `Enter` opens one and `Esc` goes back to the lists. On a group page `j`/`k`/`g`/`G`/`Enter`
   move and open as on the index, `r`, `x`, `v` and `d` act on the selected
   row, `R` opens the Review all left card, which always asks first (the
-  help says so), and `q` goes back to the index.
+  help says so), `C` copies the group for Slack, and `q` goes back to the
+  index.
   `Enter` opens the selected PR, `j`/`k` skip a folded group, and `z`
   folds or unfolds the selected row's group.
   Clicking an index row opens its PR, as its title does, unless the click
@@ -2978,7 +3026,9 @@ fonttools (run through `uv`, which only this task needs) to
   last table. A list with comments inside it is an item a line. Keys a
   table has that the config doesn't take show after its own, and tables
   and keys it doesn't take at all at the end, each as the file writes
-  it, comments and all, in red, to fix by hand. A test renders configs in
+  it, comments and all, in red, to fix by hand. The one nested table the
+  config takes, `[dashboard.slack_emoji]`, isn't edited: it shows as the
+  file writes it under "set by hand in the file:", not as an unknown key. A test renders configs in
   every shape these take, before and after edits, and checks that each
   comment the file has shows exactly once. A key the
   file doesn't set shows commented out with what it means unset,
@@ -3297,6 +3347,15 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   again if it differs, so a stale card can't start more than was shown, and
   it carries at most 200 PRs. It writes only the store, and asks `serve` to
   queue or start local runs; nothing posts to GitHub.
+- Copy for Slack writes the clipboard, on your click or `C`, and sends
+  nothing: you paste and send it yourself. It reads only the name, repo,
+  state, title and URL of a group's PRs, never drafts, notes or run output.
+  Titles and the group's name are untrusted: control and bidi characters are
+  stripped, the HTML is escaped (and the page shows it as text, never
+  markup), and broadcast mentions are defanged and listed, so pasting it
+  can't ping a channel under your name. `dashboard.slack_emoji` values are
+  held to the shortcode shape when the config loads, so they can't carry
+  markup or a mention.
 - Every agent, whether a review, a regeneration or a chat, runs without
   any environment variable whose name looks like a GitHub credential,
   ignoring case: any that names GitHub or starts `GH_` and also names a
