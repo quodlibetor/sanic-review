@@ -1,0 +1,184 @@
+---
+source: crates/web/src/tests.rs
+expression: "readable(&f, card)"
+---
+<div class="cf" data-intake="preview">
+<p class="kind">Paste a batch</p>
+<h1>Add these PRs to a group?</h1>
+<form class="pb-preview" method="post" action="/intake">
+<input type="hidden" name="csrf" value="<token>">
+<section class="pb-repo">
+<h2>org/repo</h2>
+<ul class="pb-rows">
+<li class="pb-row">
+<span class="pb-pick">
+</span>
+<span class="stag t-fail s-dot">Not visible</span>
+<span class="pb-more">gone, or not visible with your token</span>
+<span class="pb-t">
+<span class="dim">not visible with your token</span>
+</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/1" title="https://github.com/org/repo/pull/1">org/repo#1 ↗</a>
+</span>
+</li>
+<li class="pb-row">
+<span class="pb-pick">
+</span>
+<span class="stag t-fail s-dot">No profile</span>
+<span class="pb-more">no profile covers org/repo</span>
+<span class="pb-t">chore: no profile</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/2" title="https://github.com/org/repo/pull/2">org/repo#2 ↗</a> · alice</span>
+</li>
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/repo#3" checked data-adds="1" data-queues="0" data-held="0">
+<span class="vh">Add org/repo#3</span>
+</label>
+<span class="stag t-done s-dot">Merged</span>
+<span class="pb-t">fix(ABC-1): merged</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/3" title="https://github.com/org/repo/pull/3">org/repo#3 ↗</a> · alice</span>
+</li>
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/repo#4" checked data-adds="1" data-queues="0" data-held="0">
+<span class="vh">Add org/repo#4</span>
+</label>
+<span class="stag t-done s-dot">Closed</span>
+<span class="pb-t">fix: closed</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/4" title="https://github.com/org/repo/pull/4">org/repo#4 ↗</a> · alice</span>
+</li>
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/repo#5" checked data-adds="1" data-queues="0" data-held="0">
+<span class="vh">Add org/repo#5</span>
+</label>
+<span class="stag t-done s-dot">Yours</span>
+<span class="pb-t">feat: mine</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/5" title="https://github.com/org/repo/pull/5">org/repo#5 ↗</a> · alice</span>
+</li>
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/repo#6" checked data-adds="1" data-queues="0" data-held="0">
+<span class="vh">Add org/repo#6</span>
+</label>
+<span class="stag t-done s-dot">Archived</span>
+<span class="pb-t">feat: archived</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/6" title="https://github.com/org/repo/pull/6">org/repo#6 ↗</a> · alice</span>
+</li>
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/repo#7" checked data-adds="1" data-queues="0" data-held="0">
+<span class="vh">Add org/repo#7</span>
+</label>
+<span class="stag t-quiet s-dot">Over the cap</span>
+<span class="pb-more">not polled: over the 60-PR group cap</span>
+<span class="pb-t">feat(ABC-1): over the cap</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice</span>
+</li>
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/repo#8" checked data-adds="1" data-queues="0" data-held="0">
+<span class="vh">Add org/repo#8</span>
+</label>
+<span class="stag t-quiet s-dot">Already queued</span>
+<span class="pb-more">running</span>
+<span class="pb-t">fix: running</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · alice</span>
+</li>
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/repo#9" checked data-adds="1" data-queues="0" data-held="0">
+<span class="vh">Add org/repo#9</span>
+</label>
+<span class="stag t-done s-dot">Already reviewed</span>
+<span class="pb-t">fix: reviewed</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a> · alice</span>
+</li>
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/repo#10" checked data-adds="1" data-queues="0" data-held="0">
+<span class="vh">Add org/repo#10</span>
+</label>
+<span class="stag t-quiet s-dot">Skipped</span>
+<span class="pb-more">it's a draft</span>
+<span class="pb-t">wip: a draft</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · alice</span>
+</li>
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/repo#11" checked data-adds="1" data-queues="1" data-held="0">
+<span class="vh">Add org/repo#11</span>
+</label>
+<span class="stag t-ready s-dot">Will queue</span>
+<span class="pb-t">feat: new thing</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/repo/pull/11" title="https://github.com/org/repo/pull/11">org/repo#11 ↗</a> · alice · in a stack, position 2</span>
+</li>
+</ul>
+</section>
+<section class="pb-repo">
+<h2>org/other</h2>
+<ul class="pb-rows">
+<li class="pb-row">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/other#12" checked data-adds="1" data-queues="1" data-held="1">
+<span class="vh">Add org/other#12</span>
+</label>
+<span class="stag t-ready s-dot">Will queue</span>
+<span class="pb-more">held: manual reviews</span>
+<span class="pb-t">feat(&lt;b&gt;x&lt;/b&gt;): held &amp; escaped</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/other/pull/12" title="https://github.com/org/other/pull/12">org/other#12 ↗</a> · alice</span>
+</li>
+<li class="pb-row pb-sibling">
+<label class="pb-pick">
+<input type="checkbox" name="key" value="org/other#13" data-adds="1" data-queues="0" data-held="0" data-sibling="true">
+<span class="vh">Add org/other#13</span>
+</label>
+<span class="stag t-quiet s-ring">Not pasted</span>
+<span class="pb-more">in a stack with #12, not pasted</span>
+<span class="pb-m">
+<a class="ref" href="https://github.com/org/other/pull/13" title="https://github.com/org/other/pull/13">org/other#13 ↗</a> · position 1</span>
+</li>
+</ul>
+</section>
+<div class="pb-labels">
+<label class="instruction" for="intake-label">Labels</label>
+<input id="intake-label" type="text" name="label" list="open-labels" value="spark rollout" autocomplete="off" spellcheck="false" maxlength="80">
+<datalist id="open-labels">
+<option value="Wentan &lt;b&gt;&amp; co&lt;/b&gt;">
+</option>
+<option value="VULN-3368">
+</option>
+</datalist>
+<p class="pb-chips">
+<span class="dim">From the paste: </span>
+<label class="pb-chip">
+<input type="checkbox" name="label" value="ABC-1">+ ABC-1</label>
+<label class="pb-chip">
+<input type="checkbox" name="label" value="Pasted Dec 9">+ Pasted Dec 9</label>
+</p>
+</div>
+<div class="btns">
+<button class="btn go" type="submit">
+<span class="pb-go">Add 10 PRs and queue 2 reviews</span>
+<span class="k">Ctrl/Cmd-Enter</span>
+</button>
+<a class="btn" id="cancel" href="/">Cancel<span class="k">Esc</span>
+</a>
+</div>
+<div class="pb-lines">
+<p class="cost pb-held">1 review will be held: manual reviews. Start them from the group page.</p>
+</div>
+</form>
+</div>
