@@ -3850,6 +3850,18 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
     );
 }
 
+/// The dialog's card goes into its popup even when a browser extension, such
+/// as Grammarly, has put elements of its own in the overlay ahead of it.
+#[tokio::test]
+async fn the_dialog_finds_its_popup_by_class() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    assert!(!script.contains("dialog.firstElementChild"));
+    assert!(script.contains(r#"dialog.querySelector(":scope > .popup")"#));
+    let page = f.get("/").await.body;
+    assert!(page.contains(r#"<div class="overlay" id="dialog" hidden><div class="popup dialog""#));
+}
+
 /// A confirm or result page's card, as the dashboard's dialog lifts it.
 fn card_of(html: &str) -> &str {
     let start = html.find(r#"<div class="cf"#).unwrap();
