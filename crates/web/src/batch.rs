@@ -11,6 +11,10 @@ use sanic_store::LabelId;
 /// not cut short.
 pub const MAX_INTAKE_PRS: usize = 50;
 
+/// How long a pasted batch waits for its GitHub reads: the dashboard gives
+/// up on a preview or an Add after this, and the page after it and a margin.
+pub const INTAKE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+
 /// The most labels one intake takes.
 pub const MAX_INTAKE_LABELS: usize = 20;
 

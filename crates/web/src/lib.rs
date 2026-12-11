@@ -79,8 +79,8 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 pub use crate::batch::{
-    Held, Intake, IntakeRefusal, Intaken, MAX_INTAKE_LABELS, MAX_INTAKE_PRS, Outcome, Preview,
-    PreviewRow, Previewed, Sibling,
+    Held, INTAKE_LIMIT, Intake, IntakeRefusal, Intaken, MAX_INTAKE_LABELS, MAX_INTAKE_PRS, Outcome,
+    Preview, PreviewRow, Previewed, Sibling,
 };
 use crate::guard::Csrf;
 
