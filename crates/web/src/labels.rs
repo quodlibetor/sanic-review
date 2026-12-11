@@ -1,0 +1,1191 @@
+//! The group page: a label's PRs by repo and stack, how far along they are,
+//! and what to do with them, including Review all left. Everything here
+//! writes only the store, or asks `serve` to queue or start a local run; it
+//! never reaches GitHub.
+
+use std::collections::{HashMap, HashSet};
+
+use axum::{
+    Form, Router,
+    extract::{Path, Query, State},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use maud::{Markup, html};
+use sanic_core::{
+    label::LabelName,
+    pr::{ClosedAs, PrKey, is_login},
+    reviewers::Stance,
+    stack::{RepoStacks, Stack, arrange},
+    start::ReviewNow,
+};
+use sanic_store::{
+    ClosedWhy, Label, LabelId, LabelPin, MAX_LABEL_PINNED, Member, MemberRow, Progress, Removal,
+    Renamed, progress,
+};
+use serde::Deserialize;
+use tracing::info;
+
+use crate::{
+    App, Error, PrPath, Shared,
+    cells::plural,
+    index::{Overview, archive_form_in_group, closed_cells, my_cells, owed_cells, owed_now, since},
+    page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref},
+    pr_href,
+    review_now::{COST, RESUME},
+    status::{Shape, Tag, Tone as TagTone},
+};
+
+/// The most keys a Review all left post carries: far more than a group's
+/// cap of PRs, so a bigger one is a made-up request.
+const MOST_KEYS: usize = 200;
+
+/// The group page's routes.
+pub(crate) fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/labels/{id}", get(page))
+        .route("/labels/{id}/rename", get(rename_card_page).post(rename))
+        .route("/labels/{id}/close", get(close_card_page).post(close))
+        .route("/labels/{id}/reopen", post(reopen))
+        .route("/labels/{id}/delete", get(delete_card_page).post(delete))
+        .route(
+            "/labels/{id}/review-left",
+            get(review_left_card).post(start_left),
+        )
+        .route(
+            "/labels/{id}/pr/{owner}/{name}/{number}/remove",
+            post(remove),
+        )
+        .route(
+            "/labels/{id}/pr/{owner}/{name}/{number}/restore",
+            post(restore),
+        )
+        .route(
+            "/labels/{id}/pr/{owner}/{name}/{number}/poll-again",
+            post(poll_again),
+        )
+}
+
+/// The group page of `label`.
+#[must_use]
+pub fn href(label: LabelId) -> String {
+    format!("/labels/{label}")
+}
+
+/// A label's PR as the URLs name it.
+#[derive(Debug, Deserialize)]
+pub struct MemberPath {
+    id: LabelId,
+    owner: String,
+    name: String,
+    number: u32,
+}
+
+impl MemberPath {
+    fn key(&self) -> Result<PrKey, Error> {
+        PrPath {
+            owner: self.owner.clone(),
+            name: self.name.clone(),
+            number: self.number,
+        }
+        .key()
+    }
+}
+
+/// Everything the page and its cards read of one label.
+struct Group {
+    label: Label,
+    /// In paste order.
+    members: Vec<MemberRow>,
+    overview: Overview,
+    /// The names of the other labels each member is in.
+    others: HashMap<PrKey, Vec<String>>,
+    /// The members the poller polls, by a pin or because the lists have
+    /// them: none while the group is closed, which pins nothing.
+    polled: HashSet<PrKey>,
+}
+
+impl Group {
+    fn load(app: &App, id: LabelId) -> Result<Self, Error> {
+        let (label, members, others) = {
+            let store = app.store();
+            let label = store
+                .label(id)
+                .map_err(Error::internal)?
+                .ok_or_else(|| Error::NotFound(format!("there's no group {id}")))?;
+            let members = store.label_members(id, &app.me).map_err(Error::internal)?;
+            let others = store.other_labels(id).map_err(Error::internal)?;
+            (label, members, others)
+        };
+        let overview = Overview::load_label(app, &members).map_err(Error::internal)?;
+        let since = since(app);
+        let mut polled = HashSet::new();
+        if label.is_open() {
+            let store = app.store();
+            for member in &members {
+                let key = member.member.key();
+                if store
+                    .is_polled(key, since.as_deref())
+                    .map_err(Error::internal)?
+                {
+                    polled.insert(key.clone());
+                }
+            }
+        }
+        Ok(Self {
+            label,
+            members,
+            overview,
+            others,
+            polled,
+        })
+    }
+
+    fn progress(&self, member: &MemberRow) -> Progress {
+        progress(
+            member,
+            &self.overview.manual,
+            self.overview.waiting.contains_key(member.member.key()),
+        )
+    }
+
+    /// Whether a refresh should be polling the member, and isn't: it's open,
+    /// someone else's and not archived, in a label that's open, with no pin.
+    fn not_polled(&self, member: &MemberRow) -> bool {
+        self.label.is_open()
+            && member.closed_as.is_none()
+            && !member.archived
+            && matches!(member.member, Member::Owed(_))
+            && !self.polled.contains(member.member.key())
+    }
+}
+
+/// What the query says just happened. It only picks the words and the Undo
+/// offered; it changes nothing.
+#[derive(Debug, Default, Deserialize)]
+pub struct Note {
+    /// Review all left: how many it asked `serve` to start, and how many of
+    /// those wait for their `.claude` check.
+    started: Option<u32>,
+    after: Option<u32>,
+    /// A PR just removed, where it was, and whether that closed the group.
+    removed: Option<String>,
+    closed: Option<String>,
+    /// A PR just put back.
+    restored: Option<String>,
+    /// Reopened, with how many members were pinned and left over the cap.
+    reopened: Option<u32>,
+    over: Option<u32>,
+    /// What Poll again did for `pr`: `pinned`, `over` or `none`.
+    polled: Option<String>,
+    pr: Option<String>,
+}
+
+pub async fn page(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+    Query(note): Query<Note>,
+) -> Result<Markup, Error> {
+    let group = Group::load(&app, id)?;
+    let content = html! {
+        (header(&app, &group))
+        (note_line(&app, &group, &note))
+        (body(&app, &group))
+    };
+    Ok(page::layout_in(
+        &app,
+        Kind::Label,
+        &group.label.name,
+        &[html! { "Groups" }, html! { (group.label.name) }],
+        &content,
+    ))
+}
+
+/// The label's month and day, e.g. `Dec 9`, from a time as the store writes
+/// them.
+pub(crate) fn short_date(at: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = at.get(..10)?.split('-');
+    let _year = parts.next()?;
+    let month: usize = parts.next()?.parse().ok()?;
+    let day: u32 = parts.next()?.parse().ok()?;
+    Some(format!("{} {day}", MONTHS.get(month.checked_sub(1)?)?))
+}
+
+fn repo_count(group: &Group) -> usize {
+    let mut repos: Vec<_> = group.members.iter().map(|m| &m.member.key().repo).collect();
+    repos.sort();
+    repos.dedup();
+    repos.len()
+}
+
+fn header(app: &App, group: &Group) -> Markup {
+    let label = &group.label;
+    let id = label.id;
+    let (included, _) = review_left(&group.members, &group.overview, &group.polled);
+    let n = group.members.len();
+    let n = u32::try_from(n).unwrap_or(u32::MAX);
+    let repos = u32::try_from(repo_count(group)).unwrap_or(u32::MAX);
+    let date = short_date(&label.created_at);
+    html! {
+        div.lb-head {
+            div.lb-title {
+                h1 { (label.name) }
+                p.lb-meta {
+                    (plural(n, "PR", "PRs")) " in " (plural(repos, "repo", "repos"))
+                    @match (&label.source, &date) {
+                        (Some(source), Some(date)) => { " · from " (source) ", pasted " (date) }
+                        (Some(source), None) => { " · from " (source) }
+                        (None, Some(date)) => { " · pasted " (date) }
+                        (None, None) => {}
+                    }
+                    @match (label.closed_at.is_some(), label.closed_why) {
+                        (false, _) => {}
+                        (true, Some(ClosedWhy::Done)) => { " · closed: every PR settled" }
+                        (true, _) => { " · closed by you" }
+                    }
+                }
+            }
+            div.lb-buttons {
+                span #lb-left {
+                    @if included.is_empty() {
+                        button.btn type="button" disabled { "Review all left 0" }
+                    } @else {
+                        a.btn.primary href={ (href(id)) "/review-left" } data-dialog
+                            data-review-left={ (href(id)) "/review-left" } {
+                            "Review all left " (included.len()) " " (keycap("R"))
+                        }
+                    }
+                }
+                details.more {
+                    summary.btn { "More" }
+                    div.menu {
+                        a.linkbtn href={ (href(id)) "/rename" } data-dialog { "Rename" }
+                        @if label.is_open() {
+                            a.linkbtn href={ (href(id)) "/close" } data-dialog { "Close group" }
+                        } @else {
+                            form method="post" action={ (href(id)) "/reopen" } data-in-place {
+                                (csrf_field(app))
+                                button.linkbtn type="submit" { "Reopen group" }
+                            }
+                        }
+                        a.linkbtn href={ (href(id)) "/delete" } data-dialog { "Delete group" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The line under the header for what has just happened, with the Undo that
+/// goes with it.
+fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
+    let id = group.label.id;
+    let parse = |text: &Option<String>| {
+        text.as_deref()
+            .and_then(|text| PrKey::parse_ref(text).ok())
+            // Only a member's, so a made-up URL can't put words about any PR in the page.
+            .filter(|key| group.members.iter().any(|m| m.member.key() == key))
+    };
+    let said: Option<Markup> = if let Some(started) = note.started {
+        let after = note.after.unwrap_or(0).min(started);
+        Some(html! {
+            "Started " (plural(started, "review", "reviews")) "; "
+            (after) " start after their .claude check."
+        })
+    } else if let Some(key) = parse(&note.restored) {
+        Some(html! { "Put " (key) " back in the group." })
+    } else if let Some(pinned) = note.reopened {
+        let over = note.over.unwrap_or(0);
+        Some(html! {
+            "Reopened. " (plural(pinned, "PR", "PRs")) " polled again"
+            @if over > 0 {
+                "; " (over) " over the " (MAX_LABEL_PINNED) "-PR group cap aren't polled"
+            }
+            "."
+        })
+    } else if let (Some(how), Some(key)) = (&note.polled, parse(&note.pr)) {
+        Some(html! {
+            @match how.as_str() {
+                "pinned" => { "Polling " (key) " again: asked for a refresh now." }
+                "over" => {
+                    (key) " is over the " (MAX_LABEL_PINNED)
+                    "-PR group cap, so it isn't polled."
+                }
+                _ => { (key) " can't be polled by this group: it's yours, archived or in no open group." }
+            }
+        })
+    } else {
+        None
+    };
+    let undo = note
+        .removed
+        .as_deref()
+        .and_then(|text| PrKey::parse_ref(text).ok())
+        // Only one `remove` just did here, so a made-up link offers no Undo.
+        .filter(|key| app.removed().contains_key(&(id, key.clone())));
+    html! {
+        @if let Some(said) = said {
+            div.note.lb-note role="status" { (said) }
+        }
+        @if let Some(key) = undo {
+            @let action = format!("{}/pr/{}/{}/{}/restore", href(id), key.repo.owner, key.repo.name, key.number);
+            div.note.lb-note role="status" {
+                "Removed " (key) " from the group."
+                @if note.closed.is_some() { " That closed the group: every PR left is settled." }
+                " "
+                form method="post" action=(action) data-in-place {
+                    (csrf_field(app))
+                    button.btn type="submit" { "Undo" }
+                }
+            }
+        }
+    }
+}
+
+/// How many members are in each state, as the strip counts them: merged
+/// and closed together.
+struct Counts {
+    posted: u32,
+    drafted: u32,
+    active: u32,
+    held: u32,
+    left: u32,
+    merged: u32,
+    yours: u32,
+    /// Others' PRs not yet settled, and of them those reviewed or on the way.
+    others: u32,
+    on_way: u32,
+}
+
+fn counts(group: &Group) -> Counts {
+    let mut c = Counts {
+        posted: 0,
+        drafted: 0,
+        active: 0,
+        held: 0,
+        left: 0,
+        merged: 0,
+        yours: 0,
+        others: 0,
+        on_way: 0,
+    };
+    for member in &group.members {
+        let state = group.progress(member);
+        match state {
+            Progress::Posted => c.posted += 1,
+            Progress::Drafted => c.drafted += 1,
+            Progress::Running | Progress::Queued => c.active += 1,
+            Progress::Held => c.held += 1,
+            Progress::Left => c.left += 1,
+            Progress::Merged | Progress::Closed => c.merged += 1,
+            Progress::Yours => c.yours += 1,
+        }
+        if matches!(state, Progress::Yours | Progress::Merged | Progress::Closed) || member.archived
+        {
+            continue;
+        }
+        c.others += 1;
+        if matches!(
+            state,
+            Progress::Posted
+                | Progress::Drafted
+                | Progress::Running
+                | Progress::Queued
+                | Progress::Held
+        ) {
+            c.on_way += 1;
+        }
+    }
+    c
+}
+
+fn summary(group: &Group) -> Markup {
+    let c = counts(group);
+    let segments = [
+        ("posted", "posted", c.posted),
+        ("drafted", "drafted", c.drafted),
+        ("active", "running or queued", c.active),
+        ("held", "held", c.held),
+        ("left", "left", c.left),
+        ("merged", "merged", c.merged),
+        ("yours", "yours", c.yours),
+    ];
+    html! {
+        div.lb-summary {
+            @for (class, word, n) in segments {
+                span.lb-seg.(format!("lb-{class}")).dim[n == 0] { b { (n) } " " (word) }
+            }
+            p.lb-sentence {
+                (c.on_way) " of " (c.others) " others' PRs reviewed or on the way"
+            }
+        }
+    }
+}
+
+fn body(app: &App, group: &Group) -> Markup {
+    let id = group.label.id;
+    let arranged = arrange(group.members.clone());
+    html! {
+        div #group hx-get=(href(id)) hx-trigger="every 5s" hx-select="#group"
+            hx-select-oob="#lb-left" hx-swap="outerHTML" {
+            (summary(group))
+            @if group.members.is_empty() {
+                p.dim { "This group has no PRs." }
+            }
+            @for repo in &arranged {
+                (repo_block(app, group, repo))
+            }
+        }
+    }
+}
+
+/// What a repo heading says of how its PRs are arranged.
+fn repo_note(stacks: &[Stack<MemberRow>], loose: usize) -> String {
+    let n = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    match (stacks, loose) {
+        ([], loose) => plural(n(loose), "PR", "PRs"),
+        ([one], 0) => format!("one stack of {}, top first", one.members.len()),
+        (stacks, 0) => format!("{} stacks, top first", stacks.len()),
+        ([one], loose) => format!(
+            "one stack of {}, top first, and {}",
+            one.members.len(),
+            plural(n(loose), "loose PR", "loose PRs")
+        ),
+        (stacks, loose) => format!(
+            "{} stacks, top first, and {}",
+            stacks.len(),
+            plural(n(loose), "loose PR", "loose PRs")
+        ),
+    }
+}
+
+fn repo_block(app: &App, group: &Group, repo: &RepoStacks<MemberRow>) -> Markup {
+    html! {
+        section.lb-repo {
+            h2.group-h {
+                (repo.repo) " " span.dim { "— " (repo_note(&repo.stacks, repo.loose.len())) }
+            }
+            @for stack in &repo.stacks {
+                (stack_block(app, group, stack))
+            }
+            @for member in &repo.loose {
+                (row(app, group, member, Rail::None, None))
+            }
+        }
+    }
+}
+
+fn stack_block(app: &App, group: &Group, stack: &Stack<MemberRow>) -> Markup {
+    let last = stack.members.len().saturating_sub(1);
+    // GitHub's stack can have members this group doesn't.
+    let outside = stack
+        .members
+        .iter()
+        .find_map(|m| m.stack)
+        .map(|place| place.size)
+        .filter(|size| (*size as usize) > stack.members.len())
+        .map(|size| (size, size as usize - stack.members.len()));
+    html! {
+        div.lb-stack {
+            @for (i, member) in stack.members.iter().enumerate() {
+                @let rail = match (stack.members.len(), i) {
+                    (1, _) => Rail::Only,
+                    (_, 0) => Rail::Top,
+                    (_, i) if i == last => Rail::Bottom,
+                    _ => Rail::Middle,
+                };
+                // Members run top first, so the one under it is next.
+                @let below = stack.members.get(i + 1);
+                (row(app, group, member, rail, Some(base_note(member, below))))
+            }
+            @if let Some((size, out)) = outside {
+                p.lb-stack-note.dim {
+                    "stack of " (size) " on GitHub; " (out)
+                    @if out == 1 { " isn't" } @else { " aren't" }
+                    " in this group"
+                }
+            }
+        }
+    }
+}
+
+/// What a stacked PR sits on: the PR under it when its base is that PR's
+/// head, else its base branch.
+fn base_note(member: &MemberRow, below: Option<&MemberRow>) -> String {
+    match (&member.base_ref, below) {
+        (Some(base), Some(below)) if below.head_ref.as_ref() == Some(base) => {
+            format!("on #{}", below.member.key().number)
+        }
+        (Some(base), _) => format!("on {base}"),
+        (None, Some(below)) => format!("on #{}", below.member.key().number),
+        (None, None) => String::new(),
+    }
+}
+
+/// A stacked row's place on its rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rail {
+    None,
+    Top,
+    Middle,
+    Bottom,
+    Only,
+}
+
+impl Rail {
+    fn class(self) -> &'static str {
+        match self {
+            Self::None => "rail-none",
+            Self::Top => "rail-top",
+            Self::Middle => "rail-mid",
+            Self::Bottom => "rail-bottom",
+            Self::Only => "rail-only",
+        }
+    }
+}
+
+/// The fixed tag of a member a refresh found merged, closed or gone.
+fn closed_tag(app: &App, group: &Group, member: &MemberRow, how: ClosedAs) -> Tag {
+    let word = match how {
+        ClosedAs::Merged => "Merged",
+        ClosedAs::Closed => "Closed",
+        ClosedAs::Gone => "Gone",
+    };
+    let stance = group
+        .overview
+        .facts
+        .get(member.member.key())
+        .and_then(|facts| facts.reviewers.iter().find(|r| is_login(&r.login, &app.me)))
+        .map(|you| you.stance);
+    let why = match (how, &member.member, stance) {
+        (ClosedAs::Gone, _, _) => "not visible with your token",
+        (_, Member::Mine(_), _) => "your PR",
+        (_, _, Some(Stance::Approved)) => "you approved",
+        (_, _, Some(Stance::Commented)) => "you commented",
+        (_, _, Some(Stance::ChangesRequested)) => "you requested changes",
+        (_, _, None) => "before a review",
+    };
+    Tag::new(word, TagTone::Done, Shape::Dash).why(html! { (why) })
+}
+
+fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<String>) -> Markup {
+    let id = group.label.id;
+    let key = member.member.key();
+    let pr_page = pr_href(key);
+    let overview = &group.overview;
+    let owed = match &member.member {
+        Member::Owed(pr) => Some(pr),
+        Member::Mine(_) => None,
+    };
+    let starts =
+        member.closed_as.is_none() && owed.is_some_and(|pr| owed_now(pr, overview).starts());
+    let held = owed.is_some_and(|pr| pr.held(&overview.manual));
+    let cells = match (member.closed_as, &member.member) {
+        (Some(how), m) => closed_cells(app, m, overview, &closed_tag(app, group, member, how)),
+        (None, Member::Owed(pr)) => owed_cells(app, pr, overview, true),
+        (None, Member::Mine(pr)) => my_cells(app, pr, overview),
+    };
+    let polled = !group.not_polled(member);
+    let others = group.others.get(key).map_or(&[][..], Vec::as_slice);
+    let action = |what: &str| {
+        format!(
+            "{}/pr/{}/{}/{}/{what}",
+            href(id),
+            key.repo.owner,
+            key.repo.name,
+            key.number
+        )
+    };
+    let base = base.filter(|base| !base.is_empty());
+    html! {
+        div.ib.gm.archived[member.archived] data-row data-key=(key) data-href=(pr_page)
+            data-review-now=[starts.then(|| format!("{pr_page}/review-now"))] {
+            span.n.rail.(rail.class()) { span.dot {} }
+            (cells)
+            span.g {
+                @if let Some(base) = &base { span.dim { (base) } }
+                @if !others.is_empty() {
+                    span.dim { " also in " (others.join(", ")) }
+                }
+                @if !polled {
+                    span.notpolled {
+                        " not polled: "
+                        @if member.uncovered {
+                            "no profile covers " (key.repo)
+                        } @else {
+                            "over the " (MAX_LABEL_PINNED) "-PR group cap"
+                        }
+                    }
+                }
+            }
+            span.a {
+                @if starts {
+                    a.linkbtn.start[held] href={ (pr_page) "/review-now" } data-dialog {
+                        @if held { "Start " } @else { "review now " } (keycap("r"))
+                    }
+                }
+                @if member.closed_as.is_none() {
+                    (archive_form_in_group(app, key, member.archived, id))
+                }
+                form method="post" action=(action("remove")) data-in-place {
+                    (csrf_field(app))
+                    button.linkbtn type="submit" { "remove from group" }
+                }
+                @if !polled {
+                    form method="post" action=(action("poll-again")) data-in-place {
+                        (csrf_field(app))
+                        button.linkbtn type="submit" { "poll again" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Review all left.
+
+/// A PR Review all left would start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Included {
+    key: PrKey,
+    title: String,
+    /// It resumes its last review's session; see [`RESUME`].
+    resume: bool,
+    /// Its head is checked and clean, so it starts at once, rather than
+    /// once its `.claude` check finds nothing.
+    now: bool,
+}
+
+/// Why a PR the group has left isn't started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// Its changes reach `.claude`: only its own Review now card starts it.
+    Findings,
+    /// Checking its head for `.claude` changes failed.
+    CheckFailed,
+    /// Nothing polls it, so its head may be stale.
+    NotPolled,
+    /// A review is on its way already.
+    Coming(sanic_core::start::Coming),
+    /// Its review stands; a revision is its own card.
+    Revise,
+    Nothing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Excluded {
+    key: PrKey,
+    title: String,
+    why: Why,
+}
+
+/// The PRs Review all left starts, in the order the queue goes in, and
+/// those it leaves for the PR's own card. It covers members that are *left*,
+/// or *held* by manual reviews alone, and that nothing is already doing.
+/// Yours, merged, closed and archived members are settled, so they're in
+/// neither.
+fn review_left(
+    members: &[MemberRow],
+    overview: &Overview,
+    polled: &HashSet<PrKey>,
+) -> (Vec<Included>, Vec<Excluded>) {
+    let mut included = Vec::new();
+    let mut excluded = Vec::new();
+    for repo in arrange(members.to_vec()) {
+        let stacked = repo.stacks.iter().flat_map(Stack::bottom_first);
+        for member in stacked.chain(&repo.loose) {
+            let Member::Owed(pr) = &member.member else {
+                continue;
+            };
+            let state = progress(
+                member,
+                &overview.manual,
+                overview.waiting.contains_key(&pr.key),
+            );
+            if !matches!(state, Progress::Left | Progress::Held) || member.archived {
+                continue;
+            }
+            let hold = pr.claude_hold.as_ref();
+            let now = owed_now(pr, overview);
+            let why = if hold.is_some_and(|h| !h.findings.is_empty()) {
+                Some(Why::Findings)
+            } else if hold.is_some_and(sanic_core::hold::ClaudeHold::warns) {
+                Some(Why::CheckFailed)
+            } else if !polled.contains(&pr.key) {
+                Some(Why::NotPolled)
+            } else {
+                match now {
+                    ReviewNow::Start(_) => None,
+                    ReviewNow::Coming(coming) => Some(Why::Coming(coming)),
+                    ReviewNow::Revise => Some(Why::Revise),
+                    ReviewNow::Yours | ReviewNow::Nothing => Some(Why::Nothing),
+                }
+            };
+            match why {
+                Some(why) => excluded.push(Excluded {
+                    key: pr.key.clone(),
+                    title: pr.title.clone(),
+                    why,
+                }),
+                None => included.push(Included {
+                    key: pr.key.clone(),
+                    title: pr.title.clone(),
+                    resume: pr.behind(),
+                    now: hold.is_none(),
+                }),
+            }
+        }
+    }
+    (included, excluded)
+}
+
+fn why_words(why: Why, open: bool) -> Markup {
+    html! {
+        @match why {
+            Why::Findings => { "touches .claude: only its own Review now card starts it" }
+            Why::CheckFailed => { "its .claude check failed: only its own Review now card starts it" }
+            Why::NotPolled if open => { "not polled: Poll again first" }
+            Why::NotPolled => { "the group is closed: reopen it to start this" }
+            Why::Coming(coming) => { "a review is already " (coming.as_str()) }
+            Why::Revise => { "its review stands: revise it from its own card" }
+            Why::Nothing => { "nothing to start" }
+        }
+    }
+}
+
+fn card_text(app: &App, group: &Group, included: &[Included], excluded: &[Excluded]) -> Markup {
+    let id = group.label.id;
+    let n = u32::try_from(included.len()).unwrap_or(u32::MAX);
+    let now = u32::try_from(included.iter().filter(|i| i.now).count()).unwrap_or(u32::MAX);
+    let after = n - now;
+    let keys_of = |keep: &dyn Fn(&Included) -> bool| {
+        included
+            .iter()
+            .filter(|i| keep(i))
+            .map(|i| i.key.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let keys = keys_of(&|_| true);
+    let later = keys_of(&|i| !i.now);
+    let go = if included.is_empty() {
+        html! {}
+    } else {
+        page::confirm_form(
+            app,
+            &format!("{}/review-left", href(id)),
+            // Never sent without the card: it starts many runs.
+            None,
+            &html! {
+                input type="hidden" name="keys" value=(keys);
+                input type="hidden" name="later" value=(later);
+                button.btn.go type="submit" { "Start " (plural(n, "review", "reviews")) " " (keycap("y")) }
+            },
+        )
+    };
+    let card = Card {
+        kind: "Review all left",
+        heading: if included.is_empty() {
+            html! { "Nothing to start" }
+        } else {
+            html! { "Start " (n) " " @if n == 1 { "review" } @else { "reviews" } "?" }
+        },
+        title: &group.label.name,
+        meta: html! {
+            @if included.is_empty() {
+                "No PR in this group is left, or none that can start from here."
+            } @else {
+                (now) " start now, " (after) " once their .claude check finds nothing"
+            }
+        },
+        extra: html! {
+            @if !included.is_empty() {
+                ol.extra.lb-order {
+                    @for i in included {
+                        li {
+                            a href=(pr_href(&i.key)) { (i.title) } " " (pr_ref(&i.key)) " "
+                            span.dim {
+                                (if i.resume { RESUME } else { COST })
+                                " " (if i.now { "Starts now." } else { "Starts after its .claude check." })
+                            }
+                        }
+                    }
+                }
+            }
+            @if !excluded.is_empty() {
+                p.extra { "Not started:" }
+                ul.extra.lb-left-out {
+                    @for e in excluded {
+                        li {
+                            a href=(pr_href(&e.key)) { (e.title) } " " (pr_ref(&e.key)) " · "
+                            (why_words(e.why, group.label.is_open()))
+                            @if matches!(e.why, Why::Findings | Why::CheckFailed | Why::Revise) {
+                                " " a.linkbtn href={ (pr_href(&e.key)) "/review-now" } { "Start" }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        cost: (!included.is_empty()).then(|| {
+            html! {
+                "Spends tokens on each review above, in this order. A review whose head isn't \
+                 checked yet starts only once that check finds nothing. Nothing is posted to GitHub."
+            }
+        }),
+        go,
+        back: (&href(id), "Not now"),
+        tone: Tone::Ask,
+    };
+    page::layout(app, Kind::Confirm, "Review all left", &page::card(&card))
+}
+
+pub async fn review_left_card(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+) -> Result<Markup, Error> {
+    let group = Group::load(&app, id)?;
+    let (included, excluded) = review_left(&group.members, &group.overview, &group.polled);
+    Ok(card_text(&app, &group, &included, &excluded))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReviewLeftForm {
+    /// The PRs the card listed, as `owner/name#N`, separated by spaces.
+    keys: String,
+    /// Those of them it said start once their `.claude` check finds nothing.
+    later: String,
+}
+
+/// Asks `serve` to start each PR the card listed, in its order, once the
+/// set is decided again: if anything differs, the new set is asked about
+/// instead of started.
+pub async fn start_left(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+    Form(form): Form<ReviewLeftForm>,
+) -> Result<Response, Error> {
+    let group = Group::load(&app, id)?;
+    let words: Vec<&str> = form.keys.split_whitespace().collect();
+    if words.len() > MOST_KEYS {
+        return Err(Error::Refused(format!(
+            "that names more than {MOST_KEYS} PRs"
+        )));
+    }
+    let parse = |text: &str| {
+        text.split_whitespace()
+            .map(PrKey::parse_ref)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Error::BadRequest("PRs must be written as owner/name#N".into()))
+    };
+    let asked = parse(&form.keys)?;
+    let asked_later = parse(&form.later)?;
+    let (included, excluded) = review_left(&group.members, &group.overview, &group.polled);
+    let now = u32::try_from(included.iter().filter(|i| i.now).count()).unwrap_or(u32::MAX);
+    let later: Vec<&PrKey> = included.iter().filter(|i| !i.now).map(|i| &i.key).collect();
+    // The same PRs, in the same order, each starting as the card said.
+    let same = included.len() == asked.len()
+        && included.iter().zip(&asked).all(|(i, key)| &i.key == key)
+        && later.len() == asked_later.len()
+        && later.iter().zip(&asked_later).all(|(a, b)| *a == b);
+    if !same {
+        return Ok(card_text(&app, &group, &included, &excluded).into_response());
+    }
+    for i in &included {
+        info!(url = %i.key.url(), group = id, "review requested from the dashboard by Review all left");
+        app.control.review_when_checked(i.key.clone());
+    }
+    let total = u32::try_from(included.len()).unwrap_or(u32::MAX);
+    Ok(redirect(
+        id,
+        &[
+            ("started", total.to_string()),
+            ("after", (total - now).to_string()),
+        ],
+    )
+    .into_response())
+}
+
+/// A redirect to the group page with `query`.
+fn redirect(id: LabelId, query: &[(&str, String)]) -> Redirect {
+    let query = serde_urlencoded::to_string(query).unwrap_or_default();
+    if query.is_empty() {
+        Redirect::to(&href(id))
+    } else {
+        Redirect::to(&format!("{}?{query}", href(id)))
+    }
+}
+
+// The More menu.
+
+#[derive(Debug, Deserialize)]
+pub struct RenameForm {
+    name: String,
+}
+
+fn rename_card(app: &App, group: &Group, typed: &str, problem: Option<Markup>) -> Markup {
+    let id = group.label.id;
+    let card = Card {
+        kind: "Rename group",
+        heading: html! { "Rename " (group.label.name) "?" },
+        title: &group.label.name,
+        meta: html! { "Names are unique, ignoring case." },
+        extra: html! {
+            @if let Some(problem) = problem { p.extra.error { (problem) } }
+            label.vh for="rename-name" { "New name" }
+            input #rename-name type="text" name="name" form="confirm" value=(typed)
+                maxlength="80" required autocomplete="off" spellcheck="false";
+        },
+        cost: None,
+        go: page::confirm_form(
+            app,
+            &format!("{}/rename", href(id)),
+            None,
+            &html! { button.btn.go type="submit" { "Rename" } },
+        ),
+        back: (&href(id), "Keep it"),
+        tone: Tone::Ask,
+    };
+    page::layout(app, Kind::Confirm, "Rename group", &page::card(&card))
+}
+
+pub async fn rename_card_page(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+) -> Result<Markup, Error> {
+    let group = Group::load(&app, id)?;
+    Ok(rename_card(&app, &group, &group.label.name, None))
+}
+
+pub async fn rename(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+    Form(form): Form<RenameForm>,
+) -> Result<Response, Error> {
+    let group = Group::load(&app, id)?;
+    let name = match LabelName::parse(&form.name) {
+        Ok(name) => name,
+        Err(why) => {
+            let problem = html! { (why) };
+            return Ok(rename_card(&app, &group, &form.name, Some(problem)).into_response());
+        }
+    };
+    let renamed = app
+        .store()
+        .rename_label(id, &name)
+        .map_err(Error::internal)?;
+    match renamed {
+        Renamed::Done => {
+            info!(group = id, "group renamed from the dashboard");
+            Ok(redirect(id, &[]).into_response())
+        }
+        Renamed::Taken(other) => {
+            let problem = html! {
+                "Another group is already called " a href=(href(other)) { (name) } "."
+            };
+            Ok(rename_card(&app, &group, &form.name, Some(problem)).into_response())
+        }
+        Renamed::NotFound => Err(Error::NotFound(format!("there's no group {id}"))),
+    }
+}
+
+fn drops(n: u32) -> String {
+    match n {
+        0 => "It drops no queued reviews.".into(),
+        n => format!("It drops {}.", plural(n, "queued review", "queued reviews")),
+    }
+}
+
+fn close_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error> {
+    let id = group.label.id;
+    let n = app
+        .store()
+        .label_close_drops(id, &app.me)
+        .map_err(Error::internal)?;
+    let members = u32::try_from(group.members.len()).unwrap_or(u32::MAX);
+    let (kind, verb, action, go_word) = if delete {
+        ("Delete group", "Delete", "delete", "Delete it")
+    } else {
+        ("Close group", "Close", "close", "Close it")
+    };
+    let card = Card {
+        kind,
+        heading: html! { (verb) " " (group.label.name) "?" },
+        title: &group.label.name,
+        meta: html! { (plural(members, "PR", "PRs")) },
+        extra: html! {
+            p.extra {
+                (drops(n))
+                " Those PRs' queued reviews that nothing else asks for are dropped, as any \
+                 stale review is; reviews you started by hand are left alone."
+                @if delete {
+                    " The PRs themselves stay tracked, and nothing is changed on GitHub."
+                } @else {
+                    " The group keeps its PRs and can be reopened."
+                }
+            }
+        },
+        cost: Some(html! { "Nothing is posted to GitHub." }),
+        go: page::confirm_form(
+            app,
+            &format!("{}/{action}", href(id)),
+            None,
+            &html! { button.btn.go type="submit" { (go_word) " " (keycap("y")) } },
+        ),
+        back: (&href(id), "Keep it"),
+        tone: Tone::Ask,
+    };
+    Ok(page::layout(app, Kind::Confirm, kind, &page::card(&card)))
+}
+
+pub async fn close_card_page(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+) -> Result<Markup, Error> {
+    let group = Group::load(&app, id)?;
+    close_card(&app, &group, false)
+}
+
+pub async fn close(State(app): State<Shared>, Path(id): Path<LabelId>) -> Result<Redirect, Error> {
+    Group::load(&app, id)?;
+    app.store().close_label(id).map_err(Error::internal)?;
+    info!(group = id, "group closed from the dashboard");
+    Ok(redirect(id, &[]))
+}
+
+pub async fn reopen(State(app): State<Shared>, Path(id): Path<LabelId>) -> Result<Redirect, Error> {
+    Group::load(&app, id)?;
+    let pins = app
+        .store()
+        .reopen_label(id, &app.me)
+        .map_err(Error::internal)?;
+    info!(
+        group = id,
+        pinned = pins.pinned,
+        "group reopened from the dashboard"
+    );
+    Ok(redirect(
+        id,
+        &[
+            ("reopened", pins.pinned.to_string()),
+            ("over", pins.over_cap.to_string()),
+        ],
+    ))
+}
+
+pub async fn delete_card_page(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+) -> Result<Markup, Error> {
+    let group = Group::load(&app, id)?;
+    close_card(&app, &group, true)
+}
+
+pub async fn delete(State(app): State<Shared>, Path(id): Path<LabelId>) -> Result<Redirect, Error> {
+    Group::load(&app, id)?;
+    app.store().delete_label(id).map_err(Error::internal)?;
+    info!(group = id, "group deleted from the dashboard");
+    // The list of groups is the strip's, which comes later.
+    Ok(Redirect::to("/"))
+}
+
+// A member.
+
+pub async fn remove(
+    State(app): State<Shared>,
+    Path(path): Path<MemberPath>,
+) -> Result<Redirect, Error> {
+    let key = path.key()?;
+    let id = path.id;
+    let removed = {
+        let mut store = app.store();
+        let seq = store.member_seq(id, &key).map_err(Error::pr(&key))?;
+        let removal = store
+            .remove_member(id, &key, &app.me)
+            .map_err(Error::pr(&key))?;
+        seq.map(|seq| (seq, removal))
+    };
+    match removed {
+        Some((seq, Removal::Removed { label_closed })) => {
+            info!(url = %key.url(), group = id, "removed from a group from the dashboard");
+            let mut removed = app.removed();
+            // Bounded: a long session of removals forgets the oldest Undo.
+            if removed.len() >= MOST_KEYS {
+                removed.clear();
+            }
+            removed.insert((id, key.clone()), (seq, label_closed));
+            drop(removed);
+            let mut query = vec![("removed", key.to_string())];
+            if label_closed {
+                query.push(("closed", "1".into()));
+            }
+            Ok(redirect(id, &query))
+        }
+        _ => Err(Error::NotFound(format!(
+            "{} isn't in group {id}",
+            key.url()
+        ))),
+    }
+}
+
+pub async fn restore(
+    State(app): State<Shared>,
+    Path(path): Path<MemberPath>,
+) -> Result<Redirect, Error> {
+    let key = path.key()?;
+    let id = path.id;
+    Group::load(&app, id)?;
+    // Only what `remove` just took out, at the place it had.
+    let (seq, closed) = app.removed().remove(&(id, key.clone())).ok_or_else(|| {
+        Error::Refused(format!("{} wasn't just removed from group {id}", key.url()))
+    })?;
+    let restored = app
+        .store()
+        .restore_member(id, &key, seq, closed, &app.me)
+        .map_err(Error::pr(&key))?;
+    if restored.is_none() {
+        return Err(Error::NotFound(format!(
+            "group {id} or {} is gone",
+            key.url()
+        )));
+    }
+    info!(url = %key.url(), group = id, "put back in a group from the dashboard");
+    Ok(redirect(id, &[("restored", key.to_string())]))
+}
+
+pub async fn poll_again(
+    State(app): State<Shared>,
+    Path(path): Path<MemberPath>,
+) -> Result<Redirect, Error> {
+    let key = path.key()?;
+    let id = path.id;
+    let pin = {
+        let mut store = app.store();
+        if store
+            .member_seq(id, &key)
+            .map_err(Error::pr(&key))?
+            .is_none()
+        {
+            return Err(Error::NotFound(format!(
+                "{} isn't in group {id}",
+                key.url()
+            )));
+        }
+        store.label_repin(&key, &app.me).map_err(Error::pr(&key))?
+    };
+    info!(url = %key.url(), group = id, "polling again from the dashboard");
+    // The poller checks again that a profile covers it, and ends the pin if not.
+    app.control.refresh(key.clone());
+    let how = match pin {
+        LabelPin::Pinned => "pinned",
+        LabelPin::OverCap => "over",
+        LabelPin::NotPinned => "none",
+    };
+    Ok(redirect(
+        id,
+        &[("polled", how.into()), ("pr", key.to_string())],
+    ))
+}

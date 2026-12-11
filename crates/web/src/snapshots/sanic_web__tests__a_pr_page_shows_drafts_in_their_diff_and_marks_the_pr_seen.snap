@@ -596,6 +596,12 @@ expression: "readable(&f, &page.body)"
 </tr>
 <tr>
 <th>
+<kbd>R</kbd>
+</th>
+<td>on a group page: Review all left (always asks first)</td>
+</tr>
+<tr>
+<th>
 <kbd>K/J</kbd>
 </th>
 <td>in the queue: move the selected queued run up, down</td>

@@ -233,7 +233,7 @@ impl std::fmt::Display for Stale {
 /// [`Stale`]'s code for the `prs` row `p` when the user is `?1`, or NULL.
 /// A member of an open label counts as asked to review. An empty COMMENTED
 /// review is how a thread reply is stored, so it doesn't count as reviewing.
-fn stale() -> String {
+pub(crate) fn stale() -> String {
     format!(
         "CASE
     WHEN EXISTS (SELECT 1 FROM closed_prs c WHERE c.repo = p.repo AND c.number = p.number)
@@ -404,6 +404,30 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Has queued run `id` start once its head's `.claude` check finds
+    /// nothing; see [`Store::starts_after_check`]. `false` if it's no longer
+    /// queued.
+    pub fn mark_start_after_check(&self, id: i64) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE runs SET start_after_check = 1 WHERE id = ?1 AND status = 'queued'",
+            [id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Whether Review all left queued run `id` to start after a clean check.
+    pub fn starts_after_check(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT start_after_check FROM runs WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     fn queue_by(
         &mut self,
         req: &ReviewRequest,
@@ -455,7 +479,7 @@ impl Store {
                          session_id = NULL, transcript_path = NULL, resumed_from = NULL,
                          worktree_run = NULL, no_update = NULL, queue_pos = ?6,
                          queued_at = {NOW}, started_at = NULL, finished_at = NULL, by_hand = ?7,
-                         hand_started = max(hand_started, ?7),
+                         hand_started = max(hand_started, ?7), start_after_check = 0,
                          effort = ?8
                      WHERE id = ?1"
                 ),
@@ -3894,6 +3918,33 @@ mod tests {
         // Only a queued run can be marked.
         store.claim_run(fresh.id).unwrap();
         assert!(!store.mark_by_hand(fresh.id).unwrap());
+    }
+
+    #[test]
+    fn start_after_check_is_set_only_on_a_queued_run() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        let run = store.queue_review(&request("h1")).unwrap().unwrap();
+        assert!(!store.starts_after_check(run.id).unwrap());
+        assert!(store.mark_start_after_check(run.id).unwrap());
+        assert!(store.starts_after_check(run.id).unwrap());
+        assert_eq!(
+            store
+                .owed_review(&run.request.key, "me")
+                .unwrap()
+                .and_then(|pr| pr.latest_run)
+                .map(|run| run.start_after_check),
+            Some(true)
+        );
+
+        store.claim_run(run.id).unwrap();
+        store.fail_run(run.id, "boom").unwrap();
+        assert!(!store.mark_start_after_check(run.id).unwrap());
+        // Queued again, the row starts without the flag.
+        let again = store.queue_review(&request("h1")).unwrap().unwrap();
+        assert_eq!(again.id, run.id);
+        assert!(!store.starts_after_check(run.id).unwrap());
+        assert!(!store.starts_after_check(9999).unwrap());
     }
 
     #[test]

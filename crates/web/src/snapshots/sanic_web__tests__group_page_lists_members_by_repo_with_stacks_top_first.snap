@@ -1,0 +1,752 @@
+---
+source: crates/web/src/tests.rs
+expression: "readable(&f, &shown)"
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content="{&quot;includeIndicatorStyles&quot;:false,&quot;allowEval&quot;:false,&quot;allowScriptTags&quot;:false}">
+<title>VULN-3368 · sanic-review</title>
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/syntax.css">
+<script src="/assets/htmx.min.js" defer>
+</script>
+<script src="/assets/app.js" defer>
+</script>
+</head>
+<body data-page="label" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}">
+<header class="topbar">
+<a class="home" href="/">sanic-review</a>
+<span class="crumb">/ Groups</span>
+<span class="crumb">/ VULN-3368</span>
+<form id="review-any" method="post" action="/review-any" data-in-place data-working="Looking up the PR…">
+<input type="hidden" name="csrf" value="<token>">
+<label class="vh" for="review-any-pr">Review any PR</label>
+<span class="field">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+<circle cx="5" cy="4" r="2">
+</circle>
+<circle cx="5" cy="12" r="2">
+</circle>
+<circle cx="11" cy="12" r="2">
+</circle>
+<path d="M5 6v4M11 10V7c0-1.5-1-2.5-2.5-2.5H7">
+</path>
+</svg>
+<input id="review-any-pr" type="text" name="pr" required maxlength="512" autocomplete="off" spellcheck="false" placeholder="Review any PR: URL or owner/repo#123">
+<span aria-hidden="true">
+<span class="k">/</span>
+</span>
+</span>
+<button class="btn primary" type="submit">Review now</button>
+</form>
+<a class="btn paste" id="paste-batch" href="/intake" data-dialog>Paste a batch<span class="k">b</span>
+</a>
+<span class="counts" id="counts">
+<a class="qlink" href="/queue" title="the run queue">
+<b>0</b> queued · <b>0</b> running</a> · <b class="cnt">3</b> pending drafts <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
+</header>
+<main>
+<div class="lb-head">
+<div class="lb-title">
+<h1>VULN-3368</h1>
+<p class="lb-meta">8 PRs in 2 repos · from Wentan's Slack post, pasted <date>
+</p>
+</div>
+<div class="lb-buttons">
+<span id="lb-left">
+<a class="btn primary" href="/labels/1/review-left" data-dialog data-review-left="/labels/1/review-left">Review all left 6 <span class="k">R</span>
+</a>
+</span>
+<details class="more">
+<summary class="btn">More</summary>
+<div class="menu">
+<a class="linkbtn" href="/labels/1/rename" data-dialog>Rename</a>
+<a class="linkbtn" href="/labels/1/close" data-dialog>Close group</a>
+<a class="linkbtn" href="/labels/1/delete" data-dialog>Delete group</a>
+</div>
+</details>
+</div>
+</div>
+<div id="group" hx-get="/labels/1" hx-trigger="every 5s" hx-select="#group" hx-select-oob="#lb-left" hx-swap="outerHTML">
+<div class="lb-summary">
+<span class="lb-seg lb-posted dim">
+<b>0</b> posted</span>
+<span class="lb-seg lb-drafted">
+<b>1</b> drafted</span>
+<span class="lb-seg lb-active dim">
+<b>0</b> running or queued</span>
+<span class="lb-seg lb-held dim">
+<b>0</b> held</span>
+<span class="lb-seg lb-left">
+<b>6</b> left</span>
+<span class="lb-seg lb-merged dim">
+<b>0</b> merged</span>
+<span class="lb-seg lb-yours">
+<b>1</b> yours</span>
+<p class="lb-sentence">1 of 7 others' PRs reviewed or on the way</p>
+</div>
+<section class="lb-repo">
+<h2 class="group-h">org/repo <span class="dim">— one stack of 3, top first, and 4 loose PRs</span>
+</h2>
+<div class="lb-stack">
+<div class="ib gm" data-row data-key="org/repo#23" data-href="/pr/org/repo/23" data-review-now="/pr/org/repo/23/review-now">
+<span class="n rail rail-top">
+<span class="dot">
+</span>
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#23">
+<span class="stag t-quiet s-ring">Waiting</span>
+<span class="why">no review queued yet</span>
+<span class="pop" role="tooltip" id="lead-org/repo#23">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>none yet</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="rb" tabindex="0" aria-describedby="rb-org/repo#23">
+<span class="none">no reviews</span>
+<span class="pop" role="tooltip" id="rb-org/repo#23">
+<div class="ph">head <b class="mono">head23</b>, first seen <time>
+</div>
+<p class="dim nobody">Nobody has reviewed it yet.</p>
+<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
+</span>
+</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/23" title="Top of stack">Top of stack</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/23" title="https://github.com/org/repo/pull/23">org/repo#23 ↗</a> · alice</span>
+<span class="g">
+<span class="dim">on #22</span>
+</span>
+<span class="a">
+<a class="linkbtn" href="/pr/org/repo/23/review-now" data-dialog>review now <span class="k">r</span>
+</a>
+<form class="archive" method="post" action="/pr/org/repo/23/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="label">
+<input type="hidden" name="label" value="1">
+<button class="linkbtn" type="submit">archive <span class="k">x</span>
+</button>
+</form>
+<form method="post" action="/labels/1/pr/org/repo/23/remove" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<button class="linkbtn" type="submit">remove from group</button>
+</form>
+</span>
+</div>
+<div class="ib gm" data-row data-key="org/repo#22" data-href="/pr/org/repo/22" data-review-now="/pr/org/repo/22/review-now">
+<span class="n rail rail-mid">
+<span class="dot">
+</span>
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#22">
+<span class="stag t-quiet s-ring">Waiting</span>
+<span class="why">no review queued yet</span>
+<span class="pop" role="tooltip" id="lead-org/repo#22">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>none yet</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="rb" tabindex="0" aria-describedby="rb-org/repo#22">
+<span class="none">no reviews</span>
+<span class="pop" role="tooltip" id="rb-org/repo#22">
+<div class="ph">head <b class="mono">head22</b>, first seen <time>
+</div>
+<p class="dim nobody">Nobody has reviewed it yet.</p>
+<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
+</span>
+</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/22" title="Middle of stack">Middle of stack</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/22" title="https://github.com/org/repo/pull/22">org/repo#22 ↗</a> · alice</span>
+<span class="g">
+<span class="dim">on #21</span>
+</span>
+<span class="a">
+<a class="linkbtn" href="/pr/org/repo/22/review-now" data-dialog>review now <span class="k">r</span>
+</a>
+<form class="archive" method="post" action="/pr/org/repo/22/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="label">
+<input type="hidden" name="label" value="1">
+<button class="linkbtn" type="submit">archive <span class="k">x</span>
+</button>
+</form>
+<form method="post" action="/labels/1/pr/org/repo/22/remove" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<button class="linkbtn" type="submit">remove from group</button>
+</form>
+</span>
+</div>
+<div class="ib gm" data-row data-key="org/repo#21" data-href="/pr/org/repo/21" data-review-now="/pr/org/repo/21/review-now">
+<span class="n rail rail-bottom">
+<span class="dot">
+</span>
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#21">
+<span class="stag t-quiet s-ring">Waiting</span>
+<span class="why">no review queued yet</span>
+<span class="pop" role="tooltip" id="lead-org/repo#21">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>none yet</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="rb" tabindex="0" aria-describedby="rb-org/repo#21">
+<span class="none">no reviews</span>
+<span class="pop" role="tooltip" id="rb-org/repo#21">
+<div class="ph">head <b class="mono">head21</b>, first seen <time>
+</div>
+<p class="dim nobody">Nobody has reviewed it yet.</p>
+<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
+</span>
+</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/21" title="Base of stack">Base of stack</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/21" title="https://github.com/org/repo/pull/21">org/repo#21 ↗</a> · alice</span>
+<span class="g">
+<span class="dim">on main</span>
+</span>
+<span class="a">
+<a class="linkbtn" href="/pr/org/repo/21/review-now" data-dialog>review now <span class="k">r</span>
+</a>
+<form class="archive" method="post" action="/pr/org/repo/21/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="label">
+<input type="hidden" name="label" value="1">
+<button class="linkbtn" type="submit">archive <span class="k">x</span>
+</button>
+</form>
+<form method="post" action="/labels/1/pr/org/repo/21/remove" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<button class="linkbtn" type="submit">remove from group</button>
+</form>
+</span>
+</div>
+</div>
+<div class="ib gm" data-row data-key="org/repo#7" data-href="/pr/org/repo/7">
+<span class="n rail rail-none">
+<span class="dot">
+</span>
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#7">
+<span class="stag t-ready s-check">3 drafts</span>
+<span class="why">review ready · new</span>
+<span class="pop" role="tooltip" id="lead-org/repo#7">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>succeeded, finished <time>
+</td>
+</tr>
+<tr>
+<td class="when">drafts</td>
+<td>
+<span class="cnt">3 pending</span>
+</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="rb" tabindex="0" aria-describedby="rb-org/repo#7">
+<span class="none">no reviews</span>
+<span class="pop" role="tooltip" id="rb-org/repo#7">
+<div class="ph">head <b class="mono">head7</b>, first seen <time>
+</div>
+<p class="dim nobody">Nobody has reviewed it yet.</p>
+<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
+</span>
+</span>
+<span class="needs">
+<span class="sig you" title="comments by others you haven't answered">1 to answer</span>
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/7" title="Add the thing">Add the thing</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice</span>
+<span class="g">
+</span>
+<span class="a">
+<form class="archive" method="post" action="/pr/org/repo/7/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="label">
+<input type="hidden" name="label" value="1">
+<button class="linkbtn" type="submit">archive <span class="k">x</span>
+</button>
+</form>
+<form method="post" action="/labels/1/pr/org/repo/7/remove" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<button class="linkbtn" type="submit">remove from group</button>
+</form>
+</span>
+</div>
+<div class="ib gm" data-row data-key="org/repo#8" data-href="/pr/org/repo/8" data-review-now="/pr/org/repo/8/review-now">
+<span class="n rail rail-none">
+<span class="dot">
+</span>
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#8">
+<span class="stag t-fail s-dot">Failed</span>
+<span class="why">failed · retry?</span>
+<span class="pop" role="tooltip" id="lead-org/repo#8">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>failed <time>
+</td>
+</tr>
+</table>
+<pre class="error perr">claude exited with 1
+and more detail</pre>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="rb" tabindex="0" aria-describedby="rb-org/repo#8">
+<span class="none">no reviews</span>
+<span class="pop" role="tooltip" id="rb-org/repo#8">
+<div class="ph">head <b class="mono">head8</b>, first seen <time>
+</div>
+<p class="dim nobody">Nobody has reviewed it yet.</p>
+<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
+</span>
+</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/8" title="Fix &lt;script&gt; escaping">Fix &lt;script&gt; escaping</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · bob · <span class="u-quiet">changes requested</span>
+</span>
+<span class="g">
+</span>
+<span class="a">
+<a class="linkbtn" href="/pr/org/repo/8/review-now" data-dialog>review now <span class="k">r</span>
+</a>
+<form class="archive" method="post" action="/pr/org/repo/8/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="label">
+<input type="hidden" name="label" value="1">
+<button class="linkbtn" type="submit">archive <span class="k">x</span>
+</button>
+</form>
+<form method="post" action="/labels/1/pr/org/repo/8/remove" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<button class="linkbtn" type="submit">remove from group</button>
+</form>
+</span>
+</div>
+<div class="ib gm" data-row data-key="org/repo#9" data-href="/pr/org/repo/9">
+<span class="n rail rail-none">
+<span class="dot">
+</span>
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#9">
+<span class="stag t-post s-check">Mergeable</span>
+<span class="why">ready to merge</span>
+<span class="pop" role="tooltip" id="lead-org/repo#9">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>none yet</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="rb" tabindex="0" aria-describedby="rb-org/repo#9">
+<span class="none">no reviews</span>
+<span class="pop" role="tooltip" id="rb-org/repo#9">
+<div class="ph">head <b class="mono">head9</b>, first seen <time>
+</div>
+<p class="dim nobody">Nobody has reviewed it yet.</p>
+<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
+</span>
+</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/9" title="My change">My change</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a>
+</span>
+<span class="g">
+</span>
+<span class="a">
+<form class="archive" method="post" action="/pr/org/repo/9/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="label">
+<input type="hidden" name="label" value="1">
+<button class="linkbtn" type="submit">archive <span class="k">x</span>
+</button>
+</form>
+<form method="post" action="/labels/1/pr/org/repo/9/remove" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<button class="linkbtn" type="submit">remove from group</button>
+</form>
+</span>
+</div>
+<div class="ib gm" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-review-now="/pr/org/repo/10/review-now">
+<span class="n rail rail-none">
+<span class="dot">
+</span>
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#10">
+<span class="stag t-done s-dash">Skipped</span>
+<span class="why">draft PR</span>
+<span class="pop" role="tooltip" id="lead-org/repo#10">
+<table>
+<tr>
+<td class="when">status</td>
+<td>not reviewed automatically: it's a draft PR</td>
+</tr>
+<tr>
+<td class="when">review run</td>
+<td>none yet</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="rb" tabindex="0" aria-describedby="rb-org/repo#10">
+<span class="none">no reviews</span>
+<span class="pop" role="tooltip" id="rb-org/repo#10">
+<div class="ph">head <b class="mono">head10</b>, first seen <time>
+</div>
+<p class="dim nobody">Nobody has reviewed it yet.</p>
+<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
+</span>
+</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/10" title="WIP: try things">WIP: try things</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol · <span class="tagpr">draft PR</span>
+</span>
+<span class="g">
+</span>
+<span class="a">
+<a class="linkbtn" href="/pr/org/repo/10/review-now" data-dialog>review now <span class="k">r</span>
+</a>
+<form class="archive" method="post" action="/pr/org/repo/10/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="label">
+<input type="hidden" name="label" value="1">
+<button class="linkbtn" type="submit">archive <span class="k">x</span>
+</button>
+</form>
+<form method="post" action="/labels/1/pr/org/repo/10/remove" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<button class="linkbtn" type="submit">remove from group</button>
+</form>
+</span>
+</div>
+</section>
+<section class="lb-repo">
+<h2 class="group-h">org/other <span class="dim">— 1 PR</span>
+</h2>
+<div class="ib gm" data-row data-key="org/other#5" data-href="/pr/org/other/5" data-review-now="/pr/org/other/5/review-now">
+<span class="n rail rail-none">
+<span class="dot">
+</span>
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/other#5">
+<span class="stag t-quiet s-ring">Waiting</span>
+<span class="why">no review queued yet</span>
+<span class="pop" role="tooltip" id="lead-org/other#5">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>none yet</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="rb" tabindex="0" aria-describedby="rb-org/other#5">
+<span class="none">no reviews</span>
+<span class="pop" role="tooltip" id="rb-org/other#5">
+<div class="ph">head <b class="mono">head5</b>, first seen <time>
+</div>
+<p class="dim nobody">Nobody has reviewed it yet.</p>
+<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
+</span>
+</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/other/5" title="Other repo's">Other repo's</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/other/pull/5" title="https://github.com/org/other/pull/5">org/other#5 ↗</a> · bob</span>
+<span class="g">
+</span>
+<span class="a">
+<a class="linkbtn" href="/pr/org/other/5/review-now" data-dialog>review now <span class="k">r</span>
+</a>
+<form class="archive" method="post" action="/pr/org/other/5/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="label">
+<input type="hidden" name="label" value="1">
+<button class="linkbtn" type="submit">archive <span class="k">x</span>
+</button>
+</form>
+<form method="post" action="/labels/1/pr/org/other/5/remove" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<button class="linkbtn" type="submit">remove from group</button>
+</form>
+</span>
+</div>
+</section>
+</div>
+</main>
+<div class="overlay" id="help" hidden>
+<div class="popup">
+<h2>Keys</h2>
+<table>
+<tr>
+<th>
+<kbd>q</kbd>
+</th>
+<td>close this help; otherwise back to the index</td>
+</tr>
+<tr>
+<th>
+<kbd>Tab, Shift-Tab</kbd>
+</th>
+<td>next, previous tab</td>
+</tr>
+<tr>
+<th>
+<kbd>j/k, Down/Up</kbd>
+</th>
+<td>move in the list</td>
+</tr>
+<tr>
+<th>
+<kbd>g/G, Home/End</kbd>
+</th>
+<td>first, last row</td>
+</tr>
+<tr>
+<th>
+<kbd>Enter</kbd>
+</th>
+<td>open the selected PR</td>
+</tr>
+<tr>
+<th>
+<kbd>r</kbd>
+</th>
+<td>review now (asks first)</td>
+</tr>
+<tr>
+<th>
+<kbd>x</kbd>
+</th>
+<td>archive or unarchive the selected PR</td>
+</tr>
+<tr>
+<th>
+<kbd>X</kbd>
+</th>
+<td>show or hide archived PRs</td>
+</tr>
+<tr>
+<th>
+<kbd>z</kbd>
+</th>
+<td>on the index: fold or unfold the selected PR's group; with none selected, unfold the one you folded</td>
+</tr>
+<tr>
+<th>
+<kbd>Q</kbd>
+</th>
+<td>the run queue: what's running and what's next</td>
+</tr>
+<tr>
+<th>
+<kbd>R</kbd>
+</th>
+<td>on a group page: Review all left (always asks first)</td>
+</tr>
+<tr>
+<th>
+<kbd>K/J</kbd>
+</th>
+<td>in the queue: move the selected queued run up, down</td>
+</tr>
+<tr>
+<th>
+<kbd>c</kbd>
+</th>
+<td>in the queue: cancel the selected run (asks first)</td>
+</tr>
+<tr>
+<th>
+<kbd>S</kbd>
+</th>
+<td>in the queue: drop reviews of closed, reviewed or no-longer-yours PRs (asks first)</td>
+</tr>
+<tr>
+<th>
+<kbd>i</kbd>
+</th>
+<td>skip PRs with titles like the selected one</td>
+</tr>
+<tr>
+<th>
+<kbd>v</kbd>
+</th>
+<td>who reviewed the selected PR, and when; Esc closes</td>
+</tr>
+<tr>
+<th>
+<kbd>d</kbd>
+</th>
+<td>the selected PR's review run and drafts; Esc closes</td>
+</tr>
+<tr>
+<th>
+<kbd>c</kbd>
+</th>
+<td>chat with the agent that reviewed it: shows the command</td>
+</tr>
+<tr>
+<th>
+<kbd>f</kbd>
+</th>
+<td>on a PR page: the drafts, or the files changed with the drafts in them; on the index: the filter</td>
+</tr>
+<tr>
+<th>
+<kbd>/</kbd>
+</th>
+<td>review any PR: a URL or owner/repo#N, from the top bar</td>
+</tr>
+<tr>
+<th>
+<kbd>b</kbd>
+</th>
+<td>paste a batch of PRs from Slack: opens the dialog that previews them</td>
+</tr>
+<tr>
+<th>
+<kbd>Ctrl/Cmd-Enter</kbd>
+</th>
+<td>in the paste box: preview the paste</td>
+</tr>
+<tr>
+<th>
+<kbd>Ctrl/Cmd-Enter</kbd>
+</th>
+<td>in the preview: add the PRs to the labels and queue their reviews</td>
+</tr>
+<tr>
+<th>
+<kbd>s</kbd>
+</th>
+<td>in the files changed: one column, or old beside new</td>
+</tr>
+<tr>
+<th>
+<kbd>t</kbd>
+</th>
+<td>on a PR page: jump to its review threads</td>
+</tr>
+<tr>
+<th>
+<kbd>Y</kbd>
+</th>
+<td>on a PR page: accept every pending draft (Undo puts them back)</td>
+</tr>
+<tr>
+<th>
+<kbd>a</kbd>
+</th>
+<td>on a PR page: revise the selected draft with the agent, from a note</td>
+</tr>
+<tr>
+<th>
+<kbd>?, Esc</kbd>
+</th>
+<td>show, close this help</td>
+</tr>
+</table>
+<p class="dim">On a PR page j/k move between drafts, and r and a act on the PR. On a confirm page y confirms and Esc or q cancels.</p>
+</div>
+</div>
+<div class="overlay" id="dialog" hidden>
+<div class="popup dialog" role="dialog" aria-modal="true">
+</div>
+</div>
+<div id="notice" hidden>
+</div>
+</body>
+</html>

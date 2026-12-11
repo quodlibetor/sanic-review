@@ -25,13 +25,17 @@
       const queue = document.querySelector("#queue ol.queue");
       return queue ? [queue] : [];
     }
+    if (page === "label") {
+      const group = document.getElementById("group");
+      return group ? [group] : [];
+    }
     const drafts = document.getElementById("drafts");
     return drafts ? [drafts] : [];
   }
 
   // The rows you can move to: a folded group's are skipped.
   function rows(list) {
-    const rowsOf = page === "index" || page === "queue" ? "[data-row]" : ".draft";
+    const rowsOf = page === "index" || page === "queue" || page === "label" ? "[data-row]" : ".draft";
     const all = list.querySelectorAll(rowsOf);
     return Array.from(all).filter(function (row) {
       // The other tab's rows are hidden, but still its list to come back to.
@@ -134,7 +138,7 @@
   // What r, x, c and i act on: the selected row on the index, the PR itself
   // on a PR page.
   function subject() {
-    return page === "index" ? currentRow() : document.getElementById("pr-actions");
+    return page === "index" || page === "label" ? currentRow() : document.getElementById("pr-actions");
   }
 
   // A key held down, or typed just as the page opened or came to the
@@ -576,7 +580,7 @@
       case "Enter": {
         const row = currentRow();
         if (!row || e.target !== document.body) return;
-        if (page === "index" || page === "queue") go(row.dataset.href);
+        if (page === "index" || page === "queue" || page === "label") go(row.dataset.href);
         else editDraft(row);
         break;
       }
@@ -680,6 +684,16 @@
         form.requestSubmit();
         break;
       }
+      case "R": {
+        // Review all left, on a group's page; the card always asks.
+        const left = page === "label" && document.querySelector("#lb-left a[data-review-left]");
+        if (!left) {
+          if (page === "label") say("R reviews all the PRs left in the group, when there are some");
+          return;
+        }
+        openDialog(left.dataset.reviewLeft, false);
+        break;
+      }
       case "S":
         if (page !== "queue") return;
         openDialog("/queue/clear-stale", true);
@@ -728,10 +742,11 @@
       case "d": {
         // The selected row's reviewers, or its lead's run and drafts: focus
         // opens the popover, and Esc closes it.
-        const row = page === "index" && currentRow();
+        const listed = page === "index" || page === "label";
+        const row = listed && currentRow();
         const opener = row && row.querySelector(e.key === "v" ? ".rb" : ".pp");
         if (opener) opener.focus();
-        else if (page === "index") say(e.key + " shows the selected row's " + (e.key === "v" ? "reviewers" : "run and drafts"));
+        else if (listed) say(e.key + " shows the selected row's " + (e.key === "v" ? "reviewers" : "run and drafts"));
         else return;
         break;
       }
@@ -1455,7 +1470,7 @@
     if (!row || e.target.closest(OWN_TARGET)) return;
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed && selection.toString().trim()) return;
-    const href = page === "index" && row.dataset.href;
+    const href = (page === "index" || page === "label") && row.dataset.href;
     if (e.type === "auxclick") {
       if (e.button !== 1 || !href) return;
       e.preventDefault();
@@ -1620,6 +1635,13 @@
     const poll = queue && e.detail.target === queue && e.detail.elt === queue;
     if (poll && (refocus || queue.querySelector(".a:hover"))) {
       e.detail.shouldSwap = false;
+    }
+    // Likewise a group page's rows while a row's actions are in use.
+    const group = document.getElementById("group");
+    if (group && e.detail.target === group && e.detail.elt === group) {
+      if (group.querySelector(".a:hover") || (active && group.contains(active))) {
+        e.detail.shouldSwap = false;
+      }
     }
     if (page === "index" && e.detail.target && e.detail.target.id === "panes") {
       before = lists().map(function (list) {

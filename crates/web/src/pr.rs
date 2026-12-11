@@ -2312,10 +2312,12 @@ fn decided(
 #[derive(Debug, Deserialize)]
 pub struct ArchiveForm {
     archived: bool,
-    /// Where to go afterwards: `index`, or else the PR's page.
+    /// Where to go afterwards: `index`, `label`, or else the PR's page.
     next: String,
     /// The index's URL, to go back to as it was.
     back: Option<String>,
+    /// The group page to go back to, with `next` `label`.
+    label: Option<i64>,
 }
 
 /// Archives or unarchives the PR straight in the store, as
@@ -2339,10 +2341,10 @@ pub async fn archive(
     } else {
         info!(url = %url, "unarchived from the dashboard");
     }
-    Ok(if form.next == "index" {
-        Redirect::to(&IndexQuery::from_href(form.back.as_deref()).href())
-    } else {
-        Redirect::to(&pr_href(&key))
+    Ok(match (form.next.as_str(), form.label) {
+        ("index", _) => Redirect::to(&IndexQuery::from_href(form.back.as_deref()).href()),
+        ("label", Some(label)) => Redirect::to(&crate::labels::href(label)),
+        _ => Redirect::to(&pr_href(&key)),
     })
 }
 

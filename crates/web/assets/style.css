@@ -4986,3 +4986,232 @@ main:has(> .cf[data-intake]) {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* The group page: its header, state summary, and rows by repo, over the
+   index's row grid. */
+.lb-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-9) var(--space-11);
+  margin-bottom: var(--space-8);
+}
+
+.lb-head h1 {
+  margin: 0;
+}
+
+.lb-meta {
+  margin: var(--space-3) 0 0;
+  color: var(--dim);
+  font-size: var(--text-md);
+}
+
+.lb-buttons {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+
+.lb-buttons .btn[disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+details.more {
+  position: relative;
+}
+
+details.more > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+details.more > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.more > .menu {
+  position: absolute;
+  right: 0;
+  z-index: 5;
+  min-width: 10rem;
+  margin-top: var(--space-3);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+}
+
+details.more > .menu form {
+  display: contents;
+}
+
+details.more > .menu .linkbtn {
+  text-align: left;
+  padding: var(--space-4) var(--space-8);
+}
+
+.lb-note {
+  margin: var(--space-8) 0;
+  font-size: var(--text-lg);
+  color: var(--dim);
+}
+
+.lb-note form {
+  display: inline;
+}
+
+.lb-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-4) var(--space-5);
+  margin: var(--space-8) 0 var(--space-10);
+}
+
+.lb-seg {
+  padding: var(--space-1) var(--space-8);
+  border: 1px solid var(--tag-done-line);
+  border-radius: var(--radius-sm);
+  background: var(--tag-done-bg);
+  color: var(--tag-done-fg);
+  font-size: var(--text-md);
+}
+
+.lb-seg.dim {
+  opacity: 0.55;
+}
+
+.lb-posted {
+  background: var(--tag-post-bg);
+  border-color: var(--tag-post-line);
+  color: var(--tag-post-fg);
+}
+
+.lb-drafted {
+  background: var(--tag-ready-bg);
+  border-color: var(--tag-ready-line);
+  color: var(--tag-ready-fg);
+}
+
+.lb-active {
+  background: var(--tag-answer-bg);
+  border-color: var(--tag-answer-line);
+  color: var(--tag-answer-fg);
+}
+
+.lb-held {
+  background: var(--tag-held-manual-bg);
+  border-color: var(--tag-held-manual-line);
+  color: var(--tag-held-manual-fg);
+}
+
+/* Left asks for you, so it's the ink colour, outlined. */
+.lb-left {
+  background: var(--card);
+  border-color: var(--fg);
+  color: var(--fg);
+}
+
+.lb-yours {
+  background: var(--card);
+  border-style: dashed;
+  color: var(--fg-2);
+}
+
+.lb-sentence {
+  flex-basis: 100%;
+  margin: var(--space-4) 0 0;
+  color: var(--dim);
+  font-size: var(--text-md);
+}
+
+.lb-repo > h2 {
+  margin-top: var(--space-11);
+}
+
+.lb-stack-note {
+  margin: 0 0 var(--space-6) 2.2rem;
+  font-size: var(--text-sm);
+}
+
+/* A group row has a line under its ref for where it sits, what else holds
+   it and why it isn't polled. */
+.ib.gm {
+  grid-template-columns: 1.4rem 11rem 17rem minmax(0, 1fr);
+  grid-template-areas: "n x y t" "n x y m" "n x y g";
+}
+
+.ib.gm > .g {
+  grid-area: g;
+  font-size: var(--text-sm-plus);
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ib.gm > .g:empty {
+  display: none;
+}
+
+.ib.gm > .g .notpolled {
+  color: var(--held);
+}
+
+/* The rail: a dot per stacked PR, joined top to bottom. */
+.rail {
+  position: relative;
+  align-self: stretch;
+}
+
+.rail .dot {
+  position: absolute;
+  top: 0.55rem;
+  left: 0.3rem;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--line-strong);
+  border: 1px solid var(--dim);
+}
+
+.rail-top::after,
+.rail-mid::after,
+.rail-bottom::before,
+.rail-mid::before {
+  content: "";
+  position: absolute;
+  left: 0.55rem;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.rail-top::after,
+.rail-mid::after {
+  top: 0.9rem;
+  bottom: -0.6rem;
+}
+
+.rail-bottom::before,
+.rail-mid::before {
+  top: -0.6rem;
+  height: 1.15rem;
+}
+
+.rail-none .dot {
+  display: none;
+}
+
+@media (max-width: 1000px) {
+  .ib.gm {
+    grid-template-columns: 1.4rem 10rem minmax(0, 1fr);
+    grid-template-areas: "n x y" "n t t" "n m m" "n g g" "n a a";
+  }
+}
