@@ -125,6 +125,7 @@ pub async fn confirm(State(app): State<Shared>, Path(path): Path<PrPath>) -> Res
         cost,
         go,
         back: (&href, if asks { "Cancel" } else { "Back" }),
+        back_to_list: false,
         tone: Tone::Ask,
     });
     Ok(page::layout_in(

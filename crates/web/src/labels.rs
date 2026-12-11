@@ -997,6 +997,7 @@ fn card_text(app: &App, group: &Group, included: &[Included], excluded: &[Exclud
         }),
         go,
         back: (&href(id), "Not now"),
+        back_to_list: false,
         tone: Tone::Ask,
     };
     page::layout(app, Kind::Confirm, "Review all left", &page::card(&card))
@@ -1106,6 +1107,7 @@ fn rename_card(app: &App, group: &Group, typed: &str, problem: Option<Markup>) -
             &html! { button.btn.go type="submit" { "Rename" } },
         ),
         back: (&href(id), "Keep it"),
+        back_to_list: false,
         tone: Tone::Ask,
     };
     page::layout(app, Kind::Confirm, "Rename group", &page::card(&card))
@@ -1195,6 +1197,7 @@ fn close_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error> {
             &html! { button.btn.go type="submit" { (go_word) " " (keycap("y")) } },
         ),
         back: (&href(id), "Keep it"),
+        back_to_list: false,
         tone: Tone::Ask,
     };
     Ok(page::layout(app, Kind::Confirm, kind, &page::card(&card)))

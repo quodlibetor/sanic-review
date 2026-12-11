@@ -686,6 +686,7 @@ fn on_its_way(
             }
         },
         back: (back, "Back to the drafts"),
+        back_to_list: false,
         tone: Tone::Ask,
     });
     Ok(Some(page::layout_in(
@@ -1784,6 +1785,7 @@ fn posted_card(pr: &PrPage, built: &Built, outcome: &Outcome<'_>, run: i64) -> M
         cost: None,
         go,
         back: ("/", "Back to PR List"),
+        back_to_list: true,
         tone,
     })
 }
@@ -1806,6 +1808,7 @@ fn result_card(
         cost: None,
         go,
         back,
+        back_to_list: false,
         tone,
     })
 }
