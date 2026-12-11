@@ -128,6 +128,26 @@ impl Control for FakeServe {
         })
     }
 
+    fn intake_preview(
+        &self,
+        _: Vec<PrKey>,
+    ) -> Pin<Box<dyn Future<Output = color_eyre::Result<crate::Previewed>> + Send + '_>> {
+        Box::pin(async {
+            Err(color_eyre::eyre::eyre!(
+                "the fixture doesn't preview intakes"
+            ))
+        })
+    }
+
+    fn intake(
+        &self,
+        _: Vec<PrKey>,
+        _: Vec<sanic_core::label::LabelName>,
+        _: Option<String>,
+    ) -> Pin<Box<dyn Future<Output = color_eyre::Result<crate::Intake>> + Send + '_>> {
+        Box::pin(async { Err(color_eyre::eyre::eyre!("the fixture doesn't take intakes")) })
+    }
+
     fn set_manual_reviews(&self, on: bool) -> color_eyre::Result<Result<bool, Unloadable>> {
         if let Some(why) = &*self.unloadable.lock().unwrap() {
             return Ok(Err(Unloadable(color_eyre::eyre::eyre!("{why}"))));

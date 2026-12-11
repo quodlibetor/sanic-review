@@ -113,6 +113,22 @@ impl Control for DemoServe {
         Box::pin(async { Ok(Tracked::NotOpen) })
     }
 
+    fn intake_preview(
+        &self,
+        _: Vec<PrKey>,
+    ) -> Pin<Box<dyn Future<Output = Result<sanic_web::Previewed>> + Send + '_>> {
+        Box::pin(async { Err(eyre!("the demo doesn't take batches")) })
+    }
+
+    fn intake(
+        &self,
+        _: Vec<PrKey>,
+        _: Vec<sanic_core::label::LabelName>,
+        _: Option<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<sanic_web::Intake>> + Send + '_>> {
+        Box::pin(async { Err(eyre!("the demo doesn't take batches")) })
+    }
+
     fn add_skip_title(&self, _: &str, _: Option<&str>) -> Result<bool> {
         Err(eyre!("the demo doesn't edit a config"))
     }

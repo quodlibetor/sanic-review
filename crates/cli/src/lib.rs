@@ -4,6 +4,7 @@ mod archive;
 mod chat;
 mod config_doc;
 mod config_edit;
+mod intake;
 pub mod logging;
 pub mod poll;
 pub mod schedule;
