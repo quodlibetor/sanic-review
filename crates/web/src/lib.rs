@@ -20,16 +20,13 @@ mod highlight;
 mod hold;
 mod ignore;
 mod index;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the intake routes read pastes with it")
-)]
 mod intake;
 mod links;
 mod markdown;
 mod notify;
 mod output;
 mod page;
+mod paste;
 mod pr;
 mod queue;
 mod regenerate;
@@ -360,6 +357,8 @@ impl Dashboard {
                 get(review_now::confirm).post(review_now::start_now),
             )
             .route("/review-any", post(review_any::review_any))
+            .route("/intake", get(paste::dialog).post(paste::intake))
+            .route("/intake/preview", post(paste::preview))
             .route("/pr/{owner}/{name}/{number}/archive", post(pr::archive))
             .route("/pr/{owner}/{name}/{number}/effort", post(pr::set_effort))
             .route(

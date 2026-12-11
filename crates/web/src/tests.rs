@@ -89,7 +89,21 @@ struct FakeServe {
     track_answer: Mutex<Option<Tracked>>,
     /// The dashboard's store, which `track` writes to as `serve` does.
     app: Mutex<Option<Weak<App>>>,
+    /// What `intake_preview` answers; without one it errs.
+    previewed: Mutex<Option<crate::Previewed>>,
+    /// What `intake` answers; without one it errs.
+    intaken: Mutex<Option<crate::Intake>>,
+    /// The PRs each `intake_preview` was asked about, in order.
+    previews: Mutex<Vec<Vec<PrKey>>>,
+    /// The PRs, labels and source of each `intake`, in order.
+    intakes: Mutex<Vec<IntakeCall>>,
 }
+
+type IntakeCall = (
+    Vec<PrKey>,
+    Vec<sanic_core::label::LabelName>,
+    Option<String>,
+);
 
 impl Control for FakeServe {
     fn review_now(&self, key: PrKey) {
@@ -130,22 +144,32 @@ impl Control for FakeServe {
 
     fn intake_preview(
         &self,
-        _: Vec<PrKey>,
+        keys: Vec<PrKey>,
     ) -> Pin<Box<dyn Future<Output = color_eyre::Result<crate::Previewed>> + Send + '_>> {
-        Box::pin(async {
-            Err(color_eyre::eyre::eyre!(
-                "the fixture doesn't preview intakes"
-            ))
+        Box::pin(async move {
+            self.previews.lock().unwrap().push(keys);
+            self.previewed
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| color_eyre::eyre::eyre!("the fixture doesn't preview intakes"))
         })
     }
 
     fn intake(
         &self,
-        _: Vec<PrKey>,
-        _: Vec<sanic_core::label::LabelName>,
-        _: Option<String>,
+        keys: Vec<PrKey>,
+        labels: Vec<sanic_core::label::LabelName>,
+        source: Option<String>,
     ) -> Pin<Box<dyn Future<Output = color_eyre::Result<crate::Intake>> + Send + '_>> {
-        Box::pin(async { Err(color_eyre::eyre::eyre!("the fixture doesn't take intakes")) })
+        Box::pin(async move {
+            self.intakes.lock().unwrap().push((keys, labels, source));
+            self.intaken
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| color_eyre::eyre::eyre!("the fixture doesn't take intakes"))
+        })
     }
 
     fn set_manual_reviews(&self, on: bool) -> color_eyre::Result<Result<bool, Unloadable>> {
@@ -11049,4 +11073,750 @@ async fn top_bar_help_lists_the_review_any_and_filter_keys() {
 /// A same-origin post of `fields`, to the endpoint the top bar's form names.
 fn form_post(fields: &[(&str, &str)]) -> Request<Body> {
     form("/review-any").body(encode(fields)).unwrap()
+}
+
+// Paste a batch.
+
+const ROUNDUP_TXT: &str = include_str!("intake/fixtures/roundup.txt");
+const ROUNDUP_HTML: &str = include_str!("intake/fixtures/roundup.html");
+const PLAIN_TXT: &str = include_str!("intake/fixtures/plain.txt");
+
+fn repo_key(repo: &str, number: u32) -> PrKey {
+    PrKey {
+        repo: RepoName::new("org", repo),
+        number,
+    }
+}
+
+fn preview_row(
+    repo: &str,
+    number: u32,
+    title: Option<&str>,
+    outcome: crate::Outcome,
+) -> crate::PreviewRow {
+    crate::PreviewRow {
+        key: repo_key(repo, number),
+        title: title.map(Into::into),
+        author: title.map(|_| "alice".into()),
+        outcome,
+        stack: None,
+    }
+}
+
+/// A preview with a row for each outcome: eleven in `org/repo`, then a
+/// held one in `org/other`, with one stack sibling.
+fn every_outcome(held: bool) -> crate::Preview {
+    use crate::{Held, Outcome};
+    let t = |n: u32, title: &'static str, outcome| preview_row("repo", n, Some(title), outcome);
+    let mut rows = vec![
+        preview_row("repo", 1, None, Outcome::NotVisible),
+        t(2, "chore: no profile", Outcome::NoProfile),
+        t(3, "fix(ABC-1): merged", Outcome::Merged),
+        t(4, "fix: closed", Outcome::Closed),
+        t(5, "feat: mine", Outcome::Yours),
+        t(6, "feat: archived", Outcome::Archived),
+        t(7, "feat(ABC-1): over the cap", Outcome::OverCap),
+        t(
+            8,
+            "fix: running",
+            Outcome::AlreadyQueued {
+                running: true,
+                held: None,
+            },
+        ),
+        t(9, "fix: reviewed", Outcome::AlreadyReviewed),
+        t(10, "wip: a draft", Outcome::Skipped("it's a draft".into())),
+        t(11, "feat: new thing", Outcome::WillQueue { held: None }),
+    ];
+    rows[10].stack = Some(sanic_core::stack::StackPlace {
+        number: 3,
+        position: 2,
+        size: 3,
+    });
+    rows.push(preview_row(
+        "other",
+        12,
+        Some("feat(<b>x</b>): held & escaped"),
+        Outcome::WillQueue {
+            held: held.then_some(Held::Manual),
+        },
+    ));
+    let siblings = vec![crate::Sibling {
+        key: repo_key("other", 13),
+        position: 1,
+        of: repo_key("other", 12),
+    }];
+    crate::Preview::new(rows, siblings)
+}
+
+impl Fixture {
+    fn previews(&self) -> Vec<Vec<PrKey>> {
+        self.serve.previews.lock().unwrap().clone()
+    }
+
+    fn intakes(&self) -> Vec<IntakeCall> {
+        self.serve.intakes.lock().unwrap().clone()
+    }
+
+    fn preview_answer(&self, preview: crate::Preview) {
+        *self.serve.previewed.lock().unwrap() = Some(crate::Previewed::Rows(preview));
+    }
+
+    async fn paste(&self, text: &str, html: &str, day: &str) -> Reply {
+        self.post(
+            "/intake/preview",
+            &[("text", text), ("html", html), ("day", day)],
+        )
+        .await
+    }
+
+    /// A paste of one pr-roundup post, which names `org/repo` PRs 11 and 12.
+    async fn roundup_paste(&self) -> Reply {
+        let text = "spark rollout\norg/repo\n\
+                    :eyes: fix(ABC-1): eleven https://github.com/org/repo/pull/11\n\
+                    :eyes: fix(ABC-1): twelve https://github.com/org/repo/pull/12\n";
+        self.paste(text, "", "2026-12-09").await
+    }
+}
+
+fn intaken() -> crate::Intaken {
+    crate::Intaken {
+        labels: vec![4, 5],
+        outcomes: vec![],
+        added: 11,
+        queued: 5,
+        held: 5,
+        over_cap: 0,
+        closed: vec![],
+        reopened: vec![],
+    }
+}
+
+fn manual_held(n: u32) -> (PrKey, crate::Outcome) {
+    (
+        repo_key("repo", n),
+        crate::Outcome::WillQueue {
+            held: Some(crate::Held::Manual),
+        },
+    )
+}
+
+/// The card's error line, if it has one.
+fn paste_error(html: &str) -> Option<String> {
+    let start = html.find(r#"<p class="pb-err" role="alert">"#)?;
+    let from = start + r#"<p class="pb-err" role="alert">"#.len();
+    Some(html[from..from + html[from..].find("</p>")?].to_owned())
+}
+
+#[tokio::test]
+async fn intake_dialog_is_a_card_with_a_paste_box_and_a_note() {
+    let f = fixture(false).await;
+    let page = f.get("/intake").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains(r#"data-page="confirm""#));
+    insta::assert_snapshot!(readable(&f, card_of(&page.body)));
+}
+
+#[tokio::test]
+async fn intake_preview_lists_each_outcome_and_counts_what_it_adds() {
+    let f = fixture(true).await;
+    f.preview_answer(every_outcome(true));
+    // Two open labels, one with markup in its name, and a closed one.
+    {
+        let mut store = f.store();
+        let mut label = |name: &str| {
+            let name = sanic_core::label::LabelName::parse(name).unwrap();
+            store.create_or_reuse_label(&name, None, "me").unwrap().0
+        };
+        label("VULN-3368");
+        label("Wentan <b>& co</b>");
+        let old = label("Old group");
+        assert!(store.close_label(old).unwrap());
+    }
+    let reply = f.roundup_paste().await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let card = card_of(&reply.body);
+    insta::assert_snapshot!(readable(&f, card));
+    // The datalist lists the open labels, escaped, and not the closed one.
+    assert!(card.contains(r#"<option value="VULN-3368">"#), "{card}");
+    assert!(
+        card.contains(r#"<option value="Wentan &lt;b&gt;&amp; co&lt;/b&gt;">"#),
+        "{card}"
+    );
+    assert!(!card.contains("Old group"), "{card}");
+    // Ten PRs are labelled and two reviews queued, one of them held.
+    assert!(card.contains("Add 10 PRs and queue 2 reviews"), "{card}");
+    assert!(
+        card.contains("1 review will be held: manual reviews. Start them from the group page."),
+        "{card}"
+    );
+    assert!(!card.contains("Nothing would be added."), "{card}");
+    // Every labelled row has a ticked box; the two that aren't labelled none.
+    assert_eq!(
+        card.matches(r#"name="key" value="org/repo#"#).count(),
+        9,
+        "{card}"
+    );
+    for number in 3..=12 {
+        let want = format!(
+            r#"name="key" value="org/{}#{number}" checked"#,
+            if number == 12 { "other" } else { "repo" }
+        );
+        assert!(card.contains(&want), "{number}: {card}");
+    }
+    for number in [1, 2] {
+        assert!(!card.contains(&format!("org/repo#{number}\"")), "{number}");
+    }
+    // The sibling is offered unticked, once.
+    assert_eq!(card.matches(r#"value="org/other#13""#).count(), 1);
+    assert!(!card.contains(r#"value="org/other#13" checked"#));
+    // The heading is prefilled, and the shared key and the day are chips.
+    assert!(card.contains(r#"value="spark rollout""#), "{card}");
+    assert!(card.contains("+ ABC-1"), "{card}");
+    assert!(card.contains("+ Pasted Dec 9"), "{card}");
+    // Nothing from the post is echoed, and `serve` was asked once.
+    assert_eq!(f.previews().len(), 1);
+    assert!(!card.contains("eleven"));
+}
+
+#[tokio::test]
+async fn intake_preview_without_held_reviews_has_no_held_line() {
+    let f = fixture(false).await;
+    f.preview_answer(every_outcome(false));
+    let reply = f.roundup_paste().await;
+    let card = card_of(&reply.body);
+    assert!(card.contains("Add 10 PRs and queue 2 reviews"), "{card}");
+    assert!(!card.contains("will be held"), "{card}");
+    // The held row has no tag but Will queue.
+    assert!(!card.contains("held: manual reviews</span>"), "{card}");
+}
+
+#[tokio::test]
+async fn intake_preview_with_nothing_to_add_disables_the_button() {
+    use crate::Outcome;
+    let f = fixture(false).await;
+    f.preview_answer(crate::Preview::new(
+        vec![preview_row("repo", 1, None, Outcome::NotVisible)],
+        vec![],
+    ));
+    let reply = f.roundup_paste().await;
+    let card = card_of(&reply.body);
+    assert!(card.contains("Add 0 PRs and queue 0 reviews"), "{card}");
+    assert!(card.contains(r#"type="submit" disabled"#), "{card}");
+    assert!(card.contains("Nothing would be added."), "{card}");
+}
+
+#[tokio::test]
+async fn intake_preview_says_how_many_links_were_not_prs() {
+    let f = fixture(false).await;
+    f.preview_answer(every_outcome(false));
+    let text = "https://github.com/org/repo/pull/11 https://example.com/x/y#1 \
+                https://github.com/org/repo/issues/4";
+    let reply = f.paste(text, "", "2026-12-09").await;
+    let card = card_of(&reply.body);
+    assert!(card.contains("2 links weren't GitHub PRs"), "{card}");
+}
+
+#[tokio::test]
+async fn intake_preview_reads_prs_in_first_seen_order_and_prefers_richer_html() {
+    let f = fixture(false).await;
+    f.preview_answer(every_outcome(false));
+    let text = "org/repo#12 and https://github.com/org/repo/pull/11/files, org/repo#12 again";
+    let reply = f.paste(text, "", "").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(f.previews(), [[repo_key("repo", 12), repo_key("repo", 11)]]);
+    // A copy that lost its links reads from the HTML that kept them.
+    let reply = f.paste(ROUNDUP_TXT, ROUNDUP_HTML, "").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = crate::intake::read_paste("", Some(ROUNDUP_HTML)).unwrap();
+    assert_eq!(f.previews()[1], html.prs);
+    assert_eq!(html.prs.len(), 8);
+}
+
+#[tokio::test]
+async fn intake_preview_refuses_what_it_cant_read_and_asks_serve_nothing() {
+    let f = fixture(false).await;
+    f.preview_answer(every_outcome(false));
+    let long = format!(
+        "https://github.com/org/repo/pull/1 {}",
+        "x".repeat(256 * 1024)
+    );
+    let many = (1..=51).fold(String::new(), |all, n| {
+        all + &format!("https://github.com/org/repo/pull/{n}\n")
+    });
+    for (text, want) in [
+        (long.as_str(), "the limit is 262144"),
+        (
+            many.as_str(),
+            "the paste names 51 pull requests; the limit is 50",
+        ),
+        ("nothing to see", "No pull request links in the paste."),
+        (
+            "see https://example.com/a/b",
+            "The paste has 1 link, and it isn't a GitHub pull request.",
+        ),
+        (
+            "see https://example.com/a/b and https://example.com/c/d",
+            "The paste has 2 links, and none is a GitHub pull request.",
+        ),
+    ] {
+        let reply = f.paste(text, "", "").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let error = paste_error(&reply.body).expect(&reply.body);
+        assert!(error.contains(want), "{error}");
+        // The card is the paste box again, with the text kept.
+        let card = card_of(&reply.body);
+        assert!(card.contains(r#"data-intake="paste""#), "{card}");
+        assert!(
+            card.contains(&maud::html! { (text) }.into_string()),
+            "text kept"
+        );
+    }
+    assert!(f.previews().is_empty());
+}
+
+#[tokio::test]
+async fn intake_preview_copy_message_says_to_select_and_copy_instead() {
+    let f = fixture(false).await;
+    let reply = f.paste(ROUNDUP_TXT, "", "").await;
+    assert_eq!(
+        paste_error(&reply.body).as_deref(),
+        Some(
+            "This looks like Slack's Copy message, which drops links. \
+             Select the message and copy it instead."
+        )
+    );
+    insta::assert_snapshot!(readable(&f, card_of(&reply.body)));
+    assert!(f.previews().is_empty());
+}
+
+#[tokio::test]
+async fn intake_preview_rate_limited_keeps_the_text_and_says_the_wait() {
+    let f = fixture(false).await;
+    *f.serve.previewed.lock().unwrap() =
+        Some(crate::Previewed::RateLimited(Duration::from_secs(42)));
+    let reply = f.roundup_paste().await;
+    assert_eq!(
+        paste_error(&reply.body).as_deref(),
+        Some("GitHub rate limit; try again in 42 s")
+    );
+    assert!(card_of(&reply.body).contains("spark rollout"));
+    // A wait of under a second still says one.
+    *f.serve.previewed.lock().unwrap() =
+        Some(crate::Previewed::RateLimited(Duration::from_millis(10)));
+    let reply = f.roundup_paste().await;
+    assert!(paste_error(&reply.body).unwrap().ends_with("in 1 s"));
+}
+
+#[tokio::test]
+async fn intake_preview_serve_failing_is_an_error_page() {
+    let f = fixture(false).await;
+    let reply = f.roundup_paste().await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn intake_preview_suggests_from_the_day_the_browser_sent_else_the_clock() {
+    let f = fixture(false).await;
+    f.preview_answer(crate::Preview::new(
+        vec![preview_row(
+            "repo",
+            11,
+            Some("feat: new thing"),
+            crate::Outcome::WillQueue { held: None },
+        )],
+        vec![],
+    ));
+    let link = "https://github.com/org/repo/pull/11";
+    let reply = f.paste(link, "", "2026-12-09").await;
+    let card = card_of(&reply.body);
+    assert!(card.contains(r#"value="Pasted Dec 9""#), "{card}");
+    assert!(!card.contains("spark rollout"));
+    assert!(!card.contains(r#"name="source""#), "{card}");
+    // The fixture's clock reads September 23rd, UTC.
+    for day in ["", "2026-13-40", "yesterday"] {
+        let reply = f.paste(link, "", day).await;
+        let card = card_of(&reply.body);
+        assert!(card.contains(r#"value="Pasted Sep 23""#), "{day}: {card}");
+    }
+}
+
+#[tokio::test]
+async fn intake_preview_names_the_sender_as_the_source() {
+    let f = fixture(false).await;
+    f.preview_answer(every_outcome(false));
+    // Whole messages, as a copy of them starts: with the sender's header.
+    let whole = &PLAIN_TXT[PLAIN_TXT.find("Alex Doe").unwrap()..];
+    let reply = f.paste(whole, "", "2026-12-09").await;
+    let card = card_of(&reply.body);
+    assert!(
+        card.contains(r#"name="source" value="Alex Doe's Slack post""#),
+        "{card}"
+    );
+    assert!(card.contains(r#"value="Alex Doe · Dec 9""#), "{card}");
+    // The prefill isn't offered again as a chip.
+    assert!(!card.contains("+ Alex Doe"), "{card}");
+}
+
+#[tokio::test]
+async fn intake_confirm_passes_the_ticked_prs_labels_and_source_to_serve() {
+    let f = fixture(false).await;
+    *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(intaken()));
+    let reply = f
+        .post(
+            "/intake",
+            &[
+                ("key", "org/repo#12"),
+                ("key", "https://github.com/org/repo/pull/11"),
+                ("key", "org/repo#12"),
+                ("label", "VULN-3368"),
+                ("label", "  "),
+                ("label", "vuln-3368"),
+                ("label", "Wentan · Dec 9"),
+                ("source", "Wentan's Slack post"),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let calls = f.intakes();
+    assert_eq!(calls.len(), 1);
+    let (keys, labels, source) = &calls[0];
+    assert_eq!(keys, &[repo_key("repo", 12), repo_key("repo", 11)]);
+    let names: Vec<&str> = labels
+        .iter()
+        .map(sanic_core::label::LabelName::as_str)
+        .collect();
+    assert_eq!(names, ["VULN-3368", "Wentan · Dec 9"]);
+    assert_eq!(source.as_deref(), Some("Wentan's Slack post"));
+    // A blank source is none.
+    f.post(
+        "/intake",
+        &[("key", "org/repo#1"), ("label", "x"), ("source", " ")],
+    )
+    .await;
+    assert_eq!(f.intakes()[1].2, None);
+}
+
+#[tokio::test]
+async fn intake_confirm_refuses_what_it_cant_trust_before_asking_serve() {
+    let f = fixture(false).await;
+    *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(intaken()));
+    let many_keys: Vec<String> = (1..=51).map(|n| format!("org/repo#{n}")).collect();
+    let many_labels: Vec<String> = (1..=21).map(|n| format!("label {n}")).collect();
+    let mut too_many_prs: Vec<(&str, &str)> =
+        many_keys.iter().map(|k| ("key", k.as_str())).collect();
+    too_many_prs.push(("label", "x"));
+    let mut too_many_labels = vec![("key", "org/repo#1")];
+    too_many_labels.extend(many_labels.iter().map(|l| ("label", l.as_str())));
+    let refused: [(Vec<(&str, &str)>, &str); 8] = [
+        (vec![("key", "not a pr"), ("label", "x")], "isn't a PR"),
+        (
+            vec![
+                ("key", "https://github.com.evil.example/org/repo/pull/1"),
+                ("label", "x"),
+            ],
+            "isn't a PR",
+        ),
+        (
+            vec![("key", "org/repo#1"), ("label", "a\u{202e}b")],
+            "text-direction",
+        ),
+        (vec![("key", "org/repo#1")], "name at least one label"),
+        (
+            vec![("key", "org/repo#1"), ("label", "   ")],
+            "name at least one label",
+        ),
+        (vec![("label", "x")], "tick at least one PR"),
+        (too_many_prs, "at most 50 pull requests"),
+        (too_many_labels, "at most 20 labels"),
+    ];
+    for (fields, why) in refused {
+        let reply = f.post("/intake", &fields).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{why}: {}",
+            reply.body
+        );
+        assert!(reply.body.contains(why), "{why}: {}", reply.body);
+    }
+    assert!(f.intakes().is_empty());
+}
+
+#[tokio::test]
+async fn intake_confirm_says_what_it_did_in_a_card() {
+    let f = fixture(false).await;
+    let post = |labels: &'static [&'static str]| {
+        let mut fields = vec![("key", "org/repo#1")];
+        fields.extend(labels.iter().map(|l| ("label", *l)));
+        let f = &f;
+        async move { f.post("/intake", &fields).await }
+    };
+    let said = |reply: Reply| {
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let card = card_of(&reply.body).to_owned();
+        assert!(card.contains(r#"class="cf ok""#), "{card}");
+        assert!(card.contains(r#"href="/""#), "{card}");
+        card.replace("&#39;", "'")
+    };
+    let mut done = intaken();
+    done.outcomes = (1..=5).map(manual_held).collect();
+    *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done.clone()));
+    let card = said(post(&["VULN-3368"]).await);
+    assert!(
+        card.contains("Added 11 PRs to VULN-3368 and queued 5 reviews (5 held: manual reviews)."),
+        "{card}"
+    );
+    let card = said(post(&["A", "B", "C"]).await);
+    assert!(
+        card.contains("Added 11 PRs to A, B and C and queued 5 reviews"),
+        "{card}"
+    );
+    let card = said(post(&["A", "B"]).await);
+    assert!(
+        card.contains("Added 11 PRs to A and B and queued"),
+        "{card}"
+    );
+
+    done.over_cap = 3;
+    done.closed = vec![5];
+    done.reopened = vec![4];
+    done.held = 0;
+    done.queued = 1;
+    done.added = 1;
+    done.outcomes = vec![];
+    *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done));
+    let card = said(post(&["VULN-3368", "Other"]).await);
+    assert!(
+        card.contains("Added 1 PR to VULN-3368 and Other and queued 1 review."),
+        "{card}"
+    );
+    assert!(
+        card.contains("3 not polled: over the 60-PR group cap"),
+        "{card}"
+    );
+    assert!(
+        card.contains("Other closed: every PR in it is merged, closed or yours"),
+        "{card}"
+    );
+    assert!(card.contains("Reopened VULN-3368"), "{card}");
+    // Held for `.claude` is told apart from manual reviews.
+    let mut done = intaken();
+    done.held = 2;
+    done.outcomes = vec![
+        (
+            repo_key("repo", 1),
+            crate::Outcome::WillQueue {
+                held: Some(crate::Held::Claude),
+            },
+        ),
+        manual_held(2),
+    ];
+    *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done));
+    let card = said(post(&["X"]).await);
+    assert!(
+        card.contains("(1 held: manual reviews, 1 held: touches .claude)"),
+        "{card}"
+    );
+}
+
+#[tokio::test]
+async fn intake_confirm_reports_a_rate_limit_and_a_refusal() {
+    let f = fixture(false).await;
+    let fields = [("key", "org/repo#1"), ("label", "x")];
+    *f.serve.intaken.lock().unwrap() = Some(crate::Intake::RateLimited(Duration::from_secs(9)));
+    let reply = f.post("/intake", &fields).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert!(
+        reply
+            .body
+            .contains("GitHub rate limit; nothing was added; try again in 9 s"),
+        "{}",
+        reply.body
+    );
+    *f.serve.intaken.lock().unwrap() =
+        Some(crate::Intake::Refused(crate::IntakeRefusal::TooManyPrs));
+    let reply = f.post("/intake", &fields).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert!(
+        reply.body.contains("at most 50 pull requests at once"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn intake_posts_need_the_token_and_the_dashboards_own_origin() {
+    let f = fixture(false).await;
+    f.preview_answer(every_outcome(false));
+    *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(intaken()));
+    let token = f.token();
+    let posts: [(&str, Vec<(&str, &str)>); 2] = [
+        (
+            "/intake/preview",
+            vec![("text", "https://github.com/org/repo/pull/11")],
+        ),
+        ("/intake", vec![("key", "org/repo#11"), ("label", "x")]),
+    ];
+    for (uri, fields) in posts {
+        let refused = |reply: Reply| {
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}: {}", reply.body);
+        };
+        refused(f.send(form(uri).body(encode(&fields)).unwrap()).await);
+        let mut wrong = fields.clone();
+        wrong.push(("csrf", "0000"));
+        refused(f.send(form(uri).body(encode(&wrong)).unwrap()).await);
+        let mut good = fields.clone();
+        good.push(("csrf", token.as_str()));
+        let cross_site = Request::post(uri)
+            .header(header::HOST, HOST)
+            .header("sec-fetch-site", "cross-site")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        refused(f.send(cross_site.body(encode(&good)).unwrap()).await);
+        let other_origin = Request::post(uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "https://evil.example")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        refused(f.send(other_origin.body(encode(&good)).unwrap()).await);
+    }
+    assert!(f.previews().is_empty());
+    assert!(f.intakes().is_empty());
+    // Opened from another site, the page is only a link to itself.
+    let opened = Request::get("/intake")
+        .header(header::HOST, HOST)
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
+    let reply = f.send(opened).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(!reply.body.contains("<textarea"), "{}", reply.body);
+    assert!(reply.body.contains(r#"href="/intake""#), "{}", reply.body);
+}
+
+#[tokio::test]
+async fn intake_forms_never_skip_their_ask_or_answer_to_y() {
+    let f = fixture(false).await;
+    f.preview_answer(every_outcome(true));
+    for confirm_local_actions in [true, false] {
+        f.confirm_local_actions(confirm_local_actions);
+        let paste = f.get("/intake").await.body;
+        let preview = f.roundup_paste().await.body;
+        for html in [&paste, &preview] {
+            let card = card_of(html);
+            assert!(!card.contains("data-direct"), "{card}");
+            assert!(!card.contains(r#"id="confirm""#), "{card}");
+            assert!(!card.contains("data-in-place"), "{card}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn intake_button_and_key_are_on_every_page_with_the_top_bar() {
+    let f = fixture(false).await;
+    for uri in ["/", "/pr/org/repo/7", "/queue", "/settings", "/intake"] {
+        let page = f.get(uri).await.body;
+        assert!(
+            page.contains(
+                r#"<a class="btn paste" id="paste-batch" href="/intake" data-dialog>Paste a batch<span class="k">b</span></a>"#
+            ),
+            "{uri}: {page}"
+        );
+        assert!(
+            page.contains("<th><kbd>b</kbd></th><td>paste a batch of PRs from Slack"),
+            "{uri}"
+        );
+        assert!(
+            page.contains("<th><kbd>Ctrl/Cmd-Enter</kbd></th><td>in the paste box"),
+            "{uri}"
+        );
+        assert!(
+            page.contains("<th><kbd>Ctrl/Cmd-Enter</kbd></th><td>in the preview"),
+            "{uri}"
+        );
+    }
+    // The key is the script's: `b` opens the dialog, or the page on a
+    // confirm page.
+    let script = f.get("/assets/app.js").await.body;
+    assert!(script.contains(r#"openDialog("/intake", true)"#));
+    assert!(script.contains(r#"go("/intake")"#));
+}
+
+const ROUNDUP_SELECTED_TXT: &str = include_str!("intake/fixtures/roundup-selected.txt");
+const PLAIN_HTML: &str = include_str!("intake/fixtures/plain.html");
+
+/// A preview in which every PR the paste names is merged, titled by
+/// `title`, as a batch pasted after it all landed reads.
+fn all_merged(
+    paste: &sanic_core::intake::Paste,
+    title: impl Fn(usize) -> String,
+) -> crate::Preview {
+    let rows = paste
+        .prs
+        .iter()
+        .enumerate()
+        .map(|(i, key)| crate::PreviewRow {
+            key: key.clone(),
+            title: Some(title(i)),
+            author: Some("alice".into()),
+            outcome: crate::Outcome::Merged,
+            stack: None,
+        })
+        .collect();
+    crate::Preview::new(rows, vec![])
+}
+
+/// The labels box's value, as the card sends it.
+fn label_prefill(card: &str) -> String {
+    let marker = r#"id="intake-label" type="text" name="label" list="open-labels" value=""#;
+    let from = card.find(marker).expect(card) + marker.len();
+    card[from..from + card[from..].find('"').unwrap()].to_owned()
+}
+
+#[tokio::test]
+async fn intake_preview_of_a_real_roundup_copy_prefills_its_heading() {
+    let f = fixture(false).await;
+    let paste = crate::intake::read_paste(ROUNDUP_SELECTED_TXT, Some(ROUNDUP_HTML)).unwrap();
+    f.preview_answer(all_merged(&paste, |i| format!("fix(ABC-{i}): a change")));
+    let reply = f
+        .paste(ROUNDUP_SELECTED_TXT, ROUNDUP_HTML, "2026-12-09")
+        .await;
+    let card = card_of(&reply.body);
+    // The heading fills the box; the day is the only chip.
+    assert_eq!(label_prefill(card), "launch rollout", "{card}");
+    assert!(card.contains("+ Pasted Dec 9"), "{card}");
+    assert!(!card.contains("+ launch rollout"), "{card}");
+    // Eight PRs, all merged: they're labelled, and nothing is queued, which
+    // is not "nothing to add".
+    assert_eq!(card.matches(r#"name="key""#).count(), 8, "{card}");
+    assert!(card.contains("Add 8 PRs and queue 0 reviews"), "{card}");
+    assert!(!card.contains("Nothing would be added."), "{card}");
+    assert!(!card.contains("will be held"), "{card}");
+    assert!(
+        !card.contains("<button class=\"btn go\" type=\"submit\" disabled"),
+        "{card}"
+    );
+}
+
+#[tokio::test]
+async fn intake_preview_of_real_plain_lines_prefills_sender_and_offers_the_key() {
+    let f = fixture(false).await;
+    let paste = crate::intake::read_paste(PLAIN_TXT, Some(PLAIN_HTML)).unwrap();
+    let titles: Vec<&str> = PLAIN_TXT
+        .lines()
+        .filter_map(|line| line.split(" https://").next().filter(|t| *t != line))
+        .collect();
+    assert_eq!(titles.len(), 11);
+    f.preview_answer(all_merged(&paste, |i| titles[i].to_owned()));
+    let reply = f.paste(PLAIN_TXT, PLAIN_HTML, "2026-12-09").await;
+    let card = card_of(&reply.body);
+    // The key is in 5 of the 11 titles, so it's only a chip.
+    assert_eq!(label_prefill(card), "Alex Doe · Dec 9", "{card}");
+    assert!(card.contains("+ ABC-100"), "{card}");
+    assert!(
+        card.contains(r#"name="source" value="Alex Doe's Slack post""#),
+        "{card}"
+    );
+    assert_eq!(card.matches(r#"name="key""#).count(), 11, "{card}");
+    assert!(card.contains("Add 11 PRs and queue 0 reviews"), "{card}");
+    assert!(!card.contains("Nothing would be added."), "{card}");
 }

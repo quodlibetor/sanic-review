@@ -297,6 +297,7 @@
     const popup = dialogPopup();
     popup.replaceChildren(document.importNode(card, true));
     homeLinks(popup);
+    setupIntake(popup);
     dialog.hidden = false;
     behind(true);
     shown = Date.now();
@@ -508,6 +509,8 @@
       else if (e.key === "Enter" || e.key === " ") {
         // They press only the button you've moved to.
         if (e.target.closest("#dialog a, #dialog button")) return;
+        // Space ticks the preview's boxes.
+        if (e.key === " " && e.target.matches(".cf[data-intake] input[type=checkbox]")) return;
       }
       e.preventDefault();
       return;
@@ -518,6 +521,7 @@
       if (e.key === "y" && confirm) confirm.requestSubmit();
       else if (e.key === "Escape" || e.key === "q" || e.key === "n") go(cancel && cancel.href);
       else if (e.key === "?") help.hidden = false;
+      else if (e.key === "b" && document.getElementById("paste-batch")) go("/intake");
       else if (e.key === "/" && document.getElementById("review-any-pr")) {
         document.getElementById("review-any-pr").focus();
         document.getElementById("review-any-pr").select();
@@ -686,6 +690,11 @@
         go(panes.dataset.archivedHref);
         break;
       }
+      case "b":
+        // Paste a batch, from the top bar's button.
+        if (!document.getElementById("paste-batch")) return;
+        openDialog("/intake", true);
+        break;
       case "/": {
         // The top bar's Review any PR box; the preventDefault below keeps
         // the slash out of it, and Firefox's quick find shut.
@@ -1003,13 +1012,438 @@
       }
       // Cancel, or a click outside the card, closes it. A post's result card
       // has nothing to cancel, so its back link goes where it says.
-      const result = dialog.dataset.result && !dialog.querySelector("#confirm");
+      // The paste cards are not results: their Cancel closes the dialog.
+      const result =
+        dialog.dataset.result && !dialog.querySelector("#confirm, .cf[data-intake]");
       if (e.target === dialog || (!result && e.target.closest("#cancel"))) {
         e.preventDefault();
         closeDialog();
       }
     });
   }
+  // Paste a batch. The label combobox is ported from pr-roundup's tag picker
+  // (tools/pr-roundup/assets/app.js, MIT OR Apache-2.0, same author).
+  const INTAKE = ".cf[data-intake]";
+  // As paste.rs words them, which is what a card says before any box is ticked.
+  const HELD_LINE = "will be held: manual reviews. Start them from the group page.";
+  const NONE_LINE = "Nothing would be added.";
+  const combo = { input: null, menu: null, items: [], index: -1, typed: false };
+
+  // The paste or preview card the event is in or, for a key typed with
+  // nothing focused, the one open.
+  function intakeCard(target) {
+    const inside = target && target.closest && target.closest(INTAKE);
+    if (inside) return inside;
+    if (dialogOpen()) return dialog.querySelector(INTAKE);
+    return document.querySelector("main " + INTAKE);
+  }
+
+  function plural(n, one, many) {
+    return n + " " + (n === 1 ? one : many);
+  }
+
+  function localDay() {
+    const d = new Date();
+    const pad = function (n) {
+      return String(n).padStart(2, "0");
+    };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
+  function bytesOf(text) {
+    return new TextEncoder().encode(text).length;
+  }
+
+  function pasteError(form, text) {
+    let line = form.querySelector(".pb-err");
+    if (!line) {
+      line = document.createElement("p");
+      line.className = "pb-err";
+      line.setAttribute("role", "alert");
+      form.querySelector(".pb-note").before(line);
+    }
+    line.textContent = text;
+  }
+
+  // The HTML flavour of each paste accumulates beside the text, so a batch
+  // spread over messages keeps the links of all of them. Emptying the box
+  // starts over.
+  document.addEventListener(
+    "paste",
+    function (e) {
+      const box = e.target;
+      if (!box.matches || !box.matches(".pb-paste textarea")) return;
+      const html = e.clipboardData && e.clipboardData.getData("text/html");
+      if (html) box.form.elements.html.value += html;
+    },
+    true
+  );
+  document.addEventListener("input", function (e) {
+    const box = e.target;
+    if (box.matches && box.matches(".pb-paste textarea") && box.value === "") {
+      box.form.elements.html.value = "";
+    }
+  });
+
+  // Sent once, and checked here first where that saves a round trip; the
+  // server checks all of it again.
+  document.addEventListener(
+    "submit",
+    function (e) {
+      const form = e.target;
+      if (!(form instanceof HTMLFormElement) || !form.closest(INTAKE)) return;
+      if (form.classList.contains("pb-paste")) {
+        const max = Number(form.dataset.maxBytes);
+        const bytes = bytesOf(form.elements.text.value) + bytesOf(form.elements.html.value);
+        if (max && bytes > max) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          pasteError(form, "the paste is " + bytes + " bytes; the limit is " + max);
+          return;
+        }
+        form.elements.day.value = localDay();
+      } else {
+        const card = form.closest(INTAKE);
+        const input = card.querySelector("#intake-label");
+        const none = !card.querySelector(".pb-chiplist input[name=label]") && !input.value.trim();
+        if (none) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          input.focus();
+          say("Name at least one label");
+          return;
+        }
+      }
+      if (spend(form)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    },
+    true
+  );
+  window.addEventListener("pageshow", function (e) {
+    if (!e.persisted) return;
+    document.querySelectorAll(INTAKE + " form").forEach(unspend);
+  });
+
+  // Ctrl/Cmd-Enter sends the card, from anywhere in it; Esc in a box closes
+  // the dialog, or leaves the page, and drops what was typed.
+  document.addEventListener(
+    "keydown",
+    function (e) {
+      const card = intakeCard(e.target);
+      if (!card || !help.hidden) return;
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        const form = card.querySelector("form");
+        const button = form.querySelector("button.go");
+        if (e.repeat || Date.now() - shown < SETTLE_MS || (button && button.disabled)) return;
+        form.requestSubmit();
+        return;
+      }
+      if (e.key === "Escape" && typing(e.target) && !e.repeat) {
+        if (e.target === combo.input && combo.menu) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (dialogOpen()) closeDialog();
+        else go(card.querySelector("#cancel").href);
+      }
+    },
+    true
+  );
+
+  function chipInputs(card) {
+    return Array.from(card.querySelectorAll(".pb-chiplist input[name=label]"));
+  }
+
+  function hasChip(card, name) {
+    const key = name.trim().toLowerCase();
+    return chipInputs(card).some(function (input) {
+      return input.value.toLowerCase() === key;
+    });
+  }
+
+  // A suggestion that is a chip already is out of the list below.
+  function syncSuggestions(card) {
+    card.querySelectorAll("label.pb-chip").forEach(function (chip) {
+      chip.hidden = hasChip(card, chip.querySelector("input").value);
+    });
+  }
+
+  function addChip(card, raw) {
+    const name = raw.trim();
+    if (!name || hasChip(card, name)) return;
+    const chip = document.createElement("span");
+    chip.className = "pb-tagchip";
+    const hidden = document.createElement("input");
+    hidden.type = "hidden";
+    hidden.name = "label";
+    hidden.value = name;
+    const text = document.createElement("span");
+    text.textContent = name;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "pb-x";
+    remove.setAttribute("aria-label", "Remove " + name);
+    remove.textContent = "×";
+    chip.append(hidden, text, remove);
+    card.querySelector(".pb-chiplist").append(chip);
+    syncSuggestions(card);
+  }
+
+  // The preview's boxes decide the button: what it adds and queues, and how
+  // many of those are held.
+  function recount(card) {
+    let adds = 0;
+    let queues = 0;
+    let held = 0;
+    let siblings = 0;
+    card.querySelectorAll("input[name=key]:checked").forEach(function (box) {
+      adds += Number(box.dataset.adds);
+      queues += Number(box.dataset.queues);
+      held += Number(box.dataset.held);
+      if (box.dataset.sibling) siblings += 1;
+    });
+    let text = "Add " + plural(adds, "PR", "PRs") + " and queue " + plural(queues, "review", "reviews");
+    if (siblings > 0) {
+      text += ", plus any reviews the " + siblings + " stack " + (siblings === 1 ? "sibling" : "siblings") + " need";
+    }
+    card.querySelector(".pb-go").textContent = text;
+    card.querySelector("button.go").disabled = adds === 0;
+    const lines = card.querySelector(".pb-lines");
+    const say = [];
+    if (held > 0) say.push(plural(held, "review", "reviews") + " " + HELD_LINE);
+    if (adds === 0) say.push(NONE_LINE);
+    lines.replaceChildren.apply(
+      lines,
+      say.map(function (text) {
+        const line = document.createElement("p");
+        line.className = "cost";
+        line.textContent = text;
+        return line;
+      })
+    );
+  }
+
+  // Turns the labels box into a chip field and counts the button, for a
+  // preview card that has just come into the page.
+  function setupIntake(root) {
+    root.querySelectorAll(INTAKE + '[data-intake="preview"]').forEach(function (card) {
+      const input = card.querySelector("#intake-label");
+      if (!input || card.dataset.ready) return;
+      card.dataset.ready = "true";
+      const field = document.createElement("div");
+      field.className = "pb-field";
+      const chips = document.createElement("span");
+      chips.className = "pb-chiplist";
+      input.before(field);
+      field.append(chips, input);
+      // The script's own list replaces the browser's.
+      input.removeAttribute("list");
+      input.setAttribute("role", "combobox");
+      input.setAttribute("aria-autocomplete", "list");
+      input.setAttribute("aria-haspopup", "listbox");
+      input.setAttribute("aria-expanded", "false");
+      input.setAttribute("aria-controls", "open-menu");
+      const prefill = input.value;
+      input.value = "";
+      addChip(card, prefill);
+      recount(card);
+    });
+  }
+
+  document.addEventListener("change", function (e) {
+    const box = e.target;
+    const card = box.matches && box.matches("input[name=key]") && box.closest(INTAKE);
+    if (card) recount(card);
+  });
+
+  // A suggestion becomes a chip rather than a tick, and a chip's × drops it.
+  document.addEventListener("click", function (e) {
+    const suggestion = e.target.closest && e.target.closest(INTAKE + " label.pb-chip");
+    if (suggestion) {
+      e.preventDefault();
+      addChip(suggestion.closest(INTAKE), suggestion.querySelector("input").value);
+      return;
+    }
+    const remove = e.target.closest && e.target.closest(INTAKE + " .pb-x");
+    if (remove) {
+      const card = remove.closest(INTAKE);
+      remove.closest(".pb-tagchip").remove();
+      syncSuggestions(card);
+      card.querySelector("#intake-label").focus();
+    }
+  });
+
+  // The label suggestions. Focusing the box lists the open labels; typing
+  // filters them. Enter on a highlighted one, or a click, makes it a chip;
+  // Tab copies it into the box to edit; Esc closes the list.
+  function isLabelBox(el) {
+    return Boolean(el && el.matches && el.matches(INTAKE + " #intake-label"));
+  }
+
+  function closeMenu() {
+    if (combo.menu) combo.menu.remove();
+    combo.menu = null;
+    combo.items = [];
+    combo.index = -1;
+    if (combo.input) {
+      combo.input.setAttribute("aria-expanded", "false");
+      combo.input.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  function renderMenu() {
+    const input = combo.input;
+    const card = input.closest(INTAKE);
+    const needle = combo.typed ? input.value.trim().toLowerCase() : "";
+    const names = Array.from(card.querySelectorAll("#open-labels option"), function (o) {
+      return o.value;
+    });
+    combo.items = names.filter(function (name) {
+      return !hasChip(card, name) && name.toLowerCase().includes(needle);
+    });
+    if (combo.index >= combo.items.length) combo.index = combo.items.length - 1;
+    if (combo.items.length === 0) {
+      closeMenu();
+      return;
+    }
+    if (!combo.menu) {
+      combo.menu = document.createElement("ul");
+      combo.menu.className = "pb-menu";
+      combo.menu.id = "open-menu";
+      combo.menu.setAttribute("role", "listbox");
+      card.querySelector(".pb-labels").append(combo.menu);
+    }
+    combo.menu.replaceChildren.apply(
+      combo.menu,
+      combo.items.map(function (name, i) {
+        const li = document.createElement("li");
+        li.id = "open-option-" + i;
+        li.setAttribute("role", "option");
+        li.dataset.name = name;
+        li.textContent = name;
+        if (i === combo.index) {
+          li.classList.add("active");
+          li.setAttribute("aria-selected", "true");
+        }
+        return li;
+      })
+    );
+    input.setAttribute("aria-expanded", "true");
+    if (combo.index >= 0) {
+      input.setAttribute("aria-activedescendant", "open-option-" + combo.index);
+      combo.menu.children[combo.index].scrollIntoView({ block: "nearest" });
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  function openMenu(input) {
+    if (combo.input !== input) {
+      closeMenu();
+      combo.input = input;
+      combo.typed = false;
+    }
+    combo.index = -1;
+    renderMenu();
+  }
+
+  function applyLabel(input, name) {
+    addChip(input.closest(INTAKE), name);
+    input.value = "";
+    combo.typed = false;
+    combo.index = -1;
+    closeMenu();
+    // The same box, listing what is left.
+    renderMenu();
+  }
+
+  document.addEventListener("focusin", function (e) {
+    if (isLabelBox(e.target)) openMenu(e.target);
+  });
+  // A click on the box after Esc closed its list.
+  document.addEventListener("click", function (e) {
+    if (isLabelBox(e.target) && !combo.menu) openMenu(e.target);
+  });
+  document.addEventListener("focusout", function (e) {
+    if (e.target === combo.input) {
+      closeMenu();
+      combo.input = null;
+    }
+  });
+  document.addEventListener("input", function (e) {
+    if (e.target !== combo.input) return;
+    combo.typed = true;
+    combo.index = -1;
+    renderMenu();
+  });
+  // Focus stays in the box while a suggestion is clicked.
+  document.addEventListener("mousedown", function (e) {
+    if (e.target.closest && e.target.closest(".pb-menu")) e.preventDefault();
+  });
+  document.addEventListener("click", function (e) {
+    const option = e.target.closest && e.target.closest(".pb-menu li");
+    if (option && combo.input) applyLabel(combo.input, option.dataset.name);
+  });
+  document.addEventListener(
+    "keydown",
+    function (e) {
+      const input = e.target;
+      if (!isLabelBox(input) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (combo.input !== input) openMenu(input);
+      const highlighted = combo.menu && combo.index >= 0 ? combo.items[combo.index] : null;
+      const step = function (move) {
+        e.preventDefault();
+        if (!combo.menu) {
+          combo.index = -1;
+          renderMenu();
+        }
+        const count = combo.items.length;
+        if (count) combo.index = move(combo.index, count);
+        renderMenu();
+      };
+      switch (e.key) {
+        case "ArrowDown":
+          step(function (i, count) {
+            return (i + 1) % count;
+          });
+          break;
+        case "ArrowUp":
+          step(function (i, count) {
+            return i <= 0 ? count - 1 : i - 1;
+          });
+          break;
+        case "Tab":
+          if (highlighted !== null && !e.shiftKey) {
+            e.preventDefault();
+            input.value = highlighted;
+            combo.typed = true;
+            combo.index = -1;
+            closeMenu();
+          }
+          break;
+        case "Enter":
+          // Never sends the card: that is Ctrl/Cmd-Enter's.
+          e.preventDefault();
+          if (highlighted !== null) applyLabel(input, highlighted);
+          else if (input.value.trim()) applyLabel(input, input.value);
+          break;
+        case "Escape":
+          // The first closes the list; a second reaches the card's.
+          if (combo.menu) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeMenu();
+          }
+          break;
+      }
+    },
+    true
+  );
+  setupIntake(document);
+
   // What in a row is its own target, so a click there isn't the row's.
   const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .a";
   // Clicking a row, not one of its own targets, selects it; on the index it
