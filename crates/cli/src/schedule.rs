@@ -247,16 +247,19 @@ pub async fn schedule(
 }
 
 /// Whether `request` queues nothing: `manual` lists its PR only, and you
-/// haven't started a review of it by hand. Not if the store can't say, so
-/// it's queued and held.
+/// haven't started a review of it by hand or put it in an open label. Not
+/// if the store can't say, so it's queued and held.
 fn list_only(manual: &ManualReviews, store: &Store, request: &ReviewRequest) -> bool {
     manual.lists(&request.profile, &request.author)
-        && match store.started_by_hand(&request.key) {
-            Ok(started) => !started,
-            Err(err) => {
+        && match (
+            store.started_by_hand(&request.key),
+            store.in_open_label(&request.key),
+        ) {
+            (Ok(started), Ok(member)) => !started && !member,
+            (Err(err), _) | (_, Err(err)) => {
                 warn!(
                     url = %request.key.url(),
-                    "checking for a review started by hand failed, so queueing it: {err:?}"
+                    "checking for a review started by hand or a label failed, so queueing it: {err:?}"
                 );
                 false
             }
@@ -425,7 +428,7 @@ fn skip(store: &Store, rules: &SkipRules, key: &PrKey, me: &str) -> Result<Optio
 
 #[cfg(test)]
 mod tests {
-    use sanic_core::{hold::Finding, pr::PrSnapshot, repo::RepoName};
+    use sanic_core::{hold::Finding, label::LabelName, pr::PrSnapshot, repo::RepoName};
 
     use super::*;
 
@@ -858,7 +861,11 @@ mod tests {
         let (due_tx, _due) = watch::channel(DueTimes::new());
         let (_skips_tx, skips) = watch::channel(SkipRules::default());
         let store = store();
-        store.lock().unwrap().set_archived(&key(1), true).unwrap();
+        store
+            .lock()
+            .unwrap()
+            .set_archived(&key(1), true, "me")
+            .unwrap();
         let task = tokio::spawn(schedule(
             rx,
             store,
@@ -1260,6 +1267,85 @@ mod tests {
             other_authors: sanic_core::manual::OtherAuthors::List,
             ..ManualReviews::runner(true)
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn open_label_member_is_never_list_only() {
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let label = {
+            let mut store = store.lock().unwrap();
+            // Nobody asked you to review it: pasting it is the consent.
+            let (label, _) = store
+                .create_or_reuse_label(&LabelName::parse("group").unwrap(), None, "me")
+                .unwrap();
+            store
+                .record_labelled(
+                    &snapshot("alice", false),
+                    None,
+                    "me",
+                    "default",
+                    &[],
+                    &[label],
+                )
+                .unwrap();
+            label
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(SkipRules::default());
+        // alice isn't listed, so manual reviews would only list her PRs.
+        let manual = list_only_manual(&["bob"]);
+        let task = tokio::spawn(schedule(
+            rx,
+            Arc::clone(&store),
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(manual.clone()).1,
+            "me".into(),
+        ));
+
+        tx.send(update(1, "h1", vec![requested("h1")])).unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        // Queued, for the worker to hold under manual reviews.
+        let queued = runs.try_recv().unwrap();
+        assert_eq!(queued.request.head_sha, "h1");
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .queued_review(&key(1))
+                .unwrap()
+                .is_some()
+        );
+
+        // Closing the group takes the consent back: only listed again.
+        store.lock().unwrap().close_label(label).unwrap();
+        tx.send(update(1, "h2", vec![push("h1", "h2")])).unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        drop(tx);
+        task.await.unwrap().unwrap();
+        assert!(runs.try_recv().is_err());
+        let store = store.lock().unwrap();
+        let request = ReviewRequest {
+            key: key(1),
+            author: "alice".into(),
+            profile: "default".into(),
+            head_sha: "h2".into(),
+            base_sha: "b".into(),
+            trigger: ReviewTrigger::Requested,
+        };
+        assert!(list_only(&manual, &store, &request));
+        assert_eq!(
+            store
+                .queued_review(&key(1))
+                .unwrap()
+                .unwrap()
+                .request
+                .head_sha,
+            "h1"
+        );
     }
 
     #[tokio::test(start_paused = true)]

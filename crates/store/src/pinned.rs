@@ -1,12 +1,13 @@
 //! PRs added by their URL: pinned, so they stay polled and listed until
 //! your review of them is seen, they're archived or closed, or no profile
-//! covers them any more.
+//! covers them any more. A label's pin, in [`crate::labels`], keeps a PR
+//! polled and listed the same way.
 
 use color_eyre::eyre::Result;
 use rusqlite::{OptionalExtension, Transaction, params};
 use sanic_core::pr::{PrKey, PrSnapshot};
 
-use crate::Store;
+use crate::{Store, labels::PINNED};
 
 /// How many PRs can be pinned at once, which bounds what the poller
 /// fetches for them on each reconcile.
@@ -55,17 +56,20 @@ pub(crate) fn pin(tx: &Transaction<'_>, key: &PrKey, at: &str) -> Result<()> {
     Ok(())
 }
 
+/// Ends both of `key`'s pins, by URL and by a label.
 pub(crate) fn unpin(tx: &Transaction<'_>, key: &PrKey) -> Result<()> {
     tx.execute(
-        "UPDATE prs SET pinned_at = NULL WHERE repo = ?1 AND number = ?2",
+        "UPDATE prs SET pinned_at = NULL, label_pinned_at = NULL
+         WHERE repo = ?1 AND number = ?2",
         params![key.repo.to_string(), key.number],
     )?;
     Ok(())
 }
 
-/// Unpins `key` if `me` has submitted a review of it since it was pinned,
-/// whether from the dashboard or on GitHub: one that's pending or was
-/// dismissed, or came before the pin, doesn't count.
+/// Ends `key`'s pin by URL if `me` has submitted a review of it since it
+/// was pinned, whether from the dashboard or on GitHub: one that's pending
+/// or was dismissed, or came before the pin, doesn't count. A label's pin
+/// outlives your review.
 pub(crate) fn unpin_if_reviewed(tx: &Transaction<'_>, key: &PrKey, me: &str) -> Result<()> {
     tx.execute(
         "UPDATE prs SET pinned_at = NULL
@@ -98,7 +102,7 @@ impl Store {
         self.record_with(snapshot, me, profile, triggers, Some(now))
     }
 
-    /// Unpins `key`: a refresh found that no profile covers it.
+    /// Ends both pins of `key`: a refresh found that no profile covers it.
     pub fn unpin(&mut self, key: &PrKey) -> Result<()> {
         let tx = self.conn.transaction()?;
         unpin(&tx, key)?;
@@ -106,12 +110,12 @@ impl Store {
         Ok(())
     }
 
-    /// Whether `key` is pinned.
+    /// Whether `key` is pinned, by URL or by a label.
     pub fn is_pinned(&self, key: &PrKey) -> Result<bool> {
         Ok(self
             .conn
             .query_row(
-                "SELECT pinned_at IS NOT NULL FROM prs WHERE repo = ?1 AND number = ?2",
+                &format!("SELECT {PINNED} FROM prs p WHERE p.repo = ?1 AND p.number = ?2"),
                 params![key.repo.to_string(), key.number],
                 |row| row.get(0),
             )
@@ -126,10 +130,12 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT 1 FROM prs
-                 WHERE repo = ?1 AND number = ?2 AND open
-                       AND (pinned_at IS NOT NULL OR ?3 IS NULL
-                            OR github_updated_at IS NULL OR github_updated_at >= ?3)",
+                &format!(
+                    "SELECT 1 FROM prs p
+                     WHERE p.repo = ?1 AND p.number = ?2 AND p.open
+                           AND ({PINNED} OR ?3 IS NULL
+                                OR p.github_updated_at IS NULL OR p.github_updated_at >= ?3)"
+                ),
                 params![key.repo.to_string(), key.number, since],
                 |_| Ok(()),
             )
@@ -137,11 +143,13 @@ impl Store {
             .is_some())
     }
 
-    /// The pinned PRs, for the poller to refresh on each reconcile.
+    /// The pinned PRs, by URL or by a label, for the poller to refresh on
+    /// each reconcile.
     pub fn pinned_prs(&self) -> Result<Vec<PrKey>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT repo, number FROM prs WHERE pinned_at IS NOT NULL ORDER BY pinned_at, repo, number")?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT p.repo, p.number FROM prs p WHERE {PINNED}
+             ORDER BY coalesce(p.pinned_at, p.label_pinned_at), p.repo, p.number"
+        ))?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
@@ -159,8 +167,10 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT base_sha, head_sha FROM prs
-                 WHERE repo = ?1 AND number = ?2 AND pinned_at IS NOT NULL",
+                &format!(
+                    "SELECT p.base_sha, p.head_sha FROM prs p
+                     WHERE p.repo = ?1 AND p.number = ?2 AND {PINNED}"
+                ),
                 params![key.repo.to_string(), key.number],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -299,10 +309,10 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let pr = quiet(1, "alice");
         pin(&mut store, &pr);
-        assert!(store.set_archived(&pr.key, true).unwrap());
+        assert!(store.set_archived(&pr.key, true, "me").unwrap());
         assert!(store.pinned_prs().unwrap().is_empty());
         // Unarchiving doesn't pin it again.
-        assert!(store.set_archived(&pr.key, false).unwrap());
+        assert!(store.set_archived(&pr.key, false, "me").unwrap());
         assert!(store.pinned_prs().unwrap().is_empty());
     }
 
@@ -313,7 +323,7 @@ mod tests {
         pin(&mut store, &closed);
         pin(&mut store, &unmatched);
         store
-            .mark_closed(&closed.key, sanic_core::pr::ClosedAs::Closed)
+            .mark_closed(&closed.key, sanic_core::pr::ClosedAs::Closed, "me")
             .unwrap();
         assert_eq!(
             store.pinned_prs().unwrap(),
@@ -375,7 +385,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let pr = quiet(1, "alice");
         pin(&mut store, &pr);
-        store.set_archived(&pr.key, true).unwrap();
+        store.set_archived(&pr.key, true, "me").unwrap();
         // Asked for again by URL, it's refreshed but stays unpinned.
         assert_eq!(pin(&mut store, &pr), Pinned::Stored);
         assert!(store.pinned_prs().unwrap().is_empty());

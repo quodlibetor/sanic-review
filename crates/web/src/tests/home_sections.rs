@@ -60,7 +60,7 @@ async fn busy() -> Fixture {
                 store.claim_run(run).unwrap();
             }
         }
-        store.set_archived(&key(10), true).unwrap();
+        store.set_archived(&key(10), true, "me").unwrap();
     }
     f
 }
