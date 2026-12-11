@@ -203,6 +203,62 @@ mod tests {
         assert!(low.is_empty(), "too little contrast:\n{}", low.join("\n"));
     }
 
+    /// What `name` is set to in `text`, a stylesheet's declarations.
+    fn declared<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+        let head = format!("{name}:");
+        text.lines()
+            .rev()
+            .find_map(|line| line.trim().strip_prefix(&head))
+            .map(|value| value.trim().trim_end_matches(';').trim())
+    }
+
+    /// The colour `name` has in the light `:root`, or with `dark` in the dark
+    /// blocks over it, following `var(--x)` through to a hex value.
+    fn themed(name: &str, dark: bool) -> [f64; 3] {
+        let first_dark = STYLE.find("@media (prefers-color-scheme: dark)").unwrap();
+        let light = &STYLE[..first_dark];
+        let blocks = dark_blocks(STYLE);
+        let mut value = None;
+        if dark {
+            value = blocks.iter().rev().find_map(|block| declared(block, name));
+        }
+        let value = value
+            .or_else(|| declared(light, name))
+            .unwrap_or_else(|| panic!("style.css sets no {name}"));
+        match value.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
+            Some(other) => themed(other, dark),
+            None => rgb(value
+                .strip_prefix('#')
+                .unwrap_or_else(|| panic!("{name}: {value}"))),
+        }
+    }
+
+    #[test]
+    fn group_segments_keep_contrast() {
+        // Each segment's text on its fill, as the group page and the home
+        // strip draw them: the status tones, then ink and `--fg-2` on the card.
+        let pairs = [
+            ("--tag-post-fg", "--tag-post-bg"),
+            ("--tag-ready-fg", "--tag-ready-bg"),
+            ("--tag-answer-fg", "--tag-answer-bg"),
+            ("--tag-held-manual-fg", "--tag-held-manual-bg"),
+            ("--tag-done-fg", "--tag-done-bg"),
+            ("--fg", "--card"),
+            ("--fg-2", "--card"),
+        ];
+        let mut low = Vec::new();
+        for dark in [false, true] {
+            for (fg, bg) in pairs {
+                let ratio = contrast(themed(fg, dark), themed(bg, dark));
+                if ratio < 4.5 {
+                    let theme = if dark { "dark" } else { "light" };
+                    low.push(format!("{fg} on {bg}, {theme}: {ratio:.2} < 4.5"));
+                }
+            }
+        }
+        assert!(low.is_empty(), "too little contrast:\n{}", low.join("\n"));
+    }
+
     #[test]
     fn code_panels_are_the_same_in_both_themes() {
         for block in dark_blocks(STYLE) {

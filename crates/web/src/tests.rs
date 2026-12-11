@@ -12503,3 +12503,372 @@ async fn unknown_label_is_404() {
     }
     assert!(f.serve.started_when_checked.lock().unwrap().is_empty());
 }
+
+// The Groups strip on the index, and the lists of groups.
+
+/// The strip's wrapper, as the index renders it.
+fn groups_of(body: &str) -> &str {
+    let at = body[..position(body, r#"id="groups""#)]
+        .rfind("<section")
+        .unwrap();
+    let end = at + position(&body[at..], "</section>") + "</section>".len();
+    &body[at..end]
+}
+
+/// The strip's line of the group `name`, up to the next line or the end.
+fn groups_line<'a>(strip: &'a str, name: &str) -> &'a str {
+    let at = position(strip, &format!(">{name}</a>"));
+    let start = strip[..at].rfind(r#"<div class="lb-line""#).unwrap();
+    let rest = &strip[start + 1..];
+    let end = rest.find(r#"<div class="lb-line""#).unwrap_or(rest.len());
+    &rest[..end]
+}
+
+#[tokio::test]
+async fn groups_strip_lists_open_groups_newest_first() {
+    let f = fixture(false).await;
+    let older = f.new_label("Older", Some("Wentan"));
+    f.label_pr(older, &quiet_snapshot(51, "Old one"));
+    let newer = f.new_label("Newer", None);
+    f.label_pr(newer, &quiet_snapshot(52, "New one"));
+    f.label_pr(newer, &quiet_snapshot(53, "Another"));
+    let done = f.new_label("Done", None);
+    f.store().close_label(done).unwrap();
+
+    let page = f.get("/").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let strip = groups_of(&page.body);
+    assert!(strip.contains("Groups · 2 open"), "{strip}");
+    assert!(
+        position(strip, ">Newer</a>") < position(strip, ">Older</a>"),
+        "{strip}"
+    );
+    assert!(
+        strip.contains(&format!(r#"href="/labels/{newer}""#)),
+        "{strip}"
+    );
+    assert!(
+        strip.contains(&format!(r#"href="/labels/{older}""#)),
+        "{strip}"
+    );
+    assert!(strip.contains("1 PR · Wentan · pasted "), "{strip}");
+    assert!(strip.contains("2 PRs · pasted "), "{strip}");
+    assert!(
+        strip.contains(r#"<a href="/labels?closed=1">1 closed</a>"#),
+        "{strip}"
+    );
+    // The paste dates are the store's clock, not the fixture's.
+    let mut shown = strip.to_owned();
+    for id in [older, newer] {
+        let created = f.store().label(id).unwrap().unwrap().created_at;
+        let date = crate::labels::short_date(&created).unwrap();
+        shown = shown.replace(&format!("pasted {date}"), "pasted <date>");
+    }
+    for (id, mask) in [(older, "<older>"), (newer, "<newer>")] {
+        shown = shown
+            .replace(&format!("/labels/{id}"), &format!("/labels/{mask}"))
+            .replace(
+                &format!(r#"data-label="{id}""#),
+                &format!(r#"data-label="{mask}""#),
+            );
+    }
+    insta::assert_snapshot!(readable(&f, &shown));
+}
+
+/// A PR quiet since before the window, nobody asked you for.
+fn quiet_snapshot(number: u32, title: &str) -> PrSnapshot {
+    let mut snap = snapshot(number, "alice", title);
+    snap.review_requested = false;
+    snap
+}
+
+/// The `(count, word)` pairs of a group page's summary.
+fn summary_counts(page: &str) -> Vec<(u32, String)> {
+    let at = position(page, r#"class="lb-summary""#);
+    let summary = &page[at..at + position(&page[at..], r#"<p class="lb-sentence""#)];
+    summary
+        .split("<b>")
+        .skip(1)
+        .map(|part| {
+            let (n, rest) = part.split_once("</b> ").unwrap();
+            let word = rest.split('<').next().unwrap();
+            (n.parse().unwrap(), word.to_owned())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn groups_strip_counts_match_the_group_page() {
+    use sanic_core::pr::ClosedAs;
+
+    let f = fixture(false).await;
+    let label = f.group();
+    let approved = Review {
+        id: "r-approved".into(),
+        author: "me".into(),
+        state: ReviewState::Approved,
+        body: String::new(),
+        submitted_at: "2026-09-23T12:00:00Z".into(),
+        commit: Some("head31".into()),
+        by_bot: false,
+    };
+    // Posted, merged, and queued, on top of the fixture's drafted, left and yours.
+    let posted = PrSnapshot {
+        reviews: vec![approved],
+        ..snapshot(31, "alice", "Approved")
+    };
+    f.store()
+        .record_labelled(&posted, None, "me", "default", &[], &[label])
+        .unwrap();
+    f.store()
+        .record_labelled(
+            &snapshot(32, "alice", "Landed"),
+            Some(ClosedAs::Merged),
+            "me",
+            "default",
+            &[],
+            &[label],
+        )
+        .unwrap();
+    let queued = snapshot(33, "alice", "Waiting");
+    f.label_pr(label, &queued);
+    {
+        let mut store = f.store();
+        let req = store.review_request(&queued.key).unwrap().unwrap();
+        store.queue_review_by_hand(&req, None).unwrap().unwrap();
+    }
+
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    let counts = summary_counts(&page);
+    assert_eq!(counts.len(), 7, "{counts:?}");
+    // Posted, running or queued and merged are one each; the rest are the fixture's.
+    let n = |i: usize| counts[i].0;
+    assert_eq!(
+        (n(0), n(2), n(3), n(5), n(6)),
+        (1, 1, 0, 1, 1),
+        "{counts:?}"
+    );
+    assert!(n(1) >= 1 && n(4) >= 1, "{counts:?}");
+    let strip = f.get("/").await.body;
+    let line = groups_line(groups_of(&strip), "VULN-3368");
+    let aria = counts
+        .iter()
+        .map(|(n, word)| format!("{n} {word}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(
+        line.contains(&format!(r#"aria-label="{aria}""#)),
+        "{aria}: {line}"
+    );
+    for (n, word) in &counts {
+        let word = word.replace("running or queued", "running/queued");
+        let dim = if *n == 0 { " dim" } else { "" };
+        assert!(
+            line.contains(&format!("{dim}\">{n} {word}</span>")),
+            "{n} {word}: {line}"
+        );
+    }
+    assert!(
+        counts.iter().any(|(n, w)| *n == 0 && w == "held"),
+        "{counts:?}"
+    );
+    // Left is in the ink colour, and nothing is for you to close yet.
+    assert!(line.contains("lb-w-left"), "{line}");
+    assert!(!line.contains("nothing left for you"), "{line}");
+}
+
+#[tokio::test]
+async fn groups_strip_ignores_the_window_and_filter() {
+    let f = fixture(false).await;
+    let label = f.new_label("Windowed", None);
+    f.label_pr(label, &quiet_snapshot(61, "Visible"));
+    // Quiet since before the window: only the group's pin has it listed.
+    let mut old = quiet_snapshot(62, "Hidden by the filter");
+    old.updated_at = Some("2026-01-01T00:00:00Z".into());
+    f.label_pr(label, &old);
+
+    for uri in ["/", "/?q=zzz-matches-nothing", "/?repo=other/none"] {
+        let page = f.get(uri).await.body;
+        let line = groups_line(groups_of(&page), "Windowed");
+        assert!(line.contains("2 PRs"), "{uri}: {line}");
+        assert!(
+            line.contains(
+                r#"aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 2 left"#
+            ),
+            "{uri}: {line}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn groups_strip_counts_members_not_polled() {
+    let f = fixture(false).await;
+    let label = f.new_label("Uncovered", None);
+    let mut snap = quiet_snapshot(71, "Nothing covers it");
+    snap.updated_at = Some("2026-01-01T00:00:00Z".into());
+    f.label_pr(label, &snap);
+    f.label_pr(label, &quiet_snapshot(72, "Covered"));
+    f.store().unpin(&snap.key).unwrap();
+
+    let page = f.get("/").await.body;
+    let line = groups_line(groups_of(&page), "Uncovered");
+    assert!(
+        line.contains(&format!(
+            r#"<a class="notpolled" href="/labels/{label}">1 not polled</a>"#
+        )),
+        "{line}"
+    );
+    let covered = f.new_label("Covered", None);
+    f.label_pr(covered, &quiet_snapshot(73, "Fine"));
+    let page = f.get("/").await.body;
+    assert!(!groups_line(groups_of(&page), "Covered").contains("not polled"));
+}
+
+#[tokio::test]
+async fn groups_strip_offers_close_when_nothing_is_left_for_you() {
+    use sanic_core::pr::ClosedAs;
+
+    let f = fixture(false).await;
+    let settled = f.new_label("Settled", None);
+    f.store()
+        .record_labelled(
+            &snapshot(81, "alice", "Landed"),
+            Some(ClosedAs::Merged),
+            "me",
+            "default",
+            &[],
+            &[settled],
+        )
+        .unwrap();
+    // An open PR of yours doesn't ask for a review.
+    let busy = f.new_label("Busy", None);
+    f.label_pr(busy, &quiet_snapshot(82, "Left"));
+    let empty = f.new_label("Empty", None);
+
+    let page = f.get("/").await.body;
+    let strip = groups_of(&page);
+    let close =
+        |id: i64| format!(r#"<a class="linkbtn" href="/labels/{id}/close" data-dialog>Close</a>"#);
+    for (name, id) in [("Settled", settled), ("Empty", empty)] {
+        let line = groups_line(strip, name);
+        assert!(line.contains("nothing left for you"), "{name}: {line}");
+        assert!(line.contains(&close(id)), "{name}: {line}");
+    }
+    let line = groups_line(strip, "Busy");
+    assert!(!line.contains("nothing left for you"), "{line}");
+    assert!(!line.contains(&close(busy)), "{line}");
+    // The line's menu has the same card.
+    assert!(
+        line.contains(&format!(
+            r#"<a class="linkbtn" href="/labels/{busy}/close" data-dialog>Close group</a>"#
+        )),
+        "{line}"
+    );
+    let card = f.get(&format!("/labels/{settled}/close")).await;
+    assert_eq!(card.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn groups_strip_is_hidden_with_no_open_group() {
+    let f = fixture(false).await;
+    let hidden = r#"<section id="groups" hidden></section>"#;
+    assert!(f.get("/").await.body.contains(hidden));
+
+    let done = f.new_label("Done", None);
+    f.store().close_label(done).unwrap();
+    let page = f.get("/").await.body;
+    assert!(page.contains(hidden), "{page}");
+    assert!(!page.contains("closed=1"), "{page}");
+    assert!(page.contains("hx-select-oob=\"#counts,#groups,"), "{page}");
+
+    // A paste makes it appear on the refresh, with no reload.
+    f.new_label("Fresh", None);
+    let page = f.get("/").await.body;
+    assert!(!page.contains(hidden), "{page}");
+    assert!(page.contains("Groups · 1 open"), "{page}");
+}
+
+#[tokio::test]
+async fn closed_groups_list_reopens_through_the_guard() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let open = f.new_label("Still open", None);
+    f.store().close_label(label).unwrap();
+
+    let page = f.get("/labels?closed=1").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains("VULN-3368"), "{body}");
+    assert!(!body.contains("Still open"), "{body}");
+    assert!(body.contains("closed by you, "), "{body}");
+    assert!(body.contains("8 PRs"), "{body}");
+    let action = format!(r#"action="/labels/{label}/reopen""#);
+    assert!(body.contains(&action), "{body}");
+    assert_eq!(hidden_value(body, "csrf"), f.token());
+    assert!(body.contains(r#"<a href="/labels">Groups</a>"#), "{body}");
+
+    let list = f.get("/labels").await.body;
+    assert!(list.contains("Still open"), "{list}");
+    assert!(!list.contains("VULN-3368"), "{list}");
+    assert!(
+        list.contains(r#"<a href="/labels?closed=1">1 closed</a>"#),
+        "{list}"
+    );
+    assert!(!list.contains("/reopen"), "{list}");
+    assert!(f.get("/labels?closed=0").await.body.contains("Still open"));
+    let _ = open;
+
+    // Reopening needs the token and a same-site post, as every post does.
+    let uri = format!("/labels/{label}/reopen");
+    let bare = f.send(form(&uri).body(encode(&[])).unwrap()).await;
+    assert_eq!(bare.status, StatusCode::FORBIDDEN);
+    let cross = Request::post(&uri)
+        .header(header::HOST, HOST)
+        .header("sec-fetch-site", "cross-site")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    let token = f.token();
+    let cross = f
+        .send(cross.body(encode(&[("csrf", token.as_str())])).unwrap())
+        .await;
+    assert_eq!(cross.status, StatusCode::FORBIDDEN);
+    assert!(!f.store().label(label).unwrap().unwrap().is_open());
+
+    let reopened = f.post(&uri, &[]).await;
+    assert!(reopened.status.is_redirection(), "{}", reopened.body);
+    assert!(f.store().label(label).unwrap().unwrap().is_open());
+
+    for bad in ["bogus", "2", "yes"] {
+        let reply = f.get(&format!("/labels?closed={bad}")).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn groups_strip_escapes_label_names() {
+    let f = fixture(false).await;
+    let name = "<script>alert(1)</script>";
+    let label = f.new_label(name, Some("<img src=x onerror=alert(1)>"));
+    f.label_pr(label, &quiet_snapshot(91, "Anything"));
+
+    let page = f.get("/").await.body;
+    let strip = groups_of(&page);
+    assert!(!strip.contains("<script"), "{strip}");
+    assert!(!strip.contains("<img"), "{strip}");
+    assert!(
+        strip.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{strip}"
+    );
+    assert!(
+        strip.contains("&lt;img src=x onerror=alert(1)&gt;"),
+        "{strip}"
+    );
+    assert!(!strip.contains(" style="), "{strip}");
+
+    f.store().close_label(label).unwrap();
+    let closed = f.get("/labels?closed=1").await.body;
+    assert!(!closed.contains("<script>alert"), "{closed}");
+    assert!(
+        closed.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{closed}"
+    );
+}

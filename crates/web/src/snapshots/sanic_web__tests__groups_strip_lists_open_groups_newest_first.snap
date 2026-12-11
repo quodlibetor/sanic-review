@@ -1,0 +1,81 @@
+---
+source: crates/web/src/tests.rs
+expression: "readable(&f, &shown)"
+---
+<section class="groups" id="groups" aria-labelledby="groups-h">
+<div class="groups-head">
+<h2 id="groups-h">Groups · 2 open</h2>
+<p class="lb-legend">
+<span class="lb-key">
+<i class="lb-sw lb-posted">
+</i> posted</span>
+<span class="lb-key">
+<i class="lb-sw lb-drafted">
+</i> drafted</span>
+<span class="lb-key">
+<i class="lb-sw lb-active">
+</i> running or queued</span>
+<span class="lb-key">
+<i class="lb-sw lb-held">
+</i> held</span>
+<span class="lb-key">
+<i class="lb-sw lb-left">
+</i> left</span>
+<span class="lb-key">
+<i class="lb-sw lb-merged">
+</i> merged</span>
+<span class="lb-key">
+<i class="lb-sw lb-yours">
+</i> yours</span>
+</p>
+</div>
+<div class="lb-line" data-label="<newer>">
+<div class="lb-top">
+<a class="lb-name" href="/labels/<newer>" title="Newer">Newer</a>
+<details class="more" data-label="<newer>">
+<summary class="linkbtn">More</summary>
+<div class="menu">
+<a class="linkbtn" href="/labels/<newer>">Open</a>
+<a class="linkbtn" href="/labels/<newer>/close" data-dialog>Close group</a>
+</div>
+</details>
+</div>
+<p class="lb-src dim">2 PRs · pasted <date>
+</p>
+<div class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 2 left, 0 merged, 0 yours">
+<svg viewBox="0 0 2 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-left" x="0" y="0" width="2" height="1">
+</rect>
+</svg>
+</div>
+<p class="lb-words">
+<span class="lb-w lb-w-posted dim">0 posted</span> · <span class="lb-w lb-w-drafted dim">0 drafted</span> · <span class="lb-w lb-w-active dim">0 running/queued</span> · <span class="lb-w lb-w-held dim">0 held</span> · <span class="lb-w lb-w-left">2 left</span> · <span class="lb-w lb-w-merged dim">0 merged</span> · <span class="lb-w lb-w-yours dim">0 yours</span>
+</p>
+</div>
+<div class="lb-line" data-label="<older>">
+<div class="lb-top">
+<a class="lb-name" href="/labels/<older>" title="Older">Older</a>
+<details class="more" data-label="<older>">
+<summary class="linkbtn">More</summary>
+<div class="menu">
+<a class="linkbtn" href="/labels/<older>">Open</a>
+<a class="linkbtn" href="/labels/<older>/close" data-dialog>Close group</a>
+</div>
+</details>
+</div>
+<p class="lb-src dim">1 PR · Wentan · pasted <date>
+</p>
+<div class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 1 left, 0 merged, 0 yours">
+<svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-left" x="0" y="0" width="1" height="1">
+</rect>
+</svg>
+</div>
+<p class="lb-words">
+<span class="lb-w lb-w-posted dim">0 posted</span> · <span class="lb-w lb-w-drafted dim">0 drafted</span> · <span class="lb-w lb-w-active dim">0 running/queued</span> · <span class="lb-w lb-w-held dim">0 held</span> · <span class="lb-w lb-w-left">1 left</span> · <span class="lb-w lb-w-merged dim">0 merged</span> · <span class="lb-w lb-w-yours dim">0 yours</span>
+</p>
+</div>
+<p class="groups-closed">
+<a href="/labels?closed=1">1 closed</a>
+</p>
+</section>

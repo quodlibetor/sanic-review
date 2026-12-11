@@ -15,6 +15,7 @@ mod chat;
 mod diff;
 mod files;
 mod filter;
+mod groups;
 mod guard;
 mod highlight;
 mod hold;
@@ -440,6 +441,7 @@ impl Dashboard {
                 get(queue::confirm_cancel).post(queue::cancel),
             )
             .merge(labels::routes())
+            .merge(groups::routes())
             .route("/window", post(index::set_window))
             .route("/settings", get(settings::page))
             .route(
