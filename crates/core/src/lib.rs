@@ -3,6 +3,7 @@
 pub mod clock;
 pub mod config;
 pub mod hold;
+pub mod intake;
 pub mod label;
 pub mod manual;
 pub mod pr;

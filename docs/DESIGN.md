@@ -3035,6 +3035,20 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   idempotency, manual reviews and the `.claude` hold are unchanged, and
   nothing about labels posts, pushes, starts a run or touches the agent's
   tools, environment or plugin.
+- Paste intake's parser (`sanic_core::intake`) reads untrusted text: a
+  batch of PRs copied from anyone's Slack message, and the clipboard's
+  HTML, which `crates/web` tokenises only for its text and `href`s and
+  never renders or stores. The text plus HTML is at most 256 KiB, and
+  the paste names at most 50 distinct PRs; past either the whole paste is
+  refused, with the reason, and never truncated. Every reference goes
+  through the same `PrKey::parse_ref` as Review by URL, so the host,
+  owner, repository and number rules are the same and fail closed. The
+  scanner only finds candidates and never builds a key itself. It tries
+  just the tokens that start `https://` and the `owner/repo#N`-shaped
+  ones, so a bare `repo#N`, whose owner is ambiguous, is ignored, and a
+  `javascript:` or `data:` link is no candidate. Suggested labels and the
+  sender are stripped of control and bidi characters and bounded to 80
+  characters.
 - Every agent, whether a review, a regeneration or a chat, runs without
   any environment variable whose name looks like a GitHub credential,
   ignoring case: any that names GitHub or starts `GH_` and also names a

@@ -1,0 +1,15 @@
+:code-review: launch rollout
+acme-dev/deploy-platform
+
+• :github-merged: feat(svc-jobs): point the drivers at Alex's portal.
+acme/falcon
+
+• :github-merged: fix(ABC-110): keep retrying the exports instead of pausing.
+• :github-merged: fix(ABC-111): run the evals after the exports.
+acme/ledger
+
+• :github-rereview: fix(svc): fail the export if an env lacks tables.
+• :speech_balloon: feat(ABC-112): restore the copy job.
+• :github-merged: feat(svc): backfill old scans of base images.
+• :github-merged: feat(svc): backfill old scans of running images.
+• :github-merged: fix(svc): skip blank ids in the joins.
