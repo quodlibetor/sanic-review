@@ -478,6 +478,10 @@ against stored state, never from notification payloads.
   again. The same happens to a PR that stops involving you or whose repo
   stops being watched. The next refresh that finds it marks it open
   again.
+  Paste intake fetches through `Poller::peek`, which does the same
+  bookkeeping (a PR found open is no longer closed, one that isn't is
+  marked and remembered as closed) but returns a merged or closed PR's
+  snapshot, which `fetch` drops. See Intake under Triggers.
   A refresh that finds a PR not open records how, as `closed_as`:
   `merged`, `closed` or `gone` (not visible with your token). A reconcile
   that doesn't return it marks it not open without setting `closed_as`,
@@ -702,6 +706,43 @@ Rules:
   dashboard's and TUI's rows, and the sweep that supersedes automatic
   reviews on a config change all take membership as a reason, so a pasted
   PR is queued and held under manual reviews.
+- **Intake.** Pasting a batch of PRs (`Control::intake`; the dashboard's
+  paste dialog will call it) is a source of queued reviews that
+  isn't a trigger: nothing was polled, so nothing is debounced. `serve`
+  decides each PR from the preview table's rows, in order, the first that
+  matches winning: not visible, no profile, merged or closed, yours,
+  archived, over the label cap, already queued, already reviewed (a
+  succeeded review of its head, or one you left on it), skipped, and will
+  queue. A PR that will queue goes to the scheduler's `queue_request`
+  with no debounce, and never marked as started by hand, so the order
+  under List-only applies unchanged: the skips and the stale check
+  (where an open label's member counts as asked to review), list-only
+  (never, for a member), idempotency, and then the holds, manual reviews
+  and the `.claude` hold, in the hold task. A head reaching `.claude` is
+  queued, checked and held like any other, whatever
+  `confirm_local_actions` says.
+  The request is a full review, or a push from the last succeeded head so
+  it resumes that session, as for a review started by hand.
+  Queued reviews are appended to the queue: repos in the order the paste
+  first names them, within a repo each stack from its bottom up (the
+  order stacks merge in), then the PRs outside any stack in paste order.
+  The poller task reads or fetches first and writes nothing if any fetch
+  fails or a rate limit hits, answering with the wait. A tracked PR the
+  poller still polls is read from the store and labelled in place, so a
+  trigger it hasn't seen yet isn't swallowed as a baseline; any other PR
+  is fetched and stored, merged and closed ones too, with its triggers
+  recorded as the baseline, which queue nothing. The preview also fetches
+  a polled PR that is in a GitHub stack, since the store keeps only its
+  own place in it and not the members GitHub lists. A merged or closed PR
+  has no files fetched, so a path-scoped repo's entries can't match it
+  and the PR is matched by repo alone (`Config::match_repo`). The
+  poller task does the writes and the queueing as one unit, so a
+  dashboard that stops waiting can't leave a batch stored and not
+  queued. The decision is made again from the store after the writes,
+  so a PR that merged since the preview is labelled `Merged` and queued
+  nothing, and one that closes between storing and queueing is dropped by the stale
+  check. Labels left with only settled members are closed last. A batch
+  is at most 50 PRs and 20 labels, refused rather than cut short.
 - **Stale reviews.** A queued review is dropped (marked `superseded`) once
   its PR no longer needs one, as last polled:
   - a refresh found it closed or merged. Falling out of the recency window
