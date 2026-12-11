@@ -73,7 +73,7 @@ impl std::error::Error for BadRef {}
 
 /// Whether `owner` is a GitHub login: letters, digits and `-`, 1 to 39
 /// of them, not starting with `-`.
-fn is_owner(owner: &str) -> bool {
+pub(crate) fn is_owner(owner: &str) -> bool {
     (1..=39).contains(&owner.len())
         && !owner.starts_with('-')
         && owner
@@ -83,7 +83,7 @@ fn is_owner(owner: &str) -> bool {
 
 /// Whether `name` is a GitHub repository name: letters, digits, `-`, `_`
 /// and `.`, 1 to 100 of them, and not `.` or `..`.
-fn is_repo_name(name: &str) -> bool {
+pub(crate) fn is_repo_name(name: &str) -> bool {
     (1..=100).contains(&name.len())
         && !matches!(name, "." | "..")
         && name

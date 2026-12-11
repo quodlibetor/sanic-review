@@ -12,6 +12,7 @@ axum.workspace = true
 color-eyre.workspace = true
 comrak.workspace = true
 getrandom.workspace = true
+html5ever.workspace = true
 maud.workspace = true
 sanic-core.workspace = true
 sanic-github.workspace = true
