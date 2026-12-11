@@ -3084,6 +3084,7 @@ dependencies = [
  "insta",
  "notify",
  "ratatui",
+ "rusqlite",
  "rustix",
  "sanic-core",
  "sanic-github",

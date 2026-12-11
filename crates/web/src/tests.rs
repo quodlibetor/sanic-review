@@ -56,6 +56,8 @@ type Fetchable = (PrSnapshot, Option<Vec<Finding>>);
 #[derive(Default)]
 struct FakeServe {
     started: Mutex<Vec<PrKey>>,
+    /// The PRs Review all left asked to start once checked, in order.
+    started_when_checked: Mutex<Vec<PrKey>>,
     /// The PRs asked to be refreshed from GitHub, in order.
     refreshed: Mutex<Vec<PrKey>>,
     /// `skip_titles` patterns added, with the profile each went to.
@@ -108,6 +110,10 @@ type IntakeCall = (
 impl Control for FakeServe {
     fn review_now(&self, key: PrKey) {
         self.started.lock().unwrap().push(key);
+    }
+
+    fn review_when_checked(&self, key: PrKey) {
+        self.started_when_checked.lock().unwrap().push(key);
     }
 
     fn refresh(&self, key: PrKey) {
@@ -11819,4 +11825,681 @@ async fn intake_preview_of_real_plain_lines_prefills_sender_and_offers_the_key()
     assert_eq!(card.matches(r#"name="key""#).count(), 11, "{card}");
     assert!(card.contains("Add 11 PRs and queue 0 reviews"), "{card}");
     assert!(!card.contains("Nothing would be added."), "{card}");
+}
+
+// The group page and Review all left.
+
+fn snapshot_in(repo: &str, number: u32, author: &str, title: &str) -> PrSnapshot {
+    let key = PrKey {
+        repo: RepoName::parse(repo).unwrap(),
+        number,
+    };
+    PrSnapshot {
+        head_sha: format!("head{number}"),
+        url: key.url(),
+        key,
+        ..snapshot(number, author, title)
+    }
+}
+
+fn stacked(mut snap: PrSnapshot, head: &str, base: &str) -> PrSnapshot {
+    snap.head_ref = Some(head.into());
+    snap.base_ref = Some(base.into());
+    snap
+}
+
+impl Fixture {
+    /// Stores `snap` as intake does, in `label`, with its head checked clean.
+    fn label_pr(&self, label: i64, snap: &PrSnapshot) {
+        self.label_unchecked(label, snap);
+        self.store()
+            .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
+            .unwrap();
+    }
+
+    /// [`Fixture::label_pr`], with nothing yet checked of its head.
+    fn label_unchecked(&self, label: i64, snap: &PrSnapshot) {
+        self.store()
+            .record_labelled(snap, None, "me", "default", &[], &[label])
+            .unwrap();
+    }
+
+    fn new_label(&self, name: &str, source: Option<&str>) -> i64 {
+        let name = sanic_core::label::LabelName::parse(name).unwrap();
+        self.store()
+            .create_or_reuse_label(&name, source, "me")
+            .unwrap()
+            .0
+    }
+
+    /// A group over the fixture's PRs (7 drafted, 8 left after a failed
+    /// review, yours 9, a skipped draft 10), a stack of three, and one PR
+    /// of another repo, in that paste order.
+    fn group(&self) -> i64 {
+        let label = self.new_label("VULN-3368", Some("Wentan's Slack post"));
+        for n in [7, 8, 9, 10] {
+            let added = self.store().add_member(label, &key(n), "me").unwrap();
+            assert!(added.is_some());
+        }
+        // Nobody asked you for this one: only the group does.
+        let mut base = stacked(snapshot(21, "alice", "Base of stack"), "a", "main");
+        base.review_requested = false;
+        self.label_pr(label, &base);
+        self.label_pr(
+            label,
+            &stacked(snapshot(22, "alice", "Middle of stack"), "b", "a"),
+        );
+        self.label_pr(
+            label,
+            &stacked(snapshot(23, "alice", "Top of stack"), "c", "b"),
+        );
+        // Quiet since before the window: only a pin has the poller polling it.
+        self.label_unchecked(
+            label,
+            &PrSnapshot {
+                updated_at: Some("2026-01-01T00:00:00Z".into()),
+                ..snapshot_in("org/other", 5, "bob", "Other repo's")
+            },
+        );
+        label
+    }
+}
+
+fn position(body: &str, needle: &str) -> usize {
+    body.find(needle)
+        .unwrap_or_else(|| panic!("no {needle:?} in {body}"))
+}
+
+#[tokio::test]
+async fn group_page_lists_members_by_repo_with_stacks_top_first() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let page = f.get(&format!("/labels/{label}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains(r#"data-page="label""#), "{body}");
+    assert!(body.contains("VULN-3368"), "{body}");
+    assert!(body.contains("8 PRs in 2 repos"), "{body}");
+    assert!(body.contains("from Wentan's Slack post, pasted"), "{body}");
+    assert!(
+        body.contains("one stack of 3, top first, and 4 loose PRs"),
+        "{body}"
+    );
+    // The stack, top first, then the loose ones; the next repo after.
+    let (top, middle, base) = (
+        position(body, "Top of stack"),
+        position(body, "Middle of stack"),
+        position(body, "Base of stack"),
+    );
+    assert!(top < middle && middle < base, "{body}");
+    assert!(
+        base < position(body, "Fix &lt;script&gt; escaping"),
+        "{body}"
+    );
+    assert!(position(body, "Fix &lt;script&gt; escaping") < position(body, "Other repo"));
+    assert!(body.contains("on #22"), "{body}");
+    assert!(body.contains("on main"), "{body}");
+    // The paste date is the store's clock, not the fixture's.
+    let created = f.store().label(label).unwrap().unwrap().created_at;
+    let date = crate::labels::short_date(&created).unwrap();
+    let shown = page
+        .body
+        .replace(&format!("pasted {date}"), "pasted <date>");
+    insta::assert_snapshot!(readable(&f, &shown));
+}
+
+#[tokio::test]
+async fn group_page_shows_closed_member_tags_and_not_polled_reasons() {
+    use sanic_core::pr::ClosedAs;
+
+    let f = fixture(false).await;
+    let label = f.new_label("Closing", None);
+    let approved = Review {
+        id: "r-approved".into(),
+        author: "me".into(),
+        state: ReviewState::Approved,
+        body: String::new(),
+        submitted_at: "2026-09-23T12:00:00Z".into(),
+        commit: Some("head31".into()),
+        by_bot: false,
+    };
+    let merged = PrSnapshot {
+        reviews: vec![approved],
+        ..snapshot(31, "alice", "Landed")
+    };
+    for (snap, how) in [
+        (merged, ClosedAs::Merged),
+        (snapshot(32, "alice", "Dropped"), ClosedAs::Closed),
+        (snapshot(33, "alice", "Vanished"), ClosedAs::Gone),
+    ] {
+        f.store()
+            .record_labelled(&snap, Some(how), "me", "default", &[], &[label])
+            .unwrap();
+    }
+    // Over the cap: the group's PR is labelled, not polled.
+    let filler = f.new_label("Filler", None);
+    for n in 1..=sanic_store::MAX_LABEL_PINNED {
+        f.store()
+            .record_labelled(
+                &snapshot_in("org/filler", n, "alice", "Filler"),
+                None,
+                "me",
+                "default",
+                &[],
+                &[filler],
+            )
+            .unwrap();
+    }
+    // Quiet since before the window, so nothing else polls them.
+    let quiet = |snap: PrSnapshot| PrSnapshot {
+        updated_at: Some("2026-01-01T00:00:00Z".into()),
+        ..snap
+    };
+    f.label_pr(label, &quiet(snapshot(34, "alice", "Over the cap")));
+    // Over the cap too, but active inside the window: the poller's own
+    // search covers it, so it isn't "not polled".
+    let busy = PrSnapshot {
+        updated_at: Some("2026-09-22T00:00:00Z".into()),
+        ..snapshot(36, "alice", "Over the cap but busy")
+    };
+    f.label_pr(label, &busy);
+    // No profile: a refresh found nothing covers it.
+    f.label_pr(
+        label,
+        &quiet(snapshot_in("org/other", 35, "alice", "Uncovered")),
+    );
+    f.store()
+        .unpin(&PrKey::parse_ref("org/other#35").unwrap())
+        .unwrap();
+
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    for tag in ["Merged", "Closed", "Gone"] {
+        assert!(
+            page.contains(&format!(r#"<span class="stag t-done s-dash">{tag}</span>"#)),
+            "{tag}: {page}"
+        );
+    }
+    assert!(page.contains("you approved"), "{page}");
+    assert!(page.contains("before a review"), "{page}");
+    assert!(page.contains("not visible with your token"), "{page}");
+    assert!(
+        page.contains("not polled: over the 60-PR group cap"),
+        "{page}"
+    );
+    assert!(
+        page.contains("not polled: no profile covers org/other"),
+        "{page}"
+    );
+    assert!(page.contains("poll again"), "{page}");
+    assert_eq!(
+        page.matches("not polled: over the 60-PR").count(),
+        1,
+        "{page}"
+    );
+
+    // A closed group pins nothing, and says so rather than to poll again.
+    f.store().close_label(label).unwrap();
+    let card = f.get(&format!("/labels/{label}/review-left")).await.body;
+    assert!(card.contains("the group is closed: reopen it"), "{card}");
+    assert!(!card.contains("Poll again first"), "{card}");
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    assert!(!page.contains("not polled"), "{page}");
+}
+
+/// Adds to the fixture's group the cases Review all left sorts: a PR with
+/// `.claude` findings, one whose check failed, and one nothing polls.
+fn left_out(f: &Fixture, label: i64) {
+    f.label_pr(label, &snapshot(41, "alice", "Reaches claude"));
+    f.label_pr(label, &snapshot(42, "alice", "Check failed"));
+    f.label_pr(
+        label,
+        &PrSnapshot {
+            updated_at: Some("2026-01-01T00:00:00Z".into()),
+            ..snapshot(43, "alice", "Not polled")
+        },
+    );
+    let mut store = f.store();
+    store
+        .record_check(
+            &key(41),
+            "base",
+            "head41",
+            Ok(&[sanic_core::hold::Finding::Path(".claude/skills/x".into())]),
+        )
+        .unwrap();
+    store
+        .record_check(&key(42), "base", "head42", Err("fetch failed"))
+        .unwrap();
+    store.unpin(&key(43)).unwrap();
+}
+
+#[tokio::test]
+async fn review_left_card_includes_left_and_manual_held_and_lists_exclusions() {
+    let f = fixture(true).await;
+    let label = f.group();
+    left_out(&f, label);
+    // 22's review is queued, and held by manual reviews, its head checked.
+    let queued = {
+        let mut store = f.store();
+        let req = store.review_request(&key(22)).unwrap().unwrap();
+        store.queue_review(&req).unwrap().unwrap()
+    };
+    let card = f.get(&format!("/labels/{label}/review-left")).await;
+    assert_eq!(card.status, StatusCode::OK, "{}", card.body);
+    let body = card_of(&card.body);
+    let included = [
+        "Base of stack",
+        "Middle of stack",
+        "Top of stack",
+        "Fix &lt;script&gt;",
+        "WIP: try things",
+        "Other repo",
+    ];
+    let (start, rest) = body.split_once("Not started:").unwrap();
+    for title in included {
+        assert!(start.contains(title), "{title}: {body}");
+    }
+    assert!(start.contains("Start 6 reviews?"), "{body}");
+    // Posted or drafted, yours and on-its-way PRs aren't listed at all.
+    assert!(!body.contains("Add the thing"), "{body}");
+    assert!(!body.contains("My change"), "{body}");
+    assert!(
+        rest.contains("Reaches claude") && rest.contains("touches .claude"),
+        "{body}"
+    );
+    assert!(
+        rest.contains("Check failed") && rest.contains("check failed"),
+        "{body}"
+    );
+    assert!(
+        rest.contains("Not polled") && rest.contains("not polled: Poll again first"),
+        "{body}"
+    );
+    assert!(rest.contains("/pr/org/repo/41/review-now"), "{body}");
+    // The queue order: stack bottom first, then the loose PRs, then the next repo.
+    let base = position(start, "Base of stack");
+    assert!(base < position(start, "Middle of stack"), "{body}");
+    assert!(
+        position(start, "Middle of stack") < position(start, "Top of stack"),
+        "{body}"
+    );
+    assert!(
+        position(start, "Top of stack") < position(start, "Fix &lt;script&gt;"),
+        "{body}"
+    );
+    assert!(
+        position(start, "Fix &lt;script&gt;") < position(start, "Other repo"),
+        "{body}"
+    );
+    // Held by manual reviews alone, 22 starts now, as the rest with a head
+    // checked clean do; the other repo's head isn't checked yet.
+    assert!(
+        body.contains("5 start now, 1 once their .claude check finds nothing"),
+        "{body}"
+    );
+    assert_eq!(
+        f.store().queued_review(&key(22)).unwrap().unwrap().id,
+        queued.id
+    );
+}
+
+#[tokio::test]
+async fn review_left_card_is_shown_even_with_confirm_local_actions_off() {
+    let f = fixture(false).await;
+    let label = f.group();
+    f.confirm_local_actions(false);
+    let card = f.get(&format!("/labels/{label}/review-left")).await;
+    let body = card_of(&card.body);
+    assert!(body.contains("Start "), "{body}");
+    assert!(body.contains(r#"action="/labels/"#), "{body}");
+    assert!(!body.contains("data-direct"), "{body}");
+}
+
+/// The keys, and those of them that start after their check, the card
+/// carries.
+fn left_fields(card: &str) -> (String, String) {
+    (hidden_value(card, "keys"), hidden_value(card, "later"))
+}
+
+#[tokio::test]
+async fn review_left_post_re_asks_when_the_set_changed() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let uri = format!("/labels/{label}/review-left");
+    let card = f.get(&uri).await.body;
+    let (keys, later) = left_fields(&card);
+
+    // A PR gets archived after the card was drawn.
+    f.store().set_archived(&key(22), true, "me").unwrap();
+    let reply = f.post(&uri, &[("keys", &keys), ("later", &later)]).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(f.serve.started_when_checked.lock().unwrap().is_empty());
+    let (fresh, fresh_later) = left_fields(&reply.body);
+    assert!(!fresh.contains("org/repo#22"), "{fresh}");
+    assert!(reply.body.contains("<h1>Start "), "{}", reply.body);
+
+    // Which PRs start now and which after their check counts as the set too.
+    assert!(
+        !fresh_later.is_empty(),
+        "the fixture has one unchecked head"
+    );
+    let wrong = f.post(&uri, &[("keys", &fresh), ("later", "")]).await;
+    assert!(f.serve.started_when_checked.lock().unwrap().is_empty());
+    assert!(wrong.body.contains("<h1>Start "));
+
+    let done = f
+        .post(&uri, &[("keys", &fresh), ("later", &fresh_later)])
+        .await;
+    assert!(done.status.is_redirection(), "{}", done.body);
+    assert!(!f.serve.started_when_checked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn review_left_post_asks_serve_once_per_pr_in_queue_order() {
+    let f = fixture(false).await;
+    let label = f.group();
+    left_out(&f, label);
+    let uri = format!("/labels/{label}/review-left");
+    let card = f.get(&uri).await.body;
+    let (keys, later) = left_fields(&card);
+    let done = f.post(&uri, &[("keys", &keys), ("later", &later)]).await;
+    assert!(done.status.is_redirection(), "{}", done.body);
+    let asked: Vec<String> = f
+        .serve
+        .started_when_checked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "org/repo#21",
+            "org/repo#22",
+            "org/repo#23",
+            "org/repo#8",
+            "org/repo#10",
+            "org/other#5",
+        ]
+    );
+    // Review now is a different call.
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    let target = location(&done);
+    assert!(target.contains("started=6"), "{target}");
+    let page = f.get(target).await.body;
+    assert!(page.contains("Started 6 reviews; "), "{page}");
+    assert!(page.contains(" start after their .claude check."), "{page}");
+
+    // More than a group can hold is refused before anything is read.
+    let many = (1..=201)
+        .map(|n| format!("org/repo#{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let refused = f.post(&uri, &[("keys", &many), ("later", "")]).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(f.serve.started_when_checked.lock().unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn remove_from_group_then_undo_restores_the_member() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let remove = format!("/labels/{label}/pr/org/repo/22/remove");
+    let removed = f.post(&remove, &[]).await;
+    assert!(removed.status.is_redirection(), "{}", removed.body);
+    let target = location(&removed).to_owned();
+    assert!(target.contains("removed=org%2Frepo%2322"), "{target}");
+    assert!(f.store().member_seq(label, &key(22)).unwrap().is_none());
+
+    let page = f.get(&target).await.body;
+    assert!(
+        page.contains("Removed org/repo#22 from the group."),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!("/labels/{label}/pr/org/repo/22/restore")),
+        "{page}"
+    );
+    assert!(!page.contains("Middle of stack"), "{page}");
+
+    // A link naming a PR nobody just removed offers no Undo.
+    let forged = f
+        .get(&format!("/labels/{label}?removed=org%2Frepo%237"))
+        .await
+        .body;
+    assert!(!forged.contains("/pr/org/repo/7/restore"), "{forged}");
+    // Nor does a post for one put anything back.
+    let other = f
+        .post(&format!("/labels/{label}/pr/org/repo/99/restore"), &[])
+        .await;
+    assert_eq!(other.status, StatusCode::CONFLICT);
+    assert!(f.store().member_seq(label, &key(99)).unwrap().is_none());
+
+    let restored = f
+        .post(&format!("/labels/{label}/pr/org/repo/22/restore"), &[])
+        .await;
+    assert!(restored.status.is_redirection(), "{}", restored.body);
+    // At the place it had, which a forged one can't choose.
+    assert_eq!(f.store().member_seq(label, &key(22)).unwrap(), Some(6));
+    let again = f
+        .post(&format!("/labels/{label}/pr/org/repo/22/restore"), &[])
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert!(
+        f.get(location(&restored))
+            .await
+            .body
+            .contains("Middle of stack")
+    );
+
+    // Not a member: nothing to remove.
+    let gone = f
+        .post(&format!("/labels/{label}/pr/org/repo/99/remove"), &[])
+        .await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn poll_again_repins_and_asks_for_a_refresh() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let other = PrKey::parse_ref("org/other#5").unwrap();
+    f.store().unpin(&other).unwrap();
+    assert!(
+        f.get(&format!("/labels/{label}"))
+            .await
+            .body
+            .contains("poll again")
+    );
+
+    let again = f
+        .post(&format!("/labels/{label}/pr/org/other/5/poll-again"), &[])
+        .await;
+    assert!(again.status.is_redirection(), "{}", again.body);
+    assert!(f.store().is_label_pinned(&other).unwrap());
+    assert_eq!(*f.serve.refreshed.lock().unwrap(), [other]);
+    let page = f.get(location(&again)).await.body;
+    assert!(page.contains("Polling org/other#5 again"), "{page}");
+
+    let gone = f
+        .post(&format!("/labels/{label}/pr/org/repo/99/poll-again"), &[])
+        .await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn group_more_menu_cards_say_what_closing_drops() {
+    let f = fixture(false).await;
+    let label = f.group();
+    // 21 is only wanted by the group: closing it drops its queued review.
+    {
+        let mut store = f.store();
+        let req = store.review_request(&key(21)).unwrap().unwrap();
+        store.queue_review(&req).unwrap().unwrap();
+    }
+    for what in ["close", "delete"] {
+        let card = f.get(&format!("/labels/{label}/{what}")).await;
+        assert!(
+            card.body.contains("It drops 1 queued review."),
+            "{}",
+            card.body
+        );
+    }
+    let rename = f.get(&format!("/labels/{label}/rename")).await.body;
+    assert!(rename.contains(r#"value="VULN-3368""#), "{rename}");
+    // Taken and invalid names are refused on the card.
+    f.new_label("Other", None);
+    let taken = f
+        .post(&format!("/labels/{label}/rename"), &[("name", "other")])
+        .await;
+    assert!(
+        taken.body.contains("Another group is already called"),
+        "{}",
+        taken.body
+    );
+    let empty = f
+        .post(&format!("/labels/{label}/rename"), &[("name", "  ")])
+        .await;
+    assert!(
+        empty.body.contains("a label needs a name"),
+        "{}",
+        empty.body
+    );
+    let done = f
+        .post(&format!("/labels/{label}/rename"), &[("name", "Renamed")])
+        .await;
+    assert!(done.status.is_redirection());
+    assert!(
+        f.get(&format!("/labels/{label}"))
+            .await
+            .body
+            .contains("Renamed")
+    );
+
+    let closed = f.post(&format!("/labels/{label}/close"), &[]).await;
+    assert!(closed.status.is_redirection());
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    assert!(page.contains("closed by you"), "{page}");
+    assert!(page.contains("Reopen group"), "{page}");
+    let reopened = f.post(&format!("/labels/{label}/reopen"), &[]).await;
+    let page = f.get(location(&reopened)).await.body;
+    assert!(page.contains("Reopened. "), "{page}");
+
+    let deleted = f.post(&format!("/labels/{label}/delete"), &[]).await;
+    assert!(deleted.status.is_redirection());
+    assert_eq!(
+        f.get(&format!("/labels/{label}")).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn a_flagged_run_waiting_for_its_check_says_so_wherever_it_shows() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let other = PrKey::parse_ref("org/other#5").unwrap();
+    {
+        let mut store = f.store();
+        let req = store.review_request(&other).unwrap().unwrap();
+        let run = store.queue_review_by_hand(&req, None).unwrap().unwrap();
+        assert!(store.mark_start_after_check(run.id).unwrap());
+    }
+    let tag = "checking for .claude changes · starts after";
+    for uri in [format!("/labels/{label}"), "/".to_owned()] {
+        let page = f.get(&uri).await.body;
+        assert!(page.contains(tag), "{uri}: {page}");
+        assert!(
+            page.contains(r#"<span class="stag t-quiet s-ring">Queued</span>"#),
+            "{uri}"
+        );
+    }
+}
+
+/// Every post the group page makes, for an existing group.
+fn label_posts(label: i64) -> Vec<String> {
+    [
+        "rename",
+        "close",
+        "reopen",
+        "delete",
+        "review-left",
+        "pr/org/repo/22/remove",
+        "pr/org/repo/22/restore",
+        "pr/org/repo/22/poll-again",
+    ]
+    .iter()
+    .map(|what| format!("/labels/{label}/{what}"))
+    .collect()
+}
+
+#[tokio::test]
+async fn label_posts_without_a_token_are_refused() {
+    let f = fixture(false).await;
+    let label = f.group();
+    for uri in label_posts(label) {
+        let reply = f
+            .send(
+                form(&uri)
+                    .body(encode(&[
+                        ("name", "x"),
+                        ("keys", ""),
+                        ("later", ""),
+                        ("seq", "1"),
+                    ]))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    assert!(f.serve.started_when_checked.lock().unwrap().is_empty());
+    assert!(f.store().label(label).unwrap().unwrap().is_open());
+}
+
+#[tokio::test]
+async fn label_posts_cross_site_are_refused() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let token = f.token();
+    for uri in label_posts(label) {
+        let fields = [
+            ("csrf", token.as_str()),
+            ("name", "x"),
+            ("keys", ""),
+            ("later", ""),
+            ("seq", "1"),
+        ];
+        let cross = Request::post(&uri)
+            .header(header::HOST, HOST)
+            .header("sec-fetch-site", "cross-site")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        let reply = f.send(cross.body(encode(&fields)).unwrap()).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    assert!(f.store().label(label).unwrap().is_some());
+    assert_eq!(f.store().member_seq(label, &key(22)).unwrap(), Some(6));
+}
+
+#[tokio::test]
+async fn unknown_label_is_404() {
+    let f = fixture(false).await;
+    for uri in [
+        "/labels/999",
+        "/labels/999/review-left",
+        "/labels/999/rename",
+        "/labels/999/close",
+        "/labels/999/delete",
+    ] {
+        assert_eq!(f.get(uri).await.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+    for uri in label_posts(999) {
+        let reply = f
+            .post(
+                &uri,
+                &[("name", "x"), ("keys", ""), ("later", ""), ("seq", "1")],
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{uri}: {}", reply.body);
+    }
+    assert!(f.serve.started_when_checked.lock().unwrap().is_empty());
 }

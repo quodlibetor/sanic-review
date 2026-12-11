@@ -275,6 +275,9 @@ pub struct LatestRun {
     /// It succeeded, resuming an earlier run's session, and found nothing
     /// new since that run.
     pub no_update: bool,
+    /// Review all left queued it: it starts once its head's `.claude` check
+    /// finds nothing.
+    pub start_after_check: bool,
 }
 
 /// An open PR you authored.
@@ -476,7 +479,7 @@ impl Store {
                             WHERE a.repo = p.repo AND a.number = p.number
                               AND lower(a.author) = lower(?1) AND a.state = 'APPROVED'
                               AND NOT a.by_bot),
-                    latest.id, {in_label}
+                    latest.id, {in_label}, latest.start_after_check
              FROM prs p
              LEFT JOIN runs latest ON latest.id = (
                  SELECT id FROM runs r
@@ -880,6 +883,7 @@ fn latest_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<LatestRun>> {
         },
         error: row.get(8)?,
         no_update: row.get(13)?,
+        start_after_check: row.get::<_, Option<bool>>(26)?.unwrap_or_default(),
     }))
 }
 
@@ -1047,6 +1051,7 @@ mod tests {
                 kind: RunKind::Review,
                 error: Some("index out of bounds".into()),
                 no_update: false,
+                start_after_check: false,
             })
         );
     }

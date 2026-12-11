@@ -29,11 +29,11 @@ use crate::{
 };
 
 /// What a review started by hand costs.
-const COST: &str = "Spends tokens: a full review of the head as last polled.";
+pub(crate) const COST: &str = "Spends tokens: a full review of the head as last polled.";
 
 /// What it costs once the PR has moved past its latest review, which it
 /// resumes as a push's review does.
-const RESUME: &str = "Spends tokens: a review of the head as last polled, resuming the last \
+pub(crate) const RESUME: &str = "Spends tokens: a review of the head as last polled, resuming the last \
                       review's session if it can, else a full review.";
 
 /// The PR at `path`, if it's tracked, and what `r` offers for it.
