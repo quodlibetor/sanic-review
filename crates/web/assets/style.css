@@ -4805,6 +4805,15 @@ main:has(> .cf[data-intake]) {
   font-size: var(--text-lg);
 }
 
+.cf[data-intake] .pb-working {
+  margin: var(--space-8) 0 0;
+  font-size: var(--text-lg);
+}
+
+.cf[data-intake] .pb-working[role="alert"] {
+  color: var(--bad);
+}
+
 .cf[data-intake] .pb-note {
   color: var(--dim);
   font-size: var(--text-md);

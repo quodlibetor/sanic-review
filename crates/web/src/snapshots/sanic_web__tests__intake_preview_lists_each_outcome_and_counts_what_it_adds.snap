@@ -5,7 +5,7 @@ expression: "readable(&f, card)"
 <div class="cf" data-intake="preview">
 <p class="kind">Paste a batch</p>
 <h1>Add these PRs to a group?</h1>
-<form class="pb-preview" method="post" action="/intake">
+<form class="pb-preview" method="post" action="/intake" data-working="Reading 10 PRs from GitHub and adding them…" data-limit-ms="180000">
 <input type="hidden" name="csrf" value="<token>">
 <section class="pb-repo">
 <h2>org/repo</h2>

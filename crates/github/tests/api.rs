@@ -645,6 +645,167 @@ async fn an_error_elsewhere_still_fails_the_pull_request() {
     assert!(err.to_string().contains("Resource not accessible"), "{err}");
 }
 
+/// One PR of a brief batch, in the shape of GitHub's answer.
+fn brief(number: u32, state: &str) -> Value {
+    json!({ "pullRequest": {
+        "number": number, "title": format!("PR {number}"), "body": "", "state": state,
+        "url": format!("https://github.com/org/repo/pull/{number}"),
+        "isDraft": false, "headRefOid": "h1", "baseRefOid": "b1",
+        "updatedAt": "2026-09-20T10:00:00Z", "headRefName": "x", "baseRefName": "main",
+        "author": { "login": "alice" }, "stackEntry": null,
+        "reviewRequests": { "nodes": [] },
+        "reviews": { "pageInfo": { "hasPreviousPage": false }, "nodes": [] }
+    } })
+}
+
+#[tokio::test]
+async fn pr_briefs_reads_a_mixed_batch() {
+    let server = MockServer::start().await;
+    let answer = json!({
+        "data": {
+            "p0": brief(1, "OPEN"),
+            "p1": brief(2, "MERGED"),
+            "p2": brief(3, "CLOSED"),
+            "p3": null,
+            "p4": { "pullRequest": null },
+        },
+        "errors": [
+            { "type": "NOT_FOUND", "message": "Could not resolve to a Repository",
+              "path": ["p3"] },
+            { "type": "NOT_FOUND", "message": "Could not resolve to a PullRequest",
+              "path": ["p4", "pullRequest"] },
+        ]
+    });
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let keys: Vec<PrKey> = (1..=5).map(|n| key("org/repo", n)).collect();
+    let fetched = client(&server).pr_briefs(&keys, "me").await.unwrap();
+    assert_eq!(fetched.len(), 5);
+    let PrFetch::Open(open) = &fetched[0] else {
+        panic!("{:?}", fetched[0]);
+    };
+    // A brief has no files and no conversation, and says who wrote it.
+    assert_eq!(
+        (open.title.as_str(), open.author.as_str()),
+        ("PR 1", "alice")
+    );
+    assert_eq!(open.files, None);
+    assert!(open.threads[0].comments.is_empty());
+    assert!(matches!(&fetched[1], PrFetch::Closed { merged: true, .. }));
+    assert!(matches!(&fetched[2], PrFetch::Closed { merged: false, .. }));
+    assert_eq!(fetched[3], PrFetch::NotVisible);
+    assert_eq!(fetched[4], PrFetch::NotVisible);
+
+    // The keys travel as variables, and the text carries none of them.
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["variables"]["o0"], "org");
+    assert_eq!(body["variables"]["n4"], "repo");
+    assert_eq!(body["variables"]["k2"], 3);
+    let query = body["query"].as_str().unwrap();
+    assert!(
+        !query.contains("org/repo") && !query.contains("\"org\""),
+        "{query}"
+    );
+}
+
+#[tokio::test]
+async fn pr_briefs_reads_a_pr_past_an_error_on_its_stack_and_names_one_that_fails() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "p0": brief(1, "OPEN"), "p1": brief(2, "OPEN") },
+            "errors": [{ "type": "FORBIDDEN", "message": "no stacks for you",
+                         "path": ["p0", "pullRequest", "stackEntry"] }]
+        })))
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let fetched = c
+        .pr_briefs(&[key("org/repo", 1), key("org/repo", 2)], "me")
+        .await
+        .unwrap();
+    assert_eq!(open(fetched[0].clone()).stack, None);
+
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "p0": brief(1, "OPEN"), "p1": null },
+            "errors": [{ "type": "FORBIDDEN", "message": "Resource not accessible",
+                         "path": ["p1", "pullRequest", "reviews"] }]
+        })))
+        .mount(&server)
+        .await;
+    let err = c
+        .pr_briefs(&[key("org/repo", 1), key("org/repo", 2)], "me")
+        .await
+        .unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("https://github.com/org/repo/pull/2"),
+        "{text}"
+    );
+    assert!(text.contains("Resource not accessible"), "{text}");
+}
+
+#[tokio::test]
+async fn pr_briefs_stops_on_a_rate_limit_and_on_an_answer_that_doesnt_match() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "errors": [{ "type": "RATE_LIMITED", "message": "API rate limit exceeded" }]
+        })))
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    assert!(matches!(
+        c.pr_briefs(&[key("org/repo", 1)], "me").await,
+        Err(ApiError::RateLimited { .. })
+    ));
+
+    // An alias nobody asked for, and one that's missing, are errors.
+    for data in [
+        json!({ "p0": brief(1, "OPEN"), "p7": brief(2, "OPEN") }),
+        json!({ "p1": brief(1, "OPEN") }),
+    ] {
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": data })))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            c.pr_briefs(&[key("org/repo", 1)], "me").await,
+            Err(ApiError::Other(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn pr_briefs_refuses_more_than_max() {
+    let server = MockServer::start().await;
+    let keys: Vec<PrKey> = (1..=26).map(|n| key("org/repo", n)).collect();
+    let err = client(&server).pr_briefs(&keys, "me").await.unwrap_err();
+    assert!(matches!(err, ApiError::Other(_)));
+    // Nothing was sent, and none is for an empty batch.
+    assert!(
+        client(&server)
+            .pr_briefs(&[], "me")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert_eq!(sanic_github::MAX_BRIEFS, 25);
+}
+
 fn open(fetched: PrFetch) -> PrSnapshot {
     let PrFetch::Open(snapshot) = fetched else {
         panic!("not open: {fetched:?}");

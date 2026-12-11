@@ -67,6 +67,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0037_pr_stack.sql"),
     include_str!("migrations/0038_labels.sql"),
     include_str!("migrations/0039_run_start_after_check.sql"),
+    include_str!("migrations/0040_pr_partial.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -166,13 +167,14 @@ impl Store {
     }
 
     /// What was stored for `key` on the previous poll, if it was tracked.
+    /// `None` for a PR stored only from its brief, which has no baseline.
     pub fn known(&self, key: &PrKey) -> Result<Option<Known>> {
         let repo = key.repo.to_string();
         let row = self
             .conn
             .query_row(
                 "SELECT head_sha, review_requested, is_draft FROM prs
-                 WHERE repo = ?1 AND number = ?2",
+                 WHERE repo = ?1 AND number = ?2 AND NOT partial",
                 params![repo, key.number],
                 |row| {
                     Ok((
@@ -679,7 +681,7 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
                  stack_number = excluded.stack_number,
                  stack_position = excluded.stack_position,
                  stack_size = excluded.stack_size, uncovered_at = NULL,
-                 updated_at = excluded.updated_at"
+                 partial = 0, updated_at = excluded.updated_at"
         ),
         params![
             repo,

@@ -11771,6 +11771,37 @@ async fn intake_button_and_key_are_on_every_page_with_the_top_bar() {
     assert!(script.contains(r#"go("/intake")"#));
 }
 
+/// A paste card says it's reading GitHub, and when the answer fails or never
+/// comes it stays, with what was typed, and its button is usable again.
+#[tokio::test]
+async fn the_paste_cards_say_they_work_and_unlock_when_the_answer_fails() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let between = |from: &str, to: &str| {
+        let start = script.find(from).expect(from);
+        let end = start + script[start..].find(to).expect(to);
+        &script[start..end]
+    };
+    // The top bar's pattern: a sticky notice, and a status line in the card.
+    let capture = between("// GitHub is read now", "// The status line");
+    assert!(capture.contains("say(working, true)"), "{capture}");
+    assert!(
+        capture.contains("intakeLine(form, working, false)"),
+        "{capture}"
+    );
+    // A paste form's request is given up on, so the button doesn't stay grey.
+    let send = between("function send(", "// Back to this page reloads it");
+    assert!(send.contains("new AbortController()"), "{send}");
+    assert!(send.contains("limitMs"), "{send}");
+    // A failed or error answer keeps the card and unspends it.
+    let dialog = between("function sendFromDialog", "// A paste card that couldn");
+    assert_eq!(dialog.matches("stay(").count(), 2, "{dialog}");
+    assert!(dialog.contains("AbortError"), "{dialog}");
+    let stay = between("function stay(", "// Takes down the notice");
+    assert!(stay.contains("unspend(form)"), "{stay}");
+    assert!(stay.contains("intakeLine(form, text, true)"), "{stay}");
+}
+
 const ROUNDUP_SELECTED_TXT: &str = include_str!("intake/fixtures/roundup-selected.txt");
 const PLAIN_HTML: &str = include_str!("intake/fixtures/plain.html");
 
