@@ -19,6 +19,11 @@ mod highlight;
 mod hold;
 mod ignore;
 mod index;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the intake routes read pastes with it")
+)]
+mod intake;
 mod links;
 mod markdown;
 mod notify;

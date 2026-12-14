@@ -3136,6 +3136,7 @@ dependencies = [
  "color-eyre",
  "comrak",
  "getrandom 0.4.4",
+ "html5ever",
  "http-body-util",
  "insta",
  "maud",

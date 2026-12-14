@@ -1,0 +1,13 @@
+fix(svc): change one https://github.com/acme/ledger/pull/37667
+fix(ABC-101): change two https://github.com/acme/ledger/pull/37670
+fix(ABC-102): change three https://github.com/acme/ledger/pull/37673
+fix(ABC-103): change four, can’t be mapped https://github.com/acme/ledger/pull/37674 (edited) 
+Alex Doe  [6:56 PM]
+feat(ABC-100): change five https://github.com/acme-dev/deploy-utils/pull/2509
+feat(ABC-100): change six https://github.com/acme-dev/deploy-utils/pull/2510 (edited) 
+[7:00 PM]feat(ABC-100): change seven https://github.com/acme-dev/deploy-utils/pull/2511
+feat(ABC-100): change eight https://github.com/acme-dev/deploy-utils/pull/2512
+[7:03 PM]feat(ABC-104): change nine https://github.com/acme-dev/deploy-platform/pull/40711
+feat(ABC-100): change ten https://github.com/acme-dev/deploy-platform/pull/40777
+Alex Doe  [8:04 PM]
+fix(ABC-105): change eleven https://github.com/acme/ledger/pull/37508
