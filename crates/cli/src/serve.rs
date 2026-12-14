@@ -643,10 +643,10 @@ impl sanic_web::Control for DashboardControl {
     fn intake(
         &self,
         keys: Vec<PrKey>,
-        labels: Vec<LabelName>,
+        label: LabelName,
         source: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<Intake>> + Send + '_>> {
-        Box::pin(self.add_batch(keys, labels, source))
+        Box::pin(self.add_batch(keys, label, source))
     }
 
     fn add_skip_title(&self, pattern: &str, profile: Option<&str>) -> Result<bool> {
@@ -819,17 +819,16 @@ impl DashboardControl {
     async fn add_batch(
         &self,
         keys: Vec<PrKey>,
-        labels: Vec<LabelName>,
+        label: LabelName,
         source: Option<String>,
     ) -> Result<Intake> {
-        let (keys, labels) = match intake::bounded(keys, labels) {
+        let keys = match intake::bounded(keys) {
             Ok(bounded) => bounded,
             Err(refused) => return Ok(Intake::Refused(refused)),
         };
-        let names = labels.len();
         let request = StoreRequest {
             keys,
-            labels,
+            label,
             source,
             queue: Queue {
                 store: Arc::clone(&self.store),
@@ -849,7 +848,7 @@ impl DashboardControl {
             Added::RateLimited(wait) => return Ok(Intake::RateLimited(wait)),
         };
         info!(
-            labels = names,
+            group = done.label,
             added = done.added,
             queued = done.queued,
             held = done.held,
@@ -1149,7 +1148,7 @@ async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result
             None => vec![key.clone()],
         }
     };
-    let done = match control.add_batch(keys, vec![name.clone()], None).await? {
+    let done = match control.add_batch(keys, name.clone(), None).await? {
         Intake::Done(done) => done,
         Intake::RateLimited(wait) => {
             return Ok((
@@ -1162,17 +1161,14 @@ async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result
         }
         Intake::Refused(why) => return Ok((false, why.to_string())),
     };
-    let label = *done
-        .labels
-        .first()
-        .ok_or_else(|| eyre!("intake answered with no label"))?;
+    let label = done.label;
     let shown = control
         .store
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .label(label)?
         .map_or_else(|| name.to_string(), |label| label.name);
-    Ok(added_words(&done, label, key, &shown))
+    Ok(added_words(&done, key, &shown))
 }
 
 fn archive(key: &PrKey, archived: bool, store: &Mutex<Store>, me: &str, data_dir: &Path) {
@@ -3878,7 +3874,7 @@ mod tests {
 
         let (mut rig, mut runs_rx) = Rig::new(FakeGithub::default(), "");
         let pr = rig.pr("org/other", 1, "alice");
-        let intaken = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        let intaken = done(rig.intake(std::slice::from_ref(&pr), "Batch").await);
         assert_eq!((intaken.added, intaken.queued), (1, 1));
         let run = runs_rx.try_recv().unwrap();
 
@@ -3951,7 +3947,7 @@ mod tests {
         let (mut rig, runs_rx) = Rig::new(FakeGithub::default(), "");
         let pr = rig.pr("org/other", 1, "alice");
         let mut holding = Holding::start(&rig, runs_rx);
-        let intaken = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        let intaken = done(rig.intake(std::slice::from_ref(&pr), "Batch").await);
         assert_eq!((intaken.queued, intaken.held), (1, 0));
 
         // Unchecked, it goes to the checker and not to the worker.
@@ -3998,7 +3994,7 @@ mod tests {
         let reaches = rig.pr("org/other", 2, "alice");
         let mut holding = Holding::start(&rig, runs_rx);
         let intaken = done(
-            rig.intake(&[clean.clone(), reaches.clone()], &["sanic-speed"])
+            rig.intake(&[clean.clone(), reaches.clone()], "sanic-speed")
                 .await,
         );
         assert_eq!(intaken.queued, 2);
@@ -4054,7 +4050,7 @@ mod tests {
         ];
         let mut holding = Holding::start(&rig, runs_rx);
 
-        let intaken = done(rig.intake(&prs, &["Batch"]).await);
+        let intaken = done(rig.intake(&prs, "Batch").await);
         assert_eq!((intaken.queued, intaken.held), (2, 2));
         for (key, outcome) in &intaken.outcomes {
             assert_eq!(
@@ -4095,7 +4091,7 @@ mod tests {
         rig.manual.send_replace(ManualReviews::runner(true));
         let pr = rig.pr("org/other", 1, "alice");
         let mut holding = Holding::start(&rig, runs_rx);
-        done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        done(rig.intake(std::slice::from_ref(&pr), "Batch").await);
         // Unchecked, so the hold sends it to the checker and nowhere else.
         let queued = holding.checks.recv().await.unwrap();
         assert!(holding.hands_nothing_on().await);
@@ -4337,7 +4333,7 @@ mod tests {
             let (reply, stored) = oneshot::channel();
             let request = StoreRequest {
                 keys: vec![pr],
-                labels: vec![sanic_core::label::LabelName::parse("Batch").unwrap()],
+                label: sanic_core::label::LabelName::parse("Batch").unwrap(),
                 source: None,
                 queue: crate::intake::tests::idle_queue(),
             };
@@ -4675,16 +4671,13 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let many: Vec<PrKey> = (1..=51).map(|n| key("org/other", n)).collect();
             let refused = control
-                .intake(many.clone(), vec![name("Batch")], None)
+                .intake(many.clone(), name("Batch"), None)
                 .await
                 .unwrap();
             let preview = control.intake_preview(many).await;
-            let none = control
-                .intake(vec![pr.clone()], vec![], None)
-                .await
-                .unwrap();
+            let none = control.intake(vec![], name("Batch"), None).await.unwrap();
             let added = control
-                .intake(vec![pr.clone()], vec![name("Batch")], Some("a post".into()))
+                .intake(vec![pr.clone()], name("Batch"), Some("a post".into()))
                 .await
                 .unwrap();
             (refused, preview, none, added)
@@ -4692,7 +4685,7 @@ mod tests {
         let (_, (refused, preview, none, added)) = tokio::join!(polling_forever, ask);
         assert_eq!(refused, Intake::Refused(IntakeRefusal::TooManyPrs));
         assert!(preview.is_err());
-        assert_eq!(none, Intake::Refused(IntakeRefusal::NoLabels));
+        assert_eq!(none, Intake::Refused(IntakeRefusal::NoPrs));
         let Intake::Done(added) = added else {
             panic!("not added: {added:?}");
         };

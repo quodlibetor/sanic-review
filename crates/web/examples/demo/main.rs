@@ -126,7 +126,7 @@ impl Control for DemoServe {
     fn intake(
         &self,
         _: Vec<PrKey>,
-        _: Vec<sanic_core::label::LabelName>,
+        _: sanic_core::label::LabelName,
         _: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<sanic_web::Intake>> + Send + '_>> {
         Box::pin(async { Err(eyre!("the demo doesn't take batches")) })

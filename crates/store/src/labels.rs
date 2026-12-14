@@ -3,6 +3,10 @@
 //! it's open its members count as being asked to review. A label of your
 //! own PRs pins them under [`MAX_MINE_PINNED`] until they merge or close,
 //! never queues anything, and never closes by itself.
+//!
+//! A PR is in at most one open label: adding it to another moves it. A
+//! label that closes releases its members, whose rows stay, marked
+//! `released`, only as its history.
 
 use std::collections::HashMap;
 
@@ -134,12 +138,34 @@ pub struct LabelPins {
 /// What [`Store::create_or_reuse_label`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reused {
-    /// No label had the name: it's created.
+    /// No open label had the name: it's created. A closed one's name is
+    /// free.
     New,
     /// An open label had it.
     Open,
-    /// A closed label had it: it's open again, and its members pinned.
-    Reopened(LabelPins),
+}
+
+/// A PR that left one label for another, so the move's Undo can put it
+/// back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedPr {
+    pub key: PrKey,
+    /// The label it left.
+    pub from: LabelId,
+    /// That label's name, as stored when it left.
+    pub name: String,
+    /// Its place in that label's paste order.
+    pub seq: i64,
+}
+
+/// The open label a PR is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Membership {
+    pub label: LabelId,
+    pub name: String,
+    pub kind: LabelKind,
+    /// Its place in the label's paste order.
+    pub seq: i64,
 }
 
 /// What [`Store::rename_label`] did.
@@ -174,6 +200,17 @@ pub enum Removal {
     },
 }
 
+/// What [`Store::restore_member`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Restored {
+    /// It's back at its place, pinned as this says.
+    Back(LabelPin),
+    /// It joined another open label since, named this, and stays there.
+    Elsewhere(String),
+    /// The label isn't open, and didn't open again, so it took nothing.
+    Shut,
+}
+
 /// Why a label closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClosedWhy {
@@ -183,16 +220,6 @@ pub enum ClosedWhy {
     You,
 }
 
-impl ClosedWhy {
-    /// As the `closed_why` column holds it.
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::You => "you",
-        }
-    }
-}
-
 /// What a label was before PRs were added to it, so the Undo of that add
 /// can put it back: see [`Store::undo_add`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,8 +227,30 @@ pub enum LabelWas {
     /// The add created it.
     New,
     Open,
-    /// The add opened it again; it had closed for this reason.
-    Closed(ClosedWhy),
+}
+
+/// What an add changed, beyond the label's new memberships, so its Undo
+/// can revert exactly that: see [`Store::undo_add`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddUndo {
+    /// The PRs that left another label for this one.
+    pub moved: Vec<MovedPr>,
+    /// The labels those moves left with only settled members, or none, so
+    /// they closed.
+    pub finished: Vec<LabelId>,
+    /// The add closed the label itself, every member being settled.
+    pub closed: bool,
+}
+
+/// What [`Store::undo_add`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddUndone {
+    /// What it did to the label itself, beyond taking its new members
+    /// out; `None` if the label is gone.
+    pub label: Option<UndoneAdd>,
+    /// The moved PRs that went back to the labels they left, in the order
+    /// they moved. The rest stay where they are.
+    pub back: Vec<PrKey>,
 }
 
 /// What [`Store::undo_add`] did to the label itself, beyond taking its
@@ -212,8 +261,6 @@ pub enum UndoneAdd {
     Members,
     /// The add created it, and nothing else is in it now: it's deleted.
     Deleted,
-    /// The add opened it again: it's closed as it was.
-    Closed,
     /// The add closed it, every member being settled: it's open again.
     Reopened,
 }
@@ -238,12 +285,13 @@ pub struct MineAdded {
     /// The group's name as stored, whose case may differ from the one
     /// asked for.
     pub name: String,
-    /// What the group was before: created, open, or closed and reopened
-    /// by this add.
+    /// What the group was before: created or open.
     pub was: LabelWas,
     /// The memberships it made, the PR first and then its stack, bottom
     /// first; none that were members already.
     pub joined: Vec<PrKey>,
+    /// Those of them that left another group, and what that changed.
+    pub undo: AddUndo,
     /// Members left unpinned by [`MAX_MINE_PINNED`].
     pub over_cap: u32,
 }
@@ -427,8 +475,9 @@ fn unpin_unheld(tx: &Transaction<'_>, key: &PrKey) -> Result<()> {
     Ok(())
 }
 
-/// Closes `label` as `why` if it's open, and ends the label pins of its
-/// members that no other open label holds.
+/// Closes `label` as `why` if it's open, releasing its members: their
+/// rows stay as its history, and their label pins end, since no open label
+/// holds them any more.
 fn close(tx: &Transaction<'_>, label: LabelId, why: &str) -> Result<bool> {
     let changed = tx.execute(
         &format!(
@@ -438,6 +487,10 @@ fn close(tx: &Transaction<'_>, label: LabelId, why: &str) -> Result<bool> {
         params![label, why],
     )?;
     if changed == 1 {
+        tx.execute(
+            "UPDATE pr_labels SET released = 1 WHERE label_id = ?1",
+            [label],
+        )?;
         for member in members_of(tx, label)? {
             unpin_unheld(tx, &member)?;
         }
@@ -485,18 +538,155 @@ pub(crate) fn close_settled(tx: &Transaction<'_>, key: &PrKey, me: &str) -> Resu
     Ok(())
 }
 
-/// Adds `key` to `label`, last in paste order unless it's a member.
-/// `true` if it wasn't.
-fn insert_member(tx: &Transaction<'_>, label: LabelId, key: &PrKey) -> Result<bool> {
-    let added = tx.execute(
+/// The open label `key` is in, if any.
+fn membership(conn: &rusqlite::Connection, key: &PrKey) -> Result<Option<Membership>> {
+    Ok(conn
+        .query_row(
+            "SELECT m.label_id, b.name, b.kind, m.seq
+             FROM pr_labels m JOIN labels b ON b.id = m.label_id
+             WHERE m.repo = ?1 AND m.number = ?2 AND NOT m.released",
+            params![key.repo.to_string(), key.number],
+            |row| {
+                Ok(Membership {
+                    label: row.get(0)?,
+                    name: row.get(1)?,
+                    kind: LabelKind::parse(&row.get::<_, String>(2)?),
+                    seq: row.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// What [`insert_member`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Joined {
+    /// It was a member already.
+    Already,
+    /// The label isn't open, so it took nothing: a closed label's rows are
+    /// its history.
+    Shut,
+    /// It joined, last in paste order, leaving the label it was in, if any.
+    New(Option<MovedPr>),
+}
+
+/// Adds `key` to the open `label`, last in paste order unless it's a
+/// member. A PR is in one open label at most, so it leaves the one it was
+/// in, whose label pin ends unless `label` holds it; the caller pins it
+/// again and runs the settle check on the label it left. A label closed
+/// meanwhile (between intake opening it and writing its PRs) takes
+/// nothing, and the PR stays where it is.
+fn insert_member(tx: &Transaction<'_>, label: LabelId, key: &PrKey) -> Result<Joined> {
+    let open: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM labels WHERE id = ?1 AND closed_at IS NULL)",
+        [label],
+        |row| row.get(0),
+    )?;
+    if !open {
+        return Ok(Joined::Shut);
+    }
+    let moved = match membership(tx, key)? {
+        Some(now) if now.label == label => return Ok(Joined::Already),
+        Some(now) => {
+            tx.execute(
+                "DELETE FROM pr_labels WHERE label_id = ?1 AND repo = ?2 AND number = ?3",
+                params![now.label, key.repo.to_string(), key.number],
+            )?;
+            Some(MovedPr {
+                key: key.clone(),
+                from: now.label,
+                name: now.name,
+                seq: now.seq,
+            })
+        }
+        None => None,
+    };
+    tx.execute(
         &format!(
-            "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq)
+            "INSERT INTO pr_labels (label_id, repo, number, added_at, seq, released)
              VALUES (?1, ?2, ?3, {NOW},
-                     (SELECT coalesce(max(seq), 0) + 1 FROM pr_labels WHERE label_id = ?1))"
+                     (SELECT coalesce(max(seq), 0) + 1 FROM pr_labels WHERE label_id = ?1), 0)
+             ON CONFLICT (label_id, repo, number) DO UPDATE
+             SET released = 0, added_at = excluded.added_at, seq = excluded.seq"
         ),
         params![label, key.repo.to_string(), key.number],
     )?;
-    Ok(added == 1)
+    if moved.is_some() {
+        unpin_unheld(tx, key)?;
+    }
+    Ok(Joined::New(moved))
+}
+
+/// Runs the settle check on each label the `moved` PRs left, returning
+/// those it closed.
+fn settle_left(tx: &Transaction<'_>, moved: &[MovedPr], me: &str) -> Result<Vec<LabelId>> {
+    let mut finished = Vec::new();
+    for from in moved.iter().map(|m| m.from) {
+        if !finished.contains(&from) && close_if_settled(tx, from, me)? {
+            finished.push(from);
+        }
+    }
+    Ok(finished)
+}
+
+/// Puts `moved` back in the labels they left, at their places, where
+/// those are open and the PR is in no other open label, returning those
+/// put back. A label the move closed (`finished`) opens again first, if
+/// it still is closed for that and a PR it lost goes back, so it isn't
+/// left open with only settled members.
+fn put_back_moved(
+    tx: &Transaction<'_>,
+    moved: &[MovedPr],
+    finished: &[LabelId],
+    me: &str,
+) -> Result<Vec<PrKey>> {
+    for label in finished {
+        let mut returns = false;
+        for back in moved.iter().filter(|m| m.from == *label) {
+            if membership(tx, &back.key)?.is_none() {
+                returns = true;
+                break;
+            }
+        }
+        if !returns {
+            continue;
+        }
+        let done: bool = tx
+            .query_row(
+                "SELECT closed_why = 'done' FROM labels WHERE id = ?1",
+                [label],
+                |row| Ok(row.get::<_, Option<bool>>(0)?.unwrap_or(false)),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if done {
+            reopen(tx, *label, me)?;
+        }
+    }
+    let mut put = Vec::new();
+    for back in moved {
+        if membership(tx, &back.key)?.is_some() {
+            continue;
+        }
+        let inserted = tx.execute(
+            &format!(
+                "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq, released)
+                 SELECT ?1, ?2, ?3, {NOW}, ?4, 0
+                 WHERE EXISTS (SELECT 1 FROM labels WHERE id = ?1 AND closed_at IS NULL)"
+            ),
+            params![
+                back.from,
+                back.key.repo.to_string(),
+                back.key.number,
+                back.seq
+            ],
+        )?;
+        pin(tx, &back.key, me)?;
+        if inserted == 1 {
+            put.push(back.key.clone());
+        }
+    }
+    Ok(put)
 }
 
 fn label_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Label> {
@@ -520,56 +710,55 @@ const LABEL_COLUMNS: &str = "b.id, b.name, b.source, b.created_at, b.closed_at, 
     (SELECT count(*) FROM pr_labels m WHERE m.label_id = b.id), b.kind";
 
 impl Store {
-    /// The label named `name` ignoring case, opening it again if it's
-    /// closed, or else a new one of `kind` from `source`. A reopened
-    /// label's members are pinned again for `me`, under their kind's cap.
-    /// A label found keeps its own kind, which [`Store::label`] reads.
+    /// The open label named `name` ignoring case, or else a new one of
+    /// `kind` from `source`: a closed label's name is free. A label found
+    /// keeps its own kind, which [`Store::label`] reads.
     pub fn create_or_reuse_label(
         &mut self,
         name: &LabelName,
         source: Option<&str>,
         kind: LabelKind,
-        me: &str,
     ) -> Result<(LabelId, Reused)> {
         let tx = self.conn.transaction()?;
-        let found: Option<(LabelId, bool)> = tx
+        let found: Option<LabelId> = tx
             .query_row(
-                "SELECT id, closed_at IS NOT NULL FROM labels WHERE name_key = ?1",
+                "SELECT id FROM labels WHERE name_key = ?1 AND closed_at IS NULL",
                 [name.key()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()?;
-        let result = match found {
-            Some((id, false)) => (id, Reused::Open),
-            Some((id, true)) => (id, Reused::Reopened(reopen(&tx, id, me)?)),
-            None => {
-                tx.execute(
-                    &format!(
-                        "INSERT INTO labels (name, name_key, source, created_at, kind)
-                         VALUES (?1, ?2, ?3, {NOW}, ?4)"
-                    ),
-                    params![
-                        name.as_str(),
-                        name.key(),
-                        source.and_then(clean_source),
-                        kind.as_str()
-                    ],
-                )?;
-                (tx.last_insert_rowid(), Reused::New)
-            }
+        let result = if let Some(id) = found {
+            (id, Reused::Open)
+        } else {
+            tx.execute(
+                &format!(
+                    "INSERT INTO labels (name, name_key, source, created_at, kind)
+                     VALUES (?1, ?2, ?3, {NOW}, ?4)"
+                ),
+                params![
+                    name.as_str(),
+                    name.key(),
+                    source.and_then(clean_source),
+                    kind.as_str()
+                ],
+            )?;
+            (tx.last_insert_rowid(), Reused::New)
         };
         tx.commit()
             .wrap_err_with(|| format!("creating the label {name}"))?;
         Ok(result)
     }
 
-    /// Renames `label`. Names are unique ignoring case; a label can change
-    /// the case of its own.
+    /// Renames `label`. Names are unique ignoring case among open labels,
+    /// so an open label can't take another's; a closed one, history, can
+    /// take any. A label can change the case of its own.
     pub fn rename_label(&mut self, label: LabelId, name: &LabelName) -> Result<Renamed> {
         let tx = self.conn.transaction()?;
         let other: Option<LabelId> = tx
             .query_row(
-                "SELECT id FROM labels WHERE name_key = ?1 AND id != ?2",
+                "SELECT o.id FROM labels o, labels b
+                 WHERE b.id = ?2 AND b.closed_at IS NULL
+                       AND o.name_key = ?1 AND o.id != b.id AND o.closed_at IS NULL",
                 params![name.key(), label],
                 |row| row.get(0),
             )
@@ -590,12 +779,11 @@ impl Store {
         })
     }
 
-    /// Merges `from` into `into`: `from`'s members join `into` after its
-    /// own, in their paste order, and `from` is deleted. A closed `into`
-    /// opens again if `from` was open, so open work doesn't vanish into a
-    /// closed group. Members are pinned under their kind's cap, and pins
-    /// no open label holds any more end. Labels of different kinds aren't
-    /// merged.
+    /// Merges the open `from` into the open `into`: `from`'s members join
+    /// `into` after its own, in their paste order, and `from` is deleted.
+    /// Members are pinned under their kind's cap. Labels of different
+    /// kinds aren't merged, and a closed label either side is
+    /// [`Merged::NotFound`].
     pub fn merge_label(&mut self, from: LabelId, into: LabelId, me: &str) -> Result<Merged> {
         let tx = self.conn.transaction()?;
         let read = |id: LabelId| {
@@ -606,9 +794,7 @@ impl Store {
             )
             .optional()
         };
-        let (Some((from_kind, from_open)), Some((into_kind, into_open))) =
-            (read(from)?, read(into)?)
-        else {
+        let (Some((from_kind, true)), Some((into_kind, true))) = (read(from)?, read(into)?) else {
             return Ok(Merged::NotFound);
         };
         if from_kind != into_kind || from == into {
@@ -621,14 +807,11 @@ impl Store {
         let members = members_of(&tx, from)?;
         let mut moved = 0;
         for member in &members {
-            if insert_member(&tx, into, member)? {
+            if matches!(insert_member(&tx, into, member)?, Joined::New(_)) {
                 moved += 1;
             }
         }
         tx.execute("DELETE FROM labels WHERE id = ?1", [from])?;
-        if from_open && !into_open {
-            reopen(&tx, into, me)?;
-        }
         for member in &members {
             unpin_unheld(&tx, member)?;
             pin(&tx, member, me)?;
@@ -646,9 +829,11 @@ impl Store {
         Ok(closed)
     }
 
-    /// Opens `label` again and pins its members for `me`, in paste order,
-    /// until [`MAX_LABEL_PINNED`].
-    pub fn reopen_label(&mut self, label: LabelId, me: &str) -> Result<LabelPins> {
+    /// Opens `label` again, taking back the members it released that are
+    /// in no other open label now, and pins them for `me`, in paste order,
+    /// until their kind's cap. `None`, changing nothing, if another open
+    /// label has its name now.
+    pub fn reopen_label(&mut self, label: LabelId, me: &str) -> Result<Option<LabelPins>> {
         let tx = self.conn.transaction()?;
         let pins = reopen(&tx, label, me)?;
         tx.commit().wrap_err("reopening a label")?;
@@ -681,26 +866,27 @@ impl Store {
             .optional()?)
     }
 
-    /// The label named `name`, ignoring case, if there is one.
+    /// The open label named `name`, ignoring case, if there is one.
     pub fn label_named(&self, name: &LabelName) -> Result<Option<Label>> {
         Ok(self
             .conn
             .query_row(
-                &format!("SELECT {LABEL_COLUMNS} FROM labels b WHERE b.name_key = ?1"),
+                &format!(
+                    "SELECT {LABEL_COLUMNS} FROM labels b
+                     WHERE b.name_key = ?1 AND b.closed_at IS NULL"
+                ),
                 [name.key()],
                 label_row,
             )
             .optional()?)
     }
 
-    /// The open labels each PR is in, by name ignoring case, for the
-    /// index's rows.
-    pub fn open_memberships(&self) -> Result<HashMap<PrKey, Vec<(LabelId, String)>>> {
+    /// The open label each PR in one is in, for the index's rows.
+    pub fn open_memberships(&self) -> Result<HashMap<PrKey, (LabelId, String)>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT m.repo, m.number, b.id, b.name
              FROM pr_labels m JOIN labels b ON b.id = m.label_id
-             WHERE b.closed_at IS NULL
-             ORDER BY b.name_key, b.id",
+             WHERE b.closed_at IS NULL AND NOT m.released",
         )?;
         let rows = stmt
             .query_map([], |row| {
@@ -712,11 +898,16 @@ impl Store {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut out: HashMap<PrKey, Vec<(LabelId, String)>> = HashMap::new();
+        let mut out = HashMap::with_capacity(rows.len());
         for (repo, number, id, name) in rows {
-            out.entry(key(&repo, number)?).or_default().push((id, name));
+            out.insert(key(&repo, number)?, (id, name));
         }
         Ok(out)
+    }
+
+    /// The open label `key` is in, if any.
+    pub fn membership(&self, key: &PrKey) -> Result<Option<Membership>> {
+        membership(&self.conn, key)
     }
 
     /// The other tracked PRs in `key`'s GitHub stack, as last polled,
@@ -730,10 +921,11 @@ impl Store {
     /// Adds your PR `key`, and up to `most - 1` of your other open PRs of
     /// its GitHub stack the store tracks, to the group of your PRs named
     /// `name`, in one transaction: an open group of that name, ignoring
-    /// case, is reused, a closed one reopened, and a new name creates one.
-    /// A group of reviews of that name refuses it. Nothing is queued:
-    /// `labels add` and the index's "+ group" add your PRs here, never
-    /// through intake.
+    /// case, is reused, and otherwise a new one is created. A PR in another
+    /// group moves, and a group of reviews it leaves closes if only settled
+    /// members are left. A group of reviews of that name refuses it.
+    /// Nothing is queued: `labels add` and the index's "+ group" add your
+    /// PRs here, never through intake.
     pub fn add_mine(
         &mut self,
         key: &PrKey,
@@ -757,19 +949,17 @@ impl Store {
         }
         let found = tx
             .query_row(
-                &format!("SELECT {LABEL_COLUMNS} FROM labels b WHERE b.name_key = ?1"),
+                &format!(
+                    "SELECT {LABEL_COLUMNS} FROM labels b
+                     WHERE b.name_key = ?1 AND b.closed_at IS NULL"
+                ),
                 [name.key()],
                 label_row,
             )
             .optional()?;
         let (label, was) = match found {
             Some(label) if label.kind != LabelKind::Mine => return Ok(MineAdd::OtherKind(label)),
-            Some(label) if label.is_open() => (label.id, LabelWas::Open),
-            Some(label) => {
-                reopen(&tx, label.id, me)?;
-                let why = label.closed_why.unwrap_or(ClosedWhy::You);
-                (label.id, LabelWas::Closed(why))
-            }
+            Some(label) => (label.id, LabelWas::Open),
             None => {
                 tx.execute(
                     &format!(
@@ -788,16 +978,19 @@ impl Store {
                 .take(most.saturating_sub(1)),
         );
         let mut joined = Vec::new();
+        let mut moved = Vec::new();
         let mut over_cap = 0;
         for pr in keys {
             let fresh = insert_member(&tx, label, &pr)?;
             if pin(&tx, &pr, me)? == LabelPin::OverCap {
                 over_cap += 1;
             }
-            if fresh {
+            if let Joined::New(left) = fresh {
                 joined.push(pr);
+                moved.extend(left);
             }
         }
+        let finished = settle_left(&tx, &moved, me)?;
         let name: String =
             tx.query_row("SELECT name FROM labels WHERE id = ?1", [label], |row| {
                 row.get(0)
@@ -809,26 +1002,34 @@ impl Store {
             name,
             was,
             joined,
+            undo: AddUndo {
+                moved,
+                finished,
+                // A group of your PRs never closes by itself.
+                closed: false,
+            },
             over_cap,
         }))
     }
 
-    /// The Undo of adding `keys` to `label`: takes them out again, ending
-    /// the label pins no other open label holds, and puts the label back as
-    /// it `was`. A label the add created is deleted unless something else
-    /// is in it now; one the add opened again closes as it had; and one the
-    /// add closed (`closed_by_add`, every member being settled) opens again,
-    /// pinning its members under [`MAX_LABEL_PINNED`], if it's still closed
-    /// for that. Taking members out never closes it, as removing one does:
-    /// it was open with them before the add. `None` if the label is gone.
+    /// The Undo of adding `keys` to `label`: takes them out again, puts
+    /// back the PRs the add moved from other labels (`undo.moved`, opening
+    /// again a label the move closed, as `undo.finished` says), ends the
+    /// label pins no open label holds, and puts the label back as it `was`.
+    /// A label the add created is deleted unless something else is in it
+    /// now, and one the add closed (`undo.closed`, every member being
+    /// settled) opens again, pinning its members under their kind's cap,
+    /// if it's still closed for that. Taking members out never closes it,
+    /// as removing one does: it was open with them before the add. The
+    /// moved PRs go back even if the label is gone.
     pub fn undo_add(
         &mut self,
         label: LabelId,
         keys: &[PrKey],
         was: LabelWas,
-        closed_by_add: bool,
+        undo: &AddUndo,
         me: &str,
-    ) -> Result<Option<UndoneAdd>> {
+    ) -> Result<AddUndone> {
         let tx = self.conn.transaction()?;
         let found: Option<(bool, Option<String>)> = tx
             .query_row(
@@ -838,43 +1039,38 @@ impl Store {
             )
             .optional()?;
         let Some((open, why)) = found else {
-            return Ok(None);
+            // Nothing else would put them back.
+            let back = put_back_moved(&tx, &undo.moved, &undo.finished, me)?;
+            tx.commit().wrap_err("undoing an add to a label")?;
+            return Ok(AddUndone { label: None, back });
         };
+        // The add itself finished the label: its rows were released with
+        // the rest, and come out. A label closed since keeps them as its
+        // history.
+        let reopens = undo.closed && !open && why.as_deref() == Some("done");
         for key in keys {
             tx.execute(
-                "DELETE FROM pr_labels WHERE label_id = ?1 AND repo = ?2 AND number = ?3",
-                params![label, key.repo.to_string(), key.number],
+                "DELETE FROM pr_labels WHERE label_id = ?1 AND repo = ?2 AND number = ?3
+                   AND (?4 OR NOT released)",
+                params![label, key.repo.to_string(), key.number, reopens],
             )?;
             unpin_unheld(&tx, key)?;
         }
+        let back = put_back_moved(&tx, &undo.moved, &undo.finished, me)?;
         let undone = match was {
-            LabelWas::New => {
-                if members_of(&tx, label)?.is_empty() {
-                    tx.execute("DELETE FROM labels WHERE id = ?1", [label])?;
-                    UndoneAdd::Deleted
-                } else {
-                    UndoneAdd::Members
-                }
+            LabelWas::New if members_of(&tx, label)?.is_empty() => {
+                tx.execute("DELETE FROM labels WHERE id = ?1", [label])?;
+                UndoneAdd::Deleted
             }
-            LabelWas::Closed(had) => {
-                if open {
-                    close(&tx, label, had.as_str())?;
-                } else {
-                    tx.execute(
-                        "UPDATE labels SET closed_why = ?2 WHERE id = ?1",
-                        params![label, had.as_str()],
-                    )?;
-                }
-                UndoneAdd::Closed
-            }
-            LabelWas::Open if closed_by_add && !open && why.as_deref() == Some("done") => {
-                reopen(&tx, label, me)?;
-                UndoneAdd::Reopened
-            }
-            LabelWas::Open => UndoneAdd::Members,
+            // Not if another open label has its name now.
+            LabelWas::Open if reopens && reopen(&tx, label, me)?.is_some() => UndoneAdd::Reopened,
+            LabelWas::New | LabelWas::Open => UndoneAdd::Members,
         };
         tx.commit().wrap_err("undoing an add to a label")?;
-        Ok(Some(undone))
+        Ok(AddUndone {
+            label: Some(undone),
+            back,
+        })
     }
 
     /// The open labels, most recently created first, or with `closed` the
@@ -904,15 +1100,17 @@ impl Store {
         )?)
     }
 
-    /// Stores `snapshot` as [`Store::record`] does, adds its PR to each of
-    /// `labels`, and pins it by a label if one is open and it qualifies,
-    /// under [`MAX_LABEL_PINNED`], in one transaction. A PR found merged or
-    /// closed (`closed`) is stored not open, with how. The PR is stored
-    /// whatever the cap says; [`LabelPin::OverCap`] means only that it
-    /// isn't polled. A new member goes last in paste order.
+    /// Stores `snapshot` as [`Store::record`] does, adds its PR to the open
+    /// `label`, if given, and pins it by a label if it's in an open one and
+    /// qualifies, under [`MAX_LABEL_PINNED`], in one transaction. A PR found
+    /// merged or closed (`closed`) is stored not open, with how. The PR is
+    /// stored whatever the cap says; [`LabelPin::OverCap`] means only that
+    /// it isn't polled. A new member goes last in paste order, leaving the
+    /// label it was in, if any.
     ///
-    /// The label closes when everything in it is settled only when
-    /// [`Store::close_if_settled`] says so, which intake runs after its last PR.
+    /// A label closes when everything in it is settled only when
+    /// [`Store::close_if_settled`] says so, which intake runs after its last
+    /// PR, for the label and those its PRs left.
     pub fn record_labelled(
         &mut self,
         snapshot: &PrSnapshot,
@@ -920,7 +1118,7 @@ impl Store {
         me: &str,
         profile: &str,
         triggers: &[Trigger],
-        labels: &[LabelId],
+        label: Option<LabelId>,
     ) -> Result<LabelPin> {
         let tx = self.conn.transaction()?;
         crate::write_snapshot(&tx, snapshot, me, profile)?;
@@ -938,8 +1136,8 @@ impl Store {
                 ],
             )?;
         }
-        for label in labels {
-            insert_member(&tx, *label, &snapshot.key)?;
+        if let Some(label) = label {
+            insert_member(&tx, label, &snapshot.key)?;
         }
         let pinned = pin(&tx, &snapshot.key, me)?;
         tx.commit()
@@ -947,7 +1145,7 @@ impl Store {
         Ok(pinned)
     }
 
-    /// Adds a merged or closed PR to each of `labels` from its brief, as
+    /// Adds a merged or closed PR to the open `label` from its brief, as
     /// [`Store::record_labelled`] does from a full snapshot, without the
     /// conversation: a PR already tracked keeps what's stored (its body,
     /// threads and comment baseline) and is only marked not open, how.
@@ -959,7 +1157,7 @@ impl Store {
         how: ClosedAs,
         me: &str,
         profile: &str,
-        labels: &[LabelId],
+        label: LabelId,
     ) -> Result<LabelPin> {
         let key = &brief.key;
         let tx = self.conn.transaction()?;
@@ -982,18 +1180,16 @@ impl Store {
              WHERE repo = ?1 AND number = ?2",
             params![key.repo.to_string(), key.number, how.as_str()],
         )?;
-        for label in labels {
-            insert_member(&tx, *label, key)?;
-        }
+        insert_member(&tx, label, key)?;
         let pinned = pin(&tx, key, me)?;
         tx.commit()
             .wrap_err_with(|| format!("recording {} in its labels", key.url()))?;
         Ok(pinned)
     }
 
-    /// Adds the tracked PR `key` to `label` as the last in paste order, and
-    /// pins it if the label is open and it qualifies. `None` if the PR or the
-    /// label doesn't exist.
+    /// Adds the tracked PR `key` to the open `label` as the last in paste
+    /// order, leaving the label it was in, if any, and pins it if it
+    /// qualifies. `None` if the PR doesn't exist or the label isn't open.
     pub fn add_member(
         &mut self,
         label: LabelId,
@@ -1002,7 +1198,7 @@ impl Store {
     ) -> Result<Option<LabelPin>> {
         let tx = self.conn.transaction()?;
         let both: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM labels WHERE id = ?1)
+            "SELECT EXISTS (SELECT 1 FROM labels WHERE id = ?1 AND closed_at IS NULL)
                     AND EXISTS (SELECT 1 FROM prs WHERE repo = ?2 AND number = ?3)",
             params![label, key.repo.to_string(), key.number],
             |row| row.get(0),
@@ -1023,7 +1219,8 @@ impl Store {
     pub fn remove_member(&mut self, label: LabelId, key: &PrKey, me: &str) -> Result<Removal> {
         let tx = self.conn.transaction()?;
         let removed = tx.execute(
-            "DELETE FROM pr_labels WHERE label_id = ?1 AND repo = ?2 AND number = ?3",
+            "DELETE FROM pr_labels
+             WHERE label_id = ?1 AND repo = ?2 AND number = ?3 AND NOT released",
             params![label, key.repo.to_string(), key.number],
         )?;
         if removed == 0 {
@@ -1051,9 +1248,11 @@ impl Store {
     /// Puts `key` back in `label` at paste order `seq`: the Undo after
     /// [`Store::remove_member`]. With `closed_by_removal`, as that call
     /// reported, and the label still closed `done`, the label opens again,
-    /// pinning its members under [`MAX_LABEL_PINNED`]; otherwise `key` is
-    /// pinned as [`Store::add_member`] does. `None` if the label or the PR
-    /// is gone.
+    /// taking back the members it released, under their kind's cap; then
+    /// `key` is pinned as [`Store::add_member`] does. A PR that has joined
+    /// another open label since stays there, and the label its removal
+    /// closed stays closed rather than open with only settled members;
+    /// nothing joins a closed label. `None` if the label or the PR is gone.
     pub fn restore_member(
         &mut self,
         label: LabelId,
@@ -1061,7 +1260,7 @@ impl Store {
         seq: i64,
         closed_by_removal: bool,
         me: &str,
-    ) -> Result<Option<LabelPin>> {
+    ) -> Result<Option<Restored>> {
         let tx = self.conn.transaction()?;
         let found: Option<bool> = tx
             .query_row(
@@ -1074,20 +1273,31 @@ impl Store {
         let Some(closed_done) = found else {
             return Ok(None);
         };
-        tx.execute(
-            &format!(
-                "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq)
-                 VALUES (?1, ?2, ?3, {NOW}, ?4)"
-            ),
-            params![label, key.repo.to_string(), key.number, seq],
-        )?;
-        if closed_by_removal && closed_done {
-            reopen(&tx, label, me)?;
-        }
-        let pinned = pin(&tx, key, me)?;
+        let restored = match membership(&tx, key)? {
+            Some(now) if now.label == label => Restored::Back(pin(&tx, key, me)?),
+            Some(now) => Restored::Elsewhere(now.name),
+            None => {
+                if closed_by_removal && closed_done {
+                    reopen(&tx, label, me)?;
+                }
+                let inserted = tx.execute(
+                    &format!(
+                        "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq, released)
+                         SELECT ?1, ?2, ?3, {NOW}, ?4, 0
+                         WHERE EXISTS (SELECT 1 FROM labels WHERE id = ?1 AND closed_at IS NULL)"
+                    ),
+                    params![label, key.repo.to_string(), key.number, seq],
+                )?;
+                if inserted == 1 {
+                    Restored::Back(pin(&tx, key, me)?)
+                } else {
+                    Restored::Shut
+                }
+            }
+        };
         tx.commit()
             .wrap_err_with(|| format!("putting {} back in its label", key.url()))?;
-        Ok(Some(pinned))
+        Ok(Some(restored))
     }
 
     /// Takes every member of `label` that a refresh last found merged,
@@ -1128,8 +1338,9 @@ impl Store {
 
     /// Puts `members` back in `label` at their places in paste order: the
     /// Undo after [`Store::clear_finished`]. Each is pinned again if it
-    /// qualifies, which a merged or closed PR doesn't. `false` if the
-    /// label is gone.
+    /// qualifies, which a merged or closed PR doesn't. One that has joined
+    /// another open label since stays there, and nothing joins a closed
+    /// label. `false` if the label is gone.
     pub fn restore_members(
         &mut self,
         label: LabelId,
@@ -1148,9 +1359,10 @@ impl Store {
         for (key, seq) in members {
             tx.execute(
                 &format!(
-                    "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq)
-                     SELECT ?1, ?2, ?3, {NOW}, ?4
-                     WHERE EXISTS (SELECT 1 FROM prs WHERE repo = ?2 AND number = ?3)"
+                    "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq, released)
+                     SELECT ?1, ?2, ?3, {NOW}, ?4, 0
+                     WHERE EXISTS (SELECT 1 FROM prs WHERE repo = ?2 AND number = ?3)
+                           AND EXISTS (SELECT 1 FROM labels WHERE id = ?1 AND closed_at IS NULL)"
                 ),
                 params![label, key.repo.to_string(), key.number, seq],
             )?;
@@ -1158,33 +1370,6 @@ impl Store {
         }
         tx.commit().wrap_err("putting PRs back in their label")?;
         Ok(true)
-    }
-
-    /// The names of the other labels each member of `label` is in, by
-    /// name, for the group page's "also in".
-    pub fn other_labels(&self, label: LabelId) -> Result<HashMap<PrKey, Vec<String>>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT m.repo, m.number, b.name
-             FROM pr_labels m
-             JOIN pr_labels o ON o.repo = m.repo AND o.number = m.number AND o.label_id != m.label_id
-             JOIN labels b ON b.id = o.label_id
-             WHERE m.label_id = ?1
-             ORDER BY b.name_key",
-        )?;
-        let rows = stmt
-            .query_map([label], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, u32>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut out: HashMap<PrKey, Vec<String>> = HashMap::new();
-        for (repo, number, name) in rows {
-            out.entry(key(&repo, number)?).or_default().push(name);
-        }
-        Ok(out)
     }
 
     /// How many queued, unstarted automatic reviews closing or deleting
@@ -1444,13 +1629,37 @@ fn stack_siblings(
 
 const VIEWER_KEY: &str = "viewer_login";
 
-/// Opens `label` and pins its members.
-fn reopen(tx: &Transaction<'_>, label: LabelId, me: &str) -> Result<LabelPins> {
+/// Opens `label` again and takes back the members it released, but for
+/// those in another open label now, whose rows it drops; then pins them.
+/// `None`, changing nothing, if another open label has its name now.
+fn reopen(tx: &Transaction<'_>, label: LabelId, me: &str) -> Result<Option<LabelPins>> {
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM labels o, labels b
+                        WHERE b.id = ?1 AND o.id != b.id AND o.name_key = b.name_key
+                              AND o.closed_at IS NULL)",
+        [label],
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Ok(None);
+    }
     tx.execute(
         "UPDATE labels SET closed_at = NULL, closed_why = NULL WHERE id = ?1",
         [label],
     )?;
-    pin_members(tx, label, me)
+    tx.execute(
+        "DELETE FROM pr_labels
+         WHERE label_id = ?1 AND released
+               AND EXISTS (SELECT 1 FROM pr_labels o
+                           WHERE o.repo = pr_labels.repo AND o.number = pr_labels.number
+                                 AND NOT o.released)",
+        [label],
+    )?;
+    tx.execute(
+        "UPDATE pr_labels SET released = 0 WHERE label_id = ?1",
+        [label],
+    )?;
+    pin_members(tx, label, me).map(Some)
 }
 
 /// A member of a label: someone else's PR, or yours.
@@ -1699,18 +1908,13 @@ mod tests {
     fn partial_row_has_no_baseline_until_a_full_write() {
         let mut store = Store::open_in_memory().unwrap();
         let label = store
-            .create_or_reuse_label(
-                &LabelName::parse("Done").unwrap(),
-                None,
-                LabelKind::Review,
-                ME,
-            )
+            .create_or_reuse_label(&LabelName::parse("Done").unwrap(), None, LabelKind::Review)
             .unwrap()
             .0;
         let mut brief = snap(1, "alice");
         brief.reviews = vec![review("bob", ReviewState::Approved, "ok", "h1")];
         store
-            .record_labelled_closed(&brief, ClosedAs::Merged, ME, "default", &[label])
+            .record_labelled_closed(&brief, ClosedAs::Merged, ME, "default", label)
             .unwrap();
         // Stored: its title, reviews and how it closed are there.
         let summary = store.pr_summary(&key(1)).unwrap().unwrap();
@@ -1733,12 +1937,7 @@ mod tests {
     fn record_labelled_closed_keeps_a_tracked_prs_threads() {
         let mut store = Store::open_in_memory().unwrap();
         let label = store
-            .create_or_reuse_label(
-                &LabelName::parse("Done").unwrap(),
-                None,
-                LabelKind::Review,
-                ME,
-            )
+            .create_or_reuse_label(&LabelName::parse("Done").unwrap(), None, LabelKind::Review)
             .unwrap()
             .0;
         let mut full = snap(1, "alice");
@@ -1766,7 +1965,7 @@ mod tests {
         let mut brief = snap(1, "alice");
         brief.title = "A newer title".into();
         store
-            .record_labelled_closed(&brief, ClosedAs::Closed, ME, "default", &[label])
+            .record_labelled_closed(&brief, ClosedAs::Closed, ME, "default", label)
             .unwrap();
 
         assert_eq!(store.closed_as(&key(1)).unwrap(), Some(ClosedAs::Closed));
@@ -1840,15 +2039,17 @@ mod tests {
 
     fn open(store: &mut Store, text: &str) -> LabelId {
         store
-            .create_or_reuse_label(&name(text), None, LabelKind::Review, ME)
+            .create_or_reuse_label(&name(text), None, LabelKind::Review)
             .unwrap()
             .0
     }
 
-    /// Stores `snap` in `labels`, as intake does.
+    /// Stores `snap` in the one of `labels` there is, if any, as intake
+    /// does.
     fn add(store: &mut Store, snap: &PrSnapshot, labels: &[LabelId]) -> LabelPin {
+        assert!(labels.len() <= 1, "a PR is in one label at most");
         store
-            .record_labelled(snap, None, ME, "default", &[], labels)
+            .record_labelled(snap, None, ME, "default", &[], labels.first().copied())
             .unwrap()
     }
 
@@ -1913,12 +2114,13 @@ mod tests {
         // Merged wins over a review of yours.
         add(&mut store, &snap(2, "alice"), &[label]);
         reviewed(&mut store, &snap(2, "alice"), &[]);
+        // In before the merges finish the label, which then takes nothing.
+        add(&mut store, &snap(3, "me"), &[label]);
         for n in [1, 2] {
             store.mark_closed(&key(n), ClosedAs::Merged, ME).unwrap();
             assert_eq!(progress_of(&store, label, n), Progress::Merged);
         }
         // Yours, merged, is still yours.
-        add(&mut store, &snap(3, "me"), &[label]);
         store.mark_closed(&key(3), ClosedAs::Merged, ME).unwrap();
         assert_eq!(progress_of(&store, label, 3), Progress::Yours);
     }
@@ -2296,22 +2498,7 @@ mod tests {
         // Full: reopening pins none of b's.
         assert_eq!(
             store.reopen_label(b, ME).unwrap(),
-            LabelPins {
-                pinned: 0,
-                over_cap: 3
-            }
-        );
-        assert_eq!(pin_count(&store), cap as usize);
-
-        // So does reusing its name at intake.
-        assert!(store.close_label(b).unwrap());
-        let (id, reused) = store
-            .create_or_reuse_label(&name("B"), None, LabelKind::Review, ME)
-            .unwrap();
-        assert_eq!(id, b);
-        assert_eq!(
-            reused,
-            Reused::Reopened(LabelPins {
+            Some(LabelPins {
                 pinned: 0,
                 over_cap: 3
             })
@@ -2324,10 +2511,10 @@ mod tests {
         assert!(store.close_label(b).unwrap());
         assert_eq!(
             store.reopen_label(b, ME).unwrap(),
-            LabelPins {
+            Some(LabelPins {
                 pinned: 2,
                 over_cap: 1
-            }
+            })
         );
         assert!(label_pinned(&store, 1000) && label_pinned(&store, 1001));
         assert!(!label_pinned(&store, 1002));
@@ -2550,7 +2737,7 @@ mod tests {
             (62, "alice", Some(ClosedAs::Closed)),
         ] {
             store
-                .record_labelled(&snap(n, author), closed, ME, "default", &[], &[label])
+                .record_labelled(&snap(n, author), closed, ME, "default", &[], Some(label))
                 .unwrap();
             // Intake closes the group only after its last PR.
             assert_eq!(state(&store, label), (true, None), "{n}");
@@ -2582,7 +2769,7 @@ mod tests {
         requested.review_requested = true;
         add(&mut store, &snap(1, "alice"), &[group]);
         add(&mut store, &requested, &[group]);
-        add(&mut store, &snap(3, "alice"), &[group, other]);
+        add(&mut store, &snap(3, "alice"), &[other]);
         add(&mut store, &snap(4, "alice"), &[group]);
         let queue = |store: &mut Store, snap: &PrSnapshot, by_hand: bool| {
             let req = request(snap);
@@ -2677,14 +2864,13 @@ mod tests {
     }
 
     #[test]
-    fn names_reuse_ignoring_case_and_reopen() {
+    fn open_names_reuse_ignoring_case_and_a_closed_ones_name_is_fresh() {
         let mut store = Store::open_in_memory().unwrap();
         let (id, reused) = store
             .create_or_reuse_label(
                 &name(" SANIC-3368 "),
                 Some("Quinn\u{202e}'s post"),
                 LabelKind::Review,
-                ME,
             )
             .unwrap();
         assert_eq!(reused, Reused::New);
@@ -2694,7 +2880,7 @@ mod tests {
         assert!(label.is_open() && label.members == 0);
 
         let (again, reused) = store
-            .create_or_reuse_label(&name("sanic-3368"), None, LabelKind::Review, ME)
+            .create_or_reuse_label(&name("sanic-3368"), None, LabelKind::Review)
             .unwrap();
         assert_eq!((again, reused), (id, Reused::Open));
         assert_eq!(store.labels(false).unwrap().len(), 1);
@@ -2710,31 +2896,38 @@ mod tests {
         assert_eq!(closed[0].members, 1);
         assert!(store.labels(false).unwrap().is_empty());
 
-        // Reusing the name opens it again, and pins its members.
-        let (back, reused) = store
-            .create_or_reuse_label(&name("Sanic-3368"), None, LabelKind::Review, ME)
-            .unwrap();
-        assert_eq!(back, id);
-        assert_eq!(
-            reused,
-            Reused::Reopened(LabelPins {
-                pinned: 1,
-                over_cap: 0
-            })
-        );
-        assert!(label_pinned(&store, 1));
-        let label = store.label(id).unwrap().unwrap();
-        assert!(label.is_open() && label.closed_why.is_none());
-        assert_eq!(label.name, "SANIC-3368", "the first spelling stays");
+        // Its PR left it: in no group now.
+        assert!(store.membership(&key(1)).unwrap().is_none());
 
-        // A label can be added to twice, and a PR the store doesn't have can't.
+        // The name makes a fresh group, and the closed one stays history.
+        let (fresh, reused) = store
+            .create_or_reuse_label(&name("Sanic-3368"), None, LabelKind::Review)
+            .unwrap();
+        assert_ne!(fresh, id);
+        assert_eq!(reused, Reused::New);
+        assert!(!label_pinned(&store, 1));
         assert_eq!(
-            store.add_member(id, &key(1), ME).unwrap(),
+            store.label(id).unwrap().unwrap().closed_why,
+            Some(ClosedWhy::You)
+        );
+        // Its name is taken while the fresh group is open: no reopening.
+        assert_eq!(store.reopen_label(id, ME).unwrap(), None);
+        assert!(!store.label(id).unwrap().unwrap().is_open());
+
+        // A label can be added to twice, and a PR the store doesn't have
+        // can't, nor can a closed label be added to.
+        assert_eq!(
+            store.add_member(fresh, &key(1), ME).unwrap(),
             Some(LabelPin::Pinned)
         );
-        assert_eq!(store.add_member(id, &key(77), ME).unwrap(), None);
+        assert_eq!(
+            store.add_member(fresh, &key(1), ME).unwrap(),
+            Some(LabelPin::Pinned)
+        );
+        assert_eq!(store.add_member(fresh, &key(77), ME).unwrap(), None);
         assert_eq!(store.add_member(999, &key(1), ME).unwrap(), None);
-        assert_eq!(store.label(id).unwrap().unwrap().members, 1);
+        assert_eq!(store.add_member(id, &key(1), ME).unwrap(), None);
+        assert_eq!(store.label(fresh).unwrap().unwrap().members, 1);
     }
 
     #[test]
@@ -2761,7 +2954,7 @@ mod tests {
             Renamed::NotFound
         );
         let (id, reused) = store
-            .create_or_reuse_label(&name("one"), None, LabelKind::Review, ME)
+            .create_or_reuse_label(&name("one"), None, LabelKind::Review)
             .unwrap();
         assert_eq!((id, reused), (one, Reused::Open));
         // Open labels list newest first.
@@ -2857,7 +3050,7 @@ mod tests {
         requested.review_requested = true;
         add(&mut store, &snap(1, "alice"), &[group]);
         add(&mut store, &requested, &[group]);
-        add(&mut store, &snap(3, "alice"), &[group, other]);
+        add(&mut store, &snap(3, "alice"), &[other]);
         add(&mut store, &snap(4, "alice"), &[group]);
         add(&mut store, &snap(5, "alice"), &[group]);
         for pr in [
@@ -2874,9 +3067,9 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // A request, another open group and a hand start each keep theirs.
+        // A request and a hand start each keep theirs.
         assert_eq!(store.label_close_drops(group, ME).unwrap(), 2);
-        assert_eq!(store.label_close_drops(other, ME).unwrap(), 0);
+        assert_eq!(store.label_close_drops(other, ME).unwrap(), 1);
         // The count is what the next sweep supersedes once it closes.
         store.close_label(group).unwrap();
         assert_eq!(store.supersede_stale_reviews(ME, None).unwrap().len(), 2);
@@ -2938,37 +3131,82 @@ mod tests {
     }
 
     #[test]
-    fn open_memberships_list_each_prs_open_labels_by_name() {
+    fn open_memberships_list_each_prs_open_label_by_name() {
         let mut store = Store::open_in_memory().unwrap();
         let zeta = open(&mut store, "zeta");
         let alpha = open(&mut store, "Alpha");
         let shut = open(&mut store, "shut");
-        add(&mut store, &snap(1, "alice"), &[zeta, alpha, shut]);
+        add(&mut store, &snap(1, "alice"), &[alpha]);
         add(&mut store, &snap(2, "alice"), &[zeta]);
+        add(&mut store, &snap(3, "alice"), &[shut]);
         store.close_label(shut).unwrap();
         let groups = store.open_memberships().unwrap();
-        assert_eq!(
-            groups[&key(1)],
-            [(alpha, "Alpha".to_owned()), (zeta, "zeta".to_owned())]
-        );
-        assert_eq!(groups[&key(2)], [(zeta, "zeta".to_owned())]);
+        assert_eq!(groups[&key(1)], (alpha, "Alpha".to_owned()));
+        assert_eq!(groups[&key(2)], (zeta, "zeta".to_owned()));
+        assert!(!groups.contains_key(&key(3)), "a closed label let it go");
         assert_eq!(
             store.label_named(&name("ALPHA")).unwrap().map(|l| l.id),
             Some(alpha)
         );
         assert!(store.label_named(&name("beta")).unwrap().is_none());
+        assert!(store.label_named(&name("shut")).unwrap().is_none());
+    }
+
+    /// Joining a label takes a PR out of the one it was in, its place
+    /// there kept for an Undo; the label it leaves closes if only settled
+    /// members are left, as Remove from group does.
+    #[test]
+    fn adding_moves_a_pr_out_of_its_label() {
+        let mut store = Store::open_in_memory().unwrap();
+        let from = open(&mut store, "sanic-speed");
+        let to = open(&mut store, "gotta-go-fast");
+        add(&mut store, &snap(1, "alice"), &[from]);
+        add(&mut store, &snap(2, "alice"), &[from]);
+        add(&mut store, &snap(1, "alice"), &[to]);
+        assert_eq!(
+            store
+                .membership(&key(1))
+                .unwrap()
+                .map(|m| (m.label, m.name)),
+            Some((to, "gotta-go-fast".to_owned()))
+        );
+        assert!(store.member_seq(from, &key(1)).unwrap().is_none());
+        assert!(label_pinned(&store, 1));
+        assert_eq!(store.label(from).unwrap().unwrap().members, 1);
+        // A label closed meanwhile takes nothing, and the PR keeps its own.
+        let shut = open(&mut store, "shut");
+        assert!(store.close_label(shut).unwrap());
+        add(&mut store, &snap(1, "alice"), &[shut]);
+        assert_eq!(
+            store.membership(&key(1)).unwrap().map(|m| m.label),
+            Some(to)
+        );
+        assert!(store.member_seq(shut, &key(1)).unwrap().is_none());
+        // The schema holds to it whatever writes.
+        let twice = store.conn.execute(
+            "INSERT INTO pr_labels (label_id, repo, number, added_at, seq)
+             VALUES (?1, 'org/repo', 2, '2026-01-01T00:00:00Z', 9)",
+            [to],
+        );
+        assert!(twice.is_err(), "{twice:?}");
+        // Nor does a PR's row in its history come back.
+        assert!(store.close_label(from).unwrap());
+        add(&mut store, &snap(2, "alice"), &[from]);
+        assert!(store.membership(&key(2)).unwrap().is_none());
     }
 
     #[test]
     fn undo_add_takes_out_only_what_was_added_and_puts_the_label_back() {
         let mut store = Store::open_in_memory().unwrap();
+        let none = AddUndo::default();
         // Created by the add: deleted again.
         let made = open(&mut store, "made");
         add(&mut store, &snap(1, "alice"), &[made]);
         assert_eq!(
             store
-                .undo_add(made, &[key(1)], LabelWas::New, false, ME)
-                .unwrap(),
+                .undo_add(made, &[key(1)], LabelWas::New, &none, ME)
+                .unwrap()
+                .label,
             Some(UndoneAdd::Deleted)
         );
         assert!(store.label(made).unwrap().is_none());
@@ -2979,8 +3217,9 @@ mod tests {
         add(&mut store, &snap(3, "alice"), &[shared]);
         assert_eq!(
             store
-                .undo_add(shared, &[key(2)], LabelWas::New, false, ME)
-                .unwrap(),
+                .undo_add(shared, &[key(2)], LabelWas::New, &none, ME)
+                .unwrap()
+                .label,
             Some(UndoneAdd::Members)
         );
         assert!(store.member_seq(shared, &key(3)).unwrap().is_some());
@@ -2993,31 +3232,12 @@ mod tests {
         add(&mut store, &snap(5, "alice"), &[group]);
         assert_eq!(
             store
-                .undo_add(group, &[key(5)], LabelWas::Open, false, ME)
-                .unwrap(),
+                .undo_add(group, &[key(5)], LabelWas::Open, &none, ME)
+                .unwrap()
+                .label,
             Some(UndoneAdd::Members)
         );
         assert!(store.label(group).unwrap().unwrap().is_open());
-
-        // One the add reopened closes again, for the reason it had.
-        let old = open(&mut store, "old");
-        store.close_label(old).unwrap();
-        store
-            .create_or_reuse_label(&name("old"), None, LabelKind::Review, ME)
-            .unwrap();
-        add(&mut store, &snap(6, "alice"), &[old]);
-        assert_eq!(
-            store
-                .undo_add(old, &[key(6)], LabelWas::Closed(ClosedWhy::You), false, ME)
-                .unwrap(),
-            Some(UndoneAdd::Closed)
-        );
-        let old_now = store.label(old).unwrap().unwrap();
-        assert_eq!(
-            (old_now.is_open(), old_now.closed_why),
-            (false, Some(ClosedWhy::You))
-        );
-        assert!(!label_pinned(&store, 6));
 
         // One the add closed, every member being settled, opens again.
         let settled = open(&mut store, "settled");
@@ -3027,21 +3247,152 @@ mod tests {
         // settled PR can.
         store.mark_closed(&key(7), ClosedAs::Merged, ME).unwrap();
         assert!(!store.label(settled).unwrap().unwrap().is_open());
+        let closed = AddUndo {
+            closed: true,
+            ..AddUndo::default()
+        };
         assert_eq!(
             store
-                .undo_add(settled, &[key(8)], LabelWas::Open, true, ME)
-                .unwrap(),
+                .undo_add(settled, &[key(8)], LabelWas::Open, &closed, ME)
+                .unwrap()
+                .label,
             Some(UndoneAdd::Reopened)
         );
-        assert!(store.label(settled).unwrap().unwrap().is_open());
+        let label = store.label(settled).unwrap().unwrap();
+        assert!(label.is_open());
+        assert_eq!(
+            store.membership(&key(7)).unwrap().map(|m| m.label),
+            Some(settled)
+        );
+        assert!(store.membership(&key(8)).unwrap().is_none());
+        assert_eq!(members(&store, settled), vec![key(7)]);
+
+        // One closed by hand since keeps the PR as its history.
+        let past = open(&mut store, "past");
+        add(&mut store, &snap(11, "alice"), &[past]);
+        add(&mut store, &snap(12, "alice"), &[past]);
+        assert!(store.close_label(past).unwrap());
+        assert_eq!(
+            store
+                .undo_add(past, &[key(12)], LabelWas::Open, &none, ME)
+                .unwrap()
+                .label,
+            Some(UndoneAdd::Members)
+        );
+        assert_eq!(members(&store, past), vec![key(11), key(12)]);
+        assert!(!store.label(past).unwrap().unwrap().is_open());
 
         // Gone: nothing to undo.
         assert_eq!(
             store
-                .undo_add(999, &[key(1)], LabelWas::Open, false, ME)
+                .undo_add(999, &[key(1)], LabelWas::Open, &none, ME)
                 .unwrap(),
-            None
+            AddUndone {
+                label: None,
+                back: Vec::new()
+            }
         );
+    }
+
+    /// Every row of `label`, released or not, by place.
+    fn members(store: &Store, label: LabelId) -> Vec<PrKey> {
+        store
+            .conn
+            .prepare("SELECT repo, number FROM pr_labels WHERE label_id = ?1 ORDER BY seq")
+            .unwrap()
+            .query_map([label], |row| {
+                assert_eq!(row.get::<_, String>(0)?, "org/repo");
+                Ok(key(row.get(1)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// An Undo of an add that moved PRs puts them back where they were,
+    /// and opens a label the move closed.
+    #[test]
+    fn undo_add_puts_moved_prs_back_and_reopens_what_the_move_closed() {
+        let mut store = Store::open_in_memory().unwrap();
+        let from = open(&mut store, "sanic-speed");
+        add(&mut store, &snap(1, "alice"), &[from]);
+        add(&mut store, &snap(2, "alice"), &[from]);
+        add(&mut store, &snap(3, "me"), &[from]);
+        store.mark_closed(&key(2), ClosedAs::Merged, ME).unwrap();
+        let to = open(&mut store, "gotta-go-fast");
+        let store_add = |store: &mut Store, to: LabelId| {
+            let tx = store.conn.transaction().unwrap();
+            let Joined::New(moved) = insert_member(&tx, to, &key(1)).unwrap() else {
+                panic!("not new");
+            };
+            let moved: Vec<MovedPr> = moved.into_iter().collect();
+            let finished = settle_left(&tx, &moved, ME).unwrap();
+            tx.commit().unwrap();
+            AddUndo {
+                moved,
+                finished,
+                closed: false,
+            }
+        };
+        let undo = store_add(&mut store, to);
+        assert_eq!(undo.moved.len(), 1);
+        assert_eq!((undo.moved[0].from, undo.moved[0].seq), (from, 1));
+        assert_eq!(undo.finished, [from]);
+        assert!(!store.label(from).unwrap().unwrap().is_open());
+
+        assert_eq!(
+            store
+                .undo_add(to, &[key(1)], LabelWas::Open, &undo, ME)
+                .unwrap()
+                .label,
+            Some(UndoneAdd::Members)
+        );
+        let back = store.label(from).unwrap().unwrap();
+        assert!(back.is_open());
+        assert_eq!(store.member_seq(from, &key(1)).unwrap(), Some(1));
+        assert_eq!(
+            store.membership(&key(2)).unwrap().map(|m| m.label),
+            Some(from)
+        );
+        assert!(label_pinned(&store, 1));
+
+        // With the label gone, the moved PRs still go back.
+        let undo = store_add(&mut store, to);
+        assert!(store.delete_label(to).unwrap());
+        assert_eq!(
+            store
+                .undo_add(to, &[key(1)], LabelWas::Open, &undo, ME)
+                .unwrap(),
+            AddUndone {
+                label: None,
+                back: vec![key(1)]
+            }
+        );
+        assert_eq!(
+            store.membership(&key(1)).unwrap().map(|m| m.label),
+            Some(from)
+        );
+        let to = open(&mut store, "gotta-go-fast");
+
+        // A PR that joined another label since stays where it is now, and
+        // the label the move finished, getting nothing back, stays
+        // finished rather than open with only settled members.
+        let undo = store_add(&mut store, to);
+        assert_eq!(undo.finished, [from]);
+        let other = open(&mut store, "other");
+        add(&mut store, &snap(1, "alice"), &[other]);
+        assert_eq!(
+            store
+                .undo_add(to, &[key(1)], LabelWas::Open, &undo, ME)
+                .unwrap()
+                .back,
+            Vec::<PrKey>::new()
+        );
+        assert_eq!(
+            store.membership(&key(1)).unwrap().map(|m| m.label),
+            Some(other)
+        );
+        assert!(!store.label(from).unwrap().unwrap().is_open());
     }
 
     #[test]
@@ -3059,7 +3410,7 @@ mod tests {
         assert!(!label_pinned(&store, 2));
         assert_eq!(
             store.restore_member(label, &key(2), 2, false, ME).unwrap(),
-            Some(LabelPin::Pinned)
+            Some(Restored::Back(LabelPin::Pinned))
         );
         assert!(label_pinned(&store, 2));
         let order: Vec<u32> = store
@@ -3082,7 +3433,7 @@ mod tests {
         );
         assert_eq!(
             store.restore_member(solo, &key(10), 1, true, ME).unwrap(),
-            Some(LabelPin::Pinned)
+            Some(Restored::Back(LabelPin::Pinned))
         );
         assert!(store.label(solo).unwrap().unwrap().is_open());
 
@@ -3093,16 +3444,37 @@ mod tests {
         store.remove_member(quiet, &key(20), ME).unwrap();
         assert_eq!(
             store.restore_member(quiet, &key(20), 1, false, ME).unwrap(),
-            Some(LabelPin::NotPinned)
+            Some(Restored::Shut)
         );
         assert!(!store.label(quiet).unwrap().unwrap().is_open());
+
+        // Nor when the PR joined another group since: it stays there, and
+        // the group its removal finished stays finished.
+        let left = open(&mut store, "left");
+        add(&mut store, &snap(30, "alice"), &[left]);
+        add(&mut store, &snap(31, "me"), &[left]);
+        assert_eq!(
+            store.remove_member(left, &key(30), ME).unwrap(),
+            Removal::Removed { label_closed: true }
+        );
+        let since = open(&mut store, "since");
+        add(&mut store, &snap(30, "alice"), &[since]);
+        assert_eq!(
+            store.restore_member(left, &key(30), 1, true, ME).unwrap(),
+            Some(Restored::Elsewhere("since".into()))
+        );
+        assert!(!store.label(left).unwrap().unwrap().is_open());
+        assert_eq!(
+            store.membership(&key(30)).unwrap().map(|m| m.label),
+            Some(since)
+        );
 
         // A group you closed stays closed.
         store.close_label(solo).unwrap();
         store.remove_member(solo, &key(10), ME).unwrap();
         assert_eq!(
             store.restore_member(solo, &key(10), 1, false, ME).unwrap(),
-            Some(LabelPin::NotPinned)
+            Some(Restored::Shut)
         );
         assert!(!store.label(solo).unwrap().unwrap().is_open());
 
@@ -3114,7 +3486,7 @@ mod tests {
         store.remove_member(extra, &key(900), ME).unwrap();
         assert_eq!(
             store.restore_member(extra, &key(900), 1, true, ME).unwrap(),
-            Some(LabelPin::OverCap)
+            Some(Restored::Back(LabelPin::OverCap))
         );
         assert!(!label_pinned(&store, 900));
         assert_eq!(pin_count(&store), MAX_LABEL_PINNED as usize);
@@ -3132,7 +3504,7 @@ mod tests {
 
     fn open_mine(store: &mut Store, text: &str) -> LabelId {
         store
-            .create_or_reuse_label(&name(text), None, LabelKind::Mine, ME)
+            .create_or_reuse_label(&name(text), None, LabelKind::Mine)
             .unwrap()
             .0
     }
@@ -3156,7 +3528,7 @@ mod tests {
         assert_eq!(store.label(mine).unwrap().unwrap().kind, LabelKind::Mine);
         // Reusing it by name doesn't change it.
         let (again, reused) = store
-            .create_or_reuse_label(&name("Sanic Rings"), None, LabelKind::Review, ME)
+            .create_or_reuse_label(&name("Sanic Rings"), None, LabelKind::Review)
             .unwrap();
         assert_eq!((again, reused), (mine, Reused::Open));
         assert_eq!(store.label(mine).unwrap().unwrap().kind, LabelKind::Mine);
@@ -3261,7 +3633,7 @@ mod tests {
         // Closing the label ends its pins; reopening pins them again.
         assert!(store.close_label(mine).unwrap());
         assert_eq!(store.mine_pinned_count().unwrap(), 0);
-        let pins = store.reopen_label(mine, ME).unwrap();
+        let pins = store.reopen_label(mine, ME).unwrap().unwrap();
         assert_eq!(pins.pinned, MAX_MINE_PINNED);
     }
 
@@ -3363,15 +3735,43 @@ mod tests {
         assert_eq!(again.was, LabelWas::Open);
         assert_eq!(again.joined, [key(4)]);
 
-        // Closed: reopened, saying why it had closed.
+        // Closed: the name makes a fresh group, which the PRs join.
         assert!(store.close_label(added.label).unwrap());
-        let MineAdd::Added(reopened) = store.add_mine(&key(1), &name("rings"), ME, 10).unwrap()
+        let MineAdd::Added(fresh) = store.add_mine(&key(1), &name("rings"), ME, 10).unwrap() else {
+            panic!("not added");
+        };
+        assert_eq!(fresh.was, LabelWas::New);
+        assert_ne!(fresh.label, added.label);
+        assert_eq!(fresh.joined, [key(1), key(3), key(4)]);
+        assert!(fresh.undo.moved.is_empty());
+        assert!(!store.label(added.label).unwrap().unwrap().is_open());
+
+        // In another group of yours: moved with its stack, each place
+        // kept for an Undo.
+        let MineAdd::Added(moved) = store.add_mine(&key(4), &name("emeralds"), ME, 10).unwrap()
         else {
             panic!("not added");
         };
-        assert_eq!(reopened.was, LabelWas::Closed(ClosedWhy::You));
-        assert!(reopened.joined.is_empty());
-        assert!(store.label(added.label).unwrap().unwrap().is_open());
+        assert_eq!(moved.joined, [key(4), key(1), key(3)]);
+        let from: Vec<(u32, LabelId, i64)> = moved
+            .undo
+            .moved
+            .iter()
+            .map(|m| (m.key.number, m.from, m.seq))
+            .collect();
+        assert_eq!(
+            from,
+            [
+                (4, fresh.label, 3),
+                (1, fresh.label, 1),
+                (3, fresh.label, 2)
+            ]
+        );
+        assert!(
+            moved.undo.finished.is_empty(),
+            "groups of yours never close"
+        );
+        assert!(mine_pinned(&store, 4));
 
         // Refused, with nothing written: a group of reviews, someone
         // else's PR, a PR not tracked.
@@ -3393,29 +3793,23 @@ mod tests {
     }
 
     #[test]
-    fn merging_moves_members_and_reopens_a_closed_target_but_never_across_kinds() {
+    fn merging_moves_members_but_never_across_kinds_or_from_or_into_a_closed_label() {
         let mut store = Store::open_in_memory().unwrap();
         let rings = open_mine(&mut store, "rings");
         let emeralds = open_mine(&mut store, "emeralds");
         add(&mut store, &snap(1, ME), &[rings]);
-        add(&mut store, &snap(2, ME), &[rings, emeralds]);
+        add(&mut store, &snap(2, ME), &[emeralds]);
         add(&mut store, &snap(3, ME), &[emeralds]);
-        assert!(store.close_label(rings).unwrap());
-        assert!(!mine_pinned(&store, 1));
 
         assert_eq!(
             store.merge_label(emeralds, rings, ME).unwrap(),
-            Merged::Done { moved: 1 }
+            Merged::Done { moved: 2 }
         );
         assert!(store.label(emeralds).unwrap().is_none());
         let merged = store.label(rings).unwrap().unwrap();
-        assert!(
-            merged.is_open(),
-            "open work doesn't vanish into a closed group"
-        );
         assert_eq!(merged.members, 3);
         assert_eq!(store.member_seq(rings, &key(3)).unwrap(), Some(3));
-        assert!(mine_pinned(&store, 1) && mine_pinned(&store, 3));
+        assert!(mine_pinned(&store, 2) && mine_pinned(&store, 3));
 
         let review = open(&mut store, "chili dogs");
         assert_eq!(
@@ -3423,5 +3817,125 @@ mod tests {
             Merged::OtherKind
         );
         assert_eq!(store.merge_label(999, rings, ME).unwrap(), Merged::NotFound);
+        let shut = open_mine(&mut store, "shut");
+        store.close_label(shut).unwrap();
+        assert_eq!(
+            store.merge_label(shut, rings, ME).unwrap(),
+            Merged::NotFound
+        );
+        assert_eq!(
+            store.merge_label(rings, shut, ME).unwrap(),
+            Merged::NotFound
+        );
+        // Renaming a closed label to an open one's name merges nothing.
+        assert_eq!(
+            store.rename_label(shut, &name("RINGS")).unwrap(),
+            Renamed::Done
+        );
+        assert_eq!(
+            store.rename_label(rings, &name("x")).unwrap(),
+            Renamed::Done
+        );
+    }
+
+    /// A database from before one group per PR keeps each PR's newest open
+    /// membership, lets closed groups' members go, and ends the pins no
+    /// open group holds any more.
+    #[test]
+    fn the_one_group_migration_keeps_each_prs_newest_open_group() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let before = crate::MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("A PR is in at most one group"))
+            .unwrap();
+        for sql in &crate::MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", u32::try_from(before).unwrap())
+            .unwrap();
+        // Every column a row needs, filled with nothing in particular.
+        let needed: Vec<(String, String)> = conn
+            .prepare("SELECT name, type FROM pragma_table_info('prs') WHERE \"notnull\" AND dflt_value IS NULL")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for number in 1..=4 {
+            let (names, values): (Vec<String>, Vec<String>) = needed
+                .iter()
+                .map(|(name, ty)| {
+                    let value = match name.as_str() {
+                        "repo" => "'org/repo'".to_owned(),
+                        "number" => number.to_string(),
+                        _ if ty.eq_ignore_ascii_case("INTEGER") => "0".to_owned(),
+                        _ => "''".to_owned(),
+                    };
+                    (name.clone(), value)
+                })
+                .unzip();
+            conn.execute(
+                &format!(
+                    "INSERT INTO prs ({}) VALUES ({})",
+                    names.join(", "),
+                    values.join(", ")
+                ),
+                [],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(
+            "UPDATE prs SET label_pinned_at = '2026-01-01T00:00:00Z';
+             INSERT INTO labels (id, name, name_key, created_at, closed_at, closed_why) VALUES
+                 (1, 'old', 'old', '2026-01-01T00:00:00Z', NULL, NULL),
+                 (2, 'new', 'new', '2026-01-02T00:00:00Z', NULL, NULL),
+                 (3, 'shut', 'shut', '2026-01-03T00:00:00Z', '2026-01-04T00:00:00Z', 'you');
+             -- 1: joined old last. 2: joined both at once, new created last.
+             -- 3: in a closed group only. 4: in old and the closed group.
+             INSERT INTO pr_labels (label_id, repo, number, added_at, seq) VALUES
+                 (2, 'org/repo', 1, '2026-01-05T00:00:00Z', 1),
+                 (1, 'org/repo', 1, '2026-01-06T00:00:00Z', 1),
+                 (1, 'org/repo', 2, '2026-01-05T00:00:00Z', 2),
+                 (2, 'org/repo', 2, '2026-01-05T00:00:00Z', 2),
+                 (3, 'org/repo', 3, '2026-01-03T00:00:00Z', 1),
+                 (3, 'org/repo', 4, '2026-01-03T00:00:00Z', 2),
+                 (1, 'org/repo', 4, '2026-01-02T00:00:00Z', 3);",
+        )
+        .unwrap();
+        crate::migrate(&mut conn).unwrap();
+
+        let rows: Vec<(LabelId, u32, bool)> = conn
+            .prepare("SELECT label_id, number, released FROM pr_labels ORDER BY number, label_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (1, 1, false),
+                (2, 2, false),
+                (3, 3, true),
+                (1, 4, false),
+                (3, 4, true)
+            ]
+        );
+        let pinned: Vec<u32> = conn
+            .prepare("SELECT number FROM prs WHERE label_pinned_at IS NOT NULL ORDER BY number")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(pinned, [1, 2, 4]);
+        // The closed group's name is free for a new one.
+        let mut store = Store { conn };
+        let (fresh, reused) = store
+            .create_or_reuse_label(&name("SHUT"), None, LabelKind::Review)
+            .unwrap();
+        assert_eq!(reused, Reused::New);
+        assert_ne!(fresh, 3);
     }
 }

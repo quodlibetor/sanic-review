@@ -1298,14 +1298,12 @@
         }
         form.elements.day.value = localDay();
       } else {
-        const card = form.closest(INTAKE);
-        const input = card.querySelector("#intake-label");
-        const none = !card.querySelector(".pb-chiplist input[name=label]") && !input.value.trim();
-        if (none) {
+        const input = form.closest(INTAKE).querySelector("#intake-label");
+        if (!input.value.trim()) {
           e.preventDefault();
           e.stopImmediatePropagation();
           input.focus();
-          say("Name at least one label");
+          say("Name a group");
           return;
         }
       }
@@ -1367,43 +1365,14 @@
     true
   );
 
-  function chipInputs(card) {
-    return Array.from(card.querySelectorAll(".pb-chiplist input[name=label]"));
-  }
-
-  function hasChip(card, name) {
-    const key = name.trim().toLowerCase();
-    return chipInputs(card).some(function (input) {
-      return input.value.toLowerCase() === key;
+  // A row's "moves from" says where a PR leaves, so it hides while the
+  // group box names that same group.
+  function syncMoves(card) {
+    const input = card.querySelector("#intake-label");
+    const key = input ? input.value.trim().toLowerCase() : "";
+    card.querySelectorAll(".pb-moves").forEach(function (moves) {
+      moves.hidden = moves.dataset.from.toLowerCase() === key;
     });
-  }
-
-  // A suggestion that is a chip already is out of the list below.
-  function syncSuggestions(card) {
-    card.querySelectorAll("label.pb-chip").forEach(function (chip) {
-      chip.hidden = hasChip(card, chip.querySelector("input").value);
-    });
-  }
-
-  function addChip(card, raw) {
-    const name = raw.trim();
-    if (!name || hasChip(card, name)) return;
-    const chip = document.createElement("span");
-    chip.className = "pb-tagchip";
-    const hidden = document.createElement("input");
-    hidden.type = "hidden";
-    hidden.name = "label";
-    hidden.value = name;
-    const text = document.createElement("span");
-    text.textContent = name;
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "pb-x";
-    remove.setAttribute("aria-label", "Remove " + name);
-    remove.textContent = "×";
-    chip.append(hidden, text, remove);
-    card.querySelector(".pb-chiplist").append(chip);
-    syncSuggestions(card);
   }
 
   // The preview's boxes decide the button: what it adds and queues, and how
@@ -1443,19 +1412,13 @@
     );
   }
 
-  // Turns the labels box into a chip field and counts the button, for a
+  // Makes the group box the script's picker and counts the button, for a
   // preview card that has just come into the page.
   function setupIntake(root) {
     root.querySelectorAll(INTAKE + '[data-intake="preview"]').forEach(function (card) {
       const input = card.querySelector("#intake-label");
       if (!input || card.dataset.ready) return;
       card.dataset.ready = "true";
-      const field = document.createElement("div");
-      field.className = "pb-field";
-      const chips = document.createElement("span");
-      chips.className = "pb-chiplist";
-      input.before(field);
-      field.append(chips, input);
       // The script's own list replaces the browser's.
       input.removeAttribute("list");
       input.setAttribute("role", "combobox");
@@ -1463,9 +1426,7 @@
       input.setAttribute("aria-haspopup", "listbox");
       input.setAttribute("aria-expanded", "false");
       input.setAttribute("aria-controls", "open-menu");
-      const prefill = input.value;
-      input.value = "";
-      addChip(card, prefill);
+      syncMoves(card);
       recount(card);
     });
   }
@@ -1476,28 +1437,16 @@
     if (card) recount(card);
   });
 
-  // A suggestion becomes a chip rather than a tick, and a chip's × drops it.
-  document.addEventListener("click", function (e) {
-    const suggestion = e.target.closest && e.target.closest(INTAKE + " label.pb-chip");
-    if (suggestion) {
-      e.preventDefault();
-      addChip(suggestion.closest(INTAKE), suggestion.querySelector("input").value);
-      return;
-    }
-    const remove = e.target.closest && e.target.closest(INTAKE + " .pb-x");
-    if (remove) {
-      const card = remove.closest(INTAKE);
-      remove.closest(".pb-tagchip").remove();
-      syncSuggestions(card);
-      card.querySelector("#intake-label").focus();
-    }
+  document.addEventListener("input", function (e) {
+    const card = e.target.matches && e.target.matches("#intake-label") && e.target.closest(INTAKE);
+    if (card) syncMoves(card);
   });
 
-  // The label suggestions. Focusing the box lists the open labels; typing
-  // filters them. Enter on a highlighted one, or a click, makes it a chip;
-  // Tab copies it into the box to edit; Esc closes the list. An index row's
-  // "+ group" box is the same picker, where picking or Enter adds the PR
-  // to the group at once.
+  // The group suggestions. Focusing the box lists the open groups and the
+  // paste's suggestions; typing filters them. Enter on a highlighted one,
+  // or a click, puts it in the box; Tab copies it in to edit; Esc closes
+  // the list. An index row's "+ group" box is the same picker, where
+  // picking or Enter adds the PR to the group at once.
   const ROW_BOX = "form.gadd input[name=name]";
   function isLabelBox(el) {
     return Boolean(el && el.matches && el.matches(INTAKE + " #intake-label, " + ROW_BOX));
@@ -1507,8 +1456,8 @@
     return input.matches(ROW_BOX);
   }
 
-  // The names a box offers, and whether one is taken already: a chip of the
-  // card, or a group the row is in.
+  // The names a box offers, and whether one is taken already: the card's
+  // box holds it, or the row is in it.
   function pickerNames(input) {
     // A row's box names its list: the open groups of the row's kind.
     const list = isRowBox(input)
@@ -1532,7 +1481,7 @@
   }
 
   function pickerHas(input, name) {
-    if (!isRowBox(input)) return hasChip(input.closest(INTAKE), name);
+    if (!isRowBox(input)) return input.value.trim().toLowerCase() === name.trim().toLowerCase();
     const row = input.closest("[data-row]");
     const key = name.trim().toLowerCase();
     return Array.from(row ? row.querySelectorAll(".gchip > a") : []).some(function (a) {
@@ -1611,13 +1560,11 @@
       input.form.requestSubmit();
       return;
     }
-    addChip(input.closest(INTAKE), name);
-    input.value = "";
+    input.value = name.trim();
     combo.typed = false;
     combo.index = -1;
     closeMenu();
-    // The same box, listing what is left.
-    renderMenu();
+    syncMoves(input.closest(INTAKE));
   }
 
   document.addEventListener("focusin", function (e) {
@@ -1682,6 +1629,7 @@
             combo.typed = true;
             combo.index = -1;
             closeMenu();
+            if (!isRowBox(input)) syncMoves(input.closest(INTAKE));
           }
           break;
         case "Enter":

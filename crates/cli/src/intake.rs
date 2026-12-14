@@ -29,7 +29,7 @@ use sanic_core::{
     trigger::detect,
 };
 use sanic_github::{ApiError, MAX_BRIEFS, PrFetch};
-use sanic_store::{ClosedWhy, LabelId, LabelKind, MAX_LABEL_PINNED, Stale, Store};
+use sanic_store::{LabelId, LabelKind, MAX_LABEL_PINNED, MovedPr, Stale, Store};
 use sanic_web::{Held, Intaken, MAX_INTAKE_PRS, Outcome, Preview, PreviewRow, Previewed, Sibling};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{info, warn};
@@ -732,8 +732,8 @@ fn add_siblings(siblings: &mut Vec<Sibling>, snapshot: &PrSnapshot, pasted: &Has
 pub(crate) struct StoreRequest {
     /// Deduplicated, in paste order.
     pub keys: Vec<PrKey>,
-    /// Deduplicated ignoring case, in the order asked for.
-    pub labels: Vec<LabelName>,
+    /// The group the PRs join, by name.
+    pub label: LabelName,
     pub source: Option<String>,
     /// Where the reviews are queued once the batch is written.
     pub queue: Queue,
@@ -751,16 +751,17 @@ pub(crate) enum Written {
 /// What the store phase wrote.
 #[derive(Debug)]
 pub(crate) struct StoredBatch {
-    /// The labels, in the order asked for.
-    pub labels: Vec<LabelId>,
-    /// The closed labels the batch opened again, with why each had closed.
-    pub reopened: Vec<(LabelId, ClosedWhy)>,
-    /// The labels the batch left closed, every member being settled.
-    pub closed: Vec<LabelId>,
-    /// The labels the batch created.
-    pub created: Vec<LabelId>,
+    pub label: LabelId,
+    /// The batch left the label closed, every member being settled.
+    pub closed: bool,
+    /// The batch created the label.
+    pub created: bool,
     /// The memberships the batch made, in paste order.
-    pub joined: Vec<(LabelId, PrKey)>,
+    pub joined: Vec<PrKey>,
+    /// The PRs that left another label for this one.
+    pub moved: Vec<MovedPr>,
+    /// The labels those moves closed, every member left being settled.
+    pub finished: Vec<LabelId>,
     pub entries: Vec<(PrKey, Written)>,
 }
 
@@ -788,55 +789,36 @@ async fn add_batch<G: GithubApi>(
     Ok(Some(queue_batch(&request.queue, batch, decided)?))
 }
 
-/// The labels a batch asked for, as [`open_labels`] left them.
+/// The label a batch asked for, as [`open_label`] left it.
 struct Opened {
-    /// In the order asked for.
-    labels: Vec<LabelId>,
-    /// Each label's kind.
-    kinds: Vec<LabelKind>,
-    /// The closed ones it opened again, with why each had closed.
-    reopened: Vec<(LabelId, ClosedWhy)>,
-    created: Vec<LabelId>,
+    label: LabelId,
+    kind: LabelKind,
+    created: bool,
 }
 
-/// Creates or reuses each label `request` names. A new one is of the kind
-/// of the first visible PR, as `kinds` has the batch's.
-fn open_labels(
+/// Creates or reuses the open label `request` names. A new one is of the
+/// kind of the first visible PR, as `kinds` has the batch's.
+fn open_label(
     store: &mut Store,
     request: &StoreRequest,
     kinds: &[Option<LabelKind>],
-    me: &str,
 ) -> Result<Opened> {
-    let kind = kinds
+    let first = kinds
         .iter()
         .flatten()
         .next()
         .copied()
         .unwrap_or(LabelKind::Review);
-    let mut opened = Opened {
-        labels: Vec::with_capacity(request.labels.len()),
-        kinds: Vec::with_capacity(request.labels.len()),
-        reopened: Vec::new(),
-        created: Vec::new(),
-    };
     let source = request.source.as_deref().and_then(clean_source);
-    for name in &request.labels {
-        // Why it had closed, for the Undo of an add that opens it again.
-        let found = store.label_named(name)?;
-        let had = found.as_ref().and_then(|label| label.closed_why);
-        let kind = found.map_or(kind, |label| label.kind);
-        let (id, how) = store.create_or_reuse_label(name, source.as_deref(), kind, me)?;
-        match how {
-            sanic_store::Reused::Reopened(_) => {
-                opened.reopened.push((id, had.unwrap_or(ClosedWhy::You)));
-            }
-            sanic_store::Reused::New => opened.created.push(id),
-            sanic_store::Reused::Open => {}
-        }
-        opened.labels.push(id);
-        opened.kinds.push(kind);
-    }
-    Ok(opened)
+    let kind = store
+        .label_named(&request.label)?
+        .map_or(first, |label| label.kind);
+    let (label, how) = store.create_or_reuse_label(&request.label, source.as_deref(), kind)?;
+    Ok(Opened {
+        label,
+        kind,
+        created: how == sanic_store::Reused::New,
+    })
 }
 
 impl Source {
@@ -872,25 +854,15 @@ fn kinds_of(
     Ok(kinds)
 }
 
-/// The `labels` of `kind`, whose kinds are `kinds`; all of them for a PR
-/// that isn't visible, which joins none either way.
-fn fitting(labels: &[LabelId], kinds: &[LabelKind], kind: Option<LabelKind>) -> Vec<LabelId> {
-    labels
-        .iter()
-        .zip(kinds)
-        .filter(|(_, k)| kind.is_none_or(|kind| **k == kind))
-        .map(|(id, _)| *id)
-        .collect()
-}
-
-/// Fetches what `request` needs and then writes it: the labels, each PR and
-/// its memberships, and last the auto-close check. Nothing is written if a
-/// fetch fails, or if `abandoned` says nobody waits for the answer.
-/// `None` if abandoned.
+/// Fetches what `request` needs and then writes it: the label, each PR and
+/// its membership, and last the auto-close check, of the label and of those
+/// its PRs left. Nothing is written if a fetch fails, or if `abandoned`
+/// says nobody waits for the answer. `None` if abandoned.
 ///
 /// A label holds one [`LabelKind`]: a new one takes the kind of the first
-/// visible PR in the batch, and a PR joins only the labels of its own
-/// kind. One that joins none isn't stored, and is [`Outcome::OtherKind`].
+/// visible PR in the batch, and a PR of the other kind isn't stored, and is
+/// [`Outcome::OtherKind`]. A PR is in one label at most, so one in another
+/// moves.
 async fn store_batch<G: GithubApi>(
     poller: &mut Poller<G>,
     request: &StoreRequest,
@@ -905,39 +877,29 @@ async fn store_batch<G: GithubApi>(
     let store = poller.store_mut();
     let kinds = kinds_of(store, &request.keys, &sources, &me)?;
     let Opened {
-        labels,
-        kinds: label_kinds,
-        reopened,
+        label,
+        kind: label_kind,
         created,
-    } = open_labels(store, request, &kinds, &me)?;
-    // The memberships this batch may make, checked again once it's written.
+    } = open_label(store, request, &kinds)?;
+    // The memberships this batch may make, and the labels they'd leave,
+    // checked again once it's written.
     let mut fresh = Vec::new();
     for key in &request.keys {
-        for label in &labels {
-            if store.member_seq(*label, key)?.is_none() {
-                fresh.push((*label, key.clone()));
-            }
+        let now = store.membership(key)?;
+        if now.as_ref().is_none_or(|now| now.label != label) {
+            fresh.push((key.clone(), now));
         }
     }
     let mut entries = Vec::with_capacity(request.keys.len());
     for ((key, source), kind) in request.keys.iter().zip(sources).zip(kinds) {
-        let fits = fitting(&labels, &label_kinds, kind);
         // Not visible and no profile come first, as in the table.
-        if fits.is_empty()
-            && source.profiled()
-            && let Some(other) = label_kinds.first()
-        {
-            entries.push((key.clone(), Written::Hidden(Outcome::OtherKind(*other))));
+        if kind.is_some_and(|kind| kind != label_kind) && source.profiled() {
+            entries.push((key.clone(), Written::Hidden(Outcome::OtherKind(label_kind))));
             continue;
         }
-        let labels = &fits;
         let written = match source {
             Source::Stored => {
-                let mut present = true;
-                for label in labels {
-                    present &= store.add_member(*label, key, &me)?.is_some();
-                }
-                if present {
+                if store.add_member(label, key, &me)?.is_some() {
                     Written::Stored
                 } else {
                     Written::Hidden(Outcome::NotVisible)
@@ -953,7 +915,7 @@ async fn store_batch<G: GithubApi>(
                 profile: Some(profile),
             } => {
                 // A closed PR's triggers are history; only its brief is read.
-                store.record_labelled_closed(&snapshot, how, &me, &profile, labels)?;
+                store.record_labelled_closed(&snapshot, how, &me, &profile, label)?;
                 Written::Stored
             }
             Source::Fetched(peeked, Some(profile)) => {
@@ -969,30 +931,42 @@ async fn store_batch<G: GithubApi>(
                 } else {
                     detect(&me, store.known(key)?.as_ref(), &snapshot)
                 };
-                store.record_labelled(&snapshot, closed, &me, &profile, &triggers, labels)?;
+                store.record_labelled(&snapshot, closed, &me, &profile, &triggers, Some(label))?;
                 Written::Stored
             }
         };
         entries.push((key.clone(), written));
     }
     let mut joined = Vec::with_capacity(fresh.len());
-    for (label, key) in fresh {
-        if store.member_seq(label, &key)?.is_some() {
-            joined.push((label, key));
+    let mut moved = Vec::new();
+    for (key, was) in fresh {
+        if store.member_seq(label, &key)?.is_none() {
+            continue;
+        }
+        if let Some(was) = was {
+            moved.push(MovedPr {
+                key: key.clone(),
+                from: was.label,
+                name: was.name,
+                seq: was.seq,
+            });
+        }
+        joined.push(key);
+    }
+    let mut finished = Vec::new();
+    for from in moved.iter().map(|m| m.from) {
+        if !finished.contains(&from) && store.close_if_settled(from, &me)? {
+            finished.push(from);
         }
     }
-    let mut closed = Vec::new();
-    for label in &labels {
-        if store.close_if_settled(*label, &me)? {
-            closed.push(*label);
-        }
-    }
+    let closed = store.close_if_settled(label, &me)?;
     Ok(Some(StoredBatch {
-        labels,
-        reopened,
+        label,
         closed,
         created,
         joined,
+        moved,
+        finished,
         entries,
     }))
 }
@@ -1093,11 +1067,12 @@ pub(crate) fn queue_batch(
         manual: queue.manual.borrow().clone(),
     };
     let StoredBatch {
-        labels,
-        reopened,
+        label,
         closed,
         created,
         joined,
+        moved,
+        finished,
         entries,
     } = batch;
     // Each decided from what was stored, so the cap split is what the
@@ -1135,16 +1110,17 @@ pub(crate) fn queue_batch(
         u32::try_from(outcomes.iter().filter(|(_, o)| keep(o)).count()).unwrap_or(u32::MAX)
     };
     Ok(Intaken {
-        labels,
+        label,
         added: count(&Outcome::labelled),
         queued: count(&Outcome::queues),
         held: count(&|o| matches!(o, Outcome::WillQueue { held: Some(_) })),
         over_cap: count(&|o| matches!(o, Outcome::OverCap)),
         outcomes,
         closed,
-        reopened,
         created,
         joined,
+        moved,
+        finished,
     })
 }
 
@@ -1205,29 +1181,19 @@ fn queue_one(queue: &Queue, key: &PrKey, env: &Env) -> Result<Outcome> {
     })
 }
 
-/// Why an intake can't proceed, or the keys and labels deduplicated: the
-/// bounds the dashboard's call enforces before anything is fetched.
-pub(crate) fn bounded(
-    keys: Vec<PrKey>,
-    labels: Vec<LabelName>,
-) -> Result<(Vec<PrKey>, Vec<LabelName>), sanic_web::IntakeRefusal> {
-    use sanic_web::{IntakeRefusal, MAX_INTAKE_LABELS};
+/// Why an intake can't proceed, or the keys deduplicated: the bounds the
+/// dashboard's call enforces before anything is fetched.
+pub(crate) fn bounded(keys: Vec<PrKey>) -> Result<Vec<PrKey>, sanic_web::IntakeRefusal> {
+    use sanic_web::IntakeRefusal;
 
     let keys = dedupe(keys, Clone::clone);
-    let labels = dedupe(labels, LabelName::key);
     if keys.is_empty() {
         return Err(IntakeRefusal::NoPrs);
     }
     if keys.len() > MAX_INTAKE_PRS {
         return Err(IntakeRefusal::TooManyPrs);
     }
-    if labels.is_empty() {
-        return Err(IntakeRefusal::NoLabels);
-    }
-    if labels.len() > MAX_INTAKE_LABELS {
-        return Err(IntakeRefusal::TooManyLabels);
-    }
-    Ok((keys, labels))
+    Ok(keys)
 }
 
 /// `items` once each by `id`, in order.
@@ -1368,20 +1334,18 @@ pub(crate) mod tests {
         pub(crate) fn request(
             &self,
             keys: &[PrKey],
-            labels: &[&str],
+            label: &str,
         ) -> Result<StoreRequest, sanic_web::IntakeRefusal> {
-            let labels = labels.iter().map(|l| name(l)).collect();
-            let (keys, labels) = bounded(keys.to_vec(), labels)?;
             Ok(StoreRequest {
-                keys,
-                labels,
+                keys: bounded(keys.to_vec())?,
+                label: name(label),
                 source: Some("Quinn's Slack post".into()),
                 queue: self.queue(),
             })
         }
 
-        pub(crate) async fn intake(&mut self, keys: &[PrKey], labels: &[&str]) -> Intake {
-            let request = match self.request(keys, labels) {
+        pub(crate) async fn intake(&mut self, keys: &[PrKey], label: &str) -> Intake {
+            let request = match self.request(keys, label) {
                 Ok(request) => request,
                 Err(refused) => return Intake::Refused(refused),
             };
@@ -1399,10 +1363,10 @@ pub(crate) mod tests {
         pub(crate) async fn intake_deciding(
             &mut self,
             keys: &[PrKey],
-            labels: &[&str],
+            label: &str,
             decided: impl FnOnce(&Mutex<Store>),
         ) -> Intake {
-            let request = match self.request(keys, labels) {
+            let request = match self.request(keys, label) {
                 Ok(request) => request,
                 Err(refused) => return Intake::Refused(refused),
             };
@@ -1492,17 +1456,16 @@ pub(crate) mod tests {
     /// Tracks `snap` the way a poll does, under `label` if one is given,
     /// which pins it.
     fn track(rig: &mut Rig, snap: &PrSnapshot, label: Option<LabelId>) {
-        let labels: Vec<LabelId> = label.into_iter().collect();
         rig.poller
             .store_mut()
-            .record_labelled(snap, None, ME, "default", &[], &labels)
+            .record_labelled(snap, None, ME, "default", &[], label)
             .unwrap();
     }
 
     fn open_label(rig: &mut Rig, text: &str) -> LabelId {
         rig.poller
             .store_mut()
-            .create_or_reuse_label(&name(text), None, LabelKind::Review, ME)
+            .create_or_reuse_label(&name(text), None, LabelKind::Review)
             .unwrap()
             .0
     }
@@ -2118,7 +2081,7 @@ pub(crate) mod tests {
     async fn add_of_8_untracked_merged_prs_is_one_request() {
         let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
         let pasted = merged_prs(&rig, 8);
-        let done = done(rig.intake(&pasted, &["Done already"]).await);
+        let done = done(rig.intake(&pasted, "Done already").await);
         assert_eq!(
             *rig.github().requests.borrow(),
             [Req::Briefs(pasted.clone())]
@@ -2129,7 +2092,7 @@ pub(crate) mod tests {
                 .iter()
                 .all(|key| outcome_of(&done, key) == Outcome::Merged)
         );
-        assert_eq!(done.closed, done.labels);
+        assert!(done.closed);
         let store = rig.view();
         let labels = store.labels(true).unwrap();
         assert_eq!((labels.len(), labels[0].members), (1, 8));
@@ -2166,7 +2129,7 @@ pub(crate) mod tests {
             .chain(&merged[3..])
             .cloned()
             .collect();
-        let done = done(rig.intake(&pasted, &["Mixed"]).await);
+        let done = done(rig.intake(&pasted, "Mixed").await);
         assert_eq!(
             *rig.github().requests.borrow(),
             [
@@ -2188,14 +2151,14 @@ pub(crate) mod tests {
         rig.github()
             .brief_rate_limit
             .set(Some((1, Duration::from_secs(90))));
-        let refused = rig.intake(&pasted, &["Batch"]).await;
+        let refused = rig.intake(&pasted, "Batch").await;
         assert_eq!(refused, Intake::RateLimited(Duration::from_secs(90)));
         // And again, in the first full fetch of an open PR.
         rig.github().brief_rate_limit.set(None);
         rig.github()
             .pr_rate_limit
             .set(Some((1, Duration::from_secs(45))));
-        let refused = rig.intake(&pasted[..3], &["Batch"]).await;
+        let refused = rig.intake(&pasted[..3], "Batch").await;
         assert_eq!(refused, Intake::RateLimited(Duration::from_secs(45)));
         let store = rig.view();
         assert_eq!(store.tracked_prs().unwrap(), 0);
@@ -2260,7 +2223,7 @@ pub(crate) mod tests {
         // Paste order: the top of the stack first, then another repo, then a
         // loose PR, then the rest of the stack.
         let pasted = [a(12), b.clone(), a(20), a(10), a(11)];
-        let done = done(rig.intake(&pasted, &["Stack"]).await);
+        let done = done(rig.intake(&pasted, "Stack").await);
         assert_eq!(done.queued, 5);
         assert_eq!(
             rig.queue_order(),
@@ -2278,7 +2241,7 @@ pub(crate) mod tests {
     async fn intake_skips_a_head_already_reviewed() {
         let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
         let pr = rig.pr("org/other", 1, "alice");
-        let first = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        let first = done(rig.intake(std::slice::from_ref(&pr), "Batch").await);
         assert_eq!(first.queued, 1);
         // The review runs and succeeds.
         let id = {
@@ -2288,7 +2251,7 @@ pub(crate) mod tests {
             store.finish_review(run.id, &finished()).unwrap();
             run.id
         };
-        let again = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        let again = done(rig.intake(std::slice::from_ref(&pr), "Batch").await);
         assert_eq!(outcome_of(&again, &pr), Outcome::AlreadyReviewed);
         assert_eq!((again.queued, again.added), (0, 1));
         // The preview says so too, and no second run was queued.
@@ -2308,7 +2271,7 @@ pub(crate) mod tests {
             ..ManualReviews::runner(true)
         });
         let pr = rig.pr("org/other", 1, "stranger");
-        let done = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        let done = done(rig.intake(std::slice::from_ref(&pr), "Batch").await);
         assert_eq!(
             outcome_of(&done, &pr),
             Outcome::WillQueue {
@@ -2336,7 +2299,7 @@ pub(crate) mod tests {
         rig.github().closed.borrow_mut().insert(pr.clone(), true);
         assert!(rig.poller.refresh(&pr).await.unwrap().is_none());
 
-        let done = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        let done = done(rig.intake(std::slice::from_ref(&pr), "Batch").await);
         assert_eq!(outcome_of(&done, &pr), Outcome::Merged);
         assert_eq!((done.added, done.queued), (1, 0));
         let store = rig.view();
@@ -2352,7 +2315,7 @@ pub(crate) mod tests {
         let pr = rig.pr("org/other", 1, "alice");
         let closing = pr.clone();
         let done = done(
-            rig.intake_deciding(std::slice::from_ref(&pr), &["Batch"], |store| {
+            rig.intake_deciding(std::slice::from_ref(&pr), "Batch", |store| {
                 let mut store = store.lock().unwrap();
                 store.mark_closed(&closing, ClosedAs::Closed, ME).unwrap();
                 store
@@ -2394,7 +2357,7 @@ pub(crate) mod tests {
             ]
         );
 
-        let done = done(rig.intake(&pasted, &["Batch"]).await);
+        let done = done(rig.intake(&pasted, "Batch").await);
         let made: Vec<Outcome> = pasted.iter().map(|k| outcome_of(&done, k)).collect();
         assert_eq!(made, predicted);
         // All three are in the label; only the first is pinned and queued.
@@ -2424,7 +2387,7 @@ pub(crate) mod tests {
         let yours = rig.pr("org/other", 3, "me");
         let pasted = [merged.clone(), closed.clone(), yours.clone()];
 
-        let done = done(rig.intake(&pasted, &["Done already"]).await);
+        let done = done(rig.intake(&pasted, "Done already").await);
         assert_eq!(outcome_of(&done, &merged), Outcome::Merged);
         assert_eq!(outcome_of(&done, &closed), Outcome::Closed);
         // The first PR made it a review label, which yours can't join.
@@ -2433,7 +2396,7 @@ pub(crate) mod tests {
             Outcome::OtherKind(LabelKind::Review)
         );
         assert_eq!((done.added, done.queued), (2, 0));
-        assert_eq!(done.closed, done.labels);
+        assert!(done.closed);
         let store = rig.view();
         assert!(store.labels(false).unwrap().is_empty());
         let labels = store.labels(true).unwrap();
@@ -2469,7 +2432,7 @@ pub(crate) mod tests {
         let theirs = rig.pr("org/other", 3, "alice");
         let pasted = [gone.clone(), yours.clone(), merged.clone(), theirs.clone()];
 
-        let added = done(rig.intake(&pasted, &["sanic rings"]).await);
+        let added = done(rig.intake(&pasted, "sanic rings").await);
         assert_eq!(outcome_of(&added, &gone), Outcome::NotVisible);
         assert_eq!(outcome_of(&added, &yours), Outcome::Yours);
         assert_eq!(outcome_of(&added, &merged), Outcome::Merged);
@@ -2478,12 +2441,9 @@ pub(crate) mod tests {
             Outcome::OtherKind(LabelKind::Mine)
         );
         assert_eq!((added.added, added.queued), (2, 0));
-        assert!(
-            added.closed.is_empty(),
-            "a label of yours never closes itself"
-        );
+        assert!(!added.closed, "a label of yours never closes itself");
         let store = rig.view();
-        let label = store.label(added.labels[0]).unwrap().unwrap();
+        let label = store.label(added.label).unwrap().unwrap();
         assert_eq!(label.kind, LabelKind::Mine);
         assert!(label.is_open());
         assert_eq!(label.members, 2);
@@ -2494,7 +2454,7 @@ pub(crate) mod tests {
 
         // Pasted again, others' PR first, the label is still yours.
         let again = done(
-            rig.intake(&[theirs.clone(), yours.clone()], &["Sanic Rings"])
+            rig.intake(&[theirs.clone(), yours.clone()], "Sanic Rings")
                 .await,
         );
         assert_eq!(
@@ -2524,7 +2484,7 @@ pub(crate) mod tests {
         };
         assert_eq!(wait, Duration::from_secs(90));
         rig.github().brief_rate_limit.set(None);
-        let refused = rig.intake(&pasted, &["Batch"]).await;
+        let refused = rig.intake(&pasted, "Batch").await;
         assert_eq!(refused, Intake::RateLimited(Duration::from_secs(90)));
         // Nothing was written, though the first PR was fetched.
         let store = rig.view();
@@ -2535,44 +2495,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn intake_refuses_more_than_50_prs_and_no_labels() {
+    fn intake_refuses_more_than_50_prs_and_none() {
         let keys =
             |count: u32| -> Vec<PrKey> { (1..=count).map(|n| key("org/other", n)).collect() };
-        let labels = || vec![name("Batch")];
-        assert_eq!(
-            bounded(keys(51), labels()).unwrap_err(),
-            IntakeRefusal::TooManyPrs
-        );
-        assert_eq!(bounded(keys(50), labels()).unwrap().0.len(), 50);
-        assert_eq!(
-            bounded(keys(1), vec![]).unwrap_err(),
-            IntakeRefusal::NoLabels
-        );
-        assert_eq!(bounded(vec![], labels()).unwrap_err(), IntakeRefusal::NoPrs);
-        let many: Vec<LabelName> = (0..21).map(|n| name(&format!("label {n}"))).collect();
-        assert_eq!(
-            bounded(keys(1), many).unwrap_err(),
-            IntakeRefusal::TooManyLabels
-        );
-        // A PR pasted twice counts once, and so does a label that differs
-        // only in case: 51 pastes of 50 PRs are fine.
+        assert_eq!(bounded(keys(51)).unwrap_err(), IntakeRefusal::TooManyPrs);
+        assert_eq!(bounded(keys(50)).unwrap().len(), 50);
+        assert_eq!(bounded(vec![]).unwrap_err(), IntakeRefusal::NoPrs);
+        // A PR pasted twice counts once: 51 pastes of 50 PRs are fine.
         let mut twice = keys(50);
         twice.push(key("org/other", 1));
-        let (kept, names) = bounded(twice, vec![name("Batch"), name("BATCH")]).unwrap();
-        assert_eq!((kept.len(), names.len()), (50, 1));
+        assert_eq!(bounded(twice).unwrap().len(), 50);
     }
 
     #[tokio::test]
     async fn intake_fetches_a_pr_pasted_twice_once() {
         let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
         let pr = rig.pr("org/other", 1, "alice");
-        let done = done(rig.intake(&[pr.clone(), pr.clone()], &["Batch"]).await);
+        let done = done(rig.intake(&[pr.clone(), pr.clone()], "Batch").await);
         assert_eq!(done.outcomes.len(), 1);
         assert_eq!(*rig.github().fetched.borrow(), [pr]);
     }
 
     #[tokio::test]
-    async fn intake_reuses_and_reopens_a_label_by_name_ignoring_case() {
+    async fn intake_reuses_an_open_label_by_name_ignoring_case_and_a_closed_ones_name_afresh() {
         let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
         let merged = rig.pr("org/other", 1, "alice");
         rig.github()
@@ -2580,37 +2525,85 @@ pub(crate) mod tests {
             .borrow_mut()
             .insert(merged.clone(), true);
         let first = done(
-            rig.intake(std::slice::from_ref(&merged), &["Quinn · Dec 9"])
+            rig.intake(std::slice::from_ref(&merged), "Quinn · Dec 9")
                 .await,
         );
-        assert_eq!(first.closed, first.labels);
+        assert!(first.closed && first.created);
         assert!(rig.view().labels(false).unwrap().is_empty());
 
+        // The closed group keeps its PR as history; the name makes a new one.
         let fresh = rig.pr("org/other", 2, "alice");
         let second = done(
-            rig.intake(std::slice::from_ref(&fresh), &["QUINN · DEC 9"])
+            rig.intake(std::slice::from_ref(&fresh), "QUINN · DEC 9")
                 .await,
         );
-        // The same label, opened again, with both PRs in it.
-        assert_eq!(second.labels, first.labels);
-        assert_eq!(
-            second.reopened,
-            [(first.labels[0], sanic_store::ClosedWhy::Done)]
+        assert_ne!(second.label, first.label);
+        assert!(second.created && !second.closed);
+        assert_eq!(second.joined, std::slice::from_ref(&fresh));
+        assert!(second.moved.is_empty());
+
+        // Open, the name is the same group, whatever its case.
+        let third_pr = rig.pr("org/other", 3, "alice");
+        let third = done(
+            rig.intake(std::slice::from_ref(&third_pr), "quinn · dec 9")
+                .await,
         );
-        assert_eq!(first.created, first.labels);
-        assert!(second.created.is_empty());
-        // Only the new PR joined: the merged one was in it already.
-        assert_eq!(second.joined, [(first.labels[0], fresh.clone())]);
-        assert!(second.closed.is_empty());
+        assert_eq!(third.label, second.label);
+        assert!(!third.created);
         let store = rig.view();
         let open = store.labels(false).unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(
             (open[0].name.as_str(), open[0].members),
-            ("Quinn · Dec 9", 2)
+            ("QUINN · DEC 9", 2)
         );
-        assert!(store.labels(true).unwrap().is_empty());
+        let closed = store.labels(true).unwrap();
+        assert_eq!((closed.len(), closed[0].members), (1, 1));
         assert!(store.is_label_pinned(&fresh).unwrap());
+    }
+
+    /// A PR in one group moves to the group a paste names, and the group
+    /// it leaves closes if what's left is settled.
+    #[tokio::test]
+    async fn intake_moves_a_pr_from_its_group_and_closes_what_it_leaves_settled() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let open = rig.pr("org/other", 1, "alice");
+        let merged = rig.pr("org/other", 2, "alice");
+        let first = done(
+            rig.intake(&[open.clone(), merged.clone()], "sanic-speed")
+                .await,
+        );
+        assert!(!first.closed);
+        // Merged since, as a poll would find it.
+        rig.poller
+            .store_mut()
+            .mark_closed(&merged, ClosedAs::Merged, ME)
+            .unwrap();
+        rig.github()
+            .closed
+            .borrow_mut()
+            .insert(merged.clone(), true);
+
+        let second = done(
+            rig.intake(std::slice::from_ref(&open), "gotta-go-fast")
+                .await,
+        );
+        assert_eq!(second.joined, std::slice::from_ref(&open));
+        assert_eq!(second.moved.len(), 1);
+        assert_eq!(
+            (&second.moved[0].key, second.moved[0].from),
+            (&open, first.label)
+        );
+        assert_eq!(second.moved[0].name, "sanic-speed");
+        assert_eq!(second.finished, [first.label]);
+        let store = rig.view();
+        assert_eq!(
+            store.membership(&open).unwrap().map(|m| m.label),
+            Some(second.label)
+        );
+        let left = store.label(first.label).unwrap().unwrap();
+        assert_eq!(left.closed_why, Some(ClosedWhy::Done));
+        assert!(store.is_label_pinned(&open).unwrap());
     }
 
     #[tokio::test]
@@ -2621,7 +2614,7 @@ pub(crate) mod tests {
         drop(answer);
         let request = StoreRequest {
             keys: vec![pr.clone()],
-            labels: vec![name("Batch")],
+            label: name("Batch"),
             source: None,
             queue: rig.queue(),
         };
@@ -2640,7 +2633,7 @@ pub(crate) mod tests {
     async fn intake_queues_its_reviews_after_the_dashboard_stops_waiting() {
         let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
         let pr = rig.pr("org/other", 1, "alice");
-        let request = rig.request(std::slice::from_ref(&pr), &["Batch"]).unwrap();
+        let request = rig.request(std::slice::from_ref(&pr), "Batch").unwrap();
         let (reply, answer) = oneshot::channel::<Result<Added>>();
         let mut answer = Some(answer);
         // The reply goes away once the batch is written, as when the

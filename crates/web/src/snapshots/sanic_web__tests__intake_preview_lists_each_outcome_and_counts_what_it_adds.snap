@@ -154,21 +154,18 @@ expression: "readable(&f, card)"
 </ul>
 </section>
 <div class="pb-labels">
-<label class="instruction" for="intake-label">Labels</label>
-<input id="intake-label" type="text" name="label" list="open-labels" value="spark rollout" autocomplete="off" spellcheck="false" maxlength="80">
+<label class="instruction" for="intake-label">Group</label>
+<input id="intake-label" type="text" name="label" list="open-labels" value="spark rollout" autocomplete="off" spellcheck="false" maxlength="80" required>
 <datalist id="open-labels">
 <option value="Quinn &lt;b&gt;&amp; co&lt;/b&gt;">
 </option>
 <option value="SANIC-3368">
 </option>
+<option value="ABC-1">
+</option>
+<option value="Pasted Dec 9">
+</option>
 </datalist>
-<p class="pb-chips">
-<span class="dim">From the paste: </span>
-<label class="pb-chip">
-<input type="checkbox" name="label" value="ABC-1">+ ABC-1</label>
-<label class="pb-chip">
-<input type="checkbox" name="label" value="Pasted Dec 9">+ Pasted Dec 9</label>
-</p>
 </div>
 <div class="btns">
 <button class="btn go" type="submit">

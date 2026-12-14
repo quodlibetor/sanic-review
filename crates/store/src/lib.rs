@@ -71,6 +71,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0040_pr_partial.sql"),
     include_str!("migrations/0041_label_kind.sql"),
     include_str!("migrations/0042_group_requests.sql"),
+    include_str!("migrations/0043_one_group_per_pr.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -84,9 +85,10 @@ pub use dashboard::{
 };
 pub use group_requests::{GROUP_REQUEST_TAKE, GroupRequest, GroupRequestState};
 pub use labels::{
-    ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins, LabelWas, MAX_LABEL_PINNED,
-    MAX_MINE_PINNED, Member, MemberRow, Merged, MineAdd, MineAdded, MineState, Progress, Removal,
-    Renamed, Reused, StackRow, UndoneAdd, mine_state, progress,
+    AddUndo, AddUndone, ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins, LabelWas,
+    MAX_LABEL_PINNED, MAX_MINE_PINNED, Member, MemberRow, Membership, Merged, MineAdd, MineAdded,
+    MineState, MovedPr, Progress, Removal, Renamed, Restored, Reused, StackRow, UndoneAdd,
+    mine_state, progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,

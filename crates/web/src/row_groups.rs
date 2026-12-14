@@ -1,15 +1,15 @@
-//! Groups from the index's rows: each row's open groups as chips, whose ×
-//! takes the PR out of one, and "+ group", which adds the PR, and the rest
-//! of its GitHub stack the store tracks, to a group by name. Someone
-//! else's PR goes through [`Control::intake`](crate::Control::intake), as
-//! a pasted batch does, so the group cap, auto-close and reopening, and
-//! review queueing under the manual reviews and `.claude` holds are
-//! decided in one place. Your own goes to a group of your PRs through
+//! Groups from the index's rows: each row's open group as a chip, whose ×
+//! takes the PR out of it, and "+ group", which adds the PR, and the rest
+//! of its GitHub stack the store tracks, to a group by name, moving those
+//! in another group. Someone else's PR goes through
+//! [`Control::intake`](crate::Control::intake), as a pasted batch does, so
+//! the group cap, auto-close, and review queueing under the manual reviews
+//! and `.claude` holds are decided in one place. Your own goes to a group of your PRs through
 //! [`Store::add_mine`](sanic_store::Store::add_mine), as `labels add`
 //! does, which queues nothing. Neither asks first; the index says what it
 //! did, with an Undo.
 
-use std::{collections::HashMap, sync::atomic::Ordering};
+use std::{collections::HashMap, fmt::Write as _, sync::atomic::Ordering};
 
 use axum::{
     Form, Router,
@@ -17,13 +17,15 @@ use axum::{
     response::Redirect,
     routing::post,
 };
-use color_eyre::eyre::eyre;
 use maud::{Markup, html};
 use sanic_core::{
     label::{LabelName, MAX_NAME_CHARS},
     pr::PrKey,
 };
-use sanic_store::{LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, MineAdd, MineAdded, UndoneAdd};
+use sanic_store::{
+    AddUndo, AddUndone, LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, MineAdd, MineAdded,
+    UndoneAdd,
+};
 use serde::Deserialize;
 use tracing::info;
 
@@ -32,7 +34,7 @@ use crate::{
     filter::IndexQuery,
     labels, other_kind_words,
     page::csrf_field,
-    paste::{notice_lines, seconds},
+    paste::{moved_lines, notice_lines, seconds},
     pr_href,
 };
 
@@ -74,8 +76,9 @@ enum Undo {
         /// The memberships the add made, stack siblings included.
         keys: Vec<PrKey>,
         was: LabelWas,
-        /// Whether the add closed the label, every member being settled.
-        closed: bool,
+        /// The PRs it moved from other labels, and whether it closed this
+        /// one or those, every member left being settled.
+        undo: AddUndo,
     },
     Removed {
         label: LabelId,
@@ -87,9 +90,9 @@ enum Undo {
     },
 }
 
-/// The open groups each row is in, and every open group's name, by kind.
+/// The open group each row is in, and every open group's name, by kind.
 pub(crate) struct RowGroups {
-    by_pr: HashMap<PrKey, Vec<(LabelId, String)>>,
+    by_pr: HashMap<PrKey, (LabelId, String)>,
     review: Vec<String>,
     mine: Vec<String>,
 }
@@ -110,24 +113,21 @@ impl RowGroups {
         })
     }
 
-    /// `key`'s chips, for a row of either list: each linking to its group
-    /// with a × that takes the PR out of it and comes back to the index at
-    /// `back`.
+    /// `key`'s chip, for a row of either list: linking to its group with a
+    /// × that takes the PR out of it and comes back to the index at `back`.
     pub(crate) fn chips(&self, app: &App, key: &PrKey, back: &str) -> Markup {
-        let Some(groups) = self.by_pr.get(key).filter(|g| !g.is_empty()) else {
+        let Some((id, name)) = self.by_pr.get(key) else {
             return html! {};
         };
         html! {
             span.gl {
-                @for (id, name) in groups {
-                    span.gchip {
-                        a href=(labels::href(*id)) title=(name) { (name) }
-                        form method="post" action={ (pr_href(key)) "/groups/" (id) "/remove" } data-in-place {
-                            (csrf_field(app))
-                            input type="hidden" name="back" value=(back);
-                            @let what = format!("Remove from {name}");
-                            button.pb-x type="submit" aria-label=(what) title=(what) { "×" }
-                        }
+                span.gchip {
+                    a href=(labels::href(*id)) title=(name) { (name) }
+                    form method="post" action={ (pr_href(key)) "/groups/" (id) "/remove" } data-in-place {
+                        (csrf_field(app))
+                        input type="hidden" name="back" value=(back);
+                        @let what = format!("Remove from {name}");
+                        button.pb-x type="submit" aria-label=(what) title=(what) { "×" }
                     }
                 }
             }
@@ -294,7 +294,7 @@ pub async fn add(
         stack = keys.len() - 1,
         "adding to a group from the index"
     );
-    let done = match app.control.intake(keys, vec![name.clone()], None).await? {
+    let done = match app.control.intake(keys, name.clone(), None).await? {
         Intake::Done(done) => done,
         Intake::RateLimited(wait) => {
             return Err(Error::Refused(format!(
@@ -304,10 +304,7 @@ pub async fn add(
         }
         Intake::Refused(why) => return Err(Error::Refused(why.to_string())),
     };
-    let label = *done
-        .labels
-        .first()
-        .ok_or_else(|| Error::internal(eyre!("intake answered with no label")))?;
+    let label = done.label;
     let shown = label_name(&app, label)?.unwrap_or_else(|| name.to_string());
     let note = added_note(&done, label, &key, &shown);
     Ok(landing(&app, form.back.as_deref(), note))
@@ -366,6 +363,7 @@ fn mine_note(key: &PrKey, added: MineAdded) -> RowNote {
         name,
         was,
         joined,
+        undo,
         over_cap,
     } = added;
     if joined.is_empty() && was == LabelWas::Open {
@@ -388,13 +386,11 @@ fn mine_note(key: &PrKey, added: MineAdded) -> RowNote {
         (Some(what), _) => format!("Added {what} to {name}."),
         (None, _) => format!("{key} is already in {name}."),
     }];
+    lines.extend(moved_lines(&undo.moved, &undo.finished));
     if over_cap > 0 {
         lines.push(format!(
             "{over_cap} not polled: over the {MAX_MINE_PINNED}-PR cap of groups of your PRs"
         ));
-    }
-    if matches!(was, LabelWas::Closed(_)) {
-        lines.push(format!("Reopened {name}"));
     }
     RowNote {
         lines,
@@ -402,15 +398,14 @@ fn mine_note(key: &PrKey, added: MineAdded) -> RowNote {
             label,
             keys: joined,
             was,
-            // A group of your PRs never closes by itself.
-            closed: false,
+            undo,
         }),
     }
 }
 
 /// What adding `key` to `label` did, and its Undo if it changed anything.
 fn added_note(done: &Intaken, label: LabelId, key: &PrKey, name: &str) -> RowNote {
-    let added = Added::of(done, label);
+    let added = Added::of(done);
     let lines = added.lines(done, key, name);
     if !added.changed() {
         return RowNote { lines, undo: None };
@@ -421,12 +416,12 @@ fn added_note(done: &Intaken, label: LabelId, key: &PrKey, name: &str) -> RowNot
             label,
             keys: added.joined,
             was: added.was,
-            closed: added.closed,
+            undo: done.undo(),
         }),
     }
 }
 
-/// What an intake did to one label for one PR.
+/// What an intake did to its label for one PR.
 struct Added {
     /// The memberships it made, stack siblings included.
     joined: Vec<PrKey>,
@@ -436,24 +431,15 @@ struct Added {
 }
 
 impl Added {
-    fn of(done: &Intaken, label: LabelId) -> Self {
-        let joined: Vec<PrKey> = done
-            .joined
-            .iter()
-            .filter(|(l, _)| *l == label)
-            .map(|(_, k)| k.clone())
-            .collect();
-        let was = if done.created.contains(&label) {
-            LabelWas::New
-        } else if let Some((_, why)) = done.reopened.iter().find(|(l, _)| *l == label) {
-            LabelWas::Closed(*why)
-        } else {
-            LabelWas::Open
-        };
+    fn of(done: &Intaken) -> Self {
         Self {
-            joined,
-            was,
-            closed: done.closed.contains(&label),
+            joined: done.joined.clone(),
+            was: if done.created {
+                LabelWas::New
+            } else {
+                LabelWas::Open
+            },
+            closed: done.closed,
         }
     }
 
@@ -473,15 +459,15 @@ impl Added {
             (false, false) => format!("the rest of {key}'s stack ({})", listed(&stack)),
             (false, true) => "nothing new".to_owned(),
         };
-        notice_lines(done, &[name.to_owned()], &what)
+        notice_lines(done, name, &what)
     }
 }
 
-/// What adding `key`, and the rest of its stack, to `label`, named
+/// What adding `key`, and the rest of its stack, to the group named
 /// `name`, came to in words, from intake's answer; and whether `key` is
 /// in the group now. For `sanic-review labels add`, which has no Undo.
 #[must_use]
-pub fn added_words(done: &Intaken, label: LabelId, key: &PrKey, name: &str) -> (bool, String) {
+pub fn added_words(done: &Intaken, key: &PrKey, name: &str) -> (bool, String) {
     let outcome = done
         .outcomes
         .iter()
@@ -504,10 +490,7 @@ pub fn added_words(done: &Intaken, label: LabelId, key: &PrKey, name: &str) -> (
                 key.url()
             ),
         ),
-        _ => (
-            true,
-            Added::of(done, label).lines(done, key, name).join(" "),
-        ),
+        _ => (true, Added::of(done).lines(done, key, name).join(" ")),
     }
 }
 
@@ -574,27 +557,53 @@ pub async fn undo(
             label,
             keys,
             was,
-            closed,
+            undo,
         } => {
             let name = label_name(&app, label)?.unwrap_or_else(|| "the group".into());
-            let undone = app
+            let AddUndone {
+                label: undone,
+                back,
+            } = app
                 .store()
-                .undo_add(label, &keys, was, closed, &app.me)
-                .map_err(Error::internal)?
-                .ok_or_else(|| Error::NotFound(format!("group {label} is gone")))?;
-            for key in &keys {
-                info!(url = %key.url(), group = label, "taken out of a group by an Undo");
-            }
-            let mut line = if keys.is_empty() {
-                String::new()
-            } else {
-                format!("Took {} back out of {name}.", listed(&keys))
+                .undo_add(label, &keys, was, &undo, &app.me)
+                .map_err(Error::internal)?;
+            let mut line = match undone {
+                // The PRs it moved went back all the same.
+                None if !back.is_empty() => format!("Group {label} is gone."),
+                None => return Err(Error::NotFound(format!("group {label} is gone"))),
+                Some(_) if keys.is_empty() => String::new(),
+                Some(_) => {
+                    for key in &keys {
+                        info!(url = %key.url(), group = label, "taken out of a group by an Undo");
+                    }
+                    format!("Took {} back out of {name}.", listed(&keys))
+                }
             };
+            if !back.is_empty() {
+                let was = if back.len() == 1 {
+                    "it was"
+                } else {
+                    "they were"
+                };
+                let _ = write!(line, " Put {} back where {was}.", listed(&back));
+            }
+            let stayed: Vec<PrKey> = undo
+                .moved
+                .iter()
+                .map(|m| m.key.clone())
+                .filter(|key| !back.contains(key))
+                .collect();
+            if !stayed.is_empty() {
+                let _ = write!(
+                    line,
+                    " Didn't put {} back: in another group since, or the group it left isn't open.",
+                    listed(&stayed)
+                );
+            }
             let more = match undone {
-                UndoneAdd::Members => "",
-                UndoneAdd::Deleted => " Deleted the group, which that add created.",
-                UndoneAdd::Closed => " Closed it again.",
-                UndoneAdd::Reopened => " Opened it again.",
+                Some(UndoneAdd::Members) | None => "",
+                Some(UndoneAdd::Deleted) => " Deleted the group, which that add created.",
+                Some(UndoneAdd::Reopened) => " Opened it again.",
             };
             line.push_str(more);
             line.trim().to_owned()

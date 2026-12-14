@@ -289,9 +289,12 @@ kinds under GitHub ingestion) from the command line, for you and for
 agents, as pr-roundup's `tags` does: `list` (`--closed` for the closed
 ones), `add <PR> <group>`, `remove <PR> <group>`, `rename <old> <new>`,
 `close <group>` and `reopen <group>`. A PR is a URL or `owner/repo#123`.
-Renaming to the name of another group of the same kind merges the two
-(`Store::merge_label`): the members join it after its own, and a closed
-target opens again if the merged group was open. Everything but adding
+A PR is in one group at most, so `add` of a PR in another group moves it
+(see One group per PR). Renaming an open group to the name of another
+open group of the same kind merges the two (`Store::merge_label`): the
+members join it after its own. A closed group can take any name, open or
+not, and merges with nothing. `reopen` opens the closed group of that name
+closed last, unless an open group has the name. Everything but adding
 someone else's PR writes the store directly, as `archive` does, so it
 works without `serve`, which needs only to have run once to record your
 login; a running `serve`'s pages read the change when they're next
@@ -546,13 +549,14 @@ against stored state, never from notification payloads.
   most `MAX_LABEL_PINNED` (60) PRs are label-pinned at once, a count of
   their own beside the 20 URL pins, and every write that sets a label
   pin checks it in the same transaction: adding PRs to a label, opening a
-  closed label again (by hand or by reusing its name), unarchiving a
+  closed label again by hand, unarchiving a
   member of an open label, and Poll again on a member. Only a PR in an
   open label that isn't yours, isn't archived and wasn't last found
   merged, closed or gone is pinned; members are pinned in paste order
   until the cap, and the rest stay labelled and unpinned, never refused.
-  A label pin ends, in the transaction that causes it, when the PR's last
-  open label closes or is deleted or the PR is removed from it, when a
+  A label pin ends, in the transaction that causes it, when the PR's open
+  label closes or is deleted or the PR is removed from it or moves to a
+  group of the other kind, when a
   refresh finds it merged, closed or gone, when you archive it, or when
   a refresh finds that no profile covers it. Unlike a URL pin it outlives
   your review: a group is followed until its PRs merge. A PR that
@@ -561,7 +565,29 @@ against stored state, never from notification payloads.
   'done'`, once every member is settled (yours, merged, closed, gone or
   archived), checked by each write that can settle one: a refresh that
   finds a member closed, archiving, and removing a member, and at the end
-  of an intake. You can close or reopen one by hand.
+  of an intake, and a move out of it (see One group per PR). You can close
+  or reopen one by hand.
+- **One group per PR.** A PR is in at most one open group, which the
+  schema holds to (a unique index on the PR over `pr_labels` rows not
+  `released`). Adding a PR that's in another group moves it, wherever PRs
+  join a group: a paste, the index's "+ group", `labels add` (and the
+  `serve` request it makes for someone else's PR) and a merge. The kind
+  check comes first, so a PR never moves into a group of the other kind.
+  The move, the pins and their cap happen in one transaction; the group
+  the PR left gets the settle check, as after Remove from group, so a
+  review group left with only settled members closes. Closing a group
+  releases its members: their rows stay, marked `released`, as its
+  history (its member count, its page), and count for nothing else, so a
+  released PR is in no group until it joins one. A closed group takes no
+  PR, whatever writes: one closed between intake opening it and writing
+  its PRs leaves them where they were, and its page offers no Remove
+  from group. Names are unique, ignoring
+  case, among open groups only: a name in use only by closed groups makes
+  a fresh group. Reopening a closed group takes back the members it
+  released that haven't joined another group since, and is refused while
+  an open group has its name. Databases from before keep, for each PR in
+  several open groups, the one it joined last (of those joined at once,
+  the group created last), and end the pins that no longer hold.
 - **Group kinds.** A label has a kind, set when it's created by whose PR
   creates it and never changed: a review group holds others' PRs, as
   above, and a group of your PRs ("mine", as pr-roundup's tags) holds
@@ -581,7 +607,7 @@ against stored state, never from notification payloads.
   ones aren't polled, so a low cap would only leave members "not polled".
   The pin ends as a label pin does: when a refresh finds the PR merged,
   closed or gone, when you archive it, when no profile covers it, or when
-  its last open group of your PRs closes, is deleted or loses it. A merged or closed member stays in the
+  its group of your PRs closes, is deleted or loses it. A merged or closed member stays in the
   group, showing its final state, until you take it out. Such a group
   never closes by itself, and membership in it is never being asked to
   review: nothing is queued for its PRs, which, being yours, never are.
@@ -909,8 +935,10 @@ Rules:
   queued. The decision is made again from the store after the writes,
   so a PR that merged since the preview is labelled `Merged` and queued
   nothing, and one that closes between storing and queueing is dropped by the stale
-  check. Labels left with only settled members are closed last. A batch
-  is at most 50 PRs and 20 labels, refused rather than cut short.
+  check. The groups the batch's PRs moved out of get the settle check,
+  then the batch's own group, and those left with only settled members
+  close. A batch is at most 50 PRs, under one group, refused rather than
+  cut short.
 - **Stale reviews.** A queued review is dropped (marked `superseded`) once
   its PR no longer needs one, as last polled:
   - a refresh found it closed or merged. Falling out of the recency window
@@ -1461,8 +1489,8 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `pending_reviews` | per PR, a review a submit created pending on GitHub, or sent in one call without an answer yet, and hasn't seen posted or gone: its run, its drafts with their bodies as posted, and the pending review's id or what the call sent |
 | `in_progress_reviews` | per PR, your own review pending on GitHub as last polled: its node id and comments |
 | `closed_prs` | PRs a refresh found closed or not visible, and when |
-| `labels` | local groups of PRs: name, its lowercase key (unique), its kind (`review` or `mine`; see Group kinds), the suggestion it came from, when it was created and, if closed, when and why (`done` when every member was settled, or `you`) |
-| `pr_labels` | the PRs in each label: when each was added and its place in paste order (`seq`). A PR can carry several labels; deleting a label drops its rows |
+| `labels` | local groups of PRs: name, its lowercase key (unique among open labels), its kind (`review` or `mine`; see Group kinds), the suggestion it came from, when it was created and, if closed, when and why (`done` when every member was settled, or `you`) |
+| `pr_labels` | the PRs in each label: when each was added, its place in paste order (`seq`), and whether the label released it by closing. A PR has at most one row not released (see One group per PR); deleting a label drops its rows |
 | `start_requests` | PRs `sanic-review review` asked the running `serve` to review now, each with the effort it asked for, if any |
 | `group_requests` | PRs `sanic-review labels add` asked the running `serve` to add to a group by name: when `serve` took each, and its answer (whether the PR joined, in words), which the command reads and deletes |
 | `views` | last time you looked at each PR in the dashboard. Drives "unseen" |
@@ -1739,8 +1767,8 @@ fonttools (run through `uv`, which only this task needs) to
   has it, and leaves out `—`.
 
   **Groups on rows.** Under the PR's dim line, a row of either list has
-  a chip for each open group (label) it's in, linking to the group page,
-  with a × (`Remove from <group>`); a closed group has none. Its actions
+  a chip for the open group (label) it's in, if any, linking to the group
+  page, with a × (`Remove from <group>`). Its actions
   end with "+ group", a box for a group's name, as pr-roundup's tag field
   is. With the script it's the Paste a batch label picker, the same code:
   focus lists the open groups of the row's kind (see Group kinds) it
@@ -1763,18 +1791,18 @@ fonttools (run through `uv`, which only this task needs) to
       (same stack number, as last polled), go to `Control::intake` as one
       batch under that one name, with no source, as pr-roundup's `set`
       tags a stack. So intake decides everything as it does for a paste:
-      an open group of that name, ignoring case, is reused, a closed one
-      is reopened, a new name creates a group, the label pin cap and
-      auto-close apply, and each PR that needs a review has one queued
+      an open group of that name, ignoring case, is reused, any other
+      name creates a group, PRs in another group move, the label pin cap
+      and auto-close apply, and each PR that needs a review has one queued
       (never started) through the scheduler, under manual reviews and the
       `.claude` hold. Adding a PR to a group is consent to queue its
       review, as for a paste.
     - **Your own PR**, and the rest of its stack the store tracks that's
       yours and open, join a group of your PRs through `Store::add_mine`,
       as `sanic-review labels add` does: no intake, no `serve`, nothing
-      queued. An open group of that name is reused, a closed one
-      reopened, a new name creates one, and the members are pinned under
-      the cap of groups of your PRs.
+      queued. An open group of that name is reused, any other name
+      creates one, members in another group of yours move, and the
+      members are pinned under the cap of groups of your PRs.
   - **×** posts to `/pr/<owner>/<name>/<number>/groups/<id>/remove`, which
     takes that one PR out, as the group page's Remove from group does,
     stack siblings staying.
@@ -1783,18 +1811,25 @@ fonttools (run through `uv`, which only this task needs) to
     uses ("Added org/repo#5 and its stack (org/repo#4) to sanic-speed and
     queued 2 reviews (2 held: manual reviews)."; for your own PR, without
     the reviews, and saying when the group is new), including how many
-    are not polled for the group cap and a group that closed or reopened,
-    and an Undo. The dashboard keeps, in memory and by a number the redirect
+    are not polled for the group cap, the PRs that moved and from where
+    ("Moved org/repo#4 from sanic-speed"), and a group that closed, and an
+    Undo. The dashboard keeps, in memory and by a number the redirect
     names (`?did=`), what the action changed: the memberships an add made
     (siblings included, but none the PR or a sibling already had),
-    whether it created the group, reopened it (and why it had closed) or
-    closed it by settling it; or a removal's place in the group and
-    whether it closed it. Undo (`/groups/undo/<n>`) reverts exactly that,
-    once: an add's memberships come out, a group it created is deleted
-    unless something else has joined it since, one it reopened closes
-    again as it had, and one it closed opens again under the pin cap;
+    whether it created the group or closed it by settling it, and the PRs
+    it moved, each with the group and place it left and whether the move
+    closed that group; or a removal's place in the group and whether it
+    closed it. Undo (`/groups/undo/<n>`) reverts exactly that, once: an
+    add's memberships come out, a group it created is deleted unless
+    something else has joined it since, one it closed opens again under
+    the pin cap, and the moved PRs go back to their places, opening a
+    group the move closed, unless they've joined another group since;
     taking the added PRs out doesn't close a group that was open with what
-    is left. A removal's Undo puts the PR back at its place. Queued
+    is left. A group the move closed opens again only if a PR it lost goes
+    back, so it's never open with only settled members; the note names the
+    moved PRs that didn't go back, and moved PRs go back even if the group
+    the add joined has been deleted since. A removal's Undo puts the PR
+    back at its place. Queued
     reviews aren't cancelled by an Undo: as after Remove from group, the
     next stale sweep drops those nothing else asks for. A number nothing
     made shows no note, and every post is behind the token and origin
@@ -2838,28 +2873,34 @@ fonttools (run through `uv`, which only this task needs) to
     failure (a network error, the timeout, or an error page) the card and
     what was typed stay, the button is usable again, and the card's line
     and the notice say why.
-  - **Labels.** The field is prefilled from the paste's suggestions (its
-    heading, a ticket key in every title, else the sender and date, with
-    the date the browser sent, or today's UTC date if it sent none), and the
-    others are chips, "+ name", to add. A datalist of the open labels
-    completes names without the script; with it the field is a chip field
-    ported from pr-roundup's tag picker: focus lists the open labels,
-    typing filters them, Enter applies the highlighted one or the typed
-    text as a chip, Tab copies the highlighted one into the box, and `Esc`
-    closes the list. The paste's sender, as "<sender>'s Slack post", goes
-    with the confirm as the labels' source.
-  - **Add.** `POST /intake` reads the ticked keys, the labels and the
-    source again as untrusted: at most 50 keys and 20 labels, every key
-    through `PrKey::parse_ref`, every label through `LabelName::parse`,
-    duplicates collapsed (labels ignoring case), and at least one of each,
-    before `Control::intake` is called. A rate limit or refusal from
+  - **Group.** One field, one group: the batch joins exactly one. It's
+    prefilled from the paste's suggestions (its heading, a ticket key in
+    every title, else the sender and date, with the date the browser
+    sent, or today's UTC date if it sent none), or with the open group
+    the dialog was opened for (`/intake?group=<id>`, carried through the
+    preview, the paste's own suggestion then offered with the rest). A
+    datalist of the open groups and the paste's other suggestions
+    completes names without the script; with it the field is the picker
+    the index's "+ group" uses: focus lists them, typing filters them,
+    Enter or a click puts the highlighted one in the box, Tab copies it in
+    to edit, and `Esc` closes the list. A row whose PR is in an open group
+    now says "moves from <group>", hidden while the box names that group
+    (by the server for the prefill, then by the script as you type). The
+    paste's sender, as "<sender>'s Slack post", goes with the confirm as
+    the group's source.
+  - **Add.** `POST /intake` reads the ticked keys, the group and the
+    source again as untrusted: at most 50 keys, every key through
+    `PrKey::parse_ref`, duplicates collapsed, at least one, and exactly one
+    group name, through `LabelName::parse`, before `Control::intake` is
+    called. A rate limit or refusal from
     `serve` is shown as an error. While it runs the card says "Reading N
     PRs from GitHub and adding them…", N counted from the ticked boxes.
     The answer is a result card, in the dialog (or as the page without
     the script), headed with the notice, "Added 11 PRs to sanic-speed and
     queued 5 reviews (5 held: manual reviews).", then a line each, when
-    they apply, for how many PRs are not polled for the group cap and
-    which labels the batch closed or reopened, and a Home link. It doesn't
+    they apply, for how many PRs are not polled for the group cap, the
+    PRs that moved and from where (and whether that closed the group they
+    left), and whether the batch closed its group, and a Home link. It doesn't
     go to the group page; the Groups strip on the index links to it.
   - The dialog never skips its ask, whatever `dashboard.confirm_local_actions`
     says: neither form is `direct`, and `y` sends neither. `Esc` in a box
@@ -3044,7 +3085,7 @@ fonttools (run through `uv`, which only this task needs) to
     popovers); one a refresh found merged, closed or gone has a fixed
     `Merged`, `Closed` or `Not visible` (not visible with your token) tag
     instead; an archived one shows `Archived` in its lead's place. Under the
-    ref: "also in <other group>", and, while the group is open, "not polled:
+    ref, while the group is open, "not polled:
     over the 60-PR group cap" or "not polled: no profile covers <repo>" for
     a member the poller doesn't poll (no pin, and nothing the lists have
     within the window; `prs.uncovered_at` tells them apart; it's set
@@ -3055,7 +3096,9 @@ fonttools (run through `uv`, which only this task needs) to
     then Remove from group, which has no card and leaves an Undo in the
     notice (the dashboard remembers what it just removed, and Undo puts back
     only that, at its old place, opening the group again only if that
-    removal closed it, under the pin cap), and Poll
+    removal closed it, under the pin cap; a PR that joined another group
+    since stays there, the group stays closed, and the Undo is refused
+    saying where the PR is), and Poll
     again on a member that isn't polled, which pins it again under the cap
     and asks the poller to refresh it, which ends the pin again if no
     profile covers it.
@@ -3063,8 +3106,10 @@ fonttools (run through `uv`, which only this task needs) to
     80 characters, unique ignoring case, and a taken one is refused naming
     it. Close and Delete are cards that say how many queued reviews they
     drop (those of members nothing else asks you to review), as the stale
-    sweep then does. Reopen pins under the cap and says how many it
-    pinned and how many were over it. Delete leaves the PRs tracked.
+    sweep then does. Close releases the members (see One group per PR).
+    Reopen takes back those that haven't joined another group since, pins
+    under the cap and says how many it pinned and how many were over it;
+    it's refused while an open group has the name. Delete leaves the PRs tracked.
   - **Review all left.** The card starts every PR the group has *left*, or
     held by manual reviews alone, that nothing else is doing: polled (as
     above; a closed group pins nothing, so none of its PRs start from

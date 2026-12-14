@@ -1612,11 +1612,10 @@ pub(crate) mod tests {
                     &LabelName::parse("paste").unwrap(),
                     None,
                     sanic_store::LabelKind::Review,
-                    "me",
                 )
                 .unwrap();
             store
-                .record_labelled(&quiet_pr(&member), None, "me", "default", &[], &[label])
+                .record_labelled(&quiet_pr(&member), None, "me", "default", &[], Some(label))
                 .unwrap();
             label
         };

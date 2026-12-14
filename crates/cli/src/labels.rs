@@ -49,10 +49,11 @@ enum LabelsCommand {
         closed: bool,
     },
     /// Add a PR, and the rest of its GitHub stack that sanic-review tracks,
-    /// to a group, creating the group if no group has the name. Your own
-    /// PRs go in a group of your PRs, and others' in a group of reviews; a
-    /// group holds one kind. Adding someone else's PR asks the running
-    /// `serve`, which queues its review as a paste would.
+    /// to a group, creating the group if no open group has the name. A PR
+    /// is in one group at most: one in another group moves. Your own PRs go
+    /// in a group of your PRs, and others' in a group of reviews; a group
+    /// holds one kind. Adding someone else's PR asks the running `serve`,
+    /// which queues its review as a paste would.
     Add {
         /// A GitHub URL or owner/repo#123.
         pr: String,
@@ -67,9 +68,10 @@ enum LabelsCommand {
     /// Rename a group. Renaming to the name of another group of the same
     /// kind merges the two.
     Rename { old: String, new: String },
-    /// Close a group: its PRs stay in it, and stop being polled for it.
+    /// Close a group: its PRs leave it, and stop being polled for it.
     Close { group: String },
-    /// Open a closed group again.
+    /// Open the closed group of that name closed last again, taking back
+    /// the PRs that haven't joined another group since.
     Reopen { group: String },
 }
 
@@ -208,20 +210,40 @@ fn add_mine(store: &mut Store, key: &PrKey, name: &LabelName, me: &str) -> Resul
     };
     let shown = &added.name;
     let mut out = String::new();
-    match added.was {
-        LabelWas::New => {
-            let _ = writeln!(out, "Created \"{shown}\", a group of your PRs.");
-        }
-        LabelWas::Closed(_) => {
-            let _ = writeln!(out, "Reopened \"{shown}\".");
-        }
-        LabelWas::Open => {}
+    if added.was == LabelWas::New {
+        let _ = writeln!(out, "Created \"{shown}\", a group of your PRs.");
     }
     if added.joined.is_empty() {
         let _ = writeln!(out, "{} is already in \"{shown}\".", key.url());
     }
     for pr in &added.joined {
-        let _ = writeln!(out, "Added {} to \"{shown}\".", pr.url());
+        match added.undo.moved.iter().find(|m| m.key == *pr) {
+            Some(moved) => {
+                let _ = writeln!(
+                    out,
+                    "Moved {} from \"{}\" to \"{shown}\".",
+                    pr.url(),
+                    moved.name
+                );
+            }
+            None => {
+                let _ = writeln!(out, "Added {} to \"{shown}\".", pr.url());
+            }
+        }
+    }
+    for from in &added.undo.finished {
+        if let Some(name) = added
+            .undo
+            .moved
+            .iter()
+            .find(|m| m.from == *from)
+            .map(|m| &m.name)
+        {
+            let _ = writeln!(
+                out,
+                "That closed \"{name}\": every PR left in it is settled."
+            );
+        }
     }
     if added.over_cap > 0 {
         let _ = writeln!(
@@ -348,12 +370,23 @@ fn close(store: &mut Store, group: &str) -> Result<String> {
 }
 
 fn reopen(store: &mut Store, group: &str) -> Result<String> {
-    let label = named(store, group)?;
-    if label.is_open() {
-        return Ok(format!("\"{}\" is open already.\n", label.name));
+    let name = LabelName::parse(group).map_err(|why| eyre!("{why}"))?;
+    if let Some(open) = store.label_named(&name)? {
+        return Ok(format!("\"{}\" is open already.\n", open.name));
     }
+    // Closed last first.
+    let label = store
+        .labels(true)?
+        .into_iter()
+        .find(|label| LabelName::parse(&label.name).is_ok_and(|n| n.key() == name.key()))
+        .ok_or_else(|| {
+            eyre!("no closed group is named \"{name}\"")
+                .suggestion("see `sanic-review labels list --closed`")
+        })?;
     let me = store.viewer()?.unwrap_or_default();
-    let pins = store.reopen_label(label.id, &me)?;
+    let Some(pins) = store.reopen_label(label.id, &me)? else {
+        bail!("another open group is named \"{}\" now", label.name);
+    };
     let mut out = format!("Reopened \"{}\".\n", label.name);
     if pins.over_cap > 0 {
         let cap = match label.kind {
@@ -500,7 +533,6 @@ mod tests {
                 &LabelName::parse("chili dogs").unwrap(),
                 None,
                 LabelKind::Review,
-                ME,
             )
             .unwrap();
         let err = cmd(&mut store, &add_cmd("sanic/zone#1", "chili dogs")).unwrap_err();

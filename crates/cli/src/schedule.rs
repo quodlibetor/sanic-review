@@ -1315,7 +1315,6 @@ mod tests {
                     &LabelName::parse("group").unwrap(),
                     None,
                     sanic_store::LabelKind::Review,
-                    "me",
                 )
                 .unwrap();
             store
@@ -1325,7 +1324,7 @@ mod tests {
                     "me",
                     "default",
                     &[],
-                    &[label],
+                    Some(label),
                 )
                 .unwrap();
             label

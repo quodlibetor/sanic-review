@@ -81,8 +81,8 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 pub use crate::batch::{
-    Held, INTAKE_LIMIT, Intake, IntakeRefusal, Intaken, MAX_INTAKE_LABELS, MAX_INTAKE_PRS, Outcome,
-    Preview, PreviewRow, Previewed, Sibling, other_kind_words,
+    Held, INTAKE_LIMIT, Intake, IntakeRefusal, Intaken, MAX_INTAKE_PRS, Outcome, Preview,
+    PreviewRow, Previewed, Sibling, other_kind_words,
 };
 use crate::guard::Csrf;
 pub use crate::row_groups::added_words;
@@ -149,21 +149,21 @@ pub trait Control: Send + Sync {
         keys: Vec<PrKey>,
     ) -> Pin<Box<dyn Future<Output = Result<Previewed>> + Send + '_>>;
 
-    /// Adds `keys` to each of `labels`, creating or reusing them by name,
-    /// and decides every PR again as the preview would. It fetches the PRs
-    /// that need it first and writes nothing if that fails. It stores them
-    /// (merged and closed ones too), pins those that qualify under
-    /// [`sanic_store::MAX_LABEL_PINNED`], closes labels left with only
-    /// settled members, and then queues a review of each PR that needs one,
-    /// bottom of a stack first, through the scheduler's rules. `source`
-    /// says where the batch came from. It never posts, never starts a run
-    /// or marks one as started by hand, and reviews stay under the manual
-    /// reviews and `.claude` holds. More than [`MAX_INTAKE_PRS`] PRs or
-    /// [`MAX_INTAKE_LABELS`] labels, or none, is [`Intake::Refused`].
+    /// Adds `keys` to the open label named `label`, creating it if there's
+    /// none, and decides every PR again as the preview would. It fetches the
+    /// PRs that need it first and writes nothing if that fails. It stores
+    /// them (merged and closed ones too), moves those in another label,
+    /// pins those that qualify under [`sanic_store::MAX_LABEL_PINNED`],
+    /// closes labels left with only settled members, and then queues a
+    /// review of each PR that needs one, bottom of a stack first, through
+    /// the scheduler's rules. `source` says where the batch came from. It
+    /// never posts, never starts a run or marks one as started by hand, and
+    /// reviews stay under the manual reviews and `.claude` holds. More than
+    /// [`MAX_INTAKE_PRS`] PRs, or none, is [`Intake::Refused`].
     fn intake(
         &self,
         keys: Vec<PrKey>,
-        labels: Vec<LabelName>,
+        label: LabelName,
         source: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<Intake>> + Send + '_>>;
 

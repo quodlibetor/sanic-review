@@ -105,11 +105,7 @@ struct FakeServe {
     intakes: Mutex<Vec<IntakeCall>>,
 }
 
-type IntakeCall = (
-    Vec<PrKey>,
-    Vec<sanic_core::label::LabelName>,
-    Option<String>,
-);
+type IntakeCall = (Vec<PrKey>, sanic_core::label::LabelName, Option<String>);
 
 impl Control for FakeServe {
     fn review_now(&self, key: PrKey) {
@@ -169,11 +165,11 @@ impl Control for FakeServe {
     fn intake(
         &self,
         keys: Vec<PrKey>,
-        labels: Vec<sanic_core::label::LabelName>,
+        label: sanic_core::label::LabelName,
         source: Option<String>,
     ) -> Pin<Box<dyn Future<Output = color_eyre::Result<crate::Intake>> + Send + '_>> {
         Box::pin(async move {
-            self.intakes.lock().unwrap().push((keys, labels, source));
+            self.intakes.lock().unwrap().push((keys, label, source));
             self.intaken
                 .lock()
                 .unwrap()
@@ -11885,16 +11881,17 @@ impl Fixture {
 
 fn intaken() -> crate::Intaken {
     crate::Intaken {
-        labels: vec![4, 5],
+        label: 4,
         outcomes: vec![],
         added: 11,
         queued: 5,
         held: 5,
         over_cap: 0,
-        closed: vec![],
-        reopened: vec![],
-        created: vec![],
+        closed: false,
+        created: false,
         joined: vec![],
+        moved: vec![],
+        finished: vec![],
     }
 }
 
@@ -11933,7 +11930,7 @@ async fn intake_preview_lists_each_outcome_and_counts_what_it_adds() {
         let mut label = |name: &str| {
             let name = sanic_core::label::LabelName::parse(name).unwrap();
             store
-                .create_or_reuse_label(&name, None, sanic_store::LabelKind::Review, "me")
+                .create_or_reuse_label(&name, None, sanic_store::LabelKind::Review)
                 .unwrap()
                 .0
         };
@@ -11979,10 +11976,12 @@ async fn intake_preview_lists_each_outcome_and_counts_what_it_adds() {
     // The sibling is offered unticked, once.
     assert_eq!(card.matches(r#"value="org/other#13""#).count(), 1);
     assert!(!card.contains(r#"value="org/other#13" checked"#));
-    // The heading is prefilled, and the shared key and the day are chips.
+    // The heading is prefilled, and the shared key and the day complete
+    // the one group box.
     assert!(card.contains(r#"value="spark rollout""#), "{card}");
-    assert!(card.contains("+ ABC-1"), "{card}");
-    assert!(card.contains("+ Pasted Dec 9"), "{card}");
+    assert!(card.contains(r#"<option value="ABC-1">"#), "{card}");
+    assert!(card.contains(r#"<option value="Pasted Dec 9">"#), "{card}");
+    assert_eq!(card.matches(r#"name="label""#).count(), 1, "{card}");
     // Nothing from the post is echoed, and `serve` was asked once.
     assert_eq!(f.previews().len(), 1);
     assert!(!card.contains("eleven"));
@@ -12163,12 +12162,15 @@ async fn intake_preview_names_the_sender_as_the_source() {
         "{card}"
     );
     assert!(card.contains(r#"value="Alex Doe · Dec 9""#), "{card}");
-    // The prefill isn't offered again as a chip.
-    assert!(!card.contains("+ Alex Doe"), "{card}");
+    // The prefill isn't offered again.
+    assert!(
+        !card.contains(r#"<option value="Alex Doe · Dec 9">"#),
+        "{card}"
+    );
 }
 
 #[tokio::test]
-async fn intake_confirm_passes_the_ticked_prs_labels_and_source_to_serve() {
+async fn intake_confirm_passes_the_ticked_prs_group_and_source_to_serve() {
     let f = fixture(false).await;
     *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(intaken()));
     let reply = f
@@ -12178,10 +12180,8 @@ async fn intake_confirm_passes_the_ticked_prs_labels_and_source_to_serve() {
                 ("key", "org/repo#12"),
                 ("key", "https://github.com/org/repo/pull/11"),
                 ("key", "org/repo#12"),
-                ("label", "SANIC-3368"),
                 ("label", "  "),
-                ("label", "sanic-3368"),
-                ("label", "Quinn · Dec 9"),
+                ("label", "SANIC-3368"),
                 ("source", "Quinn's Slack post"),
             ],
         )
@@ -12189,13 +12189,9 @@ async fn intake_confirm_passes_the_ticked_prs_labels_and_source_to_serve() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let calls = f.intakes();
     assert_eq!(calls.len(), 1);
-    let (keys, labels, source) = &calls[0];
+    let (keys, label, source) = &calls[0];
     assert_eq!(keys, &[repo_key("repo", 12), repo_key("repo", 11)]);
-    let names: Vec<&str> = labels
-        .iter()
-        .map(sanic_core::label::LabelName::as_str)
-        .collect();
-    assert_eq!(names, ["SANIC-3368", "Quinn · Dec 9"]);
+    assert_eq!(label.as_str(), "SANIC-3368");
     assert_eq!(source.as_deref(), Some("Quinn's Slack post"));
     // A blank source is none.
     f.post(
@@ -12211,13 +12207,10 @@ async fn intake_confirm_refuses_what_it_cant_trust_before_asking_serve() {
     let f = fixture(false).await;
     *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(intaken()));
     let many_keys: Vec<String> = (1..=51).map(|n| format!("org/repo#{n}")).collect();
-    let many_labels: Vec<String> = (1..=21).map(|n| format!("label {n}")).collect();
     let mut too_many_prs: Vec<(&str, &str)> =
         many_keys.iter().map(|k| ("key", k.as_str())).collect();
     too_many_prs.push(("label", "x"));
-    let mut too_many_labels = vec![("key", "org/repo#1")];
-    too_many_labels.extend(many_labels.iter().map(|l| ("label", l.as_str())));
-    let refused: [(Vec<(&str, &str)>, &str); 8] = [
+    let refused: [(Vec<(&str, &str)>, &str); 9] = [
         (vec![("key", "not a pr"), ("label", "x")], "isn't a PR"),
         (
             vec![
@@ -12230,14 +12223,21 @@ async fn intake_confirm_refuses_what_it_cant_trust_before_asking_serve() {
             vec![("key", "org/repo#1"), ("label", "a\u{202e}b")],
             "text-direction",
         ),
-        (vec![("key", "org/repo#1")], "name at least one label"),
+        (vec![("key", "org/repo#1")], "name a group"),
         (
             vec![("key", "org/repo#1"), ("label", "   ")],
-            "name at least one label",
+            "name a group",
         ),
         (vec![("label", "x")], "tick at least one PR"),
         (too_many_prs, "at most 50 pull requests"),
-        (too_many_labels, "at most 20 labels"),
+        (
+            vec![("key", "org/repo#1"), ("label", "a"), ("label", "b")],
+            "name one group",
+        ),
+        (
+            vec![("key", "org/repo#1"), ("label", "a"), ("label", "A")],
+            "name one group",
+        ),
     ];
     for (fields, why) in refused {
         let reply = f.post("/intake", &fields).await;
@@ -12255,9 +12255,8 @@ async fn intake_confirm_refuses_what_it_cant_trust_before_asking_serve() {
 #[tokio::test]
 async fn intake_confirm_says_what_it_did_in_a_card() {
     let f = fixture(false).await;
-    let post = |labels: &'static [&'static str]| {
-        let mut fields = vec![("key", "org/repo#1")];
-        fields.extend(labels.iter().map(|l| ("label", *l)));
+    let post = |label: &'static str| {
+        let fields = vec![("key", "org/repo#1"), ("label", label)];
         let f = &f;
         async move { f.post("/intake", &fields).await }
     };
@@ -12271,33 +12270,38 @@ async fn intake_confirm_says_what_it_did_in_a_card() {
     let mut done = intaken();
     done.outcomes = (1..=5).map(manual_held).collect();
     *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done.clone()));
-    let card = said(post(&["SANIC-3368"]).await);
+    let card = said(post("SANIC-3368").await);
     assert!(
         card.contains("Added 11 PRs to SANIC-3368 and queued 5 reviews (5 held: manual reviews)."),
         "{card}"
     );
-    let card = said(post(&["A", "B", "C"]).await);
-    assert!(
-        card.contains("Added 11 PRs to A, B and C and queued 5 reviews"),
-        "{card}"
-    );
-    let card = said(post(&["A", "B"]).await);
-    assert!(
-        card.contains("Added 11 PRs to A and B and queued"),
-        "{card}"
-    );
 
+    let from = f.new_label("sanic-speed", None);
     done.over_cap = 3;
-    done.closed = vec![5];
-    done.reopened = vec![(4, sanic_store::ClosedWhy::Done)];
+    done.closed = true;
+    done.moved = vec![
+        sanic_store::MovedPr {
+            key: repo_key("repo", 1),
+            from,
+            name: "sanic-speed".into(),
+            seq: 1,
+        },
+        sanic_store::MovedPr {
+            key: repo_key("repo", 2),
+            from,
+            name: "sanic-speed".into(),
+            seq: 2,
+        },
+    ];
+    done.finished = vec![from];
     done.held = 0;
     done.queued = 1;
     done.added = 1;
     done.outcomes = vec![];
     *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done));
-    let card = said(post(&["SANIC-3368", "Other"]).await);
+    let card = said(post("Other").await);
     assert!(
-        card.contains("Added 1 PR to SANIC-3368 and Other and queued 1 review."),
+        card.contains("Added 1 PR to Other and queued 1 review."),
         "{card}"
     );
     assert!(
@@ -12305,10 +12309,16 @@ async fn intake_confirm_says_what_it_did_in_a_card() {
         "{card}"
     );
     assert!(
+        card.contains(
+            "Moved org/repo#1, org/repo#2 from sanic-speed, which closed: every PR left in it \
+             is settled"
+        ),
+        "{card}"
+    );
+    assert!(
         card.contains("Other closed: every PR in it is merged, closed or yours"),
         "{card}"
     );
-    assert!(card.contains("Reopened SANIC-3368"), "{card}");
     // Held for `.claude` is told apart from manual reviews.
     let mut done = intaken();
     done.held = 2;
@@ -12322,7 +12332,7 @@ async fn intake_confirm_says_what_it_did_in_a_card() {
         manual_held(2),
     ];
     *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done));
-    let card = said(post(&["X"]).await);
+    let card = said(post("X").await);
     assert!(
         card.contains("(1 held: manual reviews, 1 held: touches .claude)"),
         "{card}"
@@ -12517,10 +12527,13 @@ async fn intake_preview_of_a_real_roundup_copy_prefills_its_heading() {
         .paste(ROUNDUP_SELECTED_TXT, ROUNDUP_HTML, "2026-12-09")
         .await;
     let card = card_of(&reply.body);
-    // The heading fills the box; the day is the only chip.
+    // The heading fills the box; the day is the only other suggestion.
     assert_eq!(label_prefill(card), "launch rollout", "{card}");
-    assert!(card.contains("+ Pasted Dec 9"), "{card}");
-    assert!(!card.contains("+ launch rollout"), "{card}");
+    assert!(card.contains(r#"<option value="Pasted Dec 9">"#), "{card}");
+    assert!(
+        !card.contains(r#"<option value="launch rollout">"#),
+        "{card}"
+    );
     // Eight PRs, all merged: they're labelled, and nothing is queued, which
     // is not "nothing to add".
     assert_eq!(card.matches(r#"name="key""#).count(), 8, "{card}");
@@ -12545,9 +12558,9 @@ async fn intake_preview_of_real_plain_lines_prefills_sender_and_offers_the_key()
     f.preview_answer(all_merged(&paste, |i| titles[i].to_owned()));
     let reply = f.paste(PLAIN_TXT, PLAIN_HTML, "2026-12-09").await;
     let card = card_of(&reply.body);
-    // The key is in 5 of the 11 titles, so it's only a chip.
+    // The key is in 5 of the 11 titles, so it's only a suggestion.
     assert_eq!(label_prefill(card), "Alex Doe · Dec 9", "{card}");
-    assert!(card.contains("+ ABC-100"), "{card}");
+    assert!(card.contains(r#"<option value="ABC-100">"#), "{card}");
     assert!(
         card.contains(r#"name="source" value="Alex Doe's Slack post""#),
         "{card}"
@@ -12590,14 +12603,14 @@ impl Fixture {
     /// [`Fixture::label_pr`], with nothing yet checked of its head.
     fn label_unchecked(&self, label: i64, snap: &PrSnapshot) {
         self.store()
-            .record_labelled(snap, None, "me", "default", &[], &[label])
+            .record_labelled(snap, None, "me", "default", &[], Some(label))
             .unwrap();
     }
 
     fn new_label(&self, name: &str, source: Option<&str>) -> i64 {
         let name = sanic_core::label::LabelName::parse(name).unwrap();
         self.store()
-            .create_or_reuse_label(&name, source, sanic_store::LabelKind::Review, "me")
+            .create_or_reuse_label(&name, source, sanic_store::LabelKind::Review)
             .unwrap()
             .0
     }
@@ -12703,7 +12716,7 @@ async fn group_page_shows_closed_member_tags_and_not_polled_reasons() {
         (snapshot(33, "alice", "Vanished"), ClosedAs::Gone),
     ] {
         f.store()
-            .record_labelled(&snap, Some(how), "me", "default", &[], &[label])
+            .record_labelled(&snap, Some(how), "me", "default", &[], Some(label))
             .unwrap();
     }
     // Over the cap: the group's PR is labelled, not polled.
@@ -12716,7 +12729,7 @@ async fn group_page_shows_closed_member_tags_and_not_polled_reasons() {
                 "me",
                 "default",
                 &[],
-                &[filler],
+                Some(filler),
             )
             .unwrap();
     }
@@ -12768,6 +12781,8 @@ async fn group_page_shows_closed_member_tags_and_not_polled_reasons() {
     assert!(!card.contains("Poll again first"), "{card}");
     let page = f.get(&format!("/labels/{label}")).await.body;
     assert!(!page.contains("not polled"), "{page}");
+    // Its rows are its history: no PR leaves it.
+    assert!(!page.contains("remove from group"), "{page}");
 }
 
 /// Adds to the fixture's group the cases Review all left sorts: a PR with
@@ -13016,6 +13031,17 @@ async fn remove_from_group_then_undo_restores_the_member() {
             .body
             .contains("Middle of stack")
     );
+
+    // One that joined another group since stays there, and the Undo says so.
+    let elsewhere = f.new_label("Elsewhere", None);
+    f.post(&remove, &[]).await;
+    f.store().add_member(elsewhere, &key(22), "me").unwrap();
+    let stays = f
+        .post(&format!("/labels/{label}/pr/org/repo/22/restore"), &[])
+        .await;
+    assert_eq!(stays.status, StatusCode::CONFLICT, "{}", stays.body);
+    assert!(stays.body.contains("is in Elsewhere now"), "{}", stays.body);
+    assert!(f.store().member_seq(label, &key(22)).unwrap().is_none());
 
     // Not a member: nothing to remove.
     let gone = f
@@ -13345,7 +13371,7 @@ async fn groups_strip_counts_match_the_group_page() {
         ..snapshot(31, "alice", "Approved")
     };
     f.store()
-        .record_labelled(&posted, None, "me", "default", &[], &[label])
+        .record_labelled(&posted, None, "me", "default", &[], Some(label))
         .unwrap();
     f.store()
         .record_labelled(
@@ -13354,7 +13380,7 @@ async fn groups_strip_counts_match_the_group_page() {
             "me",
             "default",
             &[],
-            &[label],
+            Some(label),
         )
         .unwrap();
     let queued = snapshot(33, "alice", "Waiting");
@@ -13464,7 +13490,7 @@ async fn groups_strip_offers_close_when_nothing_is_left_for_you() {
             "me",
             "default",
             &[],
-            &[settled],
+            Some(settled),
         )
         .unwrap();
     // An open PR of yours doesn't ask for a review.
@@ -14137,4 +14163,77 @@ async fn a_run_that_succeeds_while_the_head_loads_is_what_the_poll_finds() {
     assert!(target.contains(r#"data-path="src/lib.rs""#), "{target}");
     assert!(target.contains("println!"), "{target}");
     hold.notify_one();
+}
+
+/// A pasted PR in a group says it moves from it, unless the box names that
+/// group; a dialog opened for a group names it first and carries it.
+#[tokio::test]
+async fn intake_preview_says_which_prs_move_from_their_group() {
+    use crate::Outcome;
+    let f = fixture(false).await;
+    let speed = f.new_label("sanic-speed", None);
+    f.store().add_member(speed, &key(7), "me").unwrap();
+    let preview = || {
+        crate::Preview::new(
+            vec![
+                preview_row(
+                    "repo",
+                    7,
+                    Some("spin dash"),
+                    Outcome::WillQueue { held: None },
+                ),
+                preview_row(
+                    "repo",
+                    8,
+                    Some("ring loss"),
+                    Outcome::WillQueue { held: None },
+                ),
+            ],
+            vec![],
+        )
+    };
+    let text = "https://github.com/org/repo/pull/7\nhttps://github.com/org/repo/pull/8\n";
+    f.preview_answer(preview());
+    let card = card_of(&f.paste(text, "", "2026-12-09").await.body).to_owned();
+    assert_eq!(
+        card.matches(
+            r#"<span class="pb-moves" data-from="sanic-speed">moves from sanic-speed</span>"#
+        )
+        .count(),
+        1,
+        "{card}"
+    );
+    assert!(label_prefill(&card) != "sanic-speed", "{card}");
+
+    // Opened for the group: it's the prefill, so nothing moves.
+    let dialog = f.get(&format!("/intake?group={speed}")).await.body;
+    assert!(
+        dialog.contains(&format!(
+            r#"<input type="hidden" name="group" value="{speed}">"#
+        )),
+        "{dialog}"
+    );
+    f.preview_answer(preview());
+    let group = speed.to_string();
+    let reply = f
+        .post(
+            "/intake/preview",
+            &[
+                ("text", text),
+                ("html", ""),
+                ("day", "2026-12-09"),
+                ("group", &group),
+            ],
+        )
+        .await;
+    let card = card_of(&reply.body);
+    assert_eq!(label_prefill(card), "sanic-speed", "{card}");
+    assert!(
+        card.contains(r#"<span class="pb-moves" data-from="sanic-speed" hidden>"#),
+        "{card}"
+    );
+    // A group closed since is no preset.
+    f.store().close_label(speed).unwrap();
+    let dialog = f.get(&format!("/intake?group={speed}")).await.body;
+    assert!(!dialog.contains(r#"name="group""#), "{dialog}");
 }

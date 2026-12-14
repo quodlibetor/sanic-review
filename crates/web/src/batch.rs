@@ -5,7 +5,7 @@
 use std::{fmt, time::Duration};
 
 use sanic_core::{pr::PrKey, stack::StackPlace};
-use sanic_store::{ClosedWhy, LabelId, LabelKind};
+use sanic_store::{AddUndo, LabelId, LabelKind, MovedPr};
 
 /// The most PRs one preview or intake takes. Past it the call is refused,
 /// not cut short.
@@ -14,9 +14,6 @@ pub const MAX_INTAKE_PRS: usize = 50;
 /// How long a pasted batch waits for its GitHub reads: the dashboard gives
 /// up on a preview or an Add after this, and the page after it and a margin.
 pub const INTAKE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
-
-/// The most labels one intake takes.
-pub const MAX_INTAKE_LABELS: usize = 20;
 
 /// Why a review that will be queued is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +25,8 @@ pub enum Held {
 }
 
 /// What a paste does to one PR. The variants are the rows of the preview
-/// table, in the order they're tested: the first that matches wins.
+/// table, in the order they're tested: the first that matches wins. A PR
+/// labelled leaves the label it was in, if another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Gone, or not visible with your token. Not labelled.
@@ -180,9 +178,8 @@ pub enum Previewed {
 /// What adding a batch did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Intaken {
-    /// The labels the PRs went into, in the order asked for. The first is
-    /// where the browser lands.
-    pub labels: Vec<LabelId>,
+    /// The label the PRs went into.
+    pub label: LabelId,
     /// One per PR, in paste order and deduplicated.
     pub outcomes: Vec<(PrKey, Outcome)>,
     /// How many PRs were labelled.
@@ -193,23 +190,37 @@ pub struct Intaken {
     pub held: u32,
     /// How many PRs are labelled but not label-pinned for the cap.
     pub over_cap: u32,
-    /// The labels the batch left closed, because every member was settled.
-    pub closed: Vec<LabelId>,
-    /// The closed labels that adding the batch opened again, with why each
-    /// had closed.
-    pub reopened: Vec<(LabelId, ClosedWhy)>,
-    /// The labels the batch created.
-    pub created: Vec<LabelId>,
-    /// The memberships the batch made: each label with a PR that wasn't in
-    /// it before, in paste order.
-    pub joined: Vec<(LabelId, PrKey)>,
+    /// The batch left the label closed, because every member was settled.
+    pub closed: bool,
+    /// The batch created the label.
+    pub created: bool,
+    /// The memberships the batch made: each PR that wasn't in the label
+    /// before, in paste order.
+    pub joined: Vec<PrKey>,
+    /// Those of them that left another label, which a PR can be in only
+    /// one of.
+    pub moved: Vec<MovedPr>,
+    /// The labels those moves left with only settled members, or none, so
+    /// they closed.
+    pub finished: Vec<LabelId>,
+}
+
+impl Intaken {
+    /// What the batch changed beyond the label's new memberships, for its
+    /// Undo.
+    #[must_use]
+    pub fn undo(&self) -> AddUndo {
+        AddUndo {
+            moved: self.moved.clone(),
+            finished: self.finished.clone(),
+            closed: self.closed,
+        }
+    }
 }
 
 /// Why an intake wasn't attempted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntakeRefusal {
-    NoLabels,
-    TooManyLabels,
     NoPrs,
     TooManyPrs,
 }
@@ -217,8 +228,6 @@ pub enum IntakeRefusal {
 impl fmt::Display for IntakeRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoLabels => f.write_str("name at least one label"),
-            Self::TooManyLabels => write!(f, "at most {MAX_INTAKE_LABELS} labels at once"),
             Self::NoPrs => f.write_str("no pull requests to add"),
             Self::TooManyPrs => write!(f, "at most {MAX_INTAKE_PRS} pull requests at once"),
         }

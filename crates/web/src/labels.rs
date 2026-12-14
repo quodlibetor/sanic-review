@@ -4,7 +4,7 @@
 //! in place of Review all left. Everything here writes only the store, or
 //! asks `serve` to queue or start a local run; it never reaches GitHub.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use axum::{
     Form, Router,
@@ -22,7 +22,7 @@ use sanic_core::{
 };
 use sanic_store::{
     ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
-    MemberRow, MineState, Progress, Removal, Renamed, mine_state, progress,
+    MemberRow, MineState, Progress, Removal, Renamed, Restored, mine_state, progress,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -102,8 +102,6 @@ pub(crate) struct Group {
     /// In paste order.
     pub(crate) members: Vec<MemberRow>,
     overview: Overview,
-    /// The names of the other labels each member is in.
-    others: HashMap<PrKey, Vec<String>>,
     /// The members the poller polls, by a pin or because the lists have
     /// them: none while the group is closed, which pins nothing.
     polled: HashSet<PrKey>,
@@ -111,15 +109,14 @@ pub(crate) struct Group {
 
 impl Group {
     pub(crate) fn load(app: &App, id: LabelId) -> Result<Self, Error> {
-        let (label, members, others) = {
+        let (label, members) = {
             let store = app.store();
             let label = store
                 .label(id)
                 .map_err(Error::internal)?
                 .ok_or_else(|| Error::NotFound(format!("there's no group {id}")))?;
             let members = store.label_members(id, &app.me).map_err(Error::internal)?;
-            let others = store.other_labels(id).map_err(Error::internal)?;
-            (label, members, others)
+            (label, members)
         };
         let overview = Overview::load_label(app, &members).map_err(Error::internal)?;
         let since = since(app);
@@ -140,7 +137,6 @@ impl Group {
             label,
             members,
             overview,
-            others,
             polled,
         })
     }
@@ -811,7 +807,6 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
         (None, Member::Mine(pr)) => my_cells(app, pr, overview),
     };
     let polled = !group.not_polled(member);
-    let others = group.others.get(key).map_or(&[][..], Vec::as_slice);
     let action = |what: &str| {
         format!(
             "{}/pr/{}/{}/{}/{what}",
@@ -829,9 +824,6 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
             (cells)
             span.g {
                 @if let Some(base) = &base { span.dim { (base) } }
-                @if !others.is_empty() {
-                    span.dim { " also in " (others.join(", ")) }
-                }
                 @if !polled {
                     span.notpolled {
                         " not polled: "
@@ -852,9 +844,12 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
                 @if member.closed_as.is_none() {
                     (archive_form_in_group(app, key, member.archived, id))
                 }
-                form method="post" action=(action("remove")) data-in-place {
-                    (csrf_field(app))
-                    button.linkbtn type="submit" { "remove from group" }
+                // A closed group's rows are its history: nothing leaves it.
+                @if group.label.is_open() {
+                    form method="post" action=(action("remove")) data-in-place {
+                        (csrf_field(app))
+                        button.linkbtn type="submit" { "remove from group" }
+                    }
                 }
                 @if !polled {
                     form method="post" action=(action("poll-again")) data-in-place {
@@ -1339,7 +1334,8 @@ fn close_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error> {
                 @if delete {
                     " The PRs themselves stay tracked, and nothing is changed on GitHub."
                 } @else {
-                    " The group keeps its PRs and can be reopened."
+                    " Its PRs leave it and stay tracked. It can be reopened, taking back \
+                     those that haven't joined another group since."
                 }
             }
         },
@@ -1377,7 +1373,10 @@ pub async fn reopen(State(app): State<Shared>, Path(id): Path<LabelId>) -> Resul
     let pins = app
         .store()
         .reopen_label(id, &app.me)
-        .map_err(Error::internal)?;
+        .map_err(Error::internal)?
+        .ok_or_else(|| {
+            Error::Refused("another open group has its name now: rename one first".into())
+        })?;
     info!(
         group = id,
         pinned = pins.pinned,
@@ -1446,11 +1445,26 @@ pub(crate) fn put_back(
         .store()
         .restore_member(id, key, seq, closed, &app.me)
         .map_err(Error::pr(key))?;
-    if restored.is_none() {
-        return Err(Error::NotFound(format!(
-            "group {id} or {} is gone",
-            key.url()
-        )));
+    match restored {
+        Some(Restored::Back(_)) => {}
+        None => {
+            return Err(Error::NotFound(format!(
+                "group {id} or {} is gone",
+                key.url()
+            )));
+        }
+        Some(Restored::Elsewhere(name)) => {
+            return Err(Error::Refused(format!(
+                "{} is in {name} now, so it stays there",
+                key.url()
+            )));
+        }
+        Some(Restored::Shut) => {
+            return Err(Error::Refused(format!(
+                "{} can't go back: group {id} isn't open",
+                key.url()
+            )));
+        }
     }
     info!(url = %key.url(), group = id, "put back in a group from the dashboard");
     Ok(())

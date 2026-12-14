@@ -91,7 +91,7 @@ fn groups(store: &mut Store, s: &mut Seeded) -> Result<()> {
 /// A new label made `hours` ago, from `source`.
 fn label(store: &mut Store, s: &mut Seeded, name: &str, source: &str, hours: f64) -> Result<i64> {
     let name = LabelName::parse(name).map_err(|err| eyre!("{err}"))?;
-    let (id, _) = store.create_or_reuse_label(&name, Some(source), LabelKind::Review, ME)?;
+    let (id, _) = store.create_or_reuse_label(&name, Some(source), LabelKind::Review)?;
     s.pins.label(id, hours);
     Ok(id)
 }
@@ -100,7 +100,7 @@ fn label(store: &mut Store, s: &mut Seeded, name: &str, source: &str, hours: f64
 /// one merged since.
 fn go_faster(store: &mut Store, s: &mut Seeded) -> Result<()> {
     let name = LabelName::parse("go faster").map_err(|err| eyre!("{err}"))?;
-    let (id, _) = store.create_or_reuse_label(&name, None, LabelKind::Mine, ME)?;
+    let (id, _) = store.create_or_reuse_label(&name, None, LabelKind::Mine)?;
     s.pins.label(id, 2.0);
     for (repo, number) in [
         ("sanic-review", 271),
@@ -135,7 +135,7 @@ fn add(
     label: i64,
     hours: u32,
 ) -> Result<()> {
-    store.record_labelled(pr, closed, ME, profile, &[], &[label])?;
+    store.record_labelled(pr, closed, ME, profile, &[], Some(label))?;
     s.pins.head(&pr.key, &pr.head_sha, hours);
     store.record_check(&pr.key, &pr.base_sha, &pr.head_sha, Ok(&[]))?;
     Ok(())

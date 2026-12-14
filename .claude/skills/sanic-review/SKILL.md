@@ -14,17 +14,19 @@ doesn't need to be asked first.
 
 ```sh
 sanic-review labels list                     # every open group and its pull requests
-sanic-review labels add <PR> "<group>"       # add a pull request and its stack
+sanic-review labels add <PR> "<group>"       # add a pull request and its stack, moving them
 sanic-review labels remove <PR> "<group>"    # take one pull request out of a group
 sanic-review labels rename "<old>" "<new>"   # rename a group, or merge it into another
 sanic-review labels close "<group>"          # close a group whose work is done
-sanic-review labels reopen "<group>"
+sanic-review labels reopen "<group>"         # open a closed group again
 ```
 
 `groups` is another name for `labels`. `<PR>` is a GitHub URL or
 `owner/repo#123`. `add` also adds the rest of the pull request's GitHub
 stack that sanic-review tracks, so adding one pull request of a stack is
-enough. A pull request can be in several groups.
+enough. A pull request is in one group at most: `add` of one that is in
+another group moves it, with its stack, out of that group. Closing a group
+lets its pull requests go, and its name is then free for a new group.
 
 A group holds one kind of pull request: the user's own, or other people's
 that the user reviews. It takes its kind from the first pull request added
@@ -70,9 +72,10 @@ other, or that together finish one goal.
   logging and metrics changes that alerting doesn't use, propose to the
   user splitting it into narrower groups ("alerting" for the work that
   builds towards alerts, "observability" for the rest), with `labels
-  remove` and `labels add` for the pull requests that move. Ask before
-  moving pull requests that are already in a group; adding ones that
-  aren't in any needs no asking.
+  add` for the pull requests that move, since `add` moves them. Ask
+  before moving pull requests that are already in a group, which `add`
+  does to any pull request in another group; adding ones that aren't in
+  any needs no asking.
 - When a new pull request continues work that has a group, add it to that
   group. When it starts a new effort, start a new group, and say so in
   your reply so the user can rename or merge it.

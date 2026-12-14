@@ -5118,11 +5118,11 @@ main:has(> .cf[data-intake]) {
 
 .pb-row {
   display: grid;
-  grid-template-columns: 1.5rem auto 1fr;
+  grid-template-columns: 1.5rem auto auto 1fr;
   grid-template-areas:
-    "pick tag more"
-    ".    t   t"
-    ".    m   m";
+    "pick tag more moves"
+    ".    t   t    t"
+    ".    m   m    m";
   column-gap: var(--space-8);
   align-items: baseline;
   padding: var(--space-6) 0;
@@ -5147,6 +5147,16 @@ main:has(> .cf[data-intake]) {
   font-size: var(--text-md);
 }
 
+.pb-moves {
+  grid-area: moves;
+  color: var(--held);
+  font-size: var(--text-md);
+}
+
+.pb-moves[hidden] {
+  display: none;
+}
+
 .pb-t {
   grid-area: t;
   font-weight: 600;
@@ -5167,8 +5177,7 @@ main:has(> .cf[data-intake]) {
   margin-top: var(--space-11);
 }
 
-.pb-labels > input[type="text"],
-.pb-field {
+.pb-labels > input[type="text"] {
   width: 100%;
   box-sizing: border-box;
   font: inherit;
@@ -5178,41 +5187,6 @@ main:has(> .cf[data-intake]) {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
   padding: var(--space-5);
-}
-
-.pb-field {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-5);
-  align-items: center;
-}
-
-.pb-field:focus-within {
-  border-color: var(--accent);
-}
-
-.pb-field input[type="text"] {
-  flex: 1 1 10rem;
-  min-width: 8rem;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-
-.pb-chiplist {
-  display: contents;
-}
-
-.pb-tagchip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  padding: 0 var(--space-6);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--raise);
 }
 
 .pb-x {
@@ -5226,28 +5200,6 @@ main:has(> .cf[data-intake]) {
 
 .pb-x:hover {
   color: var(--fg);
-}
-
-.pb-chips {
-  margin: var(--space-7) 0 0;
-  font-size: var(--text-md);
-}
-
-.pb-chip {
-  display: inline-block;
-  margin-right: var(--space-8);
-  padding: 0 var(--space-6);
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-
-.pb-chip[hidden] {
-  display: none;
-}
-
-.js .pb-chip input {
-  display: none;
 }
 
 .pb-menu {

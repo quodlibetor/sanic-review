@@ -48,7 +48,7 @@ impl Fixture {
     /// created if `created`.
     fn intake_joins(&self, label: i64, keys: &[PrKey], created: bool) {
         let done = crate::Intaken {
-            labels: vec![label],
+            label,
             outcomes: keys
                 .iter()
                 .map(|k| {
@@ -64,10 +64,11 @@ impl Fixture {
             queued: u32::try_from(keys.len()).unwrap(),
             held: u32::try_from(keys.len()).unwrap(),
             over_cap: 1,
-            closed: vec![],
-            reopened: vec![],
-            created: if created { vec![label] } else { vec![] },
-            joined: keys.iter().map(|k| (label, k.clone())).collect(),
+            closed: false,
+            created,
+            joined: keys.to_vec(),
+            moved: vec![],
+            finished: vec![],
         };
         *self.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done));
     }
@@ -85,9 +86,9 @@ async fn index_rows_show_their_open_groups_and_a_plus_group_box() {
     let f = fixture(false).await;
     let open = f.new_label("sanic-speed", None);
     let shut = f.new_label("gotta-go-fast", None);
-    f.store().add_member(open, &key(7), "me").unwrap();
     f.store().add_member(shut, &key(7), "me").unwrap();
     f.store().close_label(shut).unwrap();
+    f.store().add_member(open, &key(7), "me").unwrap();
 
     let page = f.get("/").await.body;
     let row = &page[position(&page, r#"data-key="org/repo#7""#)..];
@@ -120,7 +121,7 @@ async fn index_rows_show_their_open_groups_and_a_plus_group_box() {
     let rings = sanic_core::label::LabelName::parse("rings").unwrap();
     let mine = f
         .store()
-        .create_or_reuse_label(&rings, None, sanic_store::LabelKind::Mine, "me")
+        .create_or_reuse_label(&rings, None, sanic_store::LabelKind::Mine)
         .unwrap()
         .0;
     f.store().add_member(mine, &key(9), "me").unwrap();
@@ -184,9 +185,9 @@ async fn plus_group_adds_the_pr_and_its_stack_through_intake_with_an_undo() {
     assert_eq!(added.status, StatusCode::SEE_OTHER, "{}", added.body);
     let intakes = f.serve.intakes.lock().unwrap().clone();
     assert_eq!(intakes.len(), 1);
-    let (keys, names, source) = &intakes[0];
+    let (keys, name, source) = &intakes[0];
     assert_eq!(keys, &[key(32), key(31)]);
-    assert_eq!(names[0].as_str(), "sanic-speed");
+    assert_eq!(name.as_str(), "sanic-speed");
     assert_eq!(*source, None);
     // Nothing is started or tracked by URL on this path.
     assert!(f.serve.started.lock().unwrap().is_empty());
@@ -354,7 +355,7 @@ async fn plus_group_refuses_a_pr_of_the_other_kind_with_a_note() {
 
     let name = sanic_core::label::LabelName::parse("rings").unwrap();
     f.store()
-        .create_or_reuse_label(&name, None, sanic_store::LabelKind::Mine, "me")
+        .create_or_reuse_label(&name, None, sanic_store::LabelKind::Mine)
         .unwrap();
     let refused = f
         .post(
@@ -432,43 +433,109 @@ async fn plus_group_adds_your_own_pr_and_your_stack_without_intake() {
     assert!(f.serve.intakes.lock().unwrap().is_empty());
 }
 
-/// A closed group of your PRs of that name is reopened by the add, and its
-/// Undo closes it again as it was.
+/// "+ group" on your PR in a group of yours moves it, and its stack, to
+/// the group named, and Undo puts them back where they were. A closed
+/// group's name makes a fresh group.
 #[tokio::test]
-async fn plus_group_reopens_a_closed_group_of_yours_and_undo_closes_it() {
+async fn plus_group_moves_your_pr_and_undo_puts_it_back() {
     let f = fixture(false).await;
     f.stack_of_three();
-    let name = sanic_core::label::LabelName::parse("rings").unwrap();
-    let label = f
-        .store()
-        .create_or_reuse_label(&name, None, sanic_store::LabelKind::Mine, "me")
-        .unwrap()
-        .0;
-    f.store().add_member(label, &key(9), "me").unwrap();
-    f.store().close_label(label).unwrap();
-    let added = f.post("/pr/org/repo/34/groups", &[("name", "rings")]).await;
-    assert!(f.store().label(label).unwrap().unwrap().is_open());
-    let page = f.get(location(&added)).await.body;
+    f.post("/pr/org/repo/34/groups", &[("name", "rings")]).await;
+    let rings = sanic_core::label::LabelName::parse("rings").unwrap();
+    let rings = f.store().label_named(&rings).unwrap().unwrap().id;
+    assert_eq!(f.store().member_seq(rings, &key(35)).unwrap(), Some(2));
+
+    let moved = f
+        .post("/pr/org/repo/34/groups", &[("name", "emeralds")])
+        .await;
+    let emeralds = sanic_core::label::LabelName::parse("emeralds").unwrap();
+    let emeralds = f.store().label_named(&emeralds).unwrap().unwrap().id;
+    assert_eq!(
+        f.store().membership(&key(35)).unwrap().map(|m| m.label),
+        Some(emeralds)
+    );
+    let page = f.get(location(&moved)).await.body;
     let note = note_of(&page).unwrap();
     assert!(
-        note.contains("Added org/repo#34 and its stack (org/repo#35) to rings."),
+        note.contains("Moved org/repo#34, org/repo#35 from rings"),
         "{note}"
     );
-    assert!(note.contains("Reopened rings"), "{note}");
     let start = note.find("/groups/undo/").unwrap();
     let undo_uri = note[start..start + note[start..].find('"').unwrap()].to_owned();
     let undone = f.post(&undo_uri, &[]).await;
     assert_eq!(undone.status, StatusCode::SEE_OTHER, "{}", undone.body);
-    let shut = f.store().label(label).unwrap().unwrap();
-    assert!(!shut.is_open());
-    assert_eq!(shut.closed_why, Some(sanic_store::ClosedWhy::You));
-    assert!(f.store().member_seq(label, &key(34)).unwrap().is_none());
-    assert_eq!(f.store().member_seq(label, &key(9)).unwrap(), Some(1));
+    // Back in rings at their places, and emeralds, made by the add, is gone.
+    assert_eq!(f.store().member_seq(rings, &key(34)).unwrap(), Some(1));
+    assert_eq!(f.store().member_seq(rings, &key(35)).unwrap(), Some(2));
+    assert!(f.store().label(emeralds).unwrap().is_none());
     let page = f.get(location(&undone)).await.body;
-    assert!(
-        note_of(&page).unwrap().contains("Closed it again."),
-        "{page}"
+    let note = note_of(&page).unwrap();
+    assert!(note.contains("Put org/repo#34"), "{note}");
+
+    // One that joined another group since stays there, and the note says
+    // so rather than that it went back.
+    let moved = f
+        .post("/pr/org/repo/34/groups", &[("name", "emeralds")])
+        .await;
+    let page = f.get(location(&moved)).await.body;
+    let note = note_of(&page).unwrap();
+    let start = note.find("/groups/undo/").unwrap();
+    let undo_uri = note[start..start + note[start..].find('"').unwrap()].to_owned();
+    let since = sanic_core::label::LabelName::parse("chaos").unwrap();
+    let (since, _) = f
+        .store()
+        .create_or_reuse_label(&since, None, sanic_store::LabelKind::Mine)
+        .unwrap();
+    f.store().add_member(since, &key(34), "me").unwrap();
+    let undone = f.post(&undo_uri, &[]).await;
+    assert_eq!(undone.status, StatusCode::SEE_OTHER, "{}", undone.body);
+    assert_eq!(
+        f.store().membership(&key(34)).unwrap().map(|m| m.label),
+        Some(since)
     );
+    assert_eq!(f.store().member_seq(rings, &key(35)).unwrap(), Some(2));
+    let page = f.get(location(&undone)).await.body;
+    let note = note_of(&page).unwrap();
+    assert!(
+        note.contains("Put org/repo#35 back where it was."),
+        "{note}"
+    );
+    assert!(note.contains("Didn't put org/repo#34 back"), "{note}");
+
+    // With the group the add made gone, the moved PRs still go back.
+    let moved = f
+        .post("/pr/org/repo/35/groups", &[("name", "emeralds")])
+        .await;
+    let page = f.get(location(&moved)).await.body;
+    let note = note_of(&page).unwrap();
+    let start = note.find("/groups/undo/").unwrap();
+    let undo_uri = note[start..start + note[start..].find('"').unwrap()].to_owned();
+    let emeralds = sanic_core::label::LabelName::parse("emeralds").unwrap();
+    let emeralds = f.store().label_named(&emeralds).unwrap().unwrap().id;
+    assert!(f.store().delete_label(emeralds).unwrap());
+    let undone = f.post(&undo_uri, &[]).await;
+    assert_eq!(undone.status, StatusCode::SEE_OTHER, "{}", undone.body);
+    assert_eq!(f.store().member_seq(rings, &key(35)).unwrap(), Some(2));
+    let page = f.get(location(&undone)).await.body;
+    let note = note_of(&page).unwrap();
+    // Its stack moved with it: org/repo#34 goes back to chaos.
+    assert!(
+        note.contains("is gone. Put org/repo#35, org/repo#34 back"),
+        "{note}"
+    );
+    assert_eq!(
+        f.store().membership(&key(34)).unwrap().map(|m| m.label),
+        Some(since)
+    );
+    f.store().add_member(rings, &key(34), "me").unwrap();
+
+    // Closed, the name is free: the add makes a new group.
+    f.store().close_label(rings).unwrap();
+    f.post("/pr/org/repo/34/groups", &[("name", "RINGS")]).await;
+    let now = f.store().membership(&key(34)).unwrap().unwrap();
+    assert_ne!(now.label, rings);
+    assert_eq!(now.name, "RINGS");
+    assert!(f.serve.intakes.lock().unwrap().is_empty());
 }
 
 /// A chip's × on your own PR's row takes it out of the group of your PRs,

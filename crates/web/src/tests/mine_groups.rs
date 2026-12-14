@@ -23,7 +23,7 @@ impl Fixture {
         let name = sanic_core::label::LabelName::parse("spin dash").unwrap();
         let label = self
             .store()
-            .create_or_reuse_label(&name, None, LabelKind::Mine, "me")
+            .create_or_reuse_label(&name, None, LabelKind::Mine)
             .unwrap()
             .0;
         let changes = PrSnapshot {
@@ -41,7 +41,7 @@ impl Fixture {
         let open = [yours(1, "Spin dash, part 1"), changes, approved, draft];
         for snap in &open {
             self.store()
-                .record_labelled(snap, None, "me", "default", &[], &[label])
+                .record_labelled(snap, None, "me", "default", &[], Some(label))
                 .unwrap();
         }
         for (snap, how) in [
@@ -49,7 +49,7 @@ impl Fixture {
             (yours(6, "Chili dogs"), ClosedAs::Closed),
         ] {
             self.store()
-                .record_labelled(&snap, Some(how), "me", "default", &[], &[label])
+                .record_labelled(&snap, Some(how), "me", "default", &[], Some(label))
                 .unwrap();
         }
         label
@@ -185,7 +185,7 @@ async fn a_member_over_the_cap_of_your_groups_names_that_cap() {
     let name = sanic_core::label::LabelName::parse("filler").unwrap();
     let filler = f
         .store()
-        .create_or_reuse_label(&name, None, LabelKind::Mine, "me")
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
         .unwrap()
         .0;
     {
@@ -199,7 +199,7 @@ async fn a_member_over_the_cap_of_your_groups_names_that_cap() {
                     "me",
                     "default",
                     &[],
-                    &[filler],
+                    Some(filler),
                 )
                 .unwrap();
         }
