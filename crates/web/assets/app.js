@@ -2030,7 +2030,9 @@
 
   // The PR page's view of its drafts, remembered for this browser: a
   // page asked for without one shows the one you last picked, and the
-  // URL says which, so a link to it shows the same.
+  // URL says which, so a link to it shows the same. Only a page with
+  // drafts, whose tabs carry data-remember, follows or sets it: any
+  // other opens on its status panel, where a review is started.
   const VIEW_KEY = "sanic-review.view";
   function remembered(key) {
     try {
@@ -2297,11 +2299,13 @@
   function goRemembered() {
     const params = new URLSearchParams(window.location.search);
     const want = new URLSearchParams(params);
-    if (!params.has("view") && remembered(VIEW_KEY) === "files") want.set("view", "files");
+    // Only a page with drafts in both views has a view to pick; any page
+    // with the files view takes its layout.
+    const picks = document.querySelector("#views[data-remember]");
+    if (picks && !params.has("view") && remembered(VIEW_KEY) === "files") want.set("view", "files");
     if (want.get("view") === "files" && !params.has("layout") && remembered(LAYOUT_KEY) === "split") {
       want.set("layout", "split");
     }
-    // Only a page with both views has a view to pick.
     if (document.getElementById("views") && want.toString() !== params.toString()) {
       window.location.replace(window.location.pathname + "?" + want.toString() + window.location.hash);
     }
@@ -2309,7 +2313,7 @@
   if (page === "pr") {
     goRemembered();
     document.addEventListener("click", function (e) {
-      const tab = e.target.closest("#views a[data-view]");
+      const tab = e.target.closest("#views[data-remember] a[data-view]");
       if (tab) remember(VIEW_KEY, tab.dataset.view);
       const layout = e.target.closest("#layouts a[data-layout]");
       if (layout) remember(LAYOUT_KEY, layout.dataset.layout);

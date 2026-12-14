@@ -40,6 +40,9 @@ pub enum HeadDiff {
     Loading,
     /// Reading it, or the fetch, failed, with why.
     Failed(String),
+    /// The mirror lacks the head or the base, and no fetch was started:
+    /// the page isn't on Files changed.
+    Unfetched,
 }
 
 /// A fetch into a mirror for a head's diff, by repo and head.
@@ -146,8 +149,9 @@ pub fn prune(data_dir: &Path, key: &PrKey) -> Result<()> {
 }
 
 /// `key`'s diff at `head` on `base`: kept, or read from the mirror and
-/// kept, or else on its way, with a fetch started unless one is already.
-pub async fn load(app: &Shared, key: &PrKey, base: &str, head: &str) -> HeadDiff {
+/// kept, or else, if `fetch`, on its way, with a fetch started unless one
+/// is already; without `fetch`, [`HeadDiff::Unfetched`].
+pub async fn load(app: &Shared, key: &PrKey, base: &str, head: &str, fetch: bool) -> HeadDiff {
     if let Some(diff) = cached(&app.data_dir, key, base, head) {
         return HeadDiff::Ready(diff);
     }
@@ -168,7 +172,8 @@ pub async fn load(app: &Shared, key: &PrKey, base: &str, head: &str) -> HeadDiff
             }
             HeadDiff::Ready(DiffIndex::parse(&text))
         }
-        Ok(None) => fetch(app, key, base, head),
+        Ok(None) if fetch => start_fetch(app, key, base, head),
+        Ok(None) => HeadDiff::Unfetched,
         Err(err) => {
             warn!(url = %key.url(), "reading the PR's diff from the mirror failed: {err:?}");
             HeadDiff::Failed(format!("{err:#}"))
@@ -178,7 +183,7 @@ pub async fn load(app: &Shared, key: &PrKey, base: &str, head: &str) -> HeadDiff
 
 /// Starts fetching `key`'s `head` and `base` into the mirror, unless a
 /// fetch of that head is on its way or failed lately.
-fn fetch(app: &Shared, key: &PrKey, base: &str, head: &str) -> HeadDiff {
+fn start_fetch(app: &Shared, key: &PrKey, base: &str, head: &str) -> HeadDiff {
     let id = (key.repo.clone(), head.to_owned());
     {
         let mut fetches = app.fetches();

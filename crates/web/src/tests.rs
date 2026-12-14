@@ -13818,6 +13818,83 @@ async fn a_head_the_mirror_lacks_is_fetched_once_while_the_page_polls() {
     assert_eq!(f.mirror.fetched.lock().unwrap().len(), 1);
 }
 
+/// The opening tag of a PR page's tabs.
+fn tabs_tag(page: &str) -> &str {
+    let start = page.find(r#"<nav class="views""#).expect(page);
+    &page[start..=start + page[start..].find('>').unwrap()]
+}
+
+#[tokio::test]
+async fn only_a_page_with_drafts_follows_the_remembered_view() {
+    let f = fixture(false).await;
+    // A succeeded run's page: the script opens it on the view last picked.
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(tabs_tag(&page).contains("data-remember"), "{page}");
+
+    // A queued run's: its tabs, but the script leaves it on its status.
+    push_pr7(&f, "newer");
+    queue_pr7(&f, "newer");
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(!tabs_tag(&page).contains("data-remember"), "{page}");
+    assert!(main_column(&page).contains("runpending"), "{page}");
+
+    // No run, with the head's diff in the mirror: the same, and the tab
+    // counts its files.
+    f.mirror
+        .diffs
+        .lock()
+        .unwrap()
+        .insert("head10".into(), DIFF.into());
+    let page = f.get("/pr/org/repo/10").await.body;
+    assert!(!tabs_tag(&page).contains("data-remember"), "{page}");
+    assert!(
+        page.contains(r#"Files changed <span class="cnt">1</span>"#),
+        "{page}"
+    );
+    assert!(main_column(&page).contains("No reviews yet."), "{page}");
+}
+
+#[tokio::test]
+async fn a_held_pages_status_neither_fetches_its_head_nor_polls() {
+    let f = fixture(true).await;
+    claude_hold(&f, 1);
+    f.mirror
+        .remote
+        .lock()
+        .unwrap()
+        .insert("head8".into(), DIFF.into());
+    let page = f.get("/pr/org/repo/8").await.body;
+    assert!(
+        page.contains("Held: this PR changes <code>.claude</code>"),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"href="/pr/org/repo/8/review-now" data-dialog>Re-run"#),
+        "{page}"
+    );
+    // Files changed is a click away, uncounted, and the status is shown.
+    assert!(!tabs_tag(&page).contains("data-remember"), "{page}");
+    assert!(
+        page.contains(r#"aria-selected="false">Files changed</a>"#),
+        "{page}"
+    );
+    assert!(page.contains(r#"<div class="prmain">"#), "{page}");
+    assert!(!page.contains("hx-trigger=\"every"), "{page}");
+    assert!(!page.contains("Loading the PR's diff"), "{page}");
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert!(f.mirror.fetched.lock().unwrap().is_empty());
+    assert!(f.dashboard.app.fetches.lock().unwrap().is_empty());
+    assert!(f.serve.started.lock().unwrap().is_empty());
+
+    // Clicked, Files changed fetches the head and polls until it lands.
+    let files = f.get("/pr/org/repo/8?view=files").await.body;
+    assert!(files.contains(r#"hx-trigger="every 3s""#), "{files}");
+    until(|| f.mirror.fetched.lock().unwrap().len() == 1).await;
+    assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_failed_fetch_says_why_and_isnt_retried_at_once() {
     let f = fixture(false).await;

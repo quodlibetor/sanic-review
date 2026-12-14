@@ -69,9 +69,11 @@ pub async fn page(
             .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?;
     let diff = shown.as_ref().and_then(|run| read_diff(&app, run.id));
     let succeeded = shown.as_ref().filter(|run| run.status == "succeeded");
+    // Only Files changed fetches a head the mirror lacks.
+    let on_files = View::parse(query.view.as_deref()) == View::Files;
     let (other, at_head) = match succeeded {
         Some(_) => (None, None),
-        None => unfinished_diff(&app, &pr, shown.as_ref(), &runs).await?,
+        None => unfinished_diff(&app, &pr, shown.as_ref(), &runs, on_files).await?,
     };
     let chat = chat::section(&app, &key, shown.as_ref().map(|run| run.id));
     let revisable = revisable(&app, &key, succeeded)?;
@@ -699,10 +701,15 @@ impl Views {
     }
 
     /// The two views, as tabs, with how many drafts the run has, if it
-    /// has finished, and how many files the diff.
+    /// has finished, and how many files the diff. Only a succeeded run's
+    /// page has drafts to show, so only its tabs (`drafts` given) carry
+    /// `data-remember`: the script opens such a page, asked for without a
+    /// view, on the one this browser last picked, and remembers a pick
+    /// made there. Any other page opens on Review, its status panel,
+    /// where a held or queued review is started.
     fn tabs(&self, key: &PrKey, drafts: Option<usize>, files: Option<usize>) -> Markup {
         html! {
-            nav.views #views role="tablist" {
+            nav.views #views role="tablist" data-remember[drafts.is_some()] {
                 @for (view, label, n) in [
                     (View::Drafts, "Review", drafts),
                     (View::Files, "Files changed", files),
@@ -824,12 +831,14 @@ fn latest_succeeded(runs: &[ReviewRun]) -> Option<&ReviewRun> {
 
 /// What the Files changed tab shows while the shown run hasn't succeeded:
 /// a run's diff (see [`OtherDiff`]), or else, when no run has one, the
-/// PR's diff at its head, read from the mirror.
+/// PR's diff at its head, read from the mirror. Only `fetch`, for a page
+/// on Files changed, fetches a head the mirror lacks.
 async fn unfinished_diff(
     app: &Shared,
     pr: &PrPage,
     shown: Option<&ReviewRun>,
     runs: &[ReviewRun],
+    fetch: bool,
 ) -> Result<(Option<OtherDiff>, Option<HeadDiff>), Error> {
     let key = &pr.key;
     if let Some(other) = OtherDiff::load(app, key, shown, runs).map_err(Error::pr(key))? {
@@ -840,7 +849,7 @@ async fn unfinished_diff(
     }
     Ok((
         None,
-        Some(head_diff::load(app, key, &pr.base_sha, &pr.head_sha).await),
+        Some(head_diff::load(app, key, &pr.base_sha, &pr.head_sha, fetch).await),
     ))
 }
 
@@ -850,7 +859,8 @@ async fn unfinished_diff(
 /// the diff is there.
 fn head_files(u: &Unfinished<'_>, at_head: &HeadDiff, files: Option<usize>) -> Markup {
     let (key, head) = (&u.pr.key, u.pr.head_sha.as_str());
-    let loading = matches!(at_head, HeadDiff::Loading);
+    // Unfetched only off Files changed; were it here, the reread fetches.
+    let loading = matches!(at_head, HeadDiff::Loading | HeadDiff::Unfetched);
     let poll = u.views.href(key, View::Files);
     html! {
         div #prdiff hx-get=[loading.then_some(&poll)] hx-trigger=[loading.then_some("every 3s")]
@@ -872,7 +882,7 @@ fn head_files(u: &Unfinished<'_>, at_head: &HeadDiff, files: Option<usize>) -> M
                         revise: &Revise::default(),
                     }))
                 }
-                HeadDiff::Loading => {
+                HeadDiff::Loading | HeadDiff::Unfetched => {
                     section #drafts.runpending {
                         p.words {
                             (shape(Shape::Spinner))

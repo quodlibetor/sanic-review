@@ -2189,8 +2189,11 @@ fonttools (run through `uv`, which only this task needs) to
   one line of its body.
 - **Files changed.** The Review and Files changed tabs switch to a view of the whole
   diff the run reviewed, laid out as GitHub's Files changed tab, and back
-  (`f`). The URL says which (`?view=files`), so it's linkable, and a page
-  opened without one shows the view this browser last picked. It says
+  (`f`). The URL says which (`?view=files`), so it's linkable, and the
+  page of a run that succeeded, opened without one, shows the view this
+  browser last picked there. Any other PR page (a held, queued, running
+  or failed run, or none) opens on Review, its status panel, where the
+  review is started, and picking a tab on it isn't remembered. It says
   which head the diff is at; the status strip over both views says when
   the PR has moved on since. It has no sidebar, so the diff has the width:
   Your review is one line above it instead (progress, tally, Accept all,
@@ -2243,8 +2246,9 @@ fonttools (run through `uv`, which only this task needs) to
   fresh one and replaces the old; each is written whole or not at all,
   and a partial one a crashed or killed write left is removed by a later
   write once it's too old to be another page's. A page load never waits
-  on the network: when the mirror lacks the head or the base, the page
-  starts a fetch of them in the background, one per repo and head however
+  on the network: when the mirror lacks the head or the base, Files
+  changed (the Review tab doesn't, nor count the files then) starts a
+  fetch of them in the background, one per repo and head however
   many pages ask, and Files changed says it's loading and rereads itself
   until the diff is there, or until a run's is, should one write its diff
   or succeed first: every layout of Files changed carries what the reread

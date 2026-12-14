@@ -97,7 +97,7 @@ expression: "readable(&f, &page.body)"
 </details>
 </div>
 </div>
-<nav class="views" id="views" role="tablist">
+<nav class="views" id="views" role="tablist" data-remember>
 <a class="cur" href="/pr/org/repo/7?view=drafts" data-view="drafts" role="tab" aria-selected="true">Review <span class="cnt">3</span>
 </a>
 <a href="/pr/org/repo/7?view=files" data-view="files" role="tab" aria-selected="false">Files changed <span class="cnt">1</span>

@@ -2,7 +2,7 @@
 source: crates/web/src/tests.rs
 expression: "readable(&f, view)"
 ---
-<nav class="views" id="views" role="tablist">
+<nav class="views" id="views" role="tablist" data-remember>
 <a href="/pr/org/repo/7?view=drafts" data-view="drafts" role="tab" aria-selected="false">Review <span class="cnt">3</span>
 </a>
 <a class="cur" href="/pr/org/repo/7?view=files" data-view="files" role="tab" aria-selected="true">Files changed <span class="cnt">1</span>
