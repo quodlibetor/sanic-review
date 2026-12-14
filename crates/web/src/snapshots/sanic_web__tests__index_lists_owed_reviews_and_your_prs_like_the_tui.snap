@@ -55,6 +55,132 @@ expression: "readable(&f, &page.body)"
 </button>
 <button class="tab" type="button" data-tab="mine" aria-controls="mine" aria-pressed="false">Your PRs <span class="dim">1</span>
 </button>
+<div class="wnote" data-for="owed">
+<details class="wmenu" id="wmenu-owed">
+<summary id="wmenu-owed-open" title="Recency window">
+<span class="wsay">Last 14 days</span>
+<span aria-hidden="true">☰</span>
+</summary>
+<div class="wpanel">
+<div class="fwin" aria-current="true">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="default">
+<button class="linkbtn" type="submit">14 days (default)</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="30">
+<button class="linkbtn" type="submit">Last month</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="180">
+<button class="linkbtn" type="submit">Last 6 months</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="all">
+<button class="linkbtn" type="submit">All time</button>
+</form>
+</div>
+</div>
+</details>
+</div>
+<div class="wnote" data-for="mine">
+<details class="wmenu" id="wmenu-mine">
+<summary id="wmenu-mine-open" title="Recency window">
+<span class="wsay">Last 14 days</span>
+<span aria-hidden="true">☰</span>
+</summary>
+<div class="wpanel">
+<div class="fwin" aria-current="true">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="default">
+<button class="linkbtn" type="submit">14 days (default)</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="30">
+<button class="linkbtn" type="submit">Last month</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="180">
+<button class="linkbtn" type="submit">Last 6 months</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="all">
+<button class="linkbtn" type="submit">All time</button>
+</form>
+</div>
+</div>
+</details>
+</div>
+<div class="wnote" data-for="both">
+<details class="wmenu" id="wmenu-both">
+<summary id="wmenu-both-open" title="Recency window">
+<span class="wsay">Last 14 days</span>
+<span aria-hidden="true">☰</span>
+</summary>
+<div class="wpanel">
+<div class="fwin" aria-current="true">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="default">
+<button class="linkbtn" type="submit">14 days (default)</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="30">
+<button class="linkbtn" type="submit">Last month</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="180">
+<button class="linkbtn" type="submit">Last 6 months</button>
+</form>
+</div>
+<div class="fwin">
+<form class="window" method="post" action="/window" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="hidden" name="window" value="all">
+<button class="linkbtn" type="submit">All time</button>
+</form>
+</div>
+</div>
+</details>
+</div>
 </div>
 <div class="ftoolbar">
 <form class="ftool" id="filter" method="get" action="/" role="search" aria-label="Filter the lists" hx-get="/" hx-trigger="change, submit" hx-target="#panes" hx-select="#panes" hx-select-oob="#counts,#groups,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" hx-sync="#panes:replace">

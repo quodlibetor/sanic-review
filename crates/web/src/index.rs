@@ -351,7 +351,7 @@ pub async fn index(
     let content = html! {
         (row_groups::note(&app, raw.as_deref(), &query.href()))
         (groups)
-        (tabs(&listed, &query))
+        (tabs(&app, &overview.hidden, &listed, &query))
         (filter::toolbar(&query, &values, &app.me, &window_chip(&app, &query)))
         (lists(&app, &overview, &rows, &listed, &query))
     };
@@ -856,7 +856,9 @@ fn lists(
 
 /// The lists' tabs, shown only with the script, which picks one. Each
 /// counts its list, and those in it that need you, as its headings do.
-fn tabs(listed: &Listed, query: &IndexQuery) -> Markup {
+/// On their right, the recency window's notes; without the script they
+/// are all the line shows.
+fn tabs(app: &App, hidden: &Hidden, listed: &Listed, query: &IndexQuery) -> Markup {
     let owed = shown(&listed.owed, query);
     let mine = shown(&listed.mine, query);
     let owed_need = owed
@@ -871,6 +873,7 @@ fn tabs(listed: &Listed, query: &IndexQuery) -> Markup {
         div #tabs .tabs {
             (tab("owed", "Reviews you owe", owed.len(), listed.owed.len(), owed_need))
             (tab("mine", "Your PRs", mine.len(), listed.mine.len(), mine_need))
+            (window_notes(app, hidden, query))
         }
     }
 }
@@ -948,10 +951,8 @@ fn owed_list(
                 (archived_toggle(query, archived))
             }
             (hidden_banner(
-                app,
                 query,
                 listed.len() - shown.len(),
-                overview.hidden.owed,
                 filter::not_applied(&query.filter, Side::Owed, &app.me).as_deref(),
             ))
             @if listed.is_empty() { p.dim { "No reviews requested." } }
@@ -1037,13 +1038,7 @@ fn my_list(
                 span.ttl { "Your PRs " span.dim { (count(shown.len(), listed.len())) } }
                 (archived_toggle(query, archived))
             }
-            (hidden_banner(
-                app,
-                query,
-                listed.len() - shown.len(),
-                overview.hidden.mine,
-                note.as_deref(),
-            ))
+            (hidden_banner(query, listed.len() - shown.len(), note.as_deref()))
             @if listed.is_empty() { p.dim { "No open PRs of yours." } }
             @else if !shown.is_empty() { (columns()) }
             @for (which, id, heading, act) in [
@@ -1075,7 +1070,7 @@ fn columns() -> Markup {
     }
 }
 
-/// Windows the hidden-PRs banner and the window chip offer, by their words.
+/// Windows the tab line's menu and the window chip offer, by their words.
 const WINDOWS: &[(WindowChoice, &str)] = &[
     (WindowChoice::Days(30), "Last month"),
     (WindowChoice::Days(180), "Last 6 months"),
@@ -1096,25 +1091,42 @@ fn pick_window(app: &App, query: &IndexQuery, choice: &str, words: &str) -> Mark
     }
 }
 
-/// The toolbar's chip for the recency window: it says the window in force,
-/// and opens the windows to pick instead.
-fn window_chip(app: &App, query: &IndexQuery) -> Markup {
+/// The windows to pick, each a form, the one in force marked: the
+/// configured one first, called `default` by its words, then those of the
+/// fixed ones it isn't.
+fn window_picks(app: &App, query: &IndexQuery, default: &str) -> Markup {
     let window = *app.window.borrow();
     // A configured window of no days is no window.
     let configured = window.configured.filter(|days| *days > 0);
     let in_force = window.days().filter(|days| *days > 0);
-    let default = configured.map_or_else(|| "All time".to_owned(), |n| plural(n, "day", "days"));
-    // The configured window first, then those of the fixed ones it isn't.
-    let mut offered = vec![(
-        "default".to_owned(),
-        format!("{default} (default)"),
-        configured,
-    )];
+    let mut offered = vec![("default".to_owned(), default.to_owned(), configured)];
     for (choice, words) in WINDOWS {
         if choice.days() != configured {
             offered.push(((*choice).as_str(), (*words).to_owned(), choice.days()));
         }
     }
+    html! {
+        @for (choice, words, days) in &offered {
+            div.fwin aria-current=[(*days == in_force).then_some("true")] {
+                (pick_window(app, query, choice, words))
+            }
+        }
+    }
+}
+
+/// The configured window as the picks call it: `14 days (default)`.
+fn default_words(app: &App) -> String {
+    match app.window.borrow().configured.filter(|days| *days > 0) {
+        Some(n) => format!("{} (default)", plural(n, "day", "days")),
+        None => "All time (default)".to_owned(),
+    }
+}
+
+/// The toolbar's chip for the recency window: it says the window in force,
+/// and opens the windows to pick instead.
+fn window_chip(app: &App, query: &IndexQuery) -> Markup {
+    let in_force = app.window.borrow().days().filter(|days| *days > 0);
+    let default = default_words(app);
     html! {
         details.fchip.fixed #fwindow {
             summary id="fwindow-open" {
@@ -1124,107 +1136,103 @@ fn window_chip(app: &App, query: &IndexQuery) -> Markup {
                     "Updated any time"
                 }
             }
-            div.fdd-panel {
-                @for (choice, words, days) in &offered {
-                    div.fwin aria-current=[(*days == in_force).then_some("true")] {
-                        (pick_window(app, query, choice, words))
+            div.fdd-panel { (window_picks(app, query, &default)) }
+        }
+    }
+}
+
+/// The tab line's notes on the recency window, one per list and one for
+/// both: the style shows the open tab's, or without the script both
+/// lists'. Each says how many older PRs the window hides, or else the
+/// window, while one is picked in place of the configured one or the count
+/// isn't known yet, with a menu of the windows; there is none while the
+/// configured window is known to hide nothing.
+fn window_notes(app: &App, hidden: &Hidden, query: &IndexQuery) -> Markup {
+    // Known once both lists' counts are.
+    let both = hidden
+        .owed
+        .zip(hidden.mine)
+        .map(|(owed, mine)| owed.saturating_add(mine));
+    html! {
+        @for (side, n) in [("owed", hidden.owed), ("mine", hidden.mine), ("both", both)] {
+            (window_note(app, query, side, n))
+        }
+    }
+}
+
+fn window_note(app: &App, query: &IndexQuery, side: &str, hidden: Option<u32>) -> Markup {
+    let window = *app.window.borrow();
+    // A window of no days is no window, and hides nothing.
+    let days = window.days().filter(|days| *days > 0);
+    let hidden = hidden.filter(|_| days.is_some());
+    let picked = window.choice.is_some();
+    // Under a window whose count isn't known yet, as just after switching
+    // to it, the note names the window, so its menu stays.
+    let unknown = days.is_some() && hidden.is_none();
+    let hidden = hidden.filter(|n| *n > 0);
+    if hidden.is_none() && !picked && !unknown {
+        return html! {};
+    }
+    let default = if picked {
+        match window.configured.filter(|days| *days > 0) {
+            Some(n) => format!("Back to default ({})", plural(n, "day", "days")),
+            None => "Back to default (any time)".to_owned(),
+        }
+    } else {
+        default_words(app)
+    };
+    html! {
+        // The whole note opens the menu; the ☰ says it does.
+        div.wnote data-for=(side) {
+            details.wmenu id={ "wmenu-" (side) } {
+                // An id, so focus on it survives the refresh.
+                summary id={ "wmenu-" (side) "-open" } title="Recency window" {
+                    span.wsay {
+                        @if let Some(n) = hidden {
+                            (plural(n, "older PR", "older PRs"))
+                            (if n == 1 { " is hidden" } else { " are hidden" })
+                        } @else if let Some(n) = days {
+                            "Last " (plural(n, "day", "days"))
+                        } @else {
+                            "All time"
+                        }
                     }
+                    span aria-hidden="true" { "☰" }
                 }
+                div.wpanel { (window_picks(app, query, &default)) }
             }
         }
     }
 }
 
-/// Under a list's heading: how many rows the filter hides and how many the
-/// recency window does, with the ways to see them, or the way back to the
-/// configured window. `note` says what of the filter this list ignores.
-/// Nothing while there is nothing to say.
-fn hidden_banner(
-    app: &App,
-    query: &IndexQuery,
-    filtered: usize,
-    window_hidden: Option<u32>,
-    note: Option<&str>,
-) -> Markup {
-    let window = *app.window.borrow();
-    // A window of no days is no window.
-    let days = window.days().filter(|days| *days > 0);
-    let by_window = window_hidden.filter(|n| *n > 0);
-    let picked = window.choice.is_some();
-    if filtered == 0 && by_window.is_none() && !picked && note.is_none() {
+/// Under a list's heading: how many rows the filter hides, with the way to
+/// see them. `note` says what of the filter this list ignores. Nothing
+/// while there is nothing to say.
+fn hidden_banner(query: &IndexQuery, filtered: usize, note: Option<&str>) -> Markup {
+    if filtered == 0 && note.is_none() {
         return html! {};
     }
-    let hiding = filtered > 0 || by_window.is_some();
-    let wider = |choice: WindowChoice| match (choice.days(), days) {
-        (_, None) => false,
-        (None, Some(_)) => true,
-        (Some(wide), Some(now)) => wide > now,
-    };
-    let mut actions = Vec::new();
-    if filtered > 0 {
-        actions.push(html! {
-            a.fclear href=(query.unfiltered().href()) { "Show them" }
-        });
-    }
-    if by_window.is_some() || picked {
-        for (choice, words) in WINDOWS.iter().filter(|(choice, _)| wider(*choice)) {
-            actions.push(pick_window(app, query, &choice.as_str(), words));
-        }
-    }
-    if picked {
-        let default = match window.configured.filter(|days| *days > 0) {
-            Some(days) => format!("Back to default ({})", plural(days, "day", "days")),
-            None => "Back to default (any time)".to_owned(),
-        };
-        actions.push(pick_window(app, query, "default", &default));
-    }
-    let by_window_days = by_window.zip(days);
     let filtered = u32::try_from(filtered).unwrap_or(u32::MAX);
-    let are_hidden = |n: u32, one: &str, many: &str| {
-        format!(
-            "{} {}",
-            plural(n, one, many),
-            if n == 1 { "is hidden" } else { "are hidden" }
-        )
-    };
     html! {
-        // A div: the forms in it would end a paragraph.
-        div.hidden-banner.quiet[!hiding] {
-            @if hiding {
+        div.hidden-banner.quiet[filtered == 0] {
+            @if filtered > 0 {
                 svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none"
                     stroke="currentColor" stroke-width="1.6" {
                     path d="M2 3h12l-4.5 5.5V13L6.5 14V8.5z" {}
                 }
-            }
-            @if filtered > 0 {
                 span.say {
-                    strong { (are_hidden(filtered, "PR", "PRs")) }
-                    " by these filters"
-                    @if let Some((n, days)) = by_window_days {
-                        ", " (n) " more by the " (days) "-day window"
+                    strong {
+                        (plural(filtered, "PR", "PRs"))
+                        (if filtered == 1 { " is hidden" } else { " are hidden" })
                     }
-                    "."
-                }
-            } @else if let Some((n, days)) = by_window_days {
-                span.say {
-                    strong { (are_hidden(n, "older PR", "older PRs")) }
-                    " by the " (days) "-day window."
-                }
-            } @else if picked {
-                span.say {
-                    @if let Some(days) = days {
-                        "Showing PRs updated in the last " (days) " days."
-                    } @else {
-                        "Showing PRs updated any time."
-                    }
+                    " by these filters."
                 }
             }
             @if let Some(note) = note {
                 span.note { (note) }
             }
-            @for (i, action) in actions.iter().enumerate() {
-                @if i > 0 { span.sep aria-hidden="true" { "·" } }
-                (action)
+            @if filtered > 0 {
+                a.fclear href=(query.unfiltered().href()) { "Show them" }
             }
         }
     }
@@ -1618,7 +1626,7 @@ pub struct WindowForm {
     back: Option<String>,
 }
 
-/// Picks the recency window from the hidden-PRs banner or the toolbar, then goes back to
+/// Picks the recency window from the tab line's menu or the toolbar, then goes back to
 /// the index. `serve` stores it and reconciles with it.
 pub async fn set_window(
     State(app): State<Shared>,

@@ -585,22 +585,22 @@ impl Store {
     }
 
     /// Records how many open PRs of `list` a reconcile found quiet for
-    /// longer than `window` days.
+    /// longer than `window` days. Each window keeps its own count, so going
+    /// back to one has its last count until a reconcile counts again.
     pub fn set_hidden(&self, list: List, window: u32, count: u32) -> Result<()> {
-        self.set_poll_state(list.hidden_key(), &format!("{window}:{count}"))
+        self.set_poll_state(&list.hidden_key(window), &count.to_string())
     }
 
     /// How many PRs of `list` the recency window of `window` days hides, as
     /// the last reconcile under that window counted them. `None` if none
     /// has, or for no window.
     pub fn hidden(&self, list: List, window: Option<u32>) -> Result<Option<u32>> {
-        let (Some(window), Some(value)) = (window, self.poll_state(list.hidden_key())?) else {
+        let Some(window) = window else {
             return Ok(None);
         };
-        Ok(value
-            .split_once(':')
-            .filter(|(days, _)| days.parse() == Ok(window))
-            .and_then(|(_, count)| count.parse().ok()))
+        Ok(self
+            .poll_state(&list.hidden_key(window))?
+            .and_then(|count| count.parse().ok()))
     }
 }
 
@@ -616,11 +616,15 @@ pub enum List {
 }
 
 impl List {
-    fn hidden_key(self) -> &'static str {
-        match self {
-            Self::Owed => "hidden.owed",
-            Self::Mine => "hidden.mine",
-        }
+    /// Where its count under the window of `window` days is kept. (Before
+    /// each window kept its own, `hidden.owed` and `hidden.mine` held the
+    /// last count with its window; nothing reads them now.)
+    fn hidden_key(self, window: u32) -> String {
+        let list = match self {
+            Self::Owed => "owed",
+            Self::Mine => "mine",
+        };
+        format!("hidden.{list}.{window}")
     }
 }
 
@@ -1319,6 +1323,13 @@ mod tests {
         // Widened since, and not counted again yet.
         assert_eq!(store.hidden(List::Owed, Some(30)).unwrap(), None);
         assert_eq!(store.hidden(List::Owed, None).unwrap(), None);
+        // Counted under the wider window, the narrower one keeps its count
+        // for going back to.
+        store.set_hidden(List::Owed, 30, 2).unwrap();
+        assert_eq!(store.hidden(List::Owed, Some(30)).unwrap(), Some(2));
+        assert_eq!(store.hidden(List::Owed, Some(14)).unwrap(), Some(9));
+        store.set_hidden(List::Owed, 14, 8).unwrap();
+        assert_eq!(store.hidden(List::Owed, Some(14)).unwrap(), Some(8));
     }
 
     #[test]

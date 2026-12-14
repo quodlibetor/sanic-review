@@ -3495,38 +3495,74 @@ fn banners(index: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The tab line's window notes in `index`, by the list each is for, each
+/// up to the end of its menu.
+fn window_notes(index: &str) -> Vec<(&str, &str)> {
+    index
+        .split(r#"<div class="wnote" data-for=""#)
+        .skip(1)
+        .map(|rest| {
+            let (side, rest) = rest.split_once('"').unwrap();
+            (side, &rest[..rest.find("</details>").unwrap()])
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn the_hidden_count_offers_wider_windows_until_reset() {
+async fn the_tab_line_says_how_many_older_prs_are_hidden_until_reset() {
     let f = fixture(false).await;
-    // Nothing counted yet: nothing to say.
-    assert!(!f.get("/").await.body.contains("hidden-banner"));
     f.dashboard
         .app
         .store()
         .set_hidden(sanic_store::List::Owed, 14, 9)
         .unwrap();
+    f.dashboard
+        .app
+        .store()
+        .set_hidden(sanic_store::List::Mine, 14, 0)
+        .unwrap();
     let index = f.get("/").await.body;
-    let banner = &index[index.find(r#"<div class="hidden-banner">"#).unwrap()..];
-    let banner = &banner[..banner.find("</div>").unwrap()];
-    assert!(
-        banner.contains("<strong>9 older PRs are hidden</strong> by the 14-day window."),
-        "{banner}"
-    );
-    for (value, words) in [
-        ("30", "Last month"),
-        ("180", "Last 6 months"),
-        ("all", "All time"),
-    ] {
+    // The tab line has it, for Reviews you owe and for both lists; Your
+    // PRs has none hidden. No banner mentions the window.
+    let notes = window_notes(&index);
+    let sides: Vec<_> = notes.iter().map(|(side, _)| *side).collect();
+    assert_eq!(sides, ["owed", "both"]);
+    // They sit in the tab line, before the toolbar and the lists.
+    let tabs = index.find(r#"id="tabs""#).unwrap();
+    let note = index.find(r#"class="wnote""#).unwrap();
+    assert!(tabs < note && note < index.find(r#"id="panes""#).unwrap());
+    for (side, note) in &notes {
+        // The label is in the menu's button, so a click on it opens the
+        // menu; the button's id lets focus on it survive the refresh.
         assert!(
-            banner.contains(&format!(
-                r#"<input type="hidden" name="window" value="{value}"><button class="linkbtn" type="submit">{words}</button>"#
+            note.contains(&format!(
+                r#"<summary id="wmenu-{side}-open" title="Recency window"><span class="wsay">9 older PRs are hidden</span><span aria-hidden="true">☰</span></summary>"#
             )),
-            "{banner}"
+            "{note}"
         );
+        // Every window, the configured one marked as in force.
+        assert!(
+            note.contains(
+                r#"<div class="fwin" aria-current="true"><form class="window" method="post" action="/window" data-in-place>"#
+            ),
+            "{note}"
+        );
+        for (value, words) in [
+            ("default", "14 days (default)"),
+            ("30", "Last month"),
+            ("180", "Last 6 months"),
+            ("all", "All time"),
+        ] {
+            assert!(
+                note.contains(&format!(
+                    r#"<input type="hidden" name="window" value="{value}"><button class="linkbtn" type="submit">{words}</button>"#
+                )),
+                "{note}"
+            );
+        }
+        assert!(!note.contains("Back to default"));
     }
-    assert!(!banner.contains("Back to default") && !banner.contains("Show them"));
-    // Your PRs had none counted.
-    assert_eq!(banners(&index).len(), 1);
+    assert!(!index.contains("by the 14-day window") && !index.contains("hidden-banner"));
 
     // Picking one needs the token, like every write.
     let refused = f
@@ -3536,20 +3572,22 @@ async fn the_hidden_count_offers_wider_windows_until_reset() {
     let picked = f.post("/window", &[("window", "180")]).await;
     assert_eq!(picked.status, StatusCode::SEE_OTHER);
     assert_eq!(picked.headers[header::LOCATION], "/");
+    // Nothing is counted under it yet: every list's note names the window.
     let index = f.get("/").await.body;
-    assert!(
-        index.contains("Showing PRs updated in the last 180 days"),
-        "{index}"
-    );
-    // The toolbar's chip lists every window; the banners offer only wider ones.
-    let banners = banners(&index);
-    assert_eq!(banners.len(), 2);
-    for banner in &banners {
-        assert!(banner.contains(">All time</button>"), "{banner}");
-        assert!(!banner.contains(">Last month<") && !banner.contains(">Last 6 months<"));
-        assert!(banner.contains(">Back to default (14 days)</button>"));
+    let notes = window_notes(&index);
+    assert_eq!(notes.len(), 3);
+    for (_, note) in &notes {
+        assert!(
+            note.contains(r#"<span class="wsay">Last 180 days</span>"#),
+            "{note}"
+        );
+        assert!(
+            note.contains(">Back to default (14 days)</button>"),
+            "{note}"
+        );
+        assert!(!note.contains("(default)"));
     }
-    assert!(banners.iter().all(|b| b.starts_with(r#" quiet">"#)));
+    assert!(!index.contains("hidden-banner"));
 
     assert_eq!(
         f.post("/window", &[("window", "soon")]).await.status,
@@ -3586,26 +3624,62 @@ async fn the_hidden_count_offers_wider_windows_until_reset() {
 }
 
 #[tokio::test]
-async fn the_banner_says_how_many_are_hidden_by_the_filter_and_the_window() {
+async fn each_tab_line_note_counts_its_list_and_the_scriptless_one_both() {
+    let f = fixture(false).await;
+    // One hidden from each list: each tab says one, both lists two.
+    f.dashboard
+        .app
+        .store()
+        .set_hidden(sanic_store::List::Owed, 14, 1)
+        .unwrap();
+    f.dashboard
+        .app
+        .store()
+        .set_hidden(sanic_store::List::Mine, 14, 1)
+        .unwrap();
+    let index = f.get("/").await.body;
+    let says: Vec<_> = window_notes(&index)
+        .into_iter()
+        .map(|(side, note)| {
+            (
+                side,
+                note.contains("1 older PR is hidden"),
+                note.contains("2 older PRs are hidden"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        says,
+        [
+            ("owed", true, false),
+            ("mine", true, false),
+            ("both", false, true)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_banner_says_how_many_the_filter_hides_and_not_the_window() {
     let f = fixture(false).await;
     f.dashboard
         .app
         .store()
         .set_hidden(sanic_store::List::Owed, 14, 3)
         .unwrap();
-    // Two owed rows the filter hides, three the window.
+    // Two owed rows the filter hides; the three the window does are the
+    // tab line's.
     let index = f.get("/?author=Alice").await.body;
     let owed = banners(&index)[0];
     assert!(
-        owed.contains(
-            "<strong>2 PRs are hidden</strong> by these filters, 3 more by the 14-day window."
-        ),
+        owed.contains("<strong>2 PRs are hidden</strong> by these filters.</span>"),
         "{owed}"
     );
     assert!(owed.contains(r#"<a class="fclear" href="/">Show them</a>"#));
-    for words in ["Last month", "Last 6 months", "All time"] {
-        assert!(owed.contains(&format!(">{words}</button>")), "{owed}");
-    }
+    assert!(
+        !owed.contains("window") && !owed.contains("</button>"),
+        "{owed}"
+    );
+    assert!(index.contains(r#"<span class="wsay">3 older PRs are hidden</span>"#));
     // Show them keeps archived PRs shown.
     let index = f.get("/?author=Alice&archived=true").await.body;
     assert!(index.contains(r#"<a class="fclear" href="/?archived=true">Show them</a>"#));
@@ -3620,33 +3694,87 @@ async fn the_banner_says_how_many_are_hidden_by_the_filter_and_the_window() {
     // A filter that hides one row.
     let index = f.get("/?q=thing").await.body;
     assert!(
-        banners(&index)[0].contains("<strong>1 PR is hidden</strong> by these filters, 3 more"),
+        banners(&index)[0].contains("<strong>1 PR is hidden</strong> by these filters."),
         "{index}"
     );
 
-    // The window alone, one PR on Your PRs.
-    f.dashboard
-        .app
-        .store()
-        .set_hidden(sanic_store::List::Mine, 14, 1)
-        .unwrap();
+    // The window alone: no banner.
     let index = f.get("/").await.body;
-    assert!(
-        index.contains("<strong>1 older PR is hidden</strong> by the 14-day window."),
-        "{index}"
-    );
-    assert!(banners(&index).iter().all(|b| !b.contains("Show them")));
+    assert!(banners(&index).is_empty(), "{index}");
+}
 
-    // A count made under another window says nothing of this one.
-    f.dashboard
-        .app
-        .store()
-        .set_hidden(sanic_store::List::Owed, 30, 5)
-        .unwrap();
-    let index = f.get("/?author=Alice").await.body;
-    let owed = banners(&index)[0];
-    assert!(owed.contains(" by these filters.</span>"), "{owed}");
-    assert!(!owed.contains("-day window") && !owed.contains(">Last month<"));
+#[tokio::test]
+async fn the_tab_line_names_the_window_until_its_count_is_known() {
+    let f = fixture(false).await;
+    let set = |list, days, n| f.dashboard.app.store().set_hidden(list, days, n).unwrap();
+    let says = |index: &str| -> Vec<String> {
+        window_notes(index)
+            .into_iter()
+            .map(|(side, note)| {
+                let (_, say) = note.split_once(r#"<span class="wsay">"#).unwrap();
+                format!("{side}: {}", &say[..say.find("</span>").unwrap()])
+            })
+            .collect()
+    };
+    // Nothing counted yet under the configured window: the note names it,
+    // so its menu is there.
+    let index = f.get("/").await.body;
+    assert_eq!(
+        says(&index),
+        [
+            "owed: Last 14 days",
+            "mine: Last 14 days",
+            "both: Last 14 days"
+        ]
+    );
+    assert!(
+        window_notes(&index)[0]
+            .1
+            .contains(">Last 6 months</button>")
+    );
+    // Counted, and hiding none: nothing to say.
+    set(sanic_store::List::Owed, 14, 9);
+    set(sanic_store::List::Mine, 14, 0);
+    assert_eq!(
+        says(&f.get("/").await.body),
+        [
+            "owed: 9 older PRs are hidden",
+            "both: 9 older PRs are hidden"
+        ]
+    );
+
+    // Widened and counted again under it, then back: the configured
+    // window's last count shows at once, before a reconcile recounts.
+    f.post("/window", &[("window", "180")]).await;
+    set(sanic_store::List::Owed, 180, 2);
+    set(sanic_store::List::Mine, 180, 0);
+    assert_eq!(
+        says(&f.get("/").await.body),
+        [
+            "owed: 2 older PRs are hidden",
+            "mine: Last 180 days",
+            "both: 2 older PRs are hidden"
+        ]
+    );
+    f.post("/window", &[("window", "default")]).await;
+    assert_eq!(
+        says(&f.get("/").await.body),
+        [
+            "owed: 9 older PRs are hidden",
+            "both: 9 older PRs are hidden"
+        ]
+    );
+
+    // Picked, a window not counted yet names itself too.
+    f.post("/window", &[("window", "30")]).await;
+    assert_eq!(
+        says(&f.get("/").await.body),
+        [
+            "owed: Last 30 days",
+            "mine: Last 30 days",
+            "both: Last 30 days"
+        ]
+    );
 }
 
 /// Moves fixture PR `number` to the head `newer`, checked for `.claude`

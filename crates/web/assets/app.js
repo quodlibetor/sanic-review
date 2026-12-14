@@ -537,9 +537,10 @@
   }
 
   // Wide windows lay the facets out as open sections in a column; only
-  // the recency window's chip, and narrow windows' facets, are dropdowns.
+  // the recency window's chip and the tab line's window menus, and narrow
+  // windows' facets, are dropdowns.
   const wide = window.matchMedia("(width > 1000px)");
-  const dropdown = () => (wide.matches ? "details#fwindow" : "details.fdd, details#fwindow");
+  const dropdown = () => (wide.matches ? "details#fwindow, details.wmenu" : "details.fdd, details#fwindow, details.wmenu");
 
   // The help takes the focus as it opens, so the arrows, Page Up/Down and
   // Space scroll it, and gives it back to what had it as it closes. The page
@@ -590,7 +591,12 @@
     // Esc closes an open dropdown and gives its button the focus; a click
     // blurs the button, so with focus elsewhere it closes the open one.
     if (e.key === "Escape" && e.target instanceof Element) {
-      const dd = e.target.closest(dropdown()) || (typing(e.target) ? null : document.querySelector(":is(" + dropdown() + ")[open]"));
+      // Only a shown one: the other tab's window menu may be open but hidden.
+      const shownOpen = () =>
+        Array.from(document.querySelectorAll(":is(" + dropdown() + ")[open]")).find(function (dd) {
+          return dd.getClientRects().length > 0;
+        });
+      const dd = e.target.closest(dropdown()) || (typing(e.target) ? null : shownOpen());
       if (dd && dd.open) {
         e.preventDefault();
         dd.open = false;
@@ -1857,7 +1863,7 @@
     "toggle",
     function (e) {
       const group = e.target;
-      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.fmore[id], details.fdd[id], details#fwindow")) return;
+      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.fmore[id], details.fdd[id], details#fwindow, details.wmenu[id]")) return;
       if (wide.matches && group.matches("details.fdd")) return;
       if (group.open) unfolded.add(group.id);
       else unfolded.delete(group.id);
@@ -1981,6 +1987,9 @@
     applyGroups();
     unfolded.forEach(function (id) {
       const group = document.getElementById(id);
+      // A window menu the refresh dropped (its note has nothing to say) is
+      // forgotten, so it doesn't open by itself when the note comes back.
+      if (!group && id.startsWith("wmenu-")) unfolded.delete(id);
       if (group && !(wide.matches && group.matches("details.fdd"))) group.open = true;
     });
     let was = refocus && document.getElementById(refocus);
@@ -2126,6 +2135,11 @@
       setTab(at);
       // A click leaves focus on the page, so Enter opens the selected row.
       if (e.detail !== 0) tab.blur();
+    });
+    // So does a click on the tab line's window note, as on the toolbar.
+    document.addEventListener("click", function (e) {
+      const note = e.detail !== 0 && e.target.closest(".wmenu > summary");
+      if (note) setTimeout(function () { note.blur(); });
     });
   }
   // The index's filter, its URL's query, remembered for this tab: links
