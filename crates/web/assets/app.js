@@ -18,6 +18,10 @@
   // draft's id), so a refresh that reorders the rows keeps it; none until
   // you move.
   const selected = [];
+  // The index's groups that j/k opened by moving into them folded, by
+  // id. Each folds again once the selection leaves it; neither the opening
+  // nor the folding is a choice, so neither is remembered.
+  const peeked = new Set();
 
   function lists() {
     if (page === "index") return Array.from(document.querySelectorAll(".list"));
@@ -33,7 +37,8 @@
     return drafts ? [drafts] : [];
   }
 
-  // The rows you can move to: a folded group's are skipped.
+  // The rows you can move to: a folded group's are skipped (j/k open one
+  // to move into it; see moveBy).
   function rows(list) {
     const rowsOf = page === "index" || page === "queue" || page === "label" ? "[data-row]" : ".draft";
     const all = list.querySelectorAll(rowsOf);
@@ -66,7 +71,23 @@
     return rows(list)[position(list, focus)] || null;
   }
 
+  // Folds each group motion opened that the selection has left. Switching
+  // tabs leaves the other list's alone, so its selection is there to come
+  // back to.
+  function refold() {
+    const list = lists()[focus];
+    const row = currentRow();
+    peeked.forEach(function (id) {
+      const group = document.getElementById(id);
+      if (group && list && !list.contains(group)) return;
+      if (group && row && group.contains(row)) return;
+      if (group) group.open = false;
+      peeked.delete(id);
+    });
+  }
+
   function draw(scroll) {
+    if (page === "index") refold();
     lists().forEach(function (list, i) {
       list.classList.toggle("focused", i === focus && page === "index");
       const all = rows(list);
@@ -99,6 +120,19 @@
     const list = lists()[focus];
     if (!list) return;
     const at = position(list, focus);
+    // Onto a folded group opens it, for now, to move into its nearest row:
+    // its first going down, its last going up.
+    if (page === "index" && at >= 0) {
+      const every = Array.from(list.querySelectorAll("[data-row]"));
+      const next = every[every.indexOf(rows(list)[at]) + delta];
+      const group = next && next.closest("details.grp[id]");
+      if (group && !group.open) {
+        group.open = true;
+        peeked.add(group.id);
+        moveTo(rows(list).indexOf(next));
+        return;
+      }
+    }
     moveTo(at < 0 ? 0 : at + delta);
   }
 
@@ -2023,12 +2057,16 @@
   // The group `z` last folded, so `z` can unfold it once folding has dropped the selection.
   let lastFolded = null;
   function recordGroup(group, open) {
+    // A group you fold or unfold yourself stays as you left it.
+    peeked.delete(group.id);
     groupState[group.id] = open;
     remember(GROUPS_KEY, JSON.stringify(groupState));
   }
   function applyGroups() {
     document.querySelectorAll("details.grp[id]").forEach(function (group) {
       if (typeof groupState[group.id] === "boolean") group.open = groupState[group.id];
+      // The refresh swaps a group motion opened in folded; the selection is still in it.
+      if (peeked.has(group.id)) group.open = true;
     });
   }
   if (page === "index") {

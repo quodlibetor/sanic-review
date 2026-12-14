@@ -173,3 +173,112 @@ async fn the_help_lists_the_fold_key() {
         "{page}"
     );
 }
+
+/// The part of the script from `from` up to the next `to`.
+fn between<'a>(script: &'a str, from: &str, to: &str) -> &'a str {
+    let start = script.find(from).expect(from);
+    let end = start + script[start..].find(to).expect(to);
+    &script[start..end]
+}
+
+/// j/Down from the row above a folded group, or k/Up from the row below
+/// one, whichever group and however it came to be folded, opens it and
+/// selects its nearest row: its first going down, its last going up.
+#[tokio::test]
+async fn moving_onto_a_folded_group_opens_it() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let move_by = between(&script, "function moveBy(delta)", "\n  }\n");
+    // Either way, from a selected row, onto the adjacent row of the whole
+    // list, folded ones included: the next going down, the previous going
+    // up, which in a folded group is its first or its last.
+    assert!(
+        move_by.contains(r#"if (page === "index" && at >= 0)"#),
+        "{move_by}"
+    );
+    assert!(!move_by.contains("delta > 0"), "{move_by}");
+    assert!(!move_by.contains("delta < 0"), "{move_by}");
+    assert!(
+        move_by.contains(r#"list.querySelectorAll("[data-row]")"#),
+        "{move_by}"
+    );
+    assert!(
+        move_by.contains("every[every.indexOf(rows(list)[at]) + delta]"),
+        "{move_by}"
+    );
+    // Any group, not just the one that starts folded.
+    assert!(
+        move_by.contains(r#"next.closest("details.grp[id]")"#),
+        "{move_by}"
+    );
+    assert!(!move_by.contains("owed-quiet"), "{move_by}");
+    let open = between(move_by, "if (group && !group.open) {", "}");
+    assert!(open.contains("group.open = true;"), "{open}");
+    assert!(open.contains("peeked.add(group.id);"), "{open}");
+    // The move lands on that row by finding it among the rows now the
+    // group is open, not by counting from the old position, which going up
+    // the opened group's rows push down.
+    assert!(
+        open.contains("moveTo(rows(list).indexOf(next));\n        return;"),
+        "{open}"
+    );
+    // Opening it is motion's, not a choice: nothing is remembered.
+    assert!(!move_by.contains("recordGroup"), "{move_by}");
+    assert!(!move_by.contains("remember("), "{move_by}");
+    // Onto an open group's row, the move is the plain step.
+    assert!(
+        move_by.ends_with("moveTo(at < 0 ? 0 : at + delta);"),
+        "{move_by}"
+    );
+}
+
+/// A group motion opened folds again once the selection leaves it, up out
+/// of its top or down out of its bottom alike, and folding it isn't stored.
+#[tokio::test]
+async fn leaving_a_group_motion_opened_folds_it_again() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let refold = between(&script, "function refold()", "\n  }\n");
+    assert!(
+        refold.contains("if (group && row && group.contains(row)) return;"),
+        "{refold}"
+    );
+    // Only in the list you're moving in: the other tab's keeps its selection.
+    assert!(
+        refold.contains("if (group && list && !list.contains(group)) return;"),
+        "{refold}"
+    );
+    assert!(refold.contains("group.open = false;"), "{refold}");
+    assert!(refold.contains("peeked.delete(id);"), "{refold}");
+    assert!(!refold.contains("recordGroup"), "{refold}");
+    assert!(!refold.contains("remember("), "{refold}");
+    // Every move draws, and drawing folds before it marks the selection.
+    let draw = between(&script, "function draw(scroll)", "\n  }\n");
+    assert!(
+        draw.starts_with("function draw(scroll) {\n    if (page === \"index\") refold();"),
+        "{draw}"
+    );
+    let move_to = between(&script, "function moveTo(target)", "\n  }\n");
+    assert!(move_to.contains("draw(true)"), "{move_to}");
+}
+
+/// A group you fold or unfold yourself is yours: motion never folds it
+/// again. And a refresh, which swaps the groups in with the defaults, keeps
+/// the one motion opened open under the selection.
+#[tokio::test]
+async fn a_group_you_choose_is_not_motions_and_a_refresh_keeps_motions() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let record = between(&script, "function recordGroup(group, open)", "\n  }\n");
+    assert!(record.contains("peeked.delete(group.id);"), "{record}");
+    let apply = between(&script, "function applyGroups()", "\n  }\n");
+    assert!(
+        apply.contains("if (peeked.has(group.id)) group.open = true;"),
+        "{apply}"
+    );
+    // The peeked set is never written anywhere but memory.
+    for line in script.lines().filter(|line| line.contains("peeked")) {
+        assert!(!line.contains("remember"), "{line}");
+        assert!(!line.contains("groupState"), "{line}");
+    }
+}

@@ -1451,7 +1451,14 @@ fonttools (run through `uv`, which only this task needs) to
     its count when folded. Tab is the tab switch, so focus doesn't reach a
     heading by Tab; `z` is the keyboard way: it folds or unfolds the
     selected row's group, and with nothing selected (folding drops the
-    selection) it unfolds the group last folded with it. A screen
+    selection) it unfolds the group last folded with it. Moving onto a
+    folded group, whether it starts folded or you folded it, opens it:
+    down (`j`/Down) from the row just above it selects its first row, and
+    up (`k`/Up) from the row just below it selects its last. Once the
+    selection leaves that group (up out of its top, down out of its
+    bottom, or any other way) it folds again. A group you open or fold
+    yourself, by its heading or `z`, is
+    yours and stays as you left it. A screen
     reader's browse mode can still activate the summary. All start open
     except Nothing to do now, which starts folded; those are the defaults
     the server renders, with or without the script, and they never vary
@@ -1463,7 +1470,9 @@ fonttools (run through `uv`, which only this task needs) to
     the page keeps the map in memory too, so the live refresh, which swaps
     the lists in with the defaults, puts each group back as you left it
     before it paints, even where storage refuses writes. Only a click on a
-    heading is a choice: the script's own opening and closing aren't. What
+    heading is a choice: the script's own opening and closing, motion's
+    included, aren't, and a refresh keeps a group motion opened open while
+    the selection is in it. What
     is stored is read as booleans keyed by ids the page rendered, and
     never reaches HTML, a selector or the server, so folding adds no
     route and no state-changing request. A reload paints the defaults for
@@ -2959,8 +2968,9 @@ fonttools (run through `uv`, which only this task needs) to
   help says so), `C` copies the group for Slack, and `q` goes back to the
   index. Landing on a group page also makes it the list a posted review
   goes back to.
-  `Enter` opens the selected PR, `j`/`k` skip a folded group, and `z`
-  folds or unfolds the selected row's group.
+  `Enter` opens the selected PR, `j`/`k` move into a folded group,
+  opening it until the selection leaves, and `z` folds or unfolds the
+  selected row's group.
   Clicking an index row opens its PR, as its title does, unless the click
   is on something of its own (a link, a button or other control, an
   action, or a popover or its opener) or ends a text selection; with Ctrl,
