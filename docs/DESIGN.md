@@ -299,7 +299,7 @@ warning with the URL, and `serve` carries on.
 
 `~/.config/sanic-review/config.toml`. Data lives under
 `~/.local/share/sanic-review/`: the SQLite DB, bare repo mirrors, run
-transcripts, and `serve.log` when the TUI is in use. Nothing lives under `/tmp`.
+transcripts, the PR diffs the dashboard reads from the mirrors, and `serve.log` when the TUI is in use. Nothing lives under `/tmp`.
 
 `serve` needs the config file. When there's none, including when the path
 is a symlink to a file that doesn't exist, and stdin and stdout are a
@@ -840,7 +840,9 @@ Rules:
   automatic runs of any kind, and archiving supersedes every run of it
   that's queued but not started; a running one finishes. Use `x` in the TUI
   or the dashboard, or `sanic-review archive <PR url>` and `sanic-review unarchive <PR url>`,
-  which write the store directly and work while `serve` runs.
+  which write the store directly and work while `serve` runs. Archiving
+  also removes the diff the dashboard read for the PR from its mirror and
+  kept (see Files changed); opening its page reads it again.
 - **Idempotency.** A `review` is keyed by `(pr, head_sha)`. A key that
   already has a queued, running or succeeded run is skipped; one whose run
   failed, crashed, was cancelled or was superseded is queued again. A reply
@@ -887,7 +889,10 @@ it `superseded`.
    The diff runs from the merge base of base and head, as GitHub's does,
    with GitHub's context around each change whatever your `diff.context`
    says. Fetches never prompt for credentials: they use your git
-   credential helper or fail.
+   credential helper or fail. The dashboard reads a PR's diff from the
+   mirror the same way, with no worktree, for a PR no run has a diff of
+   (see Files changed); a fetch it starts for that takes its turn with
+   the checkouts.
 2. **Prompt.** Assembled from the profile's instruction files and a generated
    brief: PR metadata, the diff or interdiff, relevant threads, previous drafts
    and how you handled them. PR text goes in as quoted data, never as
@@ -1958,7 +1963,9 @@ fonttools (run through `uv`, which only this task needs) to
   it says when the PR has moved on since that run's head. When no run that
   succeeded has a diff, Files changed shows the shown run's own `pr.diff`
   instead, if it got as far as writing one, with no drafts, and its head
-  says that's why. Under Review, its
+  says that's why. When no run has a diff, as on a page with no runs at
+  all, Files changed shows the PR's diff at its head (see Files changed).
+  Under Review, its
   main column holds a status panel where the drafts would be, with the run's status (and since
   when, while it runs; the first line of its error, when it failed), a
   link to its output, the run log (below) and, when the PR has a run that
@@ -2085,6 +2092,24 @@ fonttools (run through `uv`, which only this task needs) to
   GitHub), with the old file's numbers worked out from the hunks around
   them; when the mirror doesn't have that commit, there's nothing to
   expand.
+  A PR no run has a diff of (no runs, or none that got as far as writing
+  one) gets the PR's diff at its head instead, read from the repo's
+  mirror with no worktree exactly as a review's `pr.diff` is, so the view
+  behaves the same. It has no drafts, only the existing threads on that
+  head, and its head says it was read from the local mirror. It's kept
+  under the data dir by repo, PR, head and base, so a new head reads a
+  fresh one and replaces the old; each is written whole or not at all,
+  and a partial one a crashed or killed write left is removed by a later
+  write once it's too old to be another page's. A page load never waits
+  on the network: when the mirror lacks the head or the base, the page
+  starts a fetch of them in the background, one per repo and head however
+  many pages ask, and Files changed says it's loading and rereads itself
+  until the diff is there, or until a run's is, should one write its diff
+  or succeed first: every layout of Files changed carries what the reread
+  replaces. A failed fetch says why, and a page load tries it
+  again only after a while. The diff of a succeeded run is shown even once
+  the PR has moved past its head; the head's diff is only for a PR with
+  none.
 - **Run output.** `/pr/<owner>/<name>/<n>/runs/<run>/output` shows what a
   run's agent did, for finished runs and live while one runs. It's linked
   from each run in the PR page's run list ("output"), the PR page's run
@@ -3440,6 +3465,12 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   rest.
 - The GitHub token lives only in the serve process, and only the web task's
   submit path writes with it: reviews, their replies and 👍s.
+- Opening a PR page can fetch into the repo's mirror, for the diff of a
+  PR no run has one of (see Files changed): only a tracked PR's head and
+  base, from `<git_url>`, as a review's checkout fetches them, and never
+  with the token. The routes that load that diff's files name the head
+  and base in the path, each of which must be a plain commit name before
+  it reaches a path on disk.
 - Review by URL takes untrusted text, from a field anyone could have
   pasted into. It accepts only github.com PRs, as the URL form or
   `owner/repo#N`: the host must match exactly, so look-alikes, userinfo,

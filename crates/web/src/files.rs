@@ -7,7 +7,11 @@ use std::{
     time::SystemTime,
 };
 
-use axum::extract::{Path, Query, State};
+use axum::{
+    Router,
+    extract::{Path, Query, State},
+    routing::get,
+};
 use color_eyre::eyre::WrapErr;
 use maud::{Markup, html};
 use sanic_core::{
@@ -19,7 +23,7 @@ use sanic_store::{DraftRow, Posted, ReviewRun};
 use serde::Deserialize;
 
 use crate::{
-    App, Error, Shared,
+    App, Error, Shared, head_diff,
     highlight::{self, Highlighter},
     links,
     page::keycap,
@@ -28,6 +32,25 @@ use crate::{
     submit::RunPath,
     threads::{self, Existing},
 };
+
+/// The files view's lazy parts: a file's diff, and the lines a diff
+/// leaves out, of a run's diff or of the PR's at a head.
+pub(crate) fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/pr/{owner}/{name}/{number}/runs/{run}/file", get(file))
+        .route(
+            "/pr/{owner}/{name}/{number}/runs/{run}/context",
+            get(context),
+        )
+        .route(
+            "/pr/{owner}/{name}/{number}/head/{head}/{base}/file",
+            get(head_file),
+        )
+        .route(
+            "/pr/{owner}/{name}/{number}/head/{head}/{base}/context",
+            get(head_context),
+        )
+}
 
 /// Diff lines past which a file with nothing of yours on it is only
 /// loaded on request, as GitHub does.
@@ -113,6 +136,17 @@ impl<'a> Source<'a> {
             head: &run.head_sha,
             label,
             href: format!("{}/runs/{}", pr_href(key), run.id),
+        }
+    }
+
+    /// The PR's diff at `head` on `base`, read from the mirror. Its lazy
+    /// parts name the base too, so they find the diff the view shows
+    /// after the PR's base has moved on.
+    pub fn head(key: &PrKey, head: &'a str, base: &str) -> Self {
+        Self {
+            head,
+            label: html! { "The PR's diff, read from the local mirror" },
+            href: format!("{}/head/{head}/{base}", pr_href(key)),
         }
     }
 }
@@ -811,21 +845,40 @@ pub async fn file(
 ) -> Result<Markup, Error> {
     let key = path.pr().key()?;
     let loaded = Loaded::load(&app, &key, path.run)?;
-    let existing = loaded.existing(&key, &app.me, app.clock.now());
+    file_of(&app, &key, &loaded, &query).await
+}
+
+/// One file of the PR's diff at a head, read from the mirror, as [`file`].
+pub async fn head_file(
+    State(app): State<Shared>,
+    Path(path): Path<HeadPath>,
+    Query(query): Query<FileQuery>,
+) -> Result<Markup, Error> {
+    let key = path.key()?;
+    let loaded = Loaded::load_head(&app, &key, &path.head, &path.base)?;
+    file_of(&app, &key, &loaded, &query).await
+}
+
+async fn file_of(
+    app: &Shared,
+    key: &PrKey,
+    loaded: &Loaded,
+    query: &FileQuery,
+) -> Result<Markup, Error> {
+    let existing = loaded.existing(key, &app.me, app.clock.now());
     let Some(file) = loaded.diff.file(&query.path) else {
         return Err(Error::NotFound(format!(
-            "run {} of {} doesn't change `{}`",
-            path.run,
-            key.url(),
+            "{} doesn't change `{}`",
+            loaded.what(key),
             query.path
         )));
     };
-    let expandable = expandable(&app, &key, &loaded.run.head_sha).await;
+    let expandable = expandable(app, key, &loaded.head).await;
     // Only the page has layout links.
     let no_links = |_: Layout| String::new();
     let f = Files {
-        app: &app,
-        source: Source::run(&key, &loaded.run),
+        app,
+        source: loaded.source(key),
         diff: &loaded.diff,
         drafts: &loaded.drafts,
         existing,
@@ -835,6 +888,28 @@ pub async fn file(
         revise: &loaded.revise,
     };
     Ok(table(&f, file, &placed(&loaded.diff, &loaded.drafts)))
+}
+
+/// A PR's head, and the base its diff is on, as the head routes name
+/// them.
+#[derive(Debug, Deserialize)]
+pub struct HeadPath {
+    owner: String,
+    name: String,
+    number: u32,
+    head: String,
+    base: String,
+}
+
+impl HeadPath {
+    fn key(&self) -> Result<PrKey, Error> {
+        crate::PrPath {
+            owner: self.owner.clone(),
+            name: self.name.clone(),
+            number: self.number,
+        }
+        .key()
+    }
 }
 
 /// Whether the mirror has `head`, so the view can show lines the diff
@@ -866,11 +941,31 @@ pub async fn context(
 ) -> Result<Markup, Error> {
     let key = path.pr().key()?;
     let loaded = Loaded::load(&app, &key, path.run)?;
+    context_of(&app, &key, &loaded, &query).await
+}
+
+/// Unchanged lines of the PR's diff at a head, read from the mirror, as
+/// [`context`].
+pub async fn head_context(
+    State(app): State<Shared>,
+    Path(path): Path<HeadPath>,
+    Query(query): Query<ContextQuery>,
+) -> Result<Markup, Error> {
+    let key = path.key()?;
+    let loaded = Loaded::load_head(&app, &key, &path.head, &path.base)?;
+    context_of(&app, &key, &loaded, &query).await
+}
+
+async fn context_of(
+    app: &Shared,
+    key: &PrKey,
+    loaded: &Loaded,
+    query: &ContextQuery,
+) -> Result<Markup, Error> {
     let Some(file) = loaded.diff.file(&query.path) else {
         return Err(Error::NotFound(format!(
-            "run {} of {} doesn't change `{}`",
-            path.run,
-            key.url(),
+            "{} doesn't change `{}`",
+            loaded.what(key),
             query.path
         )));
     };
@@ -899,14 +994,14 @@ pub async fn context(
     let (sources, repo, head, file_path) = (
         Arc::clone(&app.sources),
         key.repo.clone(),
-        loaded.run.head_sha.clone(),
+        loaded.head.clone(),
         query.path.clone(),
     );
     let read = tokio::task::spawn_blocking(move || sources.file_at(&repo, &head, &file_path))
         .await
         .wrap_err("reading from the mirror")
         .and_then(std::convert::identity)
-        .map_err(Error::pr(&key))?;
+        .map_err(Error::pr(key))?;
     let layout = Layout::parse(query.layout.as_deref());
     let Some(text) = read else {
         // In place of the expander's row, which is the hunk's header.
@@ -937,11 +1032,11 @@ pub async fn context(
         return Ok(html! {});
     };
 
-    let existing = loaded.existing(&key, &app.me, app.clock.now());
+    let existing = loaded.existing(key, &app.me, app.clock.now());
     let no_links = |_: Layout| String::new();
     let f = Files {
-        app: &app,
-        source: Source::run(&key, &loaded.run),
+        app,
+        source: loaded.source(key),
         diff: &loaded.diff,
         drafts: &loaded.drafts,
         existing,
@@ -1020,9 +1115,16 @@ fn shown(f: &Files<'_>, path: &str, lines: &[&str], (from, to): (u32, u32), offs
     }
 }
 
-/// A run of a PR with what its files view needs.
+/// A diff of a PR, a run's or the PR's at a head, with what its files
+/// view needs.
 struct Loaded {
-    run: ReviewRun,
+    /// The run whose `pr.diff` it is; `None` for the PR's diff at a head,
+    /// read from the mirror.
+    run: Option<ReviewRun>,
+    /// The commit the diff's new side is at.
+    head: String,
+    /// The base the PR's diff at a head is on; empty for a run's.
+    base: String,
     pr_head: String,
     /// Your own PR: see [`Existing::own_pr`].
     own_pr: bool,
@@ -1041,8 +1143,8 @@ impl Loaded {
         Existing {
             key,
             threads: &self.threads,
-            head: &self.run.head_sha,
-            run: Some(self.run.id),
+            head: &self.head,
+            run: self.run.as_ref().map(|run| run.id),
             pr_head: &self.pr_head,
             diff: Some(&self.diff),
             me,
@@ -1053,9 +1155,24 @@ impl Loaded {
         }
     }
 
+    fn source<'a>(&'a self, key: &PrKey) -> Source<'a> {
+        match &self.run {
+            Some(run) => Source::run(key, run),
+            None => Source::head(key, &self.head, &self.base),
+        }
+    }
+
+    /// The diff, in an error message.
+    fn what(&self, key: &PrKey) -> String {
+        match &self.run {
+            Some(run) => format!("run {} of {}", run.id, key.url()),
+            None => format!("the diff of {} at {}", key.url(), self.head),
+        }
+    }
+
     fn load(app: &App, key: &PrKey, run_id: i64) -> Result<Self, Error> {
         let missing = || Error::NotFound(format!("{} has no run {run_id}", key.url()));
-        let (run, pr_head, own_pr, pr_author, drafts, threads, posted, revise) = {
+        let (run, pr, drafts, threads, posted, revise) = {
             let store = app.store();
             let load = || -> color_eyre::Result<_> {
                 let Some(pr) = store.pr_page(key)? else {
@@ -1067,32 +1184,60 @@ impl Loaded {
                 let drafts = store.draft_rows(run.id)?;
                 let revise = pr::Revise::load(&store, key, &run)?;
                 let (threads, posted) = threads::load(&store, key, &app.me)?;
-                let own_pr = sanic_core::pr::is_login(&pr.author, &app.me);
-                Ok(Some((
-                    run,
-                    pr.head_sha,
-                    own_pr,
-                    pr.author,
-                    drafts,
-                    threads,
-                    posted,
-                    revise,
-                )))
+                Ok(Some((run, pr, drafts, threads, posted, revise)))
             };
             load().map_err(Error::pr(key))?.ok_or_else(missing)?
         };
         let diff = pr::read_diff(app, run.id)
             .ok_or_else(|| Error::NotFound(format!("run {run_id}'s diff is gone")))?;
         Ok(Self {
-            run,
-            pr_head,
-            own_pr,
-            pr_author,
+            head: run.head_sha.clone(),
+            base: String::new(),
+            run: Some(run),
+            pr_head: pr.head_sha,
+            own_pr: sanic_core::pr::is_login(&pr.author, &app.me),
+            pr_author: pr.author,
             drafts,
             threads,
             posted,
             diff,
             revise,
+        })
+    }
+
+    /// The PR's diff at `head` on `base`, as the PR page kept it.
+    fn load_head(app: &App, key: &PrKey, head: &str, base: &str) -> Result<Self, Error> {
+        let (pr, threads, posted) = {
+            let store = app.store();
+            let load = || -> color_eyre::Result<_> {
+                let Some(pr) = store.pr_page(key)? else {
+                    return Ok(None);
+                };
+                let (threads, posted) = threads::load(&store, key, &app.me)?;
+                Ok(Some((pr, threads, posted)))
+            };
+            load()
+                .map_err(Error::pr(key))?
+                .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?
+        };
+        let diff = head_diff::cached(&app.data_dir, key, base, head).ok_or_else(|| {
+            Error::NotFound(format!(
+                "the diff of {} at {head} isn't read yet",
+                key.url()
+            ))
+        })?;
+        Ok(Self {
+            run: None,
+            head: head.to_owned(),
+            base: base.to_owned(),
+            pr_head: pr.head_sha,
+            own_pr: sanic_core::pr::is_login(&pr.author, &app.me),
+            pr_author: pr.author,
+            drafts: Vec::new(),
+            threads,
+            posted,
+            diff,
+            revise: pr::Revise::default(),
         })
     }
 }

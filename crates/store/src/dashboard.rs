@@ -31,6 +31,8 @@ pub struct PrPage {
     pub url: String,
     pub author: String,
     pub head_sha: String,
+    /// The base branch's commit, as last polled.
+    pub base_sha: String,
     pub is_draft: bool,
     pub archived: bool,
     pub open: bool,
@@ -331,7 +333,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT title, body, url, author, head_sha, is_draft, archived, open, profile,
-                        effort, head_ref, base_ref, commits, checks, review_requested
+                        effort, head_ref, base_ref, commits, checks, review_requested, base_sha
                  FROM prs WHERE repo = ?1 AND number = ?2",
                 params![key.repo.to_string(), key.number],
                 |row| {
@@ -354,6 +356,7 @@ impl Store {
                         commits: row.get(12)?,
                         checks: row.get(13)?,
                         review_requested: row.get(14)?,
+                        base_sha: row.get(15)?,
                     })
                 },
             )

@@ -36,6 +36,7 @@ use tracing::{Instrument, Span, debug, error, info, info_span, warn};
 
 pub struct Worker {
     runner: ReviewRunner,
+    data_dir: PathBuf,
     /// The GitHub login reviews are drafted for.
     me: String,
     store: Arc<Mutex<Store>>,
@@ -231,6 +232,7 @@ impl Worker {
     pub fn new(data_dir: &Path, store: Arc<Mutex<Store>>, config: &Config, me: &str) -> Self {
         Self {
             runner: ReviewRunner::new(data_dir),
+            data_dir: data_dir.to_owned(),
             me: me.to_owned(),
             store,
             settings: RwLock::new(Settings::new(config)),
@@ -361,6 +363,11 @@ impl Worker {
     /// The GitHub login everything is judged relative to.
     pub fn me(&self) -> &str {
         &self.me
+    }
+
+    /// Where runs, mirrors and the dashboard keep their files.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {

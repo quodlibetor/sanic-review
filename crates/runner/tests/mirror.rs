@@ -555,3 +555,36 @@ async fn every_path_the_prs_commits_touch_is_found_however_they_end() {
     touched.sort();
     assert_eq!(touched, [".claude/agents/a.md", "lib.rs"]);
 }
+
+#[tokio::test]
+async fn a_prs_diff_is_read_from_the_mirror_as_a_checkout_diffs_it() {
+    let remote = remote();
+    let data = TempDir::new().unwrap();
+    let mirrors = Mirrors::in_data_dir(data.path());
+    let repo = key().repo;
+    // Nothing's fetched yet, and reading never fetches.
+    assert_eq!(
+        mirrors.pr_diff(&repo, &remote.base, &remote.head).unwrap(),
+        None
+    );
+
+    let url = remote.root.path().to_string_lossy();
+    mirrors
+        .fetch_pr(&url, &key(), &remote.head, &remote.base)
+        .await
+        .unwrap();
+    let read = mirrors
+        .pr_diff(&repo, &remote.base, &remote.head)
+        .unwrap()
+        .unwrap();
+
+    let dest = data.path().join("worktrees/1");
+    let worktree = mirrors
+        .checkout(&url, &key(), &remote.head, &remote.base, &dest, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(read, worktree.diff().await.unwrap());
+    assert!(read.contains("+++ b/lib.rs"), "{read}");
+    assert!(!read.contains("unrelated.rs"), "{read}");
+    worktree.remove().await;
+}

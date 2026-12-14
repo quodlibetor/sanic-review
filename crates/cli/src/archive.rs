@@ -39,12 +39,19 @@ pub struct ReviewArgs {
 
 impl PrArgs {
     fn open(&self) -> Result<(PrKey, Store)> {
+        let (key, store, _) = self.open_in()?;
+        Ok((key, store))
+    }
+
+    /// As [`PrArgs::open`], with the data dir.
+    fn open_in(&self) -> Result<(PrKey, Store, PathBuf)> {
         let key = PrKey::parse_url(&self.url)?;
         let data_dir = match &self.data_dir {
             Some(dir) => dir.clone(),
             None => default_data_dir()?,
         };
-        Ok((key, Store::open(&data_dir.join("state.db"))?))
+        let store = Store::open(&data_dir.join("state.db"))?;
+        Ok((key, store, data_dir))
     }
 }
 
@@ -71,7 +78,7 @@ pub fn review(args: &ReviewArgs) -> Result<()> {
 }
 
 pub fn archive(args: &PrArgs, archived: bool) -> Result<()> {
-    let (key, mut store) = args.open()?;
+    let (key, mut store, data_dir) = args.open_in()?;
     // `serve` records who you are; without it no label can exist, so nothing
     // needs to know whether the PR is yours.
     let me = store.viewer()?.unwrap_or_default();
@@ -80,6 +87,10 @@ pub fn archive(args: &PrArgs, archived: bool) -> Result<()> {
         .wrap_err_with(|| format!("updating {}", key.url()))?;
     if !set {
         return Err(not_tracked(&key));
+    }
+    if archived {
+        sanic_web::prune_pr(&data_dir, &key)
+            .wrap_err_with(|| format!("pruning what the dashboard kept for {}", key.url()))?;
     }
     let done = if archived { "archived" } else { "unarchived" };
     println!("{done} {}", key.url());

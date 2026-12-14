@@ -23,12 +23,13 @@ use sanic_store::{
     DraftRow, DraftStatus, OwedReview, Posted, PrPage, ReviewRun, Reviewer, ThreadChoice,
 };
 use serde::Deserialize;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     App, Error, PrPath, Shared, chat, diff,
     files::{self, Layout, View},
     filter::IndexQuery,
+    head_diff::{self, HeadDiff},
     hold,
     index::{self, Overview, archive_form, owed_now, owed_status},
     links, markdown, output,
@@ -68,9 +69,9 @@ pub async fn page(
             .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?;
     let diff = shown.as_ref().and_then(|run| read_diff(&app, run.id));
     let succeeded = shown.as_ref().filter(|run| run.status == "succeeded");
-    let other = match succeeded {
-        Some(_) => None,
-        None => OtherDiff::load(&app, &key, shown.as_ref(), &runs).map_err(Error::pr(&key))?,
+    let (other, at_head) = match succeeded {
+        Some(_) => (None, None),
+        None => unfinished_diff(&app, &pr, shown.as_ref(), &runs).await?,
     };
     let chat = chat::section(&app, &key, shown.as_ref().map(|run| run.id));
     let revisable = revisable(&app, &key, succeeded)?;
@@ -78,9 +79,11 @@ pub async fn page(
         Some(run) => Revise::new(run, &runs, revisable),
         None => Revise::default(),
     };
-    let files_head = match (succeeded, &other) {
-        (Some(run), _) => diff.as_ref().map(|_| run.head_sha.as_str()),
-        (None, other) => other.as_ref().map(|other| other.run.head_sha.as_str()),
+    let files_head = match (succeeded, &other, &at_head) {
+        (Some(run), ..) => diff.as_ref().map(|_| run.head_sha.as_str()),
+        (None, Some(other), _) => Some(other.run.head_sha.as_str()),
+        (None, None, Some(HeadDiff::Ready(_))) => Some(pr.head_sha.as_str()),
+        _ => None,
     };
     let views = Views::new(&app, &key, &query, files_head).await;
     let drift_run = succeeded.or(other.as_ref().map(|other| &other.run));
@@ -141,6 +144,7 @@ pub async fn page(
                 runs: &runs,
                 shown: shown.as_ref(),
                 other: other.as_ref(),
+                at_head: at_head.as_ref(),
                 threads: (&threads, &posted),
                 views: &views,
                 drift: drift.as_ref(),
@@ -696,12 +700,12 @@ impl Views {
 
     /// The two views, as tabs, with how many drafts the run has, if it
     /// has finished, and how many files the diff.
-    fn tabs(&self, key: &PrKey, drafts: Option<usize>, files: usize) -> Markup {
+    fn tabs(&self, key: &PrKey, drafts: Option<usize>, files: Option<usize>) -> Markup {
         html! {
             nav.views #views role="tablist" {
                 @for (view, label, n) in [
                     (View::Drafts, "Review", drafts),
-                    (View::Files, "Files changed", Some(files)),
+                    (View::Files, "Files changed", files),
                 ] {
                     @let on = view == self.shown;
                     a class=[on.then_some("cur")] href=(self.href(key, view))
@@ -818,6 +822,83 @@ fn latest_succeeded(runs: &[ReviewRun]) -> Option<&ReviewRun> {
     runs.iter().find(|run| run.status == "succeeded")
 }
 
+/// What the Files changed tab shows while the shown run hasn't succeeded:
+/// a run's diff (see [`OtherDiff`]), or else, when no run has one, the
+/// PR's diff at its head, read from the mirror.
+async fn unfinished_diff(
+    app: &Shared,
+    pr: &PrPage,
+    shown: Option<&ReviewRun>,
+    runs: &[ReviewRun],
+) -> Result<(Option<OtherDiff>, Option<HeadDiff>), Error> {
+    let key = &pr.key;
+    if let Some(other) = OtherDiff::load(app, key, shown, runs).map_err(Error::pr(key))? {
+        return Ok((Some(other), None));
+    }
+    if pr.head_sha.is_empty() || pr.base_sha.is_empty() {
+        return Ok((None, None));
+    }
+    Ok((
+        None,
+        Some(head_diff::load(app, key, &pr.base_sha, &pr.head_sha).await),
+    ))
+}
+
+/// The Files changed tab for the PR's diff at its head, with the tabs:
+/// the diff, with the threads on the head and no drafts, or while the
+/// mirror is fetching it a line saying so, which rereads itself until
+/// the diff is there.
+fn head_files(u: &Unfinished<'_>, at_head: &HeadDiff, files: Option<usize>) -> Markup {
+    let (key, head) = (&u.pr.key, u.pr.head_sha.as_str());
+    let loading = matches!(at_head, HeadDiff::Loading);
+    let poll = u.views.href(key, View::Files);
+    html! {
+        div #prdiff hx-get=[loading.then_some(&poll)] hx-trigger=[loading.then_some("every 3s")]
+            hx-select=[loading.then_some("#prdiff")] hx-swap=[loading.then_some("outerHTML")] {
+            (u.views.tabs(key, None, files))
+            @match at_head {
+                HeadDiff::Ready(diff) => {
+                    @let existing = whole_pr(u.app, u.pr, None, u.threads, Some(diff));
+                    (strip::strip(None, threads::summary(existing, &[])))
+                    (files::section(&files::Files {
+                        app: u.app,
+                        source: files::Source::head(key, head, &u.pr.base_sha),
+                        diff,
+                        drafts: &[],
+                        existing,
+                        layout: u.views.layout,
+                        layout_href: &|layout| u.views.href_with(key, View::Files, layout),
+                        expandable: u.views.expandable,
+                        revise: &Revise::default(),
+                    }))
+                }
+                HeadDiff::Loading => {
+                    section #drafts.runpending {
+                        p.words {
+                            (shape(Shape::Spinner))
+                            span {
+                                "Loading the PR's diff at " code { (short(head)) }
+                                ": fetching it into the local mirror. It shows here once it's there."
+                            }
+                        }
+                    }
+                }
+                HeadDiff::Failed(error) => {
+                    section #drafts.runpending {
+                        p.words {
+                            (shape(Shape::Cross))
+                            span {
+                                "Couldn't read the PR's diff at " code { (short(head)) } ": "
+                                (first_line(error))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The diff the Files changed tab shows while the shown run hasn't
 /// succeeded: that of the PR's current run, the latest that succeeded,
 /// with that run's drafts in it, or else, when that has none, the shown
@@ -909,6 +990,8 @@ struct Unfinished<'a> {
     runs: &'a [ReviewRun],
     shown: Option<&'a ReviewRun>,
     other: Option<&'a OtherDiff>,
+    /// The PR's diff at its head, when no run has one.
+    at_head: Option<&'a HeadDiff>,
     threads: (&'a [Thread], &'a Posted),
     views: &'a Views,
     drift: Option<&'a Drift<'a>>,
@@ -919,21 +1002,38 @@ struct Unfinished<'a> {
 /// diff at full width. `after` follows either.
 fn unfinished(u: &Unfinished<'_>, side: &Side<'_>, after: &Markup) -> Markup {
     let key = &u.pr.key;
-    html! {
-        @if let Some(other) = u.other {
-            (u.views.tabs(key, None, other.diff.files().len()))
+    let files = match (u.other, u.at_head) {
+        (Some(other), _) => Some(Some(other.diff.files().len())),
+        (None, Some(HeadDiff::Ready(diff))) => Some(Some(diff.files().len())),
+        (None, Some(_)) => Some(None),
+        (None, None) => None,
+    };
+    let actions = html! {
+        // The sidebar's actions, which have no room beside the diff.
+        details.prmore {
+            summary { "PR actions" }
+            (side.actions())
         }
-        @match (u.views.shown, u.other) {
-            (View::Files, Some(other)) => {
-                (other.files(u.app, u.pr, u.runs, u.threads, u.views, u.drift))
-                // The sidebar's actions, which have no room beside the diff.
-                details.prmore {
-                    summary { "PR actions" }
-                    (side.actions())
+    };
+    html! {
+        @match (u.views.shown, u.other, u.at_head) {
+            (View::Files, Some(other), _) => {
+                // What the head's diff polls for while it loads, as a run
+                // that writes its own diff meanwhile replaces it.
+                div #prdiff {
+                    @if let Some(files) = files { (u.views.tabs(key, None, files)) }
+                    (other.files(u.app, u.pr, u.runs, u.threads, u.views, u.drift))
                 }
+                (actions)
+                (after)
+            }
+            (View::Files, None, Some(at_head)) => {
+                (head_files(u, at_head, files.flatten()))
+                (actions)
                 (after)
             }
             _ => {
+                @if let Some(files) = files { (u.views.tabs(key, None, files)) }
                 div.prcols {
                     div.prmain {
                         @if let Some(run) = u.shown {
@@ -1032,24 +1132,32 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
             }
         }
     };
+    // The files view needs the diff.
+    let tabs = r.diff.map(|diff| {
+        r.views
+            .tabs(key, Some(r.drafts.len()), Some(diff.files().len()))
+    });
     html! {
-        // The files view needs the diff.
-        @if let Some(diff) = r.diff { (r.views.tabs(key, Some(r.drafts.len()), diff.files().len())) }
         @match (r.views.shown, r.diff) {
             (View::Files, Some(diff)) => {
-                (review_form(r, true))
-                (notes)
-                (files::section(&files::Files {
-                    app: r.app,
-                    source: files::Source::run(key, r.run),
-                    diff,
-                    drafts: r.drafts,
-                    existing: r.existing,
-                    layout: r.views.layout,
-                    layout_href: &|layout| r.views.href_with(key, View::Files, layout),
-                    expandable: r.views.expandable,
-                    revise: r.revise,
-                }))
+                // What the head's diff polls for while it loads, as a run
+                // that succeeds meanwhile replaces it.
+                div #prdiff {
+                    @if let Some(tabs) = &tabs { (tabs) }
+                    (review_form(r, true))
+                    (notes)
+                    (files::section(&files::Files {
+                        app: r.app,
+                        source: files::Source::run(key, r.run),
+                        diff,
+                        drafts: r.drafts,
+                        existing: r.existing,
+                        layout: r.views.layout,
+                        layout_href: &|layout| r.views.href_with(key, View::Files, layout),
+                        expandable: r.views.expandable,
+                        revise: r.revise,
+                    }))
+                }
                 // The sidebar's actions, which have no room beside the diff.
                 details.prmore {
                     summary { "PR actions" }
@@ -1058,6 +1166,7 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
                 (after)
             }
             _ => {
+                @if let Some(tabs) = &tabs { (tabs) }
                 div.prcols {
                     div.prmain {
                         (notes)
@@ -2460,6 +2569,9 @@ pub async fn archive(
         return Err(Error::NotFound(format!("{url} isn't tracked")));
     }
     if form.archived {
+        if let Err(err) = crate::prune_pr(&app.data_dir, &key) {
+            warn!(url = %url, "pruning what the dashboard kept for the PR failed: {err:?}");
+        }
         info!(url = %url, "archived from the dashboard");
     } else {
         info!(url = %url, "unarchived from the dashboard");

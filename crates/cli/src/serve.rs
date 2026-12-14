@@ -556,7 +556,10 @@ impl Live {
             store: Store::open(&data_dir.join("state.db"))?,
             github: github.clone(),
             control: Arc::new(control),
-            sources: Arc::new(Mirrors::in_data_dir(data_dir)),
+            sources: Arc::new(sanic_web::MirrorSources::new(
+                Mirrors::in_data_dir(data_dir),
+                self.config.subscribe(),
+            )),
             due: due.clone(),
             skips: self.skips.subscribe(),
             window: self.recency.subscribe(),
@@ -1021,7 +1024,7 @@ async fn handle_requests(
                     review_now(&key, None, true, &store, &starter);
                 }
                 Some(Request::Archive { key, archived }) => {
-                    archive(&key, archived, &store, worker.me());
+                    archive(&key, archived, &store, worker.me(), worker.data_dir());
                 }
                 Some(Request::MoveRun { run, up }) => move_run(run, up, &store),
                 Some(Request::Cancel(run)) => {
@@ -1054,12 +1057,18 @@ async fn handle_requests(
     }
 }
 
-fn archive(key: &PrKey, archived: bool, store: &Mutex<Store>, me: &str) {
+fn archive(key: &PrKey, archived: bool, store: &Mutex<Store>, me: &str, data_dir: &Path) {
     let set = store
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .set_archived(key, archived, me);
     let url = key.url();
+    if archived
+        && matches!(set, Ok(true))
+        && let Err(err) = sanic_web::prune_pr(data_dir, key)
+    {
+        warn!(url = %url, "pruning what the dashboard kept for the PR failed: {err:?}");
+    }
     match set {
         Ok(true) if archived => info!(url = %url, "archived"),
         Ok(true) => info!(url = %url, "unarchived"),

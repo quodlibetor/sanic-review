@@ -17,6 +17,7 @@ mod files;
 mod filter;
 mod groups;
 mod guard;
+mod head_diff;
 mod highlight;
 mod hold;
 mod ignore;
@@ -66,7 +67,7 @@ use axum::{
 use color_eyre::eyre::{self, Result, WrapErr};
 use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
-    config::{SlackEmoji, Unloadable},
+    config::{Config, SlackEmoji, Unloadable},
     label::LabelName,
     manual::ManualReviews,
     pr::PrKey,
@@ -206,25 +207,73 @@ pub trait Control: Send + Sync {
     fn set_window(&self, choice: Option<WindowChoice>) -> Result<()>;
 }
 
-/// Files at a PR's commits, for the files view's expanding context. They
-/// come from the mirrors the runner keeps, never from GitHub; both calls
-/// block.
+/// Files and diffs at a PR's commits, for the files view: its expanding
+/// context, and the diff of a PR no review has a diff of. They come from
+/// the mirrors the runner keeps, never from GitHub's API; the reads
+/// block and never fetch, and only [`Sources::fetch`] reaches the network.
 pub trait Sources: Send + Sync {
     /// Whether `commit` of `repo` can be read.
     fn has_commit(&self, repo: &RepoName, commit: &str) -> bool;
 
     /// `path` at `commit` of `repo`; `None` if it can't be read there.
     fn file_at(&self, repo: &RepoName, commit: &str, path: &str) -> Result<Option<Vec<u8>>>;
+
+    /// The diff of a PR of `repo` whose head is `head` on `base`, as a
+    /// review's `pr.diff` has it; `None` if either commit can't be read.
+    fn pr_diff(&self, repo: &RepoName, base: &str, head: &str) -> Result<Option<String>>;
+
+    /// Fetches `key`'s `head` and `base` so they can be read, taking turns
+    /// with the runner's checkouts.
+    fn fetch<'a>(
+        &'a self,
+        key: &'a PrKey,
+        head: &'a str,
+        base: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 }
 
-impl Sources for Mirrors {
+/// The runner's mirrors, fetching from `github.git_url` as the config
+/// last loaded.
+pub struct MirrorSources {
+    mirrors: Mirrors,
+    config: watch::Receiver<Arc<Config>>,
+}
+
+impl MirrorSources {
+    #[must_use]
+    pub fn new(mirrors: Mirrors, config: watch::Receiver<Arc<Config>>) -> Self {
+        Self { mirrors, config }
+    }
+}
+
+impl Sources for MirrorSources {
     fn has_commit(&self, repo: &RepoName, commit: &str) -> bool {
-        Mirrors::has_commit(self, repo, commit)
+        self.mirrors.has_commit(repo, commit)
     }
 
     fn file_at(&self, repo: &RepoName, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
-        Mirrors::file_at(self, repo, commit, path)
+        self.mirrors.file_at(repo, commit, path)
     }
+
+    fn pr_diff(&self, repo: &RepoName, base: &str, head: &str) -> Result<Option<String>> {
+        self.mirrors.pr_diff(repo, base, head)
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        key: &'a PrKey,
+        head: &'a str,
+        base: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        let git_url = self.config.borrow().github.git_url.clone();
+        Box::pin(async move { self.mirrors.fetch_pr(&git_url, key, head, base).await })
+    }
+}
+
+/// Removes what the dashboard keeps under `data_dir` for `key` alone: the
+/// diffs it read from the mirror. Archiving a PR does this.
+pub fn prune_pr(data_dir: &std::path::Path, key: &PrKey) -> Result<()> {
+    head_diff::prune(data_dir, key)
 }
 
 /// Everything the dashboard reads and acts through.
@@ -296,6 +345,9 @@ struct App {
     row_notes: Mutex<HashMap<u64, row_groups::RowNote>>,
     /// The number the next of those gets.
     next_note: std::sync::atomic::AtomicU64,
+    /// Fetches for diffs at PR heads, on their way or failed; see
+    /// [`head_diff`].
+    fetches: Mutex<head_diff::Fetches>,
 }
 
 impl App {
@@ -386,6 +438,7 @@ impl Dashboard {
                 removed: Mutex::new(HashMap::new()),
                 row_notes: Mutex::new(HashMap::new()),
                 next_note: std::sync::atomic::AtomicU64::new(1),
+                fetches: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -444,14 +497,6 @@ impl Dashboard {
                 get(output::text),
             )
             .route(
-                "/pr/{owner}/{name}/{number}/runs/{run}/file",
-                get(files::file),
-            )
-            .route(
-                "/pr/{owner}/{name}/{number}/runs/{run}/context",
-                get(files::context),
-            )
-            .route(
                 "/pr/{owner}/{name}/{number}/runs/{run}/regenerate",
                 get(regenerate::confirm).post(regenerate::regenerate),
             )
@@ -466,6 +511,7 @@ impl Dashboard {
                 "/queue/{run}/cancel",
                 get(queue::confirm_cancel).post(queue::cancel),
             )
+            .merge(files::routes())
             .merge(labels::routes())
             .merge(groups::routes())
             .merge(row_groups::routes())

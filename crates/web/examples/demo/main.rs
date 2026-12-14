@@ -187,6 +187,19 @@ impl Sources for DemoFiles {
             .get(&(commit.to_owned(), path.to_owned()))
             .map(|text| text.as_bytes().to_vec()))
     }
+
+    fn pr_diff(&self, _: &RepoName, _: &str, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        _: &'a PrKey,
+        _: &'a str,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async { Err(eyre!("the demo has no mirror to fetch into")) })
+    }
 }
 
 /// Always [`seed::NOW`], so relative times come out the same.

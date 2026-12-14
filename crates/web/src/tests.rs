@@ -263,13 +263,24 @@ impl Control for FakeServe {
 }
 
 /// The runner's mirrors, as far as the files view reads them: file
-/// contents by commit and path.
+/// contents by commit and path, and PR diffs by head, with those a fetch
+/// would bring.
 #[derive(Default)]
-struct FakeMirror(Mutex<HashMap<(String, String), String>>);
+struct FakeMirror {
+    files: Mutex<HashMap<(String, String), String>>,
+    /// The diffs it has, by head.
+    diffs: Mutex<HashMap<String, String>>,
+    /// The diffs a fetch of their head brings, by head.
+    remote: Mutex<HashMap<String, String>>,
+    /// The heads asked to be fetched, in order.
+    fetched: Mutex<Vec<String>>,
+    /// While set, a fetch waits for it before it lands.
+    hold: Mutex<Option<Arc<tokio::sync::Notify>>>,
+}
 
 impl FakeMirror {
     fn add(&self, commit: &str, path: &str, text: &str) {
-        self.0
+        self.files
             .lock()
             .unwrap()
             .insert((commit.into(), path.into()), text.into());
@@ -278,7 +289,7 @@ impl FakeMirror {
 
 impl Sources for FakeMirror {
     fn has_commit(&self, _: &RepoName, commit: &str) -> bool {
-        self.0.lock().unwrap().keys().any(|(c, _)| c == commit)
+        self.files.lock().unwrap().keys().any(|(c, _)| c == commit)
     }
 
     fn file_at(
@@ -287,10 +298,34 @@ impl Sources for FakeMirror {
         commit: &str,
         path: &str,
     ) -> color_eyre::Result<Option<Vec<u8>>> {
-        let files = self.0.lock().unwrap();
+        let files = self.files.lock().unwrap();
         Ok(files
             .get(&(commit.into(), path.into()))
             .map(|text| text.clone().into_bytes()))
+    }
+
+    fn pr_diff(&self, _: &RepoName, _: &str, head: &str) -> color_eyre::Result<Option<String>> {
+        Ok(self.diffs.lock().unwrap().get(head).cloned())
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        _: &'a PrKey,
+        head: &'a str,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = color_eyre::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            self.fetched.lock().unwrap().push(head.to_owned());
+            let hold = self.hold.lock().unwrap().clone();
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
+            let Some(diff) = self.remote.lock().unwrap().get(head).cloned() else {
+                return Err(color_eyre::eyre::eyre!("{head} is gone"));
+            };
+            self.diffs.lock().unwrap().insert(head.to_owned(), diff);
+            Ok(())
+        })
     }
 }
 
@@ -13330,4 +13365,285 @@ async fn help_on_a_group_page_leaves_out_the_row_keys_it_lacks() {
             "{key}: {group}"
         );
     }
+}
+
+/// Where the dashboard keeps PR 10's diff at its head.
+fn head_diff_path(f: &Fixture) -> std::path::PathBuf {
+    f.data
+        .path()
+        .join("head-diffs/org/repo/10/head10-base.diff")
+}
+
+/// Lets the fixture's spawned fetches run until `done` says they have.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the fetch never landed");
+}
+
+#[tokio::test]
+async fn a_pr_no_run_has_a_diff_of_shows_its_diff_from_the_mirror() {
+    let f = fixture(false).await;
+    f.mirror
+        .diffs
+        .lock()
+        .unwrap()
+        .insert("head10".into(), DIFF.into());
+    let page = f.get("/pr/org/repo/10?view=files").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let body = &page.body;
+    assert!(!body.contains("runpending"), "{body}");
+    let tabs = &body[body.find(r#"<nav class="views""#).unwrap()..];
+    let tabs = &tabs[..tabs.find("</nav>").unwrap()];
+    assert!(tabs.contains(">Review</a>"), "{tabs}");
+    assert!(
+        tabs.contains(r#"Files changed <span class="cnt">1</span>"#),
+        "{tabs}"
+    );
+    // Read now, so nothing polls.
+    assert!(body.contains(r#"<div id="prdiff">"#), "{body}");
+    let view = files_view(body);
+    assert!(
+        view.contains("The PR's diff, read from the local mirror, at <code>head10</code>"),
+        "{view}"
+    );
+    assert!(!view.contains("id=\"draft-"), "{view}");
+    assert!(f.mirror.fetched.lock().unwrap().is_empty());
+    insta::assert_snapshot!(readable(&f, view));
+
+    // It's kept, and a file loads from it on its own.
+    assert_eq!(std::fs::read_to_string(head_diff_path(&f)).unwrap(), DIFF);
+    let file = f
+        .get("/pr/org/repo/10/head/head10/base/file?path=src%2Flib.rs")
+        .await;
+    assert_eq!(file.status, StatusCode::OK, "{}", file.body);
+    assert!(file.body.contains("println!"), "{}", file.body);
+    let other = f
+        .get("/pr/org/repo/10/head/other/base/file?path=src%2Flib.rs")
+        .await;
+    assert_eq!(other.status, StatusCode::NOT_FOUND, "{}", other.body);
+
+    // A file still loads once the base has moved on: the page named the
+    // base its diff is on.
+    let moved = PrSnapshot {
+        is_draft: true,
+        base_sha: "base2".into(),
+        ..snapshot(10, "carol", "WIP: try things")
+    };
+    f.store().record(&moved, "me", "default", &[]).unwrap();
+    let file = f
+        .get("/pr/org/repo/10/head/head10/base/file?path=src%2Flib.rs")
+        .await;
+    assert_eq!(file.status, StatusCode::OK, "{}", file.body);
+
+    // Archiving the PR prunes it.
+    f.post(
+        "/pr/org/repo/10/archive",
+        &[("archived", "true"), ("next", "pr")],
+    )
+    .await;
+    assert!(!head_diff_path(&f).parent().unwrap().exists());
+}
+
+#[tokio::test]
+async fn keeping_a_head_diff_removes_only_stale_partials_and_archiving_all() {
+    let f = fixture(false).await;
+    f.mirror
+        .diffs
+        .lock()
+        .unwrap()
+        .insert("head10".into(), DIFF.into());
+    let dir = head_diff_path(&f).parent().unwrap().to_owned();
+    std::fs::create_dir_all(&dir).unwrap();
+    let older = dir.join("head9-base.diff");
+    std::fs::write(&older, DIFF).unwrap();
+    // One a killed writer left long ago, and one another page is writing.
+    let left = dir.join("head10-base.1-0.partial");
+    let writing = dir.join("head10-base.2-0.partial");
+    for partial in [&left, &writing] {
+        std::fs::write(partial, "diff --git").unwrap();
+    }
+    std::fs::File::options()
+        .write(true)
+        .open(&left)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_hours(1))
+        .unwrap();
+
+    let page = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(page.contains("println!"), "{page}");
+    assert!(head_diff_path(&f).exists());
+    assert!(!older.exists());
+    assert!(!left.exists());
+    assert!(writing.exists());
+
+    // Archiving removes the PR's dir, the partial still there with it.
+    f.post(
+        "/pr/org/repo/10/archive",
+        &[("archived", "true"), ("next", "pr")],
+    )
+    .await;
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
+async fn a_kept_head_diff_is_shown_without_the_mirror() {
+    let f = fixture(false).await;
+    let path = head_diff_path(&f);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, DIFF).unwrap();
+    let page = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(
+        page.contains("The PR's diff, read from the local mirror, at <code>head10</code>"),
+        "{page}"
+    );
+    assert!(page.contains("println!"), "{page}");
+    assert!(f.mirror.fetched.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_head_the_mirror_lacks_is_fetched_once_while_the_page_polls() {
+    let f = fixture(false).await;
+    f.mirror
+        .remote
+        .lock()
+        .unwrap()
+        .insert("head10".into(), DIFF.into());
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *f.mirror.hold.lock().unwrap() = Some(Arc::clone(&hold));
+
+    let page = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(
+        page.contains(
+            r##"<div id="prdiff" hx-get="/pr/org/repo/10?view=files" hx-trigger="every 3s" hx-select="#prdiff" hx-swap="outerHTML">"##
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("Loading the PR's diff at <code>head10</code>"),
+        "{page}"
+    );
+    // The tab can't count the files yet.
+    assert!(
+        page.contains(r#"aria-selected="true">Files changed</a>"#),
+        "{page}"
+    );
+    // A poll while it's fetching doesn't fetch again.
+    until(|| f.mirror.fetched.lock().unwrap().len() == 1).await;
+    let again = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(again.contains("Loading the PR's diff"), "{again}");
+    assert_eq!(f.mirror.fetched.lock().unwrap().len(), 1);
+
+    hold.notify_one();
+    until(|| f.dashboard.app.fetches.lock().unwrap().is_empty()).await;
+    let landed = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(landed.contains(r#"<div id="prdiff">"#), "{landed}");
+    assert!(landed.contains("println!"), "{landed}");
+    assert!(head_diff_path(&f).exists());
+    assert_eq!(f.mirror.fetched.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_fetch_says_why_and_isnt_retried_at_once() {
+    let f = fixture(false).await;
+    let page = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(page.contains("Loading the PR's diff"), "{page}");
+    until(|| {
+        matches!(
+            f.dashboard.app.fetches.lock().unwrap().values().next(),
+            Some(crate::head_diff::Fetch::Failed { .. })
+        )
+    })
+    .await;
+    let failed = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(
+        failed.contains("Couldn't read the PR's diff at <code>head10</code>: head10 is gone"),
+        "{failed}"
+    );
+    // It no longer polls.
+    assert!(failed.contains(r#"<div id="prdiff">"#), "{failed}");
+    assert_eq!(f.mirror.fetched.lock().unwrap().len(), 1);
+
+    // Later, a page load tries again.
+    f.advance(Duration::from_secs(120));
+    let retried = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(retried.contains("Loading the PR's diff"), "{retried}");
+    until(|| f.mirror.fetched.lock().unwrap().len() == 2).await;
+}
+
+#[tokio::test]
+async fn a_run_that_writes_its_diff_while_the_head_loads_is_what_the_poll_finds() {
+    let f = fixture(false).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *f.mirror.hold.lock().unwrap() = Some(Arc::clone(&hold));
+    let page = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(page.contains(r##"hx-select="#prdiff""##), "{page}");
+
+    // A review of the head starts and writes its diff before the fetch lands.
+    let run = f
+        .store()
+        .queue_review(&ReviewRequest {
+            key: key(10),
+            author: "carol".into(),
+            profile: "default".into(),
+            head_sha: "head10".into(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Requested,
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    f.store().claim_run(run).unwrap();
+    std::fs::write(run_dir(&f, run).join("pr.diff"), DIFF).unwrap();
+
+    let polled = f.get("/pr/org/repo/10?view=files").await.body;
+    let target = &polled[polled
+        .find(r#"<div id="prdiff">"#)
+        .expect("the poll's target")..];
+    assert!(target.contains("println!"), "{target}");
+    hold.notify_one();
+}
+
+#[tokio::test]
+async fn a_run_that_succeeds_while_the_head_loads_is_what_the_poll_finds() {
+    let f = fixture(false).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *f.mirror.hold.lock().unwrap() = Some(Arc::clone(&hold));
+    let page = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(page.contains(r##"hx-select="#prdiff""##), "{page}");
+
+    // A review of the head runs and succeeds before the fetch lands.
+    let run = f
+        .store()
+        .queue_review(&ReviewRequest {
+            key: key(10),
+            author: "carol".into(),
+            profile: "default".into(),
+            head_sha: "head10".into(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Requested,
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    f.store().claim_run(run).unwrap();
+    std::fs::write(run_dir(&f, run).join("pr.diff"), DIFF).unwrap();
+    finish(&f, run);
+
+    // The poll lands on the run's own files view, which it swaps in whole.
+    let polled = f.get("/pr/org/repo/10?view=files").await.body;
+    let target = &polled[polled
+        .find(r#"<div id="prdiff">"#)
+        .expect("the poll's target")..];
+    assert!(
+        target.contains("The diff this run reviewed, at <code>head10</code>"),
+        "{target}"
+    );
+    assert!(target.contains(r#"data-path="src/lib.rs""#), "{target}");
+    assert!(target.contains("println!"), "{target}");
+    hold.notify_one();
 }

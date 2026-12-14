@@ -177,6 +177,40 @@ impl Mirrors {
             .wrap_err_with(|| format!("reading {path} at {commit} from {}", mirror.display()))
     }
 
+    /// The diff of a PR whose head is `head` on `base`, from where it
+    /// left the base, exactly as a review's `pr.diff` (see
+    /// [`Worktree::diff`]), or `None` if the mirror doesn't have both
+    /// commits. Needs no worktree. Blocks on `git`, and never fetches.
+    pub fn pr_diff(&self, repo: &RepoName, base: &str, head: &str) -> Result<Option<String>> {
+        if !(self.has_commit(repo, base) && self.has_commit(repo, head)) {
+            return Ok(None);
+        }
+        let mirror = self.mirror_path(repo);
+        let merge_base = git_blocking(&mirror, &["merge-base", base, head])
+            .wrap_err_with(|| format!("finding where {head} left {base}"))?;
+        let merge_base = String::from_utf8_lossy(&merge_base).trim().to_owned();
+        let diff = git_blocking(&mirror, &DiffArgs::new(&merge_base, head).args())
+            .wrap_err_with(|| format!("diffing {head} from {merge_base}"))?;
+        Ok(Some(String::from_utf8_lossy(&diff).into_owned()))
+    }
+
+    /// Fetches `key`'s head and base into the mirror, as a checkout does
+    /// and taking turns with checkouts as they do, unless it has both
+    /// already. Reaches the network.
+    pub async fn fetch_pr(
+        &self,
+        git_url: &str,
+        key: &PrKey,
+        head_sha: &str,
+        base_sha: &str,
+    ) -> Result<()> {
+        let mut progress = |_| {};
+        let _taken = self.take(&key.repo, &mut progress).await?;
+        self.fetch(git_url, key, head_sha, base_sha, &mut progress)
+            .await?;
+        Ok(())
+    }
+
     /// Removes a worktree of `repo`'s mirror whose [`Worktree`] was lost,
     /// e.g. to a panic. Does nothing if `path` doesn't exist.
     pub async fn remove_worktree(&self, repo: &RepoName, path: &Path) {
@@ -351,19 +385,7 @@ impl Worktree {
     pub async fn diff(&self) -> Result<String> {
         git(
             &self.mirror,
-            &[
-                "-c",
-                "core.quotePath=false",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                // GitHub's context, whatever `diff.context` says.
-                &format!("--unified={CONTEXT}"),
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                &self.merge_base,
-                &self.head_sha,
-            ],
+            &DiffArgs::new(&self.merge_base, &self.head_sha).args(),
         )
         .await
         .wrap_err("diffing the PR")
@@ -429,18 +451,7 @@ impl Worktree {
         if ancestor {
             let diff = git(
                 &self.mirror,
-                &[
-                    "-c",
-                    "core.quotePath=false",
-                    "diff",
-                    "--no-color",
-                    "--no-ext-diff",
-                    &format!("--unified={CONTEXT}"),
-                    "--src-prefix=a/",
-                    "--dst-prefix=b/",
-                    from_head,
-                    &self.head_sha,
-                ],
+                &DiffArgs::new(from_head, &self.head_sha).args(),
             )
             .await
             .wrap_err("diffing the PR since its last review")?;
@@ -466,6 +477,40 @@ impl Worktree {
     /// clears whatever is left. Doesn't take the mirror's checkout lock.
     pub async fn remove(self) {
         remove_worktree(&self.mirror, &self.path).await;
+    }
+}
+
+/// `git diff`'s arguments for a diff from `from` to `to` as a review's
+/// `pr.diff` has it, and as GitHub shows one: its context, whatever
+/// `diff.context` says, `a/` and `b/` prefixes and paths unquoted.
+struct DiffArgs<'a> {
+    from: &'a str,
+    to: &'a str,
+    unified: String,
+}
+
+impl<'a> DiffArgs<'a> {
+    fn new(from: &'a str, to: &'a str) -> Self {
+        Self {
+            from,
+            to,
+            unified: format!("--unified={CONTEXT}"),
+        }
+    }
+
+    fn args(&self) -> [&str; 10] {
+        [
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            &self.unified,
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            self.from,
+            self.to,
+        ]
     }
 }
 
