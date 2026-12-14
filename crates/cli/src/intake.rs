@@ -281,7 +281,8 @@ fn pin_state(store: &Store, key: &PrKey) -> Result<PinState> {
 }
 
 /// The people whose submitted review is on `snapshot`'s head, oldest
-/// first and each once, as the store's `head_reviewers` reads them.
+/// first and each once, the PR's author left out, as the store's
+/// `head_reviewers` reads them.
 fn head_reviewers(snapshot: &PrSnapshot) -> Vec<String> {
     let mut found: Vec<&str> = Vec::new();
     for review in &snapshot.reviews {
@@ -291,6 +292,7 @@ fn head_reviewers(snapshot: &PrSnapshot) -> Vec<String> {
         );
         if !review.by_bot
             && counts
+            && !snapshot.is_authored_by(&review.author)
             && review.commit.as_deref() == Some(snapshot.head_sha.as_str())
             && !found.iter().any(|login| is_login(login, &review.author))
         {
@@ -2081,6 +2083,34 @@ pub(crate) mod tests {
                 facts_from_snapshot(store, snap, None, Some("default"), ME, &env).unwrap()
             };
             assert_eq!(facts(&brief), facts(&full), "{name}");
+        }
+    }
+
+    /// A PR's author can't review it: their own review on its head neither
+    /// counts as yours, on your PR, nor skips someone else's PR as
+    /// reviewed, from GitHub or from the store.
+    #[test]
+    fn the_authors_own_review_is_not_a_review() {
+        let (rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let env = rig.env();
+        for (n, author) in (1..).zip([ME, "alice"]) {
+            let key = rig.pr("org/other", n, author);
+            rig.edit(&key, |snap| {
+                snap.reviews = vec![reviewed_by(author, ReviewState::Commented, "h1")];
+            });
+            let snap = rig.github().prs.borrow()[&key].clone();
+            let store = rig.poller.store();
+            let fetched =
+                facts_from_snapshot(store, &snap, None, Some("default"), ME, &env).unwrap();
+            assert!(!fetched.reviewed_by_me, "{author}");
+            assert_eq!(fetched.skip, None, "{author}");
+            let mut stored = rig.view();
+            stored.record(&snap, ME, "default", &[]).unwrap();
+            let stored = facts_from_store(&stored, &key, ME, &env).unwrap().unwrap();
+            assert!(!stored.reviewed_by_me, "{author}");
+            // Your own PR is skipped as yours from the store, never as reviewed.
+            let skip = stored.skip.unwrap_or_default();
+            assert!(!skip.contains("reviewed"), "{author}: {skip}");
         }
     }
 

@@ -752,7 +752,10 @@ Rules:
     (approving, requesting changes or commenting) on the current head
     commit. Pending and dismissed reviews don't count, and bot accounts'
     reviews (a `Bot` author, or a login ending in `[bot]`) are ignored
-    altogether. A push makes the PR eligible again;
+    altogether, as are the PR author's own: an author can't review their
+    own PR, so nothing says you reviewed yours, and an author's comment on
+    their own head doesn't skip their PR. A push makes the PR eligible
+    again;
   - ones whose title matches a `skip_titles` glob, from `[review_requests]`
     or from the PR's profile. Globs match the whole title, ignoring case,
     and only glob syntax is special, so `(` and `)` match themselves.
@@ -1676,7 +1679,8 @@ fonttools (run through `uv`, which only this task needs) to
     polls count as one. Hovering or focusing it, or `v`, opens a popover
     with the head and when it was first seen, then each person's latest
     review: login, verdict, when, and whether it's on the latest push.
-    Bots and dismissed reviews are left out; the popover doesn't say so.
+    Bots, the PR author's own reviews and dismissed reviews are left
+    out; the popover doesn't say so.
     With nobody reviewed, `no reviews` is plain text with no popover, and
     `v` says what it shows rather than opening anything. Under
     it are what the PR asks of you or waits on, besides the lead:

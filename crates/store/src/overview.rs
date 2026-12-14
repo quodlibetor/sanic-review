@@ -392,8 +392,8 @@ pub enum ActivityKind {
     },
 }
 
-/// A PR's seen heads, `(sha, seen_at)`, and non-bot reviews, `(author,
-/// state, submitted_at, commit)`, as stored.
+/// A PR's seen heads, `(sha, seen_at)`, and its reviews, `(author, state,
+/// submitted_at, commit)`, as stored, but for bots' and its author's.
 struct ReviewerInputs {
     heads: Vec<(String, String)>,
     reviews: Vec<(String, String, String, Option<String>)>,
@@ -711,8 +711,8 @@ impl Store {
         })
     }
 
-    /// The heads the poller saw of `key` and its non-bot reviews, which
-    /// [`reviewers`] sums up.
+    /// The heads the poller saw of `key` and its reviews, which
+    /// [`reviewers`] sums up: bots' and the PR author's left out.
     fn reviewer_inputs(&self, key: &PrKey) -> Result<ReviewerInputs> {
         let repo = key.repo.to_string();
         let heads = self
@@ -727,11 +727,12 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let reviews = self
             .conn
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT author, state, submitted_at, commit_sha FROM reviews
-                 WHERE repo = ?1 AND number = ?2 AND NOT by_bot
+                 WHERE repo = ?1 AND number = ?2 AND NOT by_bot AND {not_author}
                  ORDER BY submitted_at, rowid",
-            )?
+                not_author = crate::not_pr_author("author")
+            ))?
             .query_map(params![repo, key.number], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -1720,6 +1721,30 @@ mod tests {
         // Reactions are stored as last polled.
         let threads = store.threads(&snap.key).unwrap();
         assert_eq!(threads[0].comments[0].reactions.len(), 1);
+    }
+
+    /// The author can't review their own PR, so their reviews on it count
+    /// for nobody: not as yours on your PR, nor as an other's on theirs.
+    #[test]
+    fn the_authors_own_reviews_are_not_reviews() {
+        for author in ["Me", "alice"] {
+            let mut store = Store::open_in_memory().unwrap();
+            let mut snap = snapshot(2, author);
+            let mut own = review("r1", author, GithubState::Commented, "2026-01-01T00:00:00Z");
+            own.commit = Some(snap.head_sha.clone());
+            let mut bobs = review("r2", "bob", GithubState::Commented, "2026-01-02T00:00:00Z");
+            bobs.commit = Some(snap.head_sha.clone());
+            snap.reviews = vec![own, bobs];
+            store.record(&snap, "me", "default", &[]).unwrap();
+            let facts = store.row_facts(&snap.key, "me").unwrap();
+            let who: Vec<_> = facts.reviewers.iter().map(|r| r.login.as_str()).collect();
+            assert_eq!(who, ["bob"], "{author}");
+            assert_eq!(
+                store.head_reviewers(&snap.key, &snap.head_sha).unwrap(),
+                ["bob"],
+                "{author}"
+            );
+        }
     }
 
     #[test]

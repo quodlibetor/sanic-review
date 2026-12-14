@@ -413,15 +413,18 @@ impl Store {
     }
 
     /// Who left a submitted review (approving, requesting changes or
-    /// commenting) on `head`, oldest first and each once. Bots don't count.
+    /// commenting) on `head`, oldest first and each once. Bots don't count,
+    /// nor does the PR's author, who can't review their own PR.
     pub fn head_reviewers(&self, key: &PrKey, head: &str) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT author FROM reviews
              WHERE repo = ?1 AND number = ?2 AND commit_sha = ?3 AND NOT by_bot
                    AND state IN ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED')
+                   AND {not_author}
              -- One row per login, as `is_login` compares them.
              GROUP BY lower(author) ORDER BY min(submitted_at), min(rowid)",
-        )?;
+            not_author = not_pr_author("author")
+        ))?;
         let reviewers = stmt
             .query_map(params![key.repo.to_string(), key.number, head], |row| {
                 row.get(0)
@@ -619,6 +622,16 @@ impl List {
             Self::Mine => "hidden.mine",
         }
     }
+}
+
+/// SQL that holds unless the `reviews` column `author` names the author of
+/// the PR `?1` (its repo) number `?2`. The author can't review their own
+/// PR, so their reviews never count as reviewing it, whoever the user is.
+pub(crate) fn not_pr_author(author: &str) -> String {
+    format!(
+        "lower({author}) != coalesce(
+             (SELECT lower(p.author) FROM prs p WHERE p.repo = ?1 AND p.number = ?2), '')"
+    )
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
