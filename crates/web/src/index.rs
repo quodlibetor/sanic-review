@@ -22,7 +22,7 @@ use sanic_core::{
     start::{ReviewNow, Why},
     state::{Approval, Block, Checks, Merge, PrState, Urgency},
 };
-use sanic_store::{Decided, List, Member, MemberRow, MyPr, OwedReview, RowFacts};
+use sanic_store::{Decided, LabelKind, List, Member, MemberRow, MyPr, OwedReview, RowFacts};
 use serde::Deserialize;
 use tracing::info;
 
@@ -848,7 +848,7 @@ fn lists(
         div #panes hx-get=(query.href()) hx-trigger="every 5s" hx-select="#panes"
             hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled) {
             (owed_list(app, overview, rows, &listed.owed, query))
-            (my_list(app, overview, &listed.mine, query))
+            (my_list(app, overview, rows, &listed.mine, query))
             (rows.names())
         }
     }
@@ -1015,6 +1015,7 @@ fn group_section(id: &str, open: bool, heading: &Markup, rows: &Markup) -> Marku
 fn my_list(
     app: &App,
     overview: &Overview,
+    rows: &RowGroups,
     listed: &[Listing<MyPr, Option<MyGroup>>],
     query: &IndexQuery,
 ) -> Markup {
@@ -1057,7 +1058,7 @@ fn my_list(
                         id,
                         true,
                         &html! { span.group-h.act[act] { (heading) " · " (count(prs.len(), all)) } },
-                        &html! { @for pr in &prs { (my_row(app, pr, overview, &back)) } },
+                        &html! { @for pr in &prs { (my_row(app, pr, overview, rows, &back)) } },
                     ))
                 }
             }
@@ -1321,7 +1322,7 @@ fn owed_row(
             a.linkbtn href={ (href) "#chat" } { "chat" (row_key("c")) }
         }
         (archive_form(app, &pr.key, pr.archived, Some(back)))
-        (row_groups::add_form(app, &pr.key, back))
+        (row_groups::add_form(app, &pr.key, LabelKind::Review, back))
     };
     html! {
         // Selection follows the PR across refreshes, not the row's place.
@@ -1426,7 +1427,7 @@ pub(crate) fn closed_cells(app: &App, member: &Member, overview: &Overview, tag:
     row.cells(app, title)
 }
 
-fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
+fn my_row(app: &App, pr: &MyPr, overview: &Overview, rows: &RowGroups, back: &str) -> Markup {
     let href = pr_href(&pr.key);
     html! {
         div.ib.archived[pr.archived] data-row data-key=(pr.key) data-href=(href)
@@ -1434,11 +1435,13 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
             (unseen(overview, &pr.key))
             (my_cells(app, pr, overview))
+            (rows.chips(app, &pr.key, back))
             span.a {
                 @if pr.chat_run.is_some() {
                     a.linkbtn href={ (href) "#chat" } { "chat" (row_key("c")) }
                 }
                 (archive_form(app, &pr.key, pr.archived, Some(back)))
+                (row_groups::add_form(app, &pr.key, LabelKind::Mine, back))
             }
         }
     }

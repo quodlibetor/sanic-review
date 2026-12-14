@@ -909,7 +909,7 @@
         const row = currentRow();
         const box = row && row.querySelector(ROW_BOX);
         if (box) box.focus();
-        else say("+ adds the selected review you owe to a group");
+        else say("+ adds the selected row's PR to a group");
         break;
       }
       case "f": {
@@ -1492,8 +1492,9 @@
   // The names a box offers, and whether one is taken already: a chip of the
   // card, or a group the row is in.
   function pickerNames(input) {
+    // A row's box names its list: the open groups of the row's kind.
     const list = isRowBox(input)
-      ? document.querySelectorAll("#open-groups option")
+      ? document.querySelectorAll("#" + (input.dataset.names || "open-groups") + " option")
       : input.closest(INTAKE).querySelectorAll("#open-labels option");
     return Array.from(list, function (o) {
       return o.value;

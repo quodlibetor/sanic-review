@@ -152,7 +152,7 @@ const SELECTED: Group = Group {
         ("d", "its review run and drafts; Esc closes"),
         (
             "+",
-            "a review you owe: add it, and its stack, to a group; Enter adds, Esc leaves",
+            "add it, and its stack, to a group of its kind; Enter adds, Esc leaves",
         ),
     ],
 };

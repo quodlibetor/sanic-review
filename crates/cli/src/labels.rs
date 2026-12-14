@@ -25,8 +25,8 @@ use sanic_core::{
     pr::{ClosedAs, PrKey, is_login},
 };
 use sanic_store::{
-    GroupRequestState, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED,
-    Member, Merged, Removal, Renamed, Reused, Store, mine_state,
+    GroupRequestState, Label, LabelId, LabelKind, LabelWas, MAX_LABEL_PINNED, MAX_MINE_PINNED,
+    Member, Merged, MineAdd, Removal, Renamed, Store, mine_state,
 };
 use sanic_web::{MAX_INTAKE_PRS, other_kind_words};
 
@@ -199,57 +199,35 @@ fn add(store: &mut Store, key: &PrKey, group: &str, waits: Waits) -> Result<Stri
 /// Adds your PR `key`, and your other open PRs of its GitHub stack the
 /// store tracks, to the group of your PRs `name`, creating it if need be.
 fn add_mine(store: &mut Store, key: &PrKey, name: &LabelName, me: &str) -> Result<String> {
-    if let Some(label) = store
-        .label_named(name)?
-        .filter(|label| label.kind != LabelKind::Mine)
-    {
-        bail!("{}", other_kind_words(key, &label.name, label.kind));
-    }
-    let (id, reused) = store.create_or_reuse_label(name, None, LabelKind::Mine, me)?;
-    let mut keys = vec![key.clone()];
-    keys.extend(
-        store
-            .stack_siblings(key, LabelKind::Mine, me)?
-            .into_iter()
-            .take(MAX_INTAKE_PRS - 1),
-    );
-    let mut joined = Vec::new();
-    let mut over_cap = 0;
-    for pr in &keys {
-        let fresh = store.member_seq(id, pr)?.is_none();
-        let pin = store
-            .add_member(id, pr, me)?
-            .ok_or_else(|| eyre!("{} or its group vanished", pr.url()))?;
-        if fresh {
-            joined.push(pr);
+    let added = match store.add_mine(key, name, me, MAX_INTAKE_PRS)? {
+        MineAdd::Added(added) => added,
+        MineAdd::OtherKind(label) => bail!("{}", other_kind_words(key, &label.name, label.kind)),
+        MineAdd::NotTracked | MineAdd::NotYours => {
+            bail!("{} is no longer a PR of yours the store tracks", key.url())
         }
-        if pin == LabelPin::OverCap {
-            over_cap += 1;
-        }
-    }
-    let shown = store
-        .label(id)?
-        .map_or_else(|| name.to_string(), |l| l.name);
+    };
+    let shown = &added.name;
     let mut out = String::new();
-    match reused {
-        Reused::New => {
+    match added.was {
+        LabelWas::New => {
             let _ = writeln!(out, "Created \"{shown}\", a group of your PRs.");
         }
-        Reused::Reopened(_) => {
+        LabelWas::Closed(_) => {
             let _ = writeln!(out, "Reopened \"{shown}\".");
         }
-        Reused::Open => {}
+        LabelWas::Open => {}
     }
-    if joined.is_empty() {
+    if added.joined.is_empty() {
         let _ = writeln!(out, "{} is already in \"{shown}\".", key.url());
     }
-    for pr in joined {
+    for pr in &added.joined {
         let _ = writeln!(out, "Added {} to \"{shown}\".", pr.url());
     }
-    if over_cap > 0 {
+    if added.over_cap > 0 {
         let _ = writeln!(
             out,
-            "{over_cap} not polled: over the {MAX_MINE_PINNED}-PR cap of groups of your PRs."
+            "{} not polled: over the {MAX_MINE_PINNED}-PR cap of groups of your PRs.",
+            added.over_cap
         );
     }
     Ok(out)

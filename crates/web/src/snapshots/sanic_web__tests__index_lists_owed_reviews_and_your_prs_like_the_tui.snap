@@ -310,7 +310,7 @@ expression: "readable(&f, &page.body)"
 <form class="gadd" method="post" action="/pr/org/repo/7/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
 </span>
@@ -364,7 +364,7 @@ and more detail</pre>
 <form class="gadd" method="post" action="/pr/org/repo/8/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
 </span>
@@ -424,7 +424,7 @@ and more detail</pre>
 <form class="gadd" method="post" action="/pr/org/repo/10/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
 </span>
@@ -487,11 +487,19 @@ and more detail</pre>
 </span>
 </button>
 </form>
+<form class="gadd" method="post" action="/pr/org/repo/9/groups" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="text" name="name" list="open-mine-groups" data-names="open-mine-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<button class="linkbtn gadd-go" type="submit">add</button>
+</form>
 </span>
 </div>
 </details>
 </section>
 <datalist id="open-groups">
+</datalist>
+<datalist id="open-mine-groups">
 </datalist>
 </div>
 </main>
@@ -643,7 +651,7 @@ and more detail</pre>
 <th>
 <kbd>+</kbd>
 </th>
-<td>a review you owe: add it, and its stack, to a group; Enter adds, Esc leaves</td>
+<td>add it, and its stack, to a group of its kind; Enter adds, Esc leaves</td>
 </tr>
 </table>
 </section>

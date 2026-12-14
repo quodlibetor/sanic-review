@@ -284,7 +284,9 @@ works without `serve`, which needs only to have run once to record your
 login; a running `serve`'s pages read the change when they're next
 loaded. `add` of your own PR, one the store tracks, creates or reuses a
 group of your PRs and adds it with the rest of its GitHub stack the store
-tracks that's yours and open, as pr-roundup's `set` does.
+tracks that's yours and open, as pr-roundup's `set` does, in one
+transaction (`Store::add_mine`, which the index's "+ group" on Your PRs
+calls too).
 
 `add` of anyone else's PR, or of one the store doesn't track, asks the
 running `serve`, since adding it is consent to queue its review and only
@@ -551,8 +553,10 @@ against stored state, never from notification payloads.
   creates it and never changed: a review group holds others' PRs, as
   above, and a group of your PRs ("mine", as pr-roundup's tags) holds
   your own. A PR of the other kind is refused wherever PRs join a group:
-  intake leaves it out (`Outcome::OtherKind`, not stored), and the
-  index's "+ group" refuses it before asking `serve`. Labels from before
+  intake leaves it out (`Outcome::OtherKind`, not stored), and
+  `Store::add_mine`, which adds your PRs for `labels add` and the index's
+  "+ group", refuses a review group's name, as the index does for
+  someone else's PR before asking `serve`. Labels from before
   kinds are review groups, and keep any of your PRs they hold, settled
   as before. A group of your PRs pins its members (`prs.mine_pinned_at`)
   as a review group pins its own, so they're refreshed on each reconcile
@@ -812,8 +816,8 @@ Rules:
   reviews on a config change all take membership as a reason, so a pasted
   PR is queued and held under manual reviews.
 - **Intake.** Pasting a batch of PRs (`Control::intake`, which the dashboard's
-  paste dialog calls, as does an index row's "+ group" with the PR and its
-  tracked stack; see Groups on rows) is a source of queued reviews that
+  paste dialog calls, as does a review you owe's "+ group" with the PR and
+  its tracked stack; see Groups on rows) is a source of queued reviews that
   isn't a trigger: nothing was polled, so nothing is debounced. `serve`
   decides each PR from the preview table's rows, in order, the first that
   matches winning: not visible, no profile, of the other kind than the
@@ -1714,43 +1718,53 @@ fonttools (run through `uv`, which only this task needs) to
   page's header shows it too, for an open PR whether or not either list
   has it, and leaves out `—`.
 
-  **Groups on rows.** Under the PR's dim line, a row of Reviews you owe
-  has a chip for each open group (label) it's in, linking to the group page,
+  **Groups on rows.** Under the PR's dim line, a row of either list has
+  a chip for each open group (label) it's in, linking to the group page,
   with a × (`Remove from <group>`); a closed group has none. Its actions
   end with "+ group", a box for a group's name, as pr-roundup's tag field
   is. With the script it's the Paste a batch label picker, the same code:
-  focus lists the open groups the row isn't in, typing filters them, and
-  Enter or a click on one adds the PR to it at once, as Enter on typed
-  text adds it to the group of that name (see Add). `Esc` closes the
-  list, then leaves the box. Without the script it's a plain form with
-  the open groups as a datalist and an add button. Your PRs' rows have
-  neither yet. Neither asks first:
+  focus lists the open groups of the row's kind (see Group kinds) it
+  isn't in, groups of reviews on Reviews you owe and groups of your PRs on
+  Your PRs, typing filters them, and Enter or a click on one adds the PR
+  to it at once, as Enter on typed text adds it to the group of that name
+  (see Add). `Esc` closes the list, then leaves the box. Without the
+  script it's a plain form with the open groups of the row's kind as a
+  datalist and an add button. Neither asks first:
   - **Add** posts the name to `/pr/<owner>/<name>/<number>/groups`. The
     name goes through `LabelName::parse` and the path through the PR key's
     checks, and a PR the store doesn't track is a 404, so a made-up key is
     never fetched. A PR of the other kind than an existing group of that
     name (see Group kinds) is refused on the server, whatever the page
-    sent: nothing is asked of `serve`, and the index's note says it wasn't
-    added. The PR and the rest of its GitHub stack that the store tracks,
-    of its kind (by you for yours, by others for theirs) and not merged,
-    closed, gone or archived (same stack number, as last polled) go to
-    `Control::intake` as one batch under
-    that one name, with no source, as pr-roundup's `set` tags a stack.
-    So intake decides everything as it does for a paste: an open group of
-    that name, ignoring case, is reused, a closed one is reopened, a new
-    name creates a group, the label pin cap and auto-close apply, and each
-    PR that needs a review has one queued (never started) through the
-    scheduler, under manual reviews and the `.claude` hold. Adding a PR to
-    a group is consent to queue its review, as for a paste.
+    sent: nothing is written or asked of `serve`, and the index's note
+    says it wasn't added. Where it goes is by whose PR it is, never by
+    the tab it was sent from.
+    - **Someone else's PR**, and the rest of its GitHub stack that the
+      store tracks, by others and not merged, closed, gone or archived
+      (same stack number, as last polled), go to `Control::intake` as one
+      batch under that one name, with no source, as pr-roundup's `set`
+      tags a stack. So intake decides everything as it does for a paste:
+      an open group of that name, ignoring case, is reused, a closed one
+      is reopened, a new name creates a group, the label pin cap and
+      auto-close apply, and each PR that needs a review has one queued
+      (never started) through the scheduler, under manual reviews and the
+      `.claude` hold. Adding a PR to a group is consent to queue its
+      review, as for a paste.
+    - **Your own PR**, and the rest of its stack the store tracks that's
+      yours and open, join a group of your PRs through `Store::add_mine`,
+      as `sanic-review labels add` does: no intake, no `serve`, nothing
+      queued. An open group of that name is reused, a closed one
+      reopened, a new name creates one, and the members are pinned under
+      the cap of groups of your PRs.
   - **×** posts to `/pr/<owner>/<name>/<number>/groups/<id>/remove`, which
     takes that one PR out, as the group page's Remove from group does,
     stack siblings staying.
   - Both land back on the index as it was filtered, with a note above the
     Groups strip that says what happened, in the words a paste's result
     uses ("Added org/repo#5 and its stack (org/repo#4) to sanic-speed and
-    queued 2 reviews (2 held: manual reviews)."), including how many are
-    not polled for the group cap and a group that closed or reopened, and
-    an Undo. The dashboard keeps, in memory and by a number the redirect
+    queued 2 reviews (2 held: manual reviews)."; for your own PR, without
+    the reviews, and saying when the group is new), including how many
+    are not polled for the group cap and a group that closed or reopened,
+    and an Undo. The dashboard keeps, in memory and by a number the redirect
     names (`?did=`), what the action changed: the memberships an add made
     (siblings included, but none the PR or a sibling already had),
     whether it created the group, reopened it (and why it had closed) or
@@ -3069,7 +3083,7 @@ fonttools (run through `uv`, which only this task needs) to
   files changed between unified and split, `a` opens the selected draft's
   Revise box, and
   on the index `v` and `d` open the selected row's reviewers and lead
-  popovers, which `Esc` closes, `+` focuses a review you owe's "+ group"
+  popovers, which `Esc` closes, `+` focuses the selected row's "+ group"
   box (see Groups on rows), and `l` focuses the first Groups strip name
   (saying so when no group is open), where `j`/`k` move among the names,
   `Enter` opens one and `Esc` goes back to the lists. On a group page `j`/`k`/`g`/`G`/`Enter`

@@ -218,6 +218,36 @@ pub enum UndoneAdd {
     Reopened,
 }
 
+/// What [`Store::add_mine`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MineAdd {
+    /// The store doesn't track the PR.
+    NotTracked,
+    /// The PR isn't yours: others' PRs join groups through intake.
+    NotYours,
+    /// A group of reviews has the name; nothing changed.
+    OtherKind(Label),
+    Added(MineAdded),
+}
+
+/// What adding your PR, and your other open PRs of its stack, to a group
+/// of your PRs changed, so its Undo can revert exactly that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MineAdded {
+    pub label: LabelId,
+    /// The group's name as stored, whose case may differ from the one
+    /// asked for.
+    pub name: String,
+    /// What the group was before: created, open, or closed and reopened
+    /// by this add.
+    pub was: LabelWas,
+    /// The memberships it made, the PR first and then its stack, bottom
+    /// first; none that were members already.
+    pub joined: Vec<PrKey>,
+    /// Members left unpinned by [`MAX_MINE_PINNED`].
+    pub over_cap: u32,
+}
+
 /// A label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label {
@@ -694,31 +724,93 @@ impl Store {
     /// and of `kind` for `me` (by `me` for [`LabelKind::Mine`], by others
     /// for [`LabelKind::Review`]). Empty when it's in no stack.
     pub fn stack_siblings(&self, key: &PrKey, kind: LabelKind, me: &str) -> Result<Vec<PrKey>> {
-        let author = match kind {
-            LabelKind::Review => "!=",
-            LabelKind::Mine => "=",
+        stack_siblings(&self.conn, key, kind, me)
+    }
+
+    /// Adds your PR `key`, and up to `most - 1` of your other open PRs of
+    /// its GitHub stack the store tracks, to the group of your PRs named
+    /// `name`, in one transaction: an open group of that name, ignoring
+    /// case, is reused, a closed one reopened, and a new name creates one.
+    /// A group of reviews of that name refuses it. Nothing is queued:
+    /// `labels add` and the index's "+ group" add your PRs here, never
+    /// through intake.
+    pub fn add_mine(
+        &mut self,
+        key: &PrKey,
+        name: &LabelName,
+        me: &str,
+        most: usize,
+    ) -> Result<MineAdd> {
+        let tx = self.conn.transaction()?;
+        let author: Option<String> = tx
+            .query_row(
+                "SELECT author FROM prs WHERE repo = ?1 AND number = ?2",
+                params![key.repo.to_string(), key.number],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(author) = author else {
+            return Ok(MineAdd::NotTracked);
         };
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT s.number FROM prs p
-             JOIN prs s ON s.repo = p.repo AND s.stack_number = p.stack_number
-                        AND s.number != p.number
-             WHERE p.repo = ?1 AND p.number = ?2 AND p.stack_number IS NOT NULL
-                   AND s.closed_as IS NULL AND NOT s.archived
-                   AND lower(s.author) {author} lower(?3)
-             ORDER BY s.stack_position, s.number"
-        ))?;
-        let numbers = stmt
-            .query_map(params![key.repo.to_string(), key.number, me], |row| {
-                row.get::<_, u32>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(numbers
-            .into_iter()
-            .map(|number| PrKey {
-                repo: key.repo.clone(),
-                number,
-            })
-            .collect())
+        if LabelKind::of(&author, me) != LabelKind::Mine {
+            return Ok(MineAdd::NotYours);
+        }
+        let found = tx
+            .query_row(
+                &format!("SELECT {LABEL_COLUMNS} FROM labels b WHERE b.name_key = ?1"),
+                [name.key()],
+                label_row,
+            )
+            .optional()?;
+        let (label, was) = match found {
+            Some(label) if label.kind != LabelKind::Mine => return Ok(MineAdd::OtherKind(label)),
+            Some(label) if label.is_open() => (label.id, LabelWas::Open),
+            Some(label) => {
+                reopen(&tx, label.id, me)?;
+                let why = label.closed_why.unwrap_or(ClosedWhy::You);
+                (label.id, LabelWas::Closed(why))
+            }
+            None => {
+                tx.execute(
+                    &format!(
+                        "INSERT INTO labels (name, name_key, created_at, kind)
+                         VALUES (?1, ?2, {NOW}, ?3)"
+                    ),
+                    params![name.as_str(), name.key(), LabelKind::Mine.as_str()],
+                )?;
+                (tx.last_insert_rowid(), LabelWas::New)
+            }
+        };
+        let mut keys = vec![key.clone()];
+        keys.extend(
+            stack_siblings(&tx, key, LabelKind::Mine, me)?
+                .into_iter()
+                .take(most.saturating_sub(1)),
+        );
+        let mut joined = Vec::new();
+        let mut over_cap = 0;
+        for pr in keys {
+            let fresh = insert_member(&tx, label, &pr)?;
+            if pin(&tx, &pr, me)? == LabelPin::OverCap {
+                over_cap += 1;
+            }
+            if fresh {
+                joined.push(pr);
+            }
+        }
+        let name: String =
+            tx.query_row("SELECT name FROM labels WHERE id = ?1", [label], |row| {
+                row.get(0)
+            })?;
+        tx.commit()
+            .wrap_err_with(|| format!("adding {} to a group of your PRs", key.url()))?;
+        Ok(MineAdd::Added(MineAdded {
+            label,
+            name,
+            was,
+            joined,
+            over_cap,
+        }))
     }
 
     /// The Undo of adding `keys` to `label`: takes them out again, ending
@@ -1314,6 +1406,40 @@ impl Store {
     pub fn viewer(&self) -> Result<Option<String>> {
         self.poll_state(VIEWER_KEY)
     }
+}
+
+/// [`Store::stack_siblings`], on the connection or in a transaction.
+fn stack_siblings(
+    conn: &rusqlite::Connection,
+    key: &PrKey,
+    kind: LabelKind,
+    me: &str,
+) -> Result<Vec<PrKey>> {
+    let author = match kind {
+        LabelKind::Review => "!=",
+        LabelKind::Mine => "=",
+    };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT s.number FROM prs p
+         JOIN prs s ON s.repo = p.repo AND s.stack_number = p.stack_number
+                    AND s.number != p.number
+         WHERE p.repo = ?1 AND p.number = ?2 AND p.stack_number IS NOT NULL
+               AND s.closed_as IS NULL AND NOT s.archived
+               AND lower(s.author) {author} lower(?3)
+         ORDER BY s.stack_position, s.number"
+    ))?;
+    let numbers = stmt
+        .query_map(params![key.repo.to_string(), key.number, me], |row| {
+            row.get::<_, u32>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(numbers
+        .into_iter()
+        .map(|number| PrKey {
+            repo: key.repo.clone(),
+            number,
+        })
+        .collect())
 }
 
 const VIEWER_KEY: &str = "viewer_login";
@@ -3197,6 +3323,73 @@ mod tests {
                 .unwrap(),
             [key(2)]
         );
+    }
+
+    #[test]
+    fn add_mine_adds_your_pr_and_your_stack_and_refuses_the_other_kind() {
+        let mut store = Store::open_in_memory().unwrap();
+        let in_stack = |number: u32, position: u32, author: &str| PrSnapshot {
+            stack: Some(sanic_core::stack::GitHubStack {
+                place: StackPlace {
+                    number: 9,
+                    position,
+                    size: 4,
+                },
+                members: vec![],
+            }),
+            ..snap(number, author)
+        };
+        for (number, author) in [(1, ME), (2, "tails"), (3, ME), (4, ME)] {
+            store
+                .record(&in_stack(number, number, author), ME, "default", &[])
+                .unwrap();
+        }
+        // At most two: the PR and the first sibling of yours.
+        let MineAdd::Added(added) = store.add_mine(&key(1), &name("Rings"), ME, 2).unwrap() else {
+            panic!("not added");
+        };
+        assert_eq!(added.name, "Rings");
+        assert_eq!(added.was, LabelWas::New);
+        assert_eq!(added.joined, [key(1), key(3)]);
+        assert_eq!(added.over_cap, 0);
+        let label = store.label(added.label).unwrap().unwrap();
+        assert_eq!(label.kind, LabelKind::Mine);
+        assert!(mine_pinned(&store, 1) && mine_pinned(&store, 3));
+
+        // Again, from the top: only what's new joins.
+        let MineAdd::Added(again) = store.add_mine(&key(4), &name("rings"), ME, 10).unwrap() else {
+            panic!("not added");
+        };
+        assert_eq!(again.was, LabelWas::Open);
+        assert_eq!(again.joined, [key(4)]);
+
+        // Closed: reopened, saying why it had closed.
+        assert!(store.close_label(added.label).unwrap());
+        let MineAdd::Added(reopened) = store.add_mine(&key(1), &name("rings"), ME, 10).unwrap()
+        else {
+            panic!("not added");
+        };
+        assert_eq!(reopened.was, LabelWas::Closed(ClosedWhy::You));
+        assert!(reopened.joined.is_empty());
+        assert!(store.label(added.label).unwrap().unwrap().is_open());
+
+        // Refused, with nothing written: a group of reviews, someone
+        // else's PR, a PR not tracked.
+        let speed = open(&mut store, "sanic-speed");
+        assert!(matches!(
+            store.add_mine(&key(1), &name("SANIC-SPEED"), ME, 10).unwrap(),
+            MineAdd::OtherKind(label) if label.id == speed
+        ));
+        assert!(store.member_seq(speed, &key(1)).unwrap().is_none());
+        assert_eq!(
+            store.add_mine(&key(2), &name("rings"), ME, 10).unwrap(),
+            MineAdd::NotYours
+        );
+        assert_eq!(
+            store.add_mine(&key(99), &name("fresh"), ME, 10).unwrap(),
+            MineAdd::NotTracked
+        );
+        assert!(store.label_named(&name("fresh")).unwrap().is_none());
     }
 
     #[test]

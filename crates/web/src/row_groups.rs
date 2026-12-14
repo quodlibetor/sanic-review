@@ -1,10 +1,13 @@
 //! Groups from the index's rows: each row's open groups as chips, whose ×
 //! takes the PR out of one, and "+ group", which adds the PR, and the rest
-//! of its GitHub stack the store tracks, to a group by name. Adding goes
-//! through [`Control::intake`](crate::Control::intake), as a pasted batch
-//! does, so the group cap, auto-close and reopening, and review queueing
-//! under the manual reviews and `.claude` holds are decided in one place.
-//! Neither asks first; the index says what it did, with an Undo.
+//! of its GitHub stack the store tracks, to a group by name. Someone
+//! else's PR goes through [`Control::intake`](crate::Control::intake), as
+//! a pasted batch does, so the group cap, auto-close and reopening, and
+//! review queueing under the manual reviews and `.claude` holds are
+//! decided in one place. Your own goes to a group of your PRs through
+//! [`Store::add_mine`](sanic_store::Store::add_mine), as `labels add`
+//! does, which queues nothing. Neither asks first; the index says what it
+//! did, with an Undo.
 
 use std::{collections::HashMap, sync::atomic::Ordering};
 
@@ -20,7 +23,7 @@ use sanic_core::{
     label::{LabelName, MAX_NAME_CHARS},
     pr::PrKey,
 };
-use sanic_store::{LabelId, LabelKind, LabelWas, UndoneAdd};
+use sanic_store::{LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, MineAdd, MineAdded, UndoneAdd};
 use serde::Deserialize;
 use tracing::info;
 
@@ -36,8 +39,15 @@ use crate::{
 /// The most notes kept for their Undo; past it the oldest are forgotten.
 const MOST_NOTES: usize = 200;
 
-/// The id of the list of open group names the "+ group" boxes complete from.
-const NAMES_LIST: &str = "open-groups";
+/// The id of the list of open group names a "+ group" box of `kind`'s
+/// rows completes from: groups of reviews for reviews you owe, groups of
+/// your PRs for yours.
+fn names_list(kind: LabelKind) -> &'static str {
+    match kind {
+        LabelKind::Review => "open-groups",
+        LabelKind::Mine => "open-mine-groups",
+    }
+}
 
 pub(crate) fn routes() -> Router<Shared> {
     Router::new()
@@ -77,26 +87,32 @@ enum Undo {
     },
 }
 
-/// The open groups each row is in, and every open group's name.
+/// The open groups each row is in, and every open group's name, by kind.
 pub(crate) struct RowGroups {
     by_pr: HashMap<PrKey, Vec<(LabelId, String)>>,
-    names: Vec<String>,
+    review: Vec<String>,
+    mine: Vec<String>,
 }
 
 impl RowGroups {
     pub(crate) fn load(app: &App) -> color_eyre::Result<Self> {
         let store = app.store();
         let by_pr = store.open_memberships()?;
-        let names = store
+        let (mine, review): (Vec<_>, Vec<_>) = store
             .labels(false)?
             .into_iter()
-            .map(|label| label.name)
-            .collect();
-        Ok(Self { by_pr, names })
+            .partition(|label| label.kind == LabelKind::Mine);
+        let names = |labels: Vec<sanic_store::Label>| labels.into_iter().map(|l| l.name).collect();
+        Ok(Self {
+            by_pr,
+            review: names(review),
+            mine: names(mine),
+        })
     }
 
-    /// `key`'s chips, for a row of reviews you owe: each linking to its group with a × that takes the PR
-    /// out of it and comes back to the index at `back`.
+    /// `key`'s chips, for a row of either list: each linking to its group
+    /// with a × that takes the PR out of it and comes back to the index at
+    /// `back`.
     pub(crate) fn chips(&self, app: &App, key: &PrKey, back: &str) -> Markup {
         let Some(groups) = self.by_pr.get(key).filter(|g| !g.is_empty()) else {
             return html! {};
@@ -118,12 +134,15 @@ impl RowGroups {
         }
     }
 
-    /// The datalist the "+ group" boxes complete from without the script,
-    /// and the script's picker lists.
+    /// The datalists the "+ group" boxes complete from without the
+    /// script, and the script's picker lists: one per kind, so a row is
+    /// offered only the groups its PR can join.
     pub(crate) fn names(&self) -> Markup {
         html! {
-            datalist #(NAMES_LIST) {
-                @for name in &self.names { option value=(name) {} }
+            @for (kind, names) in [(LabelKind::Review, &self.review), (LabelKind::Mine, &self.mine)] {
+                datalist #(names_list(kind)) {
+                    @for name in names { option value=(name) {} }
+                }
             }
         }
     }
@@ -131,13 +150,15 @@ impl RowGroups {
 
 /// A row's "+ group": a box for a group's name that adds the PR to it when
 /// sent, coming back to the index at `back`. Without the script it's a
-/// plain form with the browser's completion; with it, the picker.
-pub(crate) fn add_form(app: &App, key: &PrKey, back: &str) -> Markup {
+/// plain form with the browser's completion; with it, the picker. Either
+/// offers the open groups of `kind`, the row's.
+pub(crate) fn add_form(app: &App, key: &PrKey, kind: LabelKind, back: &str) -> Markup {
+    let list = names_list(kind);
     html! {
         form.gadd method="post" action={ (pr_href(key)) "/groups" } data-in-place {
             (csrf_field(app))
             input type="hidden" name="back" value=(back);
-            input type="text" name="name" list=(NAMES_LIST) placeholder="+ group"
+            input type="text" name="name" list=(list) data-names=(list) placeholder="+ group"
                 aria-label="Add to a group: its name, new or open" autocomplete="off"
                 maxlength=(MAX_NAME_CHARS) required;
             button.linkbtn.gadd-go type="submit" { "add" }
@@ -227,7 +248,8 @@ pub struct AddForm {
 
 /// `POST /pr/<owner>/<name>/<number>/groups`: adds the PR, and the other
 /// open members of its GitHub stack the store tracks, to the group named
-/// `name`, through intake. Only a PR the store tracks: a made-up key isn't
+/// `name`: someone else's through intake, your own straight to the store
+/// (see [`add_mine`]). Only a PR the store tracks: a made-up key isn't
 /// fetched. A group holds one kind, set by whose PR creates it: a PR of
 /// the other kind than the group's is refused with a note, and its stack
 /// siblings are only those of its own kind.
@@ -244,6 +266,10 @@ pub async fn add(
             return Err(Error::NotFound(format!("{} isn't tracked", key.url())));
         };
         let kind = LabelKind::of(&pr.author, &app.me);
+        if kind == LabelKind::Mine {
+            drop(store);
+            return add_mine(&app, &key, &name, form.back.as_deref());
+        }
         if let Some(label) = store
             .label_named(&name)
             .map_err(Error::internal)?
@@ -285,6 +311,101 @@ pub async fn add(
     let shown = label_name(&app, label)?.unwrap_or_else(|| name.to_string());
     let note = added_note(&done, label, &key, &shown);
     Ok(landing(&app, form.back.as_deref(), note))
+}
+
+/// Adds your PR `key`, and your other open PRs of its stack the store
+/// tracks, to the group of your PRs `name`, as `labels add` does: no
+/// intake, so nothing is queued. A group of reviews of that name refuses
+/// it with a note.
+fn add_mine(
+    app: &App,
+    key: &PrKey,
+    name: &LabelName,
+    back: Option<&str>,
+) -> Result<Redirect, Error> {
+    let added = app
+        .store()
+        .add_mine(key, name, &app.me, MAX_INTAKE_PRS)
+        .map_err(Error::pr(key))?;
+    let note = match added {
+        MineAdd::Added(added) => {
+            info!(
+                url = %key.url(),
+                group = added.label,
+                joined = added.joined.len(),
+                "added to a group of your PRs from the index"
+            );
+            mine_note(key, added)
+        }
+        MineAdd::OtherKind(label) => {
+            info!(url = %key.url(), group = label.id, "not added to a group: it's of the other kind");
+            RowNote {
+                lines: vec![other_kind_words(key, &label.name, label.kind)],
+                undo: None,
+            }
+        }
+        // Gone, or no longer yours, since the handler read it.
+        MineAdd::NotTracked => {
+            return Err(Error::NotFound(format!("{} isn't tracked", key.url())));
+        }
+        MineAdd::NotYours => {
+            return Err(Error::Refused(format!(
+                "{} changed hands; nothing was added",
+                key.url()
+            )));
+        }
+    };
+    Ok(landing(app, back, note))
+}
+
+/// What adding your PR `key` to a group of your PRs did, and its Undo if
+/// it changed anything.
+fn mine_note(key: &PrKey, added: MineAdded) -> RowNote {
+    let MineAdded {
+        label,
+        name,
+        was,
+        joined,
+        over_cap,
+    } = added;
+    if joined.is_empty() && was == LabelWas::Open {
+        return RowNote {
+            lines: vec![format!("{key} is already in {name}.")],
+            undo: None,
+        };
+    }
+    let stack: Vec<PrKey> = joined.iter().filter(|k| *k != key).cloned().collect();
+    let what = match (joined.contains(key), stack.is_empty()) {
+        (true, true) => Some(key.to_string()),
+        (true, false) => Some(format!("{key} and its stack ({})", listed(&stack))),
+        (false, false) => Some(format!("the rest of {key}'s stack ({})", listed(&stack))),
+        (false, true) => None,
+    };
+    let mut lines = vec![match (what, was) {
+        (Some(what), LabelWas::New) => {
+            format!("Added {what} to {name}, a new group of your PRs.")
+        }
+        (Some(what), _) => format!("Added {what} to {name}."),
+        (None, _) => format!("{key} is already in {name}."),
+    }];
+    if over_cap > 0 {
+        lines.push(format!(
+            "{over_cap} not polled: over the {MAX_MINE_PINNED}-PR cap of groups of your PRs"
+        ));
+    }
+    if matches!(was, LabelWas::Closed(_)) {
+        lines.push(format!("Reopened {name}"));
+    }
+    RowNote {
+        lines,
+        undo: Some(Undo::Added {
+            label,
+            keys: joined,
+            was,
+            // A group of your PRs never closes by itself.
+            closed: false,
+        }),
+    }
 }
 
 /// What adding `key` to `label` did, and its Undo if it changed anything.

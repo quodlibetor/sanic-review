@@ -85,8 +85,8 @@ pub use dashboard::{
 pub use group_requests::{GROUP_REQUEST_TAKE, GroupRequest, GroupRequestState};
 pub use labels::{
     ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins, LabelWas, MAX_LABEL_PINNED,
-    MAX_MINE_PINNED, Member, MemberRow, Merged, MineState, Progress, Removal, Renamed, Reused,
-    StackRow, UndoneAdd, mine_state, progress,
+    MAX_MINE_PINNED, Member, MemberRow, Merged, MineAdd, MineAdded, MineState, Progress, Removal,
+    Renamed, Reused, StackRow, UndoneAdd, mine_state, progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
