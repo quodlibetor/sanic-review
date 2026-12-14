@@ -624,6 +624,11 @@
       }
       return;
     }
+    // A `.claude` warning's list, focused, scrolls by the keys that would
+    // move the selection, held down or not, in a dialog too: scrolling
+    // acts on nothing, so it needn't settle.
+    const SCROLLS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
+    if (SCROLLS.includes(e.key) && e.target.closest && e.target.closest(".claudehold ul")) return;
     // Not even the browser's own handling, like Space ticking a box.
     if (e.repeat || Date.now() - shown < SETTLE_MS) {
       e.preventDefault();

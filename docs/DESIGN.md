@@ -224,6 +224,8 @@ reviews of other people's PRs: your own are never checked or held.
   now card, its Agent… card and its chat section each show a red box that
   lists what reaches `.claude` (each path, or the link it's under), the
   head that first showed each, a failed check and why it all matters.
+  A long list scrolls under the headline and why, takes the focus to
+  scroll by keyboard, and shades each side there's more to scroll to.
   On the index row it's folded when the row's lead is the hold's chip
   (`Touches .claude` or `Couldn't check claude config`): the chip is a
   button that opens and folds it, the refresh keeps it as you left it,

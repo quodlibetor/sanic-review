@@ -4819,9 +4819,28 @@ form.qmove {
   color: var(--bad);
 }
 
+/* What reaches `.claude`, the headline and why staying in view: a long
+   list scrolls past about six lines, with a shadow on each side there's
+   more to scroll to. The shadows sit still while covers of the box's own
+   background scroll with the list, hiding each shadow at its end. */
 .claudehold ul {
+  --hold-shadow: color-mix(in srgb, var(--bad) 30%, transparent);
   margin: var(--space-3) 0 0;
   padding-left: 1.2rem;
+  max-height: 6lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-xs);
+  background:
+    linear-gradient(var(--del) 30%, transparent) top / 100% 1.5lh no-repeat local,
+    linear-gradient(transparent, var(--del) 70%) bottom / 100% 1.5lh no-repeat local,
+    radial-gradient(farthest-side at 50% 0, var(--hold-shadow), transparent) top / 100% 0.5lh no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, var(--hold-shadow), transparent) bottom / 100% 0.5lh no-repeat scroll,
+    var(--del);
+}
+
+.claudehold ul:focus-visible {
+  outline-offset: 2px;
 }
 
 /* On an index row, under its cells, across all but the unseen dot. A

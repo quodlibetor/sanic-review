@@ -54,7 +54,9 @@ fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
                 }
             }
             " " (CLAUDE_HOLD_WHY)
-            ul {
+            // A long list scrolls (see the stylesheet), so it takes the
+            // focus to scroll by keyboard, and is named for it.
+            ul tabindex="0" aria-label="What reaches .claude" {
                 @for found in &hold.findings {
                     li {
                         @match &found.finding {

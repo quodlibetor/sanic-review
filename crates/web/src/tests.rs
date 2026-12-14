@@ -1803,9 +1803,13 @@ async fn a_claude_hold_is_warned_of_wherever_an_agent_could_start() {
                 .unwrap();
         }
     }
+    // Its list scrolls when long, so it takes the focus, by name, to scroll
+    // by keyboard.
     let warned = |body: &str, path: &str| {
         body.contains("Held: this PR changes <code>.claude</code>")
-            && body.contains(&format!("<code>{path}</code>"))
+            && body.contains(&format!(
+                r#"<ul tabindex="0" aria-label="What reaches .claude"><li><code>{path}</code>"#
+            ))
             && body.contains("run shell commands as you")
     };
     let index = f.get("/").await.body;
@@ -9132,6 +9136,9 @@ async fn a_claude_hold_on_the_index_folds_under_its_chip() {
             )),
             "{row}"
         );
+        // Both copies' lists scroll by keyboard.
+        let list = r#"<ul tabindex="0" aria-label="What reaches .claude">"#;
+        assert_eq!(row.matches(list).count(), 2, "{row}");
         // The card Start opens still shows it open.
         let ask = f
             .get(&format!("/pr/org/repo/{number}/review-now"))
@@ -9170,6 +9177,10 @@ async fn a_claude_hold_on_the_index_folds_under_its_chip() {
         index.contains("Enter opens or folds a .claude hold's warning"),
         "{index}"
     );
+    // Its list, focused, keeps the keys that scroll it from the selection.
+    assert!(script.contains(
+        r#"if (SCROLLS.includes(e.key) && e.target.closest && e.target.closest(".claudehold ul")) return;"#
+    ));
 }
 
 /// A hold under another lead has no chip to open it, so its warning
