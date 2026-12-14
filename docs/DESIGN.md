@@ -2022,7 +2022,9 @@ fonttools (run through `uv`, which only this task needs) to
   (`y`; "Post separately" when it overlaps a thread), Edit (`e`, with the
   script), "Ask the agent to revise" (`a`, as below) and, apart at the
   right, Reject (`n`); once decided, Undo or Restore (`u`) and Edit
-  instead. A posted or stale draft has no footer. The selected card has a
+  instead. Those keys act on the selected draft, so only its buttons show
+  them; the other cards' buttons are just their words. A posted or stale
+  draft has no footer. The selected card has a
   ring in the selection colour, and a rejected one folds to its header and
   one line of its body.
 - **Files changed.** The Review and Files changed tabs switch to a view of the whole

@@ -187,15 +187,23 @@ expression: "readable(&f, card)"
 <div class="acts">
 <form class="decide" method="post" action="/drafts/2/status" hx-post="/drafts/2/status" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
 <input type="hidden" name="csrf" value="<token>">
-<button class="btn primary accept" name="status" value="accepted" title="As a comment of its own, not in the existing thread.">Post separately<span class="k">y</span>
+<button class="btn primary accept" name="status" value="accepted" title="As a comment of its own, not in the existing thread.">Post separately<span class="rk">
+<span class="k">y</span>
+</span>
 </button>
-<button class="btn editbtn" type="button" data-edit-draft>Edit<span class="k">e</span>
+<button class="btn editbtn" type="button" data-edit-draft>Edit<span class="rk">
+<span class="k">e</span>
+</span>
 </button>
-<button class="btn reject" name="status" value="rejected">Reject<span class="k">n</span>
+<button class="btn reject" name="status" value="rejected">Reject<span class="rk">
+<span class="k">n</span>
+</span>
 </button>
 </form>
 <details class="revise">
-<summary class="btn" title="Revise just this draft with the agent, from your note">Ask the agent to revise<span class="k">a</span>
+<summary class="btn" title="Revise just this draft with the agent, from your note">Ask the agent to revise<span class="rk">
+<span class="k">a</span>
+</span>
 </summary>
 <form method="post" action="/drafts/2/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">

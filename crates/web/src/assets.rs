@@ -272,9 +272,12 @@ mod tests {
     }
 
     /// A row action's keycap shows only on the selected row, where its key
-    /// works, in every list with rows: the index, a group page, the queue.
+    /// works, in every list with rows: the index, a group page, the queue,
+    /// and the PR page's draft cards.
     #[test]
     fn row_action_keys_show_only_on_the_selected_row() {
         assert!(STYLE.contains("[data-row]:not(.selected) > .a .rk {\n  display: none;\n}"));
+        // So do a draft card's buttons, on the PR page.
+        assert!(STYLE.contains(".draft:not(.selected) .rk {\n  display: none;\n}"));
     }
 }

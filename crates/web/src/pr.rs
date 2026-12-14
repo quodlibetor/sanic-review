@@ -32,7 +32,7 @@ use crate::{
     hold,
     index::{self, Overview, archive_form, owed_now, owed_status},
     links, markdown, output,
-    page::{self, Kind, csrf_field, first_line, keycap, state_cell},
+    page::{self, Kind, card_key, csrf_field, first_line, keycap, state_cell},
     pr_href,
     strip::{self, Drift},
     submit,
@@ -1604,15 +1604,15 @@ fn decide(
                 button.btn.primary.accept name="status" value="accepted"
                     title=[(!alone).then_some("As a comment of its own, not in the existing thread.")] {
                     @if alone { "Accept" } @else { "Post separately" }
-                    (keycap("y"))
+                    (card_key("y"))
                 }
                 @if editable { (edit_button()) }
-                button.btn.reject name="status" value="rejected" { "Reject" (keycap("n")) }
+                button.btn.reject name="status" value="rejected" { "Reject" (card_key("n")) }
             } @else {
                 button.btn.undo name="status" value="pending"
                     title=[(dropped.is_some() || dismissed).then_some("Put it back, pending")] {
                     @if dropped.is_some() || dismissed { "Restore" } @else { "Undo" }
-                    (keycap("u"))
+                    (card_key("u"))
                 }
                 @if editable { (edit_button()) }
             }
@@ -1623,7 +1623,7 @@ fn decide(
 /// Edit, as the e key: shown only with the script, since without it the
 /// edit box already shows.
 fn edit_button() -> Markup {
-    html! { button.btn.editbtn type="button" data-edit-draft { "Edit" (keycap("e")) } }
+    html! { button.btn.editbtn type="button" data-edit-draft { "Edit" (card_key("e")) } }
 }
 
 /// Under a draft's body: why the agent dropped it, and how a revision of
@@ -1697,7 +1697,7 @@ fn revise_form(app: &App, draft: &DraftRow) -> Markup {
     html! {
         details.revise {
             summary.btn title="Revise just this draft with the agent, from your note" {
-                "Ask the agent to revise" (keycap("a"))
+                "Ask the agent to revise" (card_key("a"))
             }
             form method="post" action=(action) data-in-place {
                 (csrf_field(app))

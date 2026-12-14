@@ -393,6 +393,12 @@ pub fn row_key(k: &str) -> Markup {
     html! { span.rk { " " (keycap(k)) } }
 }
 
+/// A draft card's button key, which only the selected draft shows; the
+/// keycap's own margin sets it off from the word.
+pub fn card_key(k: &str) -> Markup {
+    html! { span.rk { (keycap(k)) } }
+}
+
 /// What the help overlay says of a key. The ones that ask first, as
 /// `dashboard.confirm_local_actions` has them, say so only while it's on.
 fn key_help(app: &App, keys: &str, what: &'static str) -> String {

@@ -1454,6 +1454,11 @@ details.grp[open] > summary .group-h::before {
   display: none;
 }
 
+/* So with a draft card's buttons: only the selected draft shows keys. */
+.draft:not(.selected) .rk {
+  display: none;
+}
+
 .ib.archived > .t a {
   color: var(--dim);
 }
