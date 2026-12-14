@@ -9901,12 +9901,11 @@ fn main_column(page: &str) -> &str {
 }
 
 /// What a page shows only for a run with drafts to decide on.
-const DRAFT_CONTROLS: [&str; 5] = [
+const DRAFT_CONTROLS: [&str; 4] = [
     r#"id="review-bar""#,
     "accept-all",
     r#"name="event""#,
     "/preview\"",
-    r#"id="views""#,
 ];
 
 #[tokio::test]
@@ -9951,6 +9950,12 @@ async fn the_pr_page_shows_the_newest_run_even_while_it_runs() {
     for draft in &f.drafts {
         assert!(!page.contains(&format!(r#"id="draft-{draft}""#)), "{page}");
     }
+    // The tabs reach run 1's diff; Review has no count, as run 2 has no drafts yet.
+    assert!(page.contains(r#"id="views""#), "{page}");
+    assert!(
+        page.contains(r#"data-view="drafts" role="tab" aria-selected="true">Review</a>"#),
+        "{page}"
+    );
     insta::assert_snapshot!(readable(&f, main));
 
     // The older run's drafts are one link away, with everything to act on them.
@@ -9961,6 +9966,96 @@ async fn the_pr_page_shows_the_newest_run_even_while_it_runs() {
         assert!(older.contains(&format!(r#"id="draft-{draft}""#)), "{older}");
     }
     assert!(older.contains(r#"id="review-bar""#), "{older}");
+}
+
+#[tokio::test]
+async fn a_queued_newest_run_shows_the_current_runs_diff_under_files_changed() {
+    let f = fixture(false).await;
+    push_pr7(&f, "newer");
+    queue_pr7(&f, "newer");
+    let page = f.get("/pr/org/repo/7?view=files").await.body;
+    assert!(page.contains("Run 2 of 2"), "{page}");
+    let tabs = &page[page.find(r#"<nav class="views""#).unwrap()..];
+    let tabs = &tabs[..tabs.find("</nav>").unwrap()];
+    assert!(
+        tabs.contains(r#"aria-selected="true">Files changed <span class="cnt">1</span>"#),
+        "{tabs}"
+    );
+    // The diff is run 1's, with its drafts at their lines and its lazy
+    // parts from its own routes.
+    let view = files_view(&page);
+    assert!(
+        view.contains(&format!(
+            r#"The diff <a href="/pr/org/repo/7?run={}">run 1</a>, the latest that succeeded, reviewed, at <code>head7</code>"#,
+            f.run
+        )),
+        "{view}"
+    );
+    for draft in &f.drafts {
+        assert!(view.contains(&format!(r#"id="draft-{draft}""#)), "{view}");
+    }
+    // The strip says the PR has moved on, to the head run 2 waits for.
+    assert!(page.contains(r#"id="strip""#), "{page}");
+    assert!(page.contains("Showing <code>head7</code>"), "{page}");
+    // There's no Your review bar: that's at run 1's page.
+    assert!(!page.contains(r#"id="review-bar""#), "{page}");
+    assert!(!page.contains("runpending"), "{page}");
+
+    // Under Review, the status panel, as before.
+    let review = f.get("/pr/org/repo/7?view=drafts").await.body;
+    assert!(main_column(&review).contains("runpending"), "{review}");
+    assert!(review.contains(r#"id="views""#), "{review}");
+    assert!(
+        !review.contains(&format!(r#"id="draft-{}""#, f.drafts[0])),
+        "{review}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_run_with_a_diff_shows_the_current_runs_under_files_changed() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    f.store().fail_run(run, "boom").unwrap();
+    let dir = f.data.path().join("runs").join(run.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pr.diff"), DIFF.replace("let m", "let k")).unwrap();
+
+    // As for a queued run: run 1's diff, with its drafts, not run 2's own.
+    let page = f.get("/pr/org/repo/7?view=files").await.body;
+    let view = files_view(&page);
+    assert!(
+        view.contains(&format!(
+            r#"The diff <a href="/pr/org/repo/7?run={}">run 1</a>, the latest that succeeded, reviewed, at <code>head7</code>"#,
+            f.run
+        )),
+        "{view}"
+    );
+    assert!(!view.contains("</span> k <span"), "{view}");
+    for draft in &f.drafts {
+        assert!(view.contains(&format!(r#"id="draft-{draft}""#)), "{view}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_run_with_a_diff_shows_its_own_when_none_succeeded() {
+    let f = fixture(false).await;
+    // PR 8's only run failed, having written its diff first.
+    let run = f.store().review_runs(&key(8)).unwrap()[0].id;
+    let dir = f.data.path().join("runs").join(run.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pr.diff"), DIFF.replace("let m", "let k")).unwrap();
+
+    let page = f.get("/pr/org/repo/8?view=files").await.body;
+    let view = files_view(&page);
+    assert!(
+        view.contains(&format!(
+            r#"The diff <a href="/pr/org/repo/8?run={run}">run 1</a> was given, as no run that succeeded has one, at <code>head8</code>"#
+        )),
+        "{view}"
+    );
+    assert!(view.contains("</span> k <span"), "{view}");
+    assert!(!view.contains(r#"id="draft-"#), "{view}");
 }
 
 /// The run log's box in a page, from its opening tag to the end of its placeholder.

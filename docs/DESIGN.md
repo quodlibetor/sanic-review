@@ -1931,7 +1931,8 @@ fonttools (run through `uv`, which only this task needs) to
   status, with its note's first line, which opens to all of it. Then the
   tabs, Review and Files changed (see Files changed), the shown one
   underlined in the accent colour, with the run's draft and file counts;
-  they show only when the run has a diff. Under Review, the main column
+  they show only when there's a diff to show (see below for a run that
+  hasn't succeeded). Under Review, the main column
   and a sidebar, which stays in view while it fits the window. The sidebar
   has, in order: Your review (how many drafts are decided, "D of T
   decided" and how many are left, a bar of accepted and rejected, the
@@ -1947,8 +1948,18 @@ fonttools (run through `uv`, which only this task needs) to
   `#pr-actions`, which `r`, `x`, `i` and `c` act on, as they did in the
   header. The main column has then the drafts of the shown run. A shown
   run that hasn't succeeded (queued, running, failed, crashed or
-  cancelled) has none, and no tabs or Your review: its main column holds a
-  status panel where the drafts would be, with the run's status (and since
+  cancelled) has none, and no Your review. Its tabs are still there when
+  there's a diff to show: Review, with no count, is the status panel below,
+  and Files changed shows the diff of the PR's current run (its latest
+  that succeeded) with that run's drafts in it, even when the shown run
+  wrote its own `pr.diff` before it failed, laid out as the files view of
+  that run but with no Your review bar: the files view's head names the run
+  and links to its page, where its review is submitted, and the strip over
+  it says when the PR has moved on since that run's head. When no run that
+  succeeded has a diff, Files changed shows the shown run's own `pr.diff`
+  instead, if it got as far as writing one, with no drafts, and its head
+  says that's why. Under Review, its
+  main column holds a status panel where the drafts would be, with the run's status (and since
   when, while it runs; the first line of its error, when it failed), a
   link to its output, the run log (below) and, when the PR has a run that
   succeeded, a link to that run's drafts. The sidebar then has Reviewers,

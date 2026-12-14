@@ -90,10 +90,37 @@ impl Layout {
     }
 }
 
+/// Where a files view's diff is from.
+pub struct Source<'a> {
+    /// The commit the diff's new side is at.
+    pub head: &'a str,
+    /// What the view's head line calls the diff, before "at" and the head.
+    pub label: Markup,
+    /// Where the view's lazy parts load from: this, then `/file` or
+    /// `/context`.
+    pub href: String,
+}
+
+impl<'a> Source<'a> {
+    /// `run`'s `pr.diff`, as the view of the run itself calls it.
+    pub fn run(key: &PrKey, run: &'a ReviewRun) -> Self {
+        Self::run_as(key, run, html! { "The diff this run reviewed" })
+    }
+
+    /// `run`'s `pr.diff`, called `label`.
+    pub fn run_as(key: &PrKey, run: &'a ReviewRun, label: Markup) -> Self {
+        Self {
+            head: &run.head_sha,
+            label,
+            href: format!("{}/runs/{}", pr_href(key), run.id),
+        }
+    }
+}
+
 /// What the files view shows.
 pub struct Files<'a> {
     pub app: &'a App,
-    pub run: &'a ReviewRun,
+    pub source: Source<'a>,
     pub diff: &'a DiffIndex,
     pub drafts: &'a [DraftRow],
     pub existing: Existing<'a>,
@@ -125,9 +152,8 @@ impl Files<'_> {
             query.push(("end", end));
         }
         format!(
-            "{}/runs/{}/context?{}",
-            pr_href(self.key()),
-            self.run.id,
+            "{}/context?{}",
+            self.source.href,
             serde_urlencoded::to_string(&query).unwrap_or_default()
         )
     }
@@ -135,9 +161,8 @@ impl Files<'_> {
     /// Where the lazy parts of the view load from.
     fn file_href(&self, path: &str) -> String {
         format!(
-            "{}/runs/{}/file?{}",
-            pr_href(self.key()),
-            self.run.id,
+            "{}/file?{}",
+            self.source.href,
             serde_urlencoded::to_string([("path", path), ("layout", self.layout.as_str())])
                 .unwrap_or_default()
         )
@@ -170,13 +195,13 @@ pub fn section(f: &Files<'_>) -> Markup {
         .collect();
     // What the script keeps which files you've viewed under: they're
     // viewed at this head.
-    let viewed = format!("{}@{}", f.key(), f.run.head_sha);
+    let viewed = format!("{}@{}", f.key(), f.source.head);
     html! {
         section #drafts .files data-layout=(f.layout.as_str()) data-viewed=(viewed) {
             div.fv-head {
                 // The strip over it says when the PR has moved on.
                 span {
-                    "The diff this run reviewed, at " code { (short(&f.run.head_sha)) }
+                    (f.source.label) ", at " code { (short(f.source.head)) }
                 }
                 span.stats {
                     (f.diff.files().len()) @if f.diff.files().len() == 1 { " file" } @else { " files" }
@@ -800,7 +825,7 @@ pub async fn file(
     let no_links = |_: Layout| String::new();
     let f = Files {
         app: &app,
-        run: &loaded.run,
+        source: Source::run(&key, &loaded.run),
         diff: &loaded.diff,
         drafts: &loaded.drafts,
         existing,
@@ -916,7 +941,7 @@ pub async fn context(
     let no_links = |_: Layout| String::new();
     let f = Files {
         app: &app,
-        run: &loaded.run,
+        source: Source::run(&key, &loaded.run),
         diff: &loaded.diff,
         drafts: &loaded.drafts,
         existing,

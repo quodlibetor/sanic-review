@@ -67,22 +67,24 @@ pub async fn page(
             .map_err(Error::pr(&key))?
             .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?;
     let diff = shown.as_ref().and_then(|run| read_diff(&app, run.id));
-    let chat = chat::section(&app, &key, shown.as_ref().map(|run| run.id));
-    // Revising needs the shown review's agent session.
-    let revisable = match &shown {
-        Some(run) if run.status == "succeeded" => app
-            .store()
-            .session_run(run.id)
-            .map_err(Error::pr(&key))?
-            .is_some(),
-        _ => false,
+    let succeeded = shown.as_ref().filter(|run| run.status == "succeeded");
+    let other = match succeeded {
+        Some(_) => None,
+        None => OtherDiff::load(&app, &key, shown.as_ref(), &runs).map_err(Error::pr(&key))?,
     };
+    let chat = chat::section(&app, &key, shown.as_ref().map(|run| run.id));
+    let revisable = revisable(&app, &key, succeeded)?;
     let revise = match &shown {
         Some(run) => Revise::new(run, &runs, revisable),
         None => Revise::default(),
     };
-    let views = Views::new(&app, &key, &query, shown.as_ref(), diff.is_some()).await;
-    let (drift, starts) = offers(&app, &pr, &runs, shown.as_ref())?;
+    let files_head = match (succeeded, &other) {
+        (Some(run), _) => diff.as_ref().map(|_| run.head_sha.as_str()),
+        (None, other) => other.as_ref().map(|other| other.run.head_sha.as_str()),
+    };
+    let views = Views::new(&app, &key, &query, files_head).await;
+    let drift_run = succeeded.or(other.as_ref().map(|other| &other.run));
+    let (drift, starts) = offers(&app, &pr, &runs, drift_run)?;
     let header = Header {
         pr: &pr,
         state,
@@ -116,7 +118,7 @@ pub async fn page(
     };
     let content = html! {
         (pr_header(&app, &header))
-        @if let Some(run) = shown.as_ref().filter(|run| run.status == "succeeded") {
+        @if let Some(run) = succeeded {
             (review(&Review {
                 app: &app,
                 pr: &pr,
@@ -133,19 +135,16 @@ pub async fn page(
                     .is_some_and(|note| note.accepted_any(&drafts)),
             }, &side, &after))
         } @else {
-            div.prcols {
-                div.prmain {
-                    @if let Some(run) = &shown {
-                        (run_pending(&pr.key, run, &runs))
-                    } @else if runs.is_empty() {
-                        p.dim { "No reviews yet." }
-                    } @else {
-                        p.dim { "No review has finished yet, so there are no drafts." }
-                    }
-                    (after)
-                }
-                (side.sidebar(None))
-            }
+            (unfinished(&Unfinished {
+                app: &app,
+                pr: &pr,
+                runs: &runs,
+                shown: shown.as_ref(),
+                other: other.as_ref(),
+                threads: (&threads, &posted),
+                views: &views,
+                drift: drift.as_ref(),
+            }, &side, &after))
         }
     };
     Ok(page::layout_in(
@@ -155,6 +154,19 @@ pub async fn page(
         &[crumb(&pr.key)],
         &content,
     ))
+}
+
+/// Whether the shown review, `succeeded` if it did, can be revised: that
+/// needs its agent session.
+fn revisable(app: &App, key: &PrKey, succeeded: Option<&ReviewRun>) -> Result<bool, Error> {
+    let Some(run) = succeeded else {
+        return Ok(false);
+    };
+    Ok(app
+        .store()
+        .session_run(run.id)
+        .map_err(Error::pr(key))?
+        .is_some())
 }
 
 /// What the page reads from the store: the PR, where it stands, its runs,
@@ -218,16 +230,17 @@ fn load(
 }
 
 /// What the page offers to start, decided from this PR alone, whatever
-/// the recency window: the strip's head part for `shown`, if the PR has
-/// moved past it, and whether Review now would start a review.
+/// the recency window: the strip's head part for `diffed`, the run whose
+/// diff the page shows, if the PR has moved past it, and whether Review
+/// now would start a review.
 fn offers<'a>(
     app: &App,
     pr: &'a PrPage,
     runs: &'a [ReviewRun],
-    shown: Option<&'a ReviewRun>,
+    diffed: Option<&'a ReviewRun>,
 ) -> Result<(Option<Drift<'a>>, bool), Error> {
     let one = Overview::load_pr(app, &pr.key).map_err(Error::pr(&pr.key))?;
-    let drift = shown.and_then(|run| Drift::new(app, &one, &pr.key, runs, run, &pr.head_sha));
+    let drift = diffed.and_then(|run| Drift::new(app, &one, &pr.key, runs, run, &pr.head_sha));
     let starts = one
         .owed_review(&pr.key)
         .is_some_and(|o| owed_now(o, &one).starts());
@@ -648,19 +661,12 @@ struct Views {
 }
 
 impl Views {
-    /// As `query` asks, for the `shown` run, which may have a diff.
-    async fn new(
-        app: &Shared,
-        key: &PrKey,
-        query: &PageQuery,
-        shown: Option<&ReviewRun>,
-        diff: bool,
-    ) -> Self {
+    /// As `query` asks, with the files view's diff at `files_head`, if
+    /// the page has one.
+    async fn new(app: &Shared, key: &PrKey, query: &PageQuery, files_head: Option<&str>) -> Self {
         let view = View::parse(query.view.as_deref());
-        let expandable = match shown {
-            Some(run) if view == View::Files && diff => {
-                files::expandable(app, key, &run.head_sha).await
-            }
+        let expandable = match files_head {
+            Some(head) if view == View::Files => files::expandable(app, key, head).await,
             _ => false,
         };
         Self {
@@ -688,19 +694,19 @@ impl Views {
         format!("{}?{run}view={}{layout}", pr_href(key), view.as_str())
     }
 
-    /// The two views, as tabs, with how many drafts the run has and how
-    /// many files the diff.
-    fn tabs(&self, key: &PrKey, drafts: usize, files: usize) -> Markup {
+    /// The two views, as tabs, with how many drafts the run has, if it
+    /// has finished, and how many files the diff.
+    fn tabs(&self, key: &PrKey, drafts: Option<usize>, files: usize) -> Markup {
         html! {
             nav.views #views role="tablist" {
                 @for (view, label, n) in [
                     (View::Drafts, "Review", drafts),
-                    (View::Files, "Files changed", files),
+                    (View::Files, "Files changed", Some(files)),
                 ] {
                     @let on = view == self.shown;
                     a class=[on.then_some("cur")] href=(self.href(key, view))
                         data-view=(view.as_str()) role="tab" aria-selected=(on) {
-                        (label) " " span.cnt { (n) }
+                        (label) @if let Some(n) = n { " " span.cnt { (n) } }
                     }
                 }
                 span aria-hidden="true" { (keycap("f")) }
@@ -812,6 +818,140 @@ fn latest_succeeded(runs: &[ReviewRun]) -> Option<&ReviewRun> {
     runs.iter().find(|run| run.status == "succeeded")
 }
 
+/// The diff the Files changed tab shows while the shown run hasn't
+/// succeeded: that of the PR's current run, the latest that succeeded,
+/// with that run's drafts in it, or else, when that has none, the shown
+/// run's own `pr.diff`, if it got as far as writing one, with none.
+struct OtherDiff {
+    run: ReviewRun,
+    /// It's the shown run's own diff, as no run that succeeded has one.
+    own: bool,
+    diff: DiffIndex,
+    drafts: Vec<DraftRow>,
+    revise: Revise,
+}
+
+impl OtherDiff {
+    /// For `shown`, one of the PR's `runs`, or none; `None` if neither the
+    /// current run nor it has a diff.
+    fn load(
+        app: &App,
+        key: &PrKey,
+        shown: Option<&ReviewRun>,
+        runs: &[ReviewRun],
+    ) -> color_eyre::Result<Option<Self>> {
+        if let Some(run) = latest_succeeded(runs)
+            && let Some(diff) = read_diff(app, run.id)
+        {
+            let store = app.store();
+            return Ok(Some(Self {
+                run: run.clone(),
+                own: false,
+                diff,
+                drafts: store.draft_rows(run.id)?,
+                revise: Revise::load(&store, key, run)?,
+            }));
+        }
+        let Some(run) = shown else {
+            return Ok(None);
+        };
+        Ok(read_diff(app, run.id).map(|diff| Self {
+            run: run.clone(),
+            own: true,
+            diff,
+            drafts: Vec::new(),
+            revise: Revise::default(),
+        }))
+    }
+
+    /// The Files changed tab: the strip, with `drift` and the threads, then
+    /// the diff, with the run's drafts and the threads on its head.
+    fn files(
+        &self,
+        app: &App,
+        pr: &PrPage,
+        runs: &[ReviewRun],
+        threads: (&[Thread], &Posted),
+        views: &Views,
+        drift: Option<&Drift<'_>>,
+    ) -> Markup {
+        let key = &pr.key;
+        let existing = whole_pr(app, pr, Some(&self.run), threads, Some(&self.diff));
+        let n = run_number(runs, self.run.id);
+        let run = html! { a href={ (pr_href(key)) "?run=" (self.run.id) } { "run " (n) } };
+        let label = if self.own {
+            html! { "The diff " (run) " was given, as no run that succeeded has one" }
+        } else {
+            html! { "The diff " (run) ", the latest that succeeded, reviewed" }
+        };
+        html! {
+            (strip::strip(drift, threads::summary(existing, &self.drafts)))
+            (files::section(&files::Files {
+                app,
+                source: files::Source::run_as(key, &self.run, label),
+                diff: &self.diff,
+                drafts: &self.drafts,
+                existing,
+                layout: views.layout,
+                layout_href: &|layout| views.href_with(key, View::Files, layout),
+                expandable: views.expandable,
+                revise: &self.revise,
+            }))
+        }
+    }
+}
+
+/// What the page draws from while the shown run hasn't succeeded, or
+/// there's none.
+struct Unfinished<'a> {
+    app: &'a App,
+    pr: &'a PrPage,
+    runs: &'a [ReviewRun],
+    shown: Option<&'a ReviewRun>,
+    other: Option<&'a OtherDiff>,
+    threads: (&'a [Thread], &'a Posted),
+    views: &'a Views,
+    drift: Option<&'a Drift<'a>>,
+}
+
+/// The tabs, when there's a diff to show, and under the one shown: for
+/// Review, the status panel beside the sidebar; for Files changed, the
+/// diff at full width. `after` follows either.
+fn unfinished(u: &Unfinished<'_>, side: &Side<'_>, after: &Markup) -> Markup {
+    let key = &u.pr.key;
+    html! {
+        @if let Some(other) = u.other {
+            (u.views.tabs(key, None, other.diff.files().len()))
+        }
+        @match (u.views.shown, u.other) {
+            (View::Files, Some(other)) => {
+                (other.files(u.app, u.pr, u.runs, u.threads, u.views, u.drift))
+                // The sidebar's actions, which have no room beside the diff.
+                details.prmore {
+                    summary { "PR actions" }
+                    (side.actions())
+                }
+                (after)
+            }
+            _ => {
+                div.prcols {
+                    div.prmain {
+                        @if let Some(run) = u.shown {
+                            (run_pending(key, run, u.runs))
+                        } @else if u.runs.is_empty() {
+                            p.dim { "No reviews yet." }
+                        } @else {
+                            p.dim { "No review has finished yet, so there are no drafts." }
+                        }
+                        (after)
+                    }
+                    (side.sidebar(None))
+                }
+            }
+        }
+    }
+}
+
 /// Where the drafts would be, for a run that hasn't succeeded and so has
 /// none: its status, a way to its output, and the way to the drafts of the
 /// latest run that did succeed.
@@ -894,14 +1034,14 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
     };
     html! {
         // The files view needs the diff.
-        @if let Some(diff) = r.diff { (r.views.tabs(key, r.drafts.len(), diff.files().len())) }
+        @if let Some(diff) = r.diff { (r.views.tabs(key, Some(r.drafts.len()), diff.files().len())) }
         @match (r.views.shown, r.diff) {
             (View::Files, Some(diff)) => {
                 (review_form(r, true))
                 (notes)
                 (files::section(&files::Files {
                     app: r.app,
-                    run: r.run,
+                    source: files::Source::run(key, r.run),
                     diff,
                     drafts: r.drafts,
                     existing: r.existing,

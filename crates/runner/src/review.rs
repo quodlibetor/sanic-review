@@ -265,7 +265,13 @@ impl ReviewRunner {
         let profile = &settings.profile;
         let diff = worktree.diff().await?;
         let diff_path = run_dir.join("pr.diff");
-        write(&diff_path, &diff).await?;
+        // Whole or not at all: the dashboard's PR page reads it while the
+        // run is still going.
+        let partial = run_dir.join("pr.diff.partial");
+        write(&partial, &diff).await?;
+        tokio::fs::rename(&partial, &diff_path)
+            .await
+            .wrap_err_with(|| format!("writing {}", diff_path.display()))?;
 
         let effort = run.effort.unwrap_or(profile.effort);
         let references = existing_dirs(&settings.reference_dirs);
