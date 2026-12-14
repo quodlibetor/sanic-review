@@ -155,6 +155,10 @@
   // it. Keys settle again when it opens, and its form posts as the page's
   // would. Without the script, links go to the confirm page itself.
   const dialog = document.getElementById("dialog");
+  // By class: extensions such as Grammarly insert their own elements first.
+  function dialogPopup() {
+    return dialog.querySelector(":scope > .popup");
+  }
   // Only the latest ask opens: a slow answer to an earlier r or click
   // mustn't open over, or instead of, the one you asked for last.
   let asked = 0;
@@ -290,7 +294,7 @@
 
   function showCard(card) {
     toIndex(card);
-    const popup = dialog.firstElementChild;
+    const popup = dialogPopup();
     popup.replaceChildren(document.importNode(card, true));
     homeLinks(popup);
     dialog.hidden = false;
@@ -438,7 +442,7 @@
   function closeDialog() {
     delete dialog.dataset.result;
     dialog.hidden = true;
-    dialog.firstElementChild.replaceChildren();
+    dialogPopup().replaceChildren();
     behind(false);
     if (opener && opener.isConnected) opener.focus();
     opener = null;
