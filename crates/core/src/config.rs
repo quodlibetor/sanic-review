@@ -488,6 +488,22 @@ impl Config {
     /// matches nothing rather than falling back to the org.
     #[must_use]
     pub fn match_pr<S: AsRef<str>>(&self, repo: &RepoName, files: &[S]) -> Option<Match<'_>> {
+        self.best_match(repo, |paths| paths.matches_any(files))
+    }
+
+    /// [`Config::match_pr`] for a PR whose files aren't known, as a merged
+    /// or closed one's aren't: every path-scoped entry covering `repo`
+    /// counts as matching.
+    #[must_use]
+    pub fn match_repo(&self, repo: &RepoName) -> Option<Match<'_>> {
+        self.best_match(repo, |_| true)
+    }
+
+    fn best_match(
+        &self,
+        repo: &RepoName,
+        paths_match: impl Fn(&PathFilter) -> bool,
+    ) -> Option<Match<'_>> {
         let claimed = self
             .targets()
             .any(|(_, t)| matches!(t.scope, Scope::Repo(_)) && t.covers(repo));
@@ -497,7 +513,7 @@ impl Config {
                 continue;
             }
             if let Some(paths) = &target.paths
-                && !paths.matches_any(files)
+                && !paths_match(paths)
             {
                 continue;
             }
@@ -1183,6 +1199,30 @@ mod tests {
         );
         assert!(config.profiles[0].instructions[0].ends_with("general.md"));
         assert!(config.profiles[0].instructions[0].is_absolute());
+    }
+
+    #[test]
+    fn match_repo_ignores_paths_for_a_pr_without_files() {
+        let config = parse(EXAMPLE).unwrap();
+        let repo = |name: &str| RepoName::parse(name).unwrap();
+        let name = |repo: &str| {
+            config
+                .match_repo(&RepoName::parse(repo).unwrap())
+                .map(|m| m.profile.name.clone())
+        };
+        // `ring` claims services with a path glob: no files match it, but
+        // the repo does, and the org's `default` doesn't apply to it.
+        assert_eq!(matched(&config, "sanic-hq/services", &[]), None);
+        assert_eq!(name("sanic-hq/services").as_deref(), Some("ring"));
+        assert_eq!(name("sanic-hq/other").as_deref(), Some("default"));
+        assert_eq!(name("elsewhere/other"), None);
+        // With files, `match_pr` is as strict as ever.
+        assert_eq!(
+            config
+                .match_pr(&repo("sanic-hq/services"), &["src/a.rs"])
+                .map(|m| m.profile.name.clone()),
+            None
+        );
     }
 
     #[test]

@@ -223,6 +223,19 @@ pub enum Fetched {
     RateLimited(Duration),
 }
 
+/// A PR as fetched for intake, in whatever state GitHub has it.
+#[derive(Debug)]
+pub(crate) enum Peeked {
+    Open(Box<PrSnapshot>),
+    /// Merged or closed; the snapshot has no files.
+    Closed {
+        how: ClosedAs,
+        snapshot: Box<PrSnapshot>,
+    },
+    /// Gone, or not visible to the token.
+    Gone,
+}
+
 pub struct Poller<G> {
     github: G,
     store: Store,
@@ -473,16 +486,32 @@ impl<G: GithubApi> Poller<G> {
     /// `key` from GitHub, open, or `None`: it's merged, closed, gone or not
     /// visible to the token, which is marked as such.
     async fn fetch(&mut self, key: &PrKey) -> Result<Option<PrSnapshot>, ApiError> {
+        Ok(match self.peek(key).await? {
+            Peeked::Open(snapshot) => Some(*snapshot),
+            Peeked::Closed { .. } | Peeked::Gone => None,
+        })
+    }
+
+    /// [`Poller::fetch`], keeping what GitHub has of a merged or closed PR.
+    /// The bookkeeping is the same: a PR found open is no longer closed, and
+    /// one that isn't is marked so.
+    pub(crate) async fn peek(&mut self, key: &PrKey) -> Result<Peeked, ApiError> {
         let with_files = self.config.needs_files(&key.repo);
-        let how = match self.github.pull_request(key, &self.me, with_files).await? {
+        let (how, closed) = match self.github.pull_request(key, &self.me, with_files).await? {
             PrFetch::Open(snapshot) => {
                 // Open, whether or not the checks after this skip it.
                 self.store.forget_closed(key)?;
-                return Ok(Some(*snapshot));
+                return Ok(Peeked::Open(snapshot));
             }
-            PrFetch::Closed { merged: true, .. } => ClosedAs::Merged,
-            PrFetch::Closed { merged: false, .. } => ClosedAs::Closed,
-            PrFetch::NotVisible => ClosedAs::Gone,
+            PrFetch::Closed { merged, snapshot } => (
+                if merged {
+                    ClosedAs::Merged
+                } else {
+                    ClosedAs::Closed
+                },
+                Some(snapshot),
+            ),
+            PrFetch::NotVisible => (ClosedAs::Gone, None),
         };
         tracing::debug!(
             closed_as = how.as_str(),
@@ -491,7 +520,30 @@ impl<G: GithubApi> Poller<G> {
         self.store.mark_closed(key, how, &self.me)?;
         self.store
             .remember_closed(key, &rfc3339(self.clock.now()))?;
-        Ok(None)
+        Ok(match closed {
+            Some(snapshot) => Peeked::Closed { how, snapshot },
+            None => Peeked::Gone,
+        })
+    }
+
+    /// The profile that covers `peeked`, with an open PR's team requests
+    /// filled in. A merged or closed PR has no files, so only its repo
+    /// matters to it. `None` if no profile covers it, or it's gone.
+    pub(crate) fn profile_of(&self, peeked: &mut Peeked) -> Option<String> {
+        match peeked {
+            Peeked::Open(snapshot) => {
+                self.fill_requests(snapshot);
+                let files = snapshot.files.as_deref().unwrap_or_default();
+                self.config
+                    .match_pr(&snapshot.key.repo, files)
+                    .map(|m| m.profile.name.clone())
+            }
+            Peeked::Closed { snapshot, .. } => self
+                .config
+                .match_repo(&snapshot.key.repo)
+                .map(|m| m.profile.name.clone()),
+            Peeked::Gone => None,
+        }
     }
 
     /// Adds what the config says to `snapshot`: whether a team's request
@@ -618,6 +670,9 @@ pub(crate) mod tests {
         pub(crate) members: RefCell<HashMap<TeamRef, Vec<String>>>,
         /// The next search is rate limited for this long.
         pub(crate) rate_limit: Cell<Option<Duration>>,
+        /// `pull_request` is rate limited for this long once it has been
+        /// asked for this many PRs (`.0`).
+        pub(crate) pr_rate_limit: Cell<Option<(usize, Duration)>>,
     }
 
     impl<G> Poller<G> {
@@ -670,6 +725,11 @@ pub(crate) mod tests {
             _me: &str,
             with_files: bool,
         ) -> Result<PrFetch, ApiError> {
+            if let Some((after, retry_after)) = self.pr_rate_limit.get()
+                && self.fetched.borrow().len() >= after
+            {
+                return Err(ApiError::RateLimited { retry_after });
+            }
             self.fetched.borrow_mut().push(key.clone());
             self.fetched_at
                 .borrow_mut()
@@ -700,11 +760,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn config() -> Config {
+    pub(crate) fn config() -> Config {
         config_with("")
     }
 
-    fn config_with(extra: &str) -> Config {
+    pub(crate) fn config_with(extra: &str) -> Config {
         Config::parse(
             &format!(
                 r#"
@@ -766,7 +826,7 @@ pub(crate) mod tests {
     }
 
     /// 2026-09-23T16:33:51Z.
-    struct FixedClock;
+    pub(crate) struct FixedClock;
 
     impl Clock for FixedClock {
         fn now(&self) -> std::time::SystemTime {
@@ -781,13 +841,15 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn poller(github: FakeGithub) -> Poller<FakeGithub> {
-        Poller::new(
-            github,
-            Store::open_in_memory().unwrap(),
-            config(),
-            "me".into(),
-        )
-        .with_clock(Arc::new(FixedClock))
+        poller_over(github, Store::open_in_memory().unwrap(), config())
+    }
+
+    pub(crate) fn poller_over(
+        github: FakeGithub,
+        store: Store,
+        config: Config,
+    ) -> Poller<FakeGithub> {
+        Poller::new(github, store, config, "me".into()).with_clock(Arc::new(FixedClock))
     }
 
     #[tokio::test]

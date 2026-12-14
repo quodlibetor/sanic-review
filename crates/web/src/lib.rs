@@ -9,6 +9,7 @@
 //! you've seen the exact requests and pressed Confirm.
 
 mod assets;
+mod batch;
 mod cells;
 mod chat;
 mod diff;
@@ -65,6 +66,7 @@ use color_eyre::eyre::{self, Result, WrapErr};
 use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
     config::Unloadable,
+    label::LabelName,
     manual::ManualReviews,
     pr::PrKey,
     repo::RepoName,
@@ -76,6 +78,10 @@ use sanic_store::{Cancelled, Refusal, Store};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+pub use crate::batch::{
+    Held, Intake, IntakeRefusal, Intaken, MAX_INTAKE_LABELS, MAX_INTAKE_PRS, Outcome, Preview,
+    PreviewRow, Previewed, Sibling,
+};
 use crate::guard::Csrf;
 
 /// What adding a PR by URL came to; see [`Control::track`].
@@ -121,6 +127,36 @@ pub trait Control: Send + Sync {
     /// check is bounded: if it's still running after a while this answers
     /// [`Tracked::Stored`] anyway, and the card says it's waiting.
     fn track(&self, key: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>>;
+
+    /// What pasting `keys` would do, one [`Outcome`] per PR, grouped by repo.
+    /// A tracked, polled PR that isn't in a GitHub stack is read from the
+    /// store; any other is fetched from GitHub, ahead of the reconcile's
+    /// batch and paused by a rate limit. It writes nothing but the
+    /// bookkeeping any fetch does, never posts, and queues and starts
+    /// nothing. `keys` are deduplicated, and more than
+    /// [`MAX_INTAKE_PRS`] is an error.
+    fn intake_preview(
+        &self,
+        keys: Vec<PrKey>,
+    ) -> Pin<Box<dyn Future<Output = Result<Previewed>> + Send + '_>>;
+
+    /// Adds `keys` to each of `labels`, creating or reusing them by name,
+    /// and decides every PR again as the preview would. It fetches the PRs
+    /// that need it first and writes nothing if that fails. It stores them
+    /// (merged and closed ones too), pins those that qualify under
+    /// [`sanic_store::MAX_LABEL_PINNED`], closes labels left with only
+    /// settled members, and then queues a review of each PR that needs one,
+    /// bottom of a stack first, through the scheduler's rules. `source`
+    /// says where the batch came from. It never posts, never starts a run
+    /// or marks one as started by hand, and reviews stay under the manual
+    /// reviews and `.claude` holds. More than [`MAX_INTAKE_PRS`] PRs or
+    /// [`MAX_INTAKE_LABELS`] labels, or none, is [`Intake::Refused`].
+    fn intake(
+        &self,
+        keys: Vec<PrKey>,
+        labels: Vec<LabelName>,
+        source: Option<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<Intake>> + Send + '_>>;
 
     /// Refreshes `key` from GitHub now, ahead of anything else queued,
     /// rather than at the next reconcile; a rate limit's pause still holds

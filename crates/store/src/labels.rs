@@ -131,6 +131,37 @@ impl Label {
     }
 }
 
+/// A tracked PR as stack arrangement reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackRow {
+    pub key: PrKey,
+    pub head_ref: Option<String>,
+    pub base_ref: Option<String>,
+    pub place: Option<StackPlace>,
+}
+
+impl Stackable for StackRow {
+    fn repo(&self) -> &RepoName {
+        &self.key.repo
+    }
+
+    fn number(&self) -> u32 {
+        self.key.number
+    }
+
+    fn head_ref(&self) -> Option<&str> {
+        self.head_ref.as_deref()
+    }
+
+    fn base_ref(&self) -> Option<&str> {
+        self.base_ref.as_deref()
+    }
+
+    fn stack(&self) -> Option<StackPlace> {
+        self.place
+    }
+}
+
 /// How many PRs are label-pinned.
 fn pinned_count(tx: &Transaction<'_>) -> Result<u32> {
     Ok(tx.query_row(
@@ -547,6 +578,56 @@ impl Store {
             params![key.repo.to_string(), key.number],
             |row| row.get(0),
         )?)
+    }
+
+    /// How many PRs are label-pinned, against [`MAX_LABEL_PINNED`].
+    pub fn label_pinned_count(&self) -> Result<u32> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM prs WHERE label_pinned_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether a label pins `key`.
+    pub fn is_label_pinned(&self, key: &PrKey) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT label_pinned_at IS NOT NULL FROM prs WHERE repo = ?1 AND number = ?2",
+                params![key.repo.to_string(), key.number],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// What stack arrangement reads of the tracked PR `key`, as last polled.
+    pub fn stack_row(&self, key: &PrKey) -> Result<Option<StackRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT head_ref, base_ref, stack_number, stack_position, stack_size
+                 FROM prs WHERE repo = ?1 AND number = ?2",
+                params![key.repo.to_string(), key.number],
+                |row| {
+                    let place = match (row.get(2)?, row.get(3)?, row.get(4)?) {
+                        (Some(number), Some(position), Some(size)) => Some(StackPlace {
+                            number,
+                            position,
+                            size,
+                        }),
+                        _ => None,
+                    };
+                    Ok(StackRow {
+                        key: key.clone(),
+                        head_ref: row.get(0)?,
+                        base_ref: row.get(1)?,
+                        place,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// `label`'s members as the dashboard shows them, in paste order, with

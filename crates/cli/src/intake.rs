@@ -1,0 +1,1780 @@
+//! Intake in `serve`: what pasting a batch of PRs does to each PR.
+//!
+//! One decision, [`outcome`], applies the preview table's rows to a PR's
+//! [`Facts`]. The preview reads those facts from the store or GitHub, and
+//! intake reads them again from the store once it has written, so what it
+//! reports is what happened. The poller task fetches and stores; the
+//! dashboard's task then queues each review through the scheduler's
+//! `queue_request`, so the skips, the stale check, idempotency and the
+//! holds apply as to any trigger. Nothing here posts, starts a run or marks
+//! one as started by hand.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use color_eyre::eyre::{Result, eyre};
+use sanic_core::{
+    label::{LabelName, clean_source},
+    manual::ManualReviews,
+    pr::{ClosedAs, PrKey, PrSnapshot, ReviewState, is_login},
+    reviewers::{ReviewRecord, approval_stands, reviewers},
+    run::{QueuedRun, ReviewRequest},
+    skip::{PrFacts, SkipRules},
+    stack::{StackPlace, arrange},
+    trigger::detect,
+};
+use sanic_github::ApiError;
+use sanic_store::{LabelId, MAX_LABEL_PINNED, Stale, Store};
+use sanic_web::{Held, Intaken, MAX_INTAKE_PRS, Outcome, Preview, PreviewRow, Previewed, Sibling};
+use tokio::sync::{mpsc, oneshot, watch};
+use tracing::{info, warn};
+
+use crate::{
+    poll::{GithubApi, Peeked, Poller},
+    schedule::{Queued, queue_request, skip_rule},
+    serve::resumed_request,
+};
+
+/// The rules a batch is decided under, as the config last loaded.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Env {
+    pub rules: SkipRules,
+    pub manual: ManualReviews,
+}
+
+/// Whether a label already pins a PR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinState {
+    /// It's label-pinned: no slot to take.
+    Held,
+    /// It would take a slot.
+    Wants,
+}
+
+/// A review of a PR's head that's queued or running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunOnHead {
+    pub running: bool,
+    pub held: Option<Held>,
+}
+
+/// What the preview table reads of one PR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the PR"
+)]
+pub(crate) struct Facts {
+    pub visible: bool,
+    /// The profile covering it, if one does.
+    pub profile: Option<String>,
+    pub closed_as: Option<ClosedAs>,
+    pub yours: bool,
+    pub archived: bool,
+    pub pin: PinState,
+    /// A review of its current head is queued or running.
+    pub run: Option<RunOnHead>,
+    /// A review of its current head succeeded.
+    pub succeeded: bool,
+    /// You left a submitted review on its current head.
+    pub reviewed_by_me: bool,
+    /// A skip rule or the stale check rules a review out, as the lead
+    /// words it.
+    pub skip: Option<String>,
+    /// How a review queued now would be held.
+    pub will_hold: Option<Held>,
+    /// Shown, not decided on.
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub stack: Option<StackPlace>,
+}
+
+impl Facts {
+    /// A PR that's gone or not visible.
+    fn gone() -> Self {
+        Self {
+            visible: false,
+            profile: None,
+            closed_as: Some(ClosedAs::Gone),
+            yours: false,
+            archived: false,
+            pin: PinState::Wants,
+            run: None,
+            succeeded: false,
+            reviewed_by_me: false,
+            skip: None,
+            will_hold: None,
+            title: None,
+            author: None,
+            stack: None,
+        }
+    }
+}
+
+/// How many label pins are taken, as a batch is decided in paste order.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CapSlots(u32);
+
+impl CapSlots {
+    /// With `taken` PRs label-pinned already.
+    pub(crate) fn new(taken: u32) -> Self {
+        Self(taken)
+    }
+
+    /// Every slot taken: a PR that wants one is over the cap.
+    pub(crate) fn full() -> Self {
+        Self(MAX_LABEL_PINNED)
+    }
+
+    /// Takes a slot, if one is left.
+    fn take(&mut self) -> bool {
+        if self.0 >= MAX_LABEL_PINNED {
+            return false;
+        }
+        self.0 += 1;
+        true
+    }
+}
+
+/// The preview table's rows, in order: the first that matches `facts`
+/// decides. A PR that would take a new label pin takes a slot from `slots`.
+pub(crate) fn outcome(facts: &Facts, slots: &mut CapSlots) -> Outcome {
+    if !facts.visible {
+        return Outcome::NotVisible;
+    }
+    if facts.profile.is_none() {
+        return Outcome::NoProfile;
+    }
+    match facts.closed_as {
+        Some(ClosedAs::Merged) => return Outcome::Merged,
+        Some(ClosedAs::Closed | ClosedAs::Gone) => return Outcome::Closed,
+        None => {}
+    }
+    if facts.yours {
+        return Outcome::Yours;
+    }
+    if facts.archived {
+        return Outcome::Archived;
+    }
+    if facts.pin == PinState::Wants && !slots.take() {
+        return Outcome::OverCap;
+    }
+    if let Some(run) = facts.run {
+        return Outcome::AlreadyQueued {
+            running: run.running,
+            held: run.held,
+        };
+    }
+    if facts.succeeded || facts.reviewed_by_me {
+        return Outcome::AlreadyReviewed;
+    }
+    if let Some(why) = &facts.skip {
+        return Outcome::Skipped(why.clone());
+    }
+    Outcome::WillQueue {
+        held: facts.will_hold,
+    }
+}
+
+/// Why a review of `key` would be held once queued: manual reviews hold its
+/// profile and author, or its changes reach `.claude`. A head not checked
+/// yet isn't held for it: its check may find nothing.
+fn held_for(
+    manual: &ManualReviews,
+    store: &Store,
+    key: &PrKey,
+    profile: &str,
+    author: &str,
+) -> Result<Option<Held>> {
+    if manual.holds(profile, author) {
+        return Ok(Some(Held::Manual));
+    }
+    Ok(store.has_claude_findings(key)?.then_some(Held::Claude))
+}
+
+/// What the store says of reviews of `head`: whether one is queued or
+/// running, and whether one succeeded. Regenerations aren't reviews of it.
+fn runs_on(
+    store: &Store,
+    key: &PrKey,
+    head: &str,
+    why_held: impl Fn() -> Result<Option<Held>>,
+) -> Result<(Option<RunOnHead>, bool)> {
+    let mut on_head = None;
+    let mut succeeded = false;
+    for run in store.review_runs(key)? {
+        if run.head_sha != head || run.source_run.is_some() {
+            continue;
+        }
+        match run.status.as_str() {
+            "queued" | "running" if on_head.is_none() => {
+                on_head = Some(RunOnHead {
+                    running: run.status == "running",
+                    held: if run.status == "queued" {
+                        why_held()?
+                    } else {
+                        None
+                    },
+                });
+            }
+            "succeeded" => succeeded = true,
+            _ => {}
+        }
+    }
+    Ok((on_head, succeeded))
+}
+
+/// `key`'s facts from the store, as last polled. `None` if it isn't tracked.
+pub(crate) fn facts_from_store(
+    store: &Store,
+    key: &PrKey,
+    me: &str,
+    env: &Env,
+) -> Result<Option<Facts>> {
+    let Some(summary) = store.pr_summary(key)? else {
+        return Ok(None);
+    };
+    let closed_as = store.closed_as(key)?;
+    let held = || held_for(&env.manual, store, key, &summary.profile, &summary.author);
+    let (run, succeeded) = runs_on(store, key, &summary.head_sha, held)?;
+    Ok(Some(Facts {
+        visible: closed_as != Some(ClosedAs::Gone),
+        profile: Some(summary.profile.clone()),
+        closed_as,
+        yours: is_login(&summary.author, me),
+        archived: summary.archived,
+        pin: pin_state(store, key)?,
+        run,
+        succeeded,
+        reviewed_by_me: summary.head_reviewers.iter().any(|l| is_login(l, me)),
+        skip: batch_skip(store, &env.rules, key, me)?,
+        will_hold: held()?,
+        title: Some(summary.title.clone()),
+        author: Some(summary.author.clone()),
+        stack: store.stack_place(key)?,
+    }))
+}
+
+/// Why `key` is skipped for a review: a skip rule, or it's stale. Not that
+/// nobody asked you to review it, which joining a label settles.
+fn batch_skip(store: &Store, rules: &SkipRules, key: &PrKey, me: &str) -> Result<Option<String>> {
+    if let Some(skip) = skip_rule(store, rules, key, me)? {
+        return Ok(Some(skip.to_string()));
+    }
+    Ok(store
+        .stale_reason(key, me)?
+        .filter(|stale| *stale != Stale::NotReviewer)
+        .map(|stale| stale.to_string()))
+}
+
+fn pin_state(store: &Store, key: &PrKey) -> Result<PinState> {
+    Ok(if store.is_label_pinned(key)? {
+        PinState::Held
+    } else {
+        PinState::Wants
+    })
+}
+
+/// The people whose submitted review is on `snapshot`'s head, oldest
+/// first and each once, as the store's `head_reviewers` reads them.
+fn head_reviewers(snapshot: &PrSnapshot) -> Vec<String> {
+    let mut found: Vec<&str> = Vec::new();
+    for review in &snapshot.reviews {
+        let counts = matches!(
+            review.state,
+            ReviewState::Approved | ReviewState::ChangesRequested | ReviewState::Commented
+        );
+        if !review.by_bot
+            && counts
+            && review.commit.as_deref() == Some(snapshot.head_sha.as_str())
+            && !found.iter().any(|login| is_login(login, &review.author))
+        {
+            found.push(&review.author);
+        }
+    }
+    found.into_iter().map(str::to_owned).collect()
+}
+
+/// Whether `me`'s approval stands on `snapshot`, as the store reads it.
+fn approved_by(snapshot: &PrSnapshot, me: &str) -> bool {
+    let mut records: Vec<ReviewRecord<'_>> = snapshot
+        .reviews
+        .iter()
+        .filter(|r| !r.by_bot)
+        .map(|r| ReviewRecord {
+            author: &r.author,
+            state: r.state.as_str(),
+            submitted_at: &r.submitted_at,
+            commit: r.commit.as_deref(),
+        })
+        .collect();
+    records.sort_by_key(|r| r.submitted_at);
+    approval_stands(&reviewers(&records, &[], &snapshot.head_sha), me)
+}
+
+/// The facts of a PR just fetched from GitHub, which the store doesn't have
+/// current: `snapshot`, found `closed` or open, under `profile` if one
+/// covers it. Runs and whether it's archived come from the store when the PR
+/// is tracked.
+pub(crate) fn facts_from_snapshot(
+    store: &Store,
+    snapshot: &PrSnapshot,
+    closed: Option<ClosedAs>,
+    profile: Option<&str>,
+    me: &str,
+    env: &Env,
+) -> Result<Facts> {
+    let key = &snapshot.key;
+    let archived = store.pr_summary(key)?.is_some_and(|stored| stored.archived);
+    let profile_name = profile.unwrap_or_default();
+    let held = || held_for(&env.manual, store, key, profile_name, &snapshot.author);
+    let (run, succeeded) = runs_on(store, key, &snapshot.head_sha, held)?;
+    let head_reviewers = head_reviewers(snapshot);
+    let approved_by_me = approved_by(snapshot, me);
+    let skip = env
+        .rules
+        .decide(&PrFacts {
+            profile: profile_name,
+            title: &snapshot.title,
+            author: &snapshot.author,
+            is_draft: snapshot.is_draft,
+            archived,
+            head_sha: &snapshot.head_sha,
+            head_reviewers: &head_reviewers,
+            me,
+            approved_by_me,
+            review_requested: snapshot.review_requested,
+        })
+        .map(|skip| skip.to_string());
+    Ok(Facts {
+        visible: true,
+        profile: profile.map(str::to_owned),
+        closed_as: closed,
+        yours: snapshot.is_authored_by(me),
+        archived,
+        pin: pin_state(store, key)?,
+        run,
+        succeeded,
+        reviewed_by_me: head_reviewers.iter().any(|l| is_login(l, me)),
+        skip,
+        will_hold: held()?,
+        title: Some(snapshot.title.clone()),
+        author: Some(snapshot.author.clone()),
+        stack: snapshot.stack.as_ref().map(|stack| stack.place),
+    })
+}
+
+/// Whether the dashboard's batch reads `key` from the store: it's polled,
+/// so the store is current, and `fetch_stacks` doesn't ask for the stack
+/// members only GitHub lists.
+fn from_store<G: GithubApi>(
+    poller: &Poller<G>,
+    key: &PrKey,
+    fetch_stacks: bool,
+) -> Result<bool, ApiError> {
+    let since = poller.window_start()?;
+    let store = poller.store();
+    if !store.is_polled(key, since.as_deref())? {
+        return Ok(false);
+    }
+    if !fetch_stacks {
+        return Ok(true);
+    }
+    Ok(store.stack_place(key)?.is_none_or(|place| place.size <= 1))
+}
+
+/// A PR to look at, in the order pasted.
+enum Source {
+    /// Tracked and polled: the store is current.
+    Stored,
+    /// From GitHub, with the profile that covers it if one does.
+    Fetched(Peeked, Option<String>),
+}
+
+/// Looks at each of `keys`, fetching those that aren't read from the store,
+/// one at a time. Stops at the first error.
+async fn gather<G: GithubApi>(
+    poller: &mut Poller<G>,
+    keys: &[PrKey],
+    fetch_stacks: bool,
+) -> Result<Vec<Source>, ApiError> {
+    let mut sources = Vec::with_capacity(keys.len());
+    for key in keys {
+        if from_store(poller, key, fetch_stacks)? {
+            sources.push(Source::Stored);
+            continue;
+        }
+        let mut peeked = poller.peek(key).await.map_err(|err| match err {
+            ApiError::Other(report) => {
+                ApiError::Other(report.wrap_err(format!("fetching {} failed", key.url())))
+            }
+            other => other,
+        })?;
+        let profile = poller.profile_of(&mut peeked);
+        sources.push(Source::Fetched(peeked, profile));
+    }
+    Ok(sources)
+}
+
+/// What an error from GitHub came to for a batch.
+enum Stopped {
+    /// A rate limit: say how long to wait, and pause polling.
+    Wait(Duration),
+    /// Anything else, for the dashboard.
+    Failed(color_eyre::Report),
+}
+
+fn stopped(err: ApiError) -> Stopped {
+    match err {
+        ApiError::RateLimited { retry_after } => Stopped::Wait(retry_after),
+        ApiError::Unauthorized => Stopped::Failed(eyre!("GitHub rejected the token")),
+        ApiError::Other(report) => Stopped::Failed(report),
+    }
+}
+
+/// The preview of `keys`: one row per PR, in paste order within each repo.
+async fn preview_rows<G: GithubApi>(
+    poller: &mut Poller<G>,
+    keys: &[PrKey],
+    env: &Env,
+) -> Result<Preview, ApiError> {
+    let me = poller.me().to_owned();
+    let sources = gather(poller, keys, true).await?;
+    let store = poller.store();
+    let mut slots = CapSlots::new(store.label_pinned_count()?);
+    let pasted: HashSet<&PrKey> = keys.iter().collect();
+    let mut rows = Vec::with_capacity(keys.len());
+    let mut siblings: Vec<Sibling> = Vec::new();
+    for (key, source) in keys.iter().zip(sources) {
+        let facts = match source {
+            Source::Stored => facts_from_store(store, key, &me, env)?
+                .ok_or_else(|| eyre!("{} isn't tracked", key.url()))?,
+            Source::Fetched(Peeked::Gone, _) => Facts::gone(),
+            Source::Fetched(Peeked::Open(snapshot), profile) => {
+                add_siblings(&mut siblings, &snapshot, &pasted);
+                facts_from_snapshot(store, &snapshot, None, profile.as_deref(), &me, env)?
+            }
+            Source::Fetched(Peeked::Closed { how, snapshot }, profile) => {
+                add_siblings(&mut siblings, &snapshot, &pasted);
+                facts_from_snapshot(store, &snapshot, Some(how), profile.as_deref(), &me, env)?
+            }
+        };
+        let outcome = outcome(&facts, &mut slots);
+        rows.push(PreviewRow {
+            key: key.clone(),
+            title: facts.title,
+            author: facts.author,
+            outcome,
+            stack: facts.stack,
+        });
+    }
+    Ok(Preview::new(by_repo(rows), siblings))
+}
+
+/// `rows` grouped by repo, repos in the order they first appear and rows in
+/// order within one.
+fn by_repo(rows: Vec<PreviewRow>) -> Vec<PreviewRow> {
+    let mut order: Vec<&sanic_core::repo::RepoName> = Vec::new();
+    for row in &rows {
+        if !order.contains(&&row.key.repo) {
+            order.push(&row.key.repo);
+        }
+    }
+    let at: HashMap<_, _> = order
+        .into_iter()
+        .enumerate()
+        .map(|(i, repo)| (repo.clone(), i))
+        .collect();
+    let mut rows = rows;
+    rows.sort_by_key(|row| at.get(&row.key.repo).copied());
+    rows
+}
+
+/// Adds the members of `snapshot`'s GitHub stack that weren't pasted.
+fn add_siblings(siblings: &mut Vec<Sibling>, snapshot: &PrSnapshot, pasted: &HashSet<&PrKey>) {
+    let Some(stack) = &snapshot.stack else { return };
+    for member in &stack.members {
+        let key = PrKey {
+            repo: snapshot.key.repo.clone(),
+            number: member.number,
+        };
+        if pasted.contains(&key) || siblings.iter().any(|s| s.key == key) {
+            continue;
+        }
+        siblings.push(Sibling {
+            key,
+            position: member.position,
+            of: snapshot.key.clone(),
+        });
+    }
+}
+
+/// What the store phase of an intake was asked for.
+#[derive(Debug)]
+pub(crate) struct StoreRequest {
+    /// Deduplicated, in paste order.
+    pub keys: Vec<PrKey>,
+    /// Deduplicated ignoring case, in the order asked for.
+    pub labels: Vec<LabelName>,
+    pub source: Option<String>,
+    /// Where the reviews are queued once the batch is written.
+    pub queue: Queue,
+}
+
+/// How the store phase left one PR.
+#[derive(Debug)]
+pub(crate) enum Written {
+    /// Not stored, for this reason: not visible, or no profile covers it.
+    Hidden(Outcome),
+    /// Stored, labelled, and pinned if it qualified.
+    Stored,
+}
+
+/// What the store phase wrote.
+#[derive(Debug)]
+pub(crate) struct StoredBatch {
+    /// The labels, in the order asked for.
+    pub labels: Vec<LabelId>,
+    /// The closed labels the batch opened again.
+    pub reopened: Vec<LabelId>,
+    /// The labels the batch left closed, every member being settled.
+    pub closed: Vec<LabelId>,
+    pub entries: Vec<(PrKey, Written)>,
+}
+
+/// How a batch ended.
+#[derive(Debug)]
+pub(crate) enum Added {
+    Done(Intaken),
+    /// GitHub rate limits the token for this long. Nothing was written.
+    RateLimited(Duration),
+}
+
+/// Writes the batch and then queues its reviews, as one unit: once the
+/// writes start nothing stops before the reviews are queued, whether or not
+/// anyone still waits for the answer. `None` if nobody waited from the
+/// start, and nothing was written.
+async fn add_batch<G: GithubApi>(
+    poller: &mut Poller<G>,
+    request: &StoreRequest,
+    abandoned: impl Fn() -> bool,
+    decided: impl FnOnce(&Mutex<Store>),
+) -> Result<Option<Intaken>, ApiError> {
+    let Some(batch) = store_batch(poller, request, abandoned).await? else {
+        return Ok(None);
+    };
+    Ok(Some(queue_batch(&request.queue, batch, decided)?))
+}
+
+/// Fetches what `request` needs and then writes it: the labels, each PR and
+/// its memberships, and last the auto-close check. Nothing is written if a
+/// fetch fails, or if `abandoned` says nobody waits for the answer.
+/// `None` if abandoned.
+async fn store_batch<G: GithubApi>(
+    poller: &mut Poller<G>,
+    request: &StoreRequest,
+    abandoned: impl Fn() -> bool,
+) -> Result<Option<StoredBatch>, ApiError> {
+    let me = poller.me().to_owned();
+    let sources = gather(poller, &request.keys, false).await?;
+    // Nothing awaits between this check and the writes.
+    if abandoned() {
+        return Ok(None);
+    }
+    let store = poller.store_mut();
+    let mut labels = Vec::with_capacity(request.labels.len());
+    let mut reopened = Vec::new();
+    let source = request.source.as_deref().and_then(clean_source);
+    for name in &request.labels {
+        let (id, how) = store.create_or_reuse_label(name, source.as_deref(), &me)?;
+        if matches!(how, sanic_store::Reused::Reopened(_)) {
+            reopened.push(id);
+        }
+        labels.push(id);
+    }
+    let mut entries = Vec::with_capacity(request.keys.len());
+    for (key, source) in request.keys.iter().zip(sources) {
+        let written = match source {
+            Source::Stored => {
+                let mut present = true;
+                for label in &labels {
+                    present &= store.add_member(*label, key, &me)?.is_some();
+                }
+                if present {
+                    Written::Stored
+                } else {
+                    Written::Hidden(Outcome::NotVisible)
+                }
+            }
+            Source::Fetched(Peeked::Gone, _) => Written::Hidden(Outcome::NotVisible),
+            Source::Fetched(_, None) => Written::Hidden(Outcome::NoProfile),
+            Source::Fetched(peeked, Some(profile)) => {
+                let (snapshot, closed) = match peeked {
+                    Peeked::Open(snapshot) => (snapshot, None),
+                    Peeked::Closed { how, snapshot } => (snapshot, Some(how)),
+                    Peeked::Gone => continue,
+                };
+                // Triggers become the baseline, as for a PR added by URL;
+                // a closed PR's are history.
+                let triggers = if closed.is_some() {
+                    Vec::new()
+                } else {
+                    detect(&me, store.known(key)?.as_ref(), &snapshot)
+                };
+                store.record_labelled(&snapshot, closed, &me, &profile, &triggers, &labels)?;
+                Written::Stored
+            }
+        };
+        entries.push((key.clone(), written));
+    }
+    let mut closed = Vec::new();
+    for label in &labels {
+        if store.close_if_settled(*label, &me)? {
+            closed.push(*label);
+        }
+    }
+    Ok(Some(StoredBatch {
+        labels,
+        reopened,
+        closed,
+        entries,
+    }))
+}
+
+/// What the dashboard asks the poller of an intake, each with where to say
+/// what came of it.
+pub(crate) enum IntakeAsk {
+    Preview {
+        keys: Vec<PrKey>,
+        reply: oneshot::Sender<Result<Previewed>>,
+    },
+    Store {
+        request: StoreRequest,
+        reply: oneshot::Sender<Result<Added>>,
+    },
+}
+
+impl IntakeAsk {
+    /// Answers at once, without fetching: polling is paused for `left`.
+    pub(crate) fn paused(self, left: Duration) {
+        match self {
+            Self::Preview { reply, .. } => {
+                let _ = reply.send(Ok(Previewed::RateLimited(left)));
+            }
+            Self::Store { reply, .. } => {
+                let _ = reply.send(Ok(Added::RateLimited(left)));
+            }
+        }
+    }
+}
+
+/// Serves `ask` and sends the answer. Returns how long a rate limit pauses
+/// polling for, if one hit.
+pub(crate) async fn serve<G: GithubApi>(
+    poller: &mut Poller<G>,
+    ask: IntakeAsk,
+    env: &Env,
+) -> Result<Option<Duration>> {
+    match ask {
+        IntakeAsk::Preview { keys, reply } => match preview_rows(poller, &keys, env).await {
+            Ok(preview) => {
+                let _ = reply.send(Ok(Previewed::Rows(preview)));
+                Ok(None)
+            }
+            Err(err) => fail(err, |answer| {
+                let _ = reply.send(answer.map(Previewed::RateLimited));
+            }),
+        },
+        IntakeAsk::Store { request, reply } => {
+            match add_batch(poller, &request, || reply.is_closed(), |_| {}).await {
+                Ok(Some(done)) => {
+                    // The reviews are queued whether or not anyone is left
+                    // to hear it.
+                    let _ = reply.send(Ok(Added::Done(done)));
+                    Ok(None)
+                }
+                Ok(None) => {
+                    info!("the dashboard stopped waiting for a batch: nothing was written");
+                    Ok(None)
+                }
+                Err(err) => fail(err, |answer| {
+                    let _ = reply.send(answer.map(Added::RateLimited));
+                }),
+            }
+        }
+    }
+}
+
+/// Answers a batch that `err` stopped: with the wait if it's a rate limit
+/// (which pauses polling), else with the failure. A rejected token ends
+/// `serve`.
+fn fail(err: ApiError, answer: impl FnOnce(Result<Duration>)) -> Result<Option<Duration>> {
+    let unauthorized = matches!(err, ApiError::Unauthorized);
+    match stopped(err) {
+        Stopped::Wait(wait) => {
+            warn!("rate limited; pausing for {}s", wait.as_secs());
+            answer(Ok(wait));
+            Ok(Some(wait))
+        }
+        Stopped::Failed(report) => {
+            warn!("a batch of PRs failed: {report:?}");
+            let rejected = unauthorized.then(|| eyre!("GitHub rejected the token"));
+            answer(Err(report));
+            rejected.map_or(Ok(None), Err)
+        }
+    }
+}
+
+/// What the queue phase needs to queue reviews as the scheduler does.
+pub(crate) struct Queue {
+    pub store: Arc<Mutex<Store>>,
+    pub runs: mpsc::UnboundedSender<QueuedRun>,
+    pub skips: watch::Receiver<SkipRules>,
+    pub manual: watch::Receiver<ManualReviews>,
+    pub me: String,
+}
+
+impl std::fmt::Debug for Queue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Queue")
+            .field("me", &self.me)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Decides each stored PR again from the store, queues a review of each
+/// that needs one, bottom of a stack first, and reports what each came to.
+/// Queued reviews go on to `runs`, where the holds apply. `decided` runs
+/// between deciding and queueing, so tests can change what's stored.
+pub(crate) fn queue_batch(
+    queue: &Queue,
+    batch: StoredBatch,
+    decided: impl FnOnce(&Mutex<Store>),
+) -> Result<Intaken> {
+    let env = Env {
+        rules: queue.skips.borrow().clone(),
+        manual: queue.manual.borrow().clone(),
+    };
+    let StoredBatch {
+        labels,
+        reopened,
+        closed,
+        entries,
+    } = batch;
+    // Each decided from what was stored, so the cap split is what the
+    // writes made: a PR that wanted a pin and has none is over the cap.
+    let mut outcomes: Vec<(PrKey, Outcome)> = Vec::with_capacity(entries.len());
+    {
+        let store = queue.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = CapSlots::full();
+        for (key, written) in entries {
+            let outcome = match written {
+                Written::Hidden(outcome) => outcome,
+                Written::Stored => match facts_from_store(&store, &key, &queue.me, &env)? {
+                    Some(facts) => outcome(&facts, &mut slots),
+                    None => Outcome::NotVisible,
+                },
+            };
+            outcomes.push((key, outcome));
+        }
+    }
+    decided(&queue.store);
+
+    let will_queue: Vec<PrKey> = outcomes
+        .iter()
+        .filter(|(_, outcome)| outcome.queues())
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in in_queue_order(&queue.store, will_queue)? {
+        let queued = queue_one(queue, &key, &env)?;
+        if let Some((_, outcome)) = outcomes.iter_mut().find(|(k, _)| *k == key) {
+            *outcome = queued;
+        }
+    }
+
+    let count = |keep: &dyn Fn(&Outcome) -> bool| {
+        u32::try_from(outcomes.iter().filter(|(_, o)| keep(o)).count()).unwrap_or(u32::MAX)
+    };
+    Ok(Intaken {
+        labels,
+        added: count(&Outcome::labelled),
+        queued: count(&Outcome::queues),
+        held: count(&|o| matches!(o, Outcome::WillQueue { held: Some(_) })),
+        over_cap: count(&|o| matches!(o, Outcome::OverCap)),
+        outcomes,
+        closed,
+        reopened,
+    })
+}
+
+/// `keys` in the order their reviews are queued: repos as first seen, each
+/// stack from the bottom up, then the PRs outside any stack, in order.
+fn in_queue_order(store: &Mutex<Store>, keys: Vec<PrKey>) -> Result<Vec<PrKey>> {
+    let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut rows = Vec::with_capacity(keys.len());
+    for key in keys {
+        if let Some(row) = store.stack_row(&key)? {
+            rows.push(row);
+        }
+    }
+    let mut ordered = Vec::with_capacity(rows.len());
+    for repo in arrange(rows) {
+        for stack in &repo.stacks {
+            ordered.extend(stack.bottom_first().map(|row| row.key.clone()));
+        }
+        ordered.extend(repo.loose.into_iter().map(|row| row.key));
+    }
+    Ok(ordered)
+}
+
+/// Queues `key`'s review as the scheduler would for a request, and says
+/// what became of it.
+fn queue_one(queue: &Queue, key: &PrKey, env: &Env) -> Result<Outcome> {
+    let request: Option<ReviewRequest> = {
+        let store = queue.store.lock().unwrap_or_else(PoisonError::into_inner);
+        store
+            .review_request(key)?
+            .map(|request| resumed_request(&store, request))
+            .transpose()?
+    };
+    let Some(request) = request else {
+        return Ok(Outcome::NotVisible);
+    };
+    let (profile, author) = (request.profile.clone(), request.author.clone());
+    let queued = queue_request(
+        request,
+        &queue.store,
+        &queue.runs,
+        &queue.skips,
+        &queue.manual,
+        &queue.me,
+    );
+    Ok(match queued {
+        Queued::Run { .. } => {
+            let store = queue.store.lock().unwrap_or_else(PoisonError::into_inner);
+            let held = held_for(&env.manual, &store, key, &profile, &author)?;
+            info!(url = %key.url(), "intake queued a review");
+            Outcome::WillQueue { held }
+        }
+        Queued::Skipped(why) => Outcome::Skipped(why),
+        Queued::ListOnly => Outcome::Skipped("manual reviews only list its author".into()),
+        Queued::Already => Outcome::AlreadyReviewed,
+        Queued::Failed => Outcome::Skipped("queueing it failed; see the log".into()),
+        Queued::Stopped => return Err(eyre!("serve is stopping")),
+    })
+}
+
+/// Why an intake can't proceed, or the keys and labels deduplicated: the
+/// bounds the dashboard's call enforces before anything is fetched.
+pub(crate) fn bounded(
+    keys: Vec<PrKey>,
+    labels: Vec<LabelName>,
+) -> Result<(Vec<PrKey>, Vec<LabelName>), sanic_web::IntakeRefusal> {
+    use sanic_web::{IntakeRefusal, MAX_INTAKE_LABELS};
+
+    let keys = dedupe(keys, Clone::clone);
+    let labels = dedupe(labels, LabelName::key);
+    if keys.is_empty() {
+        return Err(IntakeRefusal::NoPrs);
+    }
+    if keys.len() > MAX_INTAKE_PRS {
+        return Err(IntakeRefusal::TooManyPrs);
+    }
+    if labels.is_empty() {
+        return Err(IntakeRefusal::NoLabels);
+    }
+    if labels.len() > MAX_INTAKE_LABELS {
+        return Err(IntakeRefusal::TooManyLabels);
+    }
+    Ok((keys, labels))
+}
+
+/// `items` once each by `id`, in order.
+pub(crate) fn dedupe<T, K: std::hash::Hash + Eq>(items: Vec<T>, id: impl Fn(&T) -> K) -> Vec<T> {
+    let mut seen = HashSet::new();
+    items
+        .into_iter()
+        .filter(|item| seen.insert(id(item)))
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::Arc;
+
+    use sanic_core::{
+        manual::{AutoAuthors, OtherAuthors},
+        pr::Review,
+        run::{ReviewResult, Verdict},
+        stack::{GitHubStack, StackMember},
+    };
+    use sanic_store::ClosedWhy;
+    use sanic_web::{Intake, IntakeRefusal};
+
+    use super::*;
+    use crate::poll::tests::{FakeGithub, config_with, key, poller_over, snapshot};
+
+    pub(crate) const ME: &str = "me";
+
+    /// The poller's and the run side's own connections to one store file,
+    /// as `serve` has them, over a fake GitHub.
+    pub(crate) struct Rig {
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) poller: Poller<FakeGithub>,
+        pub(crate) run_store: Arc<Mutex<Store>>,
+        pub(crate) runs: mpsc::UnboundedSender<QueuedRun>,
+        pub(crate) skips: watch::Sender<SkipRules>,
+        pub(crate) manual: watch::Sender<ManualReviews>,
+    }
+
+    impl Rig {
+        /// With `extra` at the top of the config, and the receiver of what
+        /// intake queues.
+        pub(crate) fn new(
+            github: FakeGithub,
+            extra: &str,
+        ) -> (Self, mpsc::UnboundedReceiver<QueuedRun>) {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("state.db");
+            let config = config_with(extra);
+            let skips = watch::channel(config.skip_rules()).0;
+            let poller = poller_over(github, Store::open(&path).unwrap(), config);
+            let (runs, runs_rx) = mpsc::unbounded_channel();
+            let rig = Self {
+                run_store: Arc::new(Mutex::new(Store::open(&path).unwrap())),
+                dir,
+                poller,
+                runs,
+                skips,
+                manual: watch::channel(ManualReviews::default()).0,
+            };
+            (rig, runs_rx)
+        }
+
+        pub(crate) fn github(&self) -> &FakeGithub {
+            self.poller.github()
+        }
+
+        /// An open PR `number` of `repo` by `author`, on GitHub.
+        pub(crate) fn pr(&self, repo: &str, number: u32, author: &str) -> PrKey {
+            let key = key(repo, number);
+            let mut snap = snapshot(&key, author, &[]);
+            snap.title = format!("PR {number}");
+            self.github().prs.borrow_mut().insert(key.clone(), snap);
+            key
+        }
+
+        /// Changes what GitHub has for `key`.
+        pub(crate) fn edit(&self, key: &PrKey, change: impl FnOnce(&mut PrSnapshot)) {
+            change(self.github().prs.borrow_mut().get_mut(key).unwrap());
+        }
+
+        /// A new connection to the store, for what the tests look at.
+        pub(crate) fn view(&self) -> Store {
+            Store::open(&self.dir.path().join("state.db")).unwrap()
+        }
+
+        pub(crate) fn env(&self) -> Env {
+            Env {
+                rules: self.skips.borrow().clone(),
+                manual: self.manual.borrow().clone(),
+            }
+        }
+
+        pub(crate) async fn preview(&mut self, keys: &[PrKey]) -> Previewed {
+            let (reply, answer) = oneshot::channel();
+            let ask = IntakeAsk::Preview {
+                keys: keys.to_vec(),
+                reply,
+            };
+            let env = self.env();
+            serve(&mut self.poller, ask, &env).await.unwrap();
+            answer.await.unwrap().unwrap()
+        }
+
+        pub(crate) async fn rows(&mut self, keys: &[PrKey]) -> Preview {
+            match self.preview(keys).await {
+                Previewed::Rows(preview) => preview,
+                other @ Previewed::RateLimited(_) => panic!("{other:?}"),
+            }
+        }
+
+        /// What the run side hands the queue phase.
+        pub(crate) fn queue(&self) -> Queue {
+            Queue {
+                store: Arc::clone(&self.run_store),
+                runs: self.runs.clone(),
+                skips: self.skips.subscribe(),
+                manual: self.manual.subscribe(),
+                me: ME.into(),
+            }
+        }
+
+        pub(crate) fn request(
+            &self,
+            keys: &[PrKey],
+            labels: &[&str],
+        ) -> Result<StoreRequest, sanic_web::IntakeRefusal> {
+            let labels = labels.iter().map(|l| name(l)).collect();
+            let (keys, labels) = bounded(keys.to_vec(), labels)?;
+            Ok(StoreRequest {
+                keys,
+                labels,
+                source: Some("Wentan's Slack post".into()),
+                queue: self.queue(),
+            })
+        }
+
+        pub(crate) async fn intake(&mut self, keys: &[PrKey], labels: &[&str]) -> Intake {
+            let request = match self.request(keys, labels) {
+                Ok(request) => request,
+                Err(refused) => return Intake::Refused(refused),
+            };
+            let (reply, answer) = oneshot::channel();
+            let ask = IntakeAsk::Store { request, reply };
+            let env = self.env();
+            serve(&mut self.poller, ask, &env).await.unwrap();
+            match answer.await.unwrap().unwrap() {
+                Added::Done(done) => Intake::Done(done),
+                Added::RateLimited(wait) => Intake::RateLimited(wait),
+            }
+        }
+
+        /// [`Rig::intake`] without the reply, with `decided` run between
+        /// the decision and the queueing.
+        pub(crate) async fn intake_deciding(
+            &mut self,
+            keys: &[PrKey],
+            labels: &[&str],
+            decided: impl FnOnce(&Mutex<Store>),
+        ) -> Intake {
+            let request = match self.request(keys, labels) {
+                Ok(request) => request,
+                Err(refused) => return Intake::Refused(refused),
+            };
+            let done = add_batch(&mut self.poller, &request, || false, decided)
+                .await
+                .unwrap()
+                .unwrap();
+            Intake::Done(done)
+        }
+
+        /// Everything the batch's `Intaken` says, as one value: the outcome
+        /// of each PR by number.
+        pub(crate) fn queue_order(&self) -> Vec<(String, u32)> {
+            self.view()
+                .run_queue()
+                .unwrap()
+                .into_iter()
+                .map(|entry| (entry.key.repo.to_string(), entry.key.number))
+                .collect()
+        }
+    }
+
+    /// A queue phase over a store of its own, for asks that never get that far.
+    pub(crate) fn idle_queue() -> Queue {
+        Queue {
+            store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+            runs: mpsc::unbounded_channel().0,
+            skips: watch::channel(SkipRules::default()).1,
+            manual: watch::channel(ManualReviews::default()).1,
+            me: ME.into(),
+        }
+    }
+
+    pub(crate) fn name(text: &str) -> LabelName {
+        LabelName::parse(text).unwrap()
+    }
+
+    pub(crate) fn done(intake: Intake) -> Intaken {
+        match intake {
+            Intake::Done(done) => done,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn outcome_of(done: &Intaken, key: &PrKey) -> Outcome {
+        done.outcomes
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, outcome)| outcome.clone())
+            .unwrap()
+    }
+
+    fn row_outcome(preview: &Preview, key: &PrKey) -> Outcome {
+        preview
+            .rows
+            .iter()
+            .find(|row| row.key == *key)
+            .map(|row| row.outcome.clone())
+            .unwrap()
+    }
+
+    /// `snapshot` with `reviews`' PR number's head checked out.
+    fn reviewed_by(author: &str, state: ReviewState, head: &str) -> Review {
+        Review {
+            id: format!("r-{author}-{head}"),
+            author: author.into(),
+            state,
+            body: "Looks fine.".into(),
+            submitted_at: "2026-09-23T12:00:00Z".into(),
+            commit: Some(head.into()),
+            by_bot: false,
+        }
+    }
+
+    fn finished() -> ReviewResult {
+        ReviewResult {
+            summary: "Fine.".into(),
+            summary_note: None,
+            verdict: Verdict::Comment,
+            comments: vec![],
+            session_id: None,
+            transcript_path: "t".into(),
+            resumed_from: None,
+        }
+    }
+
+    /// Tracks `snap` the way a poll does, under `label` if one is given,
+    /// which pins it.
+    fn track(rig: &mut Rig, snap: &PrSnapshot, label: Option<LabelId>) {
+        let labels: Vec<LabelId> = label.into_iter().collect();
+        rig.poller
+            .store_mut()
+            .record_labelled(snap, None, ME, "default", &[], &labels)
+            .unwrap();
+    }
+
+    fn open_label(rig: &mut Rig, text: &str) -> LabelId {
+        rig.poller
+            .store_mut()
+            .create_or_reuse_label(&name(text), None, ME)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn the_rows_are_tested_in_order_and_a_pin_takes_a_slot_only_where_it_reaches() {
+        let queued = Facts {
+            run: Some(RunOnHead {
+                running: true,
+                held: None,
+            }),
+            ..plain()
+        };
+        // Row order: each fact hides the ones after it.
+        let mut slots = CapSlots::new(0);
+        let all = [
+            (Facts::gone(), Outcome::NotVisible),
+            (
+                Facts {
+                    profile: None,
+                    ..plain()
+                },
+                Outcome::NoProfile,
+            ),
+            (
+                Facts {
+                    closed_as: Some(ClosedAs::Merged),
+                    yours: true,
+                    ..plain()
+                },
+                Outcome::Merged,
+            ),
+            (
+                Facts {
+                    closed_as: Some(ClosedAs::Closed),
+                    ..plain()
+                },
+                Outcome::Closed,
+            ),
+            (
+                Facts {
+                    yours: true,
+                    archived: true,
+                    ..plain()
+                },
+                Outcome::Yours,
+            ),
+            (
+                Facts {
+                    archived: true,
+                    run: queued.run,
+                    ..plain()
+                },
+                Outcome::Archived,
+            ),
+            (
+                queued.clone(),
+                Outcome::AlreadyQueued {
+                    running: true,
+                    held: None,
+                },
+            ),
+            (
+                Facts {
+                    succeeded: true,
+                    skip: Some("it's a draft".into()),
+                    ..plain()
+                },
+                Outcome::AlreadyReviewed,
+            ),
+            (
+                Facts {
+                    skip: Some("it's a draft".into()),
+                    ..plain()
+                },
+                Outcome::Skipped("it's a draft".into()),
+            ),
+            (plain(), Outcome::WillQueue { held: None }),
+        ];
+        for (facts, expected) in all {
+            assert_eq!(outcome(&facts, &mut slots), expected, "{facts:?}");
+        }
+        // Only the four from "already queued" on took a slot.
+        assert_eq!(slots.0, 4);
+    }
+
+    /// A PR that will queue a review.
+    fn plain() -> Facts {
+        Facts {
+            visible: true,
+            profile: Some("default".into()),
+            closed_as: None,
+            yours: false,
+            archived: false,
+            pin: PinState::Wants,
+            run: None,
+            succeeded: false,
+            reviewed_by_me: false,
+            skip: None,
+            will_hold: None,
+            title: Some("t".into()),
+            author: Some("alice".into()),
+            stack: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_rows_follow_the_table_order() {
+        let github = FakeGithub::default();
+        let (mut rig, _runs) = Rig::new(github, "[review_requests]\nskip_titles = [\"wip*\"]\n");
+        rig.manual.send_replace(ManualReviews::runner(true));
+        let label = open_label(&mut rig, "fill");
+        let rows = rig.pr("org/other", 1, "alice");
+        // 1: not visible, 2: no profile, 3: merged, 4: closed, 5: yours.
+        let hidden = key("org/other", 100);
+        let outside = rig.pr("elsewhere/x", 2, "alice");
+        let merged = rig.pr("org/other", 3, "alice");
+        rig.github()
+            .closed
+            .borrow_mut()
+            .insert(merged.clone(), true);
+        let closed = rig.pr("org/other", 4, "alice");
+        rig.github()
+            .closed
+            .borrow_mut()
+            .insert(closed.clone(), false);
+        let yours = rig.pr("org/other", 5, "me");
+        // 6: archived, tracked.
+        let archived = rig.pr("org/other", 6, "alice");
+        let snap = rig.github().prs.borrow()[&archived].clone();
+        track(&mut rig, &snap, Some(label));
+        // 8: already queued (held), tracked and pinned.
+        let queued = rig.pr("org/other", 8, "alice");
+        let snap = rig.github().prs.borrow()[&queued].clone();
+        track(&mut rig, &snap, Some(label));
+        {
+            let mut store = rig.run_store.lock().unwrap();
+            let req = store.review_request(&queued).unwrap().unwrap();
+            store.queue_review(&req).unwrap().unwrap();
+        }
+        // 9: reviewed by you on its head, tracked and pinned.
+        let reviewed = rig.pr("org/other", 9, "alice");
+        rig.edit(&reviewed, |s| {
+            s.reviews
+                .push(reviewed_by(ME, ReviewState::Commented, "h1"));
+        });
+        let snap = rig.github().prs.borrow()[&reviewed].clone();
+        track(&mut rig, &snap, Some(label));
+        // 10: skipped by a title glob, tracked and pinned.
+        let skipped = rig.pr("org/other", 10, "alice");
+        rig.edit(&skipped, |s| s.title = "wip: draft of it".into());
+        let snap = rig.github().prs.borrow()[&skipped].clone();
+        track(&mut rig, &snap, Some(label));
+        // Pins up to one short of the cap, the three above included.
+        for number in 200..(200 + MAX_LABEL_PINNED - 4) {
+            let other = rig.pr("org/other", number, "alice");
+            let snap = rig.github().prs.borrow()[&other].clone();
+            track(&mut rig, &snap, Some(label));
+        }
+        // Last, since archiving the only member would close the label.
+        rig.poller
+            .store_mut()
+            .set_archived(&archived, true, ME)
+            .unwrap();
+        let will_queue = rig.pr("org/other", 11, "alice");
+        // 7: over the cap, after the PR that takes the last slot.
+        let over_cap = rig.pr("org/other", 12, "alice");
+        let _ = rows;
+
+        let pasted = [
+            hidden.clone(),
+            outside.clone(),
+            merged.clone(),
+            closed.clone(),
+            yours.clone(),
+            archived.clone(),
+            queued.clone(),
+            reviewed.clone(),
+            skipped.clone(),
+            will_queue.clone(),
+            over_cap.clone(),
+        ];
+        let preview = rig.rows(&pasted).await;
+        let held = Some(Held::Manual);
+        let expected = [
+            (&hidden, Outcome::NotVisible),
+            (&outside, Outcome::NoProfile),
+            (&merged, Outcome::Merged),
+            (&closed, Outcome::Closed),
+            (&yours, Outcome::Yours),
+            (&archived, Outcome::Archived),
+            (
+                &queued,
+                Outcome::AlreadyQueued {
+                    running: false,
+                    held,
+                },
+            ),
+            (&reviewed, Outcome::AlreadyReviewed),
+            (&skipped, Outcome::Skipped("title matches `wip*`".into())),
+            (&will_queue, Outcome::WillQueue { held }),
+            (&over_cap, Outcome::OverCap),
+        ];
+        for (key, outcome) in expected {
+            assert_eq!(row_outcome(&preview, key), outcome, "{}", key.url());
+        }
+        // Labelled: from merged on, nine of the eleven; one review queued,
+        // and held.
+        assert_eq!((preview.adds, preview.queues, preview.held), (9, 1, 1));
+        // The titles of what can be seen are there; a hidden PR has none.
+        let first = &preview.rows[0];
+        assert_eq!(
+            (first.title.as_deref(), first.author.as_deref()),
+            (None, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_writes_nothing() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let open = rig.pr("org/other", 1, "alice");
+        let merged = rig.pr("org/other", 2, "alice");
+        rig.github()
+            .closed
+            .borrow_mut()
+            .insert(merged.clone(), true);
+        let hidden = key("org/other", 3);
+        let preview = rig.rows(&[open, merged, hidden]).await;
+        assert_eq!(preview.rows.len(), 3);
+        let store = rig.view();
+        assert_eq!(store.tracked_prs().unwrap(), 0);
+        assert!(store.labels(false).unwrap().is_empty());
+        assert!(store.labels(true).unwrap().is_empty());
+        assert!(store.run_queue().unwrap().is_empty());
+        assert!(store.queued_reviews().unwrap().is_empty());
+        assert_eq!(store.label_pinned_count().unwrap(), 0);
+        assert!(store.pinned_prs().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn preview_lists_unpasted_stack_siblings() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let middle = rig.pr("org/other", 11, "alice");
+        let place = |position| sanic_core::stack::StackPlace {
+            number: 5,
+            position,
+            size: 3,
+        };
+        rig.edit(&middle, |snap| {
+            snap.stack = Some(GitHubStack {
+                place: place(2),
+                members: [(1, 10), (2, 11), (3, 12)]
+                    .map(|(position, number)| StackMember { position, number })
+                    .to_vec(),
+            });
+        });
+        let top = rig.pr("org/other", 12, "alice");
+        rig.edit(&top, |snap| snap.stack = None);
+        let preview = rig.rows(&[middle.clone(), top.clone()]).await;
+        // #12 was pasted, so only #10 is left out.
+        let siblings: Vec<_> = preview
+            .siblings
+            .iter()
+            .map(|s| (s.key.number, s.position, s.of.number))
+            .collect();
+        assert_eq!(siblings, [(10, 1, 11)]);
+        let row = preview.rows.iter().find(|r| r.key == middle).unwrap();
+        assert_eq!(row.stack, Some(place(2)));
+    }
+
+    #[tokio::test]
+    async fn intake_queues_stacks_bottom_first() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let a = |number| key("org/other", number);
+        let b = key("org/third", 5);
+        let place = |position| sanic_core::stack::StackPlace {
+            number: 7,
+            position,
+            size: 3,
+        };
+        for (number, position) in [(12, 3), (10, 1), (11, 2)] {
+            rig.pr("org/other", number, "alice");
+            rig.edit(&a(number), |snap| {
+                snap.stack = Some(GitHubStack {
+                    place: place(position),
+                    members: vec![],
+                });
+            });
+        }
+        rig.pr("org/other", 20, "alice");
+        rig.pr("org/third", 5, "alice");
+        // Paste order: the top of the stack first, then another repo, then a
+        // loose PR, then the rest of the stack.
+        let pasted = [a(12), b.clone(), a(20), a(10), a(11)];
+        let done = done(rig.intake(&pasted, &["Stack"]).await);
+        assert_eq!(done.queued, 5);
+        assert_eq!(
+            rig.queue_order(),
+            [
+                ("org/other".to_owned(), 10),
+                ("org/other".to_owned(), 11),
+                ("org/other".to_owned(), 12),
+                ("org/other".to_owned(), 20),
+                ("org/third".to_owned(), 5),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn intake_skips_a_head_already_reviewed() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let pr = rig.pr("org/other", 1, "alice");
+        let first = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        assert_eq!(first.queued, 1);
+        // The review runs and succeeds.
+        let id = {
+            let mut store = rig.run_store.lock().unwrap();
+            let run = store.queued_review(&pr).unwrap().unwrap();
+            assert!(store.claim_run(run.id).unwrap());
+            store.finish_review(run.id, &finished()).unwrap();
+            run.id
+        };
+        let again = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        assert_eq!(outcome_of(&again, &pr), Outcome::AlreadyReviewed);
+        assert_eq!((again.queued, again.added), (0, 1));
+        // The preview says so too, and no second run was queued.
+        let preview = rig.rows(std::slice::from_ref(&pr)).await;
+        assert_eq!(row_outcome(&preview, &pr), Outcome::AlreadyReviewed);
+        let store = rig.view();
+        assert_eq!(store.review_runs(&pr).unwrap().len(), 1);
+        assert_eq!(store.review_runs(&pr).unwrap()[0].id, id);
+    }
+
+    #[tokio::test]
+    async fn intake_queues_and_holds_a_list_only_authors_pr() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        rig.manual.send_replace(ManualReviews {
+            auto: AutoAuthors::default(),
+            other_authors: OtherAuthors::List,
+            ..ManualReviews::runner(true)
+        });
+        let pr = rig.pr("org/other", 1, "stranger");
+        let done = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        assert_eq!(
+            outcome_of(&done, &pr),
+            Outcome::WillQueue {
+                held: Some(Held::Manual)
+            }
+        );
+        assert_eq!((done.queued, done.held), (1, 1));
+        let run = runs.try_recv().unwrap();
+        assert_eq!(run.request.key, pr);
+    }
+
+    #[tokio::test]
+    async fn intake_drops_a_pr_merged_since_the_preview() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        let pr = rig.pr("org/other", 1, "alice");
+        // Tracked and polled, as a poll leaves it.
+        let snap = rig.github().prs.borrow()[&pr].clone();
+        track(&mut rig, &snap, None);
+        let preview = rig.rows(std::slice::from_ref(&pr)).await;
+        assert_eq!(
+            row_outcome(&preview, &pr),
+            Outcome::WillQueue { held: None }
+        );
+        // It merges, and a refresh records that.
+        rig.github().closed.borrow_mut().insert(pr.clone(), true);
+        assert!(rig.poller.refresh(&pr).await.unwrap().is_none());
+
+        let done = done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        assert_eq!(outcome_of(&done, &pr), Outcome::Merged);
+        assert_eq!((done.added, done.queued), (1, 0));
+        let store = rig.view();
+        assert_eq!(store.closed_as(&pr).unwrap(), Some(ClosedAs::Merged));
+        assert!(!store.is_label_pinned(&pr).unwrap());
+        assert!(store.queued_reviews().unwrap().is_empty());
+        assert!(runs.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn intake_drops_a_pr_that_closes_between_storing_and_queueing() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        let pr = rig.pr("org/other", 1, "alice");
+        let closing = pr.clone();
+        let done = done(
+            rig.intake_deciding(std::slice::from_ref(&pr), &["Batch"], |store| {
+                let mut store = store.lock().unwrap();
+                store.mark_closed(&closing, ClosedAs::Closed, ME).unwrap();
+                store
+                    .remember_closed(&closing, "2026-09-23T00:00:00Z")
+                    .unwrap();
+            })
+            .await,
+        );
+        // Decided as a review to queue, then dropped by the stale check.
+        assert_eq!(outcome_of(&done, &pr), Outcome::Skipped("closed".into()));
+        assert_eq!(done.queued, 0);
+        assert!(runs.try_recv().is_err());
+        assert!(rig.view().queued_reviews().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn intake_label_pins_stop_at_the_cap() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        let fill = open_label(&mut rig, "fill");
+        for number in 100..(100 + MAX_LABEL_PINNED - 1) {
+            let key = rig.pr("org/other", number, "alice");
+            let snap = rig.github().prs.borrow()[&key].clone();
+            track(&mut rig, &snap, Some(fill));
+        }
+        assert_eq!(
+            rig.view().label_pinned_count().unwrap(),
+            MAX_LABEL_PINNED - 1
+        );
+        let pasted: Vec<PrKey> = (1..=3).map(|n| rig.pr("org/other", n, "alice")).collect();
+
+        let preview = rig.rows(&pasted).await;
+        let predicted: Vec<Outcome> = pasted.iter().map(|k| row_outcome(&preview, k)).collect();
+        assert_eq!(
+            predicted,
+            [
+                Outcome::WillQueue { held: None },
+                Outcome::OverCap,
+                Outcome::OverCap
+            ]
+        );
+
+        let done = done(rig.intake(&pasted, &["Batch"]).await);
+        let made: Vec<Outcome> = pasted.iter().map(|k| outcome_of(&done, k)).collect();
+        assert_eq!(made, predicted);
+        // All three are in the label; only the first is pinned and queued.
+        assert_eq!((done.added, done.queued, done.over_cap), (3, 1, 2));
+        let store = rig.view();
+        assert_eq!(store.label_pinned_count().unwrap(), MAX_LABEL_PINNED);
+        assert!(store.is_label_pinned(&pasted[0]).unwrap());
+        assert!(!store.is_label_pinned(&pasted[1]).unwrap());
+        assert_eq!(store.tracked_prs().unwrap(), MAX_LABEL_PINNED + 2);
+        assert_eq!(runs.try_recv().unwrap().request.key, pasted[0]);
+        assert!(runs.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn intake_of_only_merged_prs_creates_a_closed_label() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        let merged = rig.pr("org/other", 1, "alice");
+        rig.github()
+            .closed
+            .borrow_mut()
+            .insert(merged.clone(), true);
+        let closed = rig.pr("org/other", 2, "alice");
+        rig.github()
+            .closed
+            .borrow_mut()
+            .insert(closed.clone(), false);
+        let yours = rig.pr("org/other", 3, "me");
+        let pasted = [merged.clone(), closed.clone(), yours.clone()];
+
+        let done = done(rig.intake(&pasted, &["Done already"]).await);
+        assert_eq!(outcome_of(&done, &merged), Outcome::Merged);
+        assert_eq!(outcome_of(&done, &closed), Outcome::Closed);
+        assert_eq!(outcome_of(&done, &yours), Outcome::Yours);
+        assert_eq!((done.added, done.queued), (3, 0));
+        assert_eq!(done.closed, done.labels);
+        let store = rig.view();
+        assert!(store.labels(false).unwrap().is_empty());
+        let labels = store.labels(true).unwrap();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].closed_why, Some(ClosedWhy::Done));
+        assert_eq!(labels[0].members, 3);
+        // Stored as found, and none pinned.
+        assert_eq!(store.closed_as(&merged).unwrap(), Some(ClosedAs::Merged));
+        assert_eq!(store.closed_as(&closed).unwrap(), Some(ClosedAs::Closed));
+        assert_eq!(store.label_pinned_count().unwrap(), 0);
+        assert!(runs.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn intake_refuses_with_the_wait_under_a_rate_limit() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        let pasted: Vec<PrKey> = (1..=3).map(|n| rig.pr("org/other", n, "alice")).collect();
+        // The second fetch is rate limited.
+        rig.github()
+            .pr_rate_limit
+            .set(Some((1, Duration::from_secs(90))));
+
+        let wait = match rig.preview(&pasted).await {
+            Previewed::RateLimited(wait) => wait,
+            other @ Previewed::Rows(_) => panic!("{other:?}"),
+        };
+        assert_eq!(wait, Duration::from_secs(90));
+        let refused = rig.intake(&pasted, &["Batch"]).await;
+        assert_eq!(refused, Intake::RateLimited(Duration::from_secs(90)));
+        // Nothing was written, though the first PR was fetched.
+        let store = rig.view();
+        assert_eq!(store.tracked_prs().unwrap(), 0);
+        assert!(store.labels(false).unwrap().is_empty());
+        assert!(store.run_queue().unwrap().is_empty());
+        assert!(runs.try_recv().is_err());
+    }
+
+    #[test]
+    fn intake_refuses_more_than_50_prs_and_no_labels() {
+        let keys =
+            |count: u32| -> Vec<PrKey> { (1..=count).map(|n| key("org/other", n)).collect() };
+        let labels = || vec![name("Batch")];
+        assert_eq!(
+            bounded(keys(51), labels()).unwrap_err(),
+            IntakeRefusal::TooManyPrs
+        );
+        assert_eq!(bounded(keys(50), labels()).unwrap().0.len(), 50);
+        assert_eq!(
+            bounded(keys(1), vec![]).unwrap_err(),
+            IntakeRefusal::NoLabels
+        );
+        assert_eq!(bounded(vec![], labels()).unwrap_err(), IntakeRefusal::NoPrs);
+        let many: Vec<LabelName> = (0..21).map(|n| name(&format!("label {n}"))).collect();
+        assert_eq!(
+            bounded(keys(1), many).unwrap_err(),
+            IntakeRefusal::TooManyLabels
+        );
+        // A PR pasted twice counts once, and so does a label that differs
+        // only in case: 51 pastes of 50 PRs are fine.
+        let mut twice = keys(50);
+        twice.push(key("org/other", 1));
+        let (kept, names) = bounded(twice, vec![name("Batch"), name("BATCH")]).unwrap();
+        assert_eq!((kept.len(), names.len()), (50, 1));
+    }
+
+    #[tokio::test]
+    async fn intake_fetches_a_pr_pasted_twice_once() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let pr = rig.pr("org/other", 1, "alice");
+        let done = done(rig.intake(&[pr.clone(), pr.clone()], &["Batch"]).await);
+        assert_eq!(done.outcomes.len(), 1);
+        assert_eq!(*rig.github().fetched.borrow(), [pr]);
+    }
+
+    #[tokio::test]
+    async fn intake_reuses_and_reopens_a_label_by_name_ignoring_case() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let merged = rig.pr("org/other", 1, "alice");
+        rig.github()
+            .closed
+            .borrow_mut()
+            .insert(merged.clone(), true);
+        let first = done(
+            rig.intake(std::slice::from_ref(&merged), &["Wentan · Dec 9"])
+                .await,
+        );
+        assert_eq!(first.closed, first.labels);
+        assert!(rig.view().labels(false).unwrap().is_empty());
+
+        let fresh = rig.pr("org/other", 2, "alice");
+        let second = done(
+            rig.intake(std::slice::from_ref(&fresh), &["WENTAN · DEC 9"])
+                .await,
+        );
+        // The same label, opened again, with both PRs in it.
+        assert_eq!(second.labels, first.labels);
+        assert_eq!(second.reopened, first.labels);
+        assert!(second.closed.is_empty());
+        let store = rig.view();
+        let open = store.labels(false).unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(
+            (open[0].name.as_str(), open[0].members),
+            ("Wentan · Dec 9", 2)
+        );
+        assert!(store.labels(true).unwrap().is_empty());
+        assert!(store.is_label_pinned(&fresh).unwrap());
+    }
+
+    #[tokio::test]
+    async fn intake_never_writes_after_the_dashboard_gave_up() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        let pr = rig.pr("org/other", 1, "alice");
+        let (reply, answer) = oneshot::channel();
+        drop(answer);
+        let request = StoreRequest {
+            keys: vec![pr.clone()],
+            labels: vec![name("Batch")],
+            source: None,
+            queue: rig.queue(),
+        };
+        let ask = IntakeAsk::Store { request, reply };
+        let env = rig.env();
+        let paused = serve(&mut rig.poller, ask, &env).await.unwrap();
+        assert_eq!(paused, None);
+        let store = rig.view();
+        assert_eq!(store.tracked_prs().unwrap(), 0);
+        assert!(store.labels(false).unwrap().is_empty());
+        assert!(runs.try_recv().is_err());
+    }
+
+    /// Once the writes start, the reviews are queued even if the dashboard
+    /// has stopped waiting by then; only the reply is lost.
+    #[tokio::test]
+    async fn intake_queues_its_reviews_after_the_dashboard_stops_waiting() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        let pr = rig.pr("org/other", 1, "alice");
+        let request = rig.request(std::slice::from_ref(&pr), &["Batch"]).unwrap();
+        let (reply, answer) = oneshot::channel::<Result<Added>>();
+        let mut answer = Some(answer);
+        // The reply goes away once the batch is written, as when the
+        // dashboard's future is dropped or `INTAKE_LIMIT` fires.
+        let done = add_batch(
+            &mut rig.poller,
+            &request,
+            || reply.is_closed(),
+            |_| drop(answer.take()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(reply.is_closed());
+        assert!(reply.send(Ok(Added::Done(done.clone()))).is_err());
+
+        assert_eq!((done.added, done.queued), (1, 1));
+        assert_eq!(outcome_of(&done, &pr), Outcome::WillQueue { held: None });
+        assert_eq!(runs.try_recv().unwrap().request.key, pr);
+        let store = rig.view();
+        assert_eq!(store.queued_reviews().unwrap().len(), 1);
+        assert!(store.is_label_pinned(&pr).unwrap());
+    }
+}

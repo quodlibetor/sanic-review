@@ -9,7 +9,6 @@
 
 use std::{
     collections::HashMap,
-    ops::ControlFlow,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -23,7 +22,7 @@ use sanic_core::{
     manual::ManualReviews,
     pr::PrKey,
     run::{QueuedRun, ReviewRequest, ReviewTrigger},
-    skip::{PrFacts, SkipRules},
+    skip::{PrFacts, Skip, SkipRules},
     trigger::Trigger,
 };
 use sanic_store::Store;
@@ -228,7 +227,9 @@ pub async fn schedule(
                     drop(guard);
                     if let Some(request) = now {
                         debug!(url = %request.key.url(), "a hold would catch it: not debounced");
-                        if queue_request(request, &store, &runs, &skips, &manual, &me).is_break() {
+                        if queue_request(request, &store, &runs, &skips, &manual, &me)
+                            == Queued::Stopped
+                        {
                             return Ok(());
                         }
                     }
@@ -237,7 +238,9 @@ pub async fn schedule(
             },
             () = sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => {
                 for request in debouncer.take_due(Instant::now()) {
-                    if queue_request(request, &store, &runs, &skips, &manual, &me).is_break() {
+                    if queue_request(request, &store, &runs, &skips, &manual, &me)
+                        == Queued::Stopped
+                    {
                         return Ok(());
                     }
                 }
@@ -287,23 +290,41 @@ fn will_hold(manual: &ManualReviews, store: &Store, request: &ReviewRequest) -> 
     }
 }
 
+/// What [`queue_request`] did with a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Queued {
+    /// A run is queued and sent to the hold task; `held` if it will wait.
+    Run { held: bool },
+    /// A skip rule or the stale check rules it out, worded as the lead's
+    /// skip line.
+    Skipped(String),
+    /// Manual reviews list its PR only.
+    ListOnly,
+    /// Its head already has a queued, running or succeeded review.
+    Already,
+    /// The store failed; it's logged.
+    Failed,
+    /// `runs` is closed: `serve` is stopping.
+    Stopped,
+}
+
 /// Queues `request`, unless `skips` rules it out now, and sends the run
-/// to `runs`. Breaks once `runs` is closed.
-fn queue_request(
+/// to `runs`.
+pub(crate) fn queue_request(
     mut request: ReviewRequest,
     store: &Mutex<Store>,
     runs: &mpsc::UnboundedSender<QueuedRun>,
     skips: &watch::Receiver<SkipRules>,
     manual: &watch::Receiver<ManualReviews>,
     me: &str,
-) -> ControlFlow<()> {
+) -> Queued {
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
     // Checked now rather than when the trigger arrived, so a title edit
     // or config reload in the meantime counts.
     match skip(&store, &skips.borrow(), &request.key, me) {
         Ok(Some(skip)) => {
             info!(url = %request.key.url(), "review skipped: {skip}");
-            return ControlFlow::Continue(());
+            return Queued::Skipped(skip);
         }
         Ok(None) => {}
         Err(err) => warn!(
@@ -318,7 +339,7 @@ fn queue_request(
              start it with r, Review now or sanic-review review",
             request.author
         );
-        return ControlFlow::Continue(());
+        return Queued::ListOnly;
     }
     // This supersedes the PR's queued review of an older head, which a
     // hold may have kept since its trigger arrived, so it keeps what that
@@ -343,9 +364,9 @@ fn queue_request(
                 info!(url = %request.key.url(), run = run.id, "review queued");
             }
             if runs.send(run).is_ok() {
-                ControlFlow::Continue(())
+                Queued::Run { held }
             } else {
-                ControlFlow::Break(())
+                Queued::Stopped
             }
         }
         Ok(None) => {
@@ -354,11 +375,11 @@ fn queue_request(
                 head = %request.head_sha,
                 "already reviewed"
             );
-            ControlFlow::Continue(())
+            Queued::Already
         }
         Err(err) => {
             warn!(url = %request.key.url(), "queueing review failed: {err:?}");
-            ControlFlow::Continue(())
+            Queued::Failed
         }
     }
 }
@@ -403,10 +424,28 @@ fn drop_settled_review(update: &mut Update, store: &mut Store) -> bool {
 
 /// Why `key` isn't reviewed automatically, if it isn't: a skip rule, or
 /// it's [`Stale`](sanic_store::Stale) as last polled.
-fn skip(store: &Store, rules: &SkipRules, key: &PrKey, me: &str) -> Result<Option<String>> {
+pub(crate) fn skip(
+    store: &Store,
+    rules: &SkipRules,
+    key: &PrKey,
+    me: &str,
+) -> Result<Option<String>> {
+    if let Some(skip) = skip_rule(store, rules, key, me)? {
+        return Ok(Some(skip.to_string()));
+    }
+    Ok(store.stale_reason(key, me)?.map(|stale| stale.to_string()))
+}
+
+/// The skip rule that applies to `key` as last polled, if one does.
+pub(crate) fn skip_rule(
+    store: &Store,
+    rules: &SkipRules,
+    key: &PrKey,
+    me: &str,
+) -> Result<Option<Skip>> {
     let summary = store.pr_summary(key)?;
     let approved_by_me = summary.is_some() && store.approval_stands(key, me)?;
-    let skip = summary.and_then(|pr| {
+    Ok(summary.and_then(|pr| {
         rules.decide(&PrFacts {
             profile: &pr.profile,
             title: &pr.title,
@@ -419,11 +458,7 @@ fn skip(store: &Store, rules: &SkipRules, key: &PrKey, me: &str) -> Result<Optio
             approved_by_me,
             review_requested: pr.review_requested,
         })
-    });
-    if let Some(skip) = skip {
-        return Ok(Some(skip.to_string()));
-    }
-    Ok(store.stale_reason(key, me)?.map(|stale| stale.to_string()))
+    }))
 }
 
 #[cfg(test)]

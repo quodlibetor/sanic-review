@@ -79,7 +79,7 @@ pub use dashboard::{
 };
 pub use labels::{
     ClosedWhy, Label, LabelId, LabelPin, LabelPins, MAX_LABEL_PINNED, Member, MemberRow, Progress,
-    Removal, Renamed, Reused, progress,
+    Removal, Renamed, Reused, StackRow, progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
