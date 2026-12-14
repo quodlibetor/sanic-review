@@ -655,7 +655,7 @@ pub(crate) fn notice_lines(done: &Intaken, name: &str, what: &str) -> Vec<String
     lines.extend(moved_lines(&done.moved, &done.finished));
     if done.closed {
         lines.push(format!(
-            "{name} closed: every PR in it is merged, closed or yours"
+            "{name} finished: every PR in it is merged, closed or yours"
         ));
     }
     lines
@@ -671,8 +671,8 @@ fn count_held(done: &Intaken, why: Held) -> u32 {
 }
 
 /// What moving `moved` from their groups did, one line per group they
-/// left: "Moved org/repo#4 from sanic-speed", and whether that closed it
-/// (`finished`).
+/// left: "Moved org/repo#4 from sanic-speed", and whether that finished
+/// it (`finished`).
 pub(crate) fn moved_lines(moved: &[sanic_store::MovedPr], finished: &[LabelId]) -> Vec<String> {
     let mut froms: Vec<(LabelId, &str, Vec<String>)> = Vec::new();
     for m in moved {
@@ -686,7 +686,7 @@ pub(crate) fn moved_lines(moved: &[sanic_store::MovedPr], finished: &[LabelId]) 
         .map(|(id, name, keys)| {
             let mut line = format!("Moved {} from {name}", keys.join(", "));
             if finished.contains(&id) {
-                line.push_str(", which closed: every PR left in it is settled");
+                line.push_str(", which finished: every PR left in it is settled");
             }
             line
         })

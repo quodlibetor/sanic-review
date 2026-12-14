@@ -36,7 +36,7 @@ expression: "readable(&f, &shown)"
 <summary class="linkbtn">More</summary>
 <div class="menu">
 <a class="linkbtn" href="/labels/<newer>">Open</a>
-<a class="linkbtn" href="/labels/<newer>/close" data-dialog>Close group</a>
+<a class="linkbtn" href="/labels/<newer>/ungroup" data-dialog>Ungroup</a>
 </div>
 </details>
 </div>
@@ -59,7 +59,7 @@ expression: "readable(&f, &shown)"
 <summary class="linkbtn">More</summary>
 <div class="menu">
 <a class="linkbtn" href="/labels/<older>">Open</a>
-<a class="linkbtn" href="/labels/<older>/close" data-dialog>Close group</a>
+<a class="linkbtn" href="/labels/<older>/ungroup" data-dialog>Ungroup</a>
 </div>
 </details>
 </div>

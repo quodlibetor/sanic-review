@@ -12310,13 +12310,13 @@ async fn intake_confirm_says_what_it_did_in_a_card() {
     );
     assert!(
         card.contains(
-            "Moved org/repo#1, org/repo#2 from sanic-speed, which closed: every PR left in it \
+            "Moved org/repo#1, org/repo#2 from sanic-speed, which finished: every PR left in it \
              is settled"
         ),
         "{card}"
     );
     assert!(
-        card.contains("Other closed: every PR in it is merged, closed or yours"),
+        card.contains("Other finished: every PR in it is merged, closed or yours"),
         "{card}"
     );
     // Held for `.claude` is told apart from manual reviews.
@@ -12774,10 +12774,13 @@ async fn group_page_shows_closed_member_tags_and_not_polled_reasons() {
         "{page}"
     );
 
-    // A closed group pins nothing, and says so rather than to poll again.
+    // An ungrouped group pins nothing, and says so rather than to poll again.
     f.store().close_label(label).unwrap();
     let card = f.get(&format!("/labels/{label}/review-left")).await.body;
-    assert!(card.contains("the group is closed: reopen it"), "{card}");
+    assert!(
+        card.contains("the group isn't open: add the PR to an open group"),
+        "{card}"
+    );
     assert!(!card.contains("Poll again first"), "{card}");
     let page = f.get(&format!("/labels/{label}")).await.body;
     assert!(!page.contains("not polled"), "{page}");
@@ -13088,7 +13091,7 @@ async fn group_more_menu_cards_say_what_closing_drops() {
         let req = store.review_request(&key(21)).unwrap().unwrap();
         store.queue_review(&req).unwrap().unwrap();
     }
-    for what in ["close", "delete"] {
+    for what in ["ungroup", "delete"] {
         let card = f.get(&format!("/labels/{label}/{what}")).await;
         assert!(
             card.body.contains("It drops 1 queued review."),
@@ -13127,14 +13130,9 @@ async fn group_more_menu_cards_say_what_closing_drops() {
             .contains("Renamed")
     );
 
-    let closed = f.post(&format!("/labels/{label}/close"), &[]).await;
-    assert!(closed.status.is_redirection());
-    let page = f.get(&format!("/labels/{label}")).await.body;
-    assert!(page.contains("closed by you"), "{page}");
-    assert!(page.contains("Reopen group"), "{page}");
-    let reopened = f.post(&format!("/labels/{label}/reopen"), &[]).await;
-    let page = f.get(location(&reopened)).await.body;
-    assert!(page.contains("Reopened. "), "{page}");
+    let ungroup = f.get(&format!("/labels/{label}/ungroup")).await.body;
+    assert!(ungroup.contains("Ungroup Renamed?"), "{ungroup}");
+    assert!(ungroup.contains("show as ungrouped rows"), "{ungroup}");
 
     let deleted = f.post(&format!("/labels/{label}/delete"), &[]).await;
     assert!(deleted.status.is_redirection());
@@ -13478,7 +13476,7 @@ async fn groups_strip_counts_members_not_polled() {
 }
 
 #[tokio::test]
-async fn groups_strip_offers_close_when_nothing_is_left_for_you() {
+async fn groups_strip_offers_ungroup_when_nothing_is_left_for_you() {
     use sanic_core::pr::ClosedAs;
 
     let f = fixture(false).await;
@@ -13500,24 +13498,19 @@ async fn groups_strip_offers_close_when_nothing_is_left_for_you() {
 
     let page = f.get("/").await.body;
     let strip = groups_of(&page);
-    let close =
-        |id: i64| format!(r#"<a class="linkbtn" href="/labels/{id}/close" data-dialog>Close</a>"#);
+    let ungroup = |id: i64| {
+        format!(r#"<a class="linkbtn" href="/labels/{id}/ungroup" data-dialog>Ungroup</a>"#)
+    };
     for (name, id) in [("Settled", settled), ("Empty", empty)] {
         let line = groups_line(strip, name);
         assert!(line.contains("nothing left for you"), "{name}: {line}");
-        assert!(line.contains(&close(id)), "{name}: {line}");
+        assert_eq!(line.matches(&ungroup(id)).count(), 2, "{name}: {line}");
     }
     let line = groups_line(strip, "Busy");
     assert!(!line.contains("nothing left for you"), "{line}");
-    assert!(!line.contains(&close(busy)), "{line}");
-    // The line's menu has the same card.
-    assert!(
-        line.contains(&format!(
-            r#"<a class="linkbtn" href="/labels/{busy}/close" data-dialog>Close group</a>"#
-        )),
-        "{line}"
-    );
-    let card = f.get(&format!("/labels/{settled}/close")).await;
+    // Only the line's menu has the card.
+    assert_eq!(line.matches(&ungroup(busy)).count(), 1, "{line}");
+    let card = f.get(&format!("/labels/{settled}/ungroup")).await;
     assert_eq!(card.status, StatusCode::OK);
 }
 
@@ -13542,58 +13535,124 @@ async fn groups_strip_is_hidden_with_no_open_group() {
 }
 
 #[tokio::test]
-async fn closed_groups_list_reopens_through_the_guard() {
+async fn past_groups_list_is_history_only() {
     let f = fixture(false).await;
     let label = f.group();
     let open = f.new_label("Still open", None);
     f.store().close_label(label).unwrap();
+    let finished = f.new_label("All settled", None);
+    f.label_pr(finished, &quiet_snapshot(91, "Anything"));
+    f.store()
+        .mark_closed(&key(91), sanic_core::pr::ClosedAs::Merged, "me")
+        .unwrap();
 
     let page = f.get("/labels?closed=1").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body = &page.body;
+    assert!(body.contains("<h1>Past groups</h1>"), "{body}");
     assert!(body.contains("SANIC-3368"), "{body}");
     assert!(!body.contains("Still open"), "{body}");
-    assert!(body.contains("closed by you, "), "{body}");
+    assert!(body.contains("ungrouped by you, "), "{body}");
+    assert!(body.contains("finished: every PR settled, "), "{body}");
     assert!(body.contains("8 PRs"), "{body}");
-    let action = format!(r#"action="/labels/{label}/reopen""#);
-    assert!(body.contains(&action), "{body}");
-    assert_eq!(hidden_value(body, "csrf"), f.token());
+    let main = &body[body.find("<main>").unwrap()..];
+    assert!(!main.contains("/reopen"), "{main}");
+    assert!(!main.contains("<form"), "{main}");
     assert!(body.contains(r#"<a href="/labels">Groups</a>"#), "{body}");
 
     let list = f.get("/labels").await.body;
     assert!(list.contains("Still open"), "{list}");
     assert!(!list.contains("SANIC-3368"), "{list}");
     assert!(
-        list.contains(r#"<a href="/labels?closed=1">1 closed</a>"#),
+        list.contains(r#"<a href="/labels?closed=1">2 past</a>"#),
         "{list}"
     );
-    assert!(!list.contains("/reopen"), "{list}");
     assert!(f.get("/labels?closed=0").await.body.contains("Still open"));
     let _ = open;
-
-    // Reopening needs the token and a same-site post, as every post does.
-    let uri = format!("/labels/{label}/reopen");
-    let bare = f.send(form(&uri).body(encode(&[])).unwrap()).await;
-    assert_eq!(bare.status, StatusCode::FORBIDDEN);
-    let cross = Request::post(&uri)
-        .header(header::HOST, HOST)
-        .header("sec-fetch-site", "cross-site")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
-    let token = f.token();
-    let cross = f
-        .send(cross.body(encode(&[("csrf", token.as_str())])).unwrap())
-        .await;
-    assert_eq!(cross.status, StatusCode::FORBIDDEN);
+    // There's no reopening.
+    let reopen = f.post(&format!("/labels/{label}/reopen"), &[]).await;
+    assert_eq!(reopen.status, StatusCode::NOT_FOUND, "{}", reopen.body);
     assert!(!f.store().label(label).unwrap().unwrap().is_open());
-
-    let reopened = f.post(&uri, &[]).await;
-    assert!(reopened.status.is_redirection(), "{}", reopened.body);
-    assert!(f.store().label(label).unwrap().unwrap().is_open());
 
     for bad in ["bogus", "2", "yes"] {
         let reply = f.get(&format!("/labels?closed={bad}")).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{bad}");
     }
+}
+
+/// Ungroup releases the members, which show as ungrouped rows, and its
+/// Undo groups them again, once, behind the token like every post.
+#[tokio::test]
+async fn ungroup_releases_members_and_undo_groups_them_again() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let uri = format!("/labels/{label}/ungroup");
+    let bare = f.send(form(&uri).body(encode(&[])).unwrap()).await;
+    assert_eq!(bare.status, StatusCode::FORBIDDEN);
+    assert!(f.store().label(label).unwrap().unwrap().is_open());
+
+    let ungrouped = f.post(&uri, &[]).await;
+    assert!(ungrouped.status.is_redirection(), "{}", ungrouped.body);
+    assert!(f.store().membership(&key(7)).unwrap().is_none());
+    let page = f.get(location(&ungrouped)).await.body;
+    assert!(page.contains("ungrouped by you"), "{page}");
+    assert!(
+        page.contains("Ungrouped SANIC-3368: its PRs show as ungrouped rows now."),
+        "{page}"
+    );
+    let undo = format!(r#"action="/labels/{label}/ungroup/undo""#);
+    assert!(page.contains(&undo), "{page}");
+    // History only: no Ungroup, and no Reopen.
+    assert!(
+        !page.contains(&format!(r#"href="/labels/{label}/ungroup""#)),
+        "{page}"
+    );
+    assert!(!page.contains("Reopen"), "{page}");
+    // A made-up link offers no Undo.
+    let other = f.new_label("Other", None);
+    let forged = f.get(&format!("/labels/{other}?ungrouped=1")).await.body;
+    assert!(!forged.contains("/ungroup/undo"), "{forged}");
+    // Ungrouping again is refused.
+    let again = f.post(&uri, &[]).await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+
+    let undone = f.post(&format!("/labels/{label}/ungroup/undo"), &[]).await;
+    assert!(undone.status.is_redirection(), "{}", undone.body);
+    assert!(f.store().label(label).unwrap().unwrap().is_open());
+    assert_eq!(
+        f.store().membership(&key(7)).unwrap().map(|m| m.label),
+        Some(label)
+    );
+    let page = f.get(location(&undone)).await.body;
+    assert!(page.contains("Grouped again. "), "{page}");
+    // Once.
+    let twice = f.post(&format!("/labels/{label}/ungroup/undo"), &[]).await;
+    assert_eq!(twice.status, StatusCode::CONFLICT, "{}", twice.body);
+
+    // A PR that joined another group since stays there, and a name taken
+    // since refuses the Undo.
+    f.post(&uri, &[]).await;
+    f.store().add_member(other, &key(7), "me").unwrap();
+    let undone = f.post(&format!("/labels/{label}/ungroup/undo"), &[]).await;
+    assert!(undone.status.is_redirection(), "{}", undone.body);
+    assert_eq!(
+        f.store().membership(&key(7)).unwrap().map(|m| m.label),
+        Some(other)
+    );
+    f.post(&uri, &[]).await;
+    let rival = f.new_label("sanic-3368", None);
+    let taken = f.post(&format!("/labels/{label}/ungroup/undo"), &[]).await;
+    assert_eq!(taken.status, StatusCode::CONFLICT, "{}", taken.body);
+    assert!(
+        taken.body.contains("another open group has its name"),
+        "{}",
+        taken.body
+    );
+    // The refusal didn't spend the Undo: with the name free, it works.
+    f.store().delete_label(rival).unwrap();
+    let freed = f.post(&format!("/labels/{label}/ungroup/undo"), &[]).await;
+    assert!(freed.status.is_redirection(), "{}", freed.body);
+    assert!(f.store().label(label).unwrap().unwrap().is_open());
 }
 
 #[tokio::test]

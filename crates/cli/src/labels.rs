@@ -25,8 +25,8 @@ use sanic_core::{
     pr::{ClosedAs, PrKey, is_login},
 };
 use sanic_store::{
-    GroupRequestState, Label, LabelId, LabelKind, LabelWas, MAX_LABEL_PINNED, MAX_MINE_PINNED,
-    Member, Merged, MineAdd, Removal, Renamed, Store, mine_state,
+    GroupRequestState, Label, LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, Member, Merged,
+    MineAdd, Removal, Renamed, Store, mine_state,
 };
 use sanic_web::{MAX_INTAKE_PRS, other_kind_words};
 
@@ -42,8 +42,8 @@ pub struct LabelsArgs {
 
 #[derive(Debug, Subcommand)]
 enum LabelsCommand {
-    /// List the open groups and their PRs, or with `--closed` the closed
-    /// ones.
+    /// List the open groups and their PRs, or with `--closed` the past
+    /// ones: finished, every PR settled, or ungrouped.
     List {
         #[arg(long)]
         closed: bool,
@@ -68,11 +68,9 @@ enum LabelsCommand {
     /// Rename a group. Renaming to the name of another group of the same
     /// kind merges the two.
     Rename { old: String, new: String },
-    /// Close a group: its PRs leave it, and stop being polled for it.
-    Close { group: String },
-    /// Open the closed group of that name closed last again, taking back
-    /// the PRs that haven't joined another group since.
-    Reopen { group: String },
+    /// Ungroup a group: its PRs leave it, and stop being polled for it.
+    /// The group stays as history; its name is free for a new one.
+    Ungroup { group: String },
 }
 
 /// How long `add` waits on `serve`.
@@ -119,8 +117,7 @@ fn run_on(store: &mut Store, command: &LabelsCommand, waits: Waits) -> Result<St
         LabelsCommand::Add { pr, group } => add(store, &pr_key(pr)?, group, waits),
         LabelsCommand::Remove { pr, group } => remove(store, &pr_key(pr)?, group),
         LabelsCommand::Rename { old, new } => rename(store, old, new),
-        LabelsCommand::Close { group } => close(store, group),
-        LabelsCommand::Reopen { group } => reopen(store, group),
+        LabelsCommand::Ungroup { group } => ungroup(store, group),
     }
 }
 
@@ -156,7 +153,11 @@ fn list(store: &Store, closed: bool) -> Result<String> {
     let labels = store.labels(closed)?;
     let mut out = String::new();
     if labels.is_empty() {
-        let which = if closed { "closed" } else { "open" };
+        let which = if closed {
+            "finished or ungrouped"
+        } else {
+            "open"
+        };
         let _ = writeln!(out, "No groups are {which}.");
     }
     for label in labels {
@@ -241,7 +242,7 @@ fn add_mine(store: &mut Store, key: &PrKey, name: &LabelName, me: &str) -> Resul
         {
             let _ = writeln!(
                 out,
-                "That closed \"{name}\": every PR left in it is settled."
+                "That finished \"{name}\": every PR left in it is settled."
             );
         }
     }
@@ -312,7 +313,7 @@ fn remove(store: &mut Store, key: &PrKey, group: &str) -> Result<String> {
         Removal::Removed { label_closed } => {
             let mut out = format!("Removed {} from \"{}\".\n", key.url(), label.name);
             if label_closed {
-                out.push_str("That closed it: every PR left in it is settled.\n");
+                out.push_str("That finished it: every PR left in it is settled.\n");
             }
             Ok(out)
         }
@@ -352,48 +353,26 @@ fn merge(store: &mut Store, label: &Label, into: LabelId) -> Result<String> {
     }
 }
 
-fn close(store: &mut Store, group: &str) -> Result<String> {
+fn ungroup(store: &mut Store, group: &str) -> Result<String> {
     let label = named(store, group)?;
     let me = store.viewer()?.unwrap_or_default();
     let drops = store.label_close_drops(label.id, &me)?;
     if !store.close_label(label.id)? {
-        return Ok(format!("\"{}\" is closed already.\n", label.name));
+        bail!("\"{}\" vanished", label.name);
     }
-    let mut out = format!("Closed \"{}\".\n", label.name);
+    let mut out = format!(
+        "Ungrouped \"{}\": its {} in no group now.\n",
+        label.name,
+        match label.members {
+            1 => "1 PR is".to_owned(),
+            n => format!("{n} PRs are"),
+        }
+    );
     if drops > 0 {
         let _ = writeln!(
             out,
             "{drops} queued reviews nothing else asked for will be dropped."
         );
-    }
-    Ok(out)
-}
-
-fn reopen(store: &mut Store, group: &str) -> Result<String> {
-    let name = LabelName::parse(group).map_err(|why| eyre!("{why}"))?;
-    if let Some(open) = store.label_named(&name)? {
-        return Ok(format!("\"{}\" is open already.\n", open.name));
-    }
-    // Closed last first.
-    let label = store
-        .labels(true)?
-        .into_iter()
-        .find(|label| LabelName::parse(&label.name).is_ok_and(|n| n.key() == name.key()))
-        .ok_or_else(|| {
-            eyre!("no closed group is named \"{name}\"")
-                .suggestion("see `sanic-review labels list --closed`")
-        })?;
-    let me = store.viewer()?.unwrap_or_default();
-    let Some(pins) = store.reopen_label(label.id, &me)? else {
-        bail!("another open group is named \"{}\" now", label.name);
-    };
-    let mut out = format!("Reopened \"{}\".\n", label.name);
-    if pins.over_cap > 0 {
-        let cap = match label.kind {
-            LabelKind::Review => MAX_LABEL_PINNED,
-            LabelKind::Mine => MAX_MINE_PINNED,
-        };
-        let _ = writeln!(out, "{} not polled: over the {cap}-PR cap.", pins.over_cap);
     }
     Ok(out)
 }
@@ -593,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_rename_close_and_reopen_write_the_store() {
+    fn remove_rename_and_ungroup_write_the_store() {
         let mut store = store();
         store.record(&snap(1, ME), ME, "default", &[]).unwrap();
         store.record(&snap(3, ME), ME, "default", &[]).unwrap();
@@ -623,25 +602,6 @@ mod tests {
         );
         assert_eq!(store.labels(false).unwrap().len(), 1);
 
-        let out = cmd(
-            &mut store,
-            &LabelsCommand::Close {
-                group: "gold rings".into(),
-            },
-        )
-        .unwrap();
-        assert_eq!(out, "Closed \"gold rings\".\n");
-        assert_eq!(store.mine_pinned_count().unwrap(), 0);
-        let out = cmd(
-            &mut store,
-            &LabelsCommand::Reopen {
-                group: "gold rings".into(),
-            },
-        )
-        .unwrap();
-        assert_eq!(out, "Reopened \"gold rings\".\n");
-        assert_eq!(store.mine_pinned_count().unwrap(), 2);
-
         let remove = |pr: &str| LabelsCommand::Remove {
             pr: pr.into(),
             group: "gold rings".into(),
@@ -653,13 +613,29 @@ mod tests {
         );
         let err = cmd(&mut store, &remove("sanic/zone#3")).unwrap_err();
         assert!(err.to_string().contains("isn't in \"gold rings\""), "{err}");
-        // A group of your PRs stays open when it's emptied.
-        cmd(&mut store, &remove("sanic/zone#1")).unwrap();
+
+        let ungroup = LabelsCommand::Ungroup {
+            group: "gold rings".into(),
+        };
+        let out = cmd(&mut store, &ungroup).unwrap();
+        assert_eq!(
+            out,
+            "Ungrouped \"gold rings\": its 1 PR is in no group now.\n"
+        );
+        assert_eq!(store.mine_pinned_count().unwrap(), 0);
+        assert!(store.labels(false).unwrap().is_empty());
+        // History only: it can't be ungrouped again, and the name is free.
+        let err = cmd(&mut store, &ungroup).unwrap_err();
+        assert!(err.to_string().contains("no group is named"), "{err}");
+        let out = cmd(&mut store, &LabelsCommand::List { closed: true }).unwrap();
+        assert!(out.starts_with("gold rings  (your PRs, 1 PRs)\n"), "{out}");
+        cmd(&mut store, &add_cmd("sanic/zone#1", "gold rings")).unwrap();
         assert_eq!(store.labels(false).unwrap().len(), 1);
+        assert_eq!(store.mine_pinned_count().unwrap(), 1);
 
         let err = cmd(
             &mut store,
-            &LabelsCommand::Close {
+            &LabelsCommand::Ungroup {
                 group: "no such".into(),
             },
         )

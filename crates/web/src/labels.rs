@@ -47,8 +47,8 @@ pub(crate) fn routes() -> Router<Shared> {
     Router::new()
         .route("/labels/{id}", get(page))
         .route("/labels/{id}/rename", get(rename_card_page).post(rename))
-        .route("/labels/{id}/close", get(close_card_page).post(close))
-        .route("/labels/{id}/reopen", post(reopen))
+        .route("/labels/{id}/ungroup", get(ungroup_card_page).post(ungroup))
+        .route("/labels/{id}/ungroup/undo", post(undo_ungroup))
         .route("/labels/{id}/delete", get(delete_card_page).post(delete))
         .route(
             "/labels/{id}/review-left",
@@ -201,8 +201,11 @@ pub struct Note {
     closed: Option<String>,
     /// A PR just put back.
     restored: Option<String>,
-    /// Reopened, with how many members were pinned and left over the cap.
-    reopened: Option<u32>,
+    /// Ungrouped by hand, which offers its Undo.
+    ungrouped: Option<String>,
+    /// Grouped again by that Undo, with how many members were pinned and
+    /// left over the cap.
+    regrouped: Option<u32>,
     over: Option<u32>,
     /// What Poll again did for `pr`: `pinned`, `over` or `none`.
     polled: Option<String>,
@@ -282,8 +285,8 @@ fn header(app: &App, group: &Group) -> Markup {
                     }
                     @match (label.closed_at.is_some(), label.closed_why) {
                         (false, _) => {}
-                        (true, Some(ClosedWhy::Done)) => { " · closed: every PR settled" }
-                        (true, _) => { " · closed by you" }
+                        (true, Some(ClosedWhy::Done)) => { " · finished: every PR settled" }
+                        (true, _) => { " · ungrouped by you" }
                     }
                 }
             }
@@ -310,12 +313,7 @@ fn header(app: &App, group: &Group) -> Markup {
                     div.menu {
                         a.linkbtn href={ (href(id)) "/rename" } data-dialog { "Rename" }
                         @if label.is_open() {
-                            a.linkbtn href={ (href(id)) "/close" } data-dialog { "Close group" }
-                        } @else {
-                            form method="post" action={ (href(id)) "/reopen" } data-in-place {
-                                (csrf_field(app))
-                                button.linkbtn type="submit" { "Reopen group" }
-                            }
+                            a.linkbtn href={ (href(id)) "/ungroup" } data-dialog { "Ungroup" }
                         }
                         a.linkbtn href={ (href(id)) "/delete" } data-dialog { "Delete group" }
                     }
@@ -370,10 +368,10 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
         })
     } else if let Some(key) = parse(&note.restored) {
         Some(html! { "Put " (key) " back in the group." })
-    } else if let Some(pinned) = note.reopened {
+    } else if let Some(pinned) = note.regrouped {
         let over = note.over.unwrap_or(0);
         Some(html! {
-            "Reopened. " (plural(pinned, "PR", "PRs")) " polled again"
+            "Grouped again. " (plural(pinned, "PR", "PRs")) " polled again"
             @if over > 0 {
                 "; " (over) " over the " (group.cap()) "-PR group cap aren't polled"
             }
@@ -396,6 +394,9 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
     } else {
         None
     };
+    // Only one `ungroup` just did, and only while it stays ungrouped.
+    let ungrouped =
+        note.ungrouped.is_some() && !group.label.is_open() && app.ungrouped().contains(&id);
     let undo = note
         .removed
         .as_deref()
@@ -405,6 +406,15 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
     html! {
         @if let Some(said) = said {
             div.note.lb-note role="status" { (said) }
+        }
+        @if ungrouped {
+            div.note.lb-note role="status" {
+                "Ungrouped " (group.label.name) ": its PRs show as ungrouped rows now. "
+                form method="post" action={ (href(id)) "/ungroup/undo" } data-in-place {
+                    (csrf_field(app))
+                    button.btn type="submit" { "Undo" }
+                }
+            }
         }
         @if let Some(n) = cleared {
             div.note.lb-note role="status" {
@@ -419,7 +429,7 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
             @let action = format!("{}/pr/{}/{}/{}/restore", href(id), key.repo.owner, key.repo.name, key.number);
             div.note.lb-note role="status" {
                 "Removed " (key) " from the group."
-                @if note.closed.is_some() { " That closed the group: every PR left is settled." }
+                @if note.closed.is_some() { " That finished the group: every PR left is settled." }
                 " "
                 form method="post" action=(action) data-in-place {
                     (csrf_field(app))
@@ -1056,7 +1066,7 @@ fn why_words(why: Why, open: bool) -> Markup {
             Why::Findings => { "touches .claude: only its own Review now card starts it" }
             Why::CheckFailed => { "its .claude check failed: only its own Review now card starts it" }
             Why::NotPolled if open => { "not polled: Poll again first" }
-            Why::NotPolled => { "the group is closed: reopen it to start this" }
+            Why::NotPolled => { "the group isn't open: add the PR to an open group to start this" }
             Why::Coming(coming) => { "a review is already " (coming.as_str()) }
             Why::Revise => { "its review stands: revise it from its own card" }
             Why::Nothing => { "nothing to start" }
@@ -1309,7 +1319,7 @@ fn drops(n: u32) -> String {
     }
 }
 
-fn close_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error> {
+fn ungroup_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error> {
     let id = group.label.id;
     let n = app
         .store()
@@ -1319,7 +1329,7 @@ fn close_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error> {
     let (kind, verb, action, go_word) = if delete {
         ("Delete group", "Delete", "delete", "Delete it")
     } else {
-        ("Close group", "Close", "close", "Close it")
+        ("Ungroup", "Ungroup", "ungroup", "Ungroup it")
     };
     let card = Card {
         kind,
@@ -1334,8 +1344,8 @@ fn close_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error> {
                 @if delete {
                     " The PRs themselves stay tracked, and nothing is changed on GitHub."
                 } @else {
-                    " Its PRs leave it and stay tracked. It can be reopened, taking back \
-                     those that haven't joined another group since."
+                    " Its PRs leave it, stay tracked and show as ungrouped rows; the \
+                     group stays as history."
                 }
             }
         },
@@ -1353,39 +1363,67 @@ fn close_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error> {
     Ok(page::layout(app, Kind::Confirm, kind, &page::card(&card)))
 }
 
-pub async fn close_card_page(
+pub async fn ungroup_card_page(
     State(app): State<Shared>,
     Path(id): Path<LabelId>,
 ) -> Result<Markup, Error> {
     let group = Group::load(&app, id)?;
-    close_card(&app, &group, false)
+    ungroup_card(&app, &group, false)
 }
 
-pub async fn close(State(app): State<Shared>, Path(id): Path<LabelId>) -> Result<Redirect, Error> {
+/// `POST /labels/<id>/ungroup`: releases the group's PRs and keeps the
+/// group as history, remembering it for the Undo.
+pub async fn ungroup(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+) -> Result<Redirect, Error> {
     Group::load(&app, id)?;
-    app.store().close_label(id).map_err(Error::internal)?;
-    info!(group = id, "group closed from the dashboard");
-    Ok(redirect(id, &[]))
+    if !app.store().close_label(id).map_err(Error::internal)? {
+        return Err(Error::Refused("the group is ungrouped already".into()));
+    }
+    info!(group = id, "group ungrouped from the dashboard");
+    let mut kept = app.ungrouped();
+    // Bounded: a long session forgets the oldest Undo.
+    if kept.len() >= MOST_KEYS {
+        kept.clear();
+    }
+    kept.insert(id);
+    drop(kept);
+    Ok(redirect(id, &[("ungrouped", "1".into())]))
 }
 
-pub async fn reopen(State(app): State<Shared>, Path(id): Path<LabelId>) -> Result<Redirect, Error> {
+/// `POST /labels/<id>/ungroup/undo`: groups again what the last Ungroup of
+/// the group released, once: the PRs that haven't joined another group
+/// since, pinned under the cap.
+pub async fn undo_ungroup(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+) -> Result<Redirect, Error> {
     Group::load(&app, id)?;
+    // Held across the reopen, so two posts can't both undo; spent only by
+    // an Undo that happens, so one refused for the name can be tried again.
+    let mut kept = app.ungrouped();
+    if !kept.contains(&id) {
+        return Err(Error::Refused("there's nothing to undo".into()));
+    }
     let pins = app
         .store()
         .reopen_label(id, &app.me)
         .map_err(Error::internal)?
         .ok_or_else(|| {
-            Error::Refused("another open group has its name now: rename one first".into())
+            Error::Refused("another open group has its name now, so it can't be undone".into())
         })?;
+    kept.remove(&id);
+    drop(kept);
     info!(
         group = id,
         pinned = pins.pinned,
-        "group reopened from the dashboard"
+        "ungroup undone from the dashboard"
     );
     Ok(redirect(
         id,
         &[
-            ("reopened", pins.pinned.to_string()),
+            ("regrouped", pins.pinned.to_string()),
             ("over", pins.over_cap.to_string()),
         ],
     ))
@@ -1396,7 +1434,7 @@ pub async fn delete_card_page(
     Path(id): Path<LabelId>,
 ) -> Result<Markup, Error> {
     let group = Group::load(&app, id)?;
-    close_card(&app, &group, true)
+    ungroup_card(&app, &group, true)
 }
 
 pub async fn delete(State(app): State<Shared>, Path(id): Path<LabelId>) -> Result<Redirect, Error> {

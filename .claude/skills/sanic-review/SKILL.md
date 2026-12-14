@@ -17,16 +17,18 @@ sanic-review labels list                     # every open group and its pull req
 sanic-review labels add <PR> "<group>"       # add a pull request and its stack, moving them
 sanic-review labels remove <PR> "<group>"    # take one pull request out of a group
 sanic-review labels rename "<old>" "<new>"   # rename a group, or merge it into another
-sanic-review labels close "<group>"          # close a group whose work is done
-sanic-review labels reopen "<group>"         # open a closed group again
+sanic-review labels ungroup "<group>"        # ungroup a group whose work is done
 ```
 
 `groups` is another name for `labels`. `<PR>` is a GitHub URL or
 `owner/repo#123`. `add` also adds the rest of the pull request's GitHub
 stack that sanic-review tracks, so adding one pull request of a stack is
 enough. A pull request is in one group at most: `add` of one that is in
-another group moves it, with its stack, out of that group. Closing a group
-lets its pull requests go, and its name is then free for a new group.
+another group moves it, with its stack, out of that group. Ungrouping a
+group lets its pull requests go and keeps the group only as history; its
+name is then free for a new group. A group of other people's pull requests
+is also ungrouped by itself, as finished, once every pull request in it is
+settled.
 
 A group holds one kind of pull request: the user's own, or other people's
 that the user reviews. It takes its kind from the first pull request added

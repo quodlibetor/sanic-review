@@ -1,6 +1,6 @@
-//! The Groups strip on the home page, and the lists of open and closed
-//! groups it links to. It reads the store and posts nothing: closing goes
-//! through the group page's card, reopening through its guarded post.
+//! The Groups strip on the home page, and the lists of open and past
+//! groups it links to. It reads the store and posts nothing: ungrouping
+//! goes through the group page's card.
 
 use axum::{Router, extract::Query, extract::State, routing::get};
 use maud::{Markup, html};
@@ -11,7 +11,7 @@ use crate::{
     App, Error, Shared,
     cells::plural,
     labels::{Counts, Group, counts, href, segments, short_date},
-    page::{self, Kind, csrf_field},
+    page::{self, Kind},
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -128,7 +128,7 @@ fn source_line(label: &Label) -> String {
 fn line(group: &Group, c: &Counts) -> Markup {
     let label = &group.label;
     let page = href(label.id);
-    let close = format!("{page}/close");
+    let ungroup = format!("{page}/ungroup");
     html! {
         div.lb-line data-label=(label.id) {
             div.lb-top {
@@ -140,7 +140,7 @@ fn line(group: &Group, c: &Counts) -> Markup {
                     summary.linkbtn { "More" }
                     div.menu {
                         a.linkbtn href=(page) { "Open" }
-                        a.linkbtn href=(close) data-dialog { "Close group" }
+                        a.linkbtn href=(ungroup) data-dialog { "Ungroup" }
                     }
                 }
             }
@@ -161,7 +161,7 @@ fn line(group: &Group, c: &Counts) -> Markup {
             @if !group.is_mine() && c.nothing_for_you() {
                 p.lb-done {
                     "nothing left for you "
-                    a.linkbtn href=(close) data-dialog { "Close" }
+                    a.linkbtn href=(ungroup) data-dialog { "Ungroup" }
                 }
             }
         }
@@ -192,35 +192,36 @@ async fn list(State(app): State<Shared>, Query(query): Query<ListQuery>) -> Resu
             store.closed_label_count().map_err(Error::internal)?,
         )
     };
-    let title = if closed { "Closed groups" } else { "Groups" };
+    let title = if closed { "Past groups" } else { "Groups" };
     let content = html! {
         h1 { (title) }
         @if labels.is_empty() {
             p.dim {
-                @if closed { "No group is closed." } @else { "No group is open." }
+                @if closed { "No group is finished or ungrouped." } @else { "No group is open." }
             }
         } @else {
             ul.group-list {
-                @for label in &labels { (list_item(&app, label)) }
+                @for label in &labels { (list_item(label)) }
             }
         }
         p {
             @if closed {
                 a href="/labels" { "Open groups" }
             } @else if others > 0 {
-                a href="/labels?closed=1" { (others) " closed" }
+                a href="/labels?closed=1" { (others) " past" }
             }
         }
     };
     let crumbs = if closed {
-        vec![html! { a href="/labels" { "Groups" } }, html! { "Closed" }]
+        vec![html! { a href="/labels" { "Groups" } }, html! { "Past" }]
     } else {
         vec![html! { "Groups" }]
     };
     Ok(page::layout_in(&app, Kind::Other, title, &crumbs, &content))
 }
 
-fn list_item(app: &App, label: &Label) -> Markup {
+/// A group of a list: open, or past and history only, saying how it ended.
+fn list_item(label: &Label) -> Markup {
     let id: LabelId = label.id;
     html! {
         li.group-item {
@@ -232,16 +233,10 @@ fn list_item(app: &App, label: &Label) -> Markup {
                 " " (source_line(label))
                 @match (label.closed_at.as_deref().and_then(short_date), label.closed_why) {
                     (Some(date), Some(sanic_store::ClosedWhy::Done)) => {
-                        " · closed: every PR settled, " (date)
+                        " · finished: every PR settled, " (date)
                     }
-                    (Some(date), _) => { " · closed by you, " (date) }
+                    (Some(date), _) => { " · ungrouped by you, " (date) }
                     (None, _) => {}
-                }
-            }
-            @if !label.is_open() {
-                form method="post" action={ (href(id)) "/reopen" } {
-                    (csrf_field(app))
-                    button.linkbtn type="submit" { "Reopen" }
                 }
             }
         }

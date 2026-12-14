@@ -526,7 +526,7 @@ pub async fn remove(
     let name = label_name(&app, label)?.unwrap_or_else(|| "the group".into());
     let mut line = format!("Removed {key} from {name}.");
     if closed {
-        line.push_str(" That closed it: every PR left in it is settled.");
+        line.push_str(" That finished it: every PR left in it is settled.");
     }
     let note = RowNote {
         lines: vec![line],

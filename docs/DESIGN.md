@@ -109,7 +109,7 @@ Held, so you see that one you engaged with has moved. Reviews made only
 on GitHub don't count as started by hand. A member of an open label (see
 Recent PRs only) is never list-only either: adding a PR to a group is
 consent to queue its review, not to run it, so manual reviews still hold
-the queued run. Closing the group takes that back. `reply` and `respond` runs aren't
+the queued run. Ungrouping the group takes that back. `reply` and `respond` runs aren't
 reviews, and are unaffected. Where the rule sits among the skips is under
 Triggers.
 
@@ -288,13 +288,13 @@ now on the dashboard start the same.
 kinds under GitHub ingestion) from the command line, for you and for
 agents, as pr-roundup's `tags` does: `list` (`--closed` for the closed
 ones), `add <PR> <group>`, `remove <PR> <group>`, `rename <old> <new>`,
-`close <group>` and `reopen <group>`. A PR is a URL or `owner/repo#123`.
+and `ungroup <group>`. A PR is a URL or `owner/repo#123`.
 A PR is in one group at most, so `add` of a PR in another group moves it
 (see One group per PR). Renaming an open group to the name of another
 open group of the same kind merges the two (`Store::merge_label`): the
-members join it after its own. A closed group can take any name, open or
-not, and merges with nothing. `reopen` opens the closed group of that name
-closed last, unless an open group has the name. Everything but adding
+members join it after its own. A past group (finished or ungrouped) can
+take any name, open or not, and merges with nothing. There's no reopening
+from the command line: a past group is history. Everything but adding
 someone else's PR writes the store directly, as `archive` does, so it
 works without `serve`, which needs only to have run once to record your
 login; a running `serve`'s pages read the change when they're next
@@ -561,12 +561,15 @@ against stored state, never from notification payloads.
   a refresh finds that no profile covers it. Unlike a URL pin it outlives
   your review: a group is followed until its PRs merge. A PR that
   reopens on GitHub isn't pinned again by itself, since no poll sees it;
-  Poll again does it. A group closes by itself, with `closed_why =
-  'done'`, once every member is settled (yours, merged, closed, gone or
+  Poll again does it. A review group finishes by itself, an automatic
+  ungroup with `closed_why = 'done'` that releases its members as Ungroup
+  does, once every member is settled (yours, merged, closed, gone or
   archived), checked by each write that can settle one: a refresh that
   finds a member closed, archiving, and removing a member, and at the end
-  of an intake, and a move out of it (see One group per PR). You can close
-  or reopen one by hand.
+  of an intake, and a move out of it (see One group per PR). You can
+  ungroup one by hand (`closed_why = 'you'`); the store calls both closing.
+  A past group, finished or ungrouped, is history only: nothing reopens
+  it, but the Undo right after an Ungroup (see Group page).
 - **One group per PR.** A PR is in at most one open group, which the
   schema holds to (a unique index on the PR over `pr_labels` rows not
   `released`). Adding a PR that's in another group moves it, wherever PRs
@@ -583,7 +586,7 @@ against stored state, never from notification payloads.
   its PRs leaves them where they were, and its page offers no Remove
   from group. Names are unique, ignoring
   case, among open groups only: a name in use only by closed groups makes
-  a fresh group. Reopening a closed group takes back the members it
+  a fresh group. The Undo of an Ungroup takes back the members it
   released that haven't joined another group since, and is refused while
   an open group has its name. Databases from before keep, for each PR in
   several open groups, the one it joined last (of those joined at once,
@@ -946,7 +949,7 @@ Rules:
   - you wrote it;
   - your request was withdrawn and you never reviewed it, and it's in no
     open label: membership counts as being asked to review, so a pasted PR
-    that never requested you isn't dropped for it. Closing the group, or
+    that never requested you isn't dropped for it. Ungrouping the group, or
     removing the PR from it, ends that, and the next sweep drops its
     queued, unstarted automatic review unless a request to you or another
     open label still covers it;
@@ -2000,10 +2003,10 @@ fonttools (run through `uv`, which only this task needs) to
     `SEGMENTS`), so the two can't differ. A group with members no refresh
     polls shows "1 not polled", linking to the group page, so it can't stay
     open unnoticed; one with nothing left, drafted, running, queued or held
-    shows "nothing left for you" and a Close link to the group's close card,
-    which says how many queued reviews closing drops. The line's More menu
-    has Open and Close group (the same card). The strip ends with "2
-    closed" linking to `/labels?closed=1`. It is always rendered inside a
+    shows "nothing left for you" and an Ungroup link to the group's
+    Ungroup card, which says how many queued reviews ungrouping drops. The
+    line's More menu has Open and Ungroup (the same card). The strip ends
+    with "2 past" linking to `/labels?closed=1`. It is always rendered inside a
     `#groups` wrapper, empty and hidden while no group is open, which is
     what an out-of-band refresh swaps: it is in `filter::REFRESHED`, so the
     lists' refresh and the filter's submits replace it with them, keeping
@@ -2016,10 +2019,10 @@ fonttools (run through `uv`, which only this task needs) to
     states that read alike); it never says "nothing left for you", since
     it never closes by itself. With both kinds open, the head has both
     legends, that of your PRs marked "your PRs".
-  - `/labels` lists the open groups, and `/labels?closed=1` the closed
-    ones, most recently closed first, with "closed: every PR settled" or
-    "closed by you", the date, and a Reopen form that posts to the group's
-    `/reopen` behind the token and origin checks. Any other `closed` value
+  - `/labels` lists the open groups, and `/labels?closed=1` the past
+    ones ("Past groups"), most recently ended first, with "finished: every
+    PR settled" or "ungrouped by you" and the date. They're history: the
+    list has no form, and nothing reopens them. Any other `closed` value
     is a 400. A group of your PRs is marked "mine" in both lists. The group page's crumb "Groups" links to `/labels`, and so
     does deleting a group.
 - **Top bar.** Every page's: home, where the page is, "manual reviews"
@@ -3061,10 +3064,10 @@ fonttools (run through `uv`, which only this task needs) to
 - Opening a PR page updates `views`.
 - **Group page.** `/labels/<id>` shows one label (the UI says group): a
   crumb (`Home / Groups / <name>`), the name, and a meta line ("11 PRs in 3
-  repos · from Quinn's Slack post, pasted Dec 9", with "closed: every PR
-  settled" or "closed by you" when it is). Unknown ids are a 404. The header
-  has Review all left, with its count and disabled at 0, and a More menu:
-  Rename, Close group or Reopen group, Delete group. Every post is behind
+  repos · from Quinn's Slack post, pasted Dec 9", with "finished: every PR
+  settled" or "ungrouped by you" when it is). Unknown ids are a 404. The
+  header has Review all left, with its count and disabled at 0, and a More
+  menu: Rename, Ungroup (while the group is open), Delete group. Every post is behind
   the token and origin checks, and nothing here reaches GitHub or the
   agent. The page rereads itself every 5 seconds like the index, keeping
   the selection by PR and leaving the rows alone while a row's actions are
@@ -3104,15 +3107,22 @@ fonttools (run through `uv`, which only this task needs) to
     profile covers it.
   - **More.** Rename is a card with a text field: names are trimmed, up to
     80 characters, unique ignoring case, and a taken one is refused naming
-    it. Close and Delete are cards that say how many queued reviews they
+    it. Ungroup and Delete are cards that say how many queued reviews they
     drop (those of members nothing else asks you to review), as the stale
-    sweep then does. Close releases the members (see One group per PR).
-    Reopen takes back those that haven't joined another group since, pins
-    under the cap and says how many it pinned and how many were over it;
-    it's refused while an open group has the name. Delete leaves the PRs tracked.
+    sweep then does. Ungroup releases the members (see One group per PR),
+    which show as ungrouped rows, and keeps the group as history; its page
+    then says "ungrouped by you" and its More menu has Rename and Delete.
+    The group page it lands on says so with an Undo, as Clear merged &
+    closed's: the dashboard remembers in memory the groups it just
+    ungrouped, and Undo (`/labels/<id>/ungroup/undo`), once, groups again
+    the members that haven't joined another group since, pins them under
+    the cap and says how many it pinned and how many were over it. It's
+    refused while an open group has the name, and stays offered until it
+    works, and a link to a group no
+    Ungroup just did offers no Undo. Delete leaves the PRs tracked.
   - **Review all left.** The card starts every PR the group has *left*, or
     held by manual reviews alone, that nothing else is doing: polled (as
-    above; a closed group pins nothing, so none of its PRs start from
+    above; a past group pins nothing, so none of its PRs start from
     here), with no `.claude` findings and no failed check on
     its head, and that Review now would start. Merged, closed, yours and
     archived members are settled and left out of both lists. The card is
@@ -3123,7 +3133,7 @@ fonttools (run through `uv`, which only this task needs) to
     checked and clean) and how many start "once their `.claude` check finds
     nothing". Then the ones left out, each with why: `.claude` findings or a
     failed check (with a Start link to the PR's own card and its warning),
-    not polled ("Poll again first", or "the group is closed" in a closed
+    not polled ("Poll again first", or "the group isn't open" in a past
     group), or nothing to start. The post carries
     the keys and which of them start after their check, at most 200,
     decides the set again, and re-asks with the new card if anything
@@ -3742,7 +3752,7 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   clean. At most 20 PRs are pinned by URL, which bounds what polling them
   costs. Labels pin under a cap of their own, `MAX_LABEL_PINNED` (60), and
   every write that sets a label pin checks it in the same transaction, so
-  a paste, a reopened group, an unarchive or Poll again can't make `serve`
+  a paste, an Ungroup's Undo, an unarchive or Poll again can't make `serve`
   poll without bound. Membership of an open label counts as being asked to
   review only for the stale check and list-only; the other skips,
   idempotency, manual reviews and the `.claude` hold are unchanged, and

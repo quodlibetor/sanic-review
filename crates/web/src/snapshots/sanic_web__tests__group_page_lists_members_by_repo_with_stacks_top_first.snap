@@ -70,7 +70,7 @@ expression: "readable(&f, &shown)"
 <summary class="btn">More</summary>
 <div class="menu">
 <a class="linkbtn" href="/labels/1/rename" data-dialog>Rename</a>
-<a class="linkbtn" href="/labels/1/close" data-dialog>Close group</a>
+<a class="linkbtn" href="/labels/1/ungroup" data-dialog>Ungroup</a>
 <a class="linkbtn" href="/labels/1/delete" data-dialog>Delete group</a>
 </div>
 </details>

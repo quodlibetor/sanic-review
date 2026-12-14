@@ -344,6 +344,8 @@ struct App {
     /// The members each group's last Clear merged & closed took out, with
     /// their places in it: all its Undo may put back.
     cleared: Mutex<HashMap<sanic_store::LabelId, Vec<(PrKey, i64)>>>,
+    /// The groups just ungrouped by hand, for their Undo.
+    ungrouped: Mutex<HashSet<sanic_store::LabelId>>,
     /// What an index row's group add or remove just did, by the number its
     /// redirect names, with the Undo that goes with it.
     row_notes: Mutex<HashMap<u64, row_groups::RowNote>>,
@@ -389,6 +391,12 @@ impl App {
 
     fn cleared(&self) -> MutexGuard<'_, HashMap<sanic_store::LabelId, Vec<(PrKey, i64)>>> {
         self.cleared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn ungrouped(&self) -> MutexGuard<'_, HashSet<sanic_store::LabelId>> {
+        self.ungrouped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn row_notes(&self) -> MutexGuard<'_, HashMap<u64, row_groups::RowNote>> {
@@ -445,6 +453,7 @@ impl Dashboard {
                 taken: Mutex::new(HashSet::new()),
                 removed: Mutex::new(HashMap::new()),
                 cleared: Mutex::new(HashMap::new()),
+                ungrouped: Mutex::new(HashSet::new()),
                 row_notes: Mutex::new(HashMap::new()),
                 next_note: std::sync::atomic::AtomicU64::new(1),
                 fetches: Mutex::new(HashMap::new()),
