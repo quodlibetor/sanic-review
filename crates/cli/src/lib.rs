@@ -73,6 +73,11 @@ pub struct ServeArgs {
     /// off; `m` in the TUI and the dashboard's settings switch it.
     #[arg(long)]
     manual_reviews: bool,
+
+    /// Open the dashboard in your default browser once it's listening. A
+    /// browser that fails to start is logged, and `serve` carries on.
+    #[arg(long)]
+    open: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

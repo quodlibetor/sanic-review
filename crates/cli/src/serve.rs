@@ -228,10 +228,15 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         live: Arc::clone(&live),
     };
     // Bound before the TUI starts, so it knows the address to open.
-    let web = live
-        .dashboard(&me, &data_dir, &github, control, &due)?
-        .bind(args.port)
-        .await?;
+    let opener: Option<Arc<dyn tui::Opener>> = args
+        .open
+        .then(|| Arc::new(SystemBrowser) as Arc<dyn tui::Opener>);
+    let web = bind_dashboard(
+        live.dashboard(&me, &data_dir, &github, control, &due)?,
+        args.port,
+        opener,
+    )
+    .await?;
     let mut ui = match logs {
         Some(logs) => Some(Tui::start(
             &db_path,
@@ -320,6 +325,39 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     drop(ui);
     cancel_running(&worker, ui_kind == Ui::Tui).await;
     result
+}
+
+/// Binds the dashboard on `port`, then has `opener`, if any, open it
+/// (`--open`). Bound means listening: a browser that connects before
+/// `serve` starts accepting waits in the backlog rather than being refused.
+async fn bind_dashboard(
+    dashboard: Dashboard,
+    port: u16,
+    opener: Option<Arc<dyn tui::Opener>>,
+) -> Result<sanic_web::Bound> {
+    let web = dashboard.bind(port).await?;
+    if let Some(opener) = opener {
+        open_dashboard(opener, &web.url());
+    }
+    Ok(web)
+}
+
+/// Opens the dashboard at `url` on a detached thread, since a browser can
+/// take a while to start, and a text browser named by `$BROWSER` runs until
+/// you quit it: a blocking task would hold the runtime's shutdown until then.
+/// Failing only logs, as the dashboard works without it.
+fn open_dashboard(opener: Arc<dyn tui::Opener>, url: &str) {
+    let spawned = std::thread::Builder::new().name("browser".into()).spawn({
+        let url = url.to_owned();
+        move || {
+            if let Err(err) = opener.open(&url) {
+                warn!(dashboard = %url, "--open: opening the dashboard failed: {err:?}");
+            }
+        }
+    });
+    if let Err(err) = spawned {
+        warn!(dashboard = %url, "--open: opening the dashboard failed: {err:?}");
+    }
 }
 
 /// Resolves on Ctrl-C, except while a TUI chat has the terminal: that
@@ -1928,6 +1966,56 @@ mod tests {
             config_path: dir.join("config.toml"),
             worker: Arc::new(Worker::new(dir, Arc::clone(store), config, "me")),
             live: Arc::new(Live::new(config, None)),
+        }
+    }
+
+    /// Records each URL it's asked to open, after checking the dashboard
+    /// already takes connections there, then fails if told to.
+    struct Browser {
+        urls: std::sync::Mutex<Vec<String>>,
+        fail: bool,
+    }
+
+    impl tui::Opener for Browser {
+        fn open(&self, url: &str) -> Result<()> {
+            let addr = url
+                .strip_prefix("http://")
+                .and_then(|rest| rest.strip_suffix('/'))
+                .unwrap();
+            std::net::TcpStream::connect(addr).unwrap();
+            self.urls.lock().unwrap().push(url.to_owned());
+            if self.fail {
+                Err(eyre!("no browser"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn open_opens_the_dashboard_once_it_is_listening_and_survives_no_browser() {
+        for fail in [false, true] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let config = Arc::new(test_config());
+            let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+            let control = idle_control(dir.path(), &store, &config, mpsc::unbounded_channel().0);
+            let live = Live::new(&config, None);
+            let due = watch::channel(DueTimes::new()).1;
+            let dashboard = live
+                .dashboard("me", dir.path(), &idle_github(), control, &due)
+                .unwrap();
+            let browser = Arc::new(Browser {
+                urls: std::sync::Mutex::new(Vec::new()),
+                fail,
+            });
+            let opener: Arc<dyn tui::Opener> = browser.clone();
+            let web = bind_dashboard(dashboard, 0, Some(opener)).await.unwrap();
+            // It opens off the runtime; wait for it as `serve` wouldn't.
+            while browser.urls.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(*browser.urls.lock().unwrap(), [web.url()]);
+            assert!(web.url().starts_with("http://127.0.0.1:"), "{}", web.url());
         }
     }
 

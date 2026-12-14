@@ -15,7 +15,7 @@ not a v1 limitation. The agent never has write credentials.
 One binary, `sanic-review`, running on a tokio runtime:
 
 ```
-sanic-review serve [--ui logs|tui] [--port N] [--config PATH] [--data-dir PATH] [--manual-reviews]
+sanic-review serve [--ui logs|tui] [--port N] [--config PATH] [--data-dir PATH] [--manual-reviews] [--open]
 ```
 
 It runs these tasks in one process:
@@ -288,6 +288,12 @@ second one, so polling never waits on them.
 
 The web server binds to `127.0.0.1` only. Remote access goes through SSH or
 port forwarding.
+
+`--open` opens the dashboard's index in your default browser once it's
+bound, with the TUI's `o` opener. Bound means listening, so a browser that
+connects before the server accepts waits rather than being refused. A
+browser that fails to start, say on a headless machine, is logged as a
+warning with the URL, and `serve` carries on.
 
 ## Configuration
 
