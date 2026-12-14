@@ -1893,8 +1893,17 @@ fonttools (run through `uv`, which only this task needs) to
   link to its output, the run log (below) and, when the PR has a run that
   succeeded, a link to that run's drafts. The sidebar then has Reviewers,
   Run details and the actions, with no Agent… (that needs a succeeded
-  run's session). The panel's status line doesn't refresh itself, so
-  reload to see a run's drafts once it finishes; only the run log is live.
+  run's session). When the open run log sees its run end, the page
+  redraws its `main` in place (and the top bar's counts): the drafts for a
+  succeeded run, the failure panel otherwise, as a fresh load of the same
+  URL shows. The drafts end up where the log was, since `app.js` scrolls by
+  how far `#drafts` moved, and the tail's words ("run succeeded", "run
+  failed — …") go to the notice. While you're typing in the page, have
+  unsent text in a field, or a confirm card is open, nothing is swapped: the
+  tail gets a "Show the results" button instead. A user who remembers the
+  files view is sent to it afterwards, as a fresh load would. Nothing else
+  on the page is live: a run queued from elsewhere isn't picked up until a
+  reload.
   The **run log** is the shown run's agent output as a CI-style log: a
   fixed-height (`min(28rem, 60vh)`), scrollable, dark monospace box, a
   code panel the same in both themes, headed "Agent output" with the
@@ -2086,7 +2095,25 @@ fonttools (run through `uv`, which only this task needs) to
   When the first session ends and `transcript.2.jsonl` exists, the tail is
   replaced by the second session's heading and first piece; a page that
   already has that section says so in the URL (`inline=1`) and just
-  ends the first. A run or PR that's gone answers the poll with a tail that
+  ends the first.
+
+  The PR page's open run log asks for its fragments with `box=1`, and every
+  tail the fragment hands back keeps the flag (the poll, "loading more…",
+  the waiting tail, the restart reload, and the chain into session 2).
+  With it, a fragment for a run that is no longer queued or running
+  returns just the ended tail, marked `data-run-ended`, without reading
+  the transcript: the box is about to be replaced, and the backlog of a
+  long run would otherwise come back as a "Load more" that stalls the flip.
+  `app.js` acts on the marker (PR page, below). The server marks it, not
+  the client on any finished tail, because a run still going whose file
+  can't be read also ends in a `done` tail: the refreshed page would show
+  the same box and reload every few seconds. The marker needs the store to
+  say the run is over, and the refreshed page's boxes never send `box`, so
+  a page can't flip twice for one run. The output page and a folded box
+  never send the flag, so they never get a marker: there the log is the
+  whole page, or never polls.
+
+  A run or PR that's gone answers the poll with a tail that
   stops, not an error, as the status strip's poll does, since htmx
   doesn't swap an error and the poll would never end.
 - **Notifications.** Opt-in desktop notifications, from the browser

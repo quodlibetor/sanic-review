@@ -64,6 +64,10 @@ pub struct After {
     /// end doesn't bring it in again.
     #[serde(default)]
     inline: u8,
+    /// The fragment is for the PR page's open run log, which flips to the
+    /// results when the run ends.
+    #[serde(default)]
+    r#box: u8,
 }
 
 /// A run of the PR in the URL, as the store has it now.
@@ -213,10 +217,11 @@ fn live_words(app: &App, run: &ReviewRun) -> String {
     }
 }
 
-/// How a run ended, for the tail that stops following it.
-fn ended(run: &ReviewRun) -> Markup {
+/// How a run ended, for the tail that stops following it. `marked` tells
+/// the PR page's log box to swap in the results.
+fn ended(run: &ReviewRun, marked: bool) -> Markup {
     html! {
-        div.tail.done {
+        div.tail.done data-run-ended[marked] {
             "run " span.(run_class(&run.status)) { (run.status) }
             @if matches!(run.status.as_str(), "failed" | "crashed")
                 && let Some(error) = &run.error {
@@ -227,11 +232,12 @@ fn ended(run: &ReviewRun) -> Markup {
 }
 
 /// The link a tail follows: this session from `next`.
-fn tail_url(base: &str, session: Session, next: u64, inline: bool) -> String {
+fn tail_url(base: &str, session: Session, next: u64, inline: bool, boxed: bool) -> String {
     format!(
-        "{base}/{}?at={next}{}",
+        "{base}/{}?at={next}{}{}",
         session.number(),
-        if inline { "&inline=1" } else { "" }
+        if inline { "&inline=1" } else { "" },
+        if boxed { "&box=1" } else { "" }
     )
 }
 
@@ -245,6 +251,8 @@ struct Shown<'a> {
     second: bool,
     /// The page already has the second session's section.
     inline: bool,
+    /// The fragment is for the PR page's open run log.
+    boxed: bool,
 }
 
 /// One session's piece of transcript: its events, then the tail that
@@ -256,10 +264,11 @@ fn session_view(shown: &Shown<'_>, session: Session, loaded: Loaded) -> View {
         run,
         second,
         inline,
+        boxed,
     } = *shown;
     let base = href(key, run.id);
     let live = live(run);
-    let follow = |next: u64| tail_url(&base, session, next, inline);
+    let follow = |next: u64| tail_url(&base, session, next, inline, boxed);
     let (chunk, restarted) = match loaded {
         Loaded::Missing if live => {
             return View::Done(html! {
@@ -274,7 +283,7 @@ fn session_view(shown: &Shown<'_>, session: Session, loaded: Loaded) -> View {
         Loaded::Stale => {
             return View::Done(html! {
                 div.ev.dim.restart { "transcript restarted: the run began again" }
-                div.tail.live hx-get=(tail_url(&base, Session::One, 0, false))
+                div.tail.live hx-get=(tail_url(&base, Session::One, 0, false, boxed))
                     hx-trigger="load" hx-swap="outerHTML" { "loading session 1…" }
             });
         }
@@ -327,7 +336,7 @@ fn session_view(shown: &Shown<'_>, session: Session, loaded: Loaded) -> View {
             }
         });
     }
-    View::Done(html! { (events) @if let Some(p) = partial { (p) } (ended(run)) })
+    View::Done(html! { (events) @if let Some(p) = partial { (p) } (ended(run, false)) })
 }
 
 /// The fragment that follows a session, and carries on into the second.
@@ -338,7 +347,12 @@ async fn fragment_for(
     session: Session,
     at: u64,
     inline: bool,
+    boxed: bool,
 ) -> Markup {
+    // The box is about to be replaced, so the transcript isn't read.
+    if boxed && !live(run) {
+        return ended(run, true);
+    }
     let (loaded, second) = load_blocking(app, run, session, at).await;
     let shown = Shown {
         app,
@@ -346,6 +360,7 @@ async fn fragment_for(
         run,
         second,
         inline,
+        boxed,
     };
     match session_view(&shown, session, loaded) {
         View::Done(markup) => markup,
@@ -378,7 +393,7 @@ pub fn run_log(key: &PrKey, run: &ReviewRun, open: bool) -> Markup {
         div.runlog role="log" aria-live="off" aria-label="Agent output" tabindex="0"
             data-follow-box {
             (session_heading(Session::One))
-            div.tail.live[open] hx-get=(tail_url(&base, Session::One, 0, false))
+            div.tail.live[open] hx-get=(tail_url(&base, Session::One, 0, false, open))
                 hx-trigger=(trigger) hx-swap="outerHTML" {
                 "Loading the output… · " a href=(base) { "open the output page" }
             }
@@ -419,6 +434,7 @@ pub async fn page(State(app): State<Shared>, Path(path): Path<RunPath>) -> Resul
         run: &run,
         second,
         inline: second,
+        boxed: false,
     };
     let (View::Done(one) | View::ThenSecond(one)) = session_view(&shown, Session::One, loaded);
     let two = if second {
@@ -519,7 +535,16 @@ pub async fn fragment(
     let Some(Found { key, run, .. }) = found else {
         return Ok(html! { div.tail.done { "run not found" } });
     };
-    Ok(fragment_for(&app, &key, &run, session, after.at, after.inline != 0).await)
+    Ok(fragment_for(
+        &app,
+        &key,
+        &run,
+        session,
+        after.at,
+        after.inline != 0,
+        after.r#box != 0,
+    )
+    .await)
 }
 
 /// One of a run's text files, as plain text.
