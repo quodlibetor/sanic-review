@@ -1071,7 +1071,7 @@ fn run_pending(key: &PrKey, run: &ReviewRun, runs: &[ReviewRun]) -> Markup {
             html! {
                 b { "Run " (n) " is " span.(run_class(&run.status)) { "running" } }
                 @if let Some(at) = &run.started_at { " since " (when(at)) }
-                ". Its drafts show here once it finishes; reload to see them. "
+                ". Its drafts show here once it finishes. "
                 (output("Watch the output"))
             },
         ),

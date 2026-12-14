@@ -2278,7 +2278,9 @@
   }
   // The files view's layout, remembered the same way.
   const LAYOUT_KEY = "sanic-review.layout";
-  if (page === "pr") {
+  // Goes to the remembered view when this page has both and the URL names
+  // none; a fresh load and a results swap both end here.
+  function goRemembered() {
     const params = new URLSearchParams(window.location.search);
     const want = new URLSearchParams(params);
     if (!params.has("view") && remembered(VIEW_KEY) === "files") want.set("view", "files");
@@ -2289,6 +2291,9 @@
     if (document.getElementById("views") && want.toString() !== params.toString()) {
       window.location.replace(window.location.pathname + "?" + want.toString() + window.location.hash);
     }
+  }
+  if (page === "pr") {
+    goRemembered();
     document.addEventListener("click", function (e) {
       const tab = e.target.closest("#views a[data-view]");
       if (tab) remember(VIEW_KEY, tab.dataset.view);
@@ -2531,6 +2536,71 @@
     });
     pinned.clear();
   });
+
+  // The PR page's open run log marks the end of its run (the server only
+  // does for a box it's polling for): swap `main` for what a load shows now.
+  let flipping = false;
+  function showResults(words) {
+    if (flipping) return;
+    flipping = true;
+    const main = document.querySelector("main");
+    const drafts = document.getElementById("drafts");
+    const was = drafts ? drafts.getBoundingClientRect().top : 0;
+    const done = function () {
+      flipping = false;
+    };
+    htmx
+      .ajax("GET", window.location.pathname + window.location.search, {
+        target: "main",
+        select: "main",
+        selectOOB: "#counts",
+        swap: "outerHTML",
+      })
+      .then(function () {
+        // The promise settles on an error status too, which swaps nothing and
+        // leaves the responseError notice to say so.
+        if (main.isConnected) return done();
+        const now = document.getElementById("drafts");
+        if (now && drafts) window.scrollBy(0, now.getBoundingClientRect().top - was);
+        say(words);
+        goRemembered();
+        done();
+      }, done);
+  }
+  document.body.addEventListener("htmx:sendError", function () {
+    if (flipping) say("The results didn't load: the server didn't answer. Reload the page to see them.");
+  });
+  function typing(main) {
+    const field = document.activeElement;
+    if (field && main.contains(field) && field.matches('textarea, input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"]), select, [contenteditable]')) {
+      return true;
+    }
+    return Array.from(main.querySelectorAll('textarea, input[type="text"], input:not([type])')).some(function (f) {
+      return f.value !== f.defaultValue;
+    });
+  }
+  if (page === "pr") {
+    document.body.addEventListener("htmx:afterSettle", function () {
+      const main = document.querySelector("main");
+      const ended = main && main.querySelector("[data-run-ended]");
+      if (!ended) return;
+      ended.removeAttribute("data-run-ended");
+      if (flipping) return;
+      const words = ended.textContent;
+      if (!typing(main) && !dialogOpen()) {
+        showResults(words);
+        return;
+      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkbtn";
+      button.textContent = "Show the results";
+      button.addEventListener("click", function () {
+        showResults(words);
+      });
+      ended.append(" · ", button);
+    });
+  }
 
   // Desktop notifications when a run finishes, on only if this browser
   // chose them in settings. One tab, the Web Locks holder, polls

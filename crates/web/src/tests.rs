@@ -10105,7 +10105,7 @@ fn run_log_of(page: &str) -> &str {
 fn run_log_url(page: &str) -> String {
     let log = run_log_of(page);
     let at = log.find(r#"hx-get=""#).expect("a placeholder") + 8;
-    log[at..at + log[at..].find('"').unwrap()].to_string()
+    log[at..at + log[at..].find('"').unwrap()].replace("&amp;", "&")
 }
 
 #[tokio::test]
@@ -10134,7 +10134,7 @@ async fn run_log_is_front_and_center_for_a_running_run() {
             r#"tabindex="0""#,
             "data-follow-box",
             r#"<h2 class="session" id="session-1">Session 1</h2>"#,
-            &format!(r#"hx-get="/pr/org/repo/7/runs/{run}/output/1?at=0""#),
+            &format!(r#"hx-get="/pr/org/repo/7/runs/{run}/output/1?at=0&amp;box=1""#),
             r#"hx-trigger="load""#,
             r#"hx-swap="outerHTML""#,
             &format!(r#"<a href="/pr/org/repo/7/runs/{run}/output">open the output page</a>"#),
@@ -10205,7 +10205,10 @@ async fn run_log_polls_through_the_existing_fragment() {
     let run = queue_pr7(&f, "newer");
     f.store().claim_run(run).unwrap();
     let url = run_log_url(&f.get("/pr/org/repo/7").await.body);
-    assert_eq!(url, format!("/pr/org/repo/7/runs/{run}/output/1?at=0"));
+    assert_eq!(
+        url,
+        format!("/pr/org/repo/7/runs/{run}/output/1?at=0&box=1")
+    );
 
     // Before any transcript: the waiting tail, which polls.
     let waiting = f.get(&url).await.body;
@@ -10228,17 +10231,151 @@ async fn run_log_polls_through_the_existing_fragment() {
     );
 
     finish(&f, run);
+    // The box is about to be replaced, so it gets the end alone.
     let done = f.get(&url).await.body;
-    assert!(done.contains("Final answer"), "{done}");
+    assert!(done.contains("data-run-ended"), "{done}");
+    assert!(!done.contains("Final answer"), "{done}");
     assert!(!done.contains("hx-trigger"), "{done}");
 
     // A queued run polls too, before it has started.
     let queued = queue_pr7(&f, "newest");
     let url = run_log_url(&f.get("/pr/org/repo/7").await.body);
-    assert_eq!(url, format!("/pr/org/repo/7/runs/{queued}/output/1?at=0"));
+    assert_eq!(
+        url,
+        format!("/pr/org/repo/7/runs/{queued}/output/1?at=0&box=1")
+    );
     let tail = f.get(&url).await.body;
     assert!(tail.contains(r#"hx-trigger="every 2s""#), "{tail}");
     assert!(tail.contains("queued"), "{tail}");
+}
+
+#[tokio::test]
+async fn run_log_box_marks_the_end_of_its_run() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    let url = run_log_url(&f.get("/pr/org/repo/7").await.body);
+    assert!(url.ends_with("?at=0&box=1"), "{url}");
+
+    // Still going: the tail polls on, keeping the flag, and doesn't mark.
+    let waiting = f.get(&url).await.body;
+    assert!(
+        waiting.contains("waiting for the agent to start"),
+        "{waiting}"
+    );
+    assert!(waiting.contains("at=0&amp;box=1"), "{waiting}");
+    assert!(!waiting.contains("data-run-ended"), "{waiting}");
+    write_transcript(&run_dir(&f, run), None);
+    let live = f.get(&url).await.body;
+    assert!(live.contains(r#"hx-trigger="every 2s""#), "{live}");
+    assert!(
+        live.contains(&format!("at={}&amp;box=1", TRANSCRIPT.len())),
+        "{live}"
+    );
+    assert!(!live.contains("data-run-ended"), "{live}");
+
+    // Ended: the marker, and nothing that polls.
+    finish(&f, run);
+    let done = f.get(&url).await.body;
+    assert!(done.contains("data-run-ended"), "{done}");
+    assert!(done.contains("run <span"), "{done}");
+    assert!(done.contains("succeeded"), "{done}");
+    assert!(!done.contains("hx-trigger"), "{done}");
+
+    // A failed run says how.
+    let failed = queue_pr7(&f, "newest");
+    f.store().claim_run(failed).unwrap();
+    let url = run_log_url(&f.get("/pr/org/repo/7").await.body);
+    assert!(url.contains(&format!("/runs/{failed}/")), "{url}");
+    f.store().fail_run(failed, "boom\nmore").unwrap();
+    let bad = f.get(&url).await.body;
+    assert!(bad.contains("data-run-ended"), "{bad}");
+    assert!(bad.contains("boom"), "{bad}");
+    assert!(!bad.contains("more"), "{bad}");
+}
+
+#[tokio::test]
+async fn run_log_box_carries_its_flag_into_the_second_session() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    let dir = run_dir(&f, run);
+    write_transcript(&dir, None);
+    std::fs::write(dir.join("transcript.2.jsonl"), RETRY_TRANSCRIPT).unwrap();
+    let url = run_log_url(&f.get("/pr/org/repo/7").await.body);
+    let tail = f
+        .get(&url.replace("at=0", &format!("at={}", TRANSCRIPT.len())))
+        .await
+        .body;
+    assert!(tail.contains(r#"id="session-2""#), "{tail}");
+    assert!(tail.contains("/output/2?at="), "{tail}");
+    assert!(tail.contains("&amp;box=1"), "{tail}");
+    assert!(!tail.contains("data-run-ended"), "{tail}");
+}
+
+#[tokio::test]
+async fn output_page_tails_carry_no_end_marker() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    write_transcript(&run_dir(&f, run), None);
+    let uri = output_uri(7, run);
+    let page = f.get(&uri).await.body;
+    assert!(!page.contains("box="), "{page}");
+    let live = f.get(&format!("{uri}/1?at=0")).await.body;
+    assert!(live.contains("hx-get"), "{live}");
+    assert!(!live.contains("box="), "{live}");
+
+    finish(&f, run);
+    for body in [
+        f.get(&uri).await.body,
+        f.get(&format!("{uri}/1?at=0")).await.body,
+    ] {
+        assert!(body.contains("Final answer"), "{body}");
+        assert!(body.contains(r#"<div class="tail done">"#), "{body}");
+        assert!(!body.contains("data-run-ended"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_finished_runs_page_carries_no_live_box() {
+    let f = fixture(false).await;
+    let failed = queue_pr7(&f, "newer");
+    f.store().claim_run(failed).unwrap();
+    f.store().fail_run(failed, "boom").unwrap();
+    for uri in [
+        "/pr/org/repo/7".to_string(),
+        format!("/pr/org/repo/7?run={}", f.run),
+    ] {
+        let page = f.get(&uri).await.body;
+        assert!(page.contains("runlog-wrap"), "{uri}: {page}");
+        assert!(!page.contains("box=1"), "{uri}: {page}");
+        assert!(!page.contains("data-run-ended"), "{uri}: {page}");
+    }
+    let folded = run_log_url(&f.get("/pr/org/repo/7").await.body);
+    assert!(!folded.contains("box"), "{folded}");
+    let body = f.get(&folded).await.body;
+    assert!(!body.contains("data-run-ended"), "{body}");
+}
+
+#[tokio::test]
+async fn script_swaps_main_when_the_run_log_ends() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    for part in [
+        "[data-run-ended]",
+        r#"select: "main""#,
+        r##"selectOOB: "#counts""##,
+        r#""Show the results""#,
+        // An error status swaps nothing, so it mustn't announce the end.
+        "if (main.isConnected) return done();",
+        // A refresh the server never answers says so.
+        r#"if (flipping) say("The results didn't load"#,
+    ] {
+        assert!(script.contains(part), "{part}");
+    }
+    // Both a fresh load and the swap go to the remembered view.
+    assert_eq!(script.matches("goRemembered();").count(), 2, "{script}");
 }
 
 #[tokio::test]
