@@ -8199,6 +8199,33 @@ async fn help_shows_only_the_groups_of_keys_the_page_takes() {
 }
 
 #[tokio::test]
+async fn help_has_a_close_button_on_every_page() {
+    let f = fixture(false).await;
+    let label = f.group();
+    for uri in [
+        "/".to_owned(),
+        format!("/labels/{label}"),
+        "/pr/org/repo/7".to_owned(),
+        "/queue".to_owned(),
+        "/intake".to_owned(),
+        "/settings".to_owned(),
+    ] {
+        let page = f.get(&uri).await.body;
+        assert!(
+            help_of(&page).contains(
+                r#"<button class="help-close" type="button" aria-label="Close help" data-close-help>"#
+            ),
+            "{uri}: {page}"
+        );
+    }
+    // The script closes it, and on a click on the backdrop only when the
+    // press began there too.
+    let script = f.get("/assets/app.js").await.body;
+    assert!(script.contains(r#"e.target.closest("[data-close-help]")"#));
+    assert!(script.contains("e.target === help && pressedOnBackdrop"));
+}
+
+#[tokio::test]
 async fn help_lists_each_pages_own_keys_and_not_the_others() {
     let f = fixture(false).await;
     let label = f.group();

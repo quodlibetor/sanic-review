@@ -72,7 +72,10 @@ expression: "readable(&f, &started.body)"
 </main>
 <div class="overlay" id="help" hidden>
 <div class="popup" role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1">
+<div class="help-head">
 <h2 id="help-title">Keys</h2>
+<button class="help-close" type="button" aria-label="Close help" data-close-help>×</button>
+</div>
 <div class="help-cols">
 <div class="help-col">
 <h3>Getting around</h3>

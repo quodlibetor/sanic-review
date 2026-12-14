@@ -526,6 +526,22 @@
     helpOpener = null;
   }
 
+  // Its close button, or a click on the backdrop around it, closes the help
+  // as Esc does. A click whose press began in the popup, as a text
+  // selection dragged out of it does, lands on the backdrop but isn't one.
+  let pressedOnBackdrop = false;
+  help.addEventListener("mousedown", function (e) {
+    pressedOnBackdrop = e.target === help;
+  });
+  help.addEventListener("click", function (e) {
+    const outside = e.target === help && pressedOnBackdrop;
+    pressedOnBackdrop = false;
+    if (outside || e.target.closest("[data-close-help]")) {
+      e.preventDefault();
+      closeHelp();
+    }
+  });
+
   function onKey(e) {
     // The open help takes ?, Esc and q to close it, and leaves every other
     // key to the browser, held or not, so they scroll it.

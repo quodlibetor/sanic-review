@@ -2892,7 +2892,10 @@ fonttools (run through `uv`, which only this task needs) to
   out. A confirm page's Everywhere leaves out `q` and `Q`, which it
   doesn't take. The help takes the focus as it
   opens, so the arrows, Page Up/Down and Space scroll it within the
-  window, and gives the focus back as it closes. It lists `r`,
+  window, and gives the focus back as it closes. Its × button, whose
+  title stays in view as it scrolls, and a click on the backdrop close it
+  as `Esc` does; a click whose press began inside the popup, as a text
+  selection dragged out of it, doesn't. It lists `r`,
   `c` and `S` as asking first only while `dashboard.confirm_local_actions`
   is on; `r` says it still asks for a PR with `.claude` changes when it's
   off.

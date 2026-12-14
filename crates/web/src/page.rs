@@ -402,7 +402,8 @@ fn key_help(app: &App, keys: &str, what: &'static str) -> String {
 
 /// The help overlay: the keys of the groups that work on a `kind` of page,
 /// getting around beside doing things. The popup takes the focus as it
-/// opens, so it scrolls with the keys.
+/// opens, so it scrolls with the keys; its close button and a click outside
+/// it close it, as Esc does.
 fn help(app: &App, kind: Kind) -> Markup {
     let Columns { around, doing } = columns(kind);
     let column = |name: &str, groups: &[&Group]| {
@@ -425,7 +426,12 @@ fn help(app: &App, kind: Kind) -> Markup {
     html! {
         div #help .overlay hidden {
             div.popup role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1" {
-                h2 #help-title { "Keys" }
+                div.help-head {
+                    h2 #help-title { "Keys" }
+                    button.help-close type="button" aria-label="Close help" data-close-help {
+                        "×"
+                    }
+                }
                 div.help-cols {
                     (column("Getting around", around))
                     (column("Doing things", doing))

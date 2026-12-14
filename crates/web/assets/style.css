@@ -2069,6 +2069,39 @@ fieldset label {
   outline: none;
 }
 
+/* The title and close button stay in view as the keys scroll. */
+#help .help-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-11);
+}
+
+#help .help-head h2 {
+  margin: 0;
+}
+
+#help .help-close {
+  background: none;
+  border: 0;
+  border-radius: var(--radius-md);
+  padding: 0 var(--space-7);
+  font-size: var(--text-3xl);
+  line-height: 1.4;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+#help .help-close:hover,
+#help .help-close:focus-visible {
+  color: var(--fg);
+  background: var(--line);
+}
+
 /* Getting around beside doing things, one above the other when narrow. */
 .help-cols {
   display: grid;
