@@ -862,6 +862,11 @@ fn head_files(u: &Unfinished<'_>, at_head: &HeadDiff, files: Option<usize>) -> M
     // Unfetched only off Files changed; were it here, the reread fetches.
     let loading = matches!(at_head, HeadDiff::Loading | HeadDiff::Unfetched);
     let poll = u.views.href(key, View::Files);
+    // A run of the PR that's queued or running hasn't written its diff yet.
+    let coming = u
+        .runs
+        .iter()
+        .any(|run| matches!(run.status.as_str(), "queued" | "running"));
     html! {
         div #prdiff hx-get=[loading.then_some(&poll)] hx-trigger=[loading.then_some("every 3s")]
             hx-select=[loading.then_some("#prdiff")] hx-swap=[loading.then_some("outerHTML")] {
@@ -882,26 +887,19 @@ fn head_files(u: &Unfinished<'_>, at_head: &HeadDiff, files: Option<usize>) -> M
                         revise: &Revise::default(),
                     }))
                 }
+                // Plain lines, not a run's status panel: no review runs.
                 HeadDiff::Loading | HeadDiff::Unfetched => {
-                    section #drafts.runpending {
-                        p.words {
-                            (shape(Shape::Spinner))
-                            span {
-                                "Loading the PR's diff at " code { (short(head)) }
-                                ": fetching it into the local mirror. It shows here once it's there."
-                            }
-                        }
+                    p.headnote.dim {
+                        "Fetching the PR's diff at " code { (short(head)) }
+                        " into the local mirror"
+                        @if !coming { "; no review is running" }
+                        ". It shows here once it's there."
                     }
                 }
                 HeadDiff::Failed(error) => {
-                    section #drafts.runpending {
-                        p.words {
-                            (shape(Shape::Cross))
-                            span {
-                                "Couldn't read the PR's diff at " code { (short(head)) } ": "
-                                (first_line(error))
-                            }
-                        }
+                    p.headnote {
+                        "Couldn't read the PR's diff at " code { (short(head)) } ": "
+                        (first_line(error))
                     }
                 }
             }

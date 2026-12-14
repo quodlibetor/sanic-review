@@ -2248,14 +2248,15 @@ fonttools (run through `uv`, which only this task needs) to
   write once it's too old to be another page's. A page load never waits
   on the network: when the mirror lacks the head or the base, Files
   changed (the Review tab doesn't, nor count the files then) starts a
-  fetch of them in the background, one per repo and head however
-  many pages ask, and Files changed says it's loading and rereads itself
-  until the diff is there, or until a run's is, should one write its diff
-  or succeed first: every layout of Files changed carries what the reread
-  replaces. A failed fetch says why, and a page load tries it
-  again only after a while. The diff of a succeeded run is shown even once
-  the PR has moved past its head; the head's diff is only for a PR with
-  none.
+  fetch of them in the background, one per repo and head however many
+  pages ask. Files changed says, in a plain line unlike a run's status,
+  that it's fetching the diff, and that no review is running unless one
+  is queued or running, and rereads itself until the diff is there, or
+  until a run's is, should one write its diff or succeed first: every
+  layout of Files changed carries what the reread replaces. A failed
+  fetch says why, and a page load tries it again only after a while. The
+  diff of a succeeded run is shown even once the PR has moved past its
+  head; the head's diff is only for a PR with none.
 - **Run output.** `/pr/<owner>/<name>/<n>/runs/<run>/output` shows what a
   run's agent did, for finished runs and live while one runs. It's linked
   from each run in the PR page's run list ("output"), the PR page's run

@@ -13794,10 +13794,15 @@ async fn a_head_the_mirror_lacks_is_fetched_once_while_the_page_polls() {
         ),
         "{page}"
     );
+    // A plain line, nothing like a run's status: no review runs.
     assert!(
-        page.contains("Loading the PR's diff at <code>head10</code>"),
+        page.contains(
+            r#"<p class="headnote dim">Fetching the PR's diff at <code>head10</code> into the local mirror; no review is running."#
+        ),
         "{page}"
     );
+    assert!(!page.contains("runpending"), "{page}");
+    assert!(!page.contains("shape spin"), "{page}");
     // The tab can't count the files yet.
     assert!(
         page.contains(r#"aria-selected="true">Files changed</a>"#),
@@ -13806,7 +13811,7 @@ async fn a_head_the_mirror_lacks_is_fetched_once_while_the_page_polls() {
     // A poll while it's fetching doesn't fetch again.
     until(|| f.mirror.fetched.lock().unwrap().len() == 1).await;
     let again = f.get("/pr/org/repo/10?view=files").await.body;
-    assert!(again.contains("Loading the PR's diff"), "{again}");
+    assert!(again.contains("Fetching the PR's diff"), "{again}");
     assert_eq!(f.mirror.fetched.lock().unwrap().len(), 1);
 
     hold.notify_one();
@@ -13880,7 +13885,7 @@ async fn a_held_pages_status_neither_fetches_its_head_nor_polls() {
     );
     assert!(page.contains(r#"<div class="prmain">"#), "{page}");
     assert!(!page.contains("hx-trigger=\"every"), "{page}");
-    assert!(!page.contains("Loading the PR's diff"), "{page}");
+    assert!(!page.contains("Fetching the PR's diff"), "{page}");
     for _ in 0..100 {
         tokio::task::yield_now().await;
     }
@@ -13899,7 +13904,7 @@ async fn a_held_pages_status_neither_fetches_its_head_nor_polls() {
 async fn a_failed_fetch_says_why_and_isnt_retried_at_once() {
     let f = fixture(false).await;
     let page = f.get("/pr/org/repo/10?view=files").await.body;
-    assert!(page.contains("Loading the PR's diff"), "{page}");
+    assert!(page.contains("Fetching the PR's diff"), "{page}");
     until(|| {
         matches!(
             f.dashboard.app.fetches.lock().unwrap().values().next(),
@@ -13912,6 +13917,7 @@ async fn a_failed_fetch_says_why_and_isnt_retried_at_once() {
         failed.contains("Couldn't read the PR's diff at <code>head10</code>: head10 is gone"),
         "{failed}"
     );
+    assert!(!failed.contains("runpending"), "{failed}");
     // It no longer polls.
     assert!(failed.contains(r#"<div id="prdiff">"#), "{failed}");
     assert_eq!(f.mirror.fetched.lock().unwrap().len(), 1);
@@ -13919,8 +13925,35 @@ async fn a_failed_fetch_says_why_and_isnt_retried_at_once() {
     // Later, a page load tries again.
     f.advance(Duration::from_secs(120));
     let retried = f.get("/pr/org/repo/10?view=files").await.body;
-    assert!(retried.contains("Loading the PR's diff"), "{retried}");
+    assert!(retried.contains("Fetching the PR's diff"), "{retried}");
     until(|| f.mirror.fetched.lock().unwrap().len() == 2).await;
+}
+
+#[tokio::test]
+async fn the_head_diffs_line_doesnt_deny_a_review_on_its_way() {
+    let f = fixture(false).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *f.mirror.hold.lock().unwrap() = Some(Arc::clone(&hold));
+    f.store()
+        .queue_review(&ReviewRequest {
+            key: key(10),
+            author: "carol".into(),
+            profile: "default".into(),
+            head_sha: "head10".into(),
+            base_sha: "base".into(),
+            trigger: ReviewTrigger::Requested,
+        })
+        .unwrap()
+        .unwrap();
+    let page = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(
+        page.contains(
+            "Fetching the PR's diff at <code>head10</code> into the local mirror. It shows here"
+        ),
+        "{page}"
+    );
+    assert!(!page.contains("no review is running"), "{page}");
+    hold.notify_one();
 }
 
 #[tokio::test]

@@ -2841,6 +2841,12 @@ main:has(> .prh) {
   color: var(--held);
 }
 
+/* The PR's diff at its head while it's fetched, or why it couldn't be:
+   a plain line, unlike a run's status panel. */
+.headnote {
+  margin: var(--space-9) 0;
+}
+
 .runpending .words {
   display: flex;
   align-items: center;
