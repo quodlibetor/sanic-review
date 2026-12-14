@@ -935,9 +935,13 @@ details.fmore > summary {
   main:has(> #panes) {
     display: grid;
     grid-template-columns: 16rem minmax(0, 1fr);
-    grid-template-areas: "side tabs" "side lists";
-    grid-template-rows: auto 1fr;
+    grid-template-areas: "side groups" "side tabs" "side lists";
+    grid-template-rows: auto auto 1fr;
     max-width: 96rem;
+  }
+
+  main:has(> #panes) > #groups {
+    grid-area: groups;
   }
 
   main:has(> #panes) > #tabs {
@@ -949,7 +953,7 @@ details.fmore > summary {
   }
 
   /* The rule is the lists' own, so it runs their full height while the column sticks. */
-  main:has(> #panes) > :is(#tabs, #panes) {
+  main:has(> #panes) > :is(#groups, #tabs, #panes) {
     border-left: 1px solid var(--line);
     padding-left: var(--space-11);
   }
@@ -5214,4 +5218,191 @@ details.more > .menu .linkbtn {
     grid-template-columns: 1.4rem 10rem minmax(0, 1fr);
     grid-template-areas: "n x y" "n t t" "n m m" "n g g" "n a a";
   }
+}
+
+/* The Groups strip on the index: one line per open group, with its states
+   as a bar and as words. The bar's colours are the group page's. */
+#groups[hidden] {
+  display: none;
+}
+
+.groups {
+  margin-top: var(--space-11);
+}
+
+.groups-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-4) var(--space-11);
+}
+
+.groups-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.lb-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-8);
+  margin: 0;
+  color: var(--dim);
+  font-size: var(--text-sm);
+}
+
+.lb-key {
+  white-space: nowrap;
+}
+
+.lb-sw {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  box-sizing: border-box;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: var(--radius-xs);
+  vertical-align: -1px;
+}
+
+.lb-sw.lb-yours {
+  border-style: dashed;
+}
+
+.lb-sw.lb-merged {
+  background: var(--tag-done-bg);
+  border-color: var(--tag-done-line);
+}
+
+.lb-line {
+  margin-top: var(--space-8);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-sm);
+}
+
+.lb-line:focus-within {
+  outline: 2px solid var(--fg);
+  outline-offset: 1px;
+}
+
+.lb-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.lb-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-name:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+
+.lb-src {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+/* The bar is an SVG whose widths are the counts, stretched to the line. */
+.lb-bar {
+  height: 0.6rem;
+  margin: var(--space-3) 0;
+  border-radius: var(--radius-xs);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+
+.lb-bar svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.lb-bseg {
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+.lb-bar .lb-posted {
+  fill: var(--tag-post-bg);
+  stroke: var(--tag-post-line);
+}
+
+.lb-bar .lb-drafted {
+  fill: var(--tag-ready-bg);
+  stroke: var(--tag-ready-line);
+}
+
+.lb-bar .lb-active {
+  fill: var(--tag-answer-bg);
+  stroke: var(--tag-answer-line);
+}
+
+.lb-bar .lb-held {
+  fill: var(--tag-held-manual-bg);
+  stroke: var(--tag-held-manual-line);
+}
+
+.lb-bar .lb-merged {
+  fill: var(--tag-done-bg);
+  stroke: var(--tag-done-line);
+}
+
+/* Left is outlined and yours dashed, so the bar reads without colour. */
+.lb-bar .lb-left {
+  fill: var(--card);
+  stroke: var(--fg);
+}
+
+.lb-bar .lb-yours {
+  fill: var(--card);
+  stroke: var(--fg-2);
+  stroke-dasharray: 3 2;
+}
+
+.lb-words {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.lb-w.dim {
+  opacity: 0.55;
+}
+
+.lb-w-left {
+  color: var(--fg);
+}
+
+.lb-done {
+  margin: var(--space-2) 0 0;
+  color: var(--dim);
+  font-size: var(--text-sm);
+}
+
+.groups-closed {
+  margin: var(--space-8) 0 0;
+  font-size: var(--text-sm);
+}
+
+.group-list {
+  padding: 0;
+  list-style: none;
+}
+
+.group-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-4) var(--space-8);
+  padding: var(--space-5) 0;
+  border-bottom: 1px solid var(--line);
 }

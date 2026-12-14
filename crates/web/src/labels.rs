@@ -93,10 +93,10 @@ impl MemberPath {
 }
 
 /// Everything the page and its cards read of one label.
-struct Group {
-    label: Label,
+pub(crate) struct Group {
+    pub(crate) label: Label,
     /// In paste order.
-    members: Vec<MemberRow>,
+    pub(crate) members: Vec<MemberRow>,
     overview: Overview,
     /// The names of the other labels each member is in.
     others: HashMap<PrKey, Vec<String>>,
@@ -106,7 +106,7 @@ struct Group {
 }
 
 impl Group {
-    fn load(app: &App, id: LabelId) -> Result<Self, Error> {
+    pub(crate) fn load(app: &App, id: LabelId) -> Result<Self, Error> {
         let (label, members, others) = {
             let store = app.store();
             let label = store
@@ -151,7 +151,7 @@ impl Group {
 
     /// Whether a refresh should be polling the member, and isn't: it's open,
     /// someone else's and not archived, in a label that's open, with no pin.
-    fn not_polled(&self, member: &MemberRow) -> bool {
+    pub(crate) fn not_polled(&self, member: &MemberRow) -> bool {
         self.label.is_open()
             && member.closed_as.is_none()
             && !member.archived
@@ -196,7 +196,10 @@ pub async fn page(
         &app,
         Kind::Label,
         &group.label.name,
-        &[html! { "Groups" }, html! { (group.label.name) }],
+        &[
+            html! { a href="/labels" { "Groups" } },
+            html! { (group.label.name) },
+        ],
         &content,
     ))
 }
@@ -347,20 +350,86 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
 
 /// How many members are in each state, as the strip counts them: merged
 /// and closed together.
-struct Counts {
-    posted: u32,
-    drafted: u32,
-    active: u32,
-    held: u32,
-    left: u32,
-    merged: u32,
-    yours: u32,
+pub(crate) struct Counts {
+    pub(crate) posted: u32,
+    pub(crate) drafted: u32,
+    pub(crate) active: u32,
+    pub(crate) held: u32,
+    pub(crate) left: u32,
+    pub(crate) merged: u32,
+    pub(crate) yours: u32,
     /// Others' PRs not yet settled, and of them those reviewed or on the way.
     others: u32,
     on_way: u32,
+    /// Members a refresh should be polling and isn't.
+    pub(crate) not_polled: u32,
 }
 
-fn counts(group: &Group) -> Counts {
+impl Counts {
+    /// Nothing left, drafted, running or held: all that remains is yours,
+    /// posted or settled, so the group could be closed.
+    pub(crate) fn nothing_for_you(&self) -> bool {
+        self.left == 0 && self.drafted == 0 && self.active == 0 && self.held == 0
+    }
+}
+
+/// One state of a group's members as the page's summary and the home strip
+/// show it, so the two can't differ in order or words.
+pub(crate) struct Segment {
+    /// Its `lb-<class>` colour.
+    pub(crate) class: &'static str,
+    pub(crate) word: &'static str,
+    /// The word in a line of counts.
+    pub(crate) short: &'static str,
+    pub(crate) count: fn(&Counts) -> u32,
+}
+
+pub(crate) const SEGMENTS: [Segment; 7] = [
+    Segment {
+        class: "posted",
+        word: "posted",
+        short: "posted",
+        count: |c| c.posted,
+    },
+    Segment {
+        class: "drafted",
+        word: "drafted",
+        short: "drafted",
+        count: |c| c.drafted,
+    },
+    Segment {
+        class: "active",
+        word: "running or queued",
+        short: "running/queued",
+        count: |c| c.active,
+    },
+    Segment {
+        class: "held",
+        word: "held",
+        short: "held",
+        count: |c| c.held,
+    },
+    Segment {
+        class: "left",
+        word: "left",
+        short: "left",
+        count: |c| c.left,
+    },
+    Segment {
+        class: "merged",
+        word: "merged",
+        short: "merged",
+        count: |c| c.merged,
+    },
+    Segment {
+        class: "yours",
+        word: "yours",
+        short: "yours",
+        count: |c| c.yours,
+    },
+];
+
+pub(crate) fn counts(group: &Group) -> Counts {
     let mut c = Counts {
         posted: 0,
         drafted: 0,
@@ -371,6 +440,7 @@ fn counts(group: &Group) -> Counts {
         yours: 0,
         others: 0,
         on_way: 0,
+        not_polled: 0,
     };
     for member in &group.members {
         let state = group.progress(member);
@@ -382,6 +452,9 @@ fn counts(group: &Group) -> Counts {
             Progress::Left => c.left += 1,
             Progress::Merged | Progress::Closed => c.merged += 1,
             Progress::Yours => c.yours += 1,
+        }
+        if group.not_polled(member) {
+            c.not_polled += 1;
         }
         if matches!(state, Progress::Yours | Progress::Merged | Progress::Closed) || member.archived
         {
@@ -404,19 +477,13 @@ fn counts(group: &Group) -> Counts {
 
 fn summary(group: &Group) -> Markup {
     let c = counts(group);
-    let segments = [
-        ("posted", "posted", c.posted),
-        ("drafted", "drafted", c.drafted),
-        ("active", "running or queued", c.active),
-        ("held", "held", c.held),
-        ("left", "left", c.left),
-        ("merged", "merged", c.merged),
-        ("yours", "yours", c.yours),
-    ];
     html! {
         div.lb-summary {
-            @for (class, word, n) in segments {
-                span.lb-seg.(format!("lb-{class}")).dim[n == 0] { b { (n) } " " (word) }
+            @for segment in &SEGMENTS {
+                @let n = (segment.count)(&c);
+                span.lb-seg.(format!("lb-{}", segment.class)).dim[n == 0] {
+                    b { (n) } " " (segment.word)
+                }
             }
             p.lb-sentence {
                 (c.on_way) " of " (c.others) " others' PRs reviewed or on the way"
@@ -1088,8 +1155,7 @@ pub async fn delete(State(app): State<Shared>, Path(id): Path<LabelId>) -> Resul
     Group::load(&app, id)?;
     app.store().delete_label(id).map_err(Error::internal)?;
     info!(group = id, "group deleted from the dashboard");
-    // The list of groups is the strip's, which comes later.
-    Ok(Redirect::to("/"))
+    Ok(Redirect::to("/labels"))
 }
 
 // A member.

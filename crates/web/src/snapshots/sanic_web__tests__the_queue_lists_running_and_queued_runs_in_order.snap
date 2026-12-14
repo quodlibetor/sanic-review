@@ -1,5 +1,6 @@
 ---
 source: crates/web/src/tests.rs
+assertion_line: 6413
 expression: "readable(&f, &page.body)"
 ---
 <!DOCTYPE html>
@@ -180,6 +181,12 @@ expression: "readable(&f, &page.body)"
 <kbd>Q</kbd>
 </th>
 <td>the run queue: what's running and what's next</td>
+</tr>
+<tr>
+<th>
+<kbd>l</kbd>
+</th>
+<td>on the index: the Groups strip; j/k move, Enter opens, Esc goes back</td>
 </tr>
 <tr>
 <th>

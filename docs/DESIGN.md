@@ -1678,6 +1678,41 @@ fonttools (run through `uv`, which only this task needs) to
     segments, search and dropdowns that wraps, as it did before the
     column.
   - The TUI has no filter.
+  - **Groups strip.** Above the tabs and lists, in the right-hand column
+    beside the filter on wide windows (above the tabs on narrow ones): a
+    section headed "Groups · 3 open", a legend of the segment colours, and
+    one line per open group, most recently created first. It lists every
+    open group and counts all their members, ignoring the filter and the
+    recency window, since it says how far a paste has got and not what the
+    lists show. A line has the name (a link to the group page; the full name
+    is its `title`, and CSS truncates a long one), a source line ("11 PRs ·
+    Wentan · pasted Dec 9", each part left out when absent), a segmented
+    bar, and the counts as words ("3 posted · 1 drafted · 2 running/queued ·
+    0 held · 3 left · 1 merged · 1 yours"; zeroes dimmed, left in the ink
+    colour, since it asks for you). The bar has one segment per state with
+    members, as wide as it is many; left is outlined and yours dashed, so it
+    reads without colour, and its `aria-label` spells out every count,
+    zeroes included. It is an SVG, since the CSP allows no inline `style`
+    to size a flex item, and everything in it is an integer. Counts, order
+    and words come from the group page's own code (`labels::counts` and
+    `SEGMENTS`), so the two can't differ. A group with members no refresh
+    polls shows "1 not polled", linking to the group page, so it can't stay
+    open unnoticed; one with nothing left, drafted, running, queued or held
+    shows "nothing left for you" and a Close link to the group's close card,
+    which says how many queued reviews closing drops. The line's More menu
+    has Open and Close group (the same card). The strip ends with "2
+    closed" linking to `/labels?closed=1`. It is always rendered inside a
+    `#groups` wrapper, empty and hidden while no group is open, which is
+    what an out-of-band refresh swaps: it is in `filter::REFRESHED`, so the
+    lists' refresh and the filter's submits replace it with them, keeping
+    the name or menu in use. It posts nothing and starts nothing; every
+    label name and source goes through the page's escaping alone.
+  - `/labels` lists the open groups, and `/labels?closed=1` the closed
+    ones, most recently closed first, with "closed: every PR settled" or
+    "closed by you", the date, and a Reopen form that posts to the group's
+    `/reopen` behind the token and origin checks. Any other `closed` value
+    is a 400. The group page's crumb "Groups" links to `/labels`, and so
+    does deleting a group.
 - **Top bar.** Every page's: home, where the page is, "manual reviews"
   while they're on, or "manual reviews: <profiles>" while only some
   profiles' own hold theirs (see Manual reviews), the queued, running and pending draft counts, and a
@@ -2707,7 +2742,9 @@ fonttools (run through `uv`, which only this task needs) to
   files changed between unified and split, `a` opens the selected draft's
   Revise box, and
   on the index `v` and `d` open the selected row's reviewers and lead
-  popovers, which `Esc` closes. On a group page `j`/`k`/`g`/`G`/`Enter`
+  popovers, which `Esc` closes, and `l` focuses the first Groups strip name
+  (saying so when no group is open), where `j`/`k` move among the names,
+  `Enter` opens one and `Esc` goes back to the lists. On a group page `j`/`k`/`g`/`G`/`Enter`
   move and open as on the index, `r`, `x`, `v` and `d` act on the selected
   row, `R` opens the Review all left card, which always asks first (the
   help says so), and `q` goes back to the index.

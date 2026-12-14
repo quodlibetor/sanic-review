@@ -539,10 +539,37 @@
       e.preventDefault();
       return;
     }
+    // On a Groups strip name, j/k walk the names and Esc goes back to the
+    // lists; Enter follows the link as it is.
+    const stripName = e.target.closest && e.target.closest("#groups .lb-name");
+    if (page === "index" && stripName) {
+      const names = Array.from(document.querySelectorAll("#groups .lb-name"));
+      const at = names.indexOf(stripName);
+      const step = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }[e.key];
+      if (step !== undefined) {
+        names[Math.max(0, Math.min(at + step, names.length - 1))].focus();
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "Escape") {
+        stripName.blur();
+        draw(true);
+        e.preventDefault();
+        return;
+      }
+    }
     switch (e.key) {
       case "?":
         help.hidden = false;
         break;
+      case "l": {
+        // The index's Groups strip.
+        if (page !== "index") return;
+        const first = document.querySelector("#groups .lb-name");
+        if (first) first.focus();
+        else say("no open groups");
+        break;
+      }
       case "Escape": {
         // A result card's way back.
         const back = document.querySelector("main .cf #cancel");
@@ -1623,6 +1650,9 @@
   // focus back before the groups unfold, and K or J needs the same button
   // under the cursor to walk a run without chasing it.
   let refocus = null;
+  // The Groups strip line in use as it swaps: its label, and whether the
+  // name has focus or the menu is open.
+  let inStrip = null;
   document.body.addEventListener("htmx:beforeSwap", function (e) {
     const active = document.activeElement;
     reopen = popover(active) ? active.getAttribute("aria-describedby") : null;
@@ -1630,6 +1660,15 @@
     const keep =
       active && active.id && (active.closest("#filter") || queue?.contains(active));
     refocus = keep ? active.id : null;
+    // The strip is replaced with the lists: keep the name or menu in use.
+    const stripActive = active && active.closest && active.closest("#groups .lb-line");
+    inStrip = stripActive
+      ? {
+          label: stripActive.dataset.label,
+          name: active.matches(".lb-name"),
+          menu: Boolean(stripActive.querySelector("details.more[open]")),
+        }
+      : null;
     // Leave a reorder alone: the poll would swap the list out from under
     // the buttons. The next tick is seconds away and brings fresher HTML.
     const poll = queue && e.detail.target === queue && e.detail.elt === queue;
@@ -1678,6 +1717,14 @@
     if (was && was.closest("#facets") && !was.getClientRects().length) was = document.getElementById("fq");
     if (was && was !== document.activeElement) was.focus({ preventScroll: true });
     refocus = null;
+    if (inStrip) {
+      const line = document.querySelector('#groups .lb-line[data-label="' + inStrip.label + '"]');
+      const menu = line && line.querySelector("details.more");
+      if (menu && inStrip.menu) menu.open = true;
+      const name = line && line.querySelector(".lb-name");
+      if (name && inStrip.name) name.focus({ preventScroll: true });
+      inStrip = null;
+    }
     localTimes(e.detail.target.isConnected ? e.detail.target : document);
     const pop = reopen && document.getElementById(reopen);
     if (pop && pop.parentElement) pop.parentElement.focus({ preventScroll: true });

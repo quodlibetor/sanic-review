@@ -29,7 +29,7 @@ use crate::{
     App, Error, Shared,
     cells::{self, LeadPop, ReviewedBy, dot_since, plural},
     filter::{self, IndexQuery, RowValues, Side, count},
-    hold, output,
+    groups, hold, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref},
     pr_href,
     status::{Shape, Tag, Tone},
@@ -344,7 +344,9 @@ pub async fn index(
             .map(|v| v.pending)
             .sum()
     });
+    let groups = groups::strip(&app)?;
     let content = html! {
+        (groups)
         (tabs(&listed, &query))
         (filter::toolbar(&query, &values, &app.me, &window_chip(&app, &query)))
         (lists(&app, &overview, &listed, &query))
@@ -911,7 +913,7 @@ fn lists(app: &App, overview: &Overview, listed: &Listed, query: &IndexQuery) ->
                 (keycap("Tab")) " other tab · " (keycap("Enter")) " open · "
                 (keycap("r")) (keycap("x")) (keycap("i")) (keycap("c"))
                 " act on the selected row · " (keycap("v")) " reviewers · "
-                (keycap("d")) " details · " (keycap("X")) " archived · "
+                (keycap("d")) " details · " (keycap("l")) " groups · " (keycap("X")) " archived · "
                 (keycap("?")) " all keys"
             }
         }
