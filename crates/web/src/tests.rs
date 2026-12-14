@@ -3940,6 +3940,23 @@ async fn the_dialog_finds_its_popup_by_class() {
     assert!(page.contains(r#"<div class="overlay" id="dialog" hidden><div class="popup dialog""#));
 }
 
+/// A refresh marks the selected row as its markup swaps in, not once it
+/// settles a frame or more later, so the selection doesn't blink.
+#[tokio::test]
+async fn a_refresh_marks_the_selection_before_the_rows_paint() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let after_swap = r#"document.body.addEventListener("htmx:afterSwap", function (e) {
+    openSections();"#;
+    let start = script
+        .find(after_swap)
+        .expect("the lists' afterSwap handler");
+    let handler = &script[start..];
+    let handler = &handler[..handler.find("\n  });").expect("its end")];
+    assert!(handler.contains("keepNearest(before)"), "{handler}");
+    assert!(handler.contains("draw(false)"), "{handler}");
+}
+
 /// A confirm or result page's card, as the dashboard's dialog lifts it.
 fn card_of(html: &str) -> &str {
     let start = html.find(r#"<div class="cf"#).unwrap();

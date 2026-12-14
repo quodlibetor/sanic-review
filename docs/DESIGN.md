@@ -1609,7 +1609,8 @@ fonttools (run through `uv`, which only this task needs) to
   title and dim line leaves the space under them, not between them.
   It rereads the lists, and the counts in the top bar, every few seconds;
   selection follows the PR, so a refresh that reorders rows keeps it, as
-  does a popover opened by key. When the PR leaves the list, the
+  does a popover opened by key. The swapped-in rows are marked before the
+  browser paints them, so the selection never blinks. When the PR leaves the list, the
   selection passes to the next row left in it, else the one before, else
   its first. PR state is the TUI's: urgent words
   highlighted, approved and mergeable ones green, the rest muted. The PR

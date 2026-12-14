@@ -1903,12 +1903,16 @@
     refocus = null;
     // One shown by hover came back unpinned, so the row would clip it.
     document.querySelectorAll(".rb:hover, .pp:hover").forEach(place);
-  });
-  // The index rereads its lists every few seconds; keep the selection.
-  // A PR page's draft card comes back alone, so its tally is recounted.
-  document.body.addEventListener("htmx:afterSettle", function () {
+    // The lists reread every few seconds; mark the selection now, before
+    // the browser paints the new rows, or it blinks out until they settle.
     if (before) keepNearest(before);
     before = null;
+    draw(false);
+  });
+  // Settling hands a row with an id its served class back, without the
+  // selection, so mark it again; this runs before the next paint too.
+  // A PR page's draft card comes back alone, so its tally is recounted.
+  document.body.addEventListener("htmx:afterSettle", function () {
     draw(false);
     retally();
   });
