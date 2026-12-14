@@ -1,0 +1,264 @@
+---
+source: crates/web/src/tests.rs
+expression: "readable(&f, &shown)"
+---
+<div class="lgroup" id="label-<newer>">
+<div class="ib grow" data-row data-key="group:<newer>" data-href="/labels/<newer>" data-group="<newer>" data-paste="/intake?group=<newer>" data-review-left="/labels/<newer>/review-left">
+<button class="gfold" type="button" aria-expanded="true" aria-label="PRs of Newer">
+</button>
+<span class="t">
+<a href="/labels/<newer>" title="Newer">Newer</a>
+</span>
+<span class="m">2 PRs · pasted <date>
+</span>
+<span class="gbar">
+<div class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 2 left, 0 merged, 0 yours">
+<svg viewBox="0 0 2 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-left" x="0" y="0" width="2" height="1">
+</rect>
+</svg>
+</div>
+</span>
+<span class="a">
+<button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
+</span>
+</button>
+<a class="linkbtn" href="/labels/<newer>/review-left" data-dialog>Review all left 2<span class="rk"> <span class="k">R</span>
+</span>
+</a>
+<a class="linkbtn" href="/intake?group=<newer>" data-dialog>Paste into group<span class="rk"> <span class="k">b</span>
+</span>
+</a>
+<details class="more">
+<summary class="linkbtn">More</summary>
+<div class="menu">
+<a class="linkbtn" href="/labels/<newer>/rename" data-dialog>Rename</a>
+<a class="linkbtn" href="/labels/<newer>/ungroup" data-dialog>Ungroup</a>
+<a class="linkbtn" href="/labels/<newer>/delete" data-dialog>Delete</a>
+</div>
+</details>
+</span>
+<pre class="slack-plain" hidden>Newer: 2 left
+org/repo
+:hourglass: New one https://github.com/org/repo/pull/52
+
+:hourglass: Another https://github.com/org/repo/pull/53
+</pre>
+<pre class="slack-html" hidden>&lt;p&gt;&lt;b&gt;Newer&lt;/b&gt;: 2 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/52&quot;&gt;New one&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/53&quot;&gt;Another&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+</div>
+<div class="lmembers">
+<div class="ib" data-row data-key="org/repo#52" data-href="/pr/org/repo/52" data-review-now="/pr/org/repo/52/review-now" data-ignore="/pr/org/repo/52/ignore">
+<span class="n">
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#52">
+<span class="stag t-quiet s-ring">Waiting</span>
+<span class="pop" role="tooltip" id="lead-org/repo#52">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>none yet</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/52" title="New one">New one</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/52" title="https://github.com/org/repo/pull/52">org/repo#52 ↗</a> · alice</span>
+<span class="a">
+<a class="linkbtn" href="/pr/org/repo/52/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
+</a>
+<a class="linkbtn" href="/pr/org/repo/52/ignore">ignore by title<span class="rk"> <span class="k">i</span>
+</span>
+</a>
+<form class="archive" method="post" action="/pr/org/repo/52/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="index">
+<input type="hidden" name="back" value="/">
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
+</button>
+</form>
+<form class="gremove" method="post" action="/pr/org/repo/52/groups/2/remove" data-in-place data-group-name="Newer">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<button class="linkbtn" type="submit" aria-label="Remove from Newer" title="Remove from Newer">remove from <span class="gname">Newer</span>
+</button>
+</form>
+<form class="gadd" method="post" action="/pr/org/repo/52/groups" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<button class="linkbtn gadd-go" type="submit">add</button>
+</form>
+</span>
+</div>
+<div class="ib" data-row data-key="org/repo#53" data-href="/pr/org/repo/53" data-review-now="/pr/org/repo/53/review-now" data-ignore="/pr/org/repo/53/ignore">
+<span class="n">
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#53">
+<span class="stag t-quiet s-ring">Waiting</span>
+<span class="pop" role="tooltip" id="lead-org/repo#53">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>none yet</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/53" title="Another">Another</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/53" title="https://github.com/org/repo/pull/53">org/repo#53 ↗</a> · alice</span>
+<span class="a">
+<a class="linkbtn" href="/pr/org/repo/53/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
+</a>
+<a class="linkbtn" href="/pr/org/repo/53/ignore">ignore by title<span class="rk"> <span class="k">i</span>
+</span>
+</a>
+<form class="archive" method="post" action="/pr/org/repo/53/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="index">
+<input type="hidden" name="back" value="/">
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
+</button>
+</form>
+<form class="gremove" method="post" action="/pr/org/repo/53/groups/2/remove" data-in-place data-group-name="Newer">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<button class="linkbtn" type="submit" aria-label="Remove from Newer" title="Remove from Newer">remove from <span class="gname">Newer</span>
+</button>
+</form>
+<form class="gadd" method="post" action="/pr/org/repo/53/groups" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<button class="linkbtn gadd-go" type="submit">add</button>
+</form>
+</span>
+</div>
+</div>
+</div>
+<div class="lgroup" id="label-<older>">
+<div class="ib grow" data-row data-key="group:<older>" data-href="/labels/<older>" data-group="<older>" data-paste="/intake?group=<older>" data-review-left="/labels/<older>/review-left">
+<button class="gfold" type="button" aria-expanded="true" aria-label="PRs of Older">
+</button>
+<span class="t">
+<a href="/labels/<older>" title="Older">Older</a>
+</span>
+<span class="m">1 PR · Quinn · pasted <date>
+</span>
+<span class="gbar">
+<div class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 1 left, 0 merged, 0 yours">
+<svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-left" x="0" y="0" width="1" height="1">
+</rect>
+</svg>
+</div>
+</span>
+<span class="a">
+<button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
+</span>
+</button>
+<a class="linkbtn" href="/labels/<older>/review-left" data-dialog>Review all left 1<span class="rk"> <span class="k">R</span>
+</span>
+</a>
+<a class="linkbtn" href="/intake?group=<older>" data-dialog>Paste into group<span class="rk"> <span class="k">b</span>
+</span>
+</a>
+<details class="more">
+<summary class="linkbtn">More</summary>
+<div class="menu">
+<a class="linkbtn" href="/labels/<older>/rename" data-dialog>Rename</a>
+<a class="linkbtn" href="/labels/<older>/ungroup" data-dialog>Ungroup</a>
+<a class="linkbtn" href="/labels/<older>/delete" data-dialog>Delete</a>
+</div>
+</details>
+</span>
+<pre class="slack-plain" hidden>Older: 1 left
+org/repo
+:hourglass: Old one https://github.com/org/repo/pull/51
+</pre>
+<pre class="slack-html" hidden>&lt;p&gt;&lt;b&gt;Older&lt;/b&gt;: 1 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/51&quot;&gt;Old one&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+</div>
+<div class="lmembers">
+<div class="ib" data-row data-key="org/repo#51" data-href="/pr/org/repo/51" data-review-now="/pr/org/repo/51/review-now" data-ignore="/pr/org/repo/51/ignore">
+<span class="n">
+</span>
+<span class="x">
+<span class="pp" tabindex="0" aria-describedby="lead-org/repo#51">
+<span class="stag t-quiet s-ring">Waiting</span>
+<span class="pop" role="tooltip" id="lead-org/repo#51">
+<table>
+<tr>
+<td class="when">review run</td>
+<td>none yet</td>
+</tr>
+</table>
+</span>
+</span>
+</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
+</span>
+<span class="t">
+<a href="/pr/org/repo/51" title="Old one">Old one</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/51" title="https://github.com/org/repo/pull/51">org/repo#51 ↗</a> · alice</span>
+<span class="a">
+<a class="linkbtn" href="/pr/org/repo/51/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
+</a>
+<a class="linkbtn" href="/pr/org/repo/51/ignore">ignore by title<span class="rk"> <span class="k">i</span>
+</span>
+</a>
+<form class="archive" method="post" action="/pr/org/repo/51/archive" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="archived" value="true">
+<input type="hidden" name="next" value="index">
+<input type="hidden" name="back" value="/">
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
+</button>
+</form>
+<form class="gremove" method="post" action="/pr/org/repo/51/groups/1/remove" data-in-place data-group-name="Older">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<button class="linkbtn" type="submit" aria-label="Remove from Older" title="Remove from Older">remove from <span class="gname">Older</span>
+</button>
+</form>
+<form class="gadd" method="post" action="/pr/org/repo/51/groups" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<button class="linkbtn gadd-go" type="submit">add</button>
+</form>
+</span>
+</div>
+</div>
+</div>

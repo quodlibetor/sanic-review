@@ -37,16 +37,38 @@
     return drafts ? [drafts] : [];
   }
 
-  // The rows you can move to: a folded group's are skipped (j/k open one
-  // to move into it; see moveBy).
+  // The rows you can move to: a folded section's are skipped (j/k open one
+  // to move into it; see moveBy), and so are a folded group's members,
+  // whose group row stays.
   function rows(list) {
     const rowsOf = page === "index" || page === "queue" || page === "label" ? "[data-row]" : ".draft";
     const all = list.querySelectorAll(rowsOf);
     return Array.from(all).filter(function (row) {
       // The other tab's rows are hidden, but still its list to come back to.
-      if (page === "index") return !row.closest("details:not([open])");
+      if (page === "index") return !row.closest("details:not([open]), .lgroup.folded > .lmembers");
       return row.offsetParent !== null;
     });
+  }
+
+  // A tab's group of PRs folds by its class, its row staying; a status
+  // section is a <details>.
+  function isOpen(group) {
+    return group.matches("details") ? group.open : !group.classList.contains("folded");
+  }
+  function setOpen(group, open) {
+    if (group.matches("details")) {
+      group.open = open;
+      return;
+    }
+    group.classList.toggle("folded", !open);
+    const button = group.querySelector(".gfold");
+    if (button) button.setAttribute("aria-expanded", String(open));
+  }
+
+  // The selected group row on the index, or null.
+  function groupRow() {
+    const row = page === "index" && currentRow();
+    return row && row.matches("[data-group]") ? row : null;
   }
 
   function idOf(row) {
@@ -275,9 +297,17 @@
     // No storage, no notice.
   }
 
+  // On the index, an element of a group's row (its actions included), whose
+  // actions land with a push, so Back comes back to the index.
+  function fromGroupRow(el) {
+    return page === "index" && Boolean(el && el.closest && el.closest("[data-group]"));
+  }
+
   // `settled`: a key onKey has checked, or a click after the page settled.
-  // An unsettled click opens the card instead of acting.
-  function openDialog(href, settled) {
+  // An unsettled click opens the card instead of acting. `row`: the group
+  // row it was started from, if any; its card is marked so its answer
+  // lands with a push.
+  function openDialog(href, settled, row) {
     if (acting) {
       say("Still working on the last one…");
       return;
@@ -296,6 +326,7 @@
           go(href);
           return;
         }
+        if (fromGroupRow(row)) card.dataset.fromRow = "";
         // Acts only on a card fetched here, and only if the page wasn't
         // refocused meanwhile.
         const form = card.querySelector("form#confirm");
@@ -382,6 +413,8 @@
 
   // Back to this page reloads it, keeping your place; a replace would only
   // scroll. `Response.url` drops the redirect's #draft-N, so it's the form's.
+  // An action started from a group's row on the index pushes where it lands
+  // instead, so Back comes back to the index.
   function follow(url, form) {
     const to = new URL(url);
     const here = window.location;
@@ -394,7 +427,8 @@
     }
     const article = to.pathname === here.pathname && form.closest("article[id]");
     if (article) to.hash = article.id;
-    here.replace(to.href);
+    if (fromGroupRow(form) || form.closest(".cf[data-from-row]")) here.assign(to.href);
+    else here.replace(to.href);
   }
 
   // An error page's title and why, for a notice.
@@ -671,35 +705,29 @@
       e.preventDefault();
       return;
     }
-    // On a Groups strip name, j/k walk the names and Esc goes back to the
-    // lists; Enter follows the link as it is.
-    const stripName = e.target.closest && e.target.closest("#groups .lb-name");
-    if (page === "index" && stripName) {
-      const names = Array.from(document.querySelectorAll("#groups .lb-name"));
-      const at = names.indexOf(stripName);
-      const step = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }[e.key];
-      if (step !== undefined) {
-        names[Math.max(0, Math.min(at + step, names.length - 1))].focus();
-        e.preventDefault();
-        return;
-      }
-      if (e.key === "Escape") {
-        stripName.blur();
-        draw(true);
-        e.preventDefault();
-        return;
-      }
-    }
     switch (e.key) {
       case "?":
         openHelp();
         break;
-      case "l": {
-        // The index's Groups strip.
+      case "h":
+      case "l":
+      case "ArrowLeft":
+      case "ArrowRight": {
+        // Fold or unfold the selected group of PRs; from one of its PRs,
+        // folding selects the group's row.
         if (page !== "index") return;
-        const first = document.querySelector("#groups .lb-name");
-        if (first) first.focus();
-        else say("no open groups");
+        const row = currentRow();
+        const group = row && row.closest(".lgroup");
+        const open = e.key === "l" || e.key === "ArrowRight";
+        if (!group || (open && !row.matches("[data-group]"))) {
+          if (e.key === "h" || e.key === "l") say("h and l fold and unfold the selected group");
+          else return;
+          break;
+        }
+        if (!open) selected[focus] = idOf(group.querySelector("[data-group]"));
+        setOpen(group, open);
+        recordGroup(group, open);
+        draw(true);
         break;
       }
       case "Escape": {
@@ -753,14 +781,17 @@
       case "z": {
         if (page !== "index") return;
         const row = currentRow();
-        const group = row ? row.closest("details.grp[id]") : lastFolded && document.getElementById(lastFolded);
-        if (!group || !group.matches("details.grp[id]") || (!row && group.open)) {
+        const group = row ? row.closest("details.grp[id], .lgroup") : lastFolded && document.getElementById(lastFolded);
+        if (!group || !group.matches("details.grp[id], .lgroup") || (!row && isOpen(group))) {
           say("Select a row first; z folds its group");
           break;
         }
-        group.open = !group.open;
-        recordGroup(group, group.open);
-        if (!group.open) lastFolded = group.id;
+        const open = !isOpen(group);
+        // Folding a group of PRs from one of them keeps its row selected.
+        if (!open && group.matches(".lgroup")) selected[focus] = idOf(group.querySelector("[data-group]"));
+        setOpen(group, open);
+        recordGroup(group, open);
+        if (!open) lastFolded = group.id;
         draw(true);
         break;
       }
@@ -851,35 +882,54 @@
         break;
       }
       case "R": {
-        // Review all left, on a group's page; the card always asks.
-        const left = page === "label" && document.querySelector("#lb-left a[data-review-left]");
-        if (!left) {
-          if (page === "label") say("R reviews all the PRs left in the group, when there are some");
+        // Review all left, on a group's page or its row; the card always
+        // asks, and leaves out a PR whose changes reach `.claude`.
+        const row = groupRow();
+        const href =
+          page === "label"
+            ? (document.querySelector("#lb-left a[data-review-left]") || { dataset: {} }).dataset.reviewLeft
+            : row && row.dataset.reviewLeft;
+        if (!href) {
+          if (page === "label" || row) say("R reviews all the PRs left in the group, when there are some");
           return;
         }
-        openDialog(left.dataset.reviewLeft, false);
+        openDialog(href, false, row);
         break;
       }
-      case "C":
-        // Copy for Slack, on a group's page.
-        if (page !== "label") return;
-        copyForSlack();
+      case "C": {
+        // Copy for Slack, on a group's page or its row.
+        const row = groupRow();
+        if (page !== "label" && !row) return;
+        copyForSlack(row);
         break;
+      }
       case "S":
         if (page !== "queue") return;
         openDialog("/queue/clear-stale", true);
         break;
       case "X": {
+        // On a row of a group of your PRs, Clear merged & closed; elsewhere
+        // it shows or hides archived PRs.
+        const row = groupRow();
+        if (row && "mine" in row.dataset) {
+          const clear = row.querySelector(".gclear");
+          if (clear) clear.form.requestSubmit();
+          else say("X clears the group's merged and closed PRs, when it has some");
+          break;
+        }
         const panes = document.getElementById("panes");
         if (!panes) return;
         go(panes.dataset.archivedHref);
         break;
       }
-      case "b":
-        // Paste a batch, from the top bar's button.
+      case "b": {
+        // Paste a batch, from the top bar's button; on a group's row, into
+        // that group.
         if (!document.getElementById("paste-batch")) return;
-        openDialog("/intake", true);
+        const row = groupRow();
+        openDialog(row ? row.dataset.paste : "/intake", true, row);
         break;
+      }
       case "/": {
         // The top bar's Review any PR box; the preventDefault below keeps
         // the slash out of it, and Firefox's quick find shut.
@@ -1194,7 +1244,7 @@
     const link = e.target.closest("a[data-dialog]");
     if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    openDialog(link.href, Date.now() - shown >= SETTLE_MS);
+    openDialog(link.href, Date.now() - shown >= SETTLE_MS, link);
   });
   if (dialog) {
     dialog.addEventListener("submit", sendFromDialog);
@@ -1484,8 +1534,8 @@
     if (!isRowBox(input)) return input.value.trim().toLowerCase() === name.trim().toLowerCase();
     const row = input.closest("[data-row]");
     const key = name.trim().toLowerCase();
-    return Array.from(row ? row.querySelectorAll(".gchip > a") : []).some(function (a) {
-      return a.textContent.trim().toLowerCase() === key;
+    return Array.from(row ? row.querySelectorAll("form.gremove[data-group-name]") : []).some(function (form) {
+      return form.dataset.groupName.trim().toLowerCase() === key;
     });
   }
 
@@ -1663,7 +1713,7 @@
   });
 
   // What in a row is its own target, so a click there isn't the row's.
-  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .a, .gl";
+  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .a";
   // Clicking a row, not one of its own targets, selects it; on the index it
   // also opens the PR, as its title does, and a middle click or one with
   // Ctrl, Cmd or Shift opens it in a new tab. Dragging to select text opens
@@ -1716,17 +1766,24 @@
   });
   // Copy for Slack: the server's plain and HTML text onto the clipboard, as
   // text read from the page and never inserted into it as markup.
-  document.querySelectorAll("[data-slack-copy]").forEach(function (b) {
-    b.hidden = false;
+  function showSlackCopy(root) {
+    root.querySelectorAll("[data-slack-copy]").forEach(function (b) {
+      b.hidden = false;
+    });
+  }
+  showSlackCopy(document);
+  document.body.addEventListener("htmx:afterSwap", function () {
+    showSlackCopy(document);
   });
   function slackSaid(text) {
     const status = document.getElementById("slack-said");
     if (status) status.textContent = text;
     say(text);
   }
-  function copyForSlack() {
-    const plain = document.getElementById("slack-plain");
-    const html = document.getElementById("slack-html");
+  // The group page's text, or with `row` an index group row's.
+  function copyForSlack(row) {
+    const plain = row ? row.querySelector(".slack-plain") : document.getElementById("slack-plain");
+    const html = row ? row.querySelector(".slack-html") : document.getElementById("slack-html");
     if (!plain || !html || !navigator.clipboard) {
       slackSaid("Copy failed");
       return;
@@ -1757,7 +1814,8 @@
     );
   }
   document.addEventListener("click", function (e) {
-    if (e.target.closest("button[data-slack-copy]")) copyForSlack();
+    const button = e.target.closest("button[data-slack-copy]");
+    if (button) copyForSlack(button.closest("[data-group]"));
   });
   // Coming back to a page after confirming in its dialog finds it closed,
   // not showing a spent card.
@@ -1919,9 +1977,15 @@
   // focus back before the groups unfold, and K or J needs the same button
   // under the cursor to walk a run without chasing it.
   let refocus = null;
-  // The Groups strip line in use as it swaps: its label, and whether the
-  // name has focus or the menu is open.
-  let inStrip = null;
+  // The More menu of a group's actions open as the lists swap: where it
+  // is, as a selector, and whether the focus is in it.
+  let moreOpen = null;
+  let moreFocused = false;
+  // A group's More menu, among its actions, and where it is.
+  const GROUP_MORE = "[data-group] > .a > details.more";
+  function moreOf(menu) {
+    return '[data-group="' + menu.closest("[data-group]").dataset.group + '"]';
+  }
   document.body.addEventListener("htmx:beforeSwap", function (e) {
     const active = document.activeElement;
     reopen = popover(active) ? active.getAttribute("aria-describedby") : null;
@@ -1929,15 +1993,11 @@
     const keep =
       active && active.id && (active.closest("#filter") || queue?.contains(active));
     refocus = keep ? active.id : null;
-    // The strip is replaced with the lists: keep the name or menu in use.
-    const stripActive = active && active.closest && active.closest("#groups .lb-line");
-    inStrip = stripActive
-      ? {
-          label: stripActive.dataset.label,
-          name: active.matches(".lb-name"),
-          menu: Boolean(stripActive.querySelector("details.more[open]")),
-        }
-      : null;
+    // A group's More menu, open as the lists swap, opens again, however
+    // it was opened.
+    const menu = document.querySelector(GROUP_MORE + "[open]");
+    moreOpen = menu ? moreOf(menu) : null;
+    moreFocused = Boolean(menu && menu.contains(active));
     // Leave a reorder alone: the poll would swap the list out from under
     // the buttons. The next tick is seconds away and brings fresher HTML.
     const poll = queue && e.detail.target === queue && e.detail.elt === queue;
@@ -2002,13 +2062,13 @@
     if (was && was.closest("#facets") && !was.getClientRects().length) was = document.getElementById("fq");
     if (was && was !== document.activeElement) was.focus({ preventScroll: true });
     refocus = null;
-    if (inStrip) {
-      const line = document.querySelector('#groups .lb-line[data-label="' + inStrip.label + '"]');
-      const menu = line && line.querySelector("details.more");
-      if (menu && inStrip.menu) menu.open = true;
-      const name = line && line.querySelector(".lb-name");
-      if (name && inStrip.name) name.focus({ preventScroll: true });
-      inStrip = null;
+    if (moreOpen) {
+      const menu = document.querySelector(moreOpen + " details.more");
+      if (menu) {
+        menu.open = true;
+        if (moreFocused) menu.querySelector("summary").focus({ preventScroll: true });
+      }
+      moreOpen = null;
     }
     localTimes(e.detail.target.isConnected ? e.detail.target : document);
     const pop = reopen && document.getElementById(reopen);
@@ -2027,8 +2087,11 @@
   });
   // Settling hands a row with an id its served class back, without the
   // selection, so mark it again; this runs before the next paint too.
+  // A group (`.lgroup`, with an id) likewise comes back unfolded, so its
+  // fold is put back.
   // A PR page's draft card comes back alone, so its tally is recounted.
   document.body.addEventListener("htmx:afterSettle", function () {
+    applyGroups();
     draw(false);
     retally();
   });
@@ -2080,10 +2143,10 @@
     remember(GROUPS_KEY, JSON.stringify(groupState));
   }
   function applyGroups() {
-    document.querySelectorAll("details.grp[id]").forEach(function (group) {
-      if (typeof groupState[group.id] === "boolean") group.open = groupState[group.id];
+    document.querySelectorAll("details.grp[id], .lgroup[id]").forEach(function (group) {
+      if (typeof groupState[group.id] === "boolean") setOpen(group, groupState[group.id]);
       // The refresh swaps a group motion opened in folded; the selection is still in it.
-      if (peeked.has(group.id)) group.open = true;
+      if (peeked.has(group.id)) setOpen(group, true);
     });
   }
   if (page === "index") {
@@ -2091,6 +2154,16 @@
     // script's own opening and closing don't count.
     document.addEventListener("click", function (e) {
       if (e.defaultPrevented) return;
+      // A group row's fold button.
+      const fold = e.target.closest && e.target.closest(".lgroup .gfold");
+      if (fold) {
+        const group = fold.closest(".lgroup");
+        const open = !isOpen(group);
+        setOpen(group, open);
+        recordGroup(group, open);
+        draw(false);
+        return;
+      }
       const heading = e.target.closest && e.target.closest("details.grp[id] > summary");
       if (!heading) return;
       // The click lands before the toggle, so the group's state is still the old one.

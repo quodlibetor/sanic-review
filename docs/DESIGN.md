@@ -1536,6 +1536,10 @@ dark values, and every text colour reaches 4.5:1 on every surface it sits
 on, in both themes. The top bar is dark in both, from its own `--top-*`
 tokens. A selected row is an accent tint with a 1px tint border, never a bar
 down one side, and keyboard focus is a 2px accent outline with a 2px offset.
+A selection inside an index group also tints the group's box, less, and
+lifts its title bar with `--lift`, a small shadow set per theme (darker in
+the dark one, where a light shadow wouldn't show); hover does the same in
+grey, and both at once mix the two (see Group rows).
 
 The few colour emoji the dashboard's own markup uses come from
 an embedded subset of Mozilla's Twemoji COLR font, so they look the same on
@@ -1769,9 +1773,10 @@ fonttools (run through `uv`, which only this task needs) to
   page's header shows it too, for an open PR whether or not either list
   has it, and leaves out `—`.
 
-  **Groups on rows.** Under the PR's dim line, a row of either list has
-  a chip for the open group (label) it's in, if any, linking to the group
-  page, with a × (`Remove from <group>`). Its actions
+  **Groups on rows.** A row of either list in an open group (label) has,
+  among its actions shown on hover and selection, "remove from <group>"
+  after archive (its label `Remove from <group>`, a long name cut short);
+  there's no chip, since the row sits under its group's row. Its actions
   end with "+ group", a box for a group's name, as pr-roundup's tag field
   is. With the script it's the Paste a batch label picker, the same code:
   focus lists the open groups of the row's kind (see Group kinds) it
@@ -1806,11 +1811,11 @@ fonttools (run through `uv`, which only this task needs) to
       queued. An open group of that name is reused, any other name
       creates one, members in another group of yours move, and the
       members are pinned under the cap of groups of your PRs.
-  - **×** posts to `/pr/<owner>/<name>/<number>/groups/<id>/remove`, which
+  - **Remove from** posts to `/pr/<owner>/<name>/<number>/groups/<id>/remove`, which
     takes that one PR out, as the group page's Remove from group does,
     stack siblings staying.
   - Both land back on the index as it was filtered, with a note above the
-    Groups strip that says what happened, in the words a paste's result
+    tabs that says what happened, in the words a paste's result
     uses ("Added org/repo#5 and its stack (org/repo#4) to sanic-speed and
     queued 2 reviews (2 held: manual reviews)."; for your own PR, without
     the reviews, and saying when the group is new), including how many
@@ -1983,42 +1988,83 @@ fonttools (run through `uv`, which only this task needs) to
     segments, search and dropdowns that wraps, as it did before the
     column.
   - The TUI has no filter.
-  - **Groups strip.** Above the tabs and lists, in the right-hand column
-    beside the filter on wide windows (above the tabs on narrow ones): a
-    section headed "Groups · 3 open", a legend of the segment colours, and
-    one line per open group, most recently created first. It lists every
-    open group and counts all their members, ignoring the filter and the
-    recency window, since it says how far a paste has got and not what the
-    lists show. A line has the name (a link to the group page; the full name
-    is its `title`, and CSS truncates a long one), a source line ("11 PRs ·
-    Quinn · pasted Dec 9", each part left out when absent), a segmented
-    bar, and the counts as words ("3 posted · 1 drafted · 2 running/queued ·
-    0 held · 3 left · 1 merged · 1 yours"; zeroes dimmed, left in the ink
-    colour, since it asks for you). The bar has one segment per state with
-    members, as wide as it is many; left is outlined and yours dashed, so it
-    reads without colour, and its `aria-label` spells out every count,
-    zeroes included. It is an SVG, since the CSP allows no inline `style`
-    to size a flex item, and everything in it is an integer. Counts, order
-    and words come from the group page's own code (`labels::counts` and
-    `SEGMENTS`), so the two can't differ. A group with members no refresh
-    polls shows "1 not polled", linking to the group page, so it can't stay
-    open unnoticed; one with nothing left, drafted, running, queued or held
-    shows "nothing left for you" and an Ungroup link to the group's
-    Ungroup card, which says how many queued reviews ungrouping drops. The
-    line's More menu has Open and Ungroup (the same card). The strip ends
-    with "2 past" linking to `/labels?closed=1`. It is always rendered inside a
-    `#groups` wrapper, empty and hidden while no group is open, which is
-    what an out-of-band refresh swaps: it is in `filter::REFRESHED`, so the
-    lists' refresh and the filter's submits replace it with them, keeping
-    the name or menu in use. It posts nothing and starts nothing; every
-    label name and source goes through the page's escaping alone.
-    A group of your PRs (see Group kinds) is marked "mine" beside its
-    name, and its bar and words count its PRs by their reviewers'
-    decision instead (`labels::MINE_SEGMENTS`: waiting, changes
-    requested, approved, draft, merged/closed, coloured as the review
-    states that read alike); it never says "nothing left for you", since
-    it never closes by itself. With both kinds open, the head has both
-    legends, that of your PRs marked "your PRs".
+  - **Group rows.** The open groups are rows of the tabs: review groups
+    in Reviews you owe, groups of your PRs in Your PRs, most recently
+    created first, above the status sections. Each group is a group row with the rows of its members
+    the tab lists under it, indented, in the group page's order (repos in
+    paste order, stacks top first, then loose PRs); those PRs show only
+    there, not in a status section too, and the PRs in no group of the
+    tab's kind follow in the status sections as before. A PR of yours in a
+    review group stays in Your PRs, ungrouped there, with "remove from"
+    its group among its actions. A
+    group is one outlined box with rounded corners: its row is the title
+    bar, its members sit under it, indented, and the outline closes round
+    the bottom (round the row alone when folded). The box answers hover
+    and selection of its row or any member, each state its own look:
+    - hovered, nothing in it selected: a light grey tint (`--raise`) over
+      the box, and the title bar the full grey, raised a little
+      (`--lift`), as a hovered row is grey where a selected one is accent;
+    - its row or a member selected, not hovered: the same in the accent,
+      a light `--select` tint and the title bar the full `--select`;
+    - selected and hovered: the accent with a grey layer mixed in, the
+      box `--select` over `--raise` and the title bar a stronger accent
+      (`--sel`) over grey, so hovering a selected group still answers and
+      never reads as hover alone;
+    - a member row hovered or selected has its own row look over the
+      box's tint, as on any row. With
+    no PR listed in the tab, its group rows come before the tab's "No
+    reviews requested." or "No open PRs of yours.", without column heads.
+    - The row has the name (a link to the group page; the full name is
+      its `title`, and CSS truncates a long one), a source line ("11 PRs · Quinn · pasted Dec 9", each part
+      left out when absent), "1 not polled" linking to the group page
+      while a refresh should poll a member and doesn't, and the segmented
+      bar. It has no counts in words and no legend, and no "mine" marker:
+      the Your PRs tab already says whose PRs they are, while the group
+      page and the lists of groups, with no tab to say so, keep it.
+    - The bar has one segment per state with members, as wide as it is
+      many; left is outlined and yours dashed, so it reads without colour,
+      and its `aria-label` spells out every count, zeroes included. It is
+      an SVG, since the CSP allows no inline `style` to size a flex item,
+      and everything in it is an integer. Counts, order and words come from
+      the group page's own code (`labels::counts` and `segments()`), so the
+      two can't differ. A group of your PRs counts by its reviewers'
+      decision (`labels::MINE_SEGMENTS`: waiting, changes requested,
+      approved, draft, merged/closed, coloured as the review states that
+      read alike).
+    - The filter and the recency window apply to the members, as to any
+      row: the bar counts every member, but only the members the filter
+      and window leave are listed. With some filtered out the source line
+      adds "1 of 3 shown", counted against the members the tab lists before
+      the filter, as the section headings count. A group with none shown
+      still shows its row, so its actions stay in reach.
+    - The row is a list row: `j`/`k` select it, with a PR row's hover and
+      selected look, and its actions show on hover, focus or selection,
+      their keys only on the selected row. Copy for Slack (`C`), then
+      Review all left (`R`, review groups with PRs left; its card always
+      asks, and leaves out a PR whose changes reach `.claude`, as the group
+      page's does) or Clear merged & closed (`X`, groups of your PRs with
+      some to clear; it lands on the group page, whose note has the Undo),
+      Paste into group (`b`, Paste a batch with the group preset, as
+      `/intake?group=<id>`), and More: Rename, Ungroup and Delete, the group
+      page's cards. Started from an index row, `X`'s clear, Review all
+      left (`R`), Rename and Ungroup all land on the group page (Ungroup's
+      with its Undo), and Delete on `/labels`; each adds that page to the
+      browser's history, so Back returns to the index. (An action's
+      landing elsewhere replaces the page it started on.) Copy for Slack copies the text the row carries hidden,
+      the group page's. `Enter` or a click opens the group page.
+    - A group folds by `h`/Left and unfolds by `l`/Right on its row, by
+      `z` on it or one of its PRs, or by the row's ▸ button; `h` or `z` on
+      a member folds the group and selects its row. A folded group keeps
+      its row, and `j`/`k` skip its members. The fold is remembered for
+      this browser with the status sections' (the `sanic-review.groups`
+      map, by the group's `label-<id>`); groups start unfolded.
+    - The rows are inside `#panes`, so the lists' refresh and the
+      filter's submits bring them, with no out-of-band swap of their own.
+      A More menu open as the lists refresh opens again. Under
+      the lists, "2 past groups" links to `/labels?closed=1` while there
+      are some. Nothing here posts or starts anything but through those
+      actions, and every label name and source goes through the page's
+      escaping alone.
   - `/labels` lists the open groups, and `/labels?closed=1` the past
     ones ("Past groups"), most recently ended first, with "finished: every
     PR settled" or "ungrouped by you" and the date. They're history: the
@@ -2904,7 +2950,7 @@ fonttools (run through `uv`, which only this task needs) to
     they apply, for how many PRs are not polled for the group cap, the
     PRs that moved and from where (and whether that closed the group they
     left), and whether the batch closed its group, and a Home link. It doesn't
-    go to the group page; the Groups strip on the index links to it.
+    go to the group page; its row on the index links to it.
   - The dialog never skips its ask, whatever `dashboard.confirm_local_actions`
     says: neither form is `direct`, and `y` sends neither. `Esc` in a box
     closes the dialog and drops what was typed, and the Cancel buttons close
@@ -3072,7 +3118,7 @@ fonttools (run through `uv`, which only this task needs) to
   agent. The page rereads itself every 5 seconds like the index, keeping
   the selection by PR and leaving the rows alone while a row's actions are
   in use; without the script it still works as plain pages.
-  - **State summary.** One count per progress state, in the strip's order
+  - **State summary.** One count per progress state, in the bar's order
     (posted, drafted, running or queued, held, left, merged, yours), merged
     and closed summed and zeroes dimmed, then "X of Y others' PRs reviewed
     or on the way": Y counts the members that aren't yours, merged, closed,
@@ -3213,9 +3259,11 @@ fonttools (run through `uv`, which only this task needs) to
   on the index `v` and `d` open the selected row's reviewers and lead
   popovers, which `Esc` closes (with `d` on a `.claude` hold's chip,
   `Enter` opens or folds its warning; see The `.claude` hold), `+` focuses the selected row's "+ group"
-  box (see Groups on rows), and `l` focuses the first Groups strip name
-  (saying so when no group is open), where `j`/`k` move among the names,
-  `Enter` opens one and `Esc` goes back to the lists. On a group page `j`/`k`/`g`/`G`/`Enter`
+  box (see Groups on rows), and on a group row (see Group rows) `h`/`l`
+  and Left/Right fold and unfold it, `C` copies it for Slack, `R` opens its
+  Review all left card, `X` clears a group of your PRs of its merged and
+  closed PRs (elsewhere `X` still shows or hides archived PRs), and `b`
+  opens Paste a batch into it. On a group page `j`/`k`/`g`/`G`/`Enter`
   move and open as on the index, `r`, `x`, `v` and `d` act on the selected
   row, `R` opens the Review all left card, which always asks first (the
   help says so), `C` copies the group for Slack, and `q` goes back to the
@@ -3239,11 +3287,11 @@ fonttools (run through `uv`, which only this task needs) to
   is the way in. The help shows only the keys the
   page it opens on takes, grouped by what they do in two columns that
   stack in a narrow window. Getting around has Everywhere, Move (lists,
-  drafts, and the page's own ways around: the index's tabs and Groups
-  strip, a PR page's threads) and View (what's shown: folds, archived,
+  drafts, and the page's own ways around: the index's tabs, a PR page's
+  threads) and View (what's shown: folds, archived,
   the filter, the drafts or files and their layout). Doing things has The
   selected PR (This PR on a PR page; a group page's rows lack `i` and
-  `c`), This page's actions (a group page's, the queue's, or a PR page's
+  `c`), The selected group (the index's group rows), This page's actions (a group page's, the queue's, or a PR page's
   drafts) and In a dialog, Paste a batch's and confirm cards' keys (a
   confirm page's card among them). A group a page has no keys for is left
   out. A confirm page's Everywhere leaves out `q` and `Q`, which it

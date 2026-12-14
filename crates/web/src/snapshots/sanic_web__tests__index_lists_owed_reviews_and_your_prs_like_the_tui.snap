@@ -48,8 +48,6 @@ expression: "readable(&f, &page.body)"
 <b>0</b> queued · <b>0</b> running</a> · <b class="cnt">3</b> pending drafts <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
 </header>
 <main>
-<section id="groups" hidden>
-</section>
 <div class="tabs" id="tabs">
 <button class="tab" type="button" data-tab="owed" aria-controls="owed" aria-pressed="false">Reviews you owe <span class="dim">3</span> <span class="chip u-act">2 need you</span>
 </button>
@@ -183,7 +181,7 @@ expression: "readable(&f, &page.body)"
 </div>
 </div>
 <div class="ftoolbar">
-<form class="ftool" id="filter" method="get" action="/" role="search" aria-label="Filter the lists" hx-get="/" hx-trigger="change, submit" hx-target="#panes" hx-select="#panes" hx-select-oob="#counts,#groups,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" hx-sync="#panes:replace">
+<form class="ftool" id="filter" method="get" action="/" role="search" aria-label="Filter the lists" hx-get="/" hx-trigger="change, submit" hx-target="#panes" hx-select="#panes" hx-select-oob="#counts,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" hx-sync="#panes:replace">
 <div class="fbar">
 <div class="fseg" id="fstatus" role="group" aria-label="Status">
 <a class="fseg-all fclear on" data-facet="status" aria-current="true" href="/">All<span class="fn" data-side="all">4</span>
@@ -361,7 +359,7 @@ expression: "readable(&f, &page.body)"
 </details>
 </div>
 </div>
-<div id="panes" hx-get="/" hx-trigger="every 5s" hx-select="#panes" hx-select-oob="#counts,#groups,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" data-archived-href="/?archived=true">
+<div id="panes" hx-get="/" hx-trigger="every 5s" hx-select="#panes" hx-select-oob="#counts,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" data-archived-href="/?archived=true">
 <section class="list" id="owed">
 <h2>
 <span class="ttl">Reviews you owe <span class="dim">3</span>
@@ -700,12 +698,6 @@ and more detail</pre>
 </th>
 <td>next, previous tab</td>
 </tr>
-<tr>
-<th>
-<kbd>l</kbd>
-</th>
-<td>the Groups strip; j/k move, Enter opens, Esc goes back</td>
-</tr>
 </table>
 </section>
 <section class="keys">
@@ -721,7 +713,7 @@ and more detail</pre>
 <th>
 <kbd>X</kbd>
 </th>
-<td>show or hide archived PRs</td>
+<td>show or hide archived PRs, unless a group of your PRs is selected</td>
 </tr>
 <tr>
 <th>
@@ -778,6 +770,47 @@ and more detail</pre>
 <kbd>+</kbd>
 </th>
 <td>add it, and its stack, to a group of its kind; Enter adds, Esc leaves</td>
+</tr>
+</table>
+</section>
+<section class="keys">
+<h4>The selected group</h4>
+<table>
+<tr>
+<th>
+<kbd>Enter</kbd>
+</th>
+<td>open its page</td>
+</tr>
+<tr>
+<th>
+<kbd>h/l, Left/Right</kbd>
+</th>
+<td>fold, unfold it; on one of its PRs, h folds it</td>
+</tr>
+<tr>
+<th>
+<kbd>C</kbd>
+</th>
+<td>Copy for Slack</td>
+</tr>
+<tr>
+<th>
+<kbd>R</kbd>
+</th>
+<td>a review group: Review all left (always asks first)</td>
+</tr>
+<tr>
+<th>
+<kbd>X</kbd>
+</th>
+<td>a group of your PRs: Clear merged &amp; closed</td>
+</tr>
+<tr>
+<th>
+<kbd>b</kbd>
+</th>
+<td>paste a batch into it</td>
 </tr>
 </table>
 </section>

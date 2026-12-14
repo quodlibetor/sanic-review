@@ -1,84 +1,171 @@
-//! The Groups strip on the home page, and the lists of open and past
-//! groups it links to. It reads the store and posts nothing: ungrouping
-//! goes through the group page's card.
+//! The open groups as rows of the index's tabs, review groups in Reviews
+//! you owe and groups of your PRs in Your PRs, each with its member rows
+//! under it, and the lists of open and past groups at `/labels`. Nothing
+//! here posts: a group row's actions are the group page's own routes.
+
+use std::collections::HashMap;
 
 use axum::{Router, extract::Query, extract::State, routing::get};
 use maud::{Markup, html};
+use sanic_core::pr::PrKey;
 use sanic_store::{Label, LabelId, LabelKind};
 use serde::Deserialize;
 
 use crate::{
     App, Error, Shared,
     cells::plural,
-    labels::{Counts, Group, counts, href, segments, short_date},
-    page::{self, Kind},
+    labels::{self, Counts, Group, counts, href, segments, short_date},
+    page::{self, Kind, csrf_field, row_key},
 };
 
 pub(crate) fn routes() -> Router<Shared> {
     Router::new().route("/labels", get(list))
 }
 
-/// The strip, always inside a `#groups` wrapper so the index's refresh has
-/// somewhere to put it: empty and hidden while no group is open.
-///
-/// Every open group counts, whatever the index's filter and recency window
-/// leave in the lists.
-pub(crate) fn strip(app: &App) -> Result<Markup, Error> {
-    let (open, closed) = {
-        let store = app.store();
-        (
-            store.labels(false).map_err(Error::internal)?,
-            store.closed_label_count().map_err(Error::internal)?,
-        )
-    };
-    let mut lines = Vec::with_capacity(open.len());
-    let mut kinds = Vec::new();
-    for label in &open {
-        match Group::load(app, label.id) {
-            Ok(group) => {
-                if !kinds.contains(&label.kind) {
-                    kinds.push(label.kind);
-                }
-                lines.push(line(&group, &counts(&group)));
-            }
-            // Deleted since the list was read: the next refresh drops it.
-            Err(Error::NotFound(_)) => {}
-            Err(err) => return Err(err),
-        }
-    }
-    if lines.is_empty() {
-        return Ok(html! { section #groups hidden {} });
-    }
-    let n = u32::try_from(lines.len()).unwrap_or(u32::MAX);
-    Ok(html! {
-        section #groups .groups aria-labelledby="groups-h" {
-            div.groups-head {
-                h2 #groups-h { "Groups · " (n) " open" }
-                // Each kind open has its own legend; the review one
-                // first, unlabelled, as it always was.
-                @for kind in [LabelKind::Review, LabelKind::Mine] {
-                    @if kinds.contains(&kind) { (legend(kind, kinds.len() > 1)) }
-                }
-            }
-            @for line in &lines { (line) }
-            @if closed > 0 {
-                p.groups-closed {
-                    a href="/labels?closed=1" { (closed) " closed" }
-                }
-            }
-        }
-    })
+/// The open groups the index shows as rows, newest first, each with its
+/// counts.
+pub(crate) struct GroupRows {
+    groups: Vec<(Group, Counts)>,
+    /// How many groups are finished or ungrouped.
+    past: u32,
 }
 
-/// `kind`'s segment colours; `named` says which kind it's for, when both
-/// are open.
-fn legend(kind: LabelKind, named: bool) -> Markup {
-    html! {
-        p.lb-legend {
-            @if named && kind == LabelKind::Mine { span.lb-kind { "your PRs" } " " }
-            @for segment in segments(kind) {
-                span.lb-key { i.lb-sw.(format!("lb-{}", segment.class)) {} " " (segment.word) }
+impl GroupRows {
+    pub(crate) fn load(app: &App) -> Result<Self, Error> {
+        let (open, past) = {
+            let store = app.store();
+            (
+                store.labels(false).map_err(Error::internal)?,
+                store.closed_label_count().map_err(Error::internal)?,
+            )
+        };
+        let mut groups = Vec::with_capacity(open.len());
+        for label in &open {
+            match Group::load(app, label.id) {
+                Ok(group) => {
+                    let c = counts(&group);
+                    groups.push((group, c));
+                }
+                // Deleted since the list was read: the next refresh drops it.
+                Err(Error::NotFound(_)) => {}
+                Err(err) => return Err(err),
             }
+        }
+        Ok(Self { groups, past })
+    }
+
+    /// Under the lists, the link to the past groups, while there are some.
+    pub(crate) fn past_link(&self) -> Markup {
+        html! {
+            @if self.past > 0 {
+                p.groups-past { a href="/labels?closed=1" { (plural(self.past, "past group", "past groups")) } }
+            }
+        }
+    }
+
+    /// The open groups of `kind`: those a tab lists.
+    pub(crate) fn of(&self, kind: LabelKind) -> impl Iterator<Item = &(Group, Counts)> {
+        self.groups
+            .iter()
+            .filter(move |(g, _)| g.label.kind == kind)
+    }
+
+    /// The group of `kind` each of its members is in, which takes the
+    /// member's row out of the tab's status sections and under it.
+    pub(crate) fn holders(&self, kind: LabelKind) -> HashMap<PrKey, LabelId> {
+        self.of(kind)
+            .flat_map(|(g, _)| {
+                g.members
+                    .iter()
+                    .map(|m| (m.member.key().clone(), g.label.id))
+            })
+            .collect()
+    }
+}
+
+/// A group in a tab: its row, then the rows of its members the tab shows
+/// (`rows`, in the group page's order). The script folds it by the
+/// `folded` class, remembered by its id; without the script it's open.
+/// `listed` is how many of its members the tab lists before the filter.
+pub(crate) fn block(
+    app: &App,
+    group: &Group,
+    c: &Counts,
+    rows: &[Markup],
+    listed: usize,
+) -> Markup {
+    let id = group.label.id;
+    html! {
+        div.lgroup #(format!("label-{id}")) {
+            (row(app, group, c, rows.len(), listed))
+            div.lmembers { @for row in rows { (row) } }
+        }
+    }
+}
+
+/// A group's row: its name, how many of its PRs the tab shows when that's
+/// not all, its source and its bar; then its actions, whose keys work on
+/// the selected row. Copy for Slack reads the hidden text it carries.
+fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize) -> Markup {
+    let label = &group.label;
+    let id = label.id;
+    let page = href(id);
+    let mine = group.is_mine();
+    let left = (!mine).then(|| group.left());
+    let copy = labels::slack_copy(app, group);
+    let paste = format!("/intake?group={id}");
+    html! {
+        // No "mine" marker: the Your PRs tab says so. The script tells X's
+        // meaning by data-mine.
+        div.ib.grow data-row data-key={ "group:" (id) } data-href=(page) data-group=(id)
+            data-mine[mine] data-paste=(paste)
+            data-review-left=[left.filter(|n| *n > 0).map(|_| format!("{page}/review-left"))] {
+            // The script folds the group by it, as by h and l.
+            button.gfold type="button" aria-expanded="true" aria-label={ "PRs of " (label.name) } {}
+            span.t {
+                a href=(page) title=(label.name) { (label.name) }
+            }
+            span.m {
+                (source_line(label))
+                @if shown < all {
+                    " · " span.gshown { (shown) " of " (all) " shown" }
+                }
+                @if c.not_polled > 0 {
+                    " · " a.notpolled href=(page) { (c.not_polled) " not polled" }
+                }
+            }
+            span.gbar { (bar(label.kind, c)) }
+            span.a {
+                button.linkbtn type="button" data-slack-copy hidden { "Copy for Slack" (row_key("C")) }
+                @if mine {
+                    @let finished = group.finished();
+                    @if finished > 0 {
+                        form method="post" action={ (page) "/clear-finished" } data-in-place {
+                            (csrf_field(app))
+                            button.linkbtn.gclear type="submit"
+                                title="Takes every merged or closed PR out of the group" {
+                                "Clear merged & closed " (finished) (row_key("X"))
+                            }
+                        }
+                    }
+                } @else if let Some(n) = left.filter(|n| *n > 0) {
+                    a.linkbtn href={ (page) "/review-left" } data-dialog {
+                        "Review all left " (n) (row_key("R"))
+                    }
+                }
+                a.linkbtn href=(paste) data-dialog { "Paste into group" (row_key("b")) }
+                details.more {
+                    summary.linkbtn { "More" }
+                    div.menu {
+                        a.linkbtn href={ (page) "/rename" } data-dialog { "Rename" }
+                        a.linkbtn href={ (page) "/ungroup" } data-dialog { "Ungroup" }
+                        a.linkbtn href={ (page) "/delete" } data-dialog { "Delete" }
+                    }
+                }
+            }
+            // Read as text by the script: never inserted into the page as markup.
+            pre.slack-plain hidden { (copy.plain) }
+            pre.slack-html hidden { (copy.html) }
         }
     }
 }
@@ -123,49 +210,6 @@ fn source_line(label: &Label) -> String {
     parts.extend(label.source.clone());
     parts.extend(short_date(&label.created_at).map(|date| format!("pasted {date}")));
     parts.join(" · ")
-}
-
-fn line(group: &Group, c: &Counts) -> Markup {
-    let label = &group.label;
-    let page = href(label.id);
-    let ungroup = format!("{page}/ungroup");
-    html! {
-        div.lb-line data-label=(label.id) {
-            div.lb-top {
-                a.lb-name href=(page) title=(label.name) { (label.name) }
-                @if group.is_mine() {
-                    span.lb-kind title="A group of your own PRs" { "mine" }
-                }
-                details.more data-label=(label.id) {
-                    summary.linkbtn { "More" }
-                    div.menu {
-                        a.linkbtn href=(page) { "Open" }
-                        a.linkbtn href=(ungroup) data-dialog { "Ungroup" }
-                    }
-                }
-            }
-            p.lb-src.dim { (source_line(label)) }
-            (bar(label.kind, c))
-            p.lb-words {
-                @for (i, segment) in segments(label.kind).iter().enumerate() {
-                    @let n = (segment.count)(c);
-                    @if i > 0 { " · " }
-                    span.lb-w.(format!("lb-w-{}", segment.class)).dim[n == 0] {
-                        (n) " " (segment.short)
-                    }
-                }
-                @if c.not_polled > 0 {
-                    " · " a.notpolled href=(page) { (c.not_polled) " not polled" }
-                }
-            }
-            @if !group.is_mine() && c.nothing_for_you() {
-                p.lb-done {
-                    "nothing left for you "
-                    a.linkbtn href=(ungroup) data-dialog { "Ungroup" }
-                }
-            }
-        }
-    }
 }
 
 /// `?closed=` as the list takes it.

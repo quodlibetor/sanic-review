@@ -180,11 +180,33 @@ impl Group {
 
     /// How many members a refresh last found merged, closed or gone: what
     /// Clear merged & closed takes out.
-    fn finished(&self) -> usize {
+    pub(crate) fn finished(&self) -> usize {
         self.members
             .iter()
             .filter(|m| m.closed_as.is_some())
             .count()
+    }
+
+    /// The members' keys in the page's order: repos in paste order, each
+    /// repo's stacks top first, then its loose PRs.
+    pub(crate) fn arranged_keys(&self) -> Vec<PrKey> {
+        arrange(self.members.clone())
+            .into_iter()
+            .flat_map(|repo| {
+                repo.stacks
+                    .into_iter()
+                    .flat_map(|stack| stack.members)
+                    .chain(repo.loose)
+            })
+            .map(|member| member.member.key().clone())
+            .collect()
+    }
+
+    /// How many PRs Review all left would start.
+    pub(crate) fn left(&self) -> usize {
+        review_left(&self.members, &self.overview, &self.polled)
+            .0
+            .len()
     }
 }
 
@@ -440,7 +462,7 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
     }
 }
 
-/// How many members are in each state, as the strip counts them: merged
+/// How many members are in each state, as a group's bar counts them: merged
 /// and closed together.
 pub(crate) struct Counts {
     pub(crate) posted: u32,
@@ -463,45 +485,32 @@ pub(crate) struct Counts {
     pub(crate) not_polled: u32,
 }
 
-impl Counts {
-    /// Nothing left, drafted, running or held: all that remains is yours,
-    /// posted or settled, so the group could be closed.
-    pub(crate) fn nothing_for_you(&self) -> bool {
-        self.left == 0 && self.drafted == 0 && self.active == 0 && self.held == 0
-    }
-}
-
 /// A group of your PRs' states, as [`SEGMENTS`] are a review group's,
 /// coloured as the review states that read alike.
 pub(crate) const MINE_SEGMENTS: [Segment; 5] = [
     Segment {
         class: "left",
         word: "waiting for review",
-        short: "waiting",
         count: |c| c.waiting,
     },
     Segment {
         class: "held",
         word: "changes requested",
-        short: "changes requested",
         count: |c| c.changes,
     },
     Segment {
         class: "posted",
         word: "approved",
-        short: "approved",
         count: |c| c.approved,
     },
     Segment {
         class: "yours",
         word: "draft",
-        short: "draft",
         count: |c| c.draft,
     },
     Segment {
         class: "merged",
         word: "merged or closed",
-        short: "merged/closed",
         count: |c| c.merged,
     },
 ];
@@ -514,14 +523,12 @@ pub(crate) fn segments(kind: LabelKind) -> &'static [Segment] {
     }
 }
 
-/// One state of a group's members as the page's summary and the home strip
+/// One state of a group's members as the page's summary and the group rows
 /// show it, so the two can't differ in order or words.
 pub(crate) struct Segment {
     /// Its `lb-<class>` colour.
     pub(crate) class: &'static str,
     pub(crate) word: &'static str,
-    /// The word in a line of counts.
-    pub(crate) short: &'static str,
     pub(crate) count: fn(&Counts) -> u32,
 }
 
@@ -529,43 +536,36 @@ pub(crate) const SEGMENTS: [Segment; 7] = [
     Segment {
         class: "posted",
         word: "posted",
-        short: "posted",
         count: |c| c.posted,
     },
     Segment {
         class: "drafted",
         word: "drafted",
-        short: "drafted",
         count: |c| c.drafted,
     },
     Segment {
         class: "active",
         word: "running or queued",
-        short: "running/queued",
         count: |c| c.active,
     },
     Segment {
         class: "held",
         word: "held",
-        short: "held",
         count: |c| c.held,
     },
     Segment {
         class: "left",
         word: "left",
-        short: "left",
         count: |c| c.left,
     },
     Segment {
         class: "merged",
         word: "merged",
-        short: "merged",
         count: |c| c.merged,
     },
     Segment {
         class: "yours",
         word: "yours",
-        short: "yours",
         count: |c| c.yours,
     },
 ];
@@ -902,7 +902,7 @@ fn copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
 }
 
 /// The group as Copy for Slack writes it, with the emoji as configured.
-fn slack_copy(app: &App, group: &Group) -> slack::SlackCopy {
+pub(crate) fn slack_copy(app: &App, group: &Group) -> slack::SlackCopy {
     let line = |member: &MemberRow| Line {
         key: member.member.key().clone(),
         title: match &member.member {

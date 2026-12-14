@@ -163,6 +163,8 @@ a PR your comment review cleared the request for that nobody has approved,
 which leads with `not approved`),
 **In flight** and **Nothing to do now**. Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
 Each row leads with its one next thing and says who has reviewed it and how.
+A group of PRs (pasted from Slack, or added with `+ group` or `labels add`)
+is a row of its own, with a bar of how far its PRs have got, heading them.
 Only PRs with recent activity are shown; a line under each list says how many
 older ones are hidden and lets you widen the window.
 

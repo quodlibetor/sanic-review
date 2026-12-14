@@ -1,6 +1,6 @@
 //! A group of your own PRs: its page reads by their reviewers' decisions,
-//! with Clear merged & closed in place of Review all left, and the strip
-//! marks it.
+//! with Clear merged & closed in place of Review all left, and its row in
+//! Your PRs marks it.
 
 use sanic_core::pr::ClosedAs;
 use sanic_store::LabelKind;
@@ -147,34 +147,58 @@ async fn clear_merged_and_closed_is_only_for_a_group_of_your_prs() {
 }
 
 #[tokio::test]
-async fn the_strip_marks_a_group_of_your_prs_and_counts_its_states() {
+async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed() {
     let f = fixture(false).await;
     let mine = f.mine_group();
     let review = f.new_label("emerald hill", None);
     f.label_pr(review, &quiet_snapshot(91, "Loop de loop"));
 
     let page = f.get("/").await.body;
-    let strip = groups_of(&page);
-    let line = |label: i64| {
-        let at = position(strip, &format!(r#"data-label="{label}""#));
-        let end = strip[at..]
-            .find(r#"class="lb-line""#)
-            .map_or(strip.len(), |end| at + end);
-        &strip[at..end]
-    };
-    let mine_line = line(mine);
-    assert!(mine_line.contains(r#"class="lb-kind""#), "{mine_line}");
-    assert!(mine_line.contains("1 waiting"), "{mine_line}");
-    assert!(mine_line.contains("2 merged/closed"), "{mine_line}");
-    assert!(!mine_line.contains("nothing left for you"), "{mine_line}");
-    let review_line = line(review);
-    assert!(!review_line.contains(r#"class="lb-kind""#), "{review_line}");
-    // Both kinds open: each has its legend.
-    assert!(strip.contains("waiting for review"), "{strip}");
-    assert!(strip.contains("running or queued"), "{strip}");
+    let yours = list_of(&page, "mine");
+    let row = group_row(yours, mine);
+    // The tab says whose PRs they are, so the row has no "mine" marker;
+    // the script tells it by data-mine.
+    assert!(!row.contains(r#"class="lb-kind""#), "{row}");
+    assert!(row.contains(" data-mine "), "{row}");
+    assert!(
+        row.contains(r#"aria-label="1 waiting for review, 1 changes requested, 1 approved, 1 draft, 2 merged or closed""#),
+        "{row}"
+    );
+    // X clears; there's no Review all left.
+    assert!(
+        row.contains(&format!(
+            r#"action="/labels/{mine}/clear-finished" data-in-place"#
+        )),
+        "{row}"
+    );
+    assert!(
+        row.contains(
+            r#"Clear merged &amp; closed 2<span class="rk"> <span class="k">X</span></span>"#
+        ),
+        "{row}"
+    );
+    assert!(!row.contains("review-left"), "{row}");
+    assert!(
+        row.contains(&format!(r#"data-paste="/intake?group={mine}""#)),
+        "{row}"
+    );
+    // Its open PRs are its members; the merged and closed aren't listed.
+    let block = group_block(yours, mine);
+    for n in 1..=4 {
+        assert!(
+            block.contains(&format!(r#"data-key="{}""#, zone(n))),
+            "{n}: {block}"
+        );
+    }
+    assert!(!list_of(&page, "owed").contains(&format!(r#"id="label-{mine}""#)));
+    let review_row = group_row(list_of(&page, "owed"), review);
+    assert!(!review_row.contains("data-mine"), "{review_row}");
 
+    // The past list and the group page, with no tab to say so, keep it.
     let list = f.get("/labels").await.body;
     assert!(list.contains(r#"class="lb-kind""#), "{list}");
+    let group_page = f.get(&format!("/labels/{mine}")).await.body;
+    assert!(group_page.contains(r#"class="lb-kind""#), "{group_page}");
 }
 
 #[tokio::test]

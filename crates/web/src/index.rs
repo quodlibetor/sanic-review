@@ -30,7 +30,9 @@ use crate::{
     App, Error, Shared,
     cells::{LeadPop, ReviewedBy, plural},
     filter::{self, IndexQuery, RowValues, Side, count},
-    groups, hold, output,
+    groups,
+    groups::GroupRows,
+    hold, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref, row_key},
     pr_href,
     row_groups::{self, RowGroups},
@@ -346,14 +348,13 @@ pub async fn index(
             .map(|v| v.pending)
             .sum()
     });
-    let groups = groups::strip(&app)?;
     let rows = RowGroups::load(&app)?;
+    let groups = GroupRows::load(&app)?;
     let content = html! {
         (row_groups::note(&app, raw.as_deref(), &query.href()))
-        (groups)
         (tabs(&app, &overview.hidden, &listed, &query))
         (filter::toolbar(&query, &values, &app.me, &window_chip(&app, &query)))
-        (lists(&app, &overview, &rows, &listed, &query))
+        (lists(&app, &overview, &rows, &groups, &listed, &query))
     };
     let page = page::layout(
         &app,
@@ -839,6 +840,7 @@ fn lists(
     app: &App,
     overview: &Overview,
     rows: &RowGroups,
+    groups: &GroupRows,
     listed: &Listed,
     query: &IndexQuery,
 ) -> Markup {
@@ -847,8 +849,9 @@ fn lists(
     html! {
         div #panes hx-get=(query.href()) hx-trigger="every 5s" hx-select="#panes"
             hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled) {
-            (owed_list(app, overview, rows, &listed.owed, query))
-            (my_list(app, overview, rows, &listed.mine, query))
+            (owed_list(app, overview, rows, groups, &listed.owed, query))
+            (my_list(app, overview, rows, groups, &listed.mine, query))
+            (groups.past_link())
             (rows.names())
         }
     }
@@ -920,20 +923,39 @@ fn owed_list(
     app: &App,
     overview: &Overview,
     rows: &RowGroups,
+    groups: &GroupRows,
     listed: &[Listing<OwedReview, OwedGroup>],
     query: &IndexQuery,
 ) -> Markup {
     let shown = shown(listed, query);
-    // The group's rows the filter leaves, and how many it has without it.
+    let back = query.href();
+    let blocks = group_blocks(
+        groups,
+        LabelKind::Review,
+        listed,
+        &shown,
+        |l| owed_row(app, l.pr, l.group, overview, rows, &back),
+        app,
+    );
+    // A PR in a group shows under it, not in a status section.
+    let held_by = groups.holders(LabelKind::Review);
+    let loose = |l: &&Listing<OwedReview, OwedGroup>| !held_by.contains_key(&l.pr.key);
+    // The section's rows the filter leaves, and how many it has without it.
     let group = |group| -> (Vec<&OwedReview>, usize) {
         let mut prs: Vec<_> = shown
             .iter()
-            .filter(|l| l.group == group)
+            .filter(|l| l.group == group && loose(l))
             .map(|l| l.pr)
             .collect();
         // New reviews first; otherwise the store's order.
         prs.sort_by_key(|pr| !overview.unseen.contains(&pr.key));
-        (prs, listed.iter().filter(|l| l.group == group).count())
+        (
+            prs,
+            listed
+                .iter()
+                .filter(|l| l.group == group && loose(l))
+                .count(),
+        )
     };
     let (need, held, flight, unqueued, quiet) = (
         group(OwedGroup::NeedsYou),
@@ -943,7 +965,6 @@ fn owed_list(
         group(OwedGroup::Quiet),
     );
     let archived = overview.owed.iter().filter(|pr| pr.archived).count();
-    let back = query.href();
     html! {
         section.list #owed {
             h2 {
@@ -955,8 +976,15 @@ fn owed_list(
                 listed.len() - shown.len(),
                 filter::not_applied(&query.filter, Side::Owed, &app.me).as_deref(),
             ))
-            @if listed.is_empty() { p.dim { "No reviews requested." } }
-            @else if !shown.is_empty() { (columns()) }
+            // Column heads only over PR rows; with none listed, a group's row
+            // comes before the tab says so.
+            @if listed.is_empty() {
+                (blocks)
+                p.dim { "No reviews requested." }
+            } @else {
+                @if !shown.is_empty() { (columns()) }
+                (blocks)
+            }
             @if !need.0.is_empty() {
                 (group_section(
                     "owed-needs-you",
@@ -1017,21 +1045,38 @@ fn my_list(
     app: &App,
     overview: &Overview,
     rows: &RowGroups,
+    groups: &GroupRows,
     listed: &[Listing<MyPr, Option<MyGroup>>],
     query: &IndexQuery,
 ) -> Markup {
     let shown = shown(listed, query);
+    let back = query.href();
+    let blocks = group_blocks(
+        groups,
+        LabelKind::Mine,
+        listed,
+        &shown,
+        |l| my_row(app, l.pr, overview, rows, &back),
+        app,
+    );
+    let held_by = groups.holders(LabelKind::Mine);
+    let loose = |l: &&Listing<MyPr, Option<MyGroup>>| !held_by.contains_key(&l.pr.key);
     let group = |group: Option<MyGroup>| -> (Vec<&MyPr>, usize) {
         let prs = shown
             .iter()
-            .filter(|l| l.group == group)
+            .filter(|l| l.group == group && loose(l))
             .map(|l| l.pr)
             .collect();
-        (prs, listed.iter().filter(|l| l.group == group).count())
+        (
+            prs,
+            listed
+                .iter()
+                .filter(|l| l.group == group && loose(l))
+                .count(),
+        )
     };
     let archived = overview.mine.iter().filter(|pr| pr.archived).count();
     let note = filter::not_applied(&query.filter, Side::Mine, &app.me);
-    let back = query.href();
     html! {
         section.list #mine {
             h2 {
@@ -1039,8 +1084,13 @@ fn my_list(
                 (archived_toggle(query, archived))
             }
             (hidden_banner(query, listed.len() - shown.len(), note.as_deref()))
-            @if listed.is_empty() { p.dim { "No open PRs of yours." } }
-            @else if !shown.is_empty() { (columns()) }
+            @if listed.is_empty() {
+                (blocks)
+                p.dim { "No open PRs of yours." }
+            } @else {
+                @if !shown.is_empty() { (columns()) }
+                (blocks)
+            }
             @for (which, id, heading, act) in [
                 (Some(MyGroup::NeedsYou), "mine-needs-you", "NEEDS YOU", true),
                 (Some(MyGroup::Ready), "mine-ready", "READY", false),
@@ -1058,6 +1108,49 @@ fn my_list(
                 }
             }
         }
+    }
+}
+
+/// A tab's open groups of `kind`, newest first: each group's row, then the
+/// rows of its members the filter leaves, in the group page's order. Every
+/// open group shows its row, even with none of its PRs shown, so its
+/// actions stay in reach; "N of M shown" counts against the members the
+/// tab lists before the filter, as the section headings do.
+fn group_blocks<'l, 'a, P: Keyed, G>(
+    groups: &GroupRows,
+    kind: LabelKind,
+    listed: &'l [Listing<'a, P, G>],
+    shown: &[&'l Listing<'a, P, G>],
+    row: impl Fn(&Listing<'a, P, G>) -> Markup,
+    app: &App,
+) -> Markup {
+    let shown_by: HashMap<&PrKey, &Listing<P, G>> =
+        shown.iter().map(|l| (l.pr.key(), *l)).collect();
+    let listed_keys: HashSet<&PrKey> = listed.iter().map(|l| l.pr.key()).collect();
+    html! {
+        @for (group, c) in groups.of(kind) {
+            @let keys = group.arranged_keys();
+            @let members: Vec<Markup> = keys.iter().filter_map(|k| shown_by.get(k)).map(|l| row(l)).collect();
+            @let all = keys.iter().filter(|k| listed_keys.contains(k)).count();
+            (groups::block(app, group, c, &members, all))
+        }
+    }
+}
+
+/// A listed PR's key.
+trait Keyed {
+    fn key(&self) -> &PrKey;
+}
+
+impl Keyed for OwedReview {
+    fn key(&self) -> &PrKey {
+        &self.key
+    }
+}
+
+impl Keyed for MyPr {
+    fn key(&self) -> &PrKey {
+        &self.key
     }
 }
 
@@ -1345,6 +1438,7 @@ fn owed_row(
             a.linkbtn href={ (href) "#chat" } { "chat" (row_key("c")) }
         }
         (archive_form(app, &pr.key, pr.archived, Some(back)))
+        (rows.remove_action(app, &pr.key, back))
         (row_groups::add_form(app, &pr.key, LabelKind::Review, back))
     };
     html! {
@@ -1355,7 +1449,6 @@ fn owed_row(
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
             (unseen(overview, &pr.key))
             (owed_cells(app, pr, overview, false, folds))
-            (rows.chips(app, &pr.key, back))
             span.a { (actions) }
             @if let Some(hold) = &pr.claude_hold {
                 @if folds { (hold::folded_warning(&pr.key, hold)) } @else { (hold::warning(&pr.key, hold)) }
@@ -1462,12 +1555,12 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, rows: &RowGroups, back: &st
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
             (unseen(overview, &pr.key))
             (my_cells(app, pr, overview))
-            (rows.chips(app, &pr.key, back))
             span.a {
                 @if pr.chat_run.is_some() {
                     a.linkbtn href={ (href) "#chat" } { "chat" (row_key("c")) }
                 }
                 (archive_form(app, &pr.key, pr.archived, Some(back)))
+                (rows.remove_action(app, &pr.key, back))
                 (row_groups::add_form(app, &pr.key, LabelKind::Mine, back))
             }
         }

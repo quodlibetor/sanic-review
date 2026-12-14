@@ -485,9 +485,9 @@ pub fn toolbar(query: &IndexQuery, rows: &[RowValues], me: &str, window: &Markup
 }
 
 /// What the lists' refresh replaces besides them: the top bar's counts, the
-/// Groups strip, the lists' tabs, and the toolbar's segments, dropdowns and
-/// chips.
-pub const REFRESHED: &str = "#counts,#groups,#tabs,#fstatus,#facets,#fchips";
+/// lists' tabs, and the toolbar's segments, dropdowns and chips. The groups
+/// are rows of the lists, so they come with them.
+pub const REFRESHED: &str = "#counts,#tabs,#fstatus,#facets,#fchips";
 
 /// The status segments: All, then one per status, each with how many rows
 /// it would leave, under the other facets and the words.

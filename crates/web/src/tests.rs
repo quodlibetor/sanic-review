@@ -8358,7 +8358,7 @@ async fn help_shows_only_the_groups_of_keys_the_page_takes() {
         (
             "/".to_owned(),
             &["Everywhere", "Move", "View"][..],
-            &["The selected PR", "In a dialog"][..],
+            &["The selected PR", "The selected group", "In a dialog"][..],
         ),
         (
             format!("/labels/{label}"),
@@ -8426,7 +8426,7 @@ async fn help_lists_each_pages_own_keys_and_not_the_others() {
     let pr = f.get("/pr/org/repo/7").await.body;
     let queue = f.get("/queue").await.body;
     let has = |page: &str, key: &str| help_of(page).contains(&format!("<kbd>{key}</kbd>"));
-    for key in ["Tab, Shift-Tab", "l", "z", "X", "i", "c"] {
+    for key in ["Tab, Shift-Tab", "h/l, Left/Right", "z", "X", "b", "i", "c"] {
         assert!(has(&index, key), "{key}: {index}");
     }
     // A group page's rows have no ignore or chat link.
@@ -8440,7 +8440,9 @@ async fn help_lists_each_pages_own_keys_and_not_the_others() {
     assert!(!has(&pr, "z") && !has(&pr, "v"), "{pr}");
     assert!(has(&queue, "K/J") && has(&queue, "S"), "{queue}");
     assert!(!has(&queue, "x") && !has(&queue, "R"), "{queue}");
-    assert!(!has(&index, "K/J") && !has(&index, "R"), "{index}");
+    assert!(!has(&index, "K/J"), "{index}");
+    // R is the selected group row's Review all left.
+    assert!(has(&index, "R"), "{index}");
 }
 
 #[tokio::test]
@@ -12452,7 +12454,7 @@ async fn intake_button_and_key_are_on_every_page_with_the_top_bar() {
     // The key is the script's: `b` opens the dialog, or the page on a
     // confirm page.
     let script = f.get("/assets/app.js").await.body;
-    assert!(script.contains(r#"openDialog("/intake", true)"#));
+    assert!(script.contains(r#"openDialog(row ? row.dataset.paste : "/intake", true, row)"#));
     assert!(script.contains(r#"go("/intake")"#));
 }
 
@@ -13255,28 +13257,37 @@ async fn unknown_label_is_404() {
     assert!(f.serve.started_when_checked.lock().unwrap().is_empty());
 }
 
-// The Groups strip on the index, and the lists of groups.
+// The groups as rows of the index's tabs, and the lists of groups.
 
-/// The strip's wrapper, as the index renders it.
-fn groups_of(body: &str) -> &str {
-    let at = body[..position(body, r#"id="groups""#)]
-        .rfind("<section")
-        .unwrap();
-    let end = at + position(&body[at..], "</section>") + "</section>".len();
+/// The index's list `id`: `owed` or `mine`.
+fn list_of<'a>(body: &'a str, id: &str) -> &'a str {
+    let at = position(body, &format!(r#"<section class="list" id="{id}">"#));
+    let end = at + position(&body[at..], "</section>");
     &body[at..end]
 }
 
-/// The strip's line of the group `name`, up to the next line or the end.
-fn groups_line<'a>(strip: &'a str, name: &str) -> &'a str {
-    let at = position(strip, &format!(">{name}</a>"));
-    let start = strip[..at].rfind(r#"<div class="lb-line""#).unwrap();
-    let rest = &strip[start + 1..];
-    let end = rest.find(r#"<div class="lb-line""#).unwrap_or(rest.len());
+/// The group `label`'s block in `list`: its row and its members, up to the
+/// next group or status section.
+fn group_block(list: &str, label: i64) -> &str {
+    let at = position(list, &format!(r#"id="label-{label}""#));
+    let at = list[..at].rfind("<div").unwrap();
+    let rest = &list[at..];
+    let end = [r#"<div class="lgroup""#, r#"<details class="grp"#]
+        .iter()
+        .filter_map(|next| rest[1..].find(next).map(|end| end + 1))
+        .min()
+        .unwrap_or(rest.len());
     &rest[..end]
 }
 
+/// The group `label`'s row, without its members.
+fn group_row(list: &str, label: i64) -> &str {
+    let block = group_block(list, label);
+    &block[..position(block, r#"<div class="lmembers">"#)]
+}
+
 #[tokio::test]
-async fn groups_strip_lists_open_groups_newest_first() {
+async fn group_rows_list_open_groups_newest_first_in_their_tab() {
     let f = fixture(false).await;
     let older = f.new_label("Older", Some("Quinn"));
     f.label_pr(older, &quiet_snapshot(51, "Old one"));
@@ -13288,40 +13299,44 @@ async fn groups_strip_lists_open_groups_newest_first() {
 
     let page = f.get("/").await;
     assert_eq!(page.status, StatusCode::OK);
-    let strip = groups_of(&page.body);
-    assert!(strip.contains("Groups · 2 open"), "{strip}");
+    assert!(!page.body.contains(r#"id="groups""#), "{}", page.body);
+    let owed = list_of(&page.body, "owed");
     assert!(
-        position(strip, ">Newer</a>") < position(strip, ">Older</a>"),
-        "{strip}"
+        position(owed, &format!(r#"id="label-{newer}""#))
+            < position(owed, &format!(r#"id="label-{older}""#)),
+        "{owed}"
+    );
+    // Review groups are rows of Reviews you owe only.
+    assert!(
+        !list_of(&page.body, "mine").contains("lgroup"),
+        "{}",
+        page.body
     );
     assert!(
-        strip.contains(&format!(r#"href="/labels/{newer}""#)),
-        "{strip}"
+        group_row(owed, older).contains("1 PR · Quinn · pasted "),
+        "{owed}"
     );
+    assert!(group_row(owed, newer).contains("2 PRs · pasted "), "{owed}");
     assert!(
-        strip.contains(&format!(r#"href="/labels/{older}""#)),
-        "{strip}"
-    );
-    assert!(strip.contains("1 PR · Quinn · pasted "), "{strip}");
-    assert!(strip.contains("2 PRs · pasted "), "{strip}");
-    assert!(
-        strip.contains(r#"<a href="/labels?closed=1">1 closed</a>"#),
-        "{strip}"
+        page.body
+            .contains(r#"<p class="groups-past"><a href="/labels?closed=1">1 past group</a></p>"#),
+        "{}",
+        page.body
     );
     // The paste dates are the store's clock, not the fixture's.
-    let mut shown = strip.to_owned();
+    let mut shown = [newer, older]
+        .iter()
+        .map(|id| group_block(owed, *id))
+        .collect::<String>();
     for id in [older, newer] {
         let created = f.store().label(id).unwrap().unwrap().created_at;
         let date = crate::labels::short_date(&created).unwrap();
         shown = shown.replace(&format!("pasted {date}"), "pasted <date>");
     }
     for (id, mask) in [(older, "<older>"), (newer, "<newer>")] {
-        shown = shown
-            .replace(&format!("/labels/{id}"), &format!("/labels/{mask}"))
-            .replace(
-                &format!(r#"data-label="{id}""#),
-                &format!(r#"data-label="{mask}""#),
-            );
+        for prefix in ["/labels/", "group:", "label-", "group=", r#"data-group=""#] {
+            shown = shown.replace(&format!("{prefix}{id}"), &format!("{prefix}{mask}"));
+        }
     }
     insta::assert_snapshot!(readable(&f, &shown));
 }
@@ -13349,7 +13364,7 @@ fn summary_counts(page: &str) -> Vec<(u32, String)> {
 }
 
 #[tokio::test]
-async fn groups_strip_counts_match_the_group_page() {
+async fn group_rows_bar_counts_match_the_group_page() {
     use sanic_core::pr::ClosedAs;
 
     let f = fixture(false).await;
@@ -13400,59 +13415,80 @@ async fn groups_strip_counts_match_the_group_page() {
         "{counts:?}"
     );
     assert!(n(1) >= 1 && n(4) >= 1, "{counts:?}");
-    let strip = f.get("/").await.body;
-    let line = groups_line(groups_of(&strip), "SANIC-3368");
+    let index = f.get("/").await.body;
+    let row = group_row(list_of(&index, "owed"), label);
     let aria = counts
         .iter()
         .map(|(n, word)| format!("{n} {word}"))
         .collect::<Vec<_>>()
         .join(", ");
     assert!(
-        line.contains(&format!(r#"aria-label="{aria}""#)),
-        "{aria}: {line}"
+        row.contains(&format!(r#"aria-label="{aria}""#)),
+        "{aria}: {row}"
     );
-    for (n, word) in &counts {
-        let word = word.replace("running or queued", "running/queued");
-        let dim = if *n == 0 { " dim" } else { "" };
-        assert!(
-            line.contains(&format!("{dim}\">{n} {word}</span>")),
-            "{n} {word}: {line}"
-        );
-    }
-    assert!(
-        counts.iter().any(|(n, w)| *n == 0 && w == "held"),
-        "{counts:?}"
-    );
-    // Left is in the ink colour, and nothing is for you to close yet.
-    assert!(line.contains("lb-w-left"), "{line}");
-    assert!(!line.contains("nothing left for you"), "{line}");
+    // A row has its bar, and no counts in words.
+    assert!(!row.contains("lb-w"), "{row}");
 }
 
 #[tokio::test]
-async fn groups_strip_ignores_the_window_and_filter() {
+async fn group_members_show_under_their_row_as_the_filter_and_window_leave_them() {
     let f = fixture(false).await;
     let label = f.new_label("Windowed", None);
-    f.label_pr(label, &quiet_snapshot(61, "Visible"));
-    // Quiet since before the window: only the group's pin has it listed.
-    let mut old = quiet_snapshot(62, "Hidden by the filter");
+    let (spring, marble) = (
+        snapshot(61, "alice", "Spring yard"),
+        snapshot(62, "alice", "Marble zone"),
+    );
+    f.label_pr(label, &spring);
+    f.label_pr(label, &marble);
+    // Quiet since before the window and unpinned, as over the cap: the tab
+    // doesn't list it, so the group's "of" doesn't count it either.
+    let mut old = snapshot(63, "alice", "Before the window");
     old.updated_at = Some("2026-01-01T00:00:00Z".into());
     f.label_pr(label, &old);
+    f.store().unpin(&old.key).unwrap();
+    let row_of = |key: &PrKey| format!(r#"data-row data-key="{key}""#);
 
-    for uri in ["/", "/?q=zzz-matches-nothing", "/?repo=other/none"] {
-        let page = f.get(uri).await.body;
-        let line = groups_line(groups_of(&page), "Windowed");
-        assert!(line.contains("2 PRs"), "{uri}: {line}");
-        assert!(
-            line.contains(
-                r#"aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 2 left"#
-            ),
-            "{uri}: {line}"
-        );
+    let page = f.get("/").await.body;
+    let owed = list_of(&page, "owed");
+    let block = group_block(owed, label);
+    for snap in [&spring, &marble] {
+        assert!(block.contains(&row_of(&snap.key)), "{block}");
+        // Under its group, not in a status section too.
+        assert_eq!(owed.matches(&row_of(&snap.key)).count(), 1, "{owed}");
     }
+    assert!(!page.contains(&row_of(&old.key)), "{page}");
+    assert!(!block.contains("shown"), "{block}");
+    // In the group page's order: the paste's.
+    assert!(
+        position(block, &row_of(&spring.key)) < position(block, &row_of(&marble.key)),
+        "{block}"
+    );
+
+    let page = f.get("/?q=spring").await.body;
+    let block = group_block(list_of(&page, "owed"), label);
+    assert!(block.contains(&row_of(&spring.key)), "{block}");
+    assert!(!block.contains(&row_of(&marble.key)), "{block}");
+    assert!(
+        block.contains(r#"<span class="gshown">1 of 2 shown</span>"#),
+        "{block}"
+    );
+
+    // With none of its PRs shown, the row stays, for its actions.
+    let page = f.get("/?q=zzz-matches-nothing").await.body;
+    let row = group_row(list_of(&page, "owed"), label);
+    assert!(
+        row.contains(r#"<span class="gshown">0 of 2 shown</span>"#),
+        "{row}"
+    );
+    // Its bar counts every member, whatever the filter leaves.
+    assert!(
+        row.contains(r#"aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 3 left"#),
+        "{row}"
+    );
 }
 
 #[tokio::test]
-async fn groups_strip_counts_members_not_polled() {
+async fn group_rows_count_members_not_polled() {
     let f = fixture(false).await;
     let label = f.new_label("Uncovered", None);
     let mut snap = quiet_snapshot(71, "Nothing covers it");
@@ -13462,76 +13498,154 @@ async fn groups_strip_counts_members_not_polled() {
     f.store().unpin(&snap.key).unwrap();
 
     let page = f.get("/").await.body;
-    let line = groups_line(groups_of(&page), "Uncovered");
+    let row = group_row(list_of(&page, "owed"), label);
     assert!(
-        line.contains(&format!(
+        row.contains(&format!(
             r#"<a class="notpolled" href="/labels/{label}">1 not polled</a>"#
         )),
-        "{line}"
+        "{row}"
     );
     let covered = f.new_label("Covered", None);
     f.label_pr(covered, &quiet_snapshot(73, "Fine"));
     let page = f.get("/").await.body;
-    assert!(!groups_line(groups_of(&page), "Covered").contains("not polled"));
+    assert!(!group_row(list_of(&page, "owed"), covered).contains("not polled"));
 }
 
 #[tokio::test]
-async fn groups_strip_offers_ungroup_when_nothing_is_left_for_you() {
-    use sanic_core::pr::ClosedAs;
-
+async fn a_review_group_row_offers_copy_review_all_left_paste_and_more() {
     let f = fixture(false).await;
-    let settled = f.new_label("Settled", None);
+    let label = f.group();
+    let page = f.get("/").await.body;
+    let row = group_row(list_of(&page, "owed"), label);
+    let at = format!("/labels/{label}");
+    // The script reads what its keys act on from the row.
+    for attr in [
+        format!(r#"data-row data-key="group:{label}" data-href="{at}" data-group="{label}""#),
+        format!(r#"data-paste="/intake?group={label}""#),
+        format!(r#"data-review-left="{at}/review-left""#),
+    ] {
+        assert!(row.contains(&attr), "{attr}: {row}");
+    }
+    assert!(
+        row.contains(
+            r#"<button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack"#
+        ),
+        "{row}"
+    );
+    assert!(row.contains(r#"<pre class="slack-plain" hidden>"#), "{row}");
+    assert!(row.contains("SANIC-3368"), "{row}");
+    assert!(row.contains("Review all left "), "{row}");
+    for (word, key) in [("Copy for Slack", "C"), ("Paste into group", "b")] {
+        assert!(
+            row.contains(&format!(
+                r#"{word}<span class="rk"> <span class="k">{key}</span></span>"#
+            )),
+            "{word}: {row}"
+        );
+    }
+    assert!(
+        row.contains(r#"<span class="rk"> <span class="k">R</span></span>"#),
+        "{row}"
+    );
+    for action in ["rename", "ungroup", "delete"] {
+        assert!(
+            row.contains(&format!(r#"href="{at}/{action}" data-dialog"#)),
+            "{action}: {row}"
+        );
+    }
+    assert!(!row.contains("clear-finished"), "{row}");
+    // The preset the row's b opens.
+    let dialog = f.get(&format!("/intake?group={label}")).await.body;
+    assert!(
+        dialog.contains(&format!(
+            r#"<input type="hidden" name="group" value="{label}">"#
+        )),
+        "{dialog}"
+    );
+}
+
+#[tokio::test]
+async fn a_review_group_row_with_nothing_left_offers_no_review_all_left() {
+    let f = fixture(false).await;
+    let label = f.new_label("Settled", None);
     f.store()
         .record_labelled(
             &snapshot(81, "alice", "Landed"),
-            Some(ClosedAs::Merged),
+            Some(sanic_core::pr::ClosedAs::Merged),
             "me",
             "default",
             &[],
-            Some(settled),
+            Some(label),
         )
         .unwrap();
-    // An open PR of yours doesn't ask for a review.
-    let busy = f.new_label("Busy", None);
-    f.label_pr(busy, &quiet_snapshot(82, "Left"));
-    let empty = f.new_label("Empty", None);
-
     let page = f.get("/").await.body;
-    let strip = groups_of(&page);
-    let ungroup = |id: i64| {
-        format!(r#"<a class="linkbtn" href="/labels/{id}/ungroup" data-dialog>Ungroup</a>"#)
-    };
-    for (name, id) in [("Settled", settled), ("Empty", empty)] {
-        let line = groups_line(strip, name);
-        assert!(line.contains("nothing left for you"), "{name}: {line}");
-        assert_eq!(line.matches(&ungroup(id)).count(), 2, "{name}: {line}");
+    let owed = list_of(&page, "owed");
+    let row = group_row(owed, label);
+    assert!(!row.contains("data-review-left"), "{row}");
+    assert!(!row.contains("Review all left"), "{row}");
+
+    // With no PR listed, the group rows come first, then the tab says so,
+    // and no column heads stand over them.
+    for snap in fixture_prs() {
+        f.store().set_archived(&snap.key, true, "me").unwrap();
     }
-    let line = groups_line(strip, "Busy");
-    assert!(!line.contains("nothing left for you"), "{line}");
-    // Only the line's menu has the card.
-    assert_eq!(line.matches(&ungroup(busy)).count(), 1, "{line}");
-    let card = f.get(&format!("/labels/{settled}/ungroup")).await;
-    assert_eq!(card.status, StatusCode::OK);
+    let page = f.get("/").await.body;
+    let owed = list_of(&page, "owed");
+    let empty = owed.find("No reviews requested.").expect(owed);
+    assert!(owed.find("lgroup").unwrap() < empty, "{owed}");
+    assert!(!owed.contains(r#"class="colh""#), "{owed}");
 }
 
 #[tokio::test]
-async fn groups_strip_is_hidden_with_no_open_group() {
+async fn no_group_rows_without_an_open_group_and_the_refresh_brings_them() {
     let f = fixture(false).await;
-    let hidden = r#"<section id="groups" hidden></section>"#;
-    assert!(f.get("/").await.body.contains(hidden));
+    assert!(!f.get("/").await.body.contains("lgroup"));
 
     let done = f.new_label("Done", None);
     f.store().close_label(done).unwrap();
     let page = f.get("/").await.body;
-    assert!(page.contains(hidden), "{page}");
-    assert!(!page.contains("closed=1"), "{page}");
-    assert!(page.contains("hx-select-oob=\"#counts,#groups,"), "{page}");
+    assert!(!page.contains("lgroup"), "{page}");
+    assert!(page.contains("1 past group"), "{page}");
+    // The rows are in the lists, so the lists' refresh brings them.
+    assert!(!crate::filter::REFRESHED.contains("#groups"));
+    assert!(page.contains(r#"<div id="panes" hx-get="/""#), "{page}");
 
-    // A paste makes it appear on the refresh, with no reload.
-    f.new_label("Fresh", None);
+    let fresh = f.new_label("Fresh", None);
     let page = f.get("/").await.body;
-    assert!(!page.contains(hidden), "{page}");
-    assert!(page.contains("Groups · 1 open"), "{page}");
+    let panes = &page[position(&page, r#"<div id="panes""#)..];
+    assert!(panes.contains(&format!(r#"id="label-{fresh}""#)), "{page}");
+}
+
+#[tokio::test]
+async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    for needle in [
+        // A folded group's members are skipped by j/k; its row stays.
+        r#"row.closest("details:not([open]), .lgroup.folded > .lmembers")"#,
+        // h/l and Left/Right fold and unfold, remembered by id.
+        r#"case "ArrowLeft":"#,
+        r#"document.querySelectorAll("details.grp[id], .lgroup[id]")"#,
+        // b pastes into the selected group; R, C and X act on it.
+        r#"openDialog(row ? row.dataset.paste : "/intake", true, row)"#,
+        "row && row.dataset.reviewLeft",
+        "openDialog(href, false, row)",
+        "copyForSlack(row)",
+        r#"row.querySelector(".gclear")"#,
+        // What a group row starts on the index lands with a push, so Back
+        // comes back to the index: the row's own forms, and the cards its
+        // keys and links open.
+        r#"return page === "index" && Boolean(el && el.closest && el.closest("[data-group]"));"#,
+        "openDialog(link.href, Date.now() - shown >= SETTLE_MS, link)",
+        r#"if (fromGroupRow(row)) card.dataset.fromRow = "";"#,
+        r#"if (fromGroupRow(form) || form.closest(".cf[data-from-row]")) here.assign(to.href);"#,
+        // Settling hands a group its served class back; its fold is put back.
+        "applyGroups();\n    draw(false);",
+    ] {
+        assert!(script.contains(needle), "{needle}");
+    }
+    // The strip is gone, and its key with it.
+    assert!(!script.contains("#groups"));
 }
 
 #[tokio::test]
@@ -13656,14 +13770,14 @@ async fn ungroup_releases_members_and_undo_groups_them_again() {
 }
 
 #[tokio::test]
-async fn groups_strip_escapes_label_names() {
+async fn group_rows_escape_label_names() {
     let f = fixture(false).await;
     let name = "<script>alert(1)</script>";
     let label = f.new_label(name, Some("<img src=x onerror=alert(1)>"));
     f.label_pr(label, &quiet_snapshot(91, "Anything"));
 
     let page = f.get("/").await.body;
-    let strip = groups_of(&page);
+    let strip = group_block(list_of(&page, "owed"), label);
     assert!(!strip.contains("<script"), "{strip}");
     assert!(!strip.contains("<img"), "{strip}");
     assert!(
@@ -13810,8 +13924,14 @@ async fn slack_help_lists_the_copy_key_on_group_pages() {
         help_of(&group).contains("<th><kbd>C</kbd></th><td>Copy for Slack</td>"),
         "{group}"
     );
+    // On the index, it's the selected group row's.
     let index = f.get("/").await.body;
-    assert!(!help_of(&index).contains("Copy for Slack"), "{index}");
+    let help = help_of(&index);
+    let group_keys = &help[position(help, "The selected group")..];
+    assert!(
+        group_keys.contains("<th><kbd>C</kbd></th><td>Copy for Slack</td>"),
+        "{index}"
+    );
 }
 
 #[tokio::test]

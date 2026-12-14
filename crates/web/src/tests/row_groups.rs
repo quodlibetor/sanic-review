@@ -1,4 +1,4 @@
-//! Groups from the index's rows: chips with ×, "+ group", and the Undo in
+//! Groups from the index's rows: "remove from", "+ group", and the Undo in
 //! the note each leaves.
 
 use sanic_core::stack::{GitHubStack, StackPlace};
@@ -93,20 +93,23 @@ async fn index_rows_show_their_open_groups_and_a_plus_group_box() {
     let page = f.get("/").await.body;
     let row = &page[position(&page, r#"data-key="org/repo#7""#)..];
     let row = &row[..row.find("data-row").unwrap_or(row.len())];
-    // A chip for the open group, linking to it, with a × that posts.
+    // No chip: among its actions, next to archive, "remove from" the open
+    // group, which posts.
+    assert!(!row.contains("gchip"), "{row}");
+    let actions = &row[position(row, r#"<span class="a">"#)..];
     assert!(
-        row.contains(&format!(
-            r#"<a href="/labels/{open}" title="sanic-speed">sanic-speed</a>"#
+        actions.contains(&format!(
+            r#"<form class="gremove" method="post" action="/pr/org/repo/7/groups/{open}/remove" data-in-place data-group-name="sanic-speed">"#
         )),
-        "{row}"
+        "{actions}"
     );
     assert!(
-        row.contains(&format!(r#"action="/pr/org/repo/7/groups/{open}/remove""#)),
-        "{row}"
+        actions.contains(r#"aria-label="Remove from sanic-speed" title="Remove from sanic-speed">remove from <span class="gname">sanic-speed</span></button>"#),
+        "{actions}"
     );
     assert!(
-        row.contains(r#"aria-label="Remove from sanic-speed""#),
-        "{row}"
+        position(actions, "archive") < position(actions, r#"class="gremove""#),
+        "{actions}"
     );
     // None for the closed one.
     assert!(!row.contains("gotta-go-fast"), "{row}");
@@ -136,13 +139,12 @@ async fn index_rows_show_their_open_groups_and_a_plus_group_box() {
         "{row}"
     );
 
-    // Your own PR's row has its chips and a "+ group" of its own kind.
+    // Your own PR's row has its "remove from" and a "+ group" of its own
+    // kind.
     let row = &page[position(&page, r#"data-key="org/repo#9""#)..];
     let row = &row[..row.find("data-row").unwrap_or(row.len())];
     assert!(
-        row.contains(&format!(
-            r#"<a href="/labels/{mine}" title="rings">rings</a>"#
-        )),
+        row.contains(r#"remove from <span class="gname">rings</span>"#),
         "{row}"
     );
     assert!(

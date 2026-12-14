@@ -273,7 +273,7 @@ async fn a_group_you_choose_is_not_motions_and_a_refresh_keeps_motions() {
     assert!(record.contains("peeked.delete(group.id);"), "{record}");
     let apply = between(&script, "function applyGroups()", "\n  }\n");
     assert!(
-        apply.contains("if (peeked.has(group.id)) group.open = true;"),
+        apply.contains("if (peeked.has(group.id)) setOpen(group, true);"),
         "{apply}"
     );
     // The peeked set is never written anywhere but memory.

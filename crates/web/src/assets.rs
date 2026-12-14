@@ -280,4 +280,29 @@ mod tests {
         // So do a draft card's buttons, on the PR page.
         assert!(STYLE.contains(".draft:not(.selected) .rk {\n  display: none;\n}"));
     }
+
+    /// A group on the index is one outlined box round its row and its
+    /// members; hover in it tints the box grey and lifts the title bar, a
+    /// selection does it in the accent, and both mix the two.
+    #[test]
+    fn a_group_is_one_box_that_hover_and_selection_in_it_light() {
+        assert!(STYLE.contains(
+            ".lgroup {\n  border: 1px solid var(--line);\n  border-radius: var(--radius-lg);\n}"
+        ));
+        assert!(STYLE.contains(".lgroup:has(.ib.selected) {\n  border-color: var(--select-line);"));
+        assert!(STYLE.contains(".lgroup:has(.ib.selected) > .ib.grow {\n  background: var(--select);\n  box-shadow: var(--lift);\n}"));
+        // Hover does it in grey, and hover with selection mixes the two.
+        assert!(STYLE.contains(
+            ".lgroup:hover > .ib.grow {\n  background: var(--raise);\n  box-shadow: var(--lift);\n}"
+        ));
+        assert!(STYLE.contains(".lgroup:has(.ib.selected):hover {\n  background: color-mix(in srgb, var(--select) 60%, var(--raise));\n}"));
+        assert!(STYLE.contains(".lgroup:has(.ib.selected):hover > .ib.grow {\n  background: color-mix(in srgb, var(--sel) 30%, var(--raise));\n}"));
+        let first_dark = STYLE.find("@media (prefers-color-scheme: dark)").unwrap();
+        assert!(declared(&STYLE[..first_dark], "--lift").is_some());
+        assert!(
+            dark_blocks(STYLE)
+                .iter()
+                .any(|block| declared(block, "--lift").is_some())
+        );
+    }
 }

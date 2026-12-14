@@ -113,22 +113,22 @@ impl RowGroups {
         })
     }
 
-    /// `key`'s chip, for a row of either list: linking to its group with a
-    /// × that takes the PR out of it and comes back to the index at `back`.
-    pub(crate) fn chips(&self, app: &App, key: &PrKey, back: &str) -> Markup {
+    /// `key`'s group, for a row of either list: one of the row's actions,
+    /// shown on hover and selection, that takes the PR out of it and comes
+    /// back to the index at `back`. The row sits under its group's row, so
+    /// it needs no chip to say which group it's in.
+    pub(crate) fn remove_action(&self, app: &App, key: &PrKey, back: &str) -> Markup {
         let Some((id, name)) = self.by_pr.get(key) else {
             return html! {};
         };
         html! {
-            span.gl {
-                span.gchip {
-                    a href=(labels::href(*id)) title=(name) { (name) }
-                    form method="post" action={ (pr_href(key)) "/groups/" (id) "/remove" } data-in-place {
-                        (csrf_field(app))
-                        input type="hidden" name="back" value=(back);
-                        @let what = format!("Remove from {name}");
-                        button.pb-x type="submit" aria-label=(what) title=(what) { "×" }
-                    }
+            form.gremove method="post" action={ (pr_href(key)) "/groups/" (id) "/remove" }
+                data-in-place data-group-name=(name) {
+                (csrf_field(app))
+                input type="hidden" name="back" value=(back);
+                @let what = format!("Remove from {name}");
+                button.linkbtn type="submit" aria-label=(what) title=(what) {
+                    "remove from " span.gname { (name) }
                 }
             }
         }

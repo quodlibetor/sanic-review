@@ -53,6 +53,8 @@
   --select: #eef4ff;
   --select-line: #c9dbfb;
   --sel: #c9dbfb;
+  /* A surface raised a little above the one it sits on. */
+  --lift: 0 1px 3px rgb(0 0 0 / 0.14);
   --ok: #2c5f2d;
   --bad: #a32816;
   --held: #7a5a12;
@@ -140,6 +142,7 @@
     --select: #1b2a42;
     --select-line: #2f4d7a;
     --sel: #2f4d7a;
+    --lift: 0 1px 3px rgb(0 0 0 / 0.55);
     --ok: #8fc98f;
     --bad: #f2a092;
     --held: #e0b65a;
@@ -1353,7 +1356,7 @@ details.grp[open] > summary .group-h::before {
 .ib {
   display: grid;
   grid-template-columns: 0.9rem 11rem 17rem minmax(0, 1fr);
-  grid-template-areas: "n x y t" "n x y m" "n x y gl";
+  grid-template-areas: "n x y t" "n x y m" "n x y .";
   grid-template-rows: auto auto 1fr;
   column-gap: var(--space-9);
   padding: var(--space-5) var(--space-8);
@@ -1522,47 +1525,20 @@ details.grp[open] > summary .group-h::before {
   color: var(--dim);
 }
 
-/* An index row's open groups, under its ref: a chip each, linking to the
-   group, whose × takes the PR out of it. "+ group" is one of the row's
-   actions. */
-.ib > .gl {
-  grid-area: gl;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3) var(--space-5);
-  margin-top: var(--space-2);
-  font-size: var(--text-sm-plus);
-}
-
-.gchip {
+/* An index row's group: "remove from <group>", one of its actions, next
+   to archive, a long name cut short. "+ group" is another. */
+form.gremove {
   display: inline-flex;
-  align-items: center;
-  max-width: 16rem;
-  padding: 0 0 0 var(--space-5);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--raise);
+  min-width: 0;
 }
 
-.gchip > a {
-  color: var(--fg);
-  text-decoration: none;
-  white-space: nowrap;
+form.gremove .gname {
+  display: inline-block;
+  max-width: 12rem;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.gchip > a:hover {
-  color: var(--accent);
-  text-decoration: underline;
-}
-
-.gchip > form {
-  display: contents;
-}
-
-.quiet .ib > .gl {
-  display: none;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 
 /* "+ group": a box that reads as a link until it's used. Its picker's list
@@ -1994,7 +1970,7 @@ form.gadd .pb-menu {
   .quiet .ib,
   .quiet .ib.selected {
     grid-template-columns: 0.9rem 10rem minmax(0, 1fr);
-    grid-template-areas: "n x y" "n t t" "n m m" "n gl gl" "n a a";
+    grid-template-areas: "n x y" "n t t" "n m m" "n a a";
     grid-template-rows: none;
   }
 
@@ -2054,7 +2030,7 @@ form.gadd .pb-menu {
   .quiet .ib,
   .quiet .ib.selected {
     grid-template-columns: 0.9rem minmax(0, 1fr);
-    grid-template-areas: "n x" "n y" "n t" "n m" "n gl" "n a";
+    grid-template-areas: "n x" "n y" "n t" "n m" "n a";
     padding: var(--space-6) var(--space-4);
   }
 
@@ -5497,41 +5473,7 @@ details.lb-slack > summary {
   }
 }
 
-/* The Groups strip on the index: one line per open group, with its states
-   as a bar and as words. The bar's colours are the group page's. */
-#groups[hidden] {
-  display: none;
-}
-
-.groups {
-  margin-top: var(--space-11);
-}
-
-.groups-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-4) var(--space-11);
-}
-
-.groups-head h2 {
-  margin: 0;
-  font-size: var(--text-lg);
-}
-
-.lb-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--space-8);
-  margin: 0;
-  color: var(--dim);
-  font-size: var(--text-sm);
-}
-
-.lb-key {
-  white-space: nowrap;
-}
-
+/* A state's swatch, coloured as its part of a group's bar. */
 .lb-sw {
   display: inline-block;
   width: 0.7rem;
@@ -5552,24 +5494,6 @@ details.lb-slack > summary {
   border-color: var(--tag-done-line);
 }
 
-.lb-line {
-  margin-top: var(--space-8);
-  padding: var(--space-4) var(--space-5);
-  border-radius: var(--radius-sm);
-}
-
-.lb-line:focus-within {
-  outline: 2px solid var(--fg);
-  outline-offset: 1px;
-}
-
-.lb-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-8);
-}
-
 .lb-name {
   min-width: 0;
   overflow: hidden;
@@ -5583,12 +5507,7 @@ details.lb-slack > summary {
   outline-offset: 2px;
 }
 
-.lb-src {
-  margin: 0;
-  font-size: var(--text-sm);
-}
-
-/* A group of your own PRs, marked on the strip, the lists and its page. */
+/* A group of your own PRs, marked on its row, the lists and its page. */
 .lb-kind {
   padding: 0 var(--space-3);
   border: 1px dashed var(--fg-2);
@@ -5599,9 +5518,116 @@ details.lb-slack > summary {
   white-space: nowrap;
 }
 
-/* Beside the name, with the line's More menu still at the end. */
-.lb-top .lb-kind {
-  margin-right: auto;
+/* A tab's group of PRs: its row, as selectable as a PR's, with its name,
+   where it came from and its bar, then its members, indented. Folded, the
+   row stays and the members go. */
+.ib.grow {
+  grid-template-columns: 0.9rem minmax(0, 1fr);
+  grid-template-areas: "n t" "n m" "n bar";
+  grid-template-rows: auto auto auto;
+}
+
+.ib.grow > .t a {
+  font-size: var(--text-lg);
+}
+
+.ib.grow > .gbar {
+  grid-area: bar;
+  max-width: 36rem;
+}
+
+.gfold {
+  grid-area: n;
+  align-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+  visibility: hidden;
+}
+
+.js .gfold {
+  visibility: visible;
+}
+
+.gfold::before {
+  content: "▾";
+}
+
+.lgroup.folded .gfold::before {
+  content: "▸";
+}
+
+.lgroup.folded > .lmembers {
+  display: none;
+}
+
+.lmembers {
+  margin-left: var(--space-9);
+  padding: 0 var(--space-3) var(--space-3) 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* A group is one outlined box: its row is the title bar, its members sit
+   under it, and the outline closes round the bottom. Hovering the row or
+   a member tints the box grey, and the title bar, a fuller grey, lifts a
+   little above it; selecting one does the same in the accent. Both at
+   once mix the two: the accent with a grey layer, stronger than either,
+   so hovering a selected group still answers. A member row's own hover
+   and selection sit over the box's tint as on any row. */
+.lgroup {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.lgroup > .ib.grow {
+  border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
+}
+
+.lgroup.folded > .ib.grow {
+  border-radius: calc(var(--radius-lg) - 1px);
+}
+
+.lgroup:hover {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--raise) 55%, transparent);
+}
+
+.lgroup:hover > .ib.grow {
+  background: var(--raise);
+  box-shadow: var(--lift);
+}
+
+.lgroup:has(.ib.selected) {
+  border-color: var(--select-line);
+  background: color-mix(in srgb, var(--select) 45%, transparent);
+}
+
+.lgroup:has(.ib.selected) > .ib.grow {
+  background: var(--select);
+  box-shadow: var(--lift);
+}
+
+.lgroup:has(.ib.selected):hover {
+  background: color-mix(in srgb, var(--select) 60%, var(--raise));
+}
+
+.lgroup:has(.ib.selected):hover > .ib.grow {
+  background: color-mix(in srgb, var(--sel) 30%, var(--raise));
+}
+
+.lgroup > .ib.grow.selected {
+  box-shadow: inset 0 0 0 1px var(--select-line), var(--lift);
+}
+
+/* The title bar's actions take its tint, whichever it is. */
+.lgroup > .ib.grow > .a {
+  background: inherit;
+}
+
+.lgroup + :is(.lgroup, details.grp) {
+  margin-top: var(--space-8);
 }
 
 /* The bar is an SVG whose widths are the counts, stretched to the line. */
@@ -5662,27 +5688,8 @@ details.lb-slack > summary {
   stroke-dasharray: 3 2;
 }
 
-.lb-words {
-  margin: 0;
-  font-size: var(--text-sm);
-}
-
-.lb-w.dim {
-  opacity: 0.55;
-}
-
-.lb-w-left {
-  color: var(--fg);
-}
-
-.lb-done {
-  margin: var(--space-2) 0 0;
-  color: var(--dim);
-  font-size: var(--text-sm);
-}
-
-.groups-closed {
-  margin: var(--space-8) 0 0;
+.groups-past {
+  margin: var(--space-11) 0 0;
   font-size: var(--text-sm);
 }
 

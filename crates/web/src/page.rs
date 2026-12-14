@@ -105,10 +105,6 @@ const MOVE_ON_INDEX: Group = Group {
         ("g/G, Home/End", "first, last row"),
         ("Enter", "open the selected PR"),
         ("Tab, Shift-Tab", "next, previous tab"),
-        (
-            "l",
-            "the Groups strip; j/k move, Enter opens, Esc goes back",
-        ),
     ],
 };
 
@@ -128,7 +124,10 @@ const VIEW_INDEX: Group = Group {
             "z",
             "fold or unfold the selected PR's group, or unfold the last folded",
         ),
-        ("X", "show or hide archived PRs"),
+        (
+            "X",
+            "show or hide archived PRs, unless a group of your PRs is selected",
+        ),
         ("f", "the filter"),
     ],
 };
@@ -157,6 +156,22 @@ const SELECTED: Group = Group {
             "+",
             "add it, and its stack, to a group of its kind; Enter adds, Esc leaves",
         ),
+    ],
+};
+
+/// An index group row's keys.
+const SELECTED_GROUP: Group = Group {
+    name: "The selected group",
+    keys: &[
+        ("Enter", "open its page"),
+        (
+            "h/l, Left/Right",
+            "fold, unfold it; on one of its PRs, h folds it",
+        ),
+        ("C", "Copy for Slack"),
+        ("R", "a review group: Review all left (always asks first)"),
+        ("X", "a group of your PRs: Clear merged & closed"),
+        ("b", "paste a batch into it"),
     ],
 };
 
@@ -238,7 +253,7 @@ fn columns(kind: Kind) -> Columns {
     let (around, doing): (&[&Group], &[&Group]) = match kind {
         Kind::Index { .. } => (
             &[&EVERYWHERE, &MOVE_ON_INDEX, &VIEW_INDEX],
-            &[&SELECTED, &IN_DIALOG],
+            &[&SELECTED, &SELECTED_GROUP, &IN_DIALOG],
         ),
         Kind::Label { mine: false } => (
             &[&EVERYWHERE, &MOVE_IN_LIST],
