@@ -156,9 +156,9 @@ expression: "readable(&f, card)"
 <label class="instruction" for="intake-label">Labels</label>
 <input id="intake-label" type="text" name="label" list="open-labels" value="spark rollout" autocomplete="off" spellcheck="false" maxlength="80">
 <datalist id="open-labels">
-<option value="Wentan &lt;b&gt;&amp; co&lt;/b&gt;">
+<option value="Quinn &lt;b&gt;&amp; co&lt;/b&gt;">
 </option>
-<option value="VULN-3368">
+<option value="SANIC-3368">
 </option>
 </datalist>
 <p class="pb-chips">

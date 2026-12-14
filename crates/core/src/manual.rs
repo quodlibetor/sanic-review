@@ -331,9 +331,9 @@ mod tests {
 
     #[test]
     fn listed_authors_and_fetched_team_members_are_let_through() {
-        let team = TeamRef::new("Org", "Vuln-Backend");
+        let team = TeamRef::new("Org", "Sanic-Backend");
         let mut m = ManualReviews {
-            auto: auto(&["Alice", "org/vuln-backend"]),
+            auto: auto(&["Alice", "org/sanic-backend"]),
             profile_auto: vec![("backend".into(), auto(&["bob"]))],
             ..ManualReviews::runner(true)
         };

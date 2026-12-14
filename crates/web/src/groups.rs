@@ -104,7 +104,7 @@ fn bar(c: &Counts) -> Markup {
     }
 }
 
-/// "11 PRs · Wentan · pasted Dec 9", leaving out what the label hasn't.
+/// "11 PRs · Quinn · pasted Dec 9", leaving out what the label hasn't.
 fn source_line(label: &Label) -> String {
     let mut parts = vec![plural(label.members, "PR", "PRs")];
     parts.extend(label.source.clone());

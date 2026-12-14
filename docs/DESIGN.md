@@ -1801,7 +1801,7 @@ fonttools (run through `uv`, which only this task needs) to
     recency window, since it says how far a paste has got and not what the
     lists show. A line has the name (a link to the group page; the full name
     is its `title`, and CSS truncates a long one), a source line ("11 PRs ·
-    Wentan · pasted Dec 9", each part left out when absent), a segmented
+    Quinn · pasted Dec 9", each part left out when absent), a segmented
     bar, and the counts as words ("3 posted · 1 drafted · 2 running/queued ·
     0 held · 3 left · 1 merged · 1 yours"; zeroes dimmed, left in the ink
     colour, since it asks for you). The bar has one segment per state with
@@ -2796,7 +2796,7 @@ fonttools (run through `uv`, which only this task needs) to
 - Opening a PR page updates `views`.
 - **Group page.** `/labels/<id>` shows one label (the UI says group): a
   crumb (`Home / Groups / <name>`), the name, and a meta line ("11 PRs in 3
-  repos · from Wentan's Slack post, pasted Dec 9", with "closed: every PR
+  repos · from Quinn's Slack post, pasted Dec 9", with "closed: every PR
   settled" or "closed by you" when it is). Unknown ids are a 404. The header
   has Review all left, with its count and disabled at 0, and a More menu:
   Rename, Close group or Reopen group, Delete group. Every post is behind
@@ -2869,7 +2869,7 @@ fonttools (run through `uv`, which only this task needs) to
   - **Copy for Slack.** The header's button (and `C`) puts the group on the
     clipboard as a status post, in two flavours the server renders into the
     page: `text/plain` and `text/html`. The heading is the name and the
-    counts, "VULN-3368: 3 posted, 1 drafted, 3 in review, 2 left" (zero
+    counts, "SANIC-3368: 3 posted, 1 drafted, 3 in review, 2 left" (zero
     counts left out; merged and closed aren't counted). Then each repo as
     `owner/name`, with its stacks top first and then its loose PRs; a line
     is `<emoji> <title> <url>`. Within a repo each stack's lines are

@@ -120,10 +120,10 @@ fn stacked(pr: PrSnapshot, head: &str, base: &str) -> PrSnapshot {
     }
 }
 
-/// VULN-3368: the nursery's stack, bottom first merged, posted, held and
+/// SANIC-3368: the nursery's stack, bottom first merged, posted, held and
 /// left, and the flock's drafted PR.
 fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
-    let vuln = label(store, s, "VULN-3368", "Wentan's Slack post", 30.0)?;
+    let group = label(store, s, "SANIC-3368", "Quinn's Slack post", 30.0)?;
     let merged = stacked(
         snapshot(
             ("nursery", 201),
@@ -140,7 +140,7 @@ fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
         &merged,
         "careful",
         Some(ClosedAs::Merged),
-        vuln,
+        group,
         28,
     )?;
     let mut posted = stacked(
@@ -154,7 +154,7 @@ fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
         "retry-budget",
     );
     posted.reviews = vec![review(&posted, ME, ReviewState::Approved, 3)];
-    add(store, s, &posted, "careful", None, vuln, 26)?;
+    add(store, s, &posted, "careful", None, group, 26)?;
     let held = stacked(
         snapshot(
             ("nursery", 203),
@@ -165,7 +165,7 @@ fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
         "retry-backoff",
         "retry-count",
     );
-    add(store, s, &held, "careful", None, vuln, 25)?;
+    add(store, s, &held, "careful", None, group, 25)?;
     let request = ReviewRequest {
         key: held.key.clone(),
         author: held.author.clone(),
@@ -189,7 +189,7 @@ fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
         "retry-log",
         "retry-backoff",
     );
-    add(store, s, &left, "careful", None, vuln, 24)?;
+    add(store, s, &left, "careful", None, group, 24)?;
 
     let drafted = snapshot(
         ("flock", 205),
@@ -197,7 +197,7 @@ fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
         "Let the flock vote on its heading",
         22,
     );
-    add(store, s, &drafted, "default", None, vuln, 22)?;
+    add(store, s, &drafted, "default", None, group, 22)?;
     let run = finished(
         store,
         &drafted,

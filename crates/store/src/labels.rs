@@ -2246,16 +2246,16 @@ mod tests {
     fn names_reuse_ignoring_case_and_reopen() {
         let mut store = Store::open_in_memory().unwrap();
         let (id, reused) = store
-            .create_or_reuse_label(&name(" VULN-3368 "), Some("Wentan\u{202e}'s post"), ME)
+            .create_or_reuse_label(&name(" SANIC-3368 "), Some("Quinn\u{202e}'s post"), ME)
             .unwrap();
         assert_eq!(reused, Reused::New);
         let label = store.label(id).unwrap().unwrap();
-        assert_eq!(label.name, "VULN-3368");
-        assert_eq!(label.source.as_deref(), Some("Wentan's post"));
+        assert_eq!(label.name, "SANIC-3368");
+        assert_eq!(label.source.as_deref(), Some("Quinn's post"));
         assert!(label.is_open() && label.members == 0);
 
         let (again, reused) = store
-            .create_or_reuse_label(&name("vuln-3368"), None, ME)
+            .create_or_reuse_label(&name("sanic-3368"), None, ME)
             .unwrap();
         assert_eq!((again, reused), (id, Reused::Open));
         assert_eq!(store.labels(false).unwrap().len(), 1);
@@ -2273,7 +2273,7 @@ mod tests {
 
         // Reusing the name opens it again, and pins its members.
         let (back, reused) = store
-            .create_or_reuse_label(&name("Vuln-3368"), None, ME)
+            .create_or_reuse_label(&name("Sanic-3368"), None, ME)
             .unwrap();
         assert_eq!(back, id);
         assert_eq!(
@@ -2286,7 +2286,7 @@ mod tests {
         assert!(label_pinned(&store, 1));
         let label = store.label(id).unwrap().unwrap();
         assert!(label.is_open() && label.closed_why.is_none());
-        assert_eq!(label.name, "VULN-3368", "the first spelling stays");
+        assert_eq!(label.name, "SANIC-3368", "the first spelling stays");
 
         // A label can be added to twice, and a PR the store doesn't have can't.
         assert_eq!(

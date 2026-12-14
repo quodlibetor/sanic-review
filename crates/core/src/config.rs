@@ -1428,7 +1428,7 @@ mod tests {
     fn auto_review_authors_add_a_profiles_own_to_the_runners() {
         let text = r#"
             [runner]
-            auto_review_authors = ["alice", "org/vuln-backend-dev"]
+            auto_review_authors = ["alice", "org/sanic-backend-dev"]
             [profile.backend]
             auto_review_authors = ["bob"]
             repos = [{ github = "a" }]
@@ -1439,7 +1439,7 @@ mod tests {
         assert!(!manual.holds("backend", "bob"));
         assert!(manual.holds("other", "bob"));
         assert!(!manual.holds("other", "alice"));
-        assert_eq!(manual.teams(), [TeamRef::new("org", "vuln-backend-dev")]);
+        assert_eq!(manual.teams(), [TeamRef::new("org", "sanic-backend-dev")]);
 
         let bad = "[runner]\nauto_review_authors = [\"*\"]\n";
         let err = format!("{:#}", parse(&format!("{bad}{EXAMPLE}")).unwrap_err());

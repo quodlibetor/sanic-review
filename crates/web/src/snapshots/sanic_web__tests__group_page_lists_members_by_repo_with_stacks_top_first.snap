@@ -8,7 +8,7 @@ expression: "readable(&f, &shown)"
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="htmx-config" content="{&quot;includeIndicatorStyles&quot;:false,&quot;allowEval&quot;:false,&quot;allowScriptTags&quot;:false}">
-<title>VULN-3368 · sanic-review</title>
+<title>SANIC-3368 · sanic-review</title>
 <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
 <link rel="stylesheet" href="/assets/style.css">
 <link rel="stylesheet" href="/assets/syntax.css">
@@ -22,7 +22,7 @@ expression: "readable(&f, &shown)"
 <a class="home" href="/">sanic-review</a>
 <span class="crumb">/ <a href="/labels">Groups</a>
 </span>
-<span class="crumb">/ VULN-3368</span>
+<span class="crumb">/ SANIC-3368</span>
 <form id="review-any" method="post" action="/review-any" data-in-place data-working="Looking up the PR…">
 <input type="hidden" name="csrf" value="<token>">
 <label class="vh" for="review-any-pr">Review any PR</label>
@@ -53,8 +53,8 @@ expression: "readable(&f, &shown)"
 <main>
 <div class="lb-head">
 <div class="lb-title">
-<h1>VULN-3368</h1>
-<p class="lb-meta">8 PRs in 2 repos · from Wentan's Slack post, pasted <date>
+<h1>SANIC-3368</h1>
+<p class="lb-meta">8 PRs in 2 repos · from Quinn's Slack post, pasted <date>
 </p>
 </div>
 <div class="lb-buttons">
@@ -96,7 +96,7 @@ expression: "readable(&f, &shown)"
 <details class="lb-slack">
 <summary>What Copy for Slack puts on your clipboard</summary>
 <div id="slack-copy">
-<pre class="lb-code" id="slack-plain">VULN-3368: 1 drafted, 6 left
+<pre class="lb-code" id="slack-plain">SANIC-3368: 1 drafted, 6 left
 org/repo
 :hourglass: Top of stack https://github.com/org/repo/pull/23
 :hourglass: Middle of stack https://github.com/org/repo/pull/22
@@ -111,7 +111,7 @@ org/repo
 org/other
 :hourglass: Other repo's https://github.com/org/other/pull/5
 </pre>
-<pre id="slack-html" hidden>&lt;p&gt;&lt;b&gt;VULN-3368&lt;/b&gt;: 1 drafted, 6 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/23&quot;&gt;Top of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/22&quot;&gt;Middle of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/21&quot;&gt;Base of stack&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:memo: &lt;a href=&quot;https://github.com/org/repo/pull/7&quot;&gt;Add the thing&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/8&quot;&gt;Fix &amp;lt;script&amp;gt; escaping&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/10&quot;&gt;WIP: try things&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;i&gt;org/other&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/other/pull/5&quot;&gt;Other repo's&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+<pre id="slack-html" hidden>&lt;p&gt;&lt;b&gt;SANIC-3368&lt;/b&gt;: 1 drafted, 6 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/23&quot;&gt;Top of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/22&quot;&gt;Middle of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/21&quot;&gt;Base of stack&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:memo: &lt;a href=&quot;https://github.com/org/repo/pull/7&quot;&gt;Add the thing&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/8&quot;&gt;Fix &amp;lt;script&amp;gt; escaping&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/10&quot;&gt;WIP: try things&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;i&gt;org/other&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/other/pull/5&quot;&gt;Other repo's&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
 <table class="lb-legend">
 <tr>
 <td>

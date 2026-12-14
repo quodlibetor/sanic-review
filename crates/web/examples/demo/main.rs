@@ -247,9 +247,9 @@ mod tests {
         }
 
         // Its groups: the ticket's stack, and the rollout's PR nothing polls.
-        let vuln = get(&url, "/labels/1").await;
-        assert!(vuln.starts_with("HTTP/1.1 200"), "{vuln}");
-        assert!(vuln.contains("one stack of 4, top first"), "{vuln}");
+        let group = get(&url, "/labels/1").await;
+        assert!(group.starts_with("HTTP/1.1 200"), "{group}");
+        assert!(group.contains("one stack of 4, top first"), "{group}");
         let rollout = get(&url, "/labels/2").await;
         assert!(
             rollout.contains("not polled: no profile covers"),

@@ -1274,7 +1274,7 @@ pub(crate) mod tests {
             Ok(StoreRequest {
                 keys,
                 labels,
-                source: Some("Wentan's Slack post".into()),
+                source: Some("Quinn's Slack post".into()),
                 queue: self.queue(),
             })
         }
@@ -2389,7 +2389,7 @@ pub(crate) mod tests {
             .borrow_mut()
             .insert(merged.clone(), true);
         let first = done(
-            rig.intake(std::slice::from_ref(&merged), &["Wentan · Dec 9"])
+            rig.intake(std::slice::from_ref(&merged), &["Quinn · Dec 9"])
                 .await,
         );
         assert_eq!(first.closed, first.labels);
@@ -2397,7 +2397,7 @@ pub(crate) mod tests {
 
         let fresh = rig.pr("org/other", 2, "alice");
         let second = done(
-            rig.intake(std::slice::from_ref(&fresh), &["WENTAN · DEC 9"])
+            rig.intake(std::slice::from_ref(&fresh), &["QUINN · DEC 9"])
                 .await,
         );
         // The same label, opened again, with both PRs in it.
@@ -2416,7 +2416,7 @@ pub(crate) mod tests {
         assert_eq!(open.len(), 1);
         assert_eq!(
             (open[0].name.as_str(), open[0].members),
-            ("Wentan · Dec 9", 2)
+            ("Quinn · Dec 9", 2)
         );
         assert!(store.labels(true).unwrap().is_empty());
         assert!(store.is_label_pinned(&fresh).unwrap());

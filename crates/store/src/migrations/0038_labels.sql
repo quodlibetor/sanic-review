@@ -3,7 +3,7 @@ CREATE TABLE labels (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL,
     name_key    TEXT NOT NULL UNIQUE,   -- lower(name), for uniqueness ignoring case
-    source      TEXT,                   -- "Wentan's Slack post": the suggestion it came from
+    source      TEXT,                   -- "Quinn's Slack post": the suggestion it came from
     created_at  TEXT NOT NULL,
     closed_at   TEXT,                   -- NULL while open
     closed_why  TEXT                    -- 'done' (every member settled) or 'you'

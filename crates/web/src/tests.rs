@@ -11428,8 +11428,8 @@ async fn intake_preview_lists_each_outcome_and_counts_what_it_adds() {
             let name = sanic_core::label::LabelName::parse(name).unwrap();
             store.create_or_reuse_label(&name, None, "me").unwrap().0
         };
-        label("VULN-3368");
-        label("Wentan <b>& co</b>");
+        label("SANIC-3368");
+        label("Quinn <b>& co</b>");
         let old = label("Old group");
         assert!(store.close_label(old).unwrap());
     }
@@ -11438,9 +11438,9 @@ async fn intake_preview_lists_each_outcome_and_counts_what_it_adds() {
     let card = card_of(&reply.body);
     insta::assert_snapshot!(readable(&f, card));
     // The datalist lists the open labels, escaped, and not the closed one.
-    assert!(card.contains(r#"<option value="VULN-3368">"#), "{card}");
+    assert!(card.contains(r#"<option value="SANIC-3368">"#), "{card}");
     assert!(
-        card.contains(r#"<option value="Wentan &lt;b&gt;&amp; co&lt;/b&gt;">"#),
+        card.contains(r#"<option value="Quinn &lt;b&gt;&amp; co&lt;/b&gt;">"#),
         "{card}"
     );
     assert!(!card.contains("Old group"), "{card}");
@@ -11669,11 +11669,11 @@ async fn intake_confirm_passes_the_ticked_prs_labels_and_source_to_serve() {
                 ("key", "org/repo#12"),
                 ("key", "https://github.com/org/repo/pull/11"),
                 ("key", "org/repo#12"),
-                ("label", "VULN-3368"),
+                ("label", "SANIC-3368"),
                 ("label", "  "),
-                ("label", "vuln-3368"),
-                ("label", "Wentan · Dec 9"),
-                ("source", "Wentan's Slack post"),
+                ("label", "sanic-3368"),
+                ("label", "Quinn · Dec 9"),
+                ("source", "Quinn's Slack post"),
             ],
         )
         .await;
@@ -11686,8 +11686,8 @@ async fn intake_confirm_passes_the_ticked_prs_labels_and_source_to_serve() {
         .iter()
         .map(sanic_core::label::LabelName::as_str)
         .collect();
-    assert_eq!(names, ["VULN-3368", "Wentan · Dec 9"]);
-    assert_eq!(source.as_deref(), Some("Wentan's Slack post"));
+    assert_eq!(names, ["SANIC-3368", "Quinn · Dec 9"]);
+    assert_eq!(source.as_deref(), Some("Quinn's Slack post"));
     // A blank source is none.
     f.post(
         "/intake",
@@ -11762,9 +11762,9 @@ async fn intake_confirm_says_what_it_did_in_a_card() {
     let mut done = intaken();
     done.outcomes = (1..=5).map(manual_held).collect();
     *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done.clone()));
-    let card = said(post(&["VULN-3368"]).await);
+    let card = said(post(&["SANIC-3368"]).await);
     assert!(
-        card.contains("Added 11 PRs to VULN-3368 and queued 5 reviews (5 held: manual reviews)."),
+        card.contains("Added 11 PRs to SANIC-3368 and queued 5 reviews (5 held: manual reviews)."),
         "{card}"
     );
     let card = said(post(&["A", "B", "C"]).await);
@@ -11786,9 +11786,9 @@ async fn intake_confirm_says_what_it_did_in_a_card() {
     done.added = 1;
     done.outcomes = vec![];
     *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done));
-    let card = said(post(&["VULN-3368", "Other"]).await);
+    let card = said(post(&["SANIC-3368", "Other"]).await);
     assert!(
-        card.contains("Added 1 PR to VULN-3368 and Other and queued 1 review."),
+        card.contains("Added 1 PR to SANIC-3368 and Other and queued 1 review."),
         "{card}"
     );
     assert!(
@@ -11799,7 +11799,7 @@ async fn intake_confirm_says_what_it_did_in_a_card() {
         card.contains("Other closed: every PR in it is merged, closed or yours"),
         "{card}"
     );
-    assert!(card.contains("Reopened VULN-3368"), "{card}");
+    assert!(card.contains("Reopened SANIC-3368"), "{card}");
     // Held for `.claude` is told apart from manual reviews.
     let mut done = intaken();
     done.held = 2;
@@ -12097,7 +12097,7 @@ impl Fixture {
     /// review, yours 9, a skipped draft 10), a stack of three, and one PR
     /// of another repo, in that paste order.
     fn group(&self) -> i64 {
-        let label = self.new_label("VULN-3368", Some("Wentan's Slack post"));
+        let label = self.new_label("SANIC-3368", Some("Quinn's Slack post"));
         for n in [7, 8, 9, 10] {
             let added = self.store().add_member(label, &key(n), "me").unwrap();
             assert!(added.is_some());
@@ -12139,9 +12139,9 @@ async fn group_page_lists_members_by_repo_with_stacks_top_first() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body = &page.body;
     assert!(body.contains(r#"data-page="label""#), "{body}");
-    assert!(body.contains("VULN-3368"), "{body}");
+    assert!(body.contains("SANIC-3368"), "{body}");
     assert!(body.contains("8 PRs in 2 repos"), "{body}");
-    assert!(body.contains("from Wentan's Slack post, pasted"), "{body}");
+    assert!(body.contains("from Quinn's Slack post, pasted"), "{body}");
     assert!(
         body.contains("one stack of 3, top first, and 4 loose PRs"),
         "{body}"
@@ -12562,7 +12562,7 @@ async fn group_more_menu_cards_say_what_closing_drops() {
         );
     }
     let rename = f.get(&format!("/labels/{label}/rename")).await.body;
-    assert!(rename.contains(r#"value="VULN-3368""#), "{rename}");
+    assert!(rename.contains(r#"value="SANIC-3368""#), "{rename}");
     // Taken and invalid names are refused on the card.
     f.new_label("Other", None);
     let taken = f
@@ -12743,7 +12743,7 @@ fn groups_line<'a>(strip: &'a str, name: &str) -> &'a str {
 #[tokio::test]
 async fn groups_strip_lists_open_groups_newest_first() {
     let f = fixture(false).await;
-    let older = f.new_label("Older", Some("Wentan"));
+    let older = f.new_label("Older", Some("Quinn"));
     f.label_pr(older, &quiet_snapshot(51, "Old one"));
     let newer = f.new_label("Newer", None);
     f.label_pr(newer, &quiet_snapshot(52, "New one"));
@@ -12767,7 +12767,7 @@ async fn groups_strip_lists_open_groups_newest_first() {
         strip.contains(&format!(r#"href="/labels/{older}""#)),
         "{strip}"
     );
-    assert!(strip.contains("1 PR · Wentan · pasted "), "{strip}");
+    assert!(strip.contains("1 PR · Quinn · pasted "), "{strip}");
     assert!(strip.contains("2 PRs · pasted "), "{strip}");
     assert!(
         strip.contains(r#"<a href="/labels?closed=1">1 closed</a>"#),
@@ -12866,7 +12866,7 @@ async fn groups_strip_counts_match_the_group_page() {
     );
     assert!(n(1) >= 1 && n(4) >= 1, "{counts:?}");
     let strip = f.get("/").await.body;
-    let line = groups_line(groups_of(&strip), "VULN-3368");
+    let line = groups_line(groups_of(&strip), "SANIC-3368");
     let aria = counts
         .iter()
         .map(|(n, word)| format!("{n} {word}"))
@@ -13014,7 +13014,7 @@ async fn closed_groups_list_reopens_through_the_guard() {
     let page = f.get("/labels?closed=1").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body = &page.body;
-    assert!(body.contains("VULN-3368"), "{body}");
+    assert!(body.contains("SANIC-3368"), "{body}");
     assert!(!body.contains("Still open"), "{body}");
     assert!(body.contains("closed by you, "), "{body}");
     assert!(body.contains("8 PRs"), "{body}");
@@ -13025,7 +13025,7 @@ async fn closed_groups_list_reopens_through_the_guard() {
 
     let list = f.get("/labels").await.body;
     assert!(list.contains("Still open"), "{list}");
-    assert!(!list.contains("VULN-3368"), "{list}");
+    assert!(!list.contains("SANIC-3368"), "{list}");
     assert!(
         list.contains(r#"<a href="/labels?closed=1">1 closed</a>"#),
         "{list}"

@@ -996,16 +996,16 @@ _acme/ledger_
 
     #[test]
     fn ticket_key_in_every_title_is_prefilled_without_a_heading() {
-        let paste = with(None, Some("Wentan"));
+        let paste = with(None, Some("Quinn"));
         let got = suggest(
             &paste,
-            &["feat(VULN-3368): one", "fix VULN-3368 two"],
+            &["feat(SANIC-3368): one", "fix SANIC-3368 two"],
             day(),
         );
-        assert_eq!(got.prefill, named("VULN-3368", Source::KeyInEvery));
-        assert_eq!(got.chips, [named("Wentan · Dec 9", Source::SenderDay)]);
+        assert_eq!(got.prefill, named("SANIC-3368", Source::KeyInEvery));
+        assert_eq!(got.chips, [named("Quinn · Dec 9", Source::SenderDay)]);
         // Several shared keys: the first in the first title's order.
-        let got = suggest(&paste, &["ABC-1 VULN-3368 x", "VULN-3368 ABC-1 y"], day());
+        let got = suggest(&paste, &["ABC-1 SANIC-3368 x", "SANIC-3368 ABC-1 y"], day());
         assert_eq!(got.prefill.name, "ABC-1");
         // One title is every title.
         let got = suggest(&paste, &["feat(ABC-1): only"], day());
@@ -1023,8 +1023,8 @@ _acme/ledger_
                 .find(|s| s.source != Source::SenderDay)
         };
         assert_eq!(
-            key(&["VULN-1 a", "VULN-1 b", "OTHER-2 c"]),
-            Some(named("VULN-1", Source::KeyInSome { titles: 2, of: 3 }))
+            key(&["SANIC-1 a", "SANIC-1 b", "OTHER-2 c"]),
+            Some(named("SANIC-1", Source::KeyInSome { titles: 2, of: 3 }))
         );
         assert_eq!(key(&["ABC-1 a", "DEF-2 b", "no key"]), None);
         assert_eq!(key(&["no key", "no key"]), None);
@@ -1045,14 +1045,14 @@ _acme/ledger_
     #[test]
     fn key_boundaries() {
         for (title, want) in [
-            ("feat(VULN-3368): one", vec!["VULN-3368"]),
-            ("XVULN-1 fix", vec!["XVULN-1"]),
+            ("feat(SANIC-3368): one", vec!["SANIC-3368"]),
+            ("XSANIC-1 fix", vec!["XSANIC-1"]),
             ("(ABC-1)", vec!["ABC-1"]),
             ("A1-5", vec!["A1-5"]),
             ("ABC-1-2", vec!["ABC-1"]),
             ("ABC-1 DEF-22 ABC-1", vec!["ABC-1", "DEF-22"]),
             ("A-1", vec![]),
-            ("vuln-1", vec![]),
+            ("sanic-1", vec![]),
             ("ABC-12x", vec![]),
             ("xABC-1", vec![]),
             ("ABCd-1", vec![]),
@@ -1071,12 +1071,12 @@ _acme/ledger_
         for (heading, sender, keyed, prefill, chips) in [
             (
                 Some("spark"),
-                Some("Wentan"),
+                Some("Quinn"),
                 true,
                 named("spark", Source::Heading),
                 vec![
                     named("ABC-1", Source::KeyInEvery),
-                    named("Wentan · Dec 9", Source::SenderDay),
+                    named("Quinn · Dec 9", Source::SenderDay),
                 ],
             ),
             (
@@ -1091,17 +1091,17 @@ _acme/ledger_
             ),
             (
                 Some("spark"),
-                Some("Wentan"),
+                Some("Quinn"),
                 false,
                 named("spark", Source::Heading),
-                vec![named("Wentan · Dec 9", Source::SenderDay)],
+                vec![named("Quinn · Dec 9", Source::SenderDay)],
             ),
             (
                 None,
-                Some("Wentan"),
+                Some("Quinn"),
                 true,
                 named("ABC-1", Source::KeyInEvery),
-                vec![named("Wentan · Dec 9", Source::SenderDay)],
+                vec![named("Quinn · Dec 9", Source::SenderDay)],
             ),
             (
                 None,
@@ -1112,10 +1112,10 @@ _acme/ledger_
             ),
             (
                 None,
-                Some("Wentan"),
+                Some("Quinn"),
                 false,
-                named("Wentan · Dec 9", Source::SenderDay),
-                vec![named("Wentan · Dec 9", Source::SenderDay)],
+                named("Quinn · Dec 9", Source::SenderDay),
+                vec![named("Quinn · Dec 9", Source::SenderDay)],
             ),
             (
                 None,
@@ -1132,9 +1132,9 @@ _acme/ledger_
         }
         // The commonest key is offered, never prefilled.
         let some = ["ABC-1 a", "ABC-1 b", "c"];
-        let got = suggest(&with(None, Some("Wentan")), &some, day());
+        let got = suggest(&with(None, Some("Quinn")), &some, day());
         let key = named("ABC-1", Source::KeyInSome { titles: 2, of: 3 });
-        let sender_day = named("Wentan · Dec 9", Source::SenderDay);
+        let sender_day = named("Quinn · Dec 9", Source::SenderDay);
         assert_eq!(got.prefill, sender_day);
         assert_eq!(got.chips, [key.clone(), sender_day]);
         let got = suggest(&with(Some("spark"), None), &some, day());

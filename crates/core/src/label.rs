@@ -108,9 +108,9 @@ mod tests {
 
     #[test]
     fn names_are_trimmed_bounded_and_refuse_control_and_bidi() {
-        let name = LabelName::parse("  VULN-3368 \t").unwrap();
-        assert_eq!(name.as_str(), "VULN-3368");
-        assert_eq!(name.key(), "vuln-3368");
+        let name = LabelName::parse("  SANIC-3368 \t").unwrap();
+        assert_eq!(name.as_str(), "SANIC-3368");
+        assert_eq!(name.key(), "sanic-3368");
         assert_eq!(
             LabelName::parse("Spark Rollout").unwrap().key(),
             "spark rollout"
@@ -145,13 +145,13 @@ mod tests {
             );
         }
         assert_eq!(
-            clean_source(" Wentan\u{202e}'s post \n").as_deref(),
-            Some("Wentan's post")
+            clean_source(" Quinn\u{202e}'s post \n").as_deref(),
+            Some("Quinn's post")
         );
         assert_eq!(clean_source(" \u{200b} "), None);
         assert_eq!(
-            clean_text("feat(VULN-3368): a\u{202e}b\u{200b}c\nd\te"),
-            "feat(VULN-3368): abcde"
+            clean_text("feat(SANIC-3368): a\u{202e}b\u{200b}c\nd\te"),
+            "feat(SANIC-3368): abcde"
         );
         assert_eq!(clean_text("Fix é 日本 — it's ok"), "Fix é 日本 — it's ok");
         assert_eq!(
@@ -231,7 +231,7 @@ mod tests {
     fn names_keep_ordinary_text() {
         for ok in [
             "spark rollout",
-            "VULN-3368 · Dec 9",
+            "SANIC-3368 · Dec 9",
             "café",
             "日本語",
             "👍 done",

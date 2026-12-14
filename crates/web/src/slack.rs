@@ -317,11 +317,11 @@ mod tests {
         render("g", &blocks, &SlackEmoji::default())
     }
 
-    const UTILS: &str = "lacework-dev/helm3-utils";
-    const PLATFORM: &str = "lacework-dev/helm3-platform";
+    const UTILS: &str = "sanic-hq/ring-utils";
+    const PLATFORM: &str = "sanic-hq/ring-platform";
 
     /// The design's mockup group, less your own PRs, which never get here.
-    fn vuln_3368() -> Vec<Block> {
+    fn sanic_3368() -> Vec<Block> {
         use CopyState::{Approved, Commented, Drafted, InReview, Left, Merged, Yours};
         vec![
             Block {
@@ -330,26 +330,26 @@ mod tests {
                     line(
                         UTILS,
                         2512,
-                        "feat(VULN-3368): wait for the host eval and observer copies on 6 new host CDBs",
+                        "feat(SANIC-3368): wait for the ring count and emerald copies on 6 new zones",
                         InReview,
                     ),
                     line(
                         UTILS,
                         2511,
-                        "feat(VULN-3368): run the host eval and observer copies for 6 new host CDBs",
+                        "feat(SANIC-3368): run the ring count and emerald copies for 6 new zones",
                         InReview,
                     ),
                     line(UTILS, 2540, "my own stacked change", Yours),
                     line(
                         UTILS,
                         2510,
-                        "feat(VULN-3368): wait for the host observer copy on 5 agentless-only host CDB",
+                        "feat(SANIC-3368): wait for the emerald copy on 5 bonus-stage-only zone",
                         Drafted,
                     ),
                     line(
                         UTILS,
                         2509,
-                        "feat(VULN-3368): run the host observer copy for 5 agentless-only host CDBs",
+                        "feat(SANIC-3368): run the emerald copy for 5 bonus-stage-only zones",
                         Approved,
                     ),
                 ]],
@@ -360,53 +360,48 @@ mod tests {
                     vec![line(
                         PLATFORM,
                         40777,
-                        "feat(VULN-3368): page cut-over latch alerts for 5 new host CDBs",
+                        "feat(SANIC-3368): page spin-dash latch alerts for 5 new zones",
                         InReview,
                     )],
                     vec![line(
                         PLATFORM,
                         40711,
-                        "feat(VULN-3617): Page cut-over latch alerts for BLIZZARD on prodn1",
+                        "feat(SANIC-3617): Page spin-dash latch alerts for CHILI DOG on zone1",
                         Merged,
                     )],
                 ],
             },
             // Yours: never in the copy, and a repo of only yours isn't either.
             Block {
-                repo: repo("lacework-dev/mine"),
-                stacks: vec![vec![line("lacework-dev/mine", 7, "my own change", Yours)]],
+                repo: repo("sanic-hq/mine"),
+                stacks: vec![vec![line("sanic-hq/mine", 7, "my own change", Yours)]],
             },
             Block {
-                repo: repo("lacework-dev/helm3-api"),
+                repo: repo("sanic-hq/ring-api"),
                 stacks: vec![
                     vec![line(
-                        "lacework-dev/helm3-api",
+                        "sanic-hq/ring-api",
                         310,
-                        "feat(VULN-3368): expose the CDB list",
+                        "feat(SANIC-3368): expose the zone list",
                         Commented,
                     )],
                     vec![line(
-                        "lacework-dev/helm3-api",
+                        "sanic-hq/ring-api",
                         311,
-                        "feat(VULN-3368): paginate it",
+                        "feat(SANIC-3368): paginate it",
                         Commented,
                     )],
                     vec![line(
-                        "lacework-dev/helm3-api",
+                        "sanic-hq/ring-api",
                         312,
-                        "feat(VULN-3368): document it",
+                        "feat(SANIC-3368): document it",
                         Left,
                     )],
+                    vec![line("sanic-hq/ring-api", 314, "my own api change", Yours)],
                     vec![line(
-                        "lacework-dev/helm3-api",
-                        314,
-                        "my own api change",
-                        Yours,
-                    )],
-                    vec![line(
-                        "lacework-dev/helm3-api",
+                        "sanic-hq/ring-api",
                         313,
-                        "feat(VULN-3368): drop the old route",
+                        "feat(SANIC-3368): drop the old route",
                         Left,
                     )],
                 ],
@@ -416,59 +411,59 @@ mod tests {
 
     #[test]
     fn slack_copy_of_the_mockup_group_is_exact() {
-        let copy = render("VULN-3368", &vuln_3368(), &SlackEmoji::default());
+        let copy = render("SANIC-3368", &sanic_3368(), &SlackEmoji::default());
         let plain = "\
-VULN-3368: 3 posted, 1 drafted, 3 in review, 2 left
-lacework-dev/helm3-utils
-:eyes: feat(VULN-3368): wait for the host eval and observer copies on 6 new host CDBs https://github.com/lacework-dev/helm3-utils/pull/2512
-:eyes: feat(VULN-3368): run the host eval and observer copies for 6 new host CDBs https://github.com/lacework-dev/helm3-utils/pull/2511
-:memo: feat(VULN-3368): wait for the host observer copy on 5 agentless-only host CDB https://github.com/lacework-dev/helm3-utils/pull/2510
-:white_check_mark: feat(VULN-3368): run the host observer copy for 5 agentless-only host CDBs https://github.com/lacework-dev/helm3-utils/pull/2509
+SANIC-3368: 3 posted, 1 drafted, 3 in review, 2 left
+sanic-hq/ring-utils
+:eyes: feat(SANIC-3368): wait for the ring count and emerald copies on 6 new zones https://github.com/sanic-hq/ring-utils/pull/2512
+:eyes: feat(SANIC-3368): run the ring count and emerald copies for 6 new zones https://github.com/sanic-hq/ring-utils/pull/2511
+:memo: feat(SANIC-3368): wait for the emerald copy on 5 bonus-stage-only zone https://github.com/sanic-hq/ring-utils/pull/2510
+:white_check_mark: feat(SANIC-3368): run the emerald copy for 5 bonus-stage-only zones https://github.com/sanic-hq/ring-utils/pull/2509
 
-lacework-dev/helm3-platform
-:eyes: feat(VULN-3368): page cut-over latch alerts for 5 new host CDBs https://github.com/lacework-dev/helm3-platform/pull/40777
+sanic-hq/ring-platform
+:eyes: feat(SANIC-3368): page spin-dash latch alerts for 5 new zones https://github.com/sanic-hq/ring-platform/pull/40777
 
-:merged: feat(VULN-3617): Page cut-over latch alerts for BLIZZARD on prodn1 https://github.com/lacework-dev/helm3-platform/pull/40711
+:merged: feat(SANIC-3617): Page spin-dash latch alerts for CHILI DOG on zone1 https://github.com/sanic-hq/ring-platform/pull/40711
 
-lacework-dev/helm3-api
-:speech_balloon: feat(VULN-3368): expose the CDB list https://github.com/lacework-dev/helm3-api/pull/310
+sanic-hq/ring-api
+:speech_balloon: feat(SANIC-3368): expose the zone list https://github.com/sanic-hq/ring-api/pull/310
 
-:speech_balloon: feat(VULN-3368): paginate it https://github.com/lacework-dev/helm3-api/pull/311
+:speech_balloon: feat(SANIC-3368): paginate it https://github.com/sanic-hq/ring-api/pull/311
 
-:hourglass: feat(VULN-3368): document it https://github.com/lacework-dev/helm3-api/pull/312
+:hourglass: feat(SANIC-3368): document it https://github.com/sanic-hq/ring-api/pull/312
 
-:hourglass: feat(VULN-3368): drop the old route https://github.com/lacework-dev/helm3-api/pull/313
+:hourglass: feat(SANIC-3368): drop the old route https://github.com/sanic-hq/ring-api/pull/313
 ";
         assert_eq!(copy.plain, plain);
 
         let html = concat!(
-            "<p><b>VULN-3368</b>: 3 posted, 1 drafted, 3 in review, 2 left</p>",
-            "<p><i>lacework-dev/helm3-utils</i></p>",
+            "<p><b>SANIC-3368</b>: 3 posted, 1 drafted, 3 in review, 2 left</p>",
+            "<p><i>sanic-hq/ring-utils</i></p>",
             "<ul>",
-            r#"<li>:eyes: <a href="https://github.com/lacework-dev/helm3-utils/pull/2512">feat(VULN-3368): wait for the host eval and observer copies on 6 new host CDBs</a></li>"#,
-            r#"<li>:eyes: <a href="https://github.com/lacework-dev/helm3-utils/pull/2511">feat(VULN-3368): run the host eval and observer copies for 6 new host CDBs</a></li>"#,
-            r#"<li>:memo: <a href="https://github.com/lacework-dev/helm3-utils/pull/2510">feat(VULN-3368): wait for the host observer copy on 5 agentless-only host CDB</a></li>"#,
-            r#"<li>:white_check_mark: <a href="https://github.com/lacework-dev/helm3-utils/pull/2509">feat(VULN-3368): run the host observer copy for 5 agentless-only host CDBs</a></li>"#,
+            r#"<li>:eyes: <a href="https://github.com/sanic-hq/ring-utils/pull/2512">feat(SANIC-3368): wait for the ring count and emerald copies on 6 new zones</a></li>"#,
+            r#"<li>:eyes: <a href="https://github.com/sanic-hq/ring-utils/pull/2511">feat(SANIC-3368): run the ring count and emerald copies for 6 new zones</a></li>"#,
+            r#"<li>:memo: <a href="https://github.com/sanic-hq/ring-utils/pull/2510">feat(SANIC-3368): wait for the emerald copy on 5 bonus-stage-only zone</a></li>"#,
+            r#"<li>:white_check_mark: <a href="https://github.com/sanic-hq/ring-utils/pull/2509">feat(SANIC-3368): run the emerald copy for 5 bonus-stage-only zones</a></li>"#,
             "</ul>",
-            "<p><i>lacework-dev/helm3-platform</i></p>",
+            "<p><i>sanic-hq/ring-platform</i></p>",
             "<ul>",
-            r#"<li>:eyes: <a href="https://github.com/lacework-dev/helm3-platform/pull/40777">feat(VULN-3368): page cut-over latch alerts for 5 new host CDBs</a></li>"#,
-            "</ul>",
-            "<ul>",
-            r#"<li>:merged: <a href="https://github.com/lacework-dev/helm3-platform/pull/40711">feat(VULN-3617): Page cut-over latch alerts for BLIZZARD on prodn1</a></li>"#,
-            "</ul>",
-            "<p><i>lacework-dev/helm3-api</i></p>",
-            "<ul>",
-            r#"<li>:speech_balloon: <a href="https://github.com/lacework-dev/helm3-api/pull/310">feat(VULN-3368): expose the CDB list</a></li>"#,
+            r#"<li>:eyes: <a href="https://github.com/sanic-hq/ring-platform/pull/40777">feat(SANIC-3368): page spin-dash latch alerts for 5 new zones</a></li>"#,
             "</ul>",
             "<ul>",
-            r#"<li>:speech_balloon: <a href="https://github.com/lacework-dev/helm3-api/pull/311">feat(VULN-3368): paginate it</a></li>"#,
+            r#"<li>:merged: <a href="https://github.com/sanic-hq/ring-platform/pull/40711">feat(SANIC-3617): Page spin-dash latch alerts for CHILI DOG on zone1</a></li>"#,
+            "</ul>",
+            "<p><i>sanic-hq/ring-api</i></p>",
+            "<ul>",
+            r#"<li>:speech_balloon: <a href="https://github.com/sanic-hq/ring-api/pull/310">feat(SANIC-3368): expose the zone list</a></li>"#,
             "</ul>",
             "<ul>",
-            r#"<li>:hourglass: <a href="https://github.com/lacework-dev/helm3-api/pull/312">feat(VULN-3368): document it</a></li>"#,
+            r#"<li>:speech_balloon: <a href="https://github.com/sanic-hq/ring-api/pull/311">feat(SANIC-3368): paginate it</a></li>"#,
             "</ul>",
             "<ul>",
-            r#"<li>:hourglass: <a href="https://github.com/lacework-dev/helm3-api/pull/313">feat(VULN-3368): drop the old route</a></li>"#,
+            r#"<li>:hourglass: <a href="https://github.com/sanic-hq/ring-api/pull/312">feat(SANIC-3368): document it</a></li>"#,
+            "</ul>",
+            "<ul>",
+            r#"<li>:hourglass: <a href="https://github.com/sanic-hq/ring-api/pull/313">feat(SANIC-3368): drop the old route</a></li>"#,
             "</ul>",
         );
         assert_eq!(copy.html, html);
@@ -638,7 +633,7 @@ lacework-dev/helm3-api
     #[test]
     fn slack_copy_names_a_group_with_nothing_left_of_its_name() {
         for name in ["<!>", " \u{200b} ", "\n"] {
-            let copy = render(name, &vuln_3368(), &SlackEmoji::default());
+            let copy = render(name, &sanic_3368(), &SlackEmoji::default());
             assert!(
                 copy.plain
                     .starts_with("Group: 3 posted, 1 drafted, 3 in review, 2 left\n"),
@@ -730,9 +725,9 @@ lacework-dev/helm3-api
 
     #[test]
     fn slack_copy_defangs_the_groups_name() {
-        let copy = render("@here VULN", &[], &SlackEmoji::default());
-        assert_eq!(copy.plain, "here VULN\n");
-        assert_eq!(copy.html, "<p><b>here VULN</b></p>");
+        let copy = render("@here SANIC", &[], &SlackEmoji::default());
+        assert_eq!(copy.plain, "here SANIC\n");
+        assert_eq!(copy.html, "<p><b>here SANIC</b></p>");
         assert!(copy.name_defanged);
     }
 
@@ -743,9 +738,9 @@ lacework-dev/helm3-api
             in_review: ":+1:".into(),
             ..SlackEmoji::default()
         };
-        let copy = render("VULN-3368", &vuln_3368(), &emoji);
-        assert!(copy.plain.contains(":tada: feat(VULN-3617)"));
-        assert!(copy.plain.contains(":+1: feat(VULN-3368): page cut-over"));
+        let copy = render("SANIC-3368", &sanic_3368(), &emoji);
+        assert!(copy.plain.contains(":tada: feat(SANIC-3617)"));
+        assert!(copy.plain.contains(":+1: feat(SANIC-3368): page spin-dash"));
         assert!(!copy.plain.contains(":merged:"));
         assert!(!copy.plain.contains(":eyes:"));
         assert!(copy.html.contains("<li>:tada: <a"));
