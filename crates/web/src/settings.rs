@@ -279,6 +279,7 @@ fn confirm(app: &App, held: u32) -> Markup {
             &html! { @if held == 0 { "Turn off" } @else { "Start them" } (keycap("y")) },
         ),
         back: ("/settings", "Cancel"),
+        back_to_list: false,
         tone: Tone::Ask,
     });
     let [settings] = crumbs();
@@ -360,6 +361,7 @@ pub async fn set_manual_reviews(
         cost: None,
         go: html! { a.btn.go href="/" { "The index" } },
         back: ("/settings", "Back to settings"),
+        back_to_list: false,
         tone: Tone::Done,
     });
     Ok(page::layout_in(
@@ -425,6 +427,7 @@ pub async fn set_confirm_local_actions(
         cost: None,
         go: html! { a.btn.go href="/settings" { "Back to settings" } },
         back: ("/", "The index"),
+        back_to_list: false,
         tone: Tone::Done,
     });
     Ok(page::layout_in(

@@ -12,7 +12,7 @@ expression: "readable(&f, card_of(&posted.body))"
 </div>
 <div class="btns">
 <a class="btn primary" href="https://github.com/org/repo/pull/7#pullrequestreview-5">Open it on GitHub ↗</a>
-<a class="btn" id="cancel" href="/">Back to PR List<span class="k">Esc</span>
+<a class="btn" id="cancel" href="/" data-list>Back to PR List<span class="k">Esc</span>
 </a>
 </div>
 </div>

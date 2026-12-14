@@ -3947,6 +3947,89 @@ fn card_of(html: &str) -> &str {
     &html[start..start + end]
 }
 
+/// The posted card's back link is the one marked as the way back to the
+/// list, which the script points at a group; the top bar's home link and
+/// the other cards' back links aren't.
+#[tokio::test]
+async fn the_posted_cards_back_link_is_marked_for_the_list() {
+    let f = fixture(false).await;
+    accept_all(&f).await;
+    f.get("/pr/org/repo/7").await;
+    let preview = f.get(&f.preview_uri("REQUEST_CHANGES")).await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert!(preview.body.contains("Back to the drafts"));
+    assert!(!preview.body.contains("data-list"));
+
+    let payload = hidden_value(&preview.body, "payload");
+    let sent: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    takes_review(&f, &sent["review"]).await;
+    let posted = f
+        .post(
+            &f.submit_uri(),
+            &[("event", "REQUEST_CHANGES"), ("payload", &payload)],
+        )
+        .await;
+    assert_eq!(posted.status, StatusCode::OK, "{}", posted.body);
+    let card = card_of(&posted.body);
+    assert!(
+        card.contains(r#"<a class="btn" id="cancel" href="/" data-list>Back to PR List"#),
+        "{card}"
+    );
+    assert_eq!(card.matches("data-list").count(), 1, "{card}");
+    assert!(
+        posted.body.contains(r#"<a class="home" href="/">"#),
+        "{}",
+        posted.body
+    );
+}
+
+/// A posted review goes back to the list this tab last showed: a group's
+/// page, or else the index.
+#[tokio::test]
+async fn the_script_sends_the_list_link_back_to_the_last_list() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let between = |from: &str, to: &str| {
+        let start = script.find(from).expect(from);
+        let end = start + script[start..].find(to).expect(to);
+        &script[start..end]
+    };
+    // Recording: the index and a group's page, on every load.
+    assert!(script.contains(r#"const BACK_KEY = "sanic-review.back";"#));
+    let keep = between("function keepList()", "// The stored path");
+    assert!(
+        keep.contains(r#"if (page === "index") list = "/";"#),
+        "{keep}"
+    );
+    assert!(
+        keep.contains(r#"else if (page === "label") list = window.location.pathname;"#),
+        "{keep}"
+    );
+    assert!(keep.contains("else return;"), "{keep}");
+    assert!(keep.contains("try {"), "{keep}");
+    let recall = between("function recall()", "// A bare `/` reached");
+    assert!(recall.contains("keepList();"), "{recall}");
+    // The fallback: anything but a group's path is the index.
+    let link = between("function listLink()", "function homeLinks(");
+    assert!(link.contains(r"/^\/labels\/[0-9]+$/"), "{link}");
+    assert!(link.contains("try {"), "{link}");
+    assert!(
+        link.contains(r#"return { href: indexHref(), label: "Back to PR List" };"#),
+        "{link}"
+    );
+    // The label follows the target.
+    assert!(link.contains(r#"label: "Back to the group""#), "{link}");
+    // The list link is apart from the index links, and `q` stays the index.
+    assert!(script.contains(r#"'a[href="/"]:not([data-list]), a[data-index]'"#));
+    let home = between("function homeLinks(", "// The index's filter as");
+    assert!(
+        home.contains(r#"querySelectorAll("a[data-list]")"#),
+        "{home}"
+    );
+    let q = between(r#"case "q":"#, "break;");
+    assert!(q.contains("go(indexHref())"), "{q}");
+}
+
 #[tokio::test]
 async fn the_preview_says_what_the_review_leaves_out_and_where_it_lands() {
     let f = fixture(false).await;

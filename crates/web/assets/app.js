@@ -2022,12 +2022,49 @@
   // bare `/` is also where a control such as `clear` or hiding archived
   // PRs goes, so only the top bar's is. Marked, since a rewritten link no
   // longer matches `href="/"` and the index's filter can change again.
-  const INDEX_LINKS = page === "index" ? "header.topbar a.home" : 'a[href="/"], a[data-index]';
+  // A `data-list` link is the way back to the list instead: see listLink.
+  const INDEX_LINKS =
+    page === "index" ? "header.topbar a.home" : 'a[href="/"]:not([data-list]), a[data-index]';
+  // The list this tab last showed, for a posted review's way back: the
+  // index or a group's page. Only those pages record it, so a PR page or
+  // a group that 404s leaves the last one standing.
+  const BACK_KEY = "sanic-review.back";
+  function keepList() {
+    let list;
+    if (page === "index") list = "/";
+    else if (page === "label") list = window.location.pathname;
+    else return;
+    try {
+      window.sessionStorage.setItem(BACK_KEY, list);
+    } catch (err) {
+      // Storage may be off; the way back is the index.
+    }
+  }
+  // The stored path becomes an `href`, so only a group's page passes.
+  function listLink() {
+    try {
+      const list = window.sessionStorage.getItem(BACK_KEY);
+      if (list !== null && /^\/labels\/[0-9]+$/.test(list)) {
+        return { href: list, label: "Back to the group" };
+      }
+    } catch (err) {
+      // Storage may be off.
+    }
+    return { href: indexHref(), label: "Back to PR List" };
+  }
   function homeLinks(root) {
     const href = indexHref();
     root.querySelectorAll(INDEX_LINKS).forEach(function (link) {
       link.dataset.index = "";
       link.setAttribute("href", href);
+    });
+    const list = listLink();
+    root.querySelectorAll("a[data-list]").forEach(function (link) {
+      link.setAttribute("href", list.href);
+      // The label is the leading text; the Esc keycap after it stays.
+      if (link.firstChild && link.firstChild.nodeType === Node.TEXT_NODE) {
+        link.firstChild.nodeValue = list.label;
+      }
     });
   }
   // The index's filter as the server spells it: a URL loaded as typed,
@@ -2038,6 +2075,7 @@
     return href ? href.replace(/^\/\??/, "") : window.location.search.slice(1);
   }
   function recall() {
+    keepList();
     if (page === "index") keepFilter(shownFilter());
     else homeLinks(document);
   }

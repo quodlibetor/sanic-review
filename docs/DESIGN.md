@@ -1701,7 +1701,9 @@ fonttools (run through `uv`, which only this task needs) to
     filters` are plain links.
   - The tab remembers the index's last query, archived view included
     (`sessionStorage`), so the top bar's home link, `q`, and the other
-    links to the index go back to it filtered as you left it. A bare `/`
+    links to the index go back to it filtered as you left it. (A posted
+    review's list link is the exception: it may go to a group instead; see
+    Confirms.) A bare `/`
     reached from another page, typed, or redirected to, shows it again.
     Back, Forward, reload and moves within the index (hiding archived
     PRs, clearing) take the URL as it is, and the index unfiltered
@@ -2366,8 +2368,18 @@ fonttools (run through `uv`, which only this task needs) to
   `owner/name#N`, author and head, why (a failed run's whole error, who
   already reviewed it, the manual reviews hold), what it costs, and
   the buttons with their keys. A posted review's card is green, links
-  to it on GitHub, and goes back to the PR list (a bare `/`, so the index
-  restores its filter); a failed post's is red and goes back to the drafts. Each is its own page, and from
+  to it on GitHub, and goes back to the list this tab last showed; a
+  failed post's is red and goes back to the drafts. That list is a group
+  page ("Back to the group") if the tab last landed on one, and otherwise
+  the index, with its remembered filter ("Back to PR List"). Landing on
+  the index or on a group page records it (`sanic-review.back` in the
+  tab's `sessionStorage`; PR pages, `/labels` and a group that 404s record
+  nothing), so group, PR, index, PR, post goes back to the index. The link
+  is marked `data-list`, and the script sets its target and label, in the
+  page and in a dialog's card. Only a stored `/labels/<id>` becomes the
+  target; a missing, unreadable or odd value, a new tab, and storage off
+  or no script all give the bare `/`, so a dead group can't trap the tab.
+  Each is its own page, and from
   the index or a PR page, `r`, the Review now link or Agent… opens that
   page's card as a dialog over the page instead, so you keep your place;
   see Security.
@@ -2847,7 +2859,8 @@ fonttools (run through `uv`, which only this task needs) to
   move and open as on the index, `r`, `x`, `v` and `d` act on the selected
   row, `R` opens the Review all left card, which always asks first (the
   help says so), `C` copies the group for Slack, and `q` goes back to the
-  index.
+  index. Landing on a group page also makes it the list a posted review
+  goes back to.
   `Enter` opens the selected PR, `j`/`k` skip a folded group, and `z`
   folds or unfolds the selected row's group.
   Clicking an index row opens its PR, as its title does, unless the click

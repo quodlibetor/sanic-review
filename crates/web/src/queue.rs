@@ -274,6 +274,7 @@ pub async fn confirm_cancel(
             },
         ),
         back: ("/queue", "Keep it"),
+        back_to_list: false,
         tone: page::Tone::Ask,
     };
     Ok(page::layout(
@@ -324,6 +325,7 @@ fn confirm_stale(app: &App, stale: u32, direct: bool) -> Markup {
             },
         ),
         back: ("/queue", "Keep them"),
+        back_to_list: false,
         tone: page::Tone::Ask,
     };
     page::layout(app, Kind::Confirm, "Clear stale", &page::card(&card))
@@ -355,6 +357,7 @@ fn stale_done(app: &App, dropped: &[(sanic_core::pr::PrKey, Stale)]) -> Markup {
         cost: None,
         go: html! { a.btn.go href="/queue" { "The queue" } },
         back: ("/", "The index"),
+        back_to_list: false,
         tone: page::Tone::Done,
     };
     page::layout(app, Kind::Other, "Clear stale", &page::card(&card))

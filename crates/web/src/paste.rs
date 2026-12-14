@@ -525,6 +525,7 @@ pub async fn intake(State(app): State<Shared>, body: Bytes) -> Result<Markup, Er
         cost: None,
         go: html! {},
         back: ("/", "Home"),
+        back_to_list: false,
         tone: Tone::Done,
     });
     Ok(page_of(&app, &card))
