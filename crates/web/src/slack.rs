@@ -92,34 +92,6 @@ pub(crate) struct SlackCopy {
     pub plain: String,
     /// `text/html`.
     pub html: String,
-    /// The PRs whose titles defanging changed.
-    pub defanged: Vec<PrKey>,
-    /// The group's name was changed by defanging.
-    pub name_defanged: bool,
-}
-
-/// The legend of a group of `kind`: each state's shortcode and the words
-/// for it, in the order the copy's table lists them.
-pub(crate) fn legend(emoji: &SlackEmoji, kind: LabelKind) -> Vec<(&str, &'static str)> {
-    match kind {
-        LabelKind::Review => vec![
-            (&emoji.approved, "posted, your stance approved"),
-            (&emoji.commented, "posted, commented or changes requested"),
-            (&emoji.drafted, "drafted"),
-            (&emoji.in_review, "running, queued or held"),
-            (&emoji.left, "left"),
-            (&emoji.merged, "merged"),
-            (&emoji.closed, "closed"),
-        ],
-        LabelKind::Mine => vec![
-            (&emoji.waiting, "waiting for review"),
-            (&emoji.changes_requested, "changes requested"),
-            (&emoji.approved, "approved"),
-            (&emoji.draft, "draft"),
-            (&emoji.merged, "merged"),
-            (&emoji.closed, "closed"),
-        ],
-    }
 }
 
 /// What the heading says of a group whose name is nothing once made safe.
@@ -133,7 +105,7 @@ pub(crate) fn render(
     blocks: &[Block],
     emoji: &SlackEmoji,
 ) -> SlackCopy {
-    let (name, name_defanged) = safe(name);
+    let name = safe(name);
     let name = if name.is_empty() {
         NAMELESS.to_owned()
     } else {
@@ -161,7 +133,6 @@ pub(crate) fn render(
         .collect();
     let heading = heading(&blocks, kind);
 
-    let mut defanged = Vec::new();
     let mut plain = String::new();
     plain.push_str(&name);
     if let Some(counts) = &heading {
@@ -186,10 +157,7 @@ pub(crate) fn render(
             }
             let mut items = Vec::new();
             for line in stack {
-                let (title, changed) = safe(&line.title);
-                if changed {
-                    defanged.push(line.key.clone());
-                }
+                let title = safe(&line.title);
                 let shortcode = line.state.emoji(emoji);
                 let url = line.key.url();
                 // A line is `<emoji> <title> <url>`; with no title the URL
@@ -220,8 +188,6 @@ pub(crate) fn render(
     SlackCopy {
         plain,
         html: markup,
-        defanged,
-        name_defanged,
     }
 }
 
@@ -256,10 +222,10 @@ fn heading(blocks: &[Shown], kind: LabelKind) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-/// `text` made safe to paste, and whether defanging changed it: line breaks
+/// `text` made safe to paste: line breaks
 /// and tabs made spaces, other control and bidi characters stripped,
 /// whitespace collapsed, and Slack's broadcast mentions defanged.
-fn safe(text: &str) -> (String, bool) {
+fn safe(text: &str) -> String {
     let spaced: String = text
         .chars()
         .map(|c| {
@@ -271,7 +237,7 @@ fn safe(text: &str) -> (String, bool) {
         })
         .collect();
     let clean = collapse(&clean_text(&spaced));
-    let mut now = clean.clone();
+    let mut now = clean;
     // A pass can leave a mention behind (`@@here`, `<!<!here>>`), so go on
     // until one changes nothing; each pass that does shortens the text.
     loop {
@@ -281,9 +247,7 @@ fn safe(text: &str) -> (String, bool) {
         }
         now = next;
     }
-    let now = collapse(&now);
-    let changed = now != clean;
-    (now, changed)
+    collapse(&now)
 }
 
 fn collapse(text: &str) -> String {
@@ -522,8 +486,6 @@ sanic-hq/ring-api
             assert!(!copy.plain.contains(mine), "{mine}");
             assert!(!copy.html.contains(mine), "{mine}");
         }
-        assert!(copy.defanged.is_empty());
-        assert!(!copy.name_defanged);
     }
 
     #[test]
@@ -631,7 +593,6 @@ sanic-hq/ring-api
             copy.html
         );
         assert!(copy.plain.contains(title), "{}", copy.plain);
-        assert!(copy.defanged.is_empty());
     }
 
     #[test]
@@ -660,10 +621,8 @@ sanic-hq/ring-api
             "{}",
             copy.html
         );
-        assert!(copy.defanged.is_empty());
         let named = render("Two\nwords", LabelKind::Review, &[], &SlackEmoji::default());
         assert_eq!(named.plain, "Two words\n");
-        assert!(!named.name_defanged);
     }
 
     #[test]
@@ -679,7 +638,7 @@ sanic-hq/ring-api
             texts.extend(layer.iter().cloned());
         }
         for text in texts {
-            let (safe, _) = safe(&text);
+            let safe = safe(&text);
             let lower = safe.to_lowercase();
             for bad in ["<!", "@here", "@channel", "@everyone"] {
                 assert!(!lower.contains(bad), "{text:?} -> {safe:?}");
@@ -712,7 +671,6 @@ sanic-hq/ring-api
             render("<!>", LabelKind::Review, &[], &SlackEmoji::default()).plain,
             "Group\n"
         );
-        assert!(render("<!>", LabelKind::Review, &[], &SlackEmoji::default()).name_defanged);
     }
 
     #[test]
@@ -744,7 +702,6 @@ sanic-hq/ring-api
             ("<!>", ""),
         ] {
             let copy = one(title);
-            assert_eq!(copy.defanged, vec![key("o/r", 1)], "{title}");
             let want = if expected.is_empty() {
                 ":hourglass: https://github.com/o/r/pull/1".to_owned()
             } else {
@@ -773,22 +730,6 @@ sanic-hq/ring-api
     }
 
     #[test]
-    fn slack_copy_lists_only_the_prs_defanging_changed() {
-        let blocks = [Block {
-            repo: repo("o/r"),
-            stacks: vec![
-                vec![line("o/r", 1, "clean title", CopyState::Left)],
-                vec![line("o/r", 2, "@here look", CopyState::Left)],
-                vec![line("o/r", 3, "tidy\u{200b} up", CopyState::Left)],
-            ],
-        }];
-        let copy = render("g", LabelKind::Review, &blocks, &SlackEmoji::default());
-        // Stripping alone isn't defanging.
-        assert_eq!(copy.defanged, vec![key("o/r", 2)]);
-        assert!(!copy.name_defanged);
-    }
-
-    #[test]
     fn slack_copy_defangs_the_groups_name() {
         let copy = render(
             "@here SANIC",
@@ -798,7 +739,6 @@ sanic-hq/ring-api
         );
         assert_eq!(copy.plain, "here SANIC\n");
         assert_eq!(copy.html, "<p><b>here SANIC</b></p>");
-        assert!(copy.name_defanged);
     }
 
     #[test]
@@ -814,10 +754,6 @@ sanic-hq/ring-api
         assert!(!copy.plain.contains(":merged:"));
         assert!(!copy.plain.contains(":eyes:"));
         assert!(copy.html.contains("<li>:tada: <a"));
-        assert_eq!(
-            legend(&emoji, LabelKind::Review)[3],
-            (":+1:", "running, queued or held")
-        );
     }
 
     /// A group of your PRs reads by each PR's review state, under its own
@@ -887,12 +823,5 @@ sanic/emerald-hill
             "{}",
             copy.html
         );
-        let emoji = SlackEmoji::default();
-        let legend = legend(&emoji, LabelKind::Mine);
-        assert_eq!(
-            legend[0],
-            (":hourglass_flowing_sand:", "waiting for review")
-        );
-        assert_eq!(legend.len(), 6);
     }
 }

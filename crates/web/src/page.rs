@@ -168,6 +168,7 @@ const SELECTED_GROUP: Group = Group {
             "h/l, Left/Right",
             "fold, unfold it; on one of its PRs, h folds it",
         ),
+        ("d", "its counts, as its bar shows them; Esc closes"),
         ("C", "Copy for Slack"),
         ("R", "a review group: Review all left (always asks first)"),
         ("X", "a group of your PRs: Clear merged & closed"),
@@ -199,7 +200,11 @@ const THIS_PR: Group = Group {
 
 const MINE_GROUP_ACTIONS: Group = Group {
     name: "This page's actions",
-    keys: &[("C", "Copy for Slack")],
+    keys: &[
+        ("C", "Copy for Slack"),
+        ("X", "Clear merged & closed"),
+        ("b", "paste a batch into this group, while it's open"),
+    ],
 };
 
 const GROUP_ACTIONS: Group = Group {
@@ -207,6 +212,7 @@ const GROUP_ACTIONS: Group = Group {
     keys: &[
         ("R", "Review all left (always asks first)"),
         ("C", "Copy for Slack"),
+        ("b", "paste a batch into this group, while it's open"),
     ],
 };
 

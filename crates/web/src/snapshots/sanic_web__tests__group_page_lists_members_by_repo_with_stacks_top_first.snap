@@ -53,50 +53,59 @@ expression: "readable(&f, &shown)"
 <main>
 <div class="lb-head">
 <div class="lb-title">
-<h1>SANIC-3368</h1>
-<p class="lb-meta">8 PRs in 2 repos · from Quinn's Slack post, pasted <date>
-</p>
+<h1 id="lb-name">SANIC-3368 <span class="lbi" tabindex="0" aria-describedby="lb-info" aria-label="What the bar counts">
+<span aria-hidden="true">(i)</span>
+<span class="pop" role="tooltip" id="lb-info">
+<table>
+<tr>
+<td>
+<i class="lb-sw lb-drafted">
+</i>
+</td>
+<td>
+<b>1</b> drafted</td>
+</tr>
+<tr>
+<td>
+<i class="lb-sw lb-left">
+</i>
+</td>
+<td>
+<b>6</b> left</td>
+</tr>
+<tr>
+<td>
+<i class="lb-sw lb-yours">
+</i>
+</td>
+<td>
+<b>1</b> yours</td>
+</tr>
+</table>
+<p class="lb-sentence">1 of 7 others' PRs reviewed or on the way</p>
+</span>
+</span>
+</h1>
 </div>
-<div class="lb-buttons">
-<button class="btn" type="button" data-slack-copy hidden>Copy for Slack <span class="k">C</span>
+<div class="lb-buttons" id="lb-acts" data-paste="/intake?group=1" data-review-left="/labels/1/review-left">
+<button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
+</span>
 </button>
-<span class="dim" id="slack-said" role="status" aria-live="polite">
+<a class="linkbtn" href="/labels/1/review-left" data-dialog>Review all left 6<span class="rk"> <span class="k">R</span>
 </span>
-<span id="lb-left">
-<a class="btn primary" href="/labels/1/review-left" data-dialog data-review-left="/labels/1/review-left">Review all left 6 <span class="k">R</span>
 </a>
+<a class="linkbtn" href="/intake?group=1" data-dialog>Paste into group<span class="rk"> <span class="k">b</span>
 </span>
+</a>
 <details class="more">
-<summary class="btn">More</summary>
+<summary class="linkbtn">More</summary>
 <div class="menu">
 <a class="linkbtn" href="/labels/1/rename" data-dialog>Rename</a>
 <a class="linkbtn" href="/labels/1/ungroup" data-dialog>Ungroup</a>
-<a class="linkbtn" href="/labels/1/delete" data-dialog>Delete group</a>
+<a class="linkbtn" href="/labels/1/delete" data-dialog>Delete</a>
 </div>
 </details>
-</div>
-</div>
-<div class="lb-summary" id="lb-summary">
-<span class="lb-seg lb-posted dim">
-<b>0</b> posted</span>
-<span class="lb-seg lb-drafted">
-<b>1</b> drafted</span>
-<span class="lb-seg lb-active dim">
-<b>0</b> running or queued</span>
-<span class="lb-seg lb-held dim">
-<b>0</b> held</span>
-<span class="lb-seg lb-left">
-<b>6</b> left</span>
-<span class="lb-seg lb-merged dim">
-<b>0</b> merged</span>
-<span class="lb-seg lb-yours">
-<b>1</b> yours</span>
-<p class="lb-sentence">1 of 7 others' PRs reviewed or on the way</p>
-</div>
-<details class="lb-slack">
-<summary>What Copy for Slack puts on your clipboard</summary>
-<div id="slack-copy">
-<pre class="lb-code" id="slack-plain">SANIC-3368: 1 drafted, 6 left
+<pre class="slack-plain" hidden>SANIC-3368: 1 drafted, 6 left
 org/repo
 :hourglass: Top of stack https://github.com/org/repo/pull/23
 :hourglass: Middle of stack https://github.com/org/repo/pull/22
@@ -111,54 +120,55 @@ org/repo
 org/other
 :hourglass: Other repo's https://github.com/org/other/pull/5
 </pre>
-<pre id="slack-html" hidden>&lt;p&gt;&lt;b&gt;SANIC-3368&lt;/b&gt;: 1 drafted, 6 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/23&quot;&gt;Top of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/22&quot;&gt;Middle of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/21&quot;&gt;Base of stack&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:memo: &lt;a href=&quot;https://github.com/org/repo/pull/7&quot;&gt;Add the thing&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/8&quot;&gt;Fix &amp;lt;script&amp;gt; escaping&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/10&quot;&gt;WIP: try things&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;i&gt;org/other&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/other/pull/5&quot;&gt;Other repo's&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
-<table class="lb-legend">
+<pre class="slack-html" hidden>&lt;p&gt;&lt;b&gt;SANIC-3368&lt;/b&gt;: 1 drafted, 6 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/23&quot;&gt;Top of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/22&quot;&gt;Middle of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/21&quot;&gt;Base of stack&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:memo: &lt;a href=&quot;https://github.com/org/repo/pull/7&quot;&gt;Add the thing&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/8&quot;&gt;Fix &amp;lt;script&amp;gt; escaping&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/10&quot;&gt;WIP: try things&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;i&gt;org/other&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/other/pull/5&quot;&gt;Other repo's&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+</div>
+</div>
+<div id="lb-state">
+<span class="lbb" tabindex="-1" data-pop="lb-bar-pop">
+<span class="lb-bar" role="img" aria-label="0 posted, 1 drafted, 0 running or queued, 0 held, 6 left, 0 merged, 1 yours">
+<svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-drafted" x="0" y="0" width="1" height="1">
+</rect>
+<rect class="lb-bseg lb-left" x="1" y="0" width="6" height="1">
+</rect>
+<rect class="lb-bseg lb-yours" x="7" y="0" width="1" height="1">
+</rect>
+</svg>
+</span>
+<span aria-hidden="true">
+<span class="pop" role="tooltip" id="lb-bar-pop">
+<table>
 <tr>
 <td>
-<code>:white_check_mark:</code>
+<i class="lb-sw lb-drafted">
+</i>
 </td>
-<td>posted, your stance approved</td>
+<td>
+<b>1</b> drafted</td>
 </tr>
 <tr>
 <td>
-<code>:speech_balloon:</code>
+<i class="lb-sw lb-left">
+</i>
 </td>
-<td>posted, commented or changes requested</td>
+<td>
+<b>6</b> left</td>
 </tr>
 <tr>
 <td>
-<code>:memo:</code>
+<i class="lb-sw lb-yours">
+</i>
 </td>
-<td>drafted</td>
-</tr>
-<tr>
 <td>
-<code>:eyes:</code>
-</td>
-<td>running, queued or held</td>
-</tr>
-<tr>
-<td>
-<code>:hourglass:</code>
-</td>
-<td>left</td>
-</tr>
-<tr>
-<td>
-<code>:merged:</code>
-</td>
-<td>merged</td>
-</tr>
-<tr>
-<td>
-<code>:no_entry_sign:</code>
-</td>
-<td>closed</td>
+<b>1</b> yours</td>
 </tr>
 </table>
+<p class="lb-sentence">1 of 7 others' PRs reviewed or on the way</p>
+</span>
+</span>
+</span>
 </div>
-</details>
-<div id="group" hx-get="/labels/1" hx-trigger="every 5s" hx-select="#group" hx-select-oob="#lb-left,#lb-summary,#slack-copy" hx-swap="outerHTML">
+<div id="group" hx-get="/labels/1" hx-trigger="every 5s" hx-select="#group" hx-select-oob="#lb-name,#lb-acts,#lb-state" hx-swap="outerHTML">
 <section class="lb-repo">
 <h2 class="group-h">org/repo <span class="dim">— one stack of 3, top first, and 4 loose PRs</span>
 </h2>
@@ -691,6 +701,12 @@ and more detail</pre>
 <kbd>C</kbd>
 </th>
 <td>Copy for Slack</td>
+</tr>
+<tr>
+<th>
+<kbd>b</kbd>
+</th>
+<td>paste a batch into this group, while it's open</td>
 </tr>
 </table>
 </section>

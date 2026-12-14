@@ -2015,7 +2015,8 @@ fonttools (run through `uv`, which only this task needs) to
     no PR listed in the tab, its group rows come before the tab's "No
     reviews requested." or "No open PRs of yours.", without column heads.
     - The row has the name (a link to the group page; the full name is
-      its `title`, and CSS truncates a long one), a source line ("11 PRs · Quinn · pasted Dec 9", each part
+      its `title`, and CSS truncates a long one), "(i)", a source line
+      ("11 PRs · Quinn · pasted Dec 9", each part
       left out when absent), "1 not polled" linking to the group page
       while a refresh should poll a member and doesn't, and the segmented
       bar. It has no counts in words and no legend, and no "mine" marker:
@@ -2030,7 +2031,8 @@ fonttools (run through `uv`, which only this task needs) to
       two can't differ. A group of your PRs counts by its reviewers'
       decision (`labels::MINE_SEGMENTS`: waiting, changes requested,
       approved, draft, merged/closed, coloured as the review states that
-      read alike).
+      read alike). The bar and "(i)" after the name open the counts'
+      popover (see Group page, Counts).
     - The filter and the recency window apply to the members, as to any
       row: the bar counts every member, but only the members the filter
       and window leave are listed. With some filtered out the source line
@@ -3108,22 +3110,34 @@ fonttools (run through `uv`, which only this task needs) to
   nothing. Only `http(s)` images off this machine get one. Each text's
   rendering is kept, since pages redraw the same ones often.
 - Opening a PR page updates `views`.
-- **Group page.** `/labels/<id>` shows one label (the UI says group): a
-  crumb (`Home / Groups / <name>`), the name, and a meta line ("11 PRs in 3
-  repos · from Quinn's Slack post, pasted Dec 9", with "finished: every PR
-  settled" or "ungrouped by you" when it is). Unknown ids are a 404. The
-  header has Review all left, with its count and disabled at 0, and a More
-  menu: Rename, Ungroup (while the group is open), Delete group. Every post is behind
-  the token and origin checks, and nothing here reaches GitHub or the
-  agent. The page rereads itself every 5 seconds like the index, keeping
-  the selection by PR and leaving the rows alone while a row's actions are
-  in use; without the script it still works as plain pages.
-  - **State summary.** One count per progress state, in the bar's order
-    (posted, drafted, running or queued, held, left, merged, yours), merged
-    and closed summed and zeroes dimmed, then "X of Y others' PRs reviewed
-    or on the way": Y counts the members that aren't yours, merged, closed,
-    gone or archived, and X those of them posted, drafted, running, queued
-    or held. Every state comes from `sanic_store::progress`.
+- **Group page.** `/labels/<id>` shows one label (the UI says group), and
+  is where Enter on its index row goes and where a past group is read: a
+  crumb (`Home / Groups / <name>`), the name with "(i)" ("mine" too for a
+  group of your PRs), the index group row's actions (see Group rows), and
+  under them the group's bar. A past group adds one line, "Finished: every
+  PR settled, Dec 9" or "Ungrouped by you, Dec 9"; its actions are Copy for
+  Slack and More (Rename, Delete), with no Paste into group, Review all
+  left or Ungroup. Unknown ids are a 404. Every post is behind the token
+  and origin checks, and nothing here reaches GitHub or the agent. The
+  page rereads itself every 5 seconds like the index, keeping the
+  selection by PR and leaving the rows alone while a row's actions are in
+  use, and swaps the name, the actions and the bar with it; without the script it
+  still works as plain pages.
+  - **Counts.** The bar and "(i)", here and on the index row, open a
+    popover, on hover or on focus: Tab reaches "(i)", `d` on the selected
+    group row focuses it, a tap on the bar focuses the bar, and Esc closes
+    it. It lists each state with members, by its swatch, in the bar's order,
+    merged and closed summed and zeroes left out, then "X of Y others' PRs
+    reviewed or on the way": Y counts the members that aren't yours,
+    merged, closed, gone or archived, and X those of them posted, drafted,
+    running, queued or held. Every state comes from
+    `sanic_store::progress`, and counts, order and words from
+    `labels::counts` and `segments()`. The bar's `aria-label` keeps every
+    count, zeroes included, so the bar's copy of the popover is hidden from
+    screen readers; "(i)" is described by its own. A refresh brings the
+    name, and with it "(i)"'s counts, along with the bar, and a popover
+    open on either opens again on the row that comes back. There's no legend
+    anywhere: the popover's swatches are the key.
   - **Rows.** Repos in paste order, each with a note ("one stack of 4, top
     first"), then its stacks top first, then its loose PRs
     (`sanic_core::stack::arrange`). A stack's rows have a rail, a dot per PR,
@@ -3191,7 +3205,7 @@ fonttools (run through `uv`, which only this task needs) to
     failed: such a run stays queued and held (see The `.claude` hold). A run
     still waiting for its check shows `Queued · checking for .claude changes
     · starts after`.
-  - **Copy for Slack.** The header's button (and `C`) puts the group on the
+  - **Copy for Slack.** The actions' Copy for Slack (and `C`) puts the group on the
     clipboard as a status post, in two flavours the server renders into the
     page: `text/plain` and `text/html`. The heading is the name and the
     counts, "SANIC-3368: 3 posted, 1 drafted, 3 in review, 2 left" (zero
@@ -3207,34 +3221,29 @@ fonttools (run through `uv`, which only this task needs) to
     The plain text has no Slack markup, which would make Slack paste it in
     place of the HTML and lose the links; the HTML has the name in `<b>`,
     repos in `<i>`, one `<ul>` per stack and the titles as links. The
-    button is hidden without the script. A folded "What Copy for Slack puts
-    on your clipboard" panel under the summary shows the plain text, which
-    can be selected by hand without the script, and a legend of
-    shortcode to state; the HTML sits in it as escaped text that the script
-    reads, never as markup. The 5-second reread swaps only the text and
-    legend inside the panel, so it stays open or folded as left, and the
-    text follows config reloads of the emoji. A reread is skipped while
-    part of the panel's text is selected. The page shows shortcodes,
-    never emoji glyphs. The button writes `text/plain` and `text/html` with
+    button is hidden without the script. Both flavours sit hidden beside
+    the actions, here and on the index row, as escaped text that the script
+    reads, never as markup; nothing shows them, and the refresh's swap of
+    the actions brings config reloads of the emoji. The page shows no emoji
+    glyphs. The button writes `text/plain` and `text/html` with
     one `ClipboardItem` (plain text alone where the browser has none) and
-    says "Copied" or "Copy failed" in a live region beside it. Titles and the
+    says "Copied" or "Copy failed" in the notice. Titles and the
     group's name are other people's text, so both flavours turn line breaks
     and tabs into spaces, strip other control and bidi characters, collapse
     whitespace and defang Slack broadcast mentions (`@here`, `@channel` and
     `@everyone`, in any case and wherever they occur, lose the `@`; `<!` is
     dropped wherever it appears, terminated or not, with the `>` that ends
-    its token), and the panel lists the PRs, and the name, it changed under
-    "Slack mentions defanged in". A name with nothing left reads "Group".
+    its token). A name with nothing left reads "Group".
   - **A group of your PRs.** The page of a group of your own PRs (see
     Group kinds) reads by their reviewers' decision, as pr-roundup's tags
-    do. The meta line starts "your PRs". In Review all left's place is
-    Clear merged & closed, with the count of members a refresh last found
-    merged, closed or gone, disabled at 0: one post takes all of them out
+    do. In Review all left's place is Clear merged & closed (`X`), with the
+    count of members a refresh last found merged, closed or gone, and
+    shown only while there are some: one post takes all of them out
     at once (`Store::clear_finished`), leaving the group open, and lands
     here with an Undo, which puts back what that clear took out, each at
     its place (`Store::restore_members`); the dashboard remembers each
     group's last clear until its Undo or a restart, as it does Remove from
-    group's. The summary counts waiting for review, changes requested,
+    group's. The counts are waiting for review, changes requested,
     approved, draft, and merged or closed (`sanic_store::mine_state`:
     GitHub's review decision, with a draft and a settled PR their own
     states), then "X of Y open PRs approved". The rows' cells are those
@@ -3243,8 +3252,7 @@ fonttools (run through `uv`, which only this task needs) to
     states: the heading counts "2 waiting, 1 changes requested, 1
     approved, 1 draft", and each line's emoji is
     `dashboard.slack_emoji`'s `waiting`, `changes_requested`, `approved`,
-    `draft`, `merged` or `closed`, with the panel's legend to match. The
-    help's actions drop `R`.
+    `draft`, `merged` or `closed`. The help's actions have `X` for `R`.
 - **Keys.** The TUI's, where they make sense in a browser: `?` help, `Tab`
   and Shift-Tab switch tab, `j`/`k` or the arrows move, `g`/`G` jump, `r`
   opens the review-now confirm, `x` archives or unarchives, `X` shows
@@ -3260,13 +3268,14 @@ fonttools (run through `uv`, which only this task needs) to
   popovers, which `Esc` closes (with `d` on a `.claude` hold's chip,
   `Enter` opens or folds its warning; see The `.claude` hold), `+` focuses the selected row's "+ group"
   box (see Groups on rows), and on a group row (see Group rows) `h`/`l`
-  and Left/Right fold and unfold it, `C` copies it for Slack, `R` opens its
+  and Left/Right fold and unfold it, `d` focuses its "(i)", which shows
+  its counts, `C` copies it for Slack, `R` opens its
   Review all left card, `X` clears a group of your PRs of its merged and
   closed PRs (elsewhere `X` still shows or hides archived PRs), and `b`
   opens Paste a batch into it. On a group page `j`/`k`/`g`/`G`/`Enter`
   move and open as on the index, `r`, `x`, `v` and `d` act on the selected
-  row, `R` opens the Review all left card, which always asks first (the
-  help says so), `C` copies the group for Slack, and `q` goes back to the
+  row, and the group row's `C`, `R` (which always asks first; the help
+  says so), `X` and `b` act on the group, and `q` goes back to the
   index. Landing on a group page also makes it the list a posted review
   goes back to.
   `Enter` opens the selected PR, `j`/`k` move into a folded group,
@@ -3853,7 +3862,7 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   state, title and URL of a group's PRs, never drafts, notes or run output.
   Titles and the group's name are untrusted: control and bidi characters are
   stripped, the HTML is escaped (and the page shows it as text, never
-  markup), and broadcast mentions are defanged and listed, so pasting it
+  markup), and broadcast mentions are defanged, so pasting it
   can't ping a channel under your name. `dashboard.slack_emoji` values are
   held to the shortcode shape when the config loads, so they can't carry
   markup or a mention.

@@ -1863,6 +1863,45 @@ form.gadd .pb-menu {
   display: block;
 }
 
+/* A group's counts: its "(i)" and its bar open them. */
+.lbi:hover > .pop,
+.lbi:focus > .pop,
+.lbb:hover .pop,
+.lbb:focus .pop {
+  display: block;
+}
+
+.lbi,
+.lbb {
+  position: relative;
+  cursor: default;
+}
+
+.lbi {
+  color: var(--dim);
+  font-size: var(--text-sm);
+  font-weight: normal;
+}
+
+.lbb {
+  display: block;
+}
+
+.lbb:focus {
+  outline: none;
+}
+
+.lbi:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 1px;
+  border-radius: var(--radius-xs);
+}
+
+.pop .lb-sentence {
+  margin: var(--space-4) 0 0;
+  color: var(--dim);
+}
+
 .pop.fixed {
   position: fixed;
 }
@@ -5209,8 +5248,8 @@ main:has(> .cf[data-intake]) {
   cursor: not-allowed;
 }
 
-/* The group page: its header, state summary, and rows by repo, over the
-   index's row grid. */
+/* The group page: its header and bar, and rows by repo, over the index's
+   row grid. */
 .lb-head {
   display: flex;
   flex-wrap: wrap;
@@ -5232,13 +5271,14 @@ main:has(> .cf[data-intake]) {
 
 .lb-buttons {
   display: flex;
-  align-items: flex-start;
-  gap: var(--space-8);
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3) 0.8rem;
 }
 
-.lb-buttons .btn[disabled] {
-  opacity: 0.5;
-  cursor: default;
+#lb-state .lb-bar {
+  max-width: 36rem;
+  margin: 0 0 var(--space-10);
 }
 
 details.more {
@@ -5289,27 +5329,7 @@ details.more > .menu .linkbtn {
   display: inline;
 }
 
-.lb-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-4) var(--space-5);
-  margin: var(--space-8) 0 var(--space-10);
-}
-
-.lb-seg {
-  padding: var(--space-1) var(--space-8);
-  border: 1px solid var(--tag-done-line);
-  border-radius: var(--radius-sm);
-  background: var(--tag-done-bg);
-  color: var(--tag-done-fg);
-  font-size: var(--text-md);
-}
-
-.lb-seg.dim {
-  opacity: 0.55;
-}
-
+/* A state's colours, for its swatch in the counts' popover. */
 .lb-posted {
   background: var(--tag-post-bg);
   border-color: var(--tag-post-line);
@@ -5345,48 +5365,6 @@ details.more > .menu .linkbtn {
   background: var(--card);
   border-style: dashed;
   color: var(--fg-2);
-}
-
-.lb-sentence {
-  flex-basis: 100%;
-  margin: var(--space-4) 0 0;
-  color: var(--dim);
-  font-size: var(--text-md);
-}
-
-/* Copy for Slack's folded panel: the text the button copies, as it is, and
-   what each shortcode stands for. */
-details.lb-slack {
-  margin: 0 0 var(--space-10);
-}
-
-details.lb-slack > summary {
-  cursor: pointer;
-  color: var(--dim);
-  font-size: var(--text-md);
-}
-
-.lb-code {
-  margin: var(--space-6) 0;
-  padding: var(--space-6) var(--space-8);
-  background: var(--raise);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
-}
-
-.lb-defanged {
-  margin: var(--space-4) 0;
-  font-size: var(--text-md);
-}
-
-.lb-legend {
-  border-collapse: collapse;
-  font-size: var(--text-md);
-}
-
-.lb-legend td {
-  padding: var(--space-1) var(--space-8) var(--space-1) 0;
 }
 
 .lb-repo > h2 {
@@ -5632,6 +5610,7 @@ details.lb-slack > summary {
 
 /* The bar is an SVG whose widths are the counts, stretched to the line. */
 .lb-bar {
+  display: block;
   height: 0.6rem;
   margin: var(--space-3) 0;
   border-radius: var(--radius-xs);

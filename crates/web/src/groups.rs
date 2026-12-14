@@ -103,27 +103,100 @@ pub(crate) fn block(
     }
 }
 
-/// A group's row: its name, how many of its PRs the tab shows when that's
-/// not all, its source and its bar; then its actions, whose keys work on
-/// the selected row. Copy for Slack reads the hidden text it carries.
+/// What a group's keys act on, which the script reads from the element
+/// carrying its actions: the index's group row, or the group page's.
+pub(crate) struct Targets {
+    /// Paste a batch, preset to the group, while it's open.
+    pub(crate) paste: Option<String>,
+    /// Review all left's card, while a review group has PRs left.
+    pub(crate) review_left: Option<String>,
+    /// How many PRs Review all left would start.
+    left: usize,
+}
+
+impl Targets {
+    pub(crate) fn of(group: &Group) -> Self {
+        let id = group.label.id;
+        let open = group.label.is_open();
+        let left = if open && !group.is_mine() {
+            group.left()
+        } else {
+            0
+        };
+        Self {
+            paste: open.then(|| format!("/intake?group={id}")),
+            review_left: (left > 0).then(|| format!("{}/review-left", href(id))),
+            left,
+        }
+    }
+}
+
+/// A group's actions, the same on its index row and its page: Copy for
+/// Slack, then Review all left or Clear merged & closed, Paste into group,
+/// and More. Each key works where the keys show: on the selected row, or
+/// on the page. Copy for Slack reads the hidden text that comes after.
+pub(crate) fn actions(app: &App, group: &Group, targets: &Targets) -> Markup {
+    let label = &group.label;
+    let page = href(label.id);
+    let copy = labels::slack_copy(app, group);
+    let finished = if group.is_mine() && label.is_open() {
+        group.finished()
+    } else {
+        0
+    };
+    html! {
+        button.linkbtn type="button" data-slack-copy hidden { "Copy for Slack" (row_key("C")) }
+        @if finished > 0 {
+            form method="post" action={ (page) "/clear-finished" } data-in-place {
+                (csrf_field(app))
+                button.linkbtn.gclear type="submit"
+                    title="Takes every merged or closed PR out of the group" {
+                    "Clear merged & closed " (finished) (row_key("X"))
+                }
+            }
+        }
+        @if let Some(review_left) = &targets.review_left {
+            a.linkbtn href=(review_left) data-dialog {
+                "Review all left " (targets.left) (row_key("R"))
+            }
+        }
+        @if let Some(paste) = &targets.paste {
+            a.linkbtn href=(paste) data-dialog { "Paste into group" (row_key("b")) }
+        }
+        details.more {
+            summary.linkbtn { "More" }
+            div.menu {
+                a.linkbtn href={ (page) "/rename" } data-dialog { "Rename" }
+                @if label.is_open() {
+                    a.linkbtn href={ (page) "/ungroup" } data-dialog { "Ungroup" }
+                }
+                a.linkbtn href={ (page) "/delete" } data-dialog { "Delete" }
+            }
+        }
+        // Read as text by the script: never inserted into the page as markup.
+        pre.slack-plain hidden { (copy.plain) }
+        pre.slack-html hidden { (copy.html) }
+    }
+}
+
+/// A group's row: its name and "(i)", how many of its PRs the tab shows
+/// when that's not all, its source and its bar; then its actions.
 fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize) -> Markup {
     let label = &group.label;
     let id = label.id;
     let page = href(id);
     let mine = group.is_mine();
-    let left = (!mine).then(|| group.left());
-    let copy = labels::slack_copy(app, group);
-    let paste = format!("/intake?group={id}");
+    let targets = Targets::of(group);
     html! {
         // No "mine" marker: the Your PRs tab says so. The script tells X's
         // meaning by data-mine.
         div.ib.grow data-row data-key={ "group:" (id) } data-href=(page) data-group=(id)
-            data-mine[mine] data-paste=(paste)
-            data-review-left=[left.filter(|n| *n > 0).map(|_| format!("{page}/review-left"))] {
+            data-mine[mine] data-paste=[&targets.paste] data-review-left=[&targets.review_left] {
             // The script folds the group by it, as by h and l.
             button.gfold type="button" aria-expanded="true" aria-label={ "PRs of " (label.name) } {}
             span.t {
                 a href=(page) title=(label.name) { (label.name) }
+                " " (info(label.kind, c, &format!("gpop-{id}")))
             }
             span.m {
                 (source_line(label))
@@ -134,38 +207,40 @@ fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize) -> Markup
                     " · " a.notpolled href=(page) { (c.not_polled) " not polled" }
                 }
             }
-            span.gbar { (bar(label.kind, c)) }
-            span.a {
-                button.linkbtn type="button" data-slack-copy hidden { "Copy for Slack" (row_key("C")) }
-                @if mine {
-                    @let finished = group.finished();
-                    @if finished > 0 {
-                        form method="post" action={ (page) "/clear-finished" } data-in-place {
-                            (csrf_field(app))
-                            button.linkbtn.gclear type="submit"
-                                title="Takes every merged or closed PR out of the group" {
-                                "Clear merged & closed " (finished) (row_key("X"))
-                            }
+            span.gbar { (bar(label.kind, c, &format!("gbar-{id}"))) }
+            span.a { (actions(app, group, &targets)) }
+        }
+    }
+}
+
+/// The popover the bar and "(i)" open, `id` its own: each state with PRs
+/// in it, by its swatch, then the group's sentence.
+fn counts_pop(kind: LabelKind, c: &Counts, id: &str) -> Markup {
+    html! {
+        span.pop role="tooltip" id=(id) {
+            table {
+                @for segment in segments(kind) {
+                    @let n = (segment.count)(c);
+                    @if n > 0 {
+                        tr {
+                            td { i.lb-sw.(format!("lb-{}", segment.class)) {} }
+                            td { b { (n) } " " (segment.word) }
                         }
-                    }
-                } @else if let Some(n) = left.filter(|n| *n > 0) {
-                    a.linkbtn href={ (page) "/review-left" } data-dialog {
-                        "Review all left " (n) (row_key("R"))
-                    }
-                }
-                a.linkbtn href=(paste) data-dialog { "Paste into group" (row_key("b")) }
-                details.more {
-                    summary.linkbtn { "More" }
-                    div.menu {
-                        a.linkbtn href={ (page) "/rename" } data-dialog { "Rename" }
-                        a.linkbtn href={ (page) "/ungroup" } data-dialog { "Ungroup" }
-                        a.linkbtn href={ (page) "/delete" } data-dialog { "Delete" }
                     }
                 }
             }
-            // Read as text by the script: never inserted into the page as markup.
-            pre.slack-plain hidden { (copy.plain) }
-            pre.slack-html hidden { (copy.html) }
+            p.lb-sentence { (c.sentence(kind)) }
+        }
+    }
+}
+
+/// "(i)": focused, as by Tab or `d` on the selected row, or hovered, it
+/// shows the counts, so they're in reach without a mouse.
+pub(crate) fn info(kind: LabelKind, c: &Counts, id: &str) -> Markup {
+    html! {
+        span.lbi tabindex="0" aria-describedby=(id) aria-label="What the bar counts" {
+            span aria-hidden="true" { "(i)" }
+            (counts_pop(kind, c, id))
         }
     }
 }
@@ -181,8 +256,10 @@ fn bar_label(kind: LabelKind, c: &Counts) -> String {
 
 /// The bar: one segment per state with members, as wide as they are many.
 /// An SVG, since the page's CSP allows no inline `style` to size a flex
-/// item; every number in it is an integer.
-fn bar(kind: LabelKind, c: &Counts) -> Markup {
+/// item; every number in it is an integer. Hovered, or tapped, which
+/// focuses it, it shows the counts' popover, `id`; its `aria-label` has
+/// every count, so the popover is hidden from a screen reader here.
+pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str) -> Markup {
     let mut at = 0;
     let mut rects = Vec::new();
     for segment in segments(kind) {
@@ -193,13 +270,16 @@ fn bar(kind: LabelKind, c: &Counts) -> Markup {
         }
     }
     html! {
-        div.lb-bar role="img" aria-label=(bar_label(kind, c)) {
-            svg viewBox={ "0 0 " (at.max(1)) " 1" } preserveAspectRatio="none"
-                aria-hidden="true" focusable="false" {
-                @for (class, x, width) in rects {
-                    rect.lb-bseg.(format!("lb-{class}")) x=(x) y="0" width=(width) height="1" {}
+        span.lbb tabindex="-1" data-pop=(id) {
+            span.lb-bar role="img" aria-label=(bar_label(kind, c)) {
+                svg viewBox={ "0 0 " (at.max(1)) " 1" } preserveAspectRatio="none"
+                    aria-hidden="true" focusable="false" {
+                    @for (class, x, width) in rects {
+                        rect.lb-bseg.(format!("lb-{class}")) x=(x) y="0" width=(width) height="1" {}
+                    }
                 }
             }
+            span aria-hidden="true" { (counts_pop(kind, c, id)) }
         }
     }
 }

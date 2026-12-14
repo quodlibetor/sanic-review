@@ -7,17 +7,49 @@ expression: "readable(&f, &shown)"
 <button class="gfold" type="button" aria-expanded="true" aria-label="PRs of Newer">
 </button>
 <span class="t">
-<a href="/labels/<newer>" title="Newer">Newer</a>
+<a href="/labels/<newer>" title="Newer">Newer</a> <span class="lbi" tabindex="0" aria-describedby="gpop-2" aria-label="What the bar counts">
+<span aria-hidden="true">(i)</span>
+<span class="pop" role="tooltip" id="gpop-2">
+<table>
+<tr>
+<td>
+<i class="lb-sw lb-left">
+</i>
+</td>
+<td>
+<b>2</b> left</td>
+</tr>
+</table>
+<p class="lb-sentence">0 of 2 others' PRs reviewed or on the way</p>
+</span>
+</span>
 </span>
 <span class="m">2 PRs · pasted <date>
 </span>
 <span class="gbar">
-<div class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 2 left, 0 merged, 0 yours">
+<span class="lbb" tabindex="-1" data-pop="gbar-2">
+<span class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 2 left, 0 merged, 0 yours">
 <svg viewBox="0 0 2 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-left" x="0" y="0" width="2" height="1">
 </rect>
 </svg>
-</div>
+</span>
+<span aria-hidden="true">
+<span class="pop" role="tooltip" id="gbar-2">
+<table>
+<tr>
+<td>
+<i class="lb-sw lb-left">
+</i>
+</td>
+<td>
+<b>2</b> left</td>
+</tr>
+</table>
+<p class="lb-sentence">0 of 2 others' PRs reviewed or on the way</p>
+</span>
+</span>
+</span>
 </span>
 <span class="a">
 <button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
@@ -37,7 +69,6 @@ expression: "readable(&f, &shown)"
 <a class="linkbtn" href="/labels/<newer>/delete" data-dialog>Delete</a>
 </div>
 </details>
-</span>
 <pre class="slack-plain" hidden>Newer: 2 left
 org/repo
 :hourglass: New one https://github.com/org/repo/pull/52
@@ -45,6 +76,7 @@ org/repo
 :hourglass: Another https://github.com/org/repo/pull/53
 </pre>
 <pre class="slack-html" hidden>&lt;p&gt;&lt;b&gt;Newer&lt;/b&gt;: 2 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/52&quot;&gt;New one&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/53&quot;&gt;Another&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+</span>
 </div>
 <div class="lmembers">
 <div class="ib" data-row data-key="org/repo#52" data-href="/pr/org/repo/52" data-review-now="/pr/org/repo/52/review-now" data-ignore="/pr/org/repo/52/ignore">
@@ -166,17 +198,49 @@ org/repo
 <button class="gfold" type="button" aria-expanded="true" aria-label="PRs of Older">
 </button>
 <span class="t">
-<a href="/labels/<older>" title="Older">Older</a>
+<a href="/labels/<older>" title="Older">Older</a> <span class="lbi" tabindex="0" aria-describedby="gpop-1" aria-label="What the bar counts">
+<span aria-hidden="true">(i)</span>
+<span class="pop" role="tooltip" id="gpop-1">
+<table>
+<tr>
+<td>
+<i class="lb-sw lb-left">
+</i>
+</td>
+<td>
+<b>1</b> left</td>
+</tr>
+</table>
+<p class="lb-sentence">0 of 1 others' PRs reviewed or on the way</p>
+</span>
+</span>
 </span>
 <span class="m">1 PR · Quinn · pasted <date>
 </span>
 <span class="gbar">
-<div class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 1 left, 0 merged, 0 yours">
+<span class="lbb" tabindex="-1" data-pop="gbar-1">
+<span class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 1 left, 0 merged, 0 yours">
 <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-left" x="0" y="0" width="1" height="1">
 </rect>
 </svg>
-</div>
+</span>
+<span aria-hidden="true">
+<span class="pop" role="tooltip" id="gbar-1">
+<table>
+<tr>
+<td>
+<i class="lb-sw lb-left">
+</i>
+</td>
+<td>
+<b>1</b> left</td>
+</tr>
+</table>
+<p class="lb-sentence">0 of 1 others' PRs reviewed or on the way</p>
+</span>
+</span>
+</span>
 </span>
 <span class="a">
 <button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
@@ -196,12 +260,12 @@ org/repo
 <a class="linkbtn" href="/labels/<older>/delete" data-dialog>Delete</a>
 </div>
 </details>
-</span>
 <pre class="slack-plain" hidden>Older: 1 left
 org/repo
 :hourglass: Old one https://github.com/org/repo/pull/51
 </pre>
 <pre class="slack-html" hidden>&lt;p&gt;&lt;b&gt;Older&lt;/b&gt;: 1 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/51&quot;&gt;Old one&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+</span>
 </div>
 <div class="lmembers">
 <div class="ib" data-row data-key="org/repo#51" data-href="/pr/org/repo/51" data-review-now="/pr/org/repo/51/review-now" data-ignore="/pr/org/repo/51/ignore">

@@ -30,6 +30,7 @@ use tracing::info;
 use crate::{
     App, Error, PrPath, Shared,
     cells::plural,
+    groups,
     index::{Overview, archive_form_in_group, closed_cells, my_cells, owed_cells, owed_now, since},
     page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref, row_key},
     pr_href,
@@ -246,8 +247,6 @@ pub async fn page(
     let content = html! {
         (header(&app, &group))
         (note_line(&app, &group, &note))
-        (summary(&group))
-        (slack_panel(&app, &group))
         (body(&app, &group))
     };
     Ok(page::layout_in(
@@ -277,92 +276,42 @@ pub(crate) fn short_date(at: &str) -> Option<String> {
     Some(format!("{} {day}", MONTHS.get(month.checked_sub(1)?)?))
 }
 
-fn repo_count(group: &Group) -> usize {
-    let mut repos: Vec<_> = group.members.iter().map(|m| &m.member.key().repo).collect();
-    repos.sort();
-    repos.dedup();
-    repos.len()
-}
-
+/// The page's head: the name and "(i)", then the group row's actions,
+/// whose keys work here, then the bar. A past group says how it ended, as
+/// the list of past groups does.
 fn header(app: &App, group: &Group) -> Markup {
     let label = &group.label;
-    let id = label.id;
-    let (included, _) = review_left(&group.members, &group.overview, &group.polled);
-    let n = group.members.len();
-    let n = u32::try_from(n).unwrap_or(u32::MAX);
-    let repos = u32::try_from(repo_count(group)).unwrap_or(u32::MAX);
-    let date = short_date(&label.created_at);
+    let c = counts(group);
     html! {
         div.lb-head {
             div.lb-title {
-                h1 { (label.name) }
-                p.lb-meta {
-                    @if group.is_mine() { span.lb-kind { "your PRs" } " · " }
-                    (plural(n, "PR", "PRs")) " in " (plural(repos, "repo", "repos"))
-                    @match (&label.source, &date) {
-                        (Some(source), Some(date)) => { " · from " (source) ", pasted " (date) }
-                        (Some(source), None) => { " · from " (source) }
-                        (None, Some(date)) => { " · pasted " (date) }
-                        (None, None) => {}
+                // An id, so the refresh brings "(i)"'s counts with the bar's.
+                h1 #lb-name {
+                    (label.name) " " (groups::info(label.kind, &c, "lb-info"))
+                    @if group.is_mine() { " " span.lb-kind title="A group of your own PRs" { "mine" } }
+                }
+                @match (label.closed_at.as_deref().and_then(short_date), label.closed_why) {
+                    (None, _) => {}
+                    (Some(date), Some(ClosedWhy::Done)) => {
+                        p.lb-meta { "Finished: every PR settled, " (date) }
                     }
-                    @match (label.closed_at.is_some(), label.closed_why) {
-                        (false, _) => {}
-                        (true, Some(ClosedWhy::Done)) => { " · finished: every PR settled" }
-                        (true, _) => { " · ungrouped by you" }
-                    }
+                    (Some(date), _) => { p.lb-meta { "Ungrouped by you, " (date) } }
                 }
             }
-            div.lb-buttons {
-                // Shown by the script, so nothing dead shows without it.
-                button.btn type="button" data-slack-copy hidden {
-                    "Copy for Slack " (keycap("C"))
-                }
-                span #slack-said.dim role="status" aria-live="polite" {}
-                span #lb-left {
-                    @if group.is_mine() {
-                        (clear_button(app, group))
-                    } @else if included.is_empty() {
-                        button.btn type="button" disabled { "Review all left 0" }
-                    } @else {
-                        a.btn.primary href={ (href(id)) "/review-left" } data-dialog
-                            data-review-left={ (href(id)) "/review-left" } {
-                            "Review all left " (included.len()) " " (keycap("R"))
-                        }
-                    }
-                }
-                details.more {
-                    summary.btn { "More" }
-                    div.menu {
-                        a.linkbtn href={ (href(id)) "/rename" } data-dialog { "Rename" }
-                        @if label.is_open() {
-                            a.linkbtn href={ (href(id)) "/ungroup" } data-dialog { "Ungroup" }
-                        }
-                        a.linkbtn href={ (href(id)) "/delete" } data-dialog { "Delete group" }
-                    }
-                }
-            }
+            (head_actions(app, group))
         }
+        div #lb-state { (groups::bar(label.kind, &c, "lb-bar-pop")) }
     }
 }
 
-/// Clear merged & closed, as pr-roundup has it: takes every merged or
-/// closed member out at once, with an Undo. Disabled while there's none.
-fn clear_button(app: &App, group: &Group) -> Markup {
-    let finished = group.finished();
+/// The page's actions, inside what the lists' refresh swaps, carrying what
+/// the keys act on as an index group row does.
+fn head_actions(app: &App, group: &Group) -> Markup {
+    let targets = groups::Targets::of(group);
     html! {
-        @if finished == 0 {
-            button.btn type="button" disabled
-                title="Takes every merged or closed PR out of the group" {
-                "Clear merged & closed"
-            }
-        } @else {
-            form method="post" action={ (href(group.label.id)) "/clear-finished" } data-in-place {
-                (csrf_field(app))
-                button.btn type="submit"
-                    title="Takes every merged or closed PR out of the group" {
-                    "Clear merged & closed " (finished)
-                }
-            }
+        div #lb-acts .lb-buttons data-mine[group.is_mine()] data-paste=[&targets.paste]
+            data-review-left=[&targets.review_left] {
+            (groups::actions(app, group, &targets))
         }
     }
 }
@@ -483,6 +432,23 @@ pub(crate) struct Counts {
     draft: u32,
     /// Members a refresh should be polling and isn't.
     pub(crate) not_polled: u32,
+}
+
+impl Counts {
+    /// What the group's counts come to: "1 of 2 open PRs approved", or
+    /// "3 of 5 others' PRs reviewed or on the way".
+    pub(crate) fn sentence(&self, kind: LabelKind) -> String {
+        match kind {
+            LabelKind::Mine => {
+                let open = self.waiting + self.changes + self.approved + self.draft;
+                format!("{} of {open} open PRs approved", self.approved)
+            }
+            LabelKind::Review => format!(
+                "{} of {} others' PRs reviewed or on the way",
+                self.on_way, self.others
+            ),
+        }
+    }
 }
 
 /// A group of your PRs' states, as [`SEGMENTS`] are a review group's,
@@ -636,34 +602,12 @@ pub(crate) fn counts(group: &Group) -> Counts {
     c
 }
 
-fn summary(group: &Group) -> Markup {
-    let c = counts(group);
-    let open = c.waiting + c.changes + c.approved + c.draft;
-    html! {
-        div #lb-summary.lb-summary {
-            @for segment in segments(group.label.kind) {
-                @let n = (segment.count)(&c);
-                span.lb-seg.(format!("lb-{}", segment.class)).dim[n == 0] {
-                    b { (n) } " " (segment.word)
-                }
-            }
-            p.lb-sentence {
-                @if group.is_mine() {
-                    (c.approved) " of " (open) " open PRs approved"
-                } @else {
-                    (c.on_way) " of " (c.others) " others' PRs reviewed or on the way"
-                }
-            }
-        }
-    }
-}
-
 fn body(app: &App, group: &Group) -> Markup {
     let id = group.label.id;
     let arranged = arrange(group.members.clone());
     html! {
         div #group hx-get=(href(id)) hx-trigger="every 5s" hx-select="#group"
-            hx-select-oob="#lb-left,#lb-summary,#slack-copy" hx-swap="outerHTML" {
+            hx-select-oob="#lb-name,#lb-acts,#lb-state" hx-swap="outerHTML" {
             @if group.members.is_empty() {
                 p.dim { "This group has no PRs." }
             }
@@ -929,38 +873,6 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> slack::SlackCopy {
         &blocks,
         &app.slack_emoji(),
     )
-}
-
-/// The folded panel under the summary: what the button puts on the
-/// clipboard, to read or to select by hand. Only `#slack-copy` is reread, so
-/// the `<details>` stays as it was left.
-fn slack_panel(app: &App, group: &Group) -> Markup {
-    let copy = slack_copy(app, group);
-    let emoji = app.slack_emoji();
-    html! {
-        details.lb-slack {
-            summary { "What Copy for Slack puts on your clipboard" }
-            div #slack-copy {
-                pre.lb-code #slack-plain { (copy.plain) }
-                // Read as text by the script: never inserted into the page as markup.
-                pre #slack-html hidden { (copy.html) }
-                @if copy.name_defanged || !copy.defanged.is_empty() {
-                    p.lb-defanged {
-                        "Slack mentions defanged in: "
-                        @let places = copy.defanged.iter().map(ToString::to_string).chain(
-                            copy.name_defanged.then(|| "the group's name".to_owned()),
-                        );
-                        (places.collect::<Vec<_>>().join(", "))
-                    }
-                }
-                table.lb-legend {
-                    @for (shortcode, state) in slack::legend(&emoji, group.label.kind) {
-                        tr { td { code { (shortcode) } } td { (state) } }
-                    }
-                }
-            }
-        }
-    }
 }
 
 // Review all left.

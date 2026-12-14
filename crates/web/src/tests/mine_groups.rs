@@ -63,9 +63,19 @@ async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() 
     let page = f.get(&format!("/labels/{label}")).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body = &page.body;
-    assert!(body.contains("your PRs"), "{body}");
+    assert!(
+        body.contains(r#"<span class="lb-kind" title="A group of your own PRs">mine</span>"#),
+        "{body}"
+    );
     assert!(!body.contains("Review all left"), "{body}");
     assert!(body.contains("Clear merged &amp; closed 2"), "{body}");
+    // X, b and C act on the page's actions, as on the index's group row.
+    assert!(
+        body.contains(&format!(
+            r#"<div class="lb-buttons" id="lb-acts" data-mine data-paste="/intake?group={label}">"#
+        )),
+        "{body}"
+    );
     for words in [
         "<b>1</b> waiting for review",
         "<b>1</b> changes requested",
@@ -90,8 +100,6 @@ async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() 
     ] {
         assert!(panel.contains(line), "{line}: {panel}");
     }
-    assert!(panel.contains("waiting for review"), "{panel}");
-    assert!(!panel.contains("running, queued or held"), "{panel}");
 }
 
 #[tokio::test]
@@ -118,7 +126,8 @@ async fn clear_merged_and_closed_takes_them_out_and_undo_puts_them_back() {
     let undo = format!("/labels/{label}/clear-finished/undo");
     assert!(page.contains(&undo), "{page}");
     assert!(!page.contains("Collect rings"), "{page}");
-    assert!(page.contains(r#"type="button" disabled"#), "{page}");
+    // Nothing left to clear: no Clear merged & closed.
+    assert!(!page.contains("clear-finished\""), "{page}");
 
     let back = f.post(&undo, &[]).await;
     assert!(back.status.is_redirection(), "{}", back.body);

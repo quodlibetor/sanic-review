@@ -790,6 +790,12 @@ and more detail</pre>
 </tr>
 <tr>
 <th>
+<kbd>d</kbd>
+</th>
+<td>its counts, as its bar shows them; Esc closes</td>
+</tr>
+<tr>
+<th>
 <kbd>C</kbd>
 </th>
 <td>Copy for Slack</td>

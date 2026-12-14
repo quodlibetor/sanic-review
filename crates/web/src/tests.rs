@@ -12454,7 +12454,7 @@ async fn intake_button_and_key_are_on_every_page_with_the_top_bar() {
     // The key is the script's: `b` opens the dialog, or the page on a
     // confirm page.
     let script = f.get("/assets/app.js").await.body;
-    assert!(script.contains(r#"openDialog(row ? row.dataset.paste : "/intake", true, row)"#));
+    assert!(script.contains(r#"openDialog((row && row.dataset.paste) || "/intake", true, row)"#));
     assert!(script.contains(r#"go("/intake")"#));
 }
 
@@ -12664,8 +12664,10 @@ async fn group_page_lists_members_by_repo_with_stacks_top_first() {
     let body = &page.body;
     assert!(body.contains(r#"data-page="label""#), "{body}");
     assert!(body.contains("SANIC-3368"), "{body}");
-    assert!(body.contains("8 PRs in 2 repos"), "{body}");
-    assert!(body.contains("from Quinn's Slack post, pasted"), "{body}");
+    // The head is the name, the bar and the actions: the index row has the
+    // source.
+    assert!(!body.contains("8 PRs in 2 repos"), "{body}");
+    assert!(!body.contains("Quinn's Slack post"), "{body}");
     assert!(
         body.contains("one stack of 3, top first, and 4 loose PRs"),
         "{body}"
@@ -13348,11 +13350,16 @@ fn quiet_snapshot(number: u32, title: &str) -> PrSnapshot {
     snap
 }
 
-/// The `(count, word)` pairs of a group page's summary.
-fn summary_counts(page: &str) -> Vec<(u32, String)> {
-    let at = position(page, r#"class="lb-summary""#);
-    let summary = &page[at..at + position(&page[at..], r#"<p class="lb-sentence""#)];
-    summary
+/// The counts' popover `id` in `html`: each `(count, word)` it lists, and
+/// its sentence.
+fn pop_counts(html: &str, id: &str) -> (Vec<(u32, String)>, String) {
+    let at = position(
+        html,
+        &format!(r#"<span class="pop" role="tooltip" id="{id}">"#),
+    );
+    let pop = &html[at..at + position(&html[at..], "</p>")];
+    let (rows, sentence) = pop.split_once(r#"<p class="lb-sentence">"#).unwrap();
+    let rows = rows
         .split("<b>")
         .skip(1)
         .map(|part| {
@@ -13360,74 +13367,161 @@ fn summary_counts(page: &str) -> Vec<(u32, String)> {
             let word = rest.split('<').next().unwrap();
             (n.parse().unwrap(), word.to_owned())
         })
-        .collect()
+        .collect();
+    (rows, sentence.to_owned())
+}
+
+/// The `aria-label` of the first group bar in `html`.
+fn bar_aria(html: &str) -> &str {
+    let at = position(html, r#"<span class="lb-bar" role="img" aria-label=""#);
+    let rest = &html[at..];
+    let start = position(rest, r#"aria-label=""#) + r#"aria-label=""#.len();
+    &rest[start..start + position(&rest[start..], "\"")]
+}
+
+impl Fixture {
+    /// [`Fixture::group`], with one PR posted, one merged and one queued
+    /// besides the fixture's drafted, left and yours.
+    fn busy_group(&self) -> i64 {
+        use sanic_core::pr::ClosedAs;
+
+        let label = self.group();
+        let approved = Review {
+            id: "r-approved".into(),
+            author: "me".into(),
+            state: ReviewState::Approved,
+            body: String::new(),
+            submitted_at: "2026-09-23T12:00:00Z".into(),
+            commit: Some("head31".into()),
+            by_bot: false,
+        };
+        // Posted, merged, and queued, on top of the fixture's drafted, left and yours.
+        let posted = PrSnapshot {
+            reviews: vec![approved],
+            ..snapshot(31, "alice", "Approved")
+        };
+        self.store()
+            .record_labelled(&posted, None, "me", "default", &[], Some(label))
+            .unwrap();
+        self.store()
+            .record_labelled(
+                &snapshot(32, "alice", "Landed"),
+                Some(ClosedAs::Merged),
+                "me",
+                "default",
+                &[],
+                Some(label),
+            )
+            .unwrap();
+        let queued = snapshot(33, "alice", "Waiting");
+        self.label_pr(label, &queued);
+        {
+            let mut store = self.store();
+            let req = store.review_request(&queued.key).unwrap().unwrap();
+            store.queue_review_by_hand(&req, None).unwrap().unwrap();
+        }
+        label
+    }
 }
 
 #[tokio::test]
 async fn group_rows_bar_counts_match_the_group_page() {
-    use sanic_core::pr::ClosedAs;
-
     let f = fixture(false).await;
-    let label = f.group();
-    let approved = Review {
-        id: "r-approved".into(),
-        author: "me".into(),
-        state: ReviewState::Approved,
-        body: String::new(),
-        submitted_at: "2026-09-23T12:00:00Z".into(),
-        commit: Some("head31".into()),
-        by_bot: false,
-    };
-    // Posted, merged, and queued, on top of the fixture's drafted, left and yours.
-    let posted = PrSnapshot {
-        reviews: vec![approved],
-        ..snapshot(31, "alice", "Approved")
-    };
-    f.store()
-        .record_labelled(&posted, None, "me", "default", &[], Some(label))
-        .unwrap();
-    f.store()
-        .record_labelled(
-            &snapshot(32, "alice", "Landed"),
-            Some(ClosedAs::Merged),
-            "me",
-            "default",
-            &[],
-            Some(label),
-        )
-        .unwrap();
-    let queued = snapshot(33, "alice", "Waiting");
-    f.label_pr(label, &queued);
-    {
-        let mut store = f.store();
-        let req = store.review_request(&queued.key).unwrap().unwrap();
-        store.queue_review_by_hand(&req, None).unwrap().unwrap();
-    }
-
+    let label = f.busy_group();
     let page = f.get(&format!("/labels/{label}")).await.body;
-    let counts = summary_counts(&page);
-    assert_eq!(counts.len(), 7, "{counts:?}");
-    // Posted, running or queued and merged are one each; the rest are the fixture's.
-    let n = |i: usize| counts[i].0;
-    assert_eq!(
-        (n(0), n(2), n(3), n(5), n(6)),
-        (1, 1, 0, 1, 1),
-        "{counts:?}"
-    );
-    assert!(n(1) >= 1 && n(4) >= 1, "{counts:?}");
     let index = f.get("/").await.body;
     let row = group_row(list_of(&index, "owed"), label);
-    let aria = counts
-        .iter()
-        .map(|(n, word)| format!("{n} {word}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    assert!(
-        row.contains(&format!(r#"aria-label="{aria}""#)),
-        "{aria}: {row}"
+    // The bar's label has every count, zeroes too, in the segments' order.
+    let aria = bar_aria(&page);
+    let words: Vec<&str> = aria.split(", ").collect();
+    assert_eq!(
+        words
+            .iter()
+            .map(|w| w.split_once(' ').unwrap().1)
+            .collect::<Vec<_>>(),
+        [
+            "posted",
+            "drafted",
+            "running or queued",
+            "held",
+            "left",
+            "merged",
+            "yours"
+        ],
+        "{aria}"
     );
-    // A row has its bar, and no counts in words.
-    assert!(!row.contains("lb-w"), "{row}");
+    assert!(words.contains(&"0 held"), "{aria}");
+    let n = |word: &str| -> u32 {
+        words
+            .iter()
+            .find_map(|w| w.strip_suffix(&format!(" {word}")))
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    // Posted, running or queued and merged are one each; the rest are the fixture's.
+    assert_eq!(
+        (n("posted"), n("running or queued"), n("merged")),
+        (1, 1, 1),
+        "{aria}"
+    );
+    assert!(
+        n("drafted") >= 1 && n("left") >= 1 && n("yours") >= 1,
+        "{aria}"
+    );
+    assert_eq!(bar_aria(row), aria, "{row}");
+}
+
+#[tokio::test]
+async fn the_counts_popover_lists_only_states_with_prs_then_the_sentence() {
+    let f = fixture(false).await;
+    let label = f.busy_group();
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    let index = f.get("/").await.body;
+    let row = group_row(list_of(&index, "owed"), label);
+    let aria = bar_aria(&page);
+    // The popover lists each count but the zeroes, in that order, then the
+    // sentence; the page's "(i)", its bar and the index row's say the same.
+    let (rows, sentence) = pop_counts(&page, "lb-info");
+    let nonzero: Vec<(u32, String)> = aria
+        .split(", ")
+        .map(|w| w.split_once(' ').unwrap())
+        .map(|(n, word)| (n.parse().unwrap(), word.to_owned()))
+        .filter(|(n, _)| *n > 0)
+        .collect();
+    assert_eq!(rows, nonzero, "{page}");
+    assert!(!rows.iter().any(|(_, w)| w == "held"), "{rows:?}");
+    assert!(
+        sentence.ends_with(" others' PRs reviewed or on the way"),
+        "{sentence}"
+    );
+    assert_eq!(
+        pop_counts(&page, "lb-bar-pop"),
+        (rows.clone(), sentence.clone())
+    );
+    assert_eq!(
+        pop_counts(row, &format!("gpop-{label}")),
+        (rows.clone(), sentence.clone())
+    );
+    assert_eq!(pop_counts(row, &format!("gbar-{label}")), (rows, sentence));
+    // Each listed state has its swatch; a row has no counts in words.
+    assert!(row.contains(r#"<i class="lb-sw lb-posted"></i>"#), "{row}");
+    assert!(!row.contains("lb-sw lb-held"), "{row}");
+    // "(i)" is in the tab order, the bar only takes a tap.
+    assert!(
+        row.contains(&format!(
+            r#"<span class="lbi" tabindex="0" aria-describedby="gpop-{label}""#
+        )),
+        "{row}"
+    );
+    // The bar's pop is hidden from screen readers, so its opener names it
+    // for the refresh by data-pop.
+    assert!(
+        row.contains(&format!(
+            r#"<span class="lbb" tabindex="-1" data-pop="gbar-{label}">"#
+        )),
+        "{row}"
+    );
 }
 
 #[tokio::test]
@@ -13627,10 +13721,14 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         r#"case "ArrowLeft":"#,
         r#"document.querySelectorAll("details.grp[id], .lgroup[id]")"#,
         // b pastes into the selected group; R, C and X act on it.
-        r#"openDialog(row ? row.dataset.paste : "/intake", true, row)"#,
-        "row && row.dataset.reviewLeft",
-        "openDialog(href, false, row)",
+        r#"openDialog((row && row.dataset.paste) || "/intake", true, row)"#,
+        "openDialog(row.dataset.reviewLeft, false, row)",
         "copyForSlack(row)",
+        // On a group's page, they act on its actions.
+        r#"if (page === "label") return document.getElementById("lb-acts");"#,
+        // "(i)" and the bar open the counts' popover; d focuses "(i)".
+        r#"const OPENERS = ".rb, .pp, .lbi, .lbb";"#,
+        r#"row.querySelector(e.key === "v" ? ".rb" : ".pp, .lbi")"#,
         r#"row.querySelector(".gclear")"#,
         // What a group row starts on the index lands with a push, so Back
         // comes back to the index: the row's own forms, and the cards its
@@ -13641,6 +13739,11 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         r#"if (fromGroupRow(form) || form.closest(".cf[data-from-row]")) here.assign(to.href);"#,
         // Settling hands a group its served class back; its fold is put back.
         "applyGroups();\n    draw(false);",
+        // The refresh refocuses the bar by its data-pop, and moving rows
+        // closes any popover.
+        "active.dataset.pop",
+        "const opener = pop && pop.closest(OPENERS);",
+        r#"active.matches("button[data-copy], button[data-hold-toggle]") || popover(active)"#,
     ] {
         assert!(script.contains(needle), "{needle}");
     }
@@ -13709,7 +13812,7 @@ async fn ungroup_releases_members_and_undo_groups_them_again() {
     assert!(ungrouped.status.is_redirection(), "{}", ungrouped.body);
     assert!(f.store().membership(&key(7)).unwrap().is_none());
     let page = f.get(location(&ungrouped)).await.body;
-    assert!(page.contains("ungrouped by you"), "{page}");
+    assert!(page.contains("Ungrouped by you, "), "{page}");
     assert!(
         page.contains("Ungrouped SANIC-3368: its PRs show as ungrouped rows now."),
         "{page}"
@@ -13799,10 +13902,12 @@ async fn group_rows_escape_label_names() {
     );
 }
 
-/// The folded Copy for Slack panel of a group page.
+/// The text Copy for Slack copies, which a group page's actions carry
+/// hidden.
 fn slack_panel(body: &str) -> &str {
-    let start = position(body, r#"<details class="lb-slack">"#);
-    let end = start + position(&body[start..], "</details>");
+    let start = position(body, r#"<pre class="slack-plain" hidden>"#);
+    let html = start + position(&body[start..], r#"<pre class="slack-html" hidden>"#);
+    let end = html + position(&body[html..], "</pre>");
     &body[start..end]
 }
 
@@ -13816,18 +13921,21 @@ async fn slack_group_page_panel_has_the_copy_and_nothing_private() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body = &page.body;
 
-    // The button is hidden until the script unhides it; the status is live.
+    // The button is hidden until the script unhides it; the text is in
+    // the actions the refresh swaps, and no panel shows it.
     assert!(body.contains("data-slack-copy hidden"), "{body}");
-    assert!(body.contains(r#"id="slack-said""#), "{body}");
-    assert!(body.contains(r#"aria-live="polite""#), "{body}");
-    assert!(body.contains("#lb-left,#lb-summary,#slack-copy"), "{body}");
+    assert!(
+        body.contains(r##"hx-select-oob="#lb-name,#lb-acts,#lb-state""##),
+        "{body}"
+    );
+    assert!(!body.contains("What Copy for Slack puts"), "{body}");
+    assert!(!body.contains("lb-slack"), "{body}");
 
     let panel = slack_panel(body);
     assert!(
-        panel.contains("What Copy for Slack puts on your clipboard"),
-        "{panel}"
+        position(body, r#"id="lb-acts""#) < position(body, r#"<pre class="slack-plain""#),
+        "{body}"
     );
-    assert!(panel.contains(r#"id="slack-plain""#), "{panel}");
     assert!(
         panel.contains(":memo: Add the thing https://github.com/org/repo/pull/7"),
         "{panel}"
@@ -13841,23 +13949,19 @@ async fn slack_group_page_panel_has_the_copy_and_nothing_private() {
         panel.contains(":hourglass: Clean title https://github.com/org/repo/pull/32"),
         "{panel}"
     );
-    // Defanged, and said so; the legend follows the design's order.
+    // Defanged.
     assert!(
         panel.contains(":hourglass: here deploy channel now https://github.com/org/repo/pull/31"),
         "{panel}"
     );
     assert!(!panel.contains("@here"), "{panel}");
     assert!(!panel.contains("&lt;!"), "{panel}");
-    assert!(
-        panel.contains("Slack mentions defanged in: org/repo#31"),
-        "{panel}"
-    );
-    assert!(!panel.contains("org/repo#32"), "{panel}");
-    let legend = position(panel, ":white_check_mark:");
-    assert!(legend < position(panel, ":no_entry_sign:"), "{panel}");
 
     // The HTML flavour is escaped text, never markup in the page.
-    assert!(panel.contains(r#"id="slack-html" hidden"#), "{panel}");
+    assert!(
+        panel.contains(r#"<pre class="slack-html" hidden>"#),
+        "{panel}"
+    );
     assert!(panel.contains("&lt;ul&gt;&lt;li&gt;"), "{panel}");
     assert!(!panel.contains("<li>"), "{panel}");
     assert!(!panel.contains("<ul>"), "{panel}");
@@ -13898,7 +14002,6 @@ async fn slack_group_page_uses_the_configured_emoji() {
     let panel = slack_panel(&page.body);
     assert!(panel.contains(":pencil: Add the thing"), "{panel}");
     assert!(panel.contains(":+1: Fix &lt;script&gt;"), "{panel}");
-    assert!(panel.contains("<code>:pencil:</code>"), "{panel}");
     assert!(!panel.contains(":memo:"), "{panel}");
     assert!(!panel.contains(":hourglass:"), "{panel}");
 }

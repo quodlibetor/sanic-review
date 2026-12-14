@@ -65,8 +65,10 @@
     if (button) button.setAttribute("aria-expanded", String(open));
   }
 
-  // The selected group row on the index, or null.
+  // What a group's keys act on: the selected group row on the index, the
+  // page's actions on a group's page, or null.
   function groupRow() {
+    if (page === "label") return document.getElementById("lb-acts");
     const row = page === "index" && currentRow();
     return row && row.matches("[data-group]") ? row : null;
   }
@@ -134,7 +136,7 @@
     // Moving on leaves a Copy that c focused, or a `.claude` hold's chip
     // a click focused, so Enter opens the row rather than pressing it again.
     const active = document.activeElement;
-    if (active && active.matches("button[data-copy], button[data-hold-toggle], .rb, .pp")) active.blur();
+    if (active && (active.matches("button[data-copy], button[data-hold-toggle]") || popover(active))) active.blur();
     draw(true);
   }
 
@@ -885,21 +887,18 @@
         // Review all left, on a group's page or its row; the card always
         // asks, and leaves out a PR whose changes reach `.claude`.
         const row = groupRow();
-        const href =
-          page === "label"
-            ? (document.querySelector("#lb-left a[data-review-left]") || { dataset: {} }).dataset.reviewLeft
-            : row && row.dataset.reviewLeft;
-        if (!href) {
-          if (page === "label" || row) say("R reviews all the PRs left in the group, when there are some");
-          return;
+        if (!row) return;
+        if (!row.dataset.reviewLeft) {
+          say("R reviews all the PRs left in the group, when there are some");
+          break;
         }
-        openDialog(href, false, row);
+        openDialog(row.dataset.reviewLeft, false, row);
         break;
       }
       case "C": {
         // Copy for Slack, on a group's page or its row.
         const row = groupRow();
-        if (page !== "label" && !row) return;
+        if (!row) return;
         copyForSlack(row);
         break;
       }
@@ -927,7 +926,7 @@
         // that group.
         if (!document.getElementById("paste-batch")) return;
         const row = groupRow();
-        openDialog(row ? row.dataset.paste : "/intake", true, row);
+        openDialog((row && row.dataset.paste) || "/intake", true, row);
         break;
       }
       case "/": {
@@ -965,7 +964,7 @@
         // opens the popover, and Esc closes it.
         const listed = page === "index" || page === "label";
         const row = listed && currentRow();
-        const opener = row && row.querySelector(e.key === "v" ? ".rb" : ".pp");
+        const opener = row && row.querySelector(e.key === "v" ? ".rb" : ".pp, .lbi");
         if (opener) opener.focus();
         else if (listed) say(e.key + " shows the selected row's " + (e.key === "v" ? "reviewers" : "run and drafts"));
         else return;
@@ -1185,11 +1184,14 @@
   }
   localTimes(document);
 
-  // The index's popovers: who reviewed a PR (.rb), and what's behind its
-  // lead (.pp). CSS shows them on hover and focus; while one is shown it's
+  // The index's popovers: who reviewed a PR (.rb), what's behind its
+  // lead (.pp), and a group's counts, from its "(i)" (.lbi) or its bar
+  // (.lbb). CSS shows them on hover and focus; while one is shown it's
   // pinned to the window beside its opener, so a row can't clip it.
+  const OPENERS = ".rb, .pp, .lbi, .lbb";
+  const HOVERED = ".rb:hover, .pp:hover, .lbi:hover, .lbb:hover";
   function popover(el) {
-    return el && el.matches && el.matches(".rb, .pp") ? el : null;
+    return el && el.matches && el.matches(OPENERS) ? el : null;
   }
   function place(opener) {
     const pop = opener.querySelector(".pop");
@@ -1212,11 +1214,11 @@
     pop.style.top = "";
   }
   document.addEventListener("mouseover", function (e) {
-    const opener = e.target.closest && e.target.closest(".rb, .pp");
+    const opener = e.target.closest && e.target.closest(OPENERS);
     if (opener && !opener.contains(e.relatedTarget)) place(opener);
   });
   document.addEventListener("mouseout", function (e) {
-    const opener = e.target.closest && e.target.closest(".rb, .pp");
+    const opener = e.target.closest && e.target.closest(OPENERS);
     if (opener && !opener.contains(e.relatedTarget) && document.activeElement !== opener) {
       unplace(opener);
     }
@@ -1232,7 +1234,7 @@
     function () {
       const active = popover(document.activeElement);
       if (active) place(active);
-      document.querySelectorAll(".rb:hover, .pp:hover").forEach(place);
+      document.querySelectorAll(HOVERED).forEach(place);
     },
     { passive: true }
   );
@@ -1713,7 +1715,7 @@
   });
 
   // What in a row is its own target, so a click there isn't the row's.
-  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .a";
+  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .lbi, .lbb, .a";
   // Clicking a row, not one of its own targets, selects it; on the index it
   // also opens the PR, as its title does, and a middle click or one with
   // Ctrl, Cmd or Shift opens it in a new tab. Dragging to select text opens
@@ -1775,17 +1777,12 @@
   document.body.addEventListener("htmx:afterSwap", function () {
     showSlackCopy(document);
   });
-  function slackSaid(text) {
-    const status = document.getElementById("slack-said");
-    if (status) status.textContent = text;
-    say(text);
-  }
-  // The group page's text, or with `row` an index group row's.
+  // The text a group's actions carry: an index group row's, or the page's.
   function copyForSlack(row) {
-    const plain = row ? row.querySelector(".slack-plain") : document.getElementById("slack-plain");
-    const html = row ? row.querySelector(".slack-html") : document.getElementById("slack-html");
+    const plain = row.querySelector(".slack-plain");
+    const html = row.querySelector(".slack-html");
     if (!plain || !html || !navigator.clipboard) {
-      slackSaid("Copy failed");
+      say("Copy failed");
       return;
     }
     const text = plain.textContent;
@@ -1801,21 +1798,21 @@
               }),
             ]);
     } catch (err) {
-      slackSaid("Copy failed");
+      say("Copy failed");
       return;
     }
     written.then(
       function () {
-        slackSaid("Copied");
+        say("Copied");
       },
       function () {
-        slackSaid("Copy failed");
+        say("Copy failed");
       }
     );
   }
   document.addEventListener("click", function (e) {
     const button = e.target.closest("button[data-slack-copy]");
-    if (button) copyForSlack(button.closest("[data-group]"));
+    if (button) copyForSlack(button.closest("[data-group], #lb-acts"));
   });
   // Coming back to a page after confirming in its dialog finds it closed,
   // not showing a spent card.
@@ -1981,14 +1978,18 @@
   // is, as a selector, and whether the focus is in it.
   let moreOpen = null;
   let moreFocused = false;
-  // A group's More menu, among its actions, and where it is.
-  const GROUP_MORE = "[data-group] > .a > details.more";
+  // A group's More menu, among its actions on the index or its page, and
+  // where it is.
+  const GROUP_MORE = ":is([data-group] > .a, #lb-acts) > details.more";
   function moreOf(menu) {
+    if (menu.closest("#lb-acts")) return "#lb-acts";
     return '[data-group="' + menu.closest("[data-group]").dataset.group + '"]';
   }
   document.body.addEventListener("htmx:beforeSwap", function (e) {
     const active = document.activeElement;
-    reopen = popover(active) ? active.getAttribute("aria-describedby") : null;
+    // The bar's popover is hidden from screen readers, so its opener names
+    // it by data-pop rather than aria-describedby.
+    reopen = popover(active) ? active.getAttribute("aria-describedby") || active.dataset.pop : null;
     const queue = document.getElementById("queue");
     const keep =
       active && active.id && (active.closest("#filter") || queue?.contains(active));
@@ -2008,13 +2009,6 @@
     const group = document.getElementById("group");
     if (group && e.detail.target === group && e.detail.elt === group) {
       if (group.querySelector(".a:hover") || (active && group.contains(active))) {
-        e.detail.shouldSwap = false;
-      }
-      // And while part of Copy for Slack's text is selected, which a swap
-      // would clear.
-      const copy = document.getElementById("slack-copy");
-      const picked = window.getSelection();
-      if (copy && picked && !picked.isCollapsed && picked.containsNode(copy, true)) {
         e.detail.shouldSwap = false;
       }
     }
@@ -2072,13 +2066,14 @@
     }
     localTimes(e.detail.target.isConnected ? e.detail.target : document);
     const pop = reopen && document.getElementById(reopen);
-    if (pop && pop.parentElement) pop.parentElement.focus({ preventScroll: true });
+    const opener = pop && pop.closest(OPENERS);
+    if (opener) opener.focus({ preventScroll: true });
     reopen = null;
     const again = refocus && document.getElementById(refocus);
     if (again && !again.disabled) again.focus({ preventScroll: true });
     refocus = null;
     // One shown by hover came back unpinned, so the row would clip it.
-    document.querySelectorAll(".rb:hover, .pp:hover").forEach(place);
+    document.querySelectorAll(HOVERED).forEach(place);
     // The lists reread every few seconds; mark the selection now, before
     // the browser paints the new rows, or it blinks out until they settle.
     if (before) keepNearest(before);
