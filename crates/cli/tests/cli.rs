@@ -115,6 +115,53 @@ fn pr_commands_update_the_store() {
     assert!(stderr.contains("isn't tracked"), "{stderr}");
 }
 
+#[test]
+fn labels_and_its_groups_alias_list_groups() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("state.db")).unwrap();
+    store.set_viewer("quodlibetor").unwrap();
+    for command in ["labels", "groups"] {
+        let output = sanic_review()
+            .args([command, "list", "--data-dir"])
+            .arg(dir.path())
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "No groups are open.\n"
+        );
+    }
+}
+
+/// Installs under the home it's given, never this machine's.
+#[test]
+fn install_skill_writes_under_the_home_directory() {
+    let home = tempfile::TempDir::new().unwrap();
+    let output = sanic_review()
+        .arg("install-skill")
+        .env("HOME", home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let skill = home.path().join(".claude/skills/sanic-review/SKILL.md");
+    let text = std::fs::read_to_string(&skill).unwrap();
+    assert!(text.starts_with("---\nname: sanic-review\n"), "{text}");
+
+    let config = tempfile::TempDir::new().unwrap();
+    let output = sanic_review()
+        .arg("install-skill")
+        .env("HOME", home.path())
+        .env("CLAUDE_CONFIG_DIR", config.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(config.path().join("skills/sanic-review/SKILL.md").is_file());
+}
+
 fn snapshot(key: &PrKey) -> PrSnapshot {
     PrSnapshot {
         stack: None,

@@ -150,6 +150,8 @@ sanic-review review <PR url>     # ask the running serve to review a PR now
 sanic-review archive <PR url>    # stop reviewing it automatically (unarchive undoes it)
 sanic-review chat <PR url>       # ask the agent about its review; see --help
 sanic-review setup               # the config editor, without starting serve
+sanic-review labels add <PR> "<group>"  # group PRs (also: list, remove, rename, close, reopen)
+sanic-review install-skill       # teach your Claude Code agents to group the PRs they open
 ```
 
 ## A short tour

@@ -271,6 +271,53 @@ queued as a push from that head, so it resumes that review's session when
 it can, as a push's review does (see Triggers). `r` in the TUI and Review
 now on the dashboard start the same.
 
+`sanic-review labels` (also `groups`) lists and changes groups (see Group
+kinds under GitHub ingestion) from the command line, for you and for
+agents, as pr-roundup's `tags` does: `list` (`--closed` for the closed
+ones), `add <PR> <group>`, `remove <PR> <group>`, `rename <old> <new>`,
+`close <group>` and `reopen <group>`. A PR is a URL or `owner/repo#123`.
+Renaming to the name of another group of the same kind merges the two
+(`Store::merge_label`): the members join it after its own, and a closed
+target opens again if the merged group was open. Everything but adding
+someone else's PR writes the store directly, as `archive` does, so it
+works without `serve`, which needs only to have run once to record your
+login; a running `serve`'s pages read the change when they're next
+loaded. `add` of your own PR, one the store tracks, creates or reuses a
+group of your PRs and adds it with the rest of its GitHub stack the store
+tracks that's yours and open, as pr-roundup's `set` does.
+
+`add` of anyone else's PR, or of one the store doesn't track, asks the
+running `serve`, since adding it is consent to queue its review and only
+intake decides that: it reads the PR from GitHub, applies the group cap,
+queues the review through the scheduler, and holds it under manual reviews
+and the `.claude` hold. The command writes a row to `group_requests`, as
+`review` writes `start_requests`, and waits. `serve` checks the table as
+often as `start_requests`, marks each row taken (in the same transaction
+that reads it), and hands it to `Control::intake` as the index's "+ group"
+does: the kind check against an existing group of that name, the PR's
+tracked stack of its own kind, one batch under that one name. It writes
+back whether the PR joined the group and what came of it in the index
+note's words, which the command prints, failing if it wasn't added. A row
+`serve` hasn't taken within a few seconds is withdrawn by the command,
+which fails saying `serve` isn't running, so nothing it asked for happens
+later by surprise; `serve` takes no row older than that wait
+(`GROUP_REQUEST_TAKE`), so a request left by a command killed while
+waiting is never acted on, and clears such rows once they're twice as
+old. One `serve` took and hasn't answered within intake's own limit
+fails saying so; `serve` carries out the rows it takes side by side, so
+one waits on no other's GitHub reads. A table rather than a request to the dashboard
+keeps to the rule above that there's no network listener but the
+dashboard, which takes only the browser's requests behind its CSRF check,
+and it needs neither the port nor a token.
+
+`sanic-review install-skill` writes the skill checked in under
+`.claude/skills/sanic-review/`, which teaches Claude Code agents to group the PRs they open
+with `labels add` (adapted from pr-roundup's), to
+`~/.claude/skills/sanic-review/SKILL.md`, or under `$CLAUDE_CONFIG_DIR`
+when that's set. A copy there that differs is only replaced with
+`--force`. It's your own agents' skill: see Tools for why a review run
+never loads it.
+
 `serve` watches its config file, and when it's a symlink, say into a
 dotfiles repo, the file it points to as well. Edits from the config
 editor (`setup` or the TUI's `e`), the TUI and the dashboard replace that
@@ -1218,7 +1265,10 @@ sanic-review trusts your skills, and with them the PR author's:
   runs on Claude Code 2.1.301 loaded only its built-in skills
   (`code-review`, `simplify` and the like) and plugin skills: not
   `~/.claude/skills`, nor the `.claude/skills` of the worktree or of an
-  `--add-dir`. That's observed, not documented, so the `.claude` hold
+  `--add-dir`, so not the skill `sanic-review install-skill` puts in
+  `~/.claude/skills` either, nor is that skill ever linked into the
+  plugin unless you name its dir in `skills`. That's observed, not
+  documented, so the `.claude` hold
   below still assumes the PR's skills could load. sanic-review makes your
   `skills` loadable as the `sanic` plugin: each run links every skill in
   them (a dir holding a `SKILL.md`, or each child of a dir that holds
@@ -1384,6 +1434,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `labels` | local groups of PRs: name, its lowercase key (unique), its kind (`review` or `mine`; see Group kinds), the suggestion it came from, when it was created and, if closed, when and why (`done` when every member was settled, or `you`) |
 | `pr_labels` | the PRs in each label: when each was added and its place in paste order (`seq`). A PR can carry several labels; deleting a label drops its rows |
 | `start_requests` | PRs `sanic-review review` asked the running `serve` to review now, each with the effort it asked for, if any |
+| `group_requests` | PRs `sanic-review labels add` asked the running `serve` to add to a group by name: when `serve` took each, and its answer (whether the PR joined, in words), which the command reads and deletes |
 | `views` | last time you looked at each PR in the dashboard. Drives "unseen" |
 | `reactions` | everyone's latest reaction to each comment, as last polled |
 | `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, each list's hidden count, and your login as `serve` resolved it, for the commands that write the store without asking GitHub |

@@ -5,11 +5,13 @@ mod chat;
 mod config_doc;
 mod config_edit;
 mod intake;
+mod labels;
 pub mod logging;
 pub mod poll;
 pub mod schedule;
 mod serve;
 mod setup;
+mod skill;
 mod tui;
 mod version;
 mod watch;
@@ -47,6 +49,17 @@ enum Command {
     /// Chat with the agent that reviewed a PR, in a copy of its worktree
     /// that's thrown away when the chat ends.
     Chat(chat::ChatArgs),
+    /// List and change groups of PRs: yours, to report on, or others', to
+    /// review.
+    #[command(alias = "groups")]
+    Labels(labels::LabelsArgs),
+    /// Install the skill that teaches Claude Code agents to group the PRs
+    /// they open, under ~/.claude/skills (or `$CLAUDE_CONFIG_DIR/skills`).
+    InstallSkill {
+        /// Replace an installed copy that differs from this version's.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -162,6 +175,11 @@ impl Cli {
                 logging::init_stdout();
                 chat::run(args).await
             }
+            Command::Labels(args) => {
+                logging::init_stdout();
+                labels::run(&args)
+            }
+            Command::InstallSkill { force } => skill::install(force),
         }
     }
 }

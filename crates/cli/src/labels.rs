@@ -1,0 +1,677 @@
+//! `sanic-review labels` (or `groups`): groups of PRs from the command
+//! line, for people and agents, as pr-roundup's `tags` are. Everything but
+//! adding someone else's PR writes the store directly, as `archive` does,
+//! so it works whether or not `serve` runs; a running `serve`'s dashboard
+//! reads the change on its next page. Adding someone else's PR asks the
+//! running `serve`, whose intake reads it from GitHub, queues its review
+//! and applies the `.claude` hold, as a paste does; without `serve` it
+//! fails and nothing is added.
+
+use std::{
+    fmt::Write as _,
+    io::Write as _,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use clap::Subcommand;
+use color_eyre::{
+    Section,
+    eyre::{Result, WrapErr, bail, eyre},
+};
+use sanic_core::{
+    config::default_data_dir,
+    label::LabelName,
+    pr::{ClosedAs, PrKey, is_login},
+};
+use sanic_store::{
+    GroupRequestState, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED,
+    Member, Merged, Removal, Renamed, Reused, Store, mine_state,
+};
+use sanic_web::{MAX_INTAKE_PRS, other_kind_words};
+
+#[derive(Debug, clap::Args)]
+pub struct LabelsArgs {
+    #[command(subcommand)]
+    command: LabelsCommand,
+
+    /// Where the database lives; defaults to ~/.local/share/sanic-review.
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum LabelsCommand {
+    /// List the open groups and their PRs, or with `--closed` the closed
+    /// ones.
+    List {
+        #[arg(long)]
+        closed: bool,
+    },
+    /// Add a PR, and the rest of its GitHub stack that sanic-review tracks,
+    /// to a group, creating the group if no group has the name. Your own
+    /// PRs go in a group of your PRs, and others' in a group of reviews; a
+    /// group holds one kind. Adding someone else's PR asks the running
+    /// `serve`, which queues its review as a paste would.
+    Add {
+        /// A GitHub URL or owner/repo#123.
+        pr: String,
+        group: String,
+    },
+    /// Take a PR out of a group.
+    Remove {
+        /// A GitHub URL or owner/repo#123.
+        pr: String,
+        group: String,
+    },
+    /// Rename a group. Renaming to the name of another group of the same
+    /// kind merges the two.
+    Rename { old: String, new: String },
+    /// Close a group: its PRs stay in it, and stop being polled for it.
+    Close { group: String },
+    /// Open a closed group again.
+    Reopen { group: String },
+}
+
+/// How long `add` waits on `serve`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Waits {
+    /// For `serve` to take the request; past it the request is withdrawn
+    /// and `serve` taken not to be running. `serve` looks every couple of
+    /// seconds.
+    pub take: Duration,
+    /// For `serve` to answer once it has taken it: its GitHub reads, at
+    /// most as long as a paste's, and a margin.
+    pub answer: Duration,
+    pub poll: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Self {
+            take: sanic_store::GROUP_REQUEST_TAKE,
+            answer: sanic_web::INTAKE_LIMIT + Duration::from_secs(30),
+            poll: Duration::from_millis(200),
+        }
+    }
+}
+
+pub fn run(args: &LabelsArgs) -> Result<()> {
+    let data_dir = match &args.data_dir {
+        Some(dir) => dir.clone(),
+        None => default_data_dir()?,
+    };
+    let mut store = Store::open(&data_dir.join("state.db"))?;
+    let out = run_on(&mut store, &args.command, Waits::default())?;
+    // Output piped into `head` is closed early, which isn't an error.
+    match std::io::stdout().lock().write_all(out.as_bytes()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Carries out `command` on `store`, returning what to print.
+fn run_on(store: &mut Store, command: &LabelsCommand, waits: Waits) -> Result<String> {
+    match command {
+        LabelsCommand::List { closed } => list(store, *closed),
+        LabelsCommand::Add { pr, group } => add(store, &pr_key(pr)?, group, waits),
+        LabelsCommand::Remove { pr, group } => remove(store, &pr_key(pr)?, group),
+        LabelsCommand::Rename { old, new } => rename(store, old, new),
+        LabelsCommand::Close { group } => close(store, group),
+        LabelsCommand::Reopen { group } => reopen(store, group),
+    }
+}
+
+fn pr_key(text: &str) -> Result<PrKey> {
+    PrKey::parse_ref(text).map_err(|_| eyre!("`{text}` isn't a pull request URL or owner/repo#123"))
+}
+
+/// Your login as `serve` last recorded it, which says whose PRs are yours.
+fn me(store: &Store) -> Result<String> {
+    store.viewer()?.ok_or_else(|| {
+        eyre!("sanic-review doesn't know your GitHub login yet")
+            .suggestion("run `sanic-review serve` once; it records who you are")
+    })
+}
+
+fn named(store: &Store, group: &str) -> Result<Label> {
+    let name = LabelName::parse(group).map_err(|why| eyre!("{why}"))?;
+    store.label_named(&name)?.ok_or_else(|| {
+        eyre!("no group is named \"{name}\"").suggestion("see `sanic-review labels list`")
+    })
+}
+
+fn kind_words(kind: LabelKind) -> &'static str {
+    match kind {
+        LabelKind::Review => "reviews",
+        LabelKind::Mine => "your PRs",
+    }
+}
+
+/// Each group and its PRs, as last polled.
+fn list(store: &Store, closed: bool) -> Result<String> {
+    let me = store.viewer()?.unwrap_or_default();
+    let labels = store.labels(closed)?;
+    let mut out = String::new();
+    if labels.is_empty() {
+        let which = if closed { "closed" } else { "open" };
+        let _ = writeln!(out, "No groups are {which}.");
+    }
+    for label in labels {
+        let _ = writeln!(
+            out,
+            "{}  ({}, {} PRs)",
+            label.name,
+            kind_words(label.kind),
+            label.members
+        );
+        for row in store.label_members(label.id, &me)? {
+            let key = row.member.key();
+            let state = match (mine_state(&row), row.closed_as) {
+                (Some(state), _) => state.words(),
+                (None, Some(ClosedAs::Merged)) => "merged",
+                (None, Some(ClosedAs::Closed | ClosedAs::Gone)) => "closed",
+                (None, None) if row.archived => "archived",
+                (None, None) => "open",
+            };
+            let title = match &row.member {
+                Member::Owed(pr) => &pr.title,
+                Member::Mine(pr) => &pr.title,
+            };
+            let _ = writeln!(out, "  {}  {state}  {title}", key.url());
+        }
+    }
+    Ok(out)
+}
+
+/// Adds `key` and its tracked stack to `group`: your own PR here, someone
+/// else's through `serve`.
+fn add(store: &mut Store, key: &PrKey, group: &str, waits: Waits) -> Result<String> {
+    let name = LabelName::parse(group).map_err(|why| eyre!("{why}"))?;
+    let me = me(store)?;
+    match store.pr_summary(key)? {
+        Some(pr) if is_login(&pr.author, &me) => add_mine(store, key, &name, &me),
+        // Someone else's, or not tracked, so not known to be yours.
+        _ => ask_serve(store, key, group, waits),
+    }
+}
+
+/// Adds your PR `key`, and your other open PRs of its GitHub stack the
+/// store tracks, to the group of your PRs `name`, creating it if need be.
+fn add_mine(store: &mut Store, key: &PrKey, name: &LabelName, me: &str) -> Result<String> {
+    if let Some(label) = store
+        .label_named(name)?
+        .filter(|label| label.kind != LabelKind::Mine)
+    {
+        bail!("{}", other_kind_words(key, &label.name, label.kind));
+    }
+    let (id, reused) = store.create_or_reuse_label(name, None, LabelKind::Mine, me)?;
+    let mut keys = vec![key.clone()];
+    keys.extend(
+        store
+            .stack_siblings(key, LabelKind::Mine, me)?
+            .into_iter()
+            .take(MAX_INTAKE_PRS - 1),
+    );
+    let mut joined = Vec::new();
+    let mut over_cap = 0;
+    for pr in &keys {
+        let fresh = store.member_seq(id, pr)?.is_none();
+        let pin = store
+            .add_member(id, pr, me)?
+            .ok_or_else(|| eyre!("{} or its group vanished", pr.url()))?;
+        if fresh {
+            joined.push(pr);
+        }
+        if pin == LabelPin::OverCap {
+            over_cap += 1;
+        }
+    }
+    let shown = store
+        .label(id)?
+        .map_or_else(|| name.to_string(), |l| l.name);
+    let mut out = String::new();
+    match reused {
+        Reused::New => {
+            let _ = writeln!(out, "Created \"{shown}\", a group of your PRs.");
+        }
+        Reused::Reopened(_) => {
+            let _ = writeln!(out, "Reopened \"{shown}\".");
+        }
+        Reused::Open => {}
+    }
+    if joined.is_empty() {
+        let _ = writeln!(out, "{} is already in \"{shown}\".", key.url());
+    }
+    for pr in joined {
+        let _ = writeln!(out, "Added {} to \"{shown}\".", pr.url());
+    }
+    if over_cap > 0 {
+        let _ = writeln!(
+            out,
+            "{over_cap} not polled: over the {MAX_MINE_PINNED}-PR cap of groups of your PRs."
+        );
+    }
+    Ok(out)
+}
+
+/// Asks the running `serve` to add `key` to `group` through intake, and
+/// waits for its answer. A request `serve` doesn't take in time is
+/// withdrawn, so it can't happen later.
+fn ask_serve(store: &Store, key: &PrKey, group: &str, waits: Waits) -> Result<String> {
+    let id = store.request_group_add(key, group)?;
+    let asked = Instant::now();
+    let mut taken = None;
+    loop {
+        match store.group_request(id)? {
+            GroupRequestState::Answered {
+                added: true,
+                answer,
+            } => return Ok(answer + "\n"),
+            GroupRequestState::Answered {
+                added: false,
+                answer,
+            } => bail!("{answer}"),
+            GroupRequestState::Gone => {
+                bail!("the request to serve vanished; nothing is known to be added")
+            }
+            GroupRequestState::Waiting if asked.elapsed() >= waits.take => {
+                if store.withdraw_group_request(id)? {
+                    return Err(eyre!(
+                        "serve isn't running, so {} wasn't added: adding someone else's PR \
+                         asks serve to read it from GitHub and queue its review",
+                        key.url()
+                    )
+                    .suggestion("start `sanic-review serve` and try again"));
+                }
+            }
+            GroupRequestState::Taken => {
+                let since = *taken.get_or_insert_with(Instant::now);
+                if since.elapsed() >= waits.answer {
+                    return Err(eyre!(
+                        "serve took the request to add {} but hasn't answered",
+                        key.url()
+                    )
+                    .suggestion("see the dashboard or serve's log for what came of it"));
+                }
+            }
+            GroupRequestState::Waiting => {}
+        }
+        std::thread::sleep(waits.poll);
+    }
+}
+
+fn remove(store: &mut Store, key: &PrKey, group: &str) -> Result<String> {
+    let label = named(store, group)?;
+    let me = store.viewer()?.unwrap_or_default();
+    let removal = store
+        .remove_member(label.id, key, &me)
+        .wrap_err_with(|| format!("removing {} from \"{}\"", key.url(), label.name))?;
+    match removal {
+        Removal::NotAMember => bail!("{} isn't in \"{}\"", key.url(), label.name),
+        Removal::Removed { label_closed } => {
+            let mut out = format!("Removed {} from \"{}\".\n", key.url(), label.name);
+            if label_closed {
+                out.push_str("That closed it: every PR left in it is settled.\n");
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn rename(store: &mut Store, old: &str, new: &str) -> Result<String> {
+    let label = named(store, old)?;
+    let name = LabelName::parse(new).map_err(|why| eyre!("{why}"))?;
+    match store.rename_label(label.id, &name)? {
+        Renamed::Done => Ok(format!("Renamed \"{}\" to \"{name}\".\n", label.name)),
+        Renamed::NotFound => bail!("\"{}\" vanished", label.name),
+        Renamed::Taken(other) => merge(store, &label, other),
+    }
+}
+
+/// Merges `label` into `into`, the group that has the name it's renamed to.
+fn merge(store: &mut Store, label: &Label, into: LabelId) -> Result<String> {
+    let me = store.viewer()?.unwrap_or_default();
+    let target = store
+        .label(into)?
+        .ok_or_else(|| eyre!("the group to merge into vanished"))?;
+    match store.merge_label(label.id, into, &me)? {
+        Merged::Done { moved } => Ok(format!(
+            "Merged \"{}\" into \"{}\": {moved} PRs new to it.\n",
+            label.name, target.name
+        )),
+        Merged::OtherKind => bail!(
+            "\"{}\" is a group of {} and \"{}\" one of {}: a group holds one kind, so they \
+             weren't merged",
+            label.name,
+            kind_words(label.kind),
+            target.name,
+            kind_words(target.kind)
+        ),
+        Merged::NotFound => bail!("a group to merge vanished"),
+    }
+}
+
+fn close(store: &mut Store, group: &str) -> Result<String> {
+    let label = named(store, group)?;
+    let me = store.viewer()?.unwrap_or_default();
+    let drops = store.label_close_drops(label.id, &me)?;
+    if !store.close_label(label.id)? {
+        return Ok(format!("\"{}\" is closed already.\n", label.name));
+    }
+    let mut out = format!("Closed \"{}\".\n", label.name);
+    if drops > 0 {
+        let _ = writeln!(
+            out,
+            "{drops} queued reviews nothing else asked for will be dropped."
+        );
+    }
+    Ok(out)
+}
+
+fn reopen(store: &mut Store, group: &str) -> Result<String> {
+    let label = named(store, group)?;
+    if label.is_open() {
+        return Ok(format!("\"{}\" is open already.\n", label.name));
+    }
+    let me = store.viewer()?.unwrap_or_default();
+    let pins = store.reopen_label(label.id, &me)?;
+    let mut out = format!("Reopened \"{}\".\n", label.name);
+    if pins.over_cap > 0 {
+        let cap = match label.kind {
+            LabelKind::Review => MAX_LABEL_PINNED,
+            LabelKind::Mine => MAX_MINE_PINNED,
+        };
+        let _ = writeln!(out, "{} not polled: over the {cap}-PR cap.", pins.over_cap);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use sanic_core::{
+        pr::PrSnapshot,
+        repo::RepoName,
+        stack::{GitHubStack, StackPlace},
+    };
+
+    use super::*;
+
+    const ME: &str = "quodlibetor";
+
+    fn key(number: u32) -> PrKey {
+        PrKey {
+            repo: RepoName::new("sanic", "zone"),
+            number,
+        }
+    }
+
+    fn snap(number: u32, author: &str) -> PrSnapshot {
+        PrSnapshot {
+            stack: None,
+            key: key(number),
+            title: format!("Spin dash {number}"),
+            body: String::new(),
+            url: key(number).url(),
+            author: author.into(),
+            head_sha: "h1".into(),
+            base_sha: "b1".into(),
+            is_draft: false,
+            review_requested: false,
+            requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
+            reviews: vec![],
+            threads: vec![],
+            files: None,
+            updated_at: None,
+            review_decision: None,
+            merge_state: None,
+            checks: None,
+            in_progress: None,
+        }
+    }
+
+    fn store() -> Store {
+        let store = Store::open_in_memory().unwrap();
+        store.set_viewer(ME).unwrap();
+        store
+    }
+
+    fn quick() -> Waits {
+        Waits {
+            take: Duration::from_millis(50),
+            answer: Duration::from_millis(200),
+            poll: Duration::from_millis(5),
+        }
+    }
+
+    fn cmd(store: &mut Store, command: &LabelsCommand) -> Result<String> {
+        run_on(store, command, quick())
+    }
+
+    fn add_cmd(pr: &str, group: &str) -> LabelsCommand {
+        LabelsCommand::Add {
+            pr: pr.into(),
+            group: group.into(),
+        }
+    }
+
+    #[test]
+    fn add_puts_your_pr_and_its_stack_in_a_group_of_yours_without_serve() {
+        let mut store = store();
+        for (number, position, author) in [(1, 1, ME), (2, 2, "tails"), (3, 3, ME)] {
+            let snap = PrSnapshot {
+                stack: Some(GitHubStack {
+                    place: StackPlace {
+                        number: 5,
+                        position,
+                        size: 3,
+                    },
+                    members: vec![],
+                }),
+                ..snap(number, author)
+            };
+            store.record(&snap, ME, "default", &[]).unwrap();
+        }
+        let out = cmd(&mut store, &add_cmd("sanic/zone#1", "spin dash")).unwrap();
+        assert_eq!(
+            out,
+            "Created \"spin dash\", a group of your PRs.\n\
+             Added https://github.com/sanic/zone/pull/1 to \"spin dash\".\n\
+             Added https://github.com/sanic/zone/pull/3 to \"spin dash\".\n"
+        );
+        let label = store
+            .label_named(&LabelName::parse("Spin Dash").unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(label.kind, LabelKind::Mine);
+        assert_eq!(label.members, 2);
+        assert_eq!(store.mine_pinned_count().unwrap(), 2);
+        // Nothing was asked of serve.
+        assert!(store.take_group_requests().unwrap().is_empty());
+
+        let again = cmd(
+            &mut store,
+            &add_cmd("https://github.com/sanic/zone/pull/1", "spin dash"),
+        )
+        .unwrap();
+        assert_eq!(
+            again,
+            "https://github.com/sanic/zone/pull/1 is already in \"spin dash\".\n"
+        );
+
+        let listed = cmd(&mut store, &LabelsCommand::List { closed: false }).unwrap();
+        assert_eq!(
+            listed,
+            "spin dash  (your PRs, 2 PRs)\n  \
+             https://github.com/sanic/zone/pull/1  waiting for review  Spin dash 1\n  \
+             https://github.com/sanic/zone/pull/3  waiting for review  Spin dash 3\n"
+        );
+    }
+
+    #[test]
+    fn add_refuses_your_pr_for_a_review_group() {
+        let mut store = store();
+        store.record(&snap(1, ME), ME, "default", &[]).unwrap();
+        store
+            .create_or_reuse_label(
+                &LabelName::parse("chili dogs").unwrap(),
+                None,
+                LabelKind::Review,
+                ME,
+            )
+            .unwrap();
+        let err = cmd(&mut store, &add_cmd("sanic/zone#1", "chili dogs")).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("is your own PR, and chili dogs is a group of PRs you review"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn add_of_someone_elses_pr_without_serve_withdraws_its_request() {
+        let mut store = store();
+        store.record(&snap(2, "tails"), ME, "default", &[]).unwrap();
+        let err = cmd(&mut store, &add_cmd("sanic/zone#2", "chili dogs")).unwrap_err();
+        assert!(err.to_string().contains("serve isn't running"), "{err}");
+        // Withdrawn: a serve started later finds nothing to do.
+        assert!(store.take_group_requests().unwrap().is_empty());
+        assert!(store.labels(false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn add_of_someone_elses_pr_prints_serves_answer() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("state.db");
+        let mut store = Store::open(&path).unwrap();
+        store.set_viewer(ME).unwrap();
+        // A serve that answers every request it takes.
+        let serve = std::thread::spawn(move || {
+            let mut serve = Store::open(&path).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut answered = 0;
+            while answered < 2 && Instant::now() < deadline {
+                for request in serve.take_group_requests().unwrap() {
+                    let added = request.label == "chili dogs";
+                    let answer = if added {
+                        format!("Added {} to {}.", request.key, request.label)
+                    } else {
+                        "No profile covers it.".to_owned()
+                    };
+                    serve
+                        .answer_group_request(request.id, added, &answer)
+                        .unwrap();
+                    answered += 1;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let waits = Waits {
+            take: Duration::from_secs(5),
+            ..quick()
+        };
+        let out = run_on(&mut store, &add_cmd("sanic/zone#2", "chili dogs"), waits).unwrap();
+        assert_eq!(out, "Added sanic/zone#2 to chili dogs.\n");
+        let err = run_on(&mut store, &add_cmd("sanic/zone#2", "rings"), waits).unwrap_err();
+        assert_eq!(err.to_string(), "No profile covers it.");
+        serve.join().unwrap();
+    }
+
+    #[test]
+    fn remove_rename_close_and_reopen_write_the_store() {
+        let mut store = store();
+        store.record(&snap(1, ME), ME, "default", &[]).unwrap();
+        store.record(&snap(3, ME), ME, "default", &[]).unwrap();
+        cmd(&mut store, &add_cmd("sanic/zone#1", "rings")).unwrap();
+        cmd(&mut store, &add_cmd("sanic/zone#3", "emeralds")).unwrap();
+
+        let out = cmd(
+            &mut store,
+            &LabelsCommand::Rename {
+                old: "Rings".into(),
+                new: "gold rings".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(out, "Renamed \"rings\" to \"gold rings\".\n");
+        let out = cmd(
+            &mut store,
+            &LabelsCommand::Rename {
+                old: "emeralds".into(),
+                new: "GOLD RINGS".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "Merged \"emeralds\" into \"gold rings\": 1 PRs new to it.\n"
+        );
+        assert_eq!(store.labels(false).unwrap().len(), 1);
+
+        let out = cmd(
+            &mut store,
+            &LabelsCommand::Close {
+                group: "gold rings".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(out, "Closed \"gold rings\".\n");
+        assert_eq!(store.mine_pinned_count().unwrap(), 0);
+        let out = cmd(
+            &mut store,
+            &LabelsCommand::Reopen {
+                group: "gold rings".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(out, "Reopened \"gold rings\".\n");
+        assert_eq!(store.mine_pinned_count().unwrap(), 2);
+
+        let remove = |pr: &str| LabelsCommand::Remove {
+            pr: pr.into(),
+            group: "gold rings".into(),
+        };
+        let out = cmd(&mut store, &remove("sanic/zone#3")).unwrap();
+        assert_eq!(
+            out,
+            "Removed https://github.com/sanic/zone/pull/3 from \"gold rings\".\n"
+        );
+        let err = cmd(&mut store, &remove("sanic/zone#3")).unwrap_err();
+        assert!(err.to_string().contains("isn't in \"gold rings\""), "{err}");
+        // A group of your PRs stays open when it's emptied.
+        cmd(&mut store, &remove("sanic/zone#1")).unwrap();
+        assert_eq!(store.labels(false).unwrap().len(), 1);
+
+        let err = cmd(
+            &mut store,
+            &LabelsCommand::Close {
+                group: "no such".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("no group is named \"no such\""),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn add_needs_to_know_who_you_are() {
+        let mut store = Store::open_in_memory().unwrap();
+        let err = cmd(&mut store, &add_cmd("sanic/zone#1", "rings")).unwrap_err();
+        assert!(
+            err.to_string().contains("doesn't know your GitHub login"),
+            "{err}"
+        );
+        let err = cmd(&mut store, &add_cmd("sanic#1", "rings")).unwrap_err();
+        assert!(
+            err.to_string().contains("isn't a pull request URL"),
+            "{err}"
+        );
+    }
+}

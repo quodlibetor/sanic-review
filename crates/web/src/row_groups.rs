@@ -25,7 +25,7 @@ use serde::Deserialize;
 use tracing::info;
 
 use crate::{
-    App, Error, Intake, Intaken, MAX_INTAKE_PRS, PrPath, Shared,
+    App, Error, Intake, Intaken, MAX_INTAKE_PRS, Outcome, PrPath, Shared,
     filter::IndexQuery,
     labels, other_kind_words,
     page::csrf_field,
@@ -289,41 +289,104 @@ pub async fn add(
 
 /// What adding `key` to `label` did, and its Undo if it changed anything.
 fn added_note(done: &Intaken, label: LabelId, key: &PrKey, name: &str) -> RowNote {
-    let joined: Vec<PrKey> = done
-        .joined
-        .iter()
-        .filter(|(l, _)| *l == label)
-        .map(|(_, k)| k.clone())
-        .collect();
-    let was = if done.created.contains(&label) {
-        LabelWas::New
-    } else if let Some((_, why)) = done.reopened.iter().find(|(l, _)| *l == label) {
-        LabelWas::Closed(*why)
-    } else {
-        LabelWas::Open
-    };
-    let closed = done.closed.contains(&label);
-    if joined.is_empty() && was == LabelWas::Open && !closed {
-        return RowNote {
-            lines: vec![format!("{key} is already in {name}.")],
-            undo: None,
-        };
+    let added = Added::of(done, label);
+    let lines = added.lines(done, key, name);
+    if !added.changed() {
+        return RowNote { lines, undo: None };
     }
-    let stack: Vec<PrKey> = joined.iter().filter(|k| *k != key).cloned().collect();
-    let what = match (joined.contains(key), stack.is_empty()) {
-        (true, true) => key.to_string(),
-        (true, false) => format!("{key} and its stack ({})", listed(&stack)),
-        (false, false) => format!("the rest of {key}'s stack ({})", listed(&stack)),
-        (false, true) => "nothing new".to_owned(),
-    };
     RowNote {
-        lines: notice_lines(done, &[name.to_owned()], &what),
+        lines,
         undo: Some(Undo::Added {
             label,
-            keys: joined,
-            was,
-            closed,
+            keys: added.joined,
+            was: added.was,
+            closed: added.closed,
         }),
+    }
+}
+
+/// What an intake did to one label for one PR.
+struct Added {
+    /// The memberships it made, stack siblings included.
+    joined: Vec<PrKey>,
+    was: LabelWas,
+    /// Whether it closed the label, every member being settled.
+    closed: bool,
+}
+
+impl Added {
+    fn of(done: &Intaken, label: LabelId) -> Self {
+        let joined: Vec<PrKey> = done
+            .joined
+            .iter()
+            .filter(|(l, _)| *l == label)
+            .map(|(_, k)| k.clone())
+            .collect();
+        let was = if done.created.contains(&label) {
+            LabelWas::New
+        } else if let Some((_, why)) = done.reopened.iter().find(|(l, _)| *l == label) {
+            LabelWas::Closed(*why)
+        } else {
+            LabelWas::Open
+        };
+        Self {
+            joined,
+            was,
+            closed: done.closed.contains(&label),
+        }
+    }
+
+    /// Whether it changed anything an Undo would revert.
+    fn changed(&self) -> bool {
+        !self.joined.is_empty() || self.was != LabelWas::Open || self.closed
+    }
+
+    fn lines(&self, done: &Intaken, key: &PrKey, name: &str) -> Vec<String> {
+        if !self.changed() {
+            return vec![format!("{key} is already in {name}.")];
+        }
+        let stack: Vec<PrKey> = self.joined.iter().filter(|k| *k != key).cloned().collect();
+        let what = match (self.joined.contains(key), stack.is_empty()) {
+            (true, true) => key.to_string(),
+            (true, false) => format!("{key} and its stack ({})", listed(&stack)),
+            (false, false) => format!("the rest of {key}'s stack ({})", listed(&stack)),
+            (false, true) => "nothing new".to_owned(),
+        };
+        notice_lines(done, &[name.to_owned()], &what)
+    }
+}
+
+/// What adding `key`, and the rest of its stack, to `label`, named
+/// `name`, came to in words, from intake's answer; and whether `key` is
+/// in the group now. For `sanic-review labels add`, which has no Undo.
+#[must_use]
+pub fn added_words(done: &Intaken, label: LabelId, key: &PrKey, name: &str) -> (bool, String) {
+    let outcome = done
+        .outcomes
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, outcome)| outcome);
+    match outcome {
+        Some(Outcome::OtherKind(kind)) => (false, other_kind_words(key, name, *kind)),
+        Some(Outcome::NotVisible) => (
+            false,
+            format!(
+                "{} is gone, or not visible with your token: it wasn't added.",
+                key.url()
+            ),
+        ),
+        Some(Outcome::NoProfile) => (
+            false,
+            format!(
+                "No profile covers {}: {} wasn't added.",
+                key.repo,
+                key.url()
+            ),
+        ),
+        _ => (
+            true,
+            Added::of(done, label).lines(done, key, name).join(" "),
+        ),
     }
 }
 

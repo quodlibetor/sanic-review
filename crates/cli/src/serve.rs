@@ -39,9 +39,12 @@ use sanic_core::{
 };
 use sanic_github::{ApiError, Client, Token};
 use sanic_runner::{mirror::Mirrors, review::RunSettings, vcs::VcsResolver};
-use sanic_store::{Cancelled, Direction, Moved, Refusal, Regeneration, Store};
+use sanic_store::{
+    Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, Store,
+};
 use sanic_web::{
     Dashboard, INTAKE_LIMIT, Intake, IntakeRefusal, MAX_INTAKE_PRS, Previewed, Tracked,
+    added_words, other_kind_words,
 };
 use tokio::{
     sync::{Semaphore, mpsc, oneshot, watch},
@@ -209,7 +212,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let (due_tx, due) = watch::channel(DueTimes::new());
     let config = Arc::new(config);
     let live = Arc::new(Live::new(&config, store.window_choice()?));
-    let control = DashboardControl {
+    let control = Arc::new(DashboardControl {
         requests: requests.clone(),
         refreshes,
         tracks,
@@ -226,7 +229,9 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         config_path: config_path.clone(),
         worker: Arc::clone(&worker),
         live: Arc::clone(&live),
-    };
+    });
+    let group_store = Arc::clone(&run_store);
+    let group_control = Arc::clone(&control);
     // Bound before the TUI starts, so it knows the address to open.
     let opener: Option<Arc<dyn tui::Opener>> = args
         .open
@@ -314,6 +319,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
             checks,
         }) => Ok(()),
         () = &mut reviews => Ok(()),
+        () = handle_group_requests(group_control, group_store) => Ok(()),
         result = web.serve() => result,
         () = interrupted(&chatting) => {
             info!("shutting down");
@@ -543,7 +549,7 @@ impl Live {
         me: &str,
         data_dir: &Path,
         github: &Client,
-        control: DashboardControl,
+        control: Arc<DashboardControl>,
         due: &watch::Receiver<DueTimes>,
     ) -> Result<Dashboard> {
         Dashboard::new(sanic_web::Context {
@@ -555,7 +561,7 @@ impl Live {
             config_path: control.config_path.clone(),
             store: Store::open(&data_dir.join("state.db"))?,
             github: github.clone(),
-            control: Arc::new(control),
+            control,
             sources: Arc::new(sanic_web::MirrorSources::new(
                 Mirrors::in_data_dir(data_dir),
                 self.config.subscribe(),
@@ -1055,6 +1061,118 @@ async fn handle_requests(
             }
         }
     }
+}
+
+/// Carries out what `sanic-review labels add` asks of `serve` for someone
+/// else's PR: adds it to a group through intake, the same path a paste
+/// and the index's "+ group" take, and answers with what came of it.
+/// Each request taken is carried out at once, beside the others, so each
+/// answers within its own intake's limit, which the command waits out.
+/// Never returns.
+async fn handle_group_requests(control: Arc<DashboardControl>, store: Arc<Mutex<Store>>) {
+    let mut poll = tokio::time::interval(START_POLL);
+    loop {
+        poll.tick().await;
+        let taken = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_group_requests();
+        let requests = match taken {
+            Ok(requests) => requests,
+            Err(err) => {
+                warn!("reading `sanic-review labels add` requests failed: {err:?}");
+                continue;
+            }
+        };
+        for request in requests {
+            tokio::spawn(answer_group_request(
+                Arc::clone(&control),
+                Arc::clone(&store),
+                request,
+            ));
+        }
+    }
+}
+
+/// Carries out one taken `request` and writes its answer.
+async fn answer_group_request(
+    control: Arc<DashboardControl>,
+    store: Arc<Mutex<Store>>,
+    request: GroupRequest,
+) {
+    let url = request.key.url();
+    let (added, answer) = match group_add(&control, &request).await {
+        Ok(answered) => answered,
+        Err(err) => {
+            warn!(url = %url, "adding to a group for `sanic-review labels` failed: {err:?}");
+            (false, format!("adding {url} failed: {err}"))
+        }
+    };
+    info!(url = %url, added, "answered `sanic-review labels add`");
+    let answered = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .answer_group_request(request.id, added, &answer);
+    if let Err(err) = answered {
+        warn!(url = %url, "answering `sanic-review labels add` failed: {err:?}");
+    }
+}
+
+/// Adds `request`'s PR, and the rest of its GitHub stack the store tracks
+/// of its kind, to its group through intake, as the index's "+ group"
+/// does. Returns whether the PR is in the group now, and what came of it.
+async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result<(bool, String)> {
+    let key = &request.key;
+    let name = match LabelName::parse(&request.label) {
+        Ok(name) => name,
+        Err(why) => return Ok((false, why.to_string())),
+    };
+    let me = control.worker.me();
+    let keys = {
+        let store = control.store.lock().unwrap_or_else(PoisonError::into_inner);
+        match store.pr_summary(key)? {
+            Some(pr) => {
+                let kind = LabelKind::of(&pr.author, me);
+                if let Some(label) = store.label_named(&name)?.filter(|l| l.kind != kind) {
+                    return Ok((false, other_kind_words(key, &label.name, label.kind)));
+                }
+                let mut keys = vec![key.clone()];
+                keys.extend(
+                    store
+                        .stack_siblings(key, kind, me)?
+                        .into_iter()
+                        .take(MAX_INTAKE_PRS - 1),
+                );
+                keys
+            }
+            // Intake reads it from GitHub, and decides its kind there.
+            None => vec![key.clone()],
+        }
+    };
+    let done = match control.add_batch(keys, vec![name.clone()], None).await? {
+        Intake::Done(done) => done,
+        Intake::RateLimited(wait) => {
+            return Ok((
+                false,
+                format!(
+                    "GitHub rate limits the token: nothing was added; try again in {}s",
+                    wait.as_secs()
+                ),
+            ));
+        }
+        Intake::Refused(why) => return Ok((false, why.to_string())),
+    };
+    let label = *done
+        .labels
+        .first()
+        .ok_or_else(|| eyre!("intake answered with no label"))?;
+    let shown = control
+        .store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .label(label)?
+        .map_or_else(|| name.to_string(), |label| label.name);
+    Ok(added_words(&done, label, key, &shown))
 }
 
 fn archive(key: &PrKey, archived: bool, store: &Mutex<Store>, me: &str, data_dir: &Path) {
@@ -2011,7 +2129,7 @@ mod tests {
             let live = Live::new(&config, None);
             let due = watch::channel(DueTimes::new()).1;
             let dashboard = live
-                .dashboard("me", dir.path(), &idle_github(), control, &due)
+                .dashboard("me", dir.path(), &idle_github(), Arc::new(control), &due)
                 .unwrap();
             let browser = Arc::new(Browser {
                 urls: std::sync::Mutex::new(Vec::new()),
@@ -4295,6 +4413,102 @@ mod tests {
         assert_eq!(previewed, Previewed::RateLimited(Duration::from_secs(40)));
         tokio::time::sleep(Duration::from_secs(41)).await;
         assert_eq!(live.pause_left(), None);
+    }
+
+    /// `sanic-review labels add`'s requests go through intake on the poll
+    /// loop, which decides the kind: someone else's PR joins a review
+    /// group and has its review queued, and yours is refused from it.
+    #[tokio::test(start_paused = true)]
+    async fn labels_add_requests_go_through_intake() {
+        use crate::intake::tests::Rig;
+        use crate::poll::tests::FakeGithub;
+
+        let (mut rig, mut runs_rx) = Rig::new(FakeGithub::default(), "");
+        let pr = rig.pr("org/other", 1, "alice");
+        let mut polling = Polling::new(&rig.poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (intakes, mut intakes_rx) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let control = DashboardControl {
+            requests: mpsc::unbounded_channel().0,
+            refreshes: mpsc::unbounded_channel().0,
+            tracks: mpsc::unbounded_channel().0,
+            intakes,
+            github: idle_github(),
+            previews: Semaphore::new(1),
+            limits: mpsc::unbounded_channel().0,
+            runs: rig.runs.clone(),
+            skips: rig.skips.subscribe(),
+            manual: rig.manual.subscribe(),
+            store: Arc::clone(&rig.run_store),
+            started: mpsc::unbounded_channel().0,
+            data_dir: polling.dir.path().to_owned(),
+            config_path: config_path.clone(),
+            worker: Arc::new(Worker::new(
+                polling.dir.path(),
+                Arc::clone(&rig.run_store),
+                rig.poller.config(),
+                "me",
+            )),
+            live: Arc::new(Live::new(&rig.poller.config_arc(), None)),
+        };
+        let yours = rig.pr("org/other", 2, "me");
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(30),
+            poll_forever(
+                &mut rig.poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes_rx,
+                    previews: &mut limits,
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let ask = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let request = |key: &PrKey, label: &str| GroupRequest {
+                id: 0,
+                key: key.clone(),
+                label: label.into(),
+            };
+            let theirs = group_add(&control, &request(&pr, "chili dogs"))
+                .await
+                .unwrap();
+            let mine = group_add(&control, &request(&yours, "Chili Dogs"))
+                .await
+                .unwrap();
+            let unnamed = group_add(&control, &request(&pr, " ")).await.unwrap();
+            (theirs, mine, unnamed)
+        };
+        let (_, (theirs, mine, unnamed)) = tokio::join!(polling_forever, ask);
+        assert_eq!(
+            theirs,
+            (
+                true,
+                "Added org/other#1 to chili dogs and queued 1 review.".into()
+            )
+        );
+        assert_eq!(runs_rx.try_recv().unwrap().request.key, pr);
+        assert!(!mine.0, "{mine:?}");
+        assert!(
+            mine.1.starts_with(
+                "org/other#2 is your own PR, and chili dogs is a group of PRs you review"
+            ),
+            "{mine:?}"
+        );
+        assert_eq!(unnamed, (false, "a label needs a name".into()));
+        let labels = rig.view().labels(false).unwrap();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].members, 1);
     }
 
     /// The dashboard's calls reach the poll loop, which serves them, and

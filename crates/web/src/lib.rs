@@ -85,6 +85,7 @@ pub use crate::batch::{
     Preview, PreviewRow, Previewed, Sibling, other_kind_words,
 };
 use crate::guard::Csrf;
+pub use crate::row_groups::added_words;
 
 /// What adding a PR by URL came to; see [`Control::track`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -16,6 +16,7 @@ use sanic_core::{
     run::RunKind,
     stack::{StackPlace, Stackable},
     start::Holding,
+    state::Approval,
     trigger::Trigger,
 };
 
@@ -147,6 +148,18 @@ pub enum Renamed {
     Done,
     /// Another label has the name, ignoring case.
     Taken(LabelId),
+    NotFound,
+}
+
+/// What [`Store::merge_label`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Merged {
+    /// Its members joined the other label, `moved` of them new to it, and
+    /// it's gone.
+    Done { moved: u32 },
+    /// The labels are of different kinds; nothing changed.
+    OtherKind,
+    /// One of them doesn't exist.
     NotFound,
 }
 
@@ -443,8 +456,9 @@ pub(crate) fn close_settled(tx: &Transaction<'_>, key: &PrKey, me: &str) -> Resu
 }
 
 /// Adds `key` to `label`, last in paste order unless it's a member.
-fn insert_member(tx: &Transaction<'_>, label: LabelId, key: &PrKey) -> Result<()> {
-    tx.execute(
+/// `true` if it wasn't.
+fn insert_member(tx: &Transaction<'_>, label: LabelId, key: &PrKey) -> Result<bool> {
+    let added = tx.execute(
         &format!(
             "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq)
              VALUES (?1, ?2, ?3, {NOW},
@@ -452,7 +466,7 @@ fn insert_member(tx: &Transaction<'_>, label: LabelId, key: &PrKey) -> Result<()
         ),
         params![label, key.repo.to_string(), key.number],
     )?;
-    Ok(())
+    Ok(added == 1)
 }
 
 fn label_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Label> {
@@ -544,6 +558,53 @@ impl Store {
         } else {
             Renamed::NotFound
         })
+    }
+
+    /// Merges `from` into `into`: `from`'s members join `into` after its
+    /// own, in their paste order, and `from` is deleted. A closed `into`
+    /// opens again if `from` was open, so open work doesn't vanish into a
+    /// closed group. Members are pinned under their kind's cap, and pins
+    /// no open label holds any more end. Labels of different kinds aren't
+    /// merged.
+    pub fn merge_label(&mut self, from: LabelId, into: LabelId, me: &str) -> Result<Merged> {
+        let tx = self.conn.transaction()?;
+        let read = |id: LabelId| {
+            tx.query_row(
+                "SELECT kind, closed_at IS NULL FROM labels WHERE id = ?1",
+                [id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .optional()
+        };
+        let (Some((from_kind, from_open)), Some((into_kind, into_open))) =
+            (read(from)?, read(into)?)
+        else {
+            return Ok(Merged::NotFound);
+        };
+        if from_kind != into_kind || from == into {
+            return Ok(if from == into {
+                Merged::Done { moved: 0 }
+            } else {
+                Merged::OtherKind
+            });
+        }
+        let members = members_of(&tx, from)?;
+        let mut moved = 0;
+        for member in &members {
+            if insert_member(&tx, into, member)? {
+                moved += 1;
+            }
+        }
+        tx.execute("DELETE FROM labels WHERE id = ?1", [from])?;
+        if from_open && !into_open {
+            reopen(&tx, into, me)?;
+        }
+        for member in &members {
+            unpin_unheld(&tx, member)?;
+            pin(&tx, member, me)?;
+        }
+        tx.commit().wrap_err("merging labels")?;
+        Ok(Merged::Done { moved })
     }
 
     /// Closes `label` by hand. Its members keep it; those no other open label
@@ -1403,6 +1464,54 @@ pub fn progress(row: &MemberRow, manual: &ManualReviews, waiting: bool) -> Progr
         return Progress::Drafted;
     }
     Progress::Left
+}
+
+/// Where one of your PRs in a label stands with its reviewers, as last
+/// polled: what a label of your PRs reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MineState {
+    Draft,
+    /// Open, with no approval or request for changes standing.
+    Waiting,
+    ChangesRequested,
+    Approved,
+    Merged,
+    /// Closed without merging, or gone.
+    Closed,
+}
+
+impl MineState {
+    /// In words, lowercase.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Waiting => "waiting for review",
+            Self::ChangesRequested => "changes requested",
+            Self::Approved => "approved",
+            Self::Merged => "merged",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+/// `row`'s [`MineState`], if it's your PR: how it closed, else whether
+/// it's a draft, else its reviews' decision.
+#[must_use]
+pub fn mine_state(row: &MemberRow) -> Option<MineState> {
+    let Member::Mine(pr) = &row.member else {
+        return None;
+    };
+    Some(match row.closed_as {
+        Some(ClosedAs::Merged) => MineState::Merged,
+        Some(ClosedAs::Closed | ClosedAs::Gone) => MineState::Closed,
+        None if pr.is_draft => MineState::Draft,
+        None => match pr.state.approval {
+            Approval::Mergeable | Approval::Approved(_) => MineState::Approved,
+            Approval::ChangesRequested => MineState::ChangesRequested,
+            Approval::None => MineState::Waiting,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -3088,5 +3197,38 @@ mod tests {
                 .unwrap(),
             [key(2)]
         );
+    }
+
+    #[test]
+    fn merging_moves_members_and_reopens_a_closed_target_but_never_across_kinds() {
+        let mut store = Store::open_in_memory().unwrap();
+        let rings = open_mine(&mut store, "rings");
+        let emeralds = open_mine(&mut store, "emeralds");
+        add(&mut store, &snap(1, ME), &[rings]);
+        add(&mut store, &snap(2, ME), &[rings, emeralds]);
+        add(&mut store, &snap(3, ME), &[emeralds]);
+        assert!(store.close_label(rings).unwrap());
+        assert!(!mine_pinned(&store, 1));
+
+        assert_eq!(
+            store.merge_label(emeralds, rings, ME).unwrap(),
+            Merged::Done { moved: 1 }
+        );
+        assert!(store.label(emeralds).unwrap().is_none());
+        let merged = store.label(rings).unwrap().unwrap();
+        assert!(
+            merged.is_open(),
+            "open work doesn't vanish into a closed group"
+        );
+        assert_eq!(merged.members, 3);
+        assert_eq!(store.member_seq(rings, &key(3)).unwrap(), Some(3));
+        assert!(mine_pinned(&store, 1) && mine_pinned(&store, 3));
+
+        let review = open(&mut store, "chili dogs");
+        assert_eq!(
+            store.merge_label(review, rings, ME).unwrap(),
+            Merged::OtherKind
+        );
+        assert_eq!(store.merge_label(999, rings, ME).unwrap(), Merged::NotFound);
     }
 }

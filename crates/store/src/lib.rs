@@ -1,6 +1,7 @@
 //! SQLite schema, migrations and queries.
 
 mod dashboard;
+mod group_requests;
 mod hold;
 mod labels;
 mod overview;
@@ -69,6 +70,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0039_run_start_after_check.sql"),
     include_str!("migrations/0040_pr_partial.sql"),
     include_str!("migrations/0041_label_kind.sql"),
+    include_str!("migrations/0042_group_requests.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -80,10 +82,11 @@ pub use dashboard::{
     DraftRow, DraftStatus, EndCursor, Ended, EndedRun, OnGithub, PendingReview, PostedDraft,
     PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,
 };
+pub use group_requests::{GROUP_REQUEST_TAKE, GroupRequest, GroupRequestState};
 pub use labels::{
     ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins, LabelWas, MAX_LABEL_PINNED,
-    MAX_MINE_PINNED, Member, MemberRow, Progress, Removal, Renamed, Reused, StackRow, UndoneAdd,
-    progress,
+    MAX_MINE_PINNED, Member, MemberRow, Merged, MineState, Progress, Removal, Renamed, Reused,
+    StackRow, UndoneAdd, mine_state, progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,

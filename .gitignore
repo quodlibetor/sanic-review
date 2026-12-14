@@ -1,1 +1,4 @@
 /target
+# The skill `install-skill` writes is checked in, even where a global
+# ignore leaves out `.claude/`.
+!/.claude/skills/
