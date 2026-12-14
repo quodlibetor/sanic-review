@@ -300,16 +300,19 @@ expression: "readable(&f, &page.body)"
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice</span>
 <span class="a">
-<a class="linkbtn" href="/pr/org/repo/7/ignore">ignore by title <span class="k">i</span>
+<a class="linkbtn" href="/pr/org/repo/7/ignore">ignore by title<span class="rk"> <span class="k">i</span>
+</span>
 </a>
-<a class="linkbtn" href="/pr/org/repo/7#chat">chat <span class="k">c</span>
+<a class="linkbtn" href="/pr/org/repo/7#chat">chat<span class="rk"> <span class="k">c</span>
+</span>
 </a>
 <form class="archive" method="post" action="/pr/org/repo/7/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="index">
 <input type="hidden" name="back" value="/">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 </span>
@@ -353,16 +356,19 @@ and more detail</pre>
 <a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · bob · <span class="u-quiet">changes requested</span>
 </span>
 <span class="a">
-<a class="linkbtn" href="/pr/org/repo/8/review-now" data-dialog>review now <span class="k">r</span>
+<a class="linkbtn" href="/pr/org/repo/8/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
 </a>
-<a class="linkbtn" href="/pr/org/repo/8/ignore">ignore by title <span class="k">i</span>
+<a class="linkbtn" href="/pr/org/repo/8/ignore">ignore by title<span class="rk"> <span class="k">i</span>
+</span>
 </a>
 <form class="archive" method="post" action="/pr/org/repo/8/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="index">
 <input type="hidden" name="back" value="/">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 </span>
@@ -412,16 +418,19 @@ and more detail</pre>
 <a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol · <span class="tagpr">draft PR</span>
 </span>
 <span class="a">
-<a class="linkbtn" href="/pr/org/repo/10/review-now" data-dialog>review now <span class="k">r</span>
+<a class="linkbtn" href="/pr/org/repo/10/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
 </a>
-<a class="linkbtn" href="/pr/org/repo/10/ignore">ignore by title <span class="k">i</span>
+<a class="linkbtn" href="/pr/org/repo/10/ignore">ignore by title<span class="rk"> <span class="k">i</span>
+</span>
 </a>
 <form class="archive" method="post" action="/pr/org/repo/10/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="index">
 <input type="hidden" name="back" value="/">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 </span>
@@ -488,7 +497,8 @@ and more detail</pre>
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="index">
 <input type="hidden" name="back" value="/">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 </span>

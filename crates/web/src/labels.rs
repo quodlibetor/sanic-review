@@ -30,7 +30,7 @@ use crate::{
     App, Error, PrPath, Shared,
     cells::plural,
     index::{Overview, archive_form_in_group, closed_cells, my_cells, owed_cells, owed_now, since},
-    page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref},
+    page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref, row_key},
     pr_href,
     review_now::{COST, RESUME},
     slack::{self, Block, CopyState, Line},
@@ -694,7 +694,7 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
             span.a {
                 @if starts {
                     a.linkbtn.start[held] href={ (pr_page) "/review-now" } data-dialog {
-                        @if held { "Start " } @else { "review now " } (keycap("r"))
+                        @if held { "Start" } @else { "review now" } (row_key("r"))
                     }
                 }
                 @if member.closed_as.is_none() {

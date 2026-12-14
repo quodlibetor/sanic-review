@@ -383,6 +383,12 @@ pub fn keycap(k: &str) -> Markup {
     html! { span.k { (k) } }
 }
 
+/// A list row action's key, after its word: the space before it goes with
+/// it, since only the selected row shows it.
+pub fn row_key(k: &str) -> Markup {
+    html! { span.rk { " " (keycap(k)) } }
+}
+
 /// What the help overlay says of a key. The ones that ask first, as
 /// `dashboard.confirm_local_actions` has them, say so only while it's on.
 fn key_help(app: &App, keys: &str, what: &'static str) -> String {

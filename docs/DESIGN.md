@@ -1466,8 +1466,10 @@ fonttools (run through `uv`, which only this task needs) to
 
     **Held** sits between Needs you and In flight: queued reviews held by
     manual reviews or the `.claude` hold, which won't start until you start
-    them. Each row has a `Start` that stays visible
-    (the other actions show on hover, as on any row), the same link as
+    them. Each row has a `Start`, shown like any row's
+    actions on hover or selection, and in the tab order even while it's
+    hidden, so Tab reaches it and focusing it shows the rest; it's the
+    same link as
     Review now, so it opens the Review now card, with the
     `.claude` warning where one applies and never a direct start. A row is
     Held when it's `Start(Held)` in Review now's terms, so every Held row
@@ -1596,7 +1598,8 @@ fonttools (run through `uv`, which only this task needs) to
   and status share a line over the PR (the lead column is `10rem`, `11rem`
   on a wide one, so a tag never clips); on a phone they stack, and nothing
   scrolls sideways. A row's actions show on hover and on the selected
-  row: on a wide window over the end of the PR's dim line, which
+  row, each with its key only on the selected row, where the key
+  works: on a wide window over the end of the PR's dim line, which
   otherwise has the cell's whole width. A status cell taller than the
   title and dim line leaves the space under them, not between them.
   It rereads the lists, and the counts in the top bar, every few seconds;
@@ -2870,8 +2873,9 @@ fonttools (run through `uv`, which only this task needs) to
   the index. A confirm, page or dialog, takes `y`, and `Esc` or `q`
   cancels; on a result page `Esc` takes its way back. Keys are
   ignored while you type in a draft; `Esc` leaves it. Like every key, `/` and `b` are ignored
-  while a dialog or the help is open. Pages carry no key hints of their own: the
-  top bar's `? keys` is the way in. The help shows only the keys the
+  while a dialog or the help is open. Pages carry no key hints of their own beyond
+  the selected row's actions and their buttons: the top bar's `? keys`
+  is the way in. The help shows only the keys the
   page it opens on takes, grouped by what they do in two columns that
   stack in a narrow window. Getting around has Everywhere, Move (lists,
   drafts, and the page's own ways around: the index's tabs and Groups

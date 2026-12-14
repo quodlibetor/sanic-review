@@ -70,16 +70,19 @@ expression: "readable(&f, &page.body)"
 <form class="qmove" method="post" action="/queue/3/move" data-dir="up" hx-post="/queue/3/move" hx-target="#queue" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="dir" value="up">
-<button class="linkbtn" id="move-up-3" type="submit" disabled title="move up the queue">↑ <span class="k">K</span>
+<button class="linkbtn" id="move-up-3" type="submit" disabled title="move up the queue">↑<span class="rk"> <span class="k">K</span>
+</span>
 </button>
 </form>
 <form class="qmove" method="post" action="/queue/3/move" data-dir="down" hx-post="/queue/3/move" hx-target="#queue" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="dir" value="down">
-<button class="linkbtn" id="move-down-3" type="submit" disabled title="move down the queue">↓ <span class="k">J</span>
+<button class="linkbtn" id="move-down-3" type="submit" disabled title="move down the queue">↓<span class="rk"> <span class="k">J</span>
+</span>
 </button>
 </form>
-<a class="linkbtn" data-dialog href="/queue/3/cancel">cancel <span class="k">c</span>
+<a class="linkbtn" data-dialog href="/queue/3/cancel">cancel<span class="rk"> <span class="k">c</span>
+</span>
 </a>
 </span>
 </li>
@@ -97,16 +100,19 @@ expression: "readable(&f, &page.body)"
 <form class="qmove" method="post" action="/queue/4/move" data-dir="up" hx-post="/queue/4/move" hx-target="#queue" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="dir" value="up">
-<button class="linkbtn" id="move-up-4" type="submit" disabled title="move up the queue">↑ <span class="k">K</span>
+<button class="linkbtn" id="move-up-4" type="submit" disabled title="move up the queue">↑<span class="rk"> <span class="k">K</span>
+</span>
 </button>
 </form>
 <form class="qmove" method="post" action="/queue/4/move" data-dir="down" hx-post="/queue/4/move" hx-target="#queue" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="dir" value="down">
-<button class="linkbtn" id="move-down-4" type="submit" disabled title="move down the queue">↓ <span class="k">J</span>
+<button class="linkbtn" id="move-down-4" type="submit" disabled title="move down the queue">↓<span class="rk"> <span class="k">J</span>
+</span>
 </button>
 </form>
-<a class="linkbtn" data-dialog href="/queue/4/cancel">cancel <span class="k">c</span>
+<a class="linkbtn" data-dialog href="/queue/4/cancel">cancel<span class="rk"> <span class="k">c</span>
+</span>
 </a>
 </span>
 </li>

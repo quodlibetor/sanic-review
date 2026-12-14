@@ -1412,10 +1412,22 @@ details.grp[open] > summary .group-h::before {
   visibility: visible;
 }
 
-/* A held row's Start is always there; its other actions wait for the
-   hover, selection or focus the rest do. */
+/* A held row's Start shows on the hover, selection or focus the rest
+   do, but stays in the tab order while it's hidden, so Tab reaches it
+   and, focused, shows the row's actions; the others wait for that. */
 .ib.held-row > .a {
   visibility: visible;
+}
+
+/* Hidden, it takes no taps either: a touch screen has no hover to show
+   it first, so a tap there opens the row, as on any other. */
+.ib.held-row:not(:hover, .selected, :focus-within) > .a {
+  background: none;
+  pointer-events: none;
+}
+
+.ib.held-row:not(:hover, .selected, :focus-within) > .a > .start {
+  opacity: 0;
 }
 
 .ib.held-row:not(:hover, .selected, :focus-within) > .a > :not(.start) {
@@ -1434,6 +1446,12 @@ details.grp[open] > summary .group-h::before {
 .ib.held-row > .a > .start:hover {
   background: var(--raise);
   text-decoration: none;
+}
+
+/* A row action's key works only on the selected row, so only that row
+   shows it; on hover the actions are just their words. */
+[data-row]:not(.selected) > .a .rk {
+  display: none;
 }
 
 .ib.archived > .t a {

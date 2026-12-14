@@ -31,7 +31,7 @@ use crate::{
     cells::{LeadPop, ReviewedBy, plural},
     filter::{self, IndexQuery, RowValues, Side, count},
     groups, hold, output,
-    page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref},
+    page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref, row_key},
     pr_href,
     status::{Shape, Tag, Tone},
 };
@@ -1300,13 +1300,13 @@ fn owed_row(
     let href = pr_href(&pr.key);
     let actions = html! {
         @if group == OwedGroup::Held {
-            a.linkbtn.start href={ (href) "/review-now" } data-dialog { "Start " (keycap("r")) }
+            a.linkbtn.start href={ (href) "/review-now" } data-dialog { "Start" (row_key("r")) }
         } @else if starts {
-            a.linkbtn href={ (href) "/review-now" } data-dialog { "review now " (keycap("r")) }
+            a.linkbtn href={ (href) "/review-now" } data-dialog { "review now" (row_key("r")) }
         }
-        a.linkbtn href={ (href) "/ignore" } { "ignore by title " (keycap("i")) }
+        a.linkbtn href={ (href) "/ignore" } { "ignore by title" (row_key("i")) }
         @if pr.chat_run.is_some() {
-            a.linkbtn href={ (href) "#chat" } { "chat " (keycap("c")) }
+            a.linkbtn href={ (href) "#chat" } { "chat" (row_key("c")) }
         }
         (archive_form(app, &pr.key, pr.archived, Some(back)))
     };
@@ -1422,7 +1422,7 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
             (my_cells(app, pr, overview))
             span.a {
                 @if pr.chat_run.is_some() {
-                    a.linkbtn href={ (href) "#chat" } { "chat " (keycap("c")) }
+                    a.linkbtn href={ (href) "#chat" } { "chat" (row_key("c")) }
                 }
                 (archive_form(app, &pr.key, pr.archived, Some(back)))
             }
@@ -1636,7 +1636,7 @@ pub fn archive_form(app: &App, key: &PrKey, archived: bool, back: Option<&str>) 
             @if let Some(back) = back { input type="hidden" name="back" value=(back); }
             @if back.is_some() {
                 button.linkbtn type="submit" {
-                    @if archived { "unarchive " } @else { "archive " } (keycap("x"))
+                    @if archived { "unarchive" } @else { "archive" } (row_key("x"))
                 }
             } @else {
                 button.btn type="submit" {
@@ -1657,7 +1657,7 @@ pub(crate) fn archive_form_in_group(app: &App, key: &PrKey, archived: bool, labe
             input type="hidden" name="next" value="label";
             input type="hidden" name="label" value=(label);
             button.linkbtn type="submit" {
-                @if archived { "unarchive " } @else { "archive " } (keycap("x"))
+                @if archived { "unarchive" } @else { "archive" } (row_key("x"))
             }
         }
     }

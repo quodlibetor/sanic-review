@@ -203,14 +203,16 @@ org/other
 <span class="dim">on #22</span>
 </span>
 <span class="a">
-<a class="linkbtn" href="/pr/org/repo/23/review-now" data-dialog>review now <span class="k">r</span>
+<a class="linkbtn" href="/pr/org/repo/23/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
 </a>
 <form class="archive" method="post" action="/pr/org/repo/23/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="label">
 <input type="hidden" name="label" value="1">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 <form method="post" action="/labels/1/pr/org/repo/23/remove" data-in-place>
@@ -259,14 +261,16 @@ org/other
 <span class="dim">on #21</span>
 </span>
 <span class="a">
-<a class="linkbtn" href="/pr/org/repo/22/review-now" data-dialog>review now <span class="k">r</span>
+<a class="linkbtn" href="/pr/org/repo/22/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
 </a>
 <form class="archive" method="post" action="/pr/org/repo/22/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="label">
 <input type="hidden" name="label" value="1">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 <form method="post" action="/labels/1/pr/org/repo/22/remove" data-in-place>
@@ -315,14 +319,16 @@ org/other
 <span class="dim">on main</span>
 </span>
 <span class="a">
-<a class="linkbtn" href="/pr/org/repo/21/review-now" data-dialog>review now <span class="k">r</span>
+<a class="linkbtn" href="/pr/org/repo/21/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
 </a>
 <form class="archive" method="post" action="/pr/org/repo/21/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="label">
 <input type="hidden" name="label" value="1">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 <form method="post" action="/labels/1/pr/org/repo/21/remove" data-in-place>
@@ -384,7 +390,8 @@ org/other
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="label">
 <input type="hidden" name="label" value="1">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 <form method="post" action="/labels/1/pr/org/repo/7/remove" data-in-place>
@@ -436,14 +443,16 @@ and more detail</pre>
 <span class="g">
 </span>
 <span class="a">
-<a class="linkbtn" href="/pr/org/repo/8/review-now" data-dialog>review now <span class="k">r</span>
+<a class="linkbtn" href="/pr/org/repo/8/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
 </a>
 <form class="archive" method="post" action="/pr/org/repo/8/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="label">
 <input type="hidden" name="label" value="1">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 <form method="post" action="/labels/1/pr/org/repo/8/remove" data-in-place>
@@ -497,7 +506,8 @@ and more detail</pre>
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="label">
 <input type="hidden" name="label" value="1">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 <form method="post" action="/labels/1/pr/org/repo/9/remove" data-in-place>
@@ -550,14 +560,16 @@ and more detail</pre>
 <span class="g">
 </span>
 <span class="a">
-<a class="linkbtn" href="/pr/org/repo/10/review-now" data-dialog>review now <span class="k">r</span>
+<a class="linkbtn" href="/pr/org/repo/10/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
 </a>
 <form class="archive" method="post" action="/pr/org/repo/10/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="label">
 <input type="hidden" name="label" value="1">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 <form method="post" action="/labels/1/pr/org/repo/10/remove" data-in-place>
@@ -609,14 +621,16 @@ and more detail</pre>
 <span class="g">
 </span>
 <span class="a">
-<a class="linkbtn" href="/pr/org/other/5/review-now" data-dialog>review now <span class="k">r</span>
+<a class="linkbtn" href="/pr/org/other/5/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
+</span>
 </a>
 <form class="archive" method="post" action="/pr/org/other/5/archive" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="archived" value="true">
 <input type="hidden" name="next" value="label">
 <input type="hidden" name="label" value="1">
-<button class="linkbtn" type="submit">archive <span class="k">x</span>
+<button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
+</span>
 </button>
 </form>
 <form method="post" action="/labels/1/pr/org/other/5/remove" data-in-place>

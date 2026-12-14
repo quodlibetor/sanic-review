@@ -3834,7 +3834,7 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
     queue_then_move("h2", "default", "ring");
     let row = row_of_8(&f.get("/").await.body);
     assert!(row.contains("it starts when a slot is free"), "{row}");
-    assert!(!row.contains("review now "), "{row}");
+    assert!(!row.contains(">review now<"), "{row}");
     let reply = f.post("/pr/org/repo/8/review-now", &[]).await;
     assert_eq!(reply.status, StatusCode::CONFLICT);
 
@@ -8831,7 +8831,7 @@ fn owed_need_chip(index: &str) -> Option<&str> {
 /// The link a held row offers for `number`.
 fn start_link(number: u32) -> String {
     format!(
-        r#"<a class="linkbtn start" href="/pr/org/repo/{number}/review-now" data-dialog>Start <span class="k">r</span></a>"#
+        r#"<a class="linkbtn start" href="/pr/org/repo/{number}/review-now" data-dialog>Start<span class="rk"> <span class="k">r</span></span></a>"#
     )
 }
 
@@ -8856,7 +8856,7 @@ async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
     let row = lead_row(&index, "Manual hold");
     assert!(row.contains(&start_link(51)), "{row}");
     assert!(row.contains(r#"class="ib held-row""#), "{row}");
-    assert!(!row.contains("review now "), "{row}");
+    assert!(!row.contains(">review now<"), "{row}");
     assert!(row.contains(r#"data-review-now="/pr/org/repo/51/review-now""#));
 }
 

@@ -15,7 +15,7 @@ use tracing::info;
 
 use crate::{
     App, Error, Shared, cells, output,
-    page::{self, Kind, csrf_field, first_line, keycap, pr_ref},
+    page::{self, Kind, csrf_field, first_line, keycap, pr_ref, row_key},
     pr::short,
     pr_href,
 };
@@ -135,7 +135,7 @@ fn row(
             span.a {
                 (move_form(app, entry.run_id, Direction::Up, movable && place > 1))
                 (move_form(app, entry.run_id, Direction::Down, movable && place < queued))
-                a.linkbtn data-dialog href=(cancel) { "cancel " (keycap("c")) }
+                a.linkbtn data-dialog href=(cancel) { "cancel" (row_key("c")) }
             }
         }
     }
@@ -162,7 +162,7 @@ fn move_form(app: &App, run: i64, dir: Direction, enabled: bool) -> Markup {
             (csrf_field(app))
             input type="hidden" name="dir" value=(name);
             button.linkbtn id={ "move-" (name) "-" (run) } type="submit" disabled[!enabled]
-                title={ "move " (name) " the queue" } { (arrow) " " (keycap(key)) }
+                title={ "move " (name) " the queue" } { (arrow) (row_key(key)) }
         }
     }
 }
