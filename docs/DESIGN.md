@@ -2880,11 +2880,17 @@ fonttools (run through `uv`, which only this task needs) to
   cancels; on a result page `Esc` takes its way back. Keys are
   ignored while you type in a draft; `Esc` leaves it. Like every key, `/` and `b` are ignored
   while a dialog or the help is open. The help shows only the keys the
-  page it opens on takes, as headed groups: the page's own (Index, Group
-  page, PR page and Files changed, Queue; the index and group page share
-  Lists and The selected PR, less `i` and `c` on a group page), then Everywhere, Paste a batch and Confirm
-  cards, which open over every page. A confirm page's Everywhere leaves
-  out `q` and `Q`, which it doesn't take. The help takes the focus as it
+  page it opens on takes, grouped by what they do in two columns that
+  stack in a narrow window. Getting around has Everywhere, Move (lists,
+  drafts, and the page's own ways around: the index's tabs and Groups
+  strip, a PR page's threads) and View (what's shown: folds, archived,
+  the filter, the drafts or files and their layout). Doing things has The
+  selected PR (This PR on a PR page; a group page's rows lack `i` and
+  `c`), This page's actions (a group page's, the queue's, or a PR page's
+  drafts) and In a dialog, Paste a batch's and confirm cards' keys (a
+  confirm page's card among them). A group a page has no keys for is left
+  out. A confirm page's Everywhere leaves out `q` and `Q`, which it
+  doesn't take. The help takes the focus as it
   opens, so the arrows, Page Up/Down and Space scroll it within the
   window, and gives the focus back as it closes. It lists `r`,
   `c` and `S` as asking first only while `dashboard.confirm_local_actions`

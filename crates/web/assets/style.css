@@ -2057,7 +2057,7 @@ fieldset label {
 /* The help scrolls within the window, as narrow or short as it is, and
    takes the focus as it opens, so the keys scroll it. */
 #help > .popup {
-  width: 40rem;
+  width: 64rem;
   max-width: calc(100vw - 2rem);
   max-height: calc(100vh - 2rem);
   overflow-y: auto;
@@ -2069,16 +2069,34 @@ fieldset label {
   outline: none;
 }
 
+/* Getting around beside doing things, one above the other when narrow. */
+.help-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 2rem;
+}
+
 #help h3 {
+  margin: var(--space-11) 0 0;
+  font-size: var(--text-lg);
+}
+
+#help h4 {
   margin: var(--space-11) 0 var(--space-5);
   font-size: var(--text-sm);
   color: var(--dim);
 }
 
 #help th {
-  width: 9rem;
+  width: 8rem;
   vertical-align: top;
   white-space: nowrap;
+}
+
+@media (width <= 56rem) {
+  .help-cols {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (width <= 32rem) {

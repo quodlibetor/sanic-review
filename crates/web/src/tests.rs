@@ -8141,12 +8141,20 @@ fn help_of(page: &str) -> &str {
     &page[start..end]
 }
 
-/// The headings of a page's help groups.
-fn help_groups(page: &str) -> Vec<&str> {
+/// A page's help: each column's heading, and its groups' headings, in order.
+fn help_columns(page: &str) -> Vec<(&str, Vec<&str>)> {
     help_of(page)
         .split("<h3>")
         .skip(1)
-        .map(|rest| &rest[..rest.find("</h3>").unwrap()])
+        .map(|col| {
+            let name = &col[..col.find("</h3>").unwrap()];
+            let groups = col
+                .split("<h4>")
+                .skip(1)
+                .map(|rest| &rest[..rest.find("</h4>").unwrap()])
+                .collect();
+            (name, groups)
+        })
         .collect()
 }
 
@@ -8154,25 +8162,66 @@ fn help_groups(page: &str) -> Vec<&str> {
 async fn help_shows_only_the_groups_of_keys_the_page_takes() {
     let f = fixture(false).await;
     let label = f.group();
-    let shared = ["Everywhere", "Paste a batch", "Confirm cards"];
-    for (uri, own) in [
-        ("/".to_owned(), &["Index", "Lists", "The selected PR"][..]),
+    for (uri, around, doing) in [
+        (
+            "/".to_owned(),
+            &["Everywhere", "Move", "View"][..],
+            &["The selected PR", "In a dialog"][..],
+        ),
         (
             format!("/labels/{label}"),
-            &["Group page", "Lists", "The selected PR"],
+            &["Everywhere", "Move"],
+            &["The selected PR", "This page's actions", "In a dialog"],
         ),
-        ("/pr/org/repo/7".to_owned(), &["PR page", "Files changed"]),
-        ("/queue".to_owned(), &["Queue", "Lists"]),
-        ("/intake".to_owned(), &[]),
-        ("/settings".to_owned(), &[]),
+        (
+            "/pr/org/repo/7".to_owned(),
+            &["Everywhere", "Move", "View"],
+            &["This PR", "This page's actions", "In a dialog"],
+        ),
+        (
+            "/queue".to_owned(),
+            &["Everywhere", "Move"],
+            &["This page's actions", "In a dialog"],
+        ),
+        ("/intake".to_owned(), &["Everywhere"], &["In a dialog"]),
+        ("/settings".to_owned(), &["Everywhere"], &["In a dialog"]),
     ] {
         let page = f.get(&uri).await.body;
-        let mut groups = help_groups(&page);
-        groups.sort_unstable();
-        let mut want: Vec<&str> = own.iter().chain(&shared).copied().collect();
-        want.sort_unstable();
-        assert_eq!(groups, want, "{uri}");
+        assert_eq!(
+            help_columns(&page),
+            [
+                ("Getting around", around.to_vec()),
+                ("Doing things", doing.to_vec())
+            ],
+            "{uri}"
+        );
     }
+}
+
+#[tokio::test]
+async fn help_lists_each_pages_own_keys_and_not_the_others() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let index = f.get("/").await.body;
+    let group = f.get(&format!("/labels/{label}")).await.body;
+    let pr = f.get("/pr/org/repo/7").await.body;
+    let queue = f.get("/queue").await.body;
+    let has = |page: &str, key: &str| help_of(page).contains(&format!("<kbd>{key}</kbd>"));
+    for key in ["Tab, Shift-Tab", "l", "z", "X", "i", "c"] {
+        assert!(has(&index, key), "{key}: {index}");
+    }
+    // A group page's rows have no ignore or chat link.
+    for key in ["i", "c", "Tab, Shift-Tab", "z", "K/J"] {
+        assert!(!has(&group, key), "{key}: {group}");
+    }
+    assert!(has(&group, "R") && has(&group, "C"), "{group}");
+    for key in ["t", "s", "Enter, e", "y/n/u", "Y", "a", "p"] {
+        assert!(has(&pr, key), "{key}: {pr}");
+    }
+    assert!(!has(&pr, "z") && !has(&pr, "v"), "{pr}");
+    assert!(has(&queue, "K/J") && has(&queue, "S"), "{queue}");
+    assert!(!has(&queue, "x") && !has(&queue, "R"), "{queue}");
+    assert!(!has(&index, "K/J") && !has(&index, "R"), "{index}");
 }
 
 #[tokio::test]
@@ -11900,9 +11949,7 @@ async fn intake_button_and_key_are_on_every_page_with_the_top_bar() {
             "{uri}"
         );
         assert!(
-            page.contains(
-                "<th><kbd>Ctrl/Cmd-Enter</kbd></th><td>preview the paste; in the preview, add"
-            ),
+            page.contains("<th><kbd>Ctrl/Cmd-Enter</kbd></th><td>paste box: preview; preview: add"),
             "{uri}"
         );
     }

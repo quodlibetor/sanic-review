@@ -52,12 +52,18 @@ struct Group {
     keys: &'static [(&'static str, &'static str)],
 }
 
+/// The help's two columns of groups: getting around, then doing things.
+struct Columns {
+    around: &'static [&'static Group],
+    doing: &'static [&'static Group],
+}
+
 const EVERYWHERE: Group = Group {
     name: "Everywhere",
     keys: &[
         ("?, Esc", "show, close this help"),
         ("q", "back to the index"),
-        ("Q", "the run queue: what's running and what's next"),
+        ("Q", "the run queue"),
         (
             "/",
             "review any PR: a URL or owner/repo#N, from the top bar",
@@ -67,7 +73,7 @@ const EVERYWHERE: Group = Group {
 };
 
 /// A confirm page takes only these of [`EVERYWHERE`]'s keys: its `q`
-/// cancels, as [`CARDS`] says.
+/// cancels, as [`IN_DIALOG`] says.
 const EVERYWHERE_ON_CONFIRM: Group = Group {
     name: "Everywhere",
     keys: &[
@@ -80,12 +86,55 @@ const EVERYWHERE_ON_CONFIRM: Group = Group {
     ],
 };
 
-const LISTS: Group = Group {
-    name: "Lists",
+const MOVE_IN_LIST: Group = Group {
+    name: "Move",
     keys: &[
-        ("j/k, Down/Up", "move in the list"),
+        ("j/k, Down/Up", "next, previous row"),
         ("g/G, Home/End", "first, last row"),
-        ("Enter", "open the selected row's PR"),
+        ("Enter", "open the selected PR"),
+    ],
+};
+
+const MOVE_ON_INDEX: Group = Group {
+    name: "Move",
+    keys: &[
+        ("j/k, Down/Up", "next, previous row"),
+        ("g/G, Home/End", "first, last row"),
+        ("Enter", "open the selected PR"),
+        ("Tab, Shift-Tab", "next, previous tab"),
+        (
+            "l",
+            "the Groups strip; j/k move, Enter opens, Esc goes back",
+        ),
+    ],
+};
+
+const MOVE_ON_PR: Group = Group {
+    name: "Move",
+    keys: &[
+        ("j/k, Down/Up", "next, previous draft"),
+        ("g/G, Home/End", "first, last draft"),
+        ("t", "the PR's review threads"),
+    ],
+};
+
+const VIEW_INDEX: Group = Group {
+    name: "View",
+    keys: &[
+        (
+            "z",
+            "fold or unfold the selected PR's group, or unfold the last folded",
+        ),
+        ("X", "show or hide archived PRs"),
+        ("f", "the filter"),
+    ],
+};
+
+const VIEW_PR: Group = Group {
+    name: "View",
+    keys: &[
+        ("f", "the drafts, or the files changed with them"),
+        ("s", "in the files changed: one column, or old beside new"),
     ],
 };
 
@@ -96,7 +145,7 @@ const SELECTED: Group = Group {
         ("x", "archive or unarchive"),
         ("i", "skip PRs with titles like it"),
         ("c", "chat with the agent that reviewed it"),
-        ("v", "who reviewed it, and when; Esc closes"),
+        ("v", "who reviewed it; Esc closes"),
         ("d", "its review run and drafts; Esc closes"),
     ],
 };
@@ -108,65 +157,31 @@ const SELECTED_IN_GROUP: Group = Group {
     keys: &[
         ("r", "review now (asks first)"),
         ("x", "archive or unarchive"),
-        ("v", "who reviewed it, and when; Esc closes"),
+        ("v", "who reviewed it; Esc closes"),
         ("d", "its review run and drafts; Esc closes"),
     ],
 };
 
-const INDEX: Group = Group {
-    name: "Index",
+const THIS_PR: Group = Group {
+    name: "This PR",
     keys: &[
-        ("Tab, Shift-Tab", "next, previous tab"),
-        (
-            "z",
-            "fold or unfold the selected PR's group; with none selected, unfold the one you folded",
-        ),
-        ("X", "show or hide archived PRs"),
-        ("f", "the filter"),
-        (
-            "l",
-            "the Groups strip; j/k move, Enter opens, Esc goes back",
-        ),
+        ("r", "review now (asks first)"),
+        ("x", "archive or unarchive"),
+        ("i", "skip PRs with titles like it"),
+        ("c", "chat with the agent that reviewed it"),
     ],
 };
 
-const GROUP_PAGE: Group = Group {
-    name: "Group page",
+const GROUP_ACTIONS: Group = Group {
+    name: "This page's actions",
     keys: &[
         ("R", "Review all left (always asks first)"),
         ("C", "Copy for Slack"),
     ],
 };
 
-const PR_PAGE: Group = Group {
-    name: "PR page",
-    keys: &[
-        ("j/k, Down/Up", "move between drafts"),
-        ("g/G, Home/End", "first, last draft"),
-        ("Enter, e", "edit the selected draft; Esc leaves it"),
-        ("y/n/u", "accept, reject, undo the selected draft"),
-        ("Y", "accept every pending draft (Undo puts them back)"),
-        ("a", "revise the selected draft with the agent, from a note"),
-        ("p", "preview and submit"),
-        (
-            "f",
-            "the drafts, or the files changed with the drafts in them",
-        ),
-        ("t", "jump to the PR's review threads"),
-        ("r", "review now (asks first)"),
-        ("x", "archive or unarchive"),
-        ("i", "skip PRs with titles like this one"),
-        ("c", "chat with the agent that reviewed it"),
-    ],
-};
-
-const FILES: Group = Group {
-    name: "Files changed",
-    keys: &[("s", "one column, or old beside new")],
-};
-
-const QUEUE: Group = Group {
-    name: "Queue",
+const QUEUE_ACTIONS: Group = Group {
+    name: "This page's actions",
     keys: &[
         ("K/J", "move the selected queued run up, down"),
         ("c", "cancel the selected run (asks first)"),
@@ -177,43 +192,52 @@ const QUEUE: Group = Group {
     ],
 };
 
-const PASTE: Group = Group {
-    name: "Paste a batch",
+const DRAFT_ACTIONS: Group = Group {
+    name: "This page's actions",
     keys: &[
-        (
-            "Ctrl/Cmd-Enter",
-            "preview the paste; in the preview, add the PRs to the labels and queue their reviews",
-        ),
-        ("Esc", "in the paste box: close, dropping the text"),
+        ("Enter, e", "edit the selected draft; Esc leaves it"),
+        ("y/n/u", "accept, reject, undo the selected draft"),
+        ("Y", "accept every pending draft"),
+        ("a", "revise the selected draft with the agent"),
+        ("p", "preview and submit"),
     ],
 };
 
-const CARDS: Group = Group {
-    name: "Confirm cards",
+/// Paste a batch's and confirm cards' keys, which open over any page, or
+/// are the page on a confirm page.
+const IN_DIALOG: Group = Group {
+    name: "In a dialog",
     keys: &[
+        (
+            "Ctrl/Cmd-Enter",
+            "paste box: preview; preview: add the PRs and queue their reviews",
+        ),
+        ("Esc", "paste box: close, dropping the text"),
         ("y", "confirm"),
         ("Esc, q, n", "cancel; on a result, Esc goes back"),
     ],
 };
 
-/// The groups of keys that work on a `kind` of page, its own first. Paste a
-/// batch and confirm cards open over every page.
-fn groups(kind: Kind) -> &'static [&'static Group] {
-    match kind {
-        Kind::Index { .. } => &[&INDEX, &LISTS, &SELECTED, &EVERYWHERE, &PASTE, &CARDS],
-        Kind::Label => &[
-            &GROUP_PAGE,
-            &LISTS,
-            &SELECTED_IN_GROUP,
-            &EVERYWHERE,
-            &PASTE,
-            &CARDS,
-        ],
-        Kind::Pr => &[&PR_PAGE, &FILES, &EVERYWHERE, &PASTE, &CARDS],
-        Kind::Queue => &[&QUEUE, &LISTS, &EVERYWHERE, &PASTE, &CARDS],
-        Kind::Confirm => &[&CARDS, &PASTE, &EVERYWHERE_ON_CONFIRM],
-        Kind::Other => &[&EVERYWHERE, &PASTE, &CARDS],
-    }
+/// The groups of keys that work on a `kind` of page.
+fn columns(kind: Kind) -> Columns {
+    let (around, doing): (&[&Group], &[&Group]) = match kind {
+        Kind::Index { .. } => (
+            &[&EVERYWHERE, &MOVE_ON_INDEX, &VIEW_INDEX],
+            &[&SELECTED, &IN_DIALOG],
+        ),
+        Kind::Label => (
+            &[&EVERYWHERE, &MOVE_IN_LIST],
+            &[&SELECTED_IN_GROUP, &GROUP_ACTIONS, &IN_DIALOG],
+        ),
+        Kind::Pr => (
+            &[&EVERYWHERE, &MOVE_ON_PR, &VIEW_PR],
+            &[&THIS_PR, &DRAFT_ACTIONS, &IN_DIALOG],
+        ),
+        Kind::Queue => (&[&EVERYWHERE, &MOVE_IN_LIST], &[&QUEUE_ACTIONS, &IN_DIALOG]),
+        Kind::Confirm => (&[&EVERYWHERE_ON_CONFIRM], &[&IN_DIALOG]),
+        Kind::Other => (&[&EVERYWHERE], &[&IN_DIALOG]),
+    };
+    Columns { around, doing }
 }
 
 pub fn layout(app: &App, kind: Kind, title: &str, content: &Markup) -> Markup {
@@ -376,22 +400,35 @@ fn key_help(app: &App, keys: &str, what: &'static str) -> String {
     }
 }
 
-/// The help overlay: the keys of the groups that work on a `kind` of page.
-/// The popup takes the focus as it opens, so it scrolls with the keys.
+/// The help overlay: the keys of the groups that work on a `kind` of page,
+/// getting around beside doing things. The popup takes the focus as it
+/// opens, so it scrolls with the keys.
 fn help(app: &App, kind: Kind) -> Markup {
-    html! {
-        div #help .overlay hidden {
-            div.popup role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1" {
-                h2 #help-title { "Keys" }
-                @for group in groups(kind) {
+    let Columns { around, doing } = columns(kind);
+    let column = |name: &str, groups: &[&Group]| {
+        html! {
+            div.help-col {
+                h3 { (name) }
+                @for group in groups {
                     section.keys {
-                        h3 { (group.name) }
+                        h4 { (group.name) }
                         table {
                             @for (keys, what) in group.keys {
                                 tr { th { kbd { (keys) } } td { (key_help(app, keys, what)) } }
                             }
                         }
                     }
+                }
+            }
+        }
+    };
+    html! {
+        div #help .overlay hidden {
+            div.popup role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1" {
+                h2 #help-title { "Keys" }
+                div.help-cols {
+                    (column("Getting around", around))
+                    (column("Doing things", doing))
                 }
             }
         }

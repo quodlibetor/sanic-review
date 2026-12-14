@@ -639,77 +639,11 @@ and more detail</pre>
 <div class="overlay" id="help" hidden>
 <div class="popup" role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1">
 <h2 id="help-title">Keys</h2>
+<div class="help-cols">
+<div class="help-col">
+<h3>Getting around</h3>
 <section class="keys">
-<h3>Group page</h3>
-<table>
-<tr>
-<th>
-<kbd>R</kbd>
-</th>
-<td>Review all left (always asks first)</td>
-</tr>
-<tr>
-<th>
-<kbd>C</kbd>
-</th>
-<td>Copy for Slack</td>
-</tr>
-</table>
-</section>
-<section class="keys">
-<h3>Lists</h3>
-<table>
-<tr>
-<th>
-<kbd>j/k, Down/Up</kbd>
-</th>
-<td>move in the list</td>
-</tr>
-<tr>
-<th>
-<kbd>g/G, Home/End</kbd>
-</th>
-<td>first, last row</td>
-</tr>
-<tr>
-<th>
-<kbd>Enter</kbd>
-</th>
-<td>open the selected row's PR</td>
-</tr>
-</table>
-</section>
-<section class="keys">
-<h3>The selected PR</h3>
-<table>
-<tr>
-<th>
-<kbd>r</kbd>
-</th>
-<td>review now (asks first)</td>
-</tr>
-<tr>
-<th>
-<kbd>x</kbd>
-</th>
-<td>archive or unarchive</td>
-</tr>
-<tr>
-<th>
-<kbd>v</kbd>
-</th>
-<td>who reviewed it, and when; Esc closes</td>
-</tr>
-<tr>
-<th>
-<kbd>d</kbd>
-</th>
-<td>its review run and drafts; Esc closes</td>
-</tr>
-</table>
-</section>
-<section class="keys">
-<h3>Everywhere</h3>
+<h4>Everywhere</h4>
 <table>
 <tr>
 <th>
@@ -727,7 +661,7 @@ and more detail</pre>
 <th>
 <kbd>Q</kbd>
 </th>
-<td>the run queue: what's running and what's next</td>
+<td>the run queue</td>
 </tr>
 <tr>
 <th>
@@ -744,25 +678,92 @@ and more detail</pre>
 </table>
 </section>
 <section class="keys">
-<h3>Paste a batch</h3>
+<h4>Move</h4>
+<table>
+<tr>
+<th>
+<kbd>j/k, Down/Up</kbd>
+</th>
+<td>next, previous row</td>
+</tr>
+<tr>
+<th>
+<kbd>g/G, Home/End</kbd>
+</th>
+<td>first, last row</td>
+</tr>
+<tr>
+<th>
+<kbd>Enter</kbd>
+</th>
+<td>open the selected PR</td>
+</tr>
+</table>
+</section>
+</div>
+<div class="help-col">
+<h3>Doing things</h3>
+<section class="keys">
+<h4>The selected PR</h4>
+<table>
+<tr>
+<th>
+<kbd>r</kbd>
+</th>
+<td>review now (asks first)</td>
+</tr>
+<tr>
+<th>
+<kbd>x</kbd>
+</th>
+<td>archive or unarchive</td>
+</tr>
+<tr>
+<th>
+<kbd>v</kbd>
+</th>
+<td>who reviewed it; Esc closes</td>
+</tr>
+<tr>
+<th>
+<kbd>d</kbd>
+</th>
+<td>its review run and drafts; Esc closes</td>
+</tr>
+</table>
+</section>
+<section class="keys">
+<h4>This page's actions</h4>
+<table>
+<tr>
+<th>
+<kbd>R</kbd>
+</th>
+<td>Review all left (always asks first)</td>
+</tr>
+<tr>
+<th>
+<kbd>C</kbd>
+</th>
+<td>Copy for Slack</td>
+</tr>
+</table>
+</section>
+<section class="keys">
+<h4>In a dialog</h4>
 <table>
 <tr>
 <th>
 <kbd>Ctrl/Cmd-Enter</kbd>
 </th>
-<td>preview the paste; in the preview, add the PRs to the labels and queue their reviews</td>
+<td>paste box: preview; preview: add the PRs and queue their reviews</td>
 </tr>
 <tr>
 <th>
 <kbd>Esc</kbd>
 </th>
-<td>in the paste box: close, dropping the text</td>
+<td>paste box: close, dropping the text</td>
 </tr>
-</table>
-</section>
-<section class="keys">
-<h3>Confirm cards</h3>
-<table>
 <tr>
 <th>
 <kbd>y</kbd>
@@ -777,6 +778,8 @@ and more detail</pre>
 </tr>
 </table>
 </section>
+</div>
+</div>
 </div>
 </div>
 <div class="overlay" id="dialog" hidden>
