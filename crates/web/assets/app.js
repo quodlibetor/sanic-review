@@ -316,10 +316,16 @@
   // Sends `form` itself so the page it leads to replaces this one in
   // history: a plain post would add it, and Back would land here.
   function send(form, data, answered, failed, landed) {
+    // data-limit-ms (the paste cards): give up a little after the server
+    // would, so no answer is a failure, not a button that stays grey.
+    const limit = Number(form.dataset.limitMs);
+    const control = limit > 0 ? new AbortController() : null;
+    const timer = control && setTimeout(() => control.abort(), limit + 10000);
     fetch(form.action, {
       method: "POST",
       credentials: "same-origin",
       body: new URLSearchParams(data),
+      signal: control ? control.signal : undefined,
     })
       .then(function (resp) {
         if (resp.redirected) {
@@ -331,7 +337,8 @@
           answered(resp, new DOMParser().parseFromString(text, "text/html"));
         });
       })
-      .catch(failed);
+      .catch(failed)
+      .finally(() => clearTimeout(timer));
   }
 
   // Back to this page reloads it, keeping your place; a replace would only
@@ -369,10 +376,15 @@
     const form = e.target;
     if (e.defaultPrevented || form.method !== "post") return;
     e.preventDefault();
+    // The paste cards say what they're waiting for. Whatever goes wrong, they
+    // stay, with what was typed, and offer the button again.
+    const intake = Boolean(form.closest(INTAKE));
+    const working = intake ? form.dataset.working : "";
     send(
       form,
       new FormData(form, e.submitter),
       function (resp, answer) {
+        if (working) unsay(working);
         const card = answer.querySelector(".cf");
         // Closed, or another opened, while it was sent: don't bring it back.
         const current = form.isConnected;
@@ -383,14 +395,46 @@
           } else say(card.querySelector("h1").textContent);
           return;
         }
+        if (intake && current) {
+          stay(form, trouble(resp, answer));
+          return;
+        }
         if (current) closeDialog();
         say(trouble(resp, answer));
       },
       function (err) {
+        if (working) unsay(working);
+        if (intake && form.isConnected) {
+          const timedOut = err.name === "AbortError";
+          stay(
+            form,
+            timedOut
+              ? "GitHub didn't answer in time; try again."
+              : "That failed (" + err.message + "); try again."
+          );
+          return;
+        }
         if (form.isConnected) closeDialog();
         failed(err);
       }
     );
+  }
+
+  // A paste card that couldn't get its answer: the card and what was typed
+  // stay, the button is usable again, and the card and the notice say why.
+  function stay(form, text) {
+    unspend(form);
+    const card = form.closest(INTAKE);
+    if (card && card.dataset.intake === "preview") recount(card);
+    intakeLine(form, text, true);
+    say(text);
+  }
+
+  // Takes down the notice that says `text`, once what it said is over.
+  function unsay(text) {
+    if (notice.textContent !== text) return;
+    notice.hidden = true;
+    say.sticky = false;
   }
 
   // A data-in-place form outside the dialog: on a confirm page its answer
@@ -1164,10 +1208,29 @@
       if (spend(form)) {
         e.preventDefault();
         e.stopImmediatePropagation();
+        return;
+      }
+      // GitHub is read now, which can take a while.
+      const working = form.dataset.working;
+      if (working) {
+        intakeLine(form, working, false);
+        say(working, true);
       }
     },
     true
   );
+  // The status line of a paste card's form: what's being waited for, or why
+  // it stopped.
+  function intakeLine(form, text, bad) {
+    let line = form.querySelector(".pb-working");
+    if (!line) {
+      line = document.createElement("p");
+      line.className = "cost pb-working";
+      form.append(line);
+    }
+    line.setAttribute("role", bad ? "alert" : "status");
+    line.textContent = text;
+  }
   window.addEventListener("pageshow", function (e) {
     if (!e.persisted) return;
     document.querySelectorAll(INTAKE + " form").forEach(unspend);
@@ -1258,6 +1321,9 @@
     }
     card.querySelector(".pb-go").textContent = text;
     card.querySelector("button.go").disabled = adds === 0;
+    const ticked = card.querySelectorAll("input[name=key]:checked").length;
+    card.querySelector("form").dataset.working =
+      "Reading " + plural(ticked, "PR", "PRs") + " from GitHub and adding " + (ticked === 1 ? "it" : "them") + "…";
     const lines = card.querySelector(".pb-lines");
     const say = [];
     if (held > 0) say.push(plural(held, "review", "reviews") + " " + HELD_LINE);
@@ -1607,6 +1673,9 @@
   }
   function unspend(form) {
     delete form.dataset.sent;
+    form.querySelectorAll(".pb-working").forEach(function (line) {
+      line.remove();
+    });
     form.querySelectorAll("button").forEach(function (b) {
       b.disabled = false;
     });

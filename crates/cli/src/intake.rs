@@ -17,23 +17,25 @@ use std::{
 
 use color_eyre::eyre::{Result, eyre};
 use sanic_core::{
+    clock::Clock,
+    config::Config,
     label::{LabelName, clean_source},
     manual::ManualReviews,
-    pr::{ClosedAs, PrKey, PrSnapshot, ReviewState, is_login},
+    pr::{ClosedAs, PrKey, PrSnapshot, ReviewState, TeamRef, is_login},
     reviewers::{ReviewRecord, approval_stands, reviewers},
     run::{QueuedRun, ReviewRequest},
     skip::{PrFacts, SkipRules},
     stack::{StackPlace, arrange},
     trigger::detect,
 };
-use sanic_github::ApiError;
+use sanic_github::{ApiError, MAX_BRIEFS, PrFetch};
 use sanic_store::{LabelId, MAX_LABEL_PINNED, Stale, Store};
 use sanic_web::{Held, Intaken, MAX_INTAKE_PRS, Outcome, Preview, PreviewRow, Previewed, Sibling};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{info, warn};
 
 use crate::{
-    poll::{GithubApi, Peeked, Poller},
+    poll::{GithubApi, Peeked, Poller, fill_requests, profile_for, read_briefs, window_start_in},
     schedule::{Queued, queue_request, skip_rule},
     serve::resumed_request,
 };
@@ -367,17 +369,16 @@ pub(crate) fn facts_from_snapshot(
     })
 }
 
-/// Whether the dashboard's batch reads `key` from the store: it's polled,
-/// so the store is current, and `fetch_stacks` doesn't ask for the stack
-/// members only GitHub lists.
-fn from_store<G: GithubApi>(
-    poller: &Poller<G>,
+/// Whether a batch reads `key` from the store: it's polled, so the store
+/// is current, and `fetch_stacks` doesn't ask for the stack members only
+/// GitHub lists.
+fn answered_by_store(
+    store: &Store,
     key: &PrKey,
+    since: Option<&str>,
     fetch_stacks: bool,
 ) -> Result<bool, ApiError> {
-    let since = poller.window_start()?;
-    let store = poller.store();
-    if !store.is_polled(key, since.as_deref())? {
+    if !store.is_polled(key, since)? {
         return Ok(false);
     }
     if !fetch_stacks {
@@ -386,37 +387,101 @@ fn from_store<G: GithubApi>(
     Ok(store.stack_place(key)?.is_none_or(|place| place.size <= 1))
 }
 
-/// A PR to look at, in the order pasted.
+/// What an Add found of a PR, in the order pasted.
 enum Source {
     /// Tracked and polled: the store is current.
     Stored,
-    /// From GitHub, with the profile that covers it if one does.
+    /// Merged or closed, as its brief has it, under the profile covering
+    /// its repo if one does.
+    Closed {
+        how: ClosedAs,
+        snapshot: Box<PrSnapshot>,
+        profile: Option<String>,
+    },
+    /// From a full fetch, with the profile that covers it if one does.
     Fetched(Peeked, Option<String>),
 }
 
-/// Looks at each of `keys`, fetching those that aren't read from the store,
-/// one at a time. Stops at the first error.
+/// Looks at each of `keys` for an Add. The store answers for those it can;
+/// the rest are read as briefs, a request for up to [`MAX_BRIEFS`], and only
+/// the open ones among them are then fetched in full, one at a time, as
+/// queueing needs. What's found merged, closed or gone is noted as such.
+/// Stops at the first error.
 async fn gather<G: GithubApi>(
     poller: &mut Poller<G>,
     keys: &[PrKey],
-    fetch_stacks: bool,
 ) -> Result<Vec<Source>, ApiError> {
-    let mut sources = Vec::with_capacity(keys.len());
+    let since = poller.window_start()?;
+    let mut answered = Vec::with_capacity(keys.len());
     for key in keys {
-        if from_store(poller, key, fetch_stacks)? {
+        answered.push(answered_by_store(
+            poller.store(),
+            key,
+            since.as_deref(),
+            false,
+        )?);
+    }
+    let unread: Vec<PrKey> = keys
+        .iter()
+        .zip(&answered)
+        .filter(|(_, answered)| !**answered)
+        .map(|(key, _)| key.clone())
+        .collect();
+    let mut briefs = poller.briefs(&unread).await?;
+    if briefs.len() != unread.len() {
+        return Err(eyre!(
+            "GitHub gave {} briefs for {} PRs",
+            briefs.len(),
+            unread.len()
+        )
+        .into());
+    }
+    briefs.reverse();
+    let mut sources = Vec::with_capacity(keys.len());
+    for (key, answered) in keys.iter().zip(answered) {
+        if answered {
             sources.push(Source::Stored);
             continue;
         }
-        let mut peeked = poller.peek(key).await.map_err(|err| match err {
-            ApiError::Other(report) => {
-                ApiError::Other(report.wrap_err(format!("fetching {} failed", key.url())))
+        let Some(brief) = briefs.pop() else {
+            return Err(eyre!("GitHub left {} out of its briefs", key.url()).into());
+        };
+        sources.push(match brief {
+            PrFetch::NotVisible => {
+                poller.note_closed(key, ClosedAs::Gone)?;
+                Source::Fetched(Peeked::Gone, None)
             }
-            other => other,
-        })?;
-        let profile = poller.profile_of(&mut peeked);
-        sources.push(Source::Fetched(peeked, profile));
+            PrFetch::Closed { merged, snapshot } => {
+                let how = closed_as(merged);
+                poller.note_closed(key, how)?;
+                let profile = profile_for(poller.config(), &snapshot, true);
+                Source::Closed {
+                    how,
+                    snapshot,
+                    profile,
+                }
+            }
+            PrFetch::Open(_) => {
+                let mut peeked = poller.peek(key).await.map_err(|err| match err {
+                    ApiError::Other(report) => {
+                        ApiError::Other(report.wrap_err(format!("fetching {} failed", key.url())))
+                    }
+                    other => other,
+                })?;
+                let profile = poller.profile_of(&mut peeked);
+                Source::Fetched(peeked, profile)
+            }
+        });
     }
     Ok(sources)
+}
+
+fn closed_as(merged: bool) -> ClosedAs {
+    if merged {
+        ClosedAs::Merged
+    } else {
+        ClosedAs::Closed
+    }
 }
 
 /// What an error from GitHub came to for a batch.
@@ -435,31 +500,148 @@ fn stopped(err: ApiError) -> Stopped {
     }
 }
 
+/// What a preview reads, off the poller: GitHub, the store for reads only,
+/// and what the poller last knew of the config and your teams.
+pub(crate) struct Reader<'a, G> {
+    pub github: &'a G,
+    pub store: &'a Mutex<Store>,
+    pub config: &'a Config,
+    pub teams: &'a HashSet<TeamRef>,
+    pub clock: &'a dyn Clock,
+    pub me: &'a str,
+    pub env: &'a Env,
+}
+
+/// A PR a preview looked at, in the order pasted.
+enum Looked {
+    /// Tracked and polled: the store is current.
+    Stored,
+    /// Gone, or not visible to the token.
+    Gone,
+    Open {
+        snapshot: Box<PrSnapshot>,
+        profile: Option<String>,
+    },
+    Closed {
+        how: ClosedAs,
+        snapshot: Box<PrSnapshot>,
+        profile: Option<String>,
+    },
+}
+
+/// Looks at each of `keys` for a preview, writing nothing. The store
+/// answers for those it can; the rest are read as briefs, a request for up
+/// to [`MAX_BRIEFS`]. Only an open PR in a repo with a path-scoped entry
+/// costs another request, for its files. Stops at the first error.
+async fn look<G: GithubApi>(
+    reader: &Reader<'_, G>,
+    keys: &[PrKey],
+) -> Result<Vec<Looked>, ApiError> {
+    let answered: Vec<bool> = {
+        let store = reader.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let since = window_start_in(&store, reader.config, reader.clock)?;
+        keys.iter()
+            .map(|key| answered_by_store(&store, key, since.as_deref(), true))
+            .collect::<Result<_, _>>()?
+    };
+    let unread: Vec<PrKey> = keys
+        .iter()
+        .zip(&answered)
+        .filter(|(_, answered)| !**answered)
+        .map(|(key, _)| key.clone())
+        .collect();
+    let mut briefs = read_briefs(reader.github, &unread, reader.me).await?;
+    if briefs.len() != unread.len() {
+        return Err(eyre!(
+            "GitHub gave {} briefs for {} PRs",
+            briefs.len(),
+            unread.len()
+        )
+        .into());
+    }
+    briefs.reverse();
+    let mut looked = Vec::with_capacity(keys.len());
+    let mut file_requests = 0;
+    for (key, answered) in keys.iter().zip(answered) {
+        if answered {
+            looked.push(Looked::Stored);
+            continue;
+        }
+        let Some(brief) = briefs.pop() else {
+            return Err(eyre!("GitHub left {} out of its briefs", key.url()).into());
+        };
+        looked.push(match brief {
+            PrFetch::NotVisible => Looked::Gone,
+            PrFetch::Closed { merged, snapshot } => {
+                let profile = profile_for(reader.config, &snapshot, true);
+                Looked::Closed {
+                    how: closed_as(merged),
+                    snapshot,
+                    profile,
+                }
+            }
+            PrFetch::Open(mut snapshot) => {
+                if reader.config.needs_files(&key.repo) {
+                    snapshot.files = Some(reader.github.pr_files(key).await?);
+                    file_requests += 1;
+                }
+                fill_requests(reader.config, reader.teams, reader.me, &mut snapshot);
+                let profile = profile_for(reader.config, &snapshot, false);
+                Looked::Open { snapshot, profile }
+            }
+        });
+    }
+    info!(
+        pasted = keys.len(),
+        from_store = keys.len() - unread.len(),
+        brief_requests = unread.len().div_ceil(MAX_BRIEFS),
+        file_requests,
+        "read a pasted batch for its preview"
+    );
+    Ok(looked)
+}
+
 /// The preview of `keys`: one row per PR, in paste order within each repo.
 async fn preview_rows<G: GithubApi>(
-    poller: &mut Poller<G>,
+    reader: &Reader<'_, G>,
     keys: &[PrKey],
-    env: &Env,
 ) -> Result<Preview, ApiError> {
-    let me = poller.me().to_owned();
-    let sources = gather(poller, keys, true).await?;
-    let store = poller.store();
+    let looked = look(reader, keys).await?;
+    decide_preview(reader, keys, looked)
+}
+
+/// The rows for what `look` found. Reads the store, a few reads at a time:
+/// a poll landing between them can mix old and new, which an advisory
+/// preview accepts, since Add decides again.
+fn decide_preview<G>(
+    reader: &Reader<'_, G>,
+    keys: &[PrKey],
+    looked: Vec<Looked>,
+) -> Result<Preview, ApiError> {
+    let me = reader.me;
+    let env = reader.env;
+    let store = reader.store.lock().unwrap_or_else(PoisonError::into_inner);
+    let store = &*store;
     let mut slots = CapSlots::new(store.label_pinned_count()?);
     let pasted: HashSet<&PrKey> = keys.iter().collect();
     let mut rows = Vec::with_capacity(keys.len());
     let mut siblings: Vec<Sibling> = Vec::new();
-    for (key, source) in keys.iter().zip(sources) {
-        let facts = match source {
-            Source::Stored => facts_from_store(store, key, &me, env)?
+    for (key, looked) in keys.iter().zip(looked) {
+        let facts = match looked {
+            Looked::Stored => facts_from_store(store, key, me, env)?
                 .ok_or_else(|| eyre!("{} isn't tracked", key.url()))?,
-            Source::Fetched(Peeked::Gone, _) => Facts::gone(),
-            Source::Fetched(Peeked::Open(snapshot), profile) => {
+            Looked::Gone => Facts::gone(),
+            Looked::Open { snapshot, profile } => {
                 add_siblings(&mut siblings, &snapshot, &pasted);
-                facts_from_snapshot(store, &snapshot, None, profile.as_deref(), &me, env)?
+                facts_from_snapshot(store, &snapshot, None, profile.as_deref(), me, env)?
             }
-            Source::Fetched(Peeked::Closed { how, snapshot }, profile) => {
+            Looked::Closed {
+                how,
+                snapshot,
+                profile,
+            } => {
                 add_siblings(&mut siblings, &snapshot, &pasted);
-                facts_from_snapshot(store, &snapshot, Some(how), profile.as_deref(), &me, env)?
+                facts_from_snapshot(store, &snapshot, Some(how), profile.as_deref(), me, env)?
             }
         };
         let outcome = outcome(&facts, &mut slots);
@@ -472,6 +654,37 @@ async fn preview_rows<G: GithubApi>(
         });
     }
     Ok(Preview::new(by_repo(rows), siblings))
+}
+
+/// Answers a preview of `keys`, off the poller. While `paused` says polling
+/// is, nothing is asked of GitHub and the answer is the wait. A rate limit
+/// or rejected token that stops it goes to `hit` first, for the poller to
+/// hear of.
+pub(crate) async fn preview<G: GithubApi>(
+    reader: &Reader<'_, G>,
+    keys: &[PrKey],
+    paused: Option<Duration>,
+    hit: impl FnOnce(&ApiError),
+) -> Result<Previewed> {
+    if let Some(left) = paused {
+        return Ok(Previewed::RateLimited(left));
+    }
+    match preview_rows(reader, keys).await {
+        Ok(rows) => Ok(Previewed::Rows(rows)),
+        Err(err) => {
+            hit(&err);
+            match stopped(err) {
+                Stopped::Wait(wait) => {
+                    warn!("rate limited; pausing for {}s", wait.as_secs());
+                    Ok(Previewed::RateLimited(wait))
+                }
+                Stopped::Failed(report) => {
+                    warn!("previewing a batch of PRs failed: {report:?}");
+                    Err(report)
+                }
+            }
+        }
+    }
 }
 
 /// `rows` grouped by repo, repos in the order they first appear and rows in
@@ -579,7 +792,7 @@ async fn store_batch<G: GithubApi>(
     abandoned: impl Fn() -> bool,
 ) -> Result<Option<StoredBatch>, ApiError> {
     let me = poller.me().to_owned();
-    let sources = gather(poller, &request.keys, false).await?;
+    let sources = gather(poller, &request.keys).await?;
     // Nothing awaits between this check and the writes.
     if abandoned() {
         return Ok(None);
@@ -610,7 +823,18 @@ async fn store_batch<G: GithubApi>(
                 }
             }
             Source::Fetched(Peeked::Gone, _) => Written::Hidden(Outcome::NotVisible),
-            Source::Fetched(_, None) => Written::Hidden(Outcome::NoProfile),
+            Source::Closed { profile: None, .. } | Source::Fetched(_, None) => {
+                Written::Hidden(Outcome::NoProfile)
+            }
+            Source::Closed {
+                how,
+                snapshot,
+                profile: Some(profile),
+            } => {
+                // A closed PR's triggers are history; only its brief is read.
+                store.record_labelled_closed(&snapshot, how, &me, &profile, &labels)?;
+                Written::Stored
+            }
             Source::Fetched(peeked, Some(profile)) => {
                 let (snapshot, closed) = match peeked {
                     Peeked::Open(snapshot) => (snapshot, None),
@@ -644,13 +868,10 @@ async fn store_batch<G: GithubApi>(
     }))
 }
 
-/// What the dashboard asks the poller of an intake, each with where to say
-/// what came of it.
+/// What the dashboard asks the poller of an intake, with where to say
+/// what came of it. A preview isn't one: it reads, and runs in the
+/// dashboard's request.
 pub(crate) enum IntakeAsk {
-    Preview {
-        keys: Vec<PrKey>,
-        reply: oneshot::Sender<Result<Previewed>>,
-    },
     Store {
         request: StoreRequest,
         reply: oneshot::Sender<Result<Added>>,
@@ -660,14 +881,8 @@ pub(crate) enum IntakeAsk {
 impl IntakeAsk {
     /// Answers at once, without fetching: polling is paused for `left`.
     pub(crate) fn paused(self, left: Duration) {
-        match self {
-            Self::Preview { reply, .. } => {
-                let _ = reply.send(Ok(Previewed::RateLimited(left)));
-            }
-            Self::Store { reply, .. } => {
-                let _ = reply.send(Ok(Added::RateLimited(left)));
-            }
-        }
+        let Self::Store { reply, .. } = self;
+        let _ = reply.send(Ok(Added::RateLimited(left)));
     }
 }
 
@@ -676,18 +891,8 @@ impl IntakeAsk {
 pub(crate) async fn serve<G: GithubApi>(
     poller: &mut Poller<G>,
     ask: IntakeAsk,
-    env: &Env,
 ) -> Result<Option<Duration>> {
     match ask {
-        IntakeAsk::Preview { keys, reply } => match preview_rows(poller, &keys, env).await {
-            Ok(preview) => {
-                let _ = reply.send(Ok(Previewed::Rows(preview)));
-                Ok(None)
-            }
-            Err(err) => fail(err, |answer| {
-                let _ = reply.send(answer.map(Previewed::RateLimited));
-            }),
-        },
         IntakeAsk::Store { request, reply } => {
             match add_batch(poller, &request, || reply.is_closed(), |_| {}).await {
                 Ok(Some(done)) => {
@@ -915,7 +1120,7 @@ pub(crate) mod tests {
     use sanic_web::{Intake, IntakeRefusal};
 
     use super::*;
-    use crate::poll::tests::{FakeGithub, config_with, key, poller_over, snapshot};
+    use crate::poll::tests::{FakeGithub, Req, config_with, key, poller_over, snapshot};
 
     pub(crate) const ME: &str = "me";
 
@@ -984,15 +1189,29 @@ pub(crate) mod tests {
             }
         }
 
-        pub(crate) async fn preview(&mut self, keys: &[PrKey]) -> Previewed {
-            let (reply, answer) = oneshot::channel();
-            let ask = IntakeAsk::Preview {
-                keys: keys.to_vec(),
-                reply,
-            };
+        /// A preview as the dashboard runs it, off the poller, with what
+        /// it forwards to the poller in `hit`.
+        pub(crate) async fn preview_hitting(
+            &self,
+            keys: &[PrKey],
+            paused: Option<Duration>,
+            hit: impl FnOnce(&ApiError),
+        ) -> Result<Previewed> {
             let env = self.env();
-            serve(&mut self.poller, ask, &env).await.unwrap();
-            answer.await.unwrap().unwrap()
+            let reader = Reader {
+                github: self.poller.github(),
+                store: &self.run_store,
+                config: self.poller.config(),
+                teams: self.poller.teams(),
+                clock: &crate::poll::tests::FixedClock,
+                me: ME,
+                env: &env,
+            };
+            preview(&reader, keys, paused, hit).await
+        }
+
+        pub(crate) async fn preview(&mut self, keys: &[PrKey]) -> Previewed {
+            self.preview_hitting(keys, None, |_| {}).await.unwrap()
         }
 
         pub(crate) async fn rows(&mut self, keys: &[PrKey]) -> Preview {
@@ -1035,8 +1254,7 @@ pub(crate) mod tests {
             };
             let (reply, answer) = oneshot::channel();
             let ask = IntakeAsk::Store { request, reply };
-            let env = self.env();
-            serve(&mut self.poller, ask, &env).await.unwrap();
+            serve(&mut self.poller, ask).await.unwrap();
             match answer.await.unwrap().unwrap() {
                 Added::Done(done) => Intake::Done(done),
                 Added::RateLimited(wait) => Intake::RateLimited(wait),
@@ -1379,16 +1597,451 @@ pub(crate) mod tests {
             .borrow_mut()
             .insert(merged.clone(), true);
         let hidden = key("org/other", 3);
-        let preview = rig.rows(&[open, merged, hidden]).await;
-        assert_eq!(preview.rows.len(), 3);
+        // Tracked, open as far as the store knows, but GitHub has it merged;
+        // in a stack, so the preview reads it.
+        let tracked = rig.pr("org/other", 4, "alice");
+        rig.edit(&tracked, |snap| {
+            snap.stack = Some(GitHubStack {
+                place: sanic_core::stack::StackPlace {
+                    number: 1,
+                    position: 1,
+                    size: 2,
+                },
+                members: vec![],
+            });
+        });
+        let snap = rig.github().prs.borrow()[&tracked].clone();
+        track(&mut rig, &snap, None);
+        rig.github()
+            .closed
+            .borrow_mut()
+            .insert(tracked.clone(), true);
+        let preview = rig
+            .rows(&[
+                open.clone(),
+                merged.clone(),
+                hidden.clone(),
+                tracked.clone(),
+            ])
+            .await;
+        assert_eq!(preview.rows.len(), 4);
+        assert_eq!(row_outcome(&preview, &tracked), Outcome::Merged);
         let store = rig.view();
-        assert_eq!(store.tracked_prs().unwrap(), 0);
+        assert_eq!(store.tracked_prs().unwrap(), 1);
         assert!(store.labels(false).unwrap().is_empty());
         assert!(store.labels(true).unwrap().is_empty());
         assert!(store.run_queue().unwrap().is_empty());
         assert!(store.queued_reviews().unwrap().is_empty());
         assert_eq!(store.label_pinned_count().unwrap(), 0);
         assert!(store.pinned_prs().unwrap().is_empty());
+        // Nothing found closed was recorded, tracked or not.
+        for key in [&open, &merged, &hidden, &tracked] {
+            assert_eq!(store.closed_as(key).unwrap(), None, "{}", key.url());
+            assert_eq!(store.closed_at(key).unwrap(), None, "{}", key.url());
+        }
+        assert!(store.is_polled(&tracked, None).unwrap());
+    }
+
+    fn merged_prs(rig: &Rig, count: u32) -> Vec<PrKey> {
+        (1..=count)
+            .map(|n| {
+                let key = rig.pr("org/other", n, "alice");
+                rig.github().closed.borrow_mut().insert(key.clone(), true);
+                key
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn preview_of_8_untracked_merged_prs_is_one_request() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let pasted = merged_prs(&rig, 8);
+        let preview = rig.rows(&pasted).await;
+        assert_eq!(
+            *rig.github().requests.borrow(),
+            [Req::Briefs(pasted.clone())]
+        );
+        let rows: Vec<_> = preview
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.key.clone(),
+                    row.title.clone().unwrap(),
+                    row.author.clone().unwrap(),
+                    row.outcome.clone(),
+                )
+            })
+            .collect();
+        let expected: Vec<_> = pasted
+            .iter()
+            .map(|key| {
+                (
+                    key.clone(),
+                    format!("PR {}", key.number),
+                    "alice".to_owned(),
+                    Outcome::Merged,
+                )
+            })
+            .collect();
+        assert_eq!(rows, expected);
+        assert_eq!((preview.adds, preview.queues), (8, 0));
+    }
+
+    #[tokio::test]
+    async fn preview_mix_reads_only_what_it_needs() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        // Open in a repo with a path-scoped entry: its files decide.
+        let scoped = rig.pr("org/repo", 1, "alice");
+        rig.edit(&scoped, |snap| snap.files = Some(vec!["ring/x.rs".into()]));
+        let elsewhere = rig.pr("org/other", 2, "alice");
+        let draft = rig.pr("org/other", 3, "alice");
+        rig.edit(&draft, |snap| snap.is_draft = true);
+        let merged = rig.pr("org/other", 4, "alice");
+        let closed = rig.pr("org/other", 5, "alice");
+        {
+            let mut found = rig.github().closed.borrow_mut();
+            found.insert(merged.clone(), true);
+            found.insert(closed.clone(), false);
+        }
+        let hidden = key("org/other", 6);
+        // Tracked and polled: the store answers.
+        let stored = rig.pr("org/other", 7, "alice");
+        let snap = rig.github().prs.borrow()[&stored].clone();
+        track(&mut rig, &snap, None);
+        // Tracked, but in a GitHub stack, whose members only GitHub lists.
+        let stacked = rig.pr("org/other", 8, "alice");
+        let place = |position| sanic_core::stack::StackPlace {
+            number: 3,
+            position,
+            size: 3,
+        };
+        rig.edit(&stacked, |snap| {
+            snap.stack = Some(GitHubStack {
+                place: place(2),
+                members: [(1, 9), (2, 8), (3, 10)]
+                    .map(|(position, number)| StackMember { position, number })
+                    .to_vec(),
+            });
+        });
+        let snap = rig.github().prs.borrow()[&stacked].clone();
+        track(&mut rig, &snap, None);
+
+        let pasted = [
+            scoped.clone(),
+            elsewhere.clone(),
+            draft.clone(),
+            merged.clone(),
+            closed.clone(),
+            hidden.clone(),
+            stored.clone(),
+            stacked.clone(),
+        ];
+        let preview = rig.rows(&pasted).await;
+        let skipped = row_outcome(&preview, &draft);
+        assert!(
+            matches!(&skipped, Outcome::Skipped(why) if why.contains("draft")),
+            "{skipped:?}"
+        );
+        let expected = [
+            (&scoped, Outcome::WillQueue { held: None }),
+            (&elsewhere, Outcome::WillQueue { held: None }),
+            (&merged, Outcome::Merged),
+            (&closed, Outcome::Closed),
+            (&hidden, Outcome::NotVisible),
+            (&stored, Outcome::WillQueue { held: None }),
+            (&stacked, Outcome::WillQueue { held: None }),
+        ];
+        for (key, outcome) in expected {
+            assert_eq!(row_outcome(&preview, key), outcome, "{}", key.url());
+        }
+        // The stack's other members are listed, from the brief.
+        let siblings: Vec<_> = preview
+            .siblings
+            .iter()
+            .map(|s| (s.key.number, s.position, s.of.number))
+            .collect();
+        assert_eq!(siblings, [(9, 1, 8), (10, 3, 8)]);
+        assert_eq!(
+            preview
+                .rows
+                .iter()
+                .find(|r| r.key == stacked)
+                .unwrap()
+                .stack,
+            Some(place(2))
+        );
+        // One batch of everything the store couldn't answer, and the files
+        // of the one open PR whose profile depends on them.
+        assert_eq!(
+            *rig.github().requests.borrow(),
+            [
+                Req::Briefs(vec![
+                    scoped.clone(),
+                    elsewhere,
+                    draft,
+                    merged,
+                    closed,
+                    hidden,
+                    stacked
+                ]),
+                Req::Files(scoped),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_rate_limited_in_the_second_batch_writes_nothing() {
+        let (rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let pasted: Vec<PrKey> = (1..=30).map(|n| rig.pr("org/other", n, "alice")).collect();
+        rig.github()
+            .brief_rate_limit
+            .set(Some((1, Duration::from_secs(90))));
+        let forwarded = std::cell::Cell::new(None);
+        let answer = rig
+            .preview_hitting(&pasted, None, |err| {
+                if let ApiError::RateLimited { retry_after } = err {
+                    forwarded.set(Some(*retry_after));
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(answer, Previewed::RateLimited(Duration::from_secs(90)));
+        assert_eq!(forwarded.get(), Some(Duration::from_secs(90)));
+        // Only the first 25 were read.
+        assert_eq!(
+            *rig.github().requests.borrow(),
+            [Req::Briefs(pasted[..25].to_vec())]
+        );
+        let store = rig.view();
+        assert_eq!(store.tracked_prs().unwrap(), 0);
+        assert!(store.labels(false).unwrap().is_empty());
+        for key in &pasted {
+            assert_eq!(store.closed_at(key).unwrap(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_while_paused_makes_no_request() {
+        let (rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let pasted: Vec<PrKey> = (1..=3).map(|n| rig.pr("org/other", n, "alice")).collect();
+        let hit = std::cell::Cell::new(false);
+        let answer = rig
+            .preview_hitting(&pasted, Some(Duration::from_secs(55)), |_| hit.set(true))
+            .await
+            .unwrap();
+        assert_eq!(answer, Previewed::RateLimited(Duration::from_secs(55)));
+        assert!(rig.github().requests.borrow().is_empty());
+        assert!(!hit.get());
+    }
+
+    #[tokio::test]
+    async fn a_rejected_token_in_a_preview_is_an_error_and_is_forwarded() {
+        let (rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let pasted = [key("org/other", 1)];
+        rig.github().brief_unauthorized.set(true);
+        let forwarded = std::cell::Cell::new(false);
+        let err = rig
+            .preview_hitting(&pasted, None, |err| {
+                forwarded.set(matches!(err, ApiError::Unauthorized));
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("rejected the token"), "{err}");
+        assert!(forwarded.get());
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_during_a_previews_file_fetch_answers_with_the_wait() {
+        let (rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let scoped = rig.pr("org/repo", 1, "alice");
+        rig.github()
+            .files_rate_limit
+            .set(Some(Duration::from_secs(40)));
+        let answer = rig
+            .preview_hitting(std::slice::from_ref(&scoped), None, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(answer, Previewed::RateLimited(Duration::from_secs(40)));
+    }
+
+    type Edit = Box<dyn Fn(&mut PrSnapshot)>;
+
+    /// Everything of a PR a preview decides on is in its brief.
+    #[test]
+    fn brief_facts_match_full_snapshot_facts() {
+        let (rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let backend = TeamRef::new("org", "backend");
+        let teams: HashSet<TeamRef> = [backend.clone()].into();
+        let comment = |id: &str| sanic_core::pr::Comment {
+            id: id.into(),
+            author: "bob".into(),
+            body: "hm".into(),
+            created_at: "2026-09-23T10:00:00Z".into(),
+            url: None,
+            by_bot: false,
+            reacted_at: None,
+            reactions: vec![],
+        };
+        let variants: Vec<(&str, Edit)> = vec![
+            ("plain", Box::new(|_| {})),
+            ("asked directly", Box::new(|s| s.review_requested = true)),
+            (
+                "asked as a team you're in",
+                Box::new(move |s| s.requested_teams = vec![TeamRef::new("org", "backend")]),
+            ),
+            (
+                "approved by you on the head",
+                Box::new(|s| s.reviews = vec![reviewed_by(ME, ReviewState::Approved, "h1")]),
+            ),
+            (
+                "approved by you before the head moved",
+                Box::new(|s| s.reviews = vec![reviewed_by(ME, ReviewState::Approved, "old")]),
+            ),
+            (
+                "commented by someone else on the head",
+                Box::new(|s| s.reviews = vec![reviewed_by("carol", ReviewState::Commented, "h1")]),
+            ),
+            (
+                "reviewed by a bot",
+                Box::new(|s| {
+                    let mut review = reviewed_by("ci", ReviewState::Approved, "h1");
+                    review.by_bot = true;
+                    s.reviews = vec![review];
+                }),
+            ),
+            ("a draft", Box::new(|s| s.is_draft = true)),
+            ("yours", Box::new(|s| s.author = ME.into())),
+            (
+                "stacked",
+                Box::new(|s| {
+                    s.stack = Some(GitHubStack {
+                        place: sanic_core::stack::StackPlace {
+                            number: 1,
+                            position: 2,
+                            size: 2,
+                        },
+                        members: vec![StackMember {
+                            position: 1,
+                            number: 1,
+                        }],
+                    });
+                }),
+            ),
+        ];
+        let env = rig.env();
+        for (n, (name, edit)) in (1..).zip(&variants) {
+            let key = rig.pr("org/other", n, "alice");
+            // A conversation and a request history, which a brief leaves out.
+            rig.edit(&key, |snap| {
+                edit(snap);
+                snap.threads[0].comments = vec![comment("c1")];
+            });
+            let mut full = rig.github().prs.borrow()[&key].clone();
+            let PrFetch::Open(mut brief) = rig.github().brief_of(&key) else {
+                panic!("{name}: not open");
+            };
+            assert!(brief.threads[0].comments.is_empty(), "{name}");
+            for snap in [&mut full, &mut *brief] {
+                crate::poll::fill_requests(rig.poller.config(), &teams, ME, snap);
+            }
+            let store = rig.poller.store();
+            let facts = |snap: &PrSnapshot| {
+                facts_from_snapshot(store, snap, None, Some("default"), ME, &env).unwrap()
+            };
+            assert_eq!(facts(&brief), facts(&full), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn add_of_8_untracked_merged_prs_is_one_request() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        let pasted = merged_prs(&rig, 8);
+        let done = done(rig.intake(&pasted, &["Done already"]).await);
+        assert_eq!(
+            *rig.github().requests.borrow(),
+            [Req::Briefs(pasted.clone())]
+        );
+        assert_eq!((done.added, done.queued), (8, 0));
+        assert!(
+            pasted
+                .iter()
+                .all(|key| outcome_of(&done, key) == Outcome::Merged)
+        );
+        assert_eq!(done.closed, done.labels);
+        let store = rig.view();
+        let labels = store.labels(true).unwrap();
+        assert_eq!((labels.len(), labels[0].members), (1, 8));
+        assert_eq!(labels[0].closed_why, Some(ClosedWhy::Done));
+        for key in &pasted {
+            assert_eq!(store.closed_as(key).unwrap(), Some(ClosedAs::Merged));
+            // Stored from the brief: shown, but no baseline for a reopening.
+            assert_eq!(
+                store.pr_summary(key).unwrap().unwrap().title,
+                format!("PR {}", key.number)
+            );
+            assert_eq!(store.known(key).unwrap(), None);
+            assert!(store.closed_at(key).unwrap().is_some());
+        }
+        assert_eq!(store.label_pinned_count().unwrap(), 0);
+        assert!(runs.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn add_fetches_only_open_prs_in_full() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let open: Vec<PrKey> = (1..=2).map(|n| rig.pr("org/other", n, "alice")).collect();
+        let merged: Vec<PrKey> = (3..=8)
+            .map(|n| {
+                let key = rig.pr("org/other", n, "alice");
+                rig.github().closed.borrow_mut().insert(key.clone(), true);
+                key
+            })
+            .collect();
+        // Merged first and last, so paste order isn't just open then closed.
+        let pasted: Vec<PrKey> = merged[..3]
+            .iter()
+            .chain(&open)
+            .chain(&merged[3..])
+            .cloned()
+            .collect();
+        let done = done(rig.intake(&pasted, &["Mixed"]).await);
+        assert_eq!(
+            *rig.github().requests.borrow(),
+            [
+                Req::Briefs(pasted.clone()),
+                Req::Pr(open[0].clone()),
+                Req::Pr(open[1].clone()),
+            ]
+        );
+        assert_eq!((done.added, done.queued), (8, 2));
+        let store = rig.view();
+        assert!(store.known(&open[0]).unwrap().is_some());
+        assert_eq!(store.known(&merged[0]).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn add_rate_limited_mid_batch_writes_no_labels() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        let pasted: Vec<PrKey> = (1..=30).map(|n| rig.pr("org/other", n, "alice")).collect();
+        rig.github()
+            .brief_rate_limit
+            .set(Some((1, Duration::from_secs(90))));
+        let refused = rig.intake(&pasted, &["Batch"]).await;
+        assert_eq!(refused, Intake::RateLimited(Duration::from_secs(90)));
+        // And again, in the first full fetch of an open PR.
+        rig.github().brief_rate_limit.set(None);
+        rig.github()
+            .pr_rate_limit
+            .set(Some((1, Duration::from_secs(45))));
+        let refused = rig.intake(&pasted[..3], &["Batch"]).await;
+        assert_eq!(refused, Intake::RateLimited(Duration::from_secs(45)));
+        let store = rig.view();
+        assert_eq!(store.tracked_prs().unwrap(), 0);
+        assert!(store.labels(false).unwrap().is_empty());
+        assert!(store.labels(true).unwrap().is_empty());
+        assert!(store.run_queue().unwrap().is_empty());
+        assert!(runs.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1633,7 +2286,11 @@ pub(crate) mod tests {
     async fn intake_refuses_with_the_wait_under_a_rate_limit() {
         let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
         let pasted: Vec<PrKey> = (1..=3).map(|n| rig.pr("org/other", n, "alice")).collect();
-        // The second fetch is rate limited.
+        // The preview's brief request is rate limited, and so is the
+        // second full fetch of an Add.
+        rig.github()
+            .brief_rate_limit
+            .set(Some((0, Duration::from_secs(90))));
         rig.github()
             .pr_rate_limit
             .set(Some((1, Duration::from_secs(90))));
@@ -1643,6 +2300,7 @@ pub(crate) mod tests {
             other @ Previewed::Rows(_) => panic!("{other:?}"),
         };
         assert_eq!(wait, Duration::from_secs(90));
+        rig.github().brief_rate_limit.set(None);
         let refused = rig.intake(&pasted, &["Batch"]).await;
         assert_eq!(refused, Intake::RateLimited(Duration::from_secs(90)));
         // Nothing was written, though the first PR was fetched.
@@ -1738,8 +2396,7 @@ pub(crate) mod tests {
             queue: rig.queue(),
         };
         let ask = IntakeAsk::Store { request, reply };
-        let env = rig.env();
-        let paused = serve(&mut rig.poller, ask, &env).await.unwrap();
+        let paused = serve(&mut rig.poller, ask).await.unwrap();
         assert_eq!(paused, None);
         let store = rig.view();
         assert_eq!(store.tracked_prs().unwrap(), 0);

@@ -527,6 +527,49 @@ impl Store {
         Ok(pinned)
     }
 
+    /// Adds a merged or closed PR to each of `labels` from its brief, as
+    /// [`Store::record_labelled`] does from a full snapshot, without the
+    /// conversation: a PR already tracked keeps what's stored (its body,
+    /// threads and comment baseline) and is only marked not open, how.
+    /// One not tracked is stored from `brief` and marked partial, so it has
+    /// no baseline for [`Store::known`] until a full write.
+    pub fn record_labelled_closed(
+        &mut self,
+        brief: &PrSnapshot,
+        how: ClosedAs,
+        me: &str,
+        profile: &str,
+        labels: &[LabelId],
+    ) -> Result<LabelPin> {
+        let key = &brief.key;
+        let tx = self.conn.transaction()?;
+        let tracked: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM prs WHERE repo = ?1 AND number = ?2)",
+            params![key.repo.to_string(), key.number],
+            |row| row.get(0),
+        )?;
+        if !tracked {
+            crate::write_snapshot(&tx, brief, me, profile)?;
+            crate::hold::skip_own(&tx, brief, me)?;
+            tx.execute(
+                "UPDATE prs SET partial = 1 WHERE repo = ?1 AND number = ?2",
+                params![key.repo.to_string(), key.number],
+            )?;
+        }
+        tx.execute(
+            "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL, closed_as = ?3
+             WHERE repo = ?1 AND number = ?2",
+            params![key.repo.to_string(), key.number, how.as_str()],
+        )?;
+        for label in labels {
+            insert_member(&tx, *label, key)?;
+        }
+        let pinned = pin(&tx, key, me)?;
+        tx.commit()
+            .wrap_err_with(|| format!("recording {} in its labels", key.url()))?;
+        Ok(pinned)
+    }
+
     /// Adds the tracked PR `key` to `label` as the last in paste order, and
     /// pins it if the label is open and it qualifies. `None` if the PR or the
     /// label doesn't exist.
@@ -1016,7 +1059,7 @@ mod tests {
     use sanic_core::{
         hold::{Finding, HeadCheck},
         manual::OtherAuthors,
-        pr::{Review, ReviewState},
+        pr::{Comment, Placement, Review, ReviewState, Thread},
         run::{
             Confidence, DraftComment, InlineComment, ReviewRequest, ReviewResult, ReviewTrigger,
             Severity, Side, Verdict,
@@ -1064,6 +1107,80 @@ mod tests {
             checks: None,
             in_progress: None,
         }
+    }
+
+    #[test]
+    fn partial_row_has_no_baseline_until_a_full_write() {
+        let mut store = Store::open_in_memory().unwrap();
+        let label = store
+            .create_or_reuse_label(&LabelName::parse("Done").unwrap(), None, ME)
+            .unwrap()
+            .0;
+        let mut brief = snap(1, "alice");
+        brief.reviews = vec![review("bob", ReviewState::Approved, "ok", "h1")];
+        store
+            .record_labelled_closed(&brief, ClosedAs::Merged, ME, "default", &[label])
+            .unwrap();
+        // Stored: its title, reviews and how it closed are there.
+        let summary = store.pr_summary(&key(1)).unwrap().unwrap();
+        assert_eq!(summary.title, "PR 1");
+        assert_eq!(summary.head_reviewers, ["bob"]);
+        assert_eq!(store.closed_as(&key(1)).unwrap(), Some(ClosedAs::Merged));
+        assert!(store.member_seq(label, &key(1)).unwrap().is_some());
+        assert!(!store.is_label_pinned(&key(1)).unwrap());
+        // But it's no baseline: reopened, it's first seen.
+        assert_eq!(store.known(&key(1)).unwrap(), None);
+
+        let mut full = snap(1, "alice");
+        full.review_requested = true;
+        store.record(&full, ME, "default", &[]).unwrap();
+        let known = store.known(&key(1)).unwrap().unwrap();
+        assert!(known.review_requested);
+    }
+
+    #[test]
+    fn record_labelled_closed_keeps_a_tracked_prs_threads() {
+        let mut store = Store::open_in_memory().unwrap();
+        let label = store
+            .create_or_reuse_label(&LabelName::parse("Done").unwrap(), None, ME)
+            .unwrap()
+            .0;
+        let mut full = snap(1, "alice");
+        full.body = "The long description.".into();
+        full.threads = vec![Thread {
+            id: "t1".into(),
+            path: Some("src/lib.rs".into()),
+            line: Some(3),
+            resolved: false,
+            diff_hunk: None,
+            place: Placement::default(),
+            comments: vec![Comment {
+                id: "c1".into(),
+                author: "bob".into(),
+                body: "why?".into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                url: None,
+                by_bot: false,
+                reacted_at: None,
+                reactions: vec![],
+            }],
+        }];
+        store.record(&full, ME, "default", &[]).unwrap();
+
+        let mut brief = snap(1, "alice");
+        brief.title = "A newer title".into();
+        store
+            .record_labelled_closed(&brief, ClosedAs::Closed, ME, "default", &[label])
+            .unwrap();
+
+        assert_eq!(store.closed_as(&key(1)).unwrap(), Some(ClosedAs::Closed));
+        assert!(store.member_seq(label, &key(1)).unwrap().is_some());
+        // What's stored is what the full snapshot wrote, baseline included.
+        let threads = store.threads(&key(1)).unwrap();
+        assert_eq!(threads.iter().map(|t| t.comments.len()).sum::<usize>(), 1);
+        let known = store.known(&key(1)).unwrap().unwrap();
+        assert!(known.comment_ids.contains("c1"));
+        assert_eq!(store.pr_summary(&key(1)).unwrap().unwrap().title, "PR 1");
     }
 
     fn review(author: &str, state: ReviewState, body: &str, commit: &str) -> Review {

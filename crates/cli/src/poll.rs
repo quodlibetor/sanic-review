@@ -16,7 +16,7 @@ use sanic_core::{
     pr::{ClosedAs, PrKey, PrSnapshot},
     trigger::{Trigger, detect},
 };
-use sanic_github::{ApiError, Client, NotificationPoll, PrFetch};
+use sanic_github::{ApiError, Client, MAX_BRIEFS, NotificationPoll, PrFetch};
 use sanic_store::{List, Pinned, Store};
 
 const LAST_MODIFIED_KEY: &str = "notifications.last_modified";
@@ -88,6 +88,15 @@ pub trait GithubApi {
         me: &str,
         with_files: bool,
     ) -> impl Future<Output = Result<PrFetch, ApiError>>;
+    /// Each of `keys`' briefs (at most [`MAX_BRIEFS`]) in one request, in
+    /// order: how it stands, without files, comments or reactions.
+    fn pr_briefs(
+        &self,
+        keys: &[PrKey],
+        me: &str,
+    ) -> impl Future<Output = Result<Vec<PrFetch>, ApiError>>;
+    /// The paths `key` changes.
+    fn pr_files(&self, key: &PrKey) -> impl Future<Output = Result<Vec<String>, ApiError>>;
 }
 
 impl GithubApi for Client {
@@ -124,6 +133,18 @@ impl GithubApi for Client {
         with_files: bool,
     ) -> impl Future<Output = Result<PrFetch, ApiError>> {
         Client::pull_request(self, key, me, with_files)
+    }
+
+    fn pr_briefs(
+        &self,
+        keys: &[PrKey],
+        me: &str,
+    ) -> impl Future<Output = Result<Vec<PrFetch>, ApiError>> {
+        Client::pr_briefs(self, keys, me)
+    }
+
+    fn pr_files(&self, key: &PrKey) -> impl Future<Output = Result<Vec<String>, ApiError>> {
+        Client::pr_files(self, key)
     }
 }
 
@@ -236,10 +257,65 @@ pub(crate) enum Peeked {
     Gone,
 }
 
+/// Adds what `config` says to `snapshot`: whether a team's request is
+/// yours, as a member of one of `teams`, and when you were asked.
+pub(crate) fn fill_requests(
+    config: &Config,
+    teams: &HashSet<TeamRef>,
+    me: &str,
+    snapshot: &mut PrSnapshot,
+) {
+    let filter = &config.review_requests.teams;
+    snapshot.review_requested |= snapshot
+        .requested_teams
+        .iter()
+        .any(|t| teams.contains(t) && filter.allows(t));
+    snapshot.asked_at = snapshot.asked_at(me, |t| teams.contains(t) && filter.allows(t));
+}
+
+/// The profile covering `snapshot`: for a merged or closed PR (`closed`),
+/// whose files aren't known, by its repo alone.
+pub(crate) fn profile_for(config: &Config, snapshot: &PrSnapshot, closed: bool) -> Option<String> {
+    let matched = if closed {
+        config.match_repo(&snapshot.key.repo)
+    } else {
+        let files = snapshot.files.as_deref().unwrap_or_default();
+        config.match_pr(&snapshot.key.repo, files)
+    };
+    matched.map(|m| m.profile.name.clone())
+}
+
+/// `keys`' briefs from `github`, [`MAX_BRIEFS`] to a request, in order.
+pub(crate) async fn read_briefs<G: GithubApi>(
+    github: &G,
+    keys: &[PrKey],
+    me: &str,
+) -> Result<Vec<PrFetch>, ApiError> {
+    let mut briefs = Vec::with_capacity(keys.len());
+    for chunk in keys.chunks(MAX_BRIEFS) {
+        briefs.extend(github.pr_briefs(chunk, me).await?);
+    }
+    Ok(briefs)
+}
+
+/// Where the recency window starts as of `clock`, for `store` and
+/// `config`: the window picked on the dashboard, else the config's.
+pub(crate) fn window_start_in(
+    store: &Store,
+    config: &Config,
+    clock: &dyn Clock,
+) -> color_eyre::eyre::Result<Option<String>> {
+    let days = match store.window_choice()? {
+        Some(choice) => choice.days(),
+        None => config.poll.updated_within_days,
+    };
+    Ok(window_start(clock.now(), days))
+}
+
 pub struct Poller<G> {
     github: G,
     store: Store,
-    config: Config,
+    config: Arc<Config>,
     me: String,
     /// Your teams, refreshed on each reconcile. A team review request counts
     /// as yours only if you're in the team and the config's filter allows it.
@@ -254,11 +330,11 @@ pub struct Poller<G> {
 }
 
 impl<G: GithubApi> Poller<G> {
-    pub fn new(github: G, store: Store, config: Config, me: String) -> Self {
+    pub fn new(github: G, store: Store, config: impl Into<Arc<Config>>, me: String) -> Self {
         Self {
             github,
             store,
-            config,
+            config: config.into(),
             me,
             teams: HashSet::new(),
             members: Arc::default(),
@@ -310,8 +386,18 @@ impl<G: GithubApi> Poller<G> {
         &self.config
     }
 
-    pub fn set_config(&mut self, config: Config) {
-        self.config = config;
+    /// The config, shared with whatever reads it off the poller.
+    pub fn config_arc(&self) -> Arc<Config> {
+        Arc::clone(&self.config)
+    }
+
+    /// Your teams as last listed.
+    pub(crate) fn teams(&self) -> &HashSet<TeamRef> {
+        &self.teams
+    }
+
+    pub fn set_config(&mut self, config: impl Into<Arc<Config>>) {
+        self.config = config.into();
     }
 
     /// Fetches the members of the teams `auto_review_authors` names, while
@@ -517,13 +603,20 @@ impl<G: GithubApi> Poller<G> {
             closed_as = how.as_str(),
             "not open or not visible; skipping"
         );
-        self.store.mark_closed(key, how, &self.me)?;
-        self.store
-            .remember_closed(key, &rfc3339(self.clock.now()))?;
+        self.note_closed(key, how)?;
         Ok(match closed {
             Some(snapshot) => Peeked::Closed { how, snapshot },
             None => Peeked::Gone,
         })
+    }
+
+    /// Records that `key` was found not open or not visible, `how`, as
+    /// [`Poller::peek`] does.
+    pub(crate) fn note_closed(&mut self, key: &PrKey, how: ClosedAs) -> Result<(), ApiError> {
+        self.store.mark_closed(key, how, &self.me)?;
+        self.store
+            .remember_closed(key, &rfc3339(self.clock.now()))?;
+        Ok(())
     }
 
     /// The profile that covers `peeked`, with an open PR's team requests
@@ -533,29 +626,23 @@ impl<G: GithubApi> Poller<G> {
         match peeked {
             Peeked::Open(snapshot) => {
                 self.fill_requests(snapshot);
-                let files = snapshot.files.as_deref().unwrap_or_default();
-                self.config
-                    .match_pr(&snapshot.key.repo, files)
-                    .map(|m| m.profile.name.clone())
+                profile_for(&self.config, snapshot, false)
             }
-            Peeked::Closed { snapshot, .. } => self
-                .config
-                .match_repo(&snapshot.key.repo)
-                .map(|m| m.profile.name.clone()),
+            Peeked::Closed { snapshot, .. } => profile_for(&self.config, snapshot, true),
             Peeked::Gone => None,
         }
+    }
+
+    /// The briefs of `keys`, at most [`MAX_BRIEFS`] a request, in order.
+    /// Writes nothing.
+    pub(crate) async fn briefs(&self, keys: &[PrKey]) -> Result<Vec<PrFetch>, ApiError> {
+        read_briefs(&self.github, keys, &self.me).await
     }
 
     /// Adds what the config says to `snapshot`: whether a team's request
     /// is yours, and when you were asked.
     fn fill_requests(&self, snapshot: &mut PrSnapshot) {
-        let filter = &self.config.review_requests.teams;
-        snapshot.review_requested |= snapshot
-            .requested_teams
-            .iter()
-            .any(|t| self.teams.contains(t) && filter.allows(t));
-        snapshot.asked_at =
-            snapshot.asked_at(&self.me, |t| self.teams.contains(t) && filter.allows(t));
+        fill_requests(&self.config, &self.teams, &self.me, snapshot);
     }
 
     /// Fetches `key`, detects triggers against the stored baseline, and
@@ -648,8 +735,29 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// A request a [`FakeGithub`] was sent, in the order sent.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) enum Req {
+        /// One request for these PRs' briefs.
+        Briefs(Vec<PrKey>),
+        Files(PrKey),
+        /// A full fetch of the PR.
+        Pr(PrKey),
+        Search,
+        Count,
+    }
+
     #[derive(Default)]
     pub(crate) struct FakeGithub {
+        /// Every request, in order.
+        pub(crate) requests: RefCell<Vec<Req>>,
+        /// A brief request is rate limited for this long once this many
+        /// (`.0`) have been made.
+        pub(crate) brief_rate_limit: Cell<Option<(usize, Duration)>>,
+        /// `pr_files` is rate limited for this long.
+        pub(crate) files_rate_limit: Cell<Option<Duration>>,
+        /// A brief request is answered as a rejected token.
+        pub(crate) brief_unauthorized: Cell<bool>,
         /// By the exact qualifiers searched for.
         searches: HashMap<String, Vec<PrKey>>,
         /// Counts, by the exact qualifiers counted.
@@ -703,11 +811,13 @@ pub(crate) mod tests {
                 return Err(ApiError::RateLimited { retry_after });
             }
             self.searched.borrow_mut().push(qualifiers.to_owned());
+            self.requests.borrow_mut().push(Req::Search);
             Ok(self.searches.get(qualifiers).cloned().unwrap_or_default())
         }
 
         async fn count_prs(&self, qualifiers: &str) -> Result<u32, ApiError> {
             self.searched.borrow_mut().push(qualifiers.to_owned());
+            self.requests.borrow_mut().push(Req::Count);
             Ok(self.counts.get(qualifiers).copied().unwrap_or_default())
         }
 
@@ -731,6 +841,7 @@ pub(crate) mod tests {
                 return Err(ApiError::RateLimited { retry_after });
             }
             self.fetched.borrow_mut().push(key.clone());
+            self.requests.borrow_mut().push(Req::Pr(key.clone()));
             self.fetched_at
                 .borrow_mut()
                 .push(tokio::time::Instant::now());
@@ -749,6 +860,65 @@ pub(crate) mod tests {
                 }
                 PrFetch::Open(Box::new(s))
             }))
+        }
+
+        async fn pr_briefs(&self, keys: &[PrKey], _me: &str) -> Result<Vec<PrFetch>, ApiError> {
+            if keys.len() > MAX_BRIEFS {
+                return Err(eyre!("{} briefs in one request", keys.len()).into());
+            }
+            if self.brief_unauthorized.get() {
+                return Err(ApiError::Unauthorized);
+            }
+            let asked = self
+                .requests
+                .borrow()
+                .iter()
+                .filter(|r| matches!(r, Req::Briefs(_)))
+                .count();
+            if let Some((after, retry_after)) = self.brief_rate_limit.get()
+                && asked >= after
+            {
+                return Err(ApiError::RateLimited { retry_after });
+            }
+            self.requests.borrow_mut().push(Req::Briefs(keys.to_vec()));
+            Ok(keys.iter().map(|key| self.brief_of(key)).collect())
+        }
+
+        async fn pr_files(&self, key: &PrKey) -> Result<Vec<String>, ApiError> {
+            if let Some(retry_after) = self.files_rate_limit.get() {
+                return Err(ApiError::RateLimited { retry_after });
+            }
+            self.requests.borrow_mut().push(Req::Files(key.clone()));
+            Ok(self
+                .prs
+                .borrow()
+                .get(key)
+                .and_then(|s| s.files.clone())
+                .unwrap_or_default())
+        }
+    }
+
+    impl FakeGithub {
+        /// `key` as a brief has it: without files or any conversation.
+        pub(crate) fn brief_of(&self, key: &PrKey) -> PrFetch {
+            let found = self.prs.borrow().get(key).cloned().map(|mut s| {
+                s.files = None;
+                s.request_events.clear();
+                s.in_progress = None;
+                for thread in &mut s.threads {
+                    thread.comments.clear();
+                }
+                s
+            });
+            if let Some(merged) = self.closed.borrow().get(key).copied() {
+                let mut snapshot = found.unwrap_or_else(|| snapshot(key, "alice", &[]));
+                snapshot.files = None;
+                return PrFetch::Closed {
+                    merged,
+                    snapshot: Box::new(snapshot),
+                };
+            }
+            found.map_or(PrFetch::NotVisible, |s| PrFetch::Open(Box::new(s)))
         }
     }
 
@@ -999,8 +1169,7 @@ pub(crate) mod tests {
         assert!(poller.refresh(&old).await.unwrap().is_some());
 
         // Without a window, any age counts.
-        let mut config = config_with("[poll]\nupdated_within_days = 0");
-        std::mem::swap(&mut config, &mut poller.config);
+        poller.set_config(config_with("[poll]\nupdated_within_days = 0"));
         assert_eq!(poller.window_start().unwrap(), None);
     }
 

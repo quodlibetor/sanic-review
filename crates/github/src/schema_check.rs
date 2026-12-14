@@ -7,7 +7,7 @@ use std::path::Path;
 
 use apollo_compiler::{ExecutableDocument, Schema, validation::Valid};
 
-use crate::graphql::QUERIES;
+use crate::graphql::{MAX_BRIEFS, QUERIES, brief_batch_query};
 
 fn schema() -> Valid<Schema> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/github.graphql");
@@ -24,6 +24,20 @@ fn every_query_matches_githubs_schema() {
     for (name, query) in QUERIES {
         if let Err(errors) = ExecutableDocument::parse_and_validate(&schema, *query, *name) {
             panic!("{name} doesn't match GitHub's schema:\n{}", errors.errors);
+        }
+    }
+}
+
+#[test]
+fn the_brief_batches_match_githubs_schema() {
+    let schema = schema();
+    for count in [1, 2, MAX_BRIEFS] {
+        let query = brief_batch_query(count);
+        if let Err(errors) = ExecutableDocument::parse_and_validate(&schema, query, "brief batch") {
+            panic!(
+                "a batch of {count} briefs doesn't match GitHub's schema:\n{}",
+                errors.errors
+            );
         }
     }
 }

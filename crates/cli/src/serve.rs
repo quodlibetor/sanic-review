@@ -32,7 +32,7 @@ use sanic_core::{
     hold::HeadCheck,
     label::LabelName,
     manual::{ManualReviews, TeamMembers},
-    pr::{PrKey, is_login},
+    pr::{PrKey, TeamRef, is_login},
     run::{QueuedRun, ReviewRequest, ReviewTrigger},
     skip::SkipRules,
     trigger::Trigger,
@@ -40,9 +40,11 @@ use sanic_core::{
 use sanic_github::{ApiError, Client, Token};
 use sanic_runner::{mirror::Mirrors, review::RunSettings, vcs::VcsResolver};
 use sanic_store::{Cancelled, Direction, Moved, Refusal, Regeneration, Store};
-use sanic_web::{Dashboard, Intake, IntakeRefusal, MAX_INTAKE_PRS, Previewed, Tracked};
+use sanic_web::{
+    Dashboard, INTAKE_LIMIT, Intake, IntakeRefusal, MAX_INTAKE_PRS, Previewed, Tracked,
+};
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{Semaphore, mpsc, oneshot, watch},
     time::{Instant, sleep_until},
 };
 use tracing::{Instrument, debug, info, info_span, warn};
@@ -201,14 +203,20 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let (refreshes, mut refreshes_rx) = mpsc::unbounded_channel();
     let (tracks, mut tracks_rx) = mpsc::unbounded_channel();
     let (intakes, mut intakes_rx) = mpsc::unbounded_channel();
+    // What a preview hits that the poller must hear of.
+    let (limits, mut limits_rx) = mpsc::unbounded_channel();
     let chatting = Arc::new(AtomicBool::new(false));
     let (due_tx, due) = watch::channel(DueTimes::new());
+    let config = Arc::new(config);
     let live = Arc::new(Live::new(&config, store.window_choice()?));
     let control = DashboardControl {
         requests: requests.clone(),
         refreshes,
         tracks,
         intakes,
+        github: github.clone(),
+        previews: Semaphore::new(1),
+        limits,
         runs: runs.clone(),
         skips: live.skips.subscribe(),
         manual: live.manual_reviews.subscribe(),
@@ -285,6 +293,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
                 refreshes: &mut refreshes_rx,
                 tracks: &mut tracks_rx,
                 intakes: &mut intakes_rx,
+                previews: &mut limits_rx,
             }, &worker, &live,
         ) => result,
         () = check_heads(checks_rx, Arc::clone(&worker), Arc::clone(&run_store), runs.clone()) => {
@@ -383,11 +392,15 @@ struct Live {
     /// Until when a rate limit pauses polling, so the config editor's
     /// counts, sharing the token, wait too.
     paused: watch::Sender<Option<Instant>>,
+    /// The config as last loaded, for what reads GitHub off the poller.
+    config: watch::Sender<Arc<Config>>,
+    /// Your teams as the last reconcile listed them, for the same.
+    teams: watch::Sender<Arc<HashSet<TeamRef>>>,
 }
 
 impl Live {
     /// With the window picked on the dashboard, if one is.
-    fn new(config: &Config, choice: Option<WindowChoice>) -> Self {
+    fn new(config: &Arc<Config>, choice: Option<WindowChoice>) -> Self {
         let recency = RecencyWindow {
             configured: config.poll.updated_within_days,
             choice,
@@ -402,7 +415,40 @@ impl Live {
             recency: watch::Sender::new(recency),
             progress: watch::Sender::new(None),
             paused: watch::Sender::new(None),
+            config: watch::Sender::new(Arc::clone(config)),
+            teams: watch::Sender::new(Arc::default()),
         }
+    }
+
+    /// Takes your teams as last listed. Only a change is sent.
+    fn set_teams(&self, teams: &HashSet<TeamRef>) {
+        self.teams.send_if_modified(|was| {
+            let changed = **was != *teams;
+            if changed {
+                *was = Arc::new(teams.clone());
+            }
+            changed
+        });
+    }
+
+    /// How long a rate limit still pauses polling, if one does.
+    fn pause_left(&self) -> Option<Duration> {
+        let until = (*self.paused.borrow())?;
+        until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+    }
+
+    /// Makes the pause last at least `wait` more, never shorter.
+    fn raise_pause(&self, wait: Duration) {
+        let resume = Instant::now() + wait;
+        self.paused.send_if_modified(|until| {
+            let later = until.is_none_or(|until| until < resume);
+            if later {
+                *until = Some(resume);
+            }
+            later
+        });
     }
 
     fn publish(&self, config: &Config) {
@@ -492,8 +538,14 @@ struct DashboardControl {
     /// PRs to fetch and pin now, for the poller, each with where to say
     /// what came of it.
     tracks: mpsc::UnboundedSender<Track>,
-    /// Pasted batches to preview or store, for the poller.
+    /// Pasted batches to store, for the poller.
     intakes: mpsc::UnboundedSender<IntakeAsk>,
+    /// A preview reads GitHub in the dashboard's request, with this.
+    github: Client,
+    /// One preview at a time, so tabs can't multiply GitHub traffic.
+    previews: Semaphore,
+    /// Rate limits and a rejected token a preview hit, for the poller.
+    limits: mpsc::UnboundedSender<ApiError>,
     /// Where intake's queued reviews go, to be held or started.
     runs: mpsc::UnboundedSender<QueuedRun>,
     /// The skip rules and manual reviews as the config last loaded, which
@@ -599,10 +651,6 @@ impl sanic_web::Control for DashboardControl {
 /// How long adding a PR by URL waits for its fetch and head check.
 const TRACK_LIMIT: Duration = Duration::from_secs(90);
 
-/// How long a pasted batch waits for its fetches: there can be up to
-/// [`MAX_INTAKE_PRS`], one at a time.
-const INTAKE_LIMIT: Duration = Duration::from_secs(180);
-
 impl DashboardControl {
     /// Has the poller fetch and pin `key`, then checks its head for
     /// `.claude` changes, so the card that follows knows what it holds
@@ -671,8 +719,52 @@ impl DashboardControl {
         if keys.len() > MAX_INTAKE_PRS {
             return Err(eyre!("{}", IntakeRefusal::TooManyPrs));
         }
-        self.ask_intake(|reply| IntakeAsk::Preview { keys, reply })
+        // Waits its turn inside the request's future, so a request that's
+        // dropped leaves the line and stops reading.
+        let _turn = self
+            .previews
+            .acquire()
             .await
+            .map_err(|_| eyre!("serve is stopping"))?;
+        let config = Arc::clone(&self.live.config.borrow());
+        let teams = Arc::clone(&self.live.teams.borrow());
+        let env = intake::Env {
+            rules: self.skips.borrow().clone(),
+            manual: self.manual.borrow().clone(),
+        };
+        let reader = intake::Reader {
+            github: &self.github,
+            store: &self.store,
+            config: &config,
+            teams: &teams,
+            clock: &SystemClock,
+            me: self.worker.me(),
+            env: &env,
+        };
+        let preview = intake::preview(&reader, &keys, self.live.pause_left(), |err| {
+            self.tell_poller(err);
+        });
+        tokio::time::timeout(INTAKE_LIMIT, preview)
+            .await
+            .map_err(|_| eyre!("GitHub didn't answer within {}s", INTAKE_LIMIT.as_secs()))?
+    }
+
+    /// Tells the poller what stopped a preview, which it must act on as if
+    /// it had hit it: a rate limit pauses polling, a rejected token ends
+    /// `serve`. The pause also holds the next preview at once.
+    fn tell_poller(&self, err: &ApiError) {
+        let told = match err {
+            ApiError::RateLimited { retry_after } => {
+                self.live.raise_pause(*retry_after);
+                ApiError::RateLimited {
+                    retry_after: *retry_after,
+                }
+            }
+            ApiError::Unauthorized => ApiError::Unauthorized,
+            ApiError::Other(_) => return,
+        };
+        // Only fails once `serve` is stopping.
+        let _ = self.limits.send(told);
     }
 
     /// Has the poller fetch and store the batch and queue a review of each
@@ -1317,8 +1409,10 @@ struct Asks<'a> {
     refreshes: &'a mut mpsc::UnboundedReceiver<PrKey>,
     /// PRs to add by URL.
     tracks: &'a mut mpsc::UnboundedReceiver<Track>,
-    /// Batches of pasted PRs to preview or store.
+    /// Batches of pasted PRs to store.
     intakes: &'a mut mpsc::UnboundedReceiver<IntakeAsk>,
+    /// Rate limits and a rejected token the dashboard's previews hit.
+    previews: &'a mut mpsc::UnboundedReceiver<ApiError>,
 }
 
 #[allow(
@@ -1387,6 +1481,13 @@ async fn poll_forever<G: GithubApi>(
                 }
                 continue;
             }
+            Some(err) = asks.previews.recv() => {
+                // The dashboard's preview hit it, and has paused itself.
+                if let Some(wait) = handle(err)? {
+                    pause(wait, &mut paused_until, [&mut next_reconcile, &mut next_notifications], live);
+                }
+                continue;
+            }
             Some(ask) = asks.intakes.recv() => {
                 // As a track: answered now, with the wait while paused.
                 let now = Instant::now();
@@ -1394,7 +1495,7 @@ async fn poll_forever<G: GithubApi>(
                     ask.paused(paused_until - now);
                     None
                 } else {
-                    serve_intake(poller, ask, live).await?
+                    serve_intake(poller, ask).await?
                 };
                 if let Some(wait) = wait {
                     pause(wait, &mut paused_until, [&mut next_reconcile, &mut next_notifications], live);
@@ -1409,7 +1510,9 @@ async fn poll_forever<G: GithubApi>(
 
         if now >= next_reconcile {
             next_reconcile = now + reconcile_every;
-            match poller.reconcile().instrument(info_span!("reconcile")).await {
+            let reconciled = poller.reconcile().instrument(info_span!("reconcile")).await;
+            live.set_teams(poller.teams());
+            match reconciled {
                 Ok(found) => {
                     let members = poller.members();
                     if live.manual_reviews.borrow().members != members {
@@ -1490,7 +1593,8 @@ async fn poll_forever<G: GithubApi>(
 
 /// Pauses polling for `wait`: none of `next` is due before it's over.
 fn pause(wait: Duration, paused_until: &mut Instant, next: [&mut Instant; 2], live: &Live) {
-    let resume = Instant::now() + wait;
+    // A rate limit a preview hit can land in a pause already running.
+    let resume = (Instant::now() + wait).max(*paused_until);
     *paused_until = resume;
     live.paused.send_replace(Some(resume));
     for next in next {
@@ -1539,18 +1643,13 @@ async fn serve_track<G: GithubApi>(
     }
 }
 
-/// Serves a pasted batch under the rules the config last loaded. Returns
-/// how long a rate limit pauses polling for, if one hit.
+/// Serves a pasted batch. Returns how long a rate limit pauses polling
+/// for, if one hit.
 async fn serve_intake<G: GithubApi>(
     poller: &mut Poller<G>,
     ask: IntakeAsk,
-    live: &Live,
 ) -> Result<Option<Duration>> {
-    let env = intake::Env {
-        rules: live.skips.borrow().clone(),
-        manual: live.manual_reviews.borrow().clone(),
-    };
-    intake::serve(poller, ask, &env)
+    intake::serve(poller, ask)
         .instrument(info_span!("intake"))
         .await
 }
@@ -1572,6 +1671,15 @@ async fn refresh_queued<G: GithubApi>(
     let mut backoff = None;
     let mut progress = ProgressLog::new(Instant::now());
     while backoff.is_none() {
+        // What a preview hit stops the batch, as if the poller had.
+        while backoff.is_none()
+            && let Ok(err) = asked.previews.try_recv()
+        {
+            backoff = handle(err)?;
+        }
+        if backoff.is_some() {
+            break;
+        }
         while let Ok(track) = asked.tracks.try_recv() {
             backoff = serve_track(poller, track).await?;
             if backoff.is_some() {
@@ -1581,7 +1689,7 @@ async fn refresh_queued<G: GithubApi>(
         while backoff.is_none()
             && let Ok(ask) = asked.intakes.try_recv()
         {
-            backoff = serve_intake(poller, ask, live).await?;
+            backoff = serve_intake(poller, ask).await?;
         }
         if backoff.is_some() {
             break;
@@ -1696,10 +1804,12 @@ fn reload<G: GithubApi>(poller: &mut Poller<G>, path: &Path, worker: &Worker, li
                 warn!("`github.api_url` changed; restart to use it");
             }
             let was = live.skips.borrow().clone();
+            let config = Arc::new(config);
             // The worker first: a review manual reviews held, and
             // turning them off releases, asks it whether they still hold.
             worker.configure(&config);
             live.publish(&config);
+            live.config.send_replace(Arc::clone(&config));
             // After publishing, so a review queued under the old rules is caught.
             worker.supersede_newly_unlisted(&was, &config.skip_rules());
             poller.set_config(config);
@@ -1787,6 +1897,39 @@ mod tests {
     use sanic_core::hold::Finding;
 
     use super::*;
+
+    /// A client for a dashboard whose previews never read GitHub here.
+    fn idle_github() -> Client {
+        Client::new("http://127.0.0.1:9", Token::new("t".into())).unwrap()
+    }
+
+    /// A control whose every channel goes nowhere, over `store` and
+    /// `config`, which `limits` hears a preview's rate limits on.
+    fn idle_control(
+        dir: &Path,
+        store: &Arc<Mutex<Store>>,
+        config: &Arc<Config>,
+        limits: mpsc::UnboundedSender<ApiError>,
+    ) -> DashboardControl {
+        DashboardControl {
+            requests: mpsc::unbounded_channel().0,
+            refreshes: mpsc::unbounded_channel().0,
+            tracks: mpsc::unbounded_channel().0,
+            intakes: mpsc::unbounded_channel().0,
+            github: idle_github(),
+            previews: Semaphore::new(1),
+            limits,
+            runs: mpsc::unbounded_channel().0,
+            skips: watch::channel(SkipRules::default()).1,
+            manual: watch::channel(ManualReviews::default()).1,
+            store: Arc::clone(store),
+            started: mpsc::unbounded_channel().0,
+            data_dir: dir.to_owned(),
+            config_path: dir.join("config.toml"),
+            worker: Arc::new(Worker::new(dir, Arc::clone(store), config, "me")),
+            live: Arc::new(Live::new(config, None)),
+        }
+    }
 
     /// Enough config for a [`Worker`] that never runs anything here.
     fn test_config() -> Config {
@@ -2484,11 +2627,12 @@ mod tests {
             let mut watcher = ConfigWatcher::new(&config_path).unwrap();
             let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
             let worker = Worker::new(dir.path(), store, poller.config(), "me");
-            let live = Live::new(poller.config(), None);
+            let live = Live::new(&poller.config_arc(), None);
             let (updates, _updates) = mpsc::unbounded_channel();
             let (refreshes, mut asked) = mpsc::unbounded_channel();
             let (_tracks, mut tracked) = mpsc::unbounded_channel();
             let (_intakes, mut intakes) = mpsc::unbounded_channel();
+            let (_limits, mut limits) = mpsc::unbounded_channel();
             let start = Instant::now();
             let polling = tokio::time::timeout(
                 Duration::from_secs(90),
@@ -2501,6 +2645,7 @@ mod tests {
                         refreshes: &mut asked,
                         tracks: &mut tracked,
                         intakes: &mut intakes,
+                        previews: &mut limits,
                     },
                     &worker,
                     &live,
@@ -2537,7 +2682,7 @@ mod tests {
             let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
             Self {
                 worker: Worker::new(dir.path(), store, poller.config(), "me"),
-                live: Live::new(poller.config(), None),
+                live: Live::new(&poller.config_arc(), None),
                 dir,
                 watcher,
             }
@@ -2563,6 +2708,7 @@ mod tests {
         let (_refreshes, mut asked) = mpsc::unbounded_channel();
         let (tracks, mut tracked) = mpsc::unbounded_channel();
         let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
         let config_path = polling.dir.path().join("config.toml");
         let (reply, answer) = oneshot::channel();
         let polling_forever = tokio::time::timeout(
@@ -2576,6 +2722,7 @@ mod tests {
                     refreshes: &mut asked,
                     tracks: &mut tracked,
                     intakes: &mut intakes,
+                    previews: &mut limits,
                 },
                 &polling.worker,
                 &polling.live,
@@ -2614,6 +2761,7 @@ mod tests {
         let (_refreshes, mut asked) = mpsc::unbounded_channel();
         let (tracks, mut tracked) = mpsc::unbounded_channel();
         let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
         let config_path = polling.dir.path().join("config.toml");
         let (reply, answer) = oneshot::channel();
         let start = Instant::now();
@@ -2628,6 +2776,7 @@ mod tests {
                     refreshes: &mut asked,
                     tracks: &mut tracked,
                     intakes: &mut intakes,
+                    previews: &mut limits,
                 },
                 &polling.worker,
                 &polling.live,
@@ -2670,6 +2819,7 @@ mod tests {
         let (_refreshes, mut asked) = mpsc::unbounded_channel();
         let (_tracks, mut tracked) = mpsc::unbounded_channel();
         let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
         let config_path = polling.dir.path().join("config.toml");
         let stopped = tokio::time::timeout(
             Duration::from_secs(5),
@@ -2682,6 +2832,7 @@ mod tests {
                     refreshes: &mut asked,
                     tracks: &mut tracked,
                     intakes: &mut intakes,
+                    previews: &mut limits,
                 },
                 &polling.worker,
                 &polling.live,
@@ -2751,8 +2902,9 @@ mod tests {
         refreshes.send(asked_for.clone()).unwrap();
         let (_tracks, mut tracked) = mpsc::unbounded_channel();
         let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
         let (updates, _updates) = mpsc::unbounded_channel();
-        let live = Live::new(poller.config(), None);
+        let live = Live::new(&poller.config_arc(), None);
         refresh_queued(
             &mut poller,
             &mut pending,
@@ -2760,6 +2912,7 @@ mod tests {
                 refreshes: &mut asked,
                 tracks: &mut tracked,
                 intakes: &mut intakes,
+                previews: &mut limits,
             },
             &mut HashSet::new(),
             &updates,
@@ -2789,11 +2942,12 @@ mod tests {
         }
         let mut poller = poller(github);
         let (updates, _updates) = mpsc::unbounded_channel();
-        let live = Live::new(poller.config(), None);
+        let live = Live::new(&poller.config_arc(), None);
         let refresh = async |poller: &mut Poller<_>| {
             let mut pending = RefreshQueue::default();
             pending.extend(prs.clone(), Priority::Involved);
-            let (mut asked, mut tracked, mut intakes) = (
+            let (mut asked, mut tracked, mut intakes, mut limits) = (
+                mpsc::unbounded_channel().1,
                 mpsc::unbounded_channel().1,
                 mpsc::unbounded_channel().1,
                 mpsc::unbounded_channel().1,
@@ -2805,6 +2959,7 @@ mod tests {
                     refreshes: &mut asked,
                     tracks: &mut tracked,
                     intakes: &mut intakes,
+                    previews: &mut limits,
                 },
                 &mut HashSet::new(),
                 &updates,
@@ -2855,23 +3010,9 @@ mod tests {
         let config_path = dir.path().join("config.toml");
         let text = "# Mine.\n[profile.default] # the org\nrepos = [{ github = \"org\" }]\n";
         std::fs::write(&config_path, text).unwrap();
-        let config = Config::parse(text, dir.path(), &VcsResolver).unwrap();
+        let config = Arc::new(Config::parse(text, dir.path(), &VcsResolver).unwrap());
         let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
-        let control = DashboardControl {
-            requests: mpsc::unbounded_channel().0,
-            refreshes: mpsc::unbounded_channel().0,
-            tracks: mpsc::unbounded_channel().0,
-            intakes: mpsc::unbounded_channel().0,
-            runs: mpsc::unbounded_channel().0,
-            skips: watch::channel(SkipRules::default()).1,
-            manual: watch::channel(ManualReviews::default()).1,
-            store: Arc::clone(&store),
-            started: mpsc::unbounded_channel().0,
-            data_dir: dir.path().to_owned(),
-            config_path: config_path.clone(),
-            worker: Arc::new(Worker::new(dir.path(), Arc::clone(&store), &config, "me")),
-            live: Arc::new(Live::new(&config, None)),
-        };
+        let control = idle_control(dir.path(), &store, &config, mpsc::unbounded_channel().0);
         assert!(control.add_skip_title("build(deps)*", None).unwrap());
         assert!(!control.add_skip_title("build(deps)*", None).unwrap());
         assert!(control.add_skip_title("wip*", Some("default")).unwrap());
@@ -3784,8 +3925,8 @@ mod tests {
         assert!(store.lock().unwrap().starts_after_check(run.id).unwrap());
     }
 
-    /// While a rate limit pauses polling, a preview and an intake are both
-    /// answered at once with the wait.
+    /// While a rate limit pauses polling, an intake is answered at once
+    /// with the wait.
     #[tokio::test(start_paused = true)]
     async fn intake_refuses_with_the_wait_under_a_rate_limit_while_polling_is_paused() {
         use crate::poll::tests::{FakeGithub, key, poller};
@@ -3798,6 +3939,7 @@ mod tests {
         let (_refreshes, mut asked) = mpsc::unbounded_channel();
         let (_tracks, mut tracked) = mpsc::unbounded_channel();
         let (intakes, mut intakes_rx) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
         let config_path = polling.dir.path().join("config.toml");
         let start = Instant::now();
         let polling_forever = tokio::time::timeout(
@@ -3811,6 +3953,7 @@ mod tests {
                     refreshes: &mut asked,
                     tracks: &mut tracked,
                     intakes: &mut intakes_rx,
+                    previews: &mut limits,
                 },
                 &polling.worker,
                 &polling.live,
@@ -3819,14 +3962,6 @@ mod tests {
         let ask = async {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let pr = key("org/other", 7);
-            let (reply, previewed) = oneshot::channel();
-            intakes
-                .send(IntakeAsk::Preview {
-                    keys: vec![pr.clone()],
-                    reply,
-                })
-                .unwrap();
-            let previewed = previewed.await.unwrap();
             let (reply, stored) = oneshot::channel();
             let request = StoreRequest {
                 keys: vec![pr],
@@ -3835,20 +3970,177 @@ mod tests {
                 queue: crate::intake::tests::idle_queue(),
             };
             intakes.send(IntakeAsk::Store { request, reply }).unwrap();
-            (previewed, stored.await.unwrap(), Instant::now() - start)
+            (stored.await.unwrap(), Instant::now() - start)
         };
-        let (_, (previewed, stored, at)) = tokio::join!(polling_forever, ask);
+        let (_, (stored, at)) = tokio::join!(polling_forever, ask);
         assert_eq!(at.as_secs(), 5);
-        assert_eq!(
-            previewed.unwrap(),
-            Previewed::RateLimited(Duration::from_secs(55))
-        );
         let Ok(Added::RateLimited(wait)) = stored else {
             panic!("not refused: {stored:?}");
         };
         assert_eq!(wait.as_secs(), 55);
         assert!(poller.github().fetched.borrow().is_empty());
         assert_eq!(poller.store().tracked_prs().unwrap(), 0);
+    }
+
+    /// A rate limit a dashboard preview hit pauses polling as one the
+    /// poller hit: a refresh asked for after it waits out the pause.
+    #[tokio::test(start_paused = true)]
+    async fn a_preview_rate_limit_pauses_polling() {
+        use crate::poll::tests::{FakeGithub, key, poller, snapshot};
+
+        let pr = key("org/repo", 7);
+        let github = FakeGithub::default();
+        github
+            .prs
+            .borrow_mut()
+            .insert(pr.clone(), snapshot(&pr, "alice", &[]));
+        let mut poller = poller(github);
+        let mut polling = Polling::new(&poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (limits, mut limits_rx) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let start = Instant::now();
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(120),
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes,
+                    previews: &mut limits_rx,
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let ask = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            limits
+                .send(ApiError::RateLimited {
+                    retry_after: Duration::from_secs(60),
+                })
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            refreshes.send(pr.clone()).unwrap();
+        };
+        let (stopped, ()) = tokio::join!(polling_forever, ask);
+        assert!(stopped.is_err(), "poll_forever never returns");
+        // Asked for at 10 s, fetched when the pause that began at 5 s ended.
+        let github = poller.github();
+        assert_eq!(*github.fetched.borrow(), std::slice::from_ref(&pr));
+        let at = github.fetched_at.borrow()[0] - start;
+        assert_eq!(at.as_secs(), 65);
+        assert_eq!(polling.live.pause_left(), None);
+    }
+
+    /// A batch of refreshes stops where a preview's rate limit reaches it,
+    /// and what's left stays queued.
+    #[tokio::test(start_paused = true)]
+    async fn a_preview_rate_limit_stops_a_refresh_batch() {
+        use crate::poll::tests::{FakeGithub, key, poller, snapshot};
+
+        let batch = [key("org/a", 1), key("org/b", 2), key("org/c", 3)];
+        let github = FakeGithub::default();
+        for pr in &batch {
+            github
+                .prs
+                .borrow_mut()
+                .insert(pr.clone(), snapshot(pr, "alice", &[]));
+        }
+        let mut poller = poller(github);
+        let mut pending = RefreshQueue::default();
+        pending.extend(batch, Priority::Involved);
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (limits, mut limits_rx) = mpsc::unbounded_channel();
+        limits
+            .send(ApiError::RateLimited {
+                retry_after: Duration::from_secs(30),
+            })
+            .unwrap();
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let live = Live::new(&poller.config_arc(), None);
+        let (triggered, backoff) = refresh_queued(
+            &mut poller,
+            &mut pending,
+            &mut Asks {
+                refreshes: &mut asked,
+                tracks: &mut tracked,
+                intakes: &mut intakes,
+                previews: &mut limits_rx,
+            },
+            &mut HashSet::new(),
+            &updates,
+            &live,
+        )
+        .await
+        .unwrap();
+        assert_eq!((triggered, backoff), (0, Some(Duration::from_secs(30))));
+        assert!(poller.github().fetched.borrow().is_empty());
+        assert_eq!(pending.len(), 3);
+
+        // A rejected token ends `serve`.
+        limits.send(ApiError::Unauthorized).unwrap();
+        let ended = refresh_queued(
+            &mut poller,
+            &mut pending,
+            &mut Asks {
+                refreshes: &mut asked,
+                tracks: &mut tracked,
+                intakes: &mut intakes,
+                previews: &mut limits_rx,
+            },
+            &mut HashSet::new(),
+            &updates,
+            &live,
+        )
+        .await;
+        assert!(ended.is_err());
+    }
+
+    /// What stops a preview reaches the poller, and the pause holds the
+    /// next preview at once, without reading GitHub.
+    #[tokio::test(start_paused = true)]
+    async fn a_preview_that_hits_a_rate_limit_tells_the_poller_and_pauses_the_next() {
+        use sanic_web::Control as _;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let config = Arc::new(test_config());
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let (limits, mut limits_rx) = mpsc::unbounded_channel();
+        let control = idle_control(dir.path(), &store, &config, limits);
+        let live = Arc::clone(&control.live);
+        control.tell_poller(&ApiError::RateLimited {
+            retry_after: Duration::from_secs(60),
+        });
+        assert!(matches!(
+            limits_rx.try_recv(),
+            Ok(ApiError::RateLimited { retry_after }) if retry_after == Duration::from_secs(60)
+        ));
+        assert_eq!(live.pause_left(), Some(Duration::from_secs(60)));
+        // A shorter limit doesn't shorten the pause.
+        control.tell_poller(&ApiError::RateLimited {
+            retry_after: Duration::from_secs(10),
+        });
+        assert_eq!(live.pause_left(), Some(Duration::from_secs(60)));
+        // Another failure isn't the poller's to hear.
+        control.tell_poller(&ApiError::Other(eyre!("boom")));
+        let _ = limits_rx.try_recv();
+        assert!(limits_rx.try_recv().is_err());
+
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let previewed = control.intake_preview(vec![key()]).await.unwrap();
+        assert_eq!(previewed, Previewed::RateLimited(Duration::from_secs(40)));
+        tokio::time::sleep(Duration::from_secs(41)).await;
+        assert_eq!(live.pause_left(), None);
     }
 
     /// The dashboard's calls reach the poll loop, which serves them, and
@@ -3867,12 +4159,16 @@ mod tests {
         let (_refreshes, mut asked) = mpsc::unbounded_channel();
         let (_tracks, mut tracked) = mpsc::unbounded_channel();
         let (intakes, mut intakes_rx) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
         let config_path = polling.dir.path().join("config.toml");
         let control = DashboardControl {
             requests: mpsc::unbounded_channel().0,
             refreshes: mpsc::unbounded_channel().0,
             tracks: mpsc::unbounded_channel().0,
             intakes,
+            github: idle_github(),
+            previews: Semaphore::new(1),
+            limits: mpsc::unbounded_channel().0,
             runs: rig.runs.clone(),
             skips: rig.skips.subscribe(),
             manual: rig.manual.subscribe(),
@@ -3886,7 +4182,7 @@ mod tests {
                 rig.poller.config(),
                 "me",
             )),
-            live: Arc::new(Live::new(rig.poller.config(), None)),
+            live: Arc::new(Live::new(&rig.poller.config_arc(), None)),
         };
         let polling_forever = tokio::time::timeout(
             Duration::from_secs(30),
@@ -3899,6 +4195,7 @@ mod tests {
                     refreshes: &mut asked,
                     tracks: &mut tracked,
                     intakes: &mut intakes_rx,
+                    previews: &mut limits,
                 },
                 &polling.worker,
                 &polling.live,

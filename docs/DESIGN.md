@@ -499,10 +499,13 @@ against stored state, never from notification payloads.
   again. The same happens to a PR that stops involving you or whose repo
   stops being watched. The next refresh that finds it marks it open
   again.
-  Paste intake fetches through `Poller::peek`, which does the same
-  bookkeeping (a PR found open is no longer closed, one that isn't is
-  marked and remembered as closed) but returns a merged or closed PR's
-  snapshot, which `fetch` drops. See Intake under Triggers.
+  Adding a batch (Add) fetches an open PR through `Poller::peek`, which
+  does the same bookkeeping (a PR found open is no longer closed, one
+  that isn't is marked and remembered as closed) but returns a merged or
+  closed PR's snapshot, which `fetch` drops; a PR its brief shows merged,
+  closed or gone is marked and remembered the same way
+  (`Poller::note_closed`) without a full fetch. The preview does none of
+  this bookkeeping: it writes nothing. See Intake under Triggers.
   A refresh that finds a PR not open records how, as `closed_as`:
   `merged`, `closed` or `gone` (not visible with your token). A reconcile
   that doesn't return it marks it not open without setting `closed_as`,
@@ -747,17 +750,54 @@ Rules:
   Queued reviews are appended to the queue: repos in the order the paste
   first names them, within a repo each stack from its bottom up (the
   order stacks merge in), then the PRs outside any stack in paste order.
-  The poller task reads or fetches first and writes nothing if any fetch
-  fails or a rate limit hits, answering with the wait. A tracked PR the
-  poller still polls is read from the store and labelled in place, so a
-  trigger it hasn't seen yet isn't swallowed as a baseline; any other PR
-  is fetched and stored, merged and closed ones too, with its triggers
-  recorded as the baseline, which queue nothing. The preview also fetches
-  a polled PR that is in a GitHub stack, since the store keeps only its
-  own place in it and not the members GitHub lists. A merged or closed PR
-  has no files fetched, so a path-scoped repo's entries can't match it
-  and the PR is matched by repo alone (`Config::match_repo`). The
-  poller task does the writes and the queueing as one unit, so a
+  What a batch reads of GitHub is as little as its decision needs.
+  Everything the preview's table reads of a PR is in its **brief**: its
+  state, title, author, draft flag, head and base, reviews, review
+  requests and stack place, and nothing else (no comments, threads,
+  request events, pending review, checks or reactions). One GraphQL
+  request carries the briefs of up to 25 PRs (`PR_BRIEF_QUERY`; an
+  aliased `pullRequest` for each, the owner, name and number only ever
+  GraphQL variables, never in the document's text), so 8 pasted PRs are
+  one request, and 50 at most two, where a full fetch of each was about a
+  second. A merged, closed or not visible PR needs nothing more; an open
+  one costs a request for its files only if its repo has a path-scoped
+  entry, and its profile depends on them. A tracked PR the poller still
+  polls is read from the store, and so costs none, except that the
+  preview also reads a polled PR that is in a GitHub stack, since the
+  store keeps only its own place in it and not the members GitHub lists.
+  A merged or closed PR has no files, so a path-scoped repo's entries
+  can't match it and the PR is matched by repo alone
+  (`Config::match_repo`).
+  - **Preview**, which writes nothing, runs in the dashboard's request,
+    not on the poller task, so it never waits behind a reconcile or a
+    refresh batch. It reads the store for reads only, on the dashboard's
+    own connection and never across an await (so a poll landing between
+    two reads can mix old and new, which an advisory preview accepts: Add
+    decides again), and the config and your teams as the poller last
+    published them. One preview runs at a time, and the request's own
+    future does the work, so a dropped request stops reading. While a
+    rate limit pauses polling it answers with the wait and reads nothing;
+    a rate limit or rejected token it hits is sent to the poller task,
+    which handles it as its own (a pause that stops a refresh batch
+    before its next PR, or ends `serve` for a rejected token), and the
+    dashboard raises the pause at once so the next preview doesn't try.
+  - **Add** writes and queues, so it stays on the poller task, which reads
+    or fetches first and writes nothing if any fetch fails or a rate limit
+    hits, answering with the wait. A tracked PR the poller still polls is
+    read from the store and labelled in place, so a trigger it hasn't seen
+    yet isn't swallowed as a baseline. Any other PR is read as a brief; an
+    open one is then fetched in full, since queueing records the snapshot
+    as the trigger baseline, and is stored with its triggers recorded as
+    that baseline, which queue nothing. A merged or closed one is stored
+    from its brief (`Store::record_labelled_closed`): one already tracked
+    keeps what it has, only marked not open; one not tracked is written
+    from the brief with no conversation and marked `partial`, which
+    `Store::known` reads as no baseline, so a closed PR later reopened is
+    first seen, as a new one is, rather than having all its old comments
+    taken as new. Its page shows its title, author, state, body, reviews
+    and stack but no conversation until something refreshes it in full,
+    which clears `partial`; being merged or closed, nothing will.
+  The poller task does the writes and the queueing as one unit, so a
   dashboard that stops waiting can't leave a batch stored and not
   queued. The decision is made again from the store after the writes,
   so a PR that merged since the preview is labelled `Merged` and queued
@@ -1296,7 +1336,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a label pinned it (`label_pinned_at`, which does the same, under its own cap), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a label pinned it (`label_pinned_at`, which does the same, under its own cap), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next full snapshot), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |
@@ -2478,6 +2518,9 @@ fonttools (run through `uv`, which only this task needs) to
     over 50 PRs, no links, links that aren't PRs, or Slack's Copy message,
     which drops links) shows the paste box again with the reason and the
     text kept, and `serve` isn't asked; so does a rate limit, with the wait.
+    While it reads, the paste card says "Reading the pasted PRs from
+    GitHub…" in a status line and in the top bar's notice (as Review any
+    PR does), and the Preview button is disabled.
     Otherwise the card lists the PRs under their repo, each with its
     outcome (the table under Triggers, in its words), title, author and
     stack position; a PR that isn't visible has no title to show. Every PR
@@ -2492,6 +2535,13 @@ fonttools (run through `uv`, which only this task needs) to
     reviews a line says how many reviews will be held and that they start
     from the group page; a hold for `.claude` is said on its row only. With
     nothing to add the button is disabled.
+    Both cards' forms carry `data-working`, the words for the line, and
+    `data-limit-ms`, the server's wait for GitHub (`INTAKE_LIMIT`, 180 s).
+    The script gives a request up on that plus 10 s, so an answer that
+    never comes is a failure, not a button that stays grey. On any
+    failure (a network error, the timeout, or an error page) the card and
+    what was typed stay, the button is usable again, and the card's line
+    and the notice say why.
   - **Labels.** The field is prefilled from the paste's suggestions (its
     heading, a ticket key in every title, else the sender and date, with
     the date the browser sent, or today's UTC date if it sent none), and the
@@ -2507,7 +2557,9 @@ fonttools (run through `uv`, which only this task needs) to
     through `PrKey::parse_ref`, every label through `LabelName::parse`,
     duplicates collapsed (labels ignoring case), and at least one of each,
     before `Control::intake` is called. A rate limit or refusal from
-    `serve` is shown as an error. Until the group page exists, the answer
+    `serve` is shown as an error. While it runs the card says "Reading N
+    PRs from GitHub and adding them…", N counted from the ticked boxes.
+    Until the group page exists, the answer
     is a card with the notice, "Added 11 PRs to VULN-3368 and queued 5
     reviews (5 held: manual reviews)." and, when they apply, how many PRs
     are not polled for the group cap and which labels the batch closed or
@@ -3324,7 +3376,10 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   characters.
 - The dashboard's paste intake writes only on `POST /intake`, behind the
   same loopback `Host`, token and same-origin checks as every post; the
-  preview post fetches and writes only the bookkeeping any fetch does.
+  preview post reads GitHub and writes nothing, and a pasted key reaches
+  GitHub only as a GraphQL variable, never in a document's text, with
+  GitHub's answer read as untrusted JSON (an alias it leaves out or adds
+  is an error).
   Neither form is ever `data-direct`, and `y` sends neither, so
   `dashboard.confirm_local_actions` can't skip the ask. The paste's HTML
   is tokenised for its lines and `href`s and never rendered, echoed or

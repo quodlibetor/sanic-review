@@ -19,13 +19,27 @@ use serde::Deserialize;
 use tracing::info;
 
 use crate::{
-    App, Error, Held, Intake, IntakeRefusal, Intaken, MAX_INTAKE_LABELS, MAX_INTAKE_PRS, Outcome,
-    Preview, PreviewRow, Previewed, Shared, Sibling,
+    App, Error, Held, INTAKE_LIMIT, Intake, IntakeRefusal, Intaken, MAX_INTAKE_LABELS,
+    MAX_INTAKE_PRS, Outcome, Preview, PreviewRow, Previewed, Shared, Sibling,
     intake::read_paste,
     page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref},
 };
 
 const KIND: &str = "Paste a batch";
+
+/// What the card says while the preview's reads run: the page doesn't know
+/// how many PRs the paste has until the server has parsed it.
+const READING_PASTE: &str = "Reading the pasted PRs from GitHub…";
+
+/// What the preview card says while Add reads its PRs, as the page's script
+/// words it for the boxes ticked.
+fn adding_text(count: u32) -> String {
+    format!(
+        "Reading {} from GitHub and adding {}…",
+        plural(count, "PR", "PRs"),
+        if count == 1 { "it" } else { "them" }
+    )
+}
 
 const NOTE: &str = "Only GitHub pull request links are read; the rest of the text is ignored. \
                     Nothing is posted anywhere.";
@@ -66,7 +80,8 @@ fn paste_card(app: &App, text: &str, error: Option<&str>) -> Markup {
             p.kind { (KIND) }
             h1 { "Paste a batch" }
             form.pb-paste method="post" action="/intake/preview"
-                data-max-bytes=(MAX_PASTE_BYTES) {
+                data-max-bytes=(MAX_PASTE_BYTES)
+                data-working=(READING_PASTE) data-limit-ms=(INTAKE_LIMIT.as_millis()) {
                 (csrf_field(app))
                 // Set by the page's script from the clipboard's HTML and the
                 // browser's date.
@@ -273,7 +288,9 @@ fn preview_card(
         div.cf data-intake="preview" {
             p.kind { (KIND) }
             h1 { "Add these PRs to a group?" }
-            form.pb-preview method="post" action="/intake" {
+            form.pb-preview method="post" action="/intake"
+                data-working=(adding_text(preview.adds))
+                data-limit-ms=(INTAKE_LIMIT.as_millis()) {
                 (csrf_field(app))
                 @if let Some(source) = &source {
                     input type="hidden" name="source" value=(source);
