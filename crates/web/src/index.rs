@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -14,7 +14,7 @@ use axum::{
 use color_eyre::eyre::Result;
 use maud::{Markup, html};
 use sanic_core::{
-    clock::{WindowChoice, parse_rfc3339, window_start},
+    clock::{WindowChoice, window_start},
     manual::ManualReviews,
     pr::PrKey,
     skip::{PrFacts, Skip},
@@ -27,7 +27,7 @@ use tracing::info;
 
 use crate::{
     App, Error, Shared,
-    cells::{self, LeadPop, ReviewedBy, dot_since, plural},
+    cells::{LeadPop, ReviewedBy, plural},
     filter::{self, IndexQuery, RowValues, Side, count},
     groups, hold, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref},
@@ -632,10 +632,6 @@ impl Lead {
     }
 }
 
-fn plain(words: &str) -> Markup {
-    html! { (words) }
-}
-
 fn capitalised(word: &str) -> String {
     let mut chars = word.chars();
     chars.next().map_or_else(String::new, |first| {
@@ -644,24 +640,15 @@ fn capitalised(word: &str) -> String {
 }
 
 /// What your own PR's state asks of you, as a lead: comments to answer,
-/// else the changes requested. On a review you owe, the author makes the
-/// changes; on your PR, you do.
-fn pressing(state: PrState, owed: bool) -> Lead {
+/// else the changes requested.
+fn pressing(state: PrState) -> Lead {
     if state.unanswered > 0 {
         let word = format!("{} to answer", state.unanswered);
-        Lead::new(
-            LeadKind::Answer,
-            Tag::new(word, Tone::Answer, Shape::Ring).why(plain("replies waiting on you")),
-        )
+        Lead::new(LeadKind::Answer, Tag::new(word, Tone::Answer, Shape::Ring))
     } else {
-        let why = if owed {
-            "waiting on a push"
-        } else {
-            "push a fix"
-        };
         Lead::new(
             LeadKind::ChangesRequested,
-            Tag::new("Changes requested", Tone::Fail, Shape::Ring).why(plain(why)),
+            Tag::new("Changes requested", Tone::Fail, Shape::Ring),
         )
     }
 }
@@ -669,71 +656,54 @@ fn pressing(state: PrState, owed: bool) -> Lead {
 fn to_post(n: u32) -> Lead {
     Lead::new(
         LeadKind::ToPost,
-        Tag::new(format!("{n} to post"), Tone::Post, Shape::Check)
-            .why(plain("accepted, not submitted")),
+        Tag::new(format!("{n} to post"), Tone::Post, Shape::Check),
     )
 }
 
-fn drafts_lead(n: u32, unseen: bool) -> Lead {
-    let why = if unseen {
-        "review ready · new"
-    } else {
-        "review ready"
-    };
+fn drafts_lead(n: u32) -> Lead {
     Lead::new(
         LeadKind::Drafts,
-        Tag::new(drafts(n), Tone::Ready, Shape::Check).why(plain(why)),
+        Tag::new(drafts(n), Tone::Ready, Shape::Check),
     )
 }
 
 fn archived_tag() -> Tag {
-    Tag::new("Archived", Tone::Done, Shape::Dash).why(plain("by you · unarchive?"))
+    Tag::new("Archived", Tone::Done, Shape::Dash)
 }
 
-fn owed_lead(
-    pr: &OwedReview,
-    overview: &Overview,
-    label: &str,
-    class: &str,
-    now: SystemTime,
-) -> Lead {
+fn owed_lead(pr: &OwedReview, overview: &Overview, label: &str, class: &str) -> Lead {
     let decided = overview.decided(&pr.key);
     // A newer review on its way says more than the last one's drafts.
     let done = pr.latest_status() == Some("succeeded") && !overview.waiting.contains_key(&pr.key);
     if run_failed(class) || run_held(label, class) {
         Lead::run(needs_you_tag(pr, label))
     } else if pr.pending_drafts > 0 {
-        drafts_lead(pr.pending_drafts, overview.unseen.contains(&pr.key))
+        drafts_lead(pr.pending_drafts)
     } else if pr.state.urgency() == Urgency::Act {
-        pressing(pr.state, true)
+        pressing(pr.state)
     } else if let Some(n) = decided.map(|d| d.accepted).filter(|n| *n > 0) {
         to_post(n)
     } else if overview.submit_review(&pr.key) {
         Lead::new(
             LeadKind::SubmitReview,
-            Tag::new("Submit review", Tone::Ready, Shape::Check)
-                .why(plain("every draft rejected · write yours")),
+            Tag::new("Submit review", Tone::Ready, Shape::Check),
         )
     } else if request_cleared(pr) {
         Lead::new(
             LeadKind::RequestCleared,
-            Tag::new("Not approved", Tone::Answer, Shape::Ring)
-                .why(plain("your review cleared the request")),
+            Tag::new("Not approved", Tone::Answer, Shape::Ring),
         )
     } else if done && decided.is_some_and(|d| d.posted > 0) {
-        let at = decided.and_then(|d| d.posted_at.as_deref());
-        let why = html! { "on GitHub" (dot_since(now, at)) };
-        Lead::run(Tag::new("Posted", Tone::Post, Shape::Check).why(why))
+        Lead::run(Tag::new("Posted", Tone::Post, Shape::Check))
     } else {
-        Lead::run(owed_run_tag(pr, overview, now))
+        Lead::run(owed_run_tag(pr, overview))
     }
 }
 
 /// A run that failed or crashed, or one something holds until you start it.
 fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
     if label != "held" {
-        let why = format!("{label} · retry?");
-        return Tag::new("Failed", Tone::Fail, Shape::Dot).why(plain(&why));
+        return Tag::new("Failed", Tone::Fail, Shape::Dot);
     }
     // A `.claude` hold wins over manual reviews, as in the popover.
     match &pr.claude_hold {
@@ -747,18 +717,9 @@ fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
             {
                 return after_check_tag();
             }
-            let why = if !hold.findings.is_empty() {
-                "touches .claude · start?"
-            } else if hold.warns() {
-                ".claude check failed · start?"
-            } else {
-                "checking for .claude changes"
-            };
-            Tag::new("Held", Tone::HeldClaude, Shape::Diamond).why(plain(why))
+            Tag::new("Held", Tone::HeldClaude, Shape::Diamond)
         }
-        None => {
-            Tag::new("Held", Tone::HeldManual, Shape::Pause).why(plain("manual reviews · start?"))
-        }
+        None => Tag::new("Manual", Tone::HeldManual, Shape::Pause),
     }
 }
 
@@ -766,32 +727,28 @@ fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
 /// starts once that finds nothing.
 fn after_check_tag() -> Tag {
     Tag::new("Queued", Tone::Quiet, Shape::Ring)
-        .why(plain("checking for .claude changes · starts after"))
 }
 
 /// An owed review's tag when nothing of yours is pending: the arms follow
 /// [`owed_status`].
-fn owed_run_tag(pr: &OwedReview, overview: &Overview, now: SystemTime) -> Tag {
+fn owed_run_tag(pr: &OwedReview, overview: &Overview) -> Tag {
     let key = &pr.key;
-    let times = overview.facts.get(key).and_then(|f| f.latest_run.as_ref());
     if pr.archived {
         return archived_tag();
     }
     if let Some(skip) = overview.skipped.get(key) {
         return skip_tag(skip);
     }
-    if let Some(left) = overview.waiting.get(key) {
-        let why = format!("quiet period · {} left", countdown(left.as_secs()));
-        return Tag::new("Waiting", Tone::Quiet, Shape::Clock).why(plain(&why));
+    if overview.waiting.contains_key(key) {
+        return Tag::new("Waiting", Tone::Quiet, Shape::Clock);
     }
     if not_queued(pr, overview) {
-        return Tag::new("Not queued", Tone::Quiet, Shape::Dash)
-            .why(plain("author not on the auto list · review?"));
+        return Tag::new("Not queued", Tone::Quiet, Shape::Dash);
     }
-    let quiet = |word: &str, shape, why: &str| Tag::new(word, Tone::Quiet, shape).why(plain(why));
-    let done = |word: &str, why: &str| Tag::new(word, Tone::Done, Shape::Dash).why(plain(why));
+    let quiet = |word: &str, shape| Tag::new(word, Tone::Quiet, shape);
+    let done = |word: &str| Tag::new(word, Tone::Done, Shape::Dash);
     match pr.latest_status() {
-        None => quiet("Waiting", Shape::Ring, "no review queued yet"),
+        None => quiet("Waiting", Shape::Ring),
         Some("queued")
             if pr
                 .latest_run
@@ -804,40 +761,24 @@ fn owed_run_tag(pr: &OwedReview, overview: &Overview, now: SystemTime) -> Tag {
         {
             after_check_tag()
         }
-        Some("queued") => quiet("Queued", Shape::Ring, "waits for a free slot"),
-        Some("running") => {
-            let why = match times.and_then(|t| t.started_at.as_deref()) {
-                Some(at) if parse_rfc3339(at).is_some() => {
-                    html! { "started " (cells::since(now, at)) }
-                }
-                _ => plain("running now"),
-            };
-            Tag::new("Running", Tone::Answer, Shape::Spinner).why(why)
+        Some("queued") => quiet("Queued", Shape::Ring),
+        Some("running") => Tag::new("Running", Tone::Answer, Shape::Spinner),
+        Some("succeeded") if pr.latest_run.as_ref().is_some_and(|r| r.no_update) => {
+            quiet("No update", Shape::Check)
         }
-        Some("succeeded") if pr.latest_run.as_ref().is_some_and(|r| r.no_update) => quiet(
-            "No update",
-            Shape::Check,
-            "nothing new since the last review",
-        ),
-        Some("succeeded") => quiet("Reviewed", Shape::Check, "nothing left to decide"),
-        Some("cancelled") => done("Cancelled", "you stopped it"),
-        Some("superseded") => done("Superseded", "a newer push replaced it"),
+        Some("succeeded") => quiet("Reviewed", Shape::Check),
+        Some("cancelled") => done("Cancelled"),
+        Some("superseded") => done("Superseded"),
         Some(other) => Tag::new(capitalised(other), Tone::Quiet, Shape::Ring),
     }
 }
 
-/// Why a PR isn't reviewed automatically, as a tag.
+/// Why a PR isn't reviewed automatically, as a tag: `Skipped`, whatever
+/// the reason, which the popover gives.
 fn skip_tag(skip: &Skip) -> Tag {
-    let skipped = |why: Markup| Tag::new("Skipped", Tone::Done, Shape::Dash).why(why);
     match skip {
         Skip::Archived => archived_tag(),
-        Skip::Approved => skipped(plain("you approved it")),
-        Skip::Reviewed { .. } => skipped(plain("someone reviewed this head")),
-        Skip::Title { pattern } => skipped(html! { "title matches \"" code { (pattern) } "\"" }),
-        Skip::Author { login, .. } => {
-            skipped(html! { code { "authors" } " excludes " code { (login) } })
-        }
-        Skip::Draft => skipped(plain("draft PR")),
+        _ => Tag::new("Skipped", Tone::Done, Shape::Dash),
     }
 }
 
@@ -847,44 +788,32 @@ fn my_lead(pr: &MyPr, overview: &Overview) -> Lead {
     }
     let to_post_n = overview.to_post(&pr.key);
     match pr.state.urgency() {
-        Urgency::Act => pressing(pr.state, false),
-        _ if pr.pending_drafts > 0 => drafts_lead(pr.pending_drafts, false),
+        Urgency::Act => pressing(pr.state),
+        _ if pr.pending_drafts > 0 => drafts_lead(pr.pending_drafts),
         _ if to_post_n > 0 => to_post(to_post_n),
         Urgency::Good => {
             let block = approved_block(pr.state, overview.merge(&pr.key));
-            let blocked = |word: &str, why: &str, block| {
+            let blocked = |word: &str, block| {
                 Lead::new(
                     LeadKind::Block(block),
-                    Tag::new(word, Tone::Fail, Shape::Dot).why(plain(why)),
+                    Tag::new(word, Tone::Fail, Shape::Dot),
                 )
             };
-            let approved = |word: &str, why: &str| {
-                Lead::new(
-                    LeadKind::Approval,
-                    Tag::new(word, Tone::Post, Shape::Check).why(plain(why)),
-                )
+            let approved = |word: &str| {
+                Lead::new(LeadKind::Approval, Tag::new(word, Tone::Post, Shape::Check))
             };
             match (block, pr.state.approval) {
-                (Some(block @ Block::Conflicts), _) => {
-                    blocked("Conflicts", "approved · resolve to merge", block)
-                }
-                (Some(block @ Block::CiFailing), _) => {
-                    blocked("CI failing", "approved · fix CI to merge", block)
-                }
-                (_, Approval::Mergeable) => approved("Mergeable", "ready to merge"),
-                (Some(Block::CiPending), _) => approved("Approved", "ci pending"),
-                (Some(Block::Behind), _) => approved("Approved", "behind its base"),
-                (Some(Block::Blocked), _) => approved("Approved", "blocked"),
-                _ => approved("Approved", "waiting to merge"),
+                (Some(block @ Block::Conflicts), _) => blocked("Conflicts", block),
+                (Some(block @ Block::CiFailing), _) => blocked("CI failing", block),
+                (_, Approval::Mergeable) => approved("Mergeable"),
+                _ => approved("Approved"),
             }
         }
         Urgency::Quiet if pr.is_draft => Lead::new(
             LeadKind::DraftPr,
-            Tag::new("Draft PR", Tone::Quiet, Shape::Dash).why(plain("not ready for review")),
+            Tag::new("Draft PR", Tone::Quiet, Shape::Dash),
         ),
-        Urgency::Quiet => {
-            Lead::run(Tag::new("Waiting", Tone::Quiet, Shape::Ring).why(plain("on reviewers")))
-        }
+        Urgency::Quiet => Lead::run(Tag::new("Waiting", Tone::Quiet, Shape::Ring)),
     }
 }
 
@@ -908,14 +837,6 @@ fn lists(app: &App, overview: &Overview, listed: &Listed, query: &IndexQuery) ->
             hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled) {
             (owed_list(app, overview, &listed.owed, query))
             (my_list(app, overview, &listed.mine, query))
-            p.help-foot {
-                (keycap("j")) (keycap("k")) " move (a folded group is skipped) · "
-                (keycap("Tab")) " other tab · " (keycap("Enter")) " open · "
-                (keycap("r")) (keycap("x")) (keycap("i")) (keycap("c"))
-                " act on the selected row · " (keycap("v")) " reviewers · "
-                (keycap("d")) " details · " (keycap("l")) " groups · " (keycap("X")) " archived · "
-                (keycap("?")) " all keys"
-            }
         }
     }
 }
@@ -1033,12 +954,7 @@ fn owed_list(
                 (group_section(
                     "owed-held",
                     true,
-                    &html! {
-                        span.group-h {
-                            "HELD · " (count(held.0.len(), held.1))
-                            span.dim { " — Won't start on its own. Nothing is wrong; start one when you want it." }
-                        }
-                    },
+                    &html! { span.group-h { "HELD · " (count(held.0.len(), held.1)) } },
                     &html! { @for pr in &held.0 { (owed_row(app, pr, OwedGroup::Held, overview, &back)) } },
                 ))
             }
@@ -1046,12 +962,7 @@ fn owed_list(
                 (group_section(
                     "owed-in-flight",
                     true,
-                    &html! {
-                        span.group-h {
-                            "IN FLIGHT · " (count(flight.0.len(), flight.1))
-                            span.dim { " — nothing to do; it shows up above when drafted" }
-                        }
-                    },
+                    &html! { span.group-h { "IN FLIGHT · " (count(flight.0.len(), flight.1)) } },
                     &html! { @for pr in &flight.0 { (owed_row(app, pr, OwedGroup::InFlight, overview, &back)) } },
                 ))
             }
@@ -1059,12 +970,7 @@ fn owed_list(
                 (group_section(
                     "owed-not-queued",
                     true,
-                    &html! {
-                        span.group-h {
-                            "NOT QUEUED · " (count(unqueued.0.len(), unqueued.1))
-                            span.dim { " — nothing is queued; r reviews one" }
-                        }
-                    },
+                    &html! { span.group-h { "NOT QUEUED · " (count(unqueued.0.len(), unqueued.1)) } },
                     &html! { @for pr in &unqueued.0 { (owed_row(app, pr, OwedGroup::NotQueued, overview, &back)) } },
                 ))
             }
@@ -1072,12 +978,7 @@ fn owed_list(
                 (group_section(
                     "owed-quiet",
                     false,
-                    &html! {
-                        span.group-h {
-                            "NOTHING TO DO NOW · " (count(quiet.0.len(), quiet.1))
-                            span.dim { " — skipped, archived, or done; r reviews one anyway" }
-                        }
-                    },
+                    &html! { span.group-h { "NOTHING TO DO NOW · " (count(quiet.0.len(), quiet.1)) } },
                     &html! { @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, &back)) } },
                 ))
             }
@@ -1339,7 +1240,7 @@ pub(crate) fn owed_cells(
     let lead = if archived_lead && pr.archived {
         Lead::run(archived_tag())
     } else {
-        owed_lead(pr, overview, &label, class, now)
+        owed_lead(pr, overview, &label, class)
     };
     let facts = overview.facts.get(&pr.key);
     let waiting = overview

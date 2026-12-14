@@ -73,14 +73,11 @@ impl Shape {
     }
 }
 
-/// A status word with its shape and tone, and the muted line under it.
+/// A status word with its shape and tone.
 pub struct Tag {
     pub word: String,
     pub tone: Tone,
     pub shape: Shape,
-    /// Why, and what a click does; trusted markup, so anything from a PR
-    /// goes through maud's escaping.
-    pub why: Option<Markup>,
 }
 
 impl Tag {
@@ -89,14 +86,7 @@ impl Tag {
             word: word.into(),
             tone,
             shape,
-            why: None,
         }
-    }
-
-    #[must_use]
-    pub fn why(mut self, why: Markup) -> Self {
-        self.why = Some(why);
-        self
     }
 
     /// The tag alone: the shape is drawn by CSS, so nothing is announced

@@ -632,22 +632,13 @@ fn my_stance(app: &App, group: &Group, member: &MemberRow) -> Option<Stance> {
 }
 
 /// The fixed tag of a member a refresh found merged, closed or gone.
-fn closed_tag(app: &App, group: &Group, member: &MemberRow, how: ClosedAs) -> Tag {
+fn closed_tag(how: ClosedAs) -> Tag {
     let word = match how {
         ClosedAs::Merged => "Merged",
         ClosedAs::Closed => "Closed",
         ClosedAs::Gone => "Gone",
     };
-    let stance = my_stance(app, group, member);
-    let why = match (how, &member.member, stance) {
-        (ClosedAs::Gone, _, _) => "not visible with your token",
-        (_, Member::Mine(_), _) => "your PR",
-        (_, _, Some(Stance::Approved)) => "you approved",
-        (_, _, Some(Stance::Commented)) => "you commented",
-        (_, _, Some(Stance::ChangesRequested)) => "you requested changes",
-        (_, _, None) => "before a review",
-    };
-    Tag::new(word, TagTone::Done, Shape::Dash).why(html! { (why) })
+    Tag::new(word, TagTone::Done, Shape::Dash)
 }
 
 fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<String>) -> Markup {
@@ -663,7 +654,7 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
         member.closed_as.is_none() && owed.is_some_and(|pr| owed_now(pr, overview).starts());
     let held = owed.is_some_and(|pr| pr.held(&overview.manual));
     let cells = match (member.closed_as, &member.member) {
-        (Some(how), m) => closed_cells(app, m, overview, &closed_tag(app, group, member, how)),
+        (Some(how), m) => closed_cells(app, m, overview, &closed_tag(how)),
         (None, Member::Owed(pr)) => owed_cells(app, pr, overview, true),
         (None, Member::Mine(pr)) => my_cells(app, pr, overview),
     };

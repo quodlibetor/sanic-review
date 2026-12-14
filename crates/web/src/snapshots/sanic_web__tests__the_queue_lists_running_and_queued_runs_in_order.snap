@@ -111,10 +111,6 @@ expression: "readable(&f, &page.body)"
 </span>
 </li>
 </ol>
-<p class="help-foot">
-<span class="k">j</span>
-<span class="k">k</span> move · <span class="k">K</span>
-<span class="k">J</span> move a queued run up, down · <span class="k">c</span> cancel · <span class="k">S</span> clear stale · <span class="k">Enter</span> open the PR · <span class="k">?</span> keys</p>
 </div>
 </main>
 <div class="overlay" id="help" hidden>

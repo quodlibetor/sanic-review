@@ -30,15 +30,6 @@ pub fn since(now: SystemTime, at: &str) -> Markup {
     }
 }
 
-/// ` · 3h ago`, or nothing if `at` is missing or isn't a time.
-pub fn dot_since(now: SystemTime, at: Option<&str>) -> Markup {
-    html! {
-        @if let Some(at) = at.filter(|at| parse_rfc3339(at).is_some()) {
-            " · " (since(now, at))
-        }
-    }
-}
-
 /// An element id for `what` about `key`, as `owner/name#N`: names with
 /// hyphens in them can't run together.
 fn id(what: &str, key: &PrKey) -> String {
@@ -147,7 +138,6 @@ impl LeadPop<'_> {
                 } @else {
                     (self.tag.render_tag())
                 }
-                @if let Some(why) = &self.tag.why { span.why { (why) } }
                 span.pop role="tooltip" id=(pid) {
                     table {
                         @if self.request_cleared {
@@ -363,20 +353,5 @@ impl ReviewedBy<'_> {
             }
             div.foot { "Each person's latest review; bots and dismissed reviews left out." }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dot_since_drops_a_missing_or_malformed_time() {
-        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_181_231);
-        assert_eq!(dot_since(now, None).into_string(), "");
-        assert_eq!(dot_since(now, Some("later")).into_string(), "");
-        let at = "2026-09-23T00:00:00Z";
-        let said = dot_since(now, Some(at)).into_string();
-        assert!(said.starts_with(" · <time class=\"ago\""), "{said}");
     }
 }

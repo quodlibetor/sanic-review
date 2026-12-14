@@ -1669,17 +1669,6 @@ details.grp[open] > summary .group-h::before {
   }
 }
 
-/* The line under a tag: why, and what a click does. */
-.pp > .why {
-  display: block;
-  margin-top: 3px;
-  padding-left: 4px;
-  color: var(--dim);
-  font-size: var(--text-md);
-  font-weight: 400;
-  overflow-wrap: anywhere;
-}
-
 /* A popover: shown on hover and on focus. The script pins it to the
    window while it's shown, so the row can't clip it. */
 .pop {
@@ -1904,23 +1893,6 @@ details.grp[open] > summary .group-h::before {
   .ib > .m {
     white-space: normal;
   }
-
-  .help-foot {
-    line-height: 1.9;
-  }
-}
-
-.help-foot {
-  color: var(--dim);
-  font-size: var(--text-sm);
-  margin-top: 2rem;
-  border-top: 1px solid var(--line-soft);
-  padding-top: var(--space-7);
-}
-
-.help-foot .k {
-  margin-left: 0;
-  margin-right: var(--space-3);
 }
 
 form {

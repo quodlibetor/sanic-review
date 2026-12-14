@@ -171,7 +171,6 @@ org/other
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#23">
 <span class="stag t-quiet s-ring">Waiting</span>
-<span class="why">no review queued yet</span>
 <span class="pop" role="tooltip" id="lead-org/repo#23">
 <table>
 <tr>
@@ -228,7 +227,6 @@ org/other
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#22">
 <span class="stag t-quiet s-ring">Waiting</span>
-<span class="why">no review queued yet</span>
 <span class="pop" role="tooltip" id="lead-org/repo#22">
 <table>
 <tr>
@@ -285,7 +283,6 @@ org/other
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#21">
 <span class="stag t-quiet s-ring">Waiting</span>
-<span class="why">no review queued yet</span>
 <span class="pop" role="tooltip" id="lead-org/repo#21">
 <table>
 <tr>
@@ -343,7 +340,6 @@ org/other
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#7">
 <span class="stag t-ready s-check">3 drafts</span>
-<span class="why">review ready · new</span>
 <span class="pop" role="tooltip" id="lead-org/repo#7">
 <table>
 <tr>
@@ -405,7 +401,6 @@ org/other
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#8">
 <span class="stag t-fail s-dot">Failed</span>
-<span class="why">failed · retry?</span>
 <span class="pop" role="tooltip" id="lead-org/repo#8">
 <table>
 <tr>
@@ -465,7 +460,6 @@ and more detail</pre>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#9">
 <span class="stag t-post s-check">Mergeable</span>
-<span class="why">ready to merge</span>
 <span class="pop" role="tooltip" id="lead-org/repo#9">
 <table>
 <tr>
@@ -520,7 +514,6 @@ and more detail</pre>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#10">
 <span class="stag t-done s-dash">Skipped</span>
-<span class="why">draft PR</span>
 <span class="pop" role="tooltip" id="lead-org/repo#10">
 <table>
 <tr>
@@ -585,7 +578,6 @@ and more detail</pre>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/other#5">
 <span class="stag t-quiet s-ring">Waiting</span>
-<span class="why">no review queued yet</span>
 <span class="pop" role="tooltip" id="lead-org/other#5">
 <table>
 <tr>

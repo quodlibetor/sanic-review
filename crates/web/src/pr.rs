@@ -147,7 +147,6 @@ pub async fn page(
                 (side.sidebar(None))
             }
         }
-        (keys_foot())
     };
     Ok(page::layout_in(
         &app,
@@ -745,22 +744,6 @@ impl Revise {
     ) -> color_eyre::Result<Self> {
         let revisable = store.session_run(run.id)?.is_some();
         Ok(Self::new(run, &store.review_runs(key)?, revisable))
-    }
-}
-
-/// The keys the PR page answers to, along its foot.
-fn keys_foot() -> Markup {
-    html! {
-        p.help-foot {
-            (keycap("j")) (keycap("k")) " draft · " (keycap("e")) " edit ("
-            (keycap("Esc")) " saves) · " (keycap("y")) " accept · " (keycap("Y")) " accept all · " (keycap("n"))
-            " reject · " (keycap("u")) " undo · " (keycap("a")) " revise · "
-            (keycap("f")) " files · "
-            (keycap("p")) " preview · "
-            (keycap("t")) " threads · "
-            (keycap("r")) (keycap("x")) (keycap("i")) (keycap("c")) " act on the PR · "
-            (keycap("q")) " index"
-        }
     }
 }
 

@@ -263,7 +263,6 @@ expression: "readable(&f, &page.body)"
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#7">
 <span class="stag t-ready s-check">3 drafts</span>
-<span class="why">review ready · new</span>
 <span class="pop" role="tooltip" id="lead-org/repo#7">
 <table>
 <tr>
@@ -321,7 +320,6 @@ expression: "readable(&f, &page.body)"
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#8">
 <span class="stag t-fail s-dot">Failed</span>
-<span class="why">failed · retry?</span>
 <span class="pop" role="tooltip" id="lead-org/repo#8">
 <table>
 <tr>
@@ -372,8 +370,7 @@ and more detail</pre>
 </details>
 <details class="grp quiet" id="owed-quiet">
 <summary>
-<span class="group-h">NOTHING TO DO NOW · 1<span class="dim"> — skipped, archived, or done; r reviews one anyway</span>
-</span>
+<span class="group-h">NOTHING TO DO NOW · 1</span>
 </summary>
 <div class="ib" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-review-now="/pr/org/repo/10/review-now" data-ignore="/pr/org/repo/10/ignore">
 <span class="n">
@@ -381,7 +378,6 @@ and more detail</pre>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#10">
 <span class="stag t-done s-dash">Skipped</span>
-<span class="why">draft PR</span>
 <span class="pop" role="tooltip" id="lead-org/repo#10">
 <table>
 <tr>
@@ -457,7 +453,6 @@ and more detail</pre>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#9">
 <span class="stag t-post s-check">Mergeable</span>
-<span class="why">ready to merge</span>
 <span class="pop" role="tooltip" id="lead-org/repo#9">
 <table>
 <tr>
@@ -500,12 +495,6 @@ and more detail</pre>
 </div>
 </details>
 </section>
-<p class="help-foot">
-<span class="k">j</span>
-<span class="k">k</span> move (a folded group is skipped) · <span class="k">Tab</span> other tab · <span class="k">Enter</span> open · <span class="k">r</span>
-<span class="k">x</span>
-<span class="k">i</span>
-<span class="k">c</span> act on the selected row · <span class="k">v</span> reviewers · <span class="k">d</span> details · <span class="k">l</span> groups · <span class="k">X</span> archived · <span class="k">?</span> all keys</p>
 </div>
 </main>
 <div class="overlay" id="help" hidden>

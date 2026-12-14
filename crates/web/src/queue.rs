@@ -77,13 +77,6 @@ fn list(app: &App) -> Result<Markup, Error> {
                     }
                 }
             }
-            p.help-foot {
-                (keycap("j")) (keycap("k")) " move · "
-                (keycap("K")) (keycap("J")) " move a queued run up, down · "
-                (keycap("c")) " cancel · " (keycap("S")) " clear stale · "
-                (keycap("Enter")) " open the PR · "
-                (keycap("?")) " keys"
-            }
         }
     })
 }

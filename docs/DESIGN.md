@@ -1466,8 +1466,7 @@ fonttools (run through `uv`, which only this task needs) to
 
     **Held** sits between Needs you and In flight: queued reviews held by
     manual reviews or the `.claude` hold, which won't start until you start
-    them. Its heading reads "Won't start on its own. Nothing is wrong;
-    start one when you want it." Each row has a `Start` that stays visible
+    them. Each row has a `Start` that stays visible
     (the other actions show on hover, as on any row), the same link as
     Review now, so it opens the Review now card, with the
     `.claude` warning where one applies and never a direct start. A row is
@@ -1519,8 +1518,8 @@ fonttools (run through `uv`, which only this task needs) to
 
   Within a group, PRs with a review you haven't looked at come first, marked
   with a dot. Each row has three cells, and says each fact once:
-  - **The lead**: its one next thing, as a status tag with one muted line
-    under it. The tag is mono 12px with a 3px radius and a 1px border: a
+  - **The lead**: its one next thing, as a status tag, which carries the
+    state alone; the details are in its popover. The tag is mono 12px with a 3px radius and a 1px border: a
     shape, then a sentence-case word. The tone says how much it asks of
     you; the shape says what kind of state it is, so it reads without
     colour. Shapes: a check (a result is ready), a ring (waiting on
@@ -1533,42 +1532,27 @@ fonttools (run through `uv`, which only this task needs) to
     approved, running), fail (red), held by manual reviews (amber), held
     for `.claude` (orange: a safety hold stays distinct from a routine
     one), quiet (white) and done (dashed grey). Each tone has light and
-    dark values, every pair at least 4.5:1. The line under the tag says
-    why and what acting on it does, in one vocabulary; the same word
-    always means the same state, on both lists. The first match wins, in
-    this order. On reviews you owe:
-    - `Failed` (`failed · retry?`, `crashed · retry?`); `Held`, with a
-      `.claude` hold ahead of manual reviews (`touches .claude · start?`,
-      `.claude check failed · start?`, `checking for .claude changes`,
-      else `manual reviews · start?`);
-    - `N drafts` (`review ready · new` while unseen, else `review ready`);
-      `N to answer` (`replies waiting on you`); `Changes requested`
-      (`waiting on a push`); `N to post` (`accepted, not submitted`);
-      `Submit review` (`every draft rejected · write yours`); `Not
-      approved` (`your review cleared the request`); `Posted` (`on GitHub
-      · 3h ago`);
-    - `Archived` (`by you · unarchive?`); `Skipped` (`someone reviewed
-      this head`, `you approved it`, `title matches "…"`, `authors
-      excludes <login>`, `draft PR`); `Waiting` (`quiet period · 2:10
-      left`, or `no review queued yet`); `Not queued` (`author not on the
-      auto list · review?`); `Queued` (`waits for a free slot`);
-      `Running` (`started 3m ago`); `No update` (`nothing new since the
-      last review`); `Reviewed` (`nothing left to decide`); `Cancelled`
-      (`you stopped it`); `Superseded` (`a newer push replaced it`); any
-      other run status, capitalised, with no line.
+    dark values, every pair at least 4.5:1. The words are one
+    vocabulary; the same word always means the same state, on both
+    lists. The first match wins, in this order. On reviews you owe:
+    - `Failed`; a `.claude` hold ahead of manual reviews: `Held`, else
+      `Manual`;
+    - `N drafts`; `N to answer`; `Changes requested`; `N to post`;
+      `Submit review`; `Not approved`; `Posted`;
+    - `Archived`; `Skipped`, whatever the reason; `Waiting` (the quiet
+      period, or no review queued yet); `Not queued`; `Queued`;
+      `Running`; `No update`; `Reviewed`; `Cancelled`; `Superseded`; any
+      other run status, capitalised.
 
-    On your PRs: `Archived`; `N to answer` (`replies waiting on you`);
-    `Changes requested` (`push a fix`); `N drafts` (`review ready`); `N to
-    post`; `Conflicts` (`approved · resolve to merge`); `CI failing`
-    (`approved · fix CI to merge`); `Mergeable` (`ready to merge`);
-    `Approved` (`ci pending`, `behind its base`, `blocked` or `waiting to
-    merge`); `Draft PR` (`not ready for review`); `Waiting` (`on
-    reviewers`). A reason never includes a run's error text, which stays
-    in the popover. These words are the dashboard's own; the TUI keeps its
+    On your PRs: `Archived`; `N to answer`; `Changes requested`; `N
+    drafts`; `N to post`; `Conflicts`; `CI failing`; `Mergeable`;
+    `Approved` (CI pending, behind its base, blocked, or waiting to
+    merge); `Draft PR`; `Waiting` (on reviewers). These words are the
+    dashboard's own; the TUI keeps its
     status words. The cells under the lead leave out what it already says
     (a `3 drafts` lead means no `3 drafts` under reviewed by), by what
-    kind of lead it is, not by its words. Hovering or focusing the tag or
-    its line, or `d`, opens a popover with the latest run's status and
+    kind of lead it is, not by its words. Hovering or focusing the tag, or
+    `d`, opens a popover with the latest run's status and
     when, why it's skipped (for a PR you approved, "not reviewed
     automatically: you approved it, and your approval still stands (a
     re-request or a dismissed approval brings reviews back)"), the latest
@@ -1576,8 +1560,7 @@ fonttools (run through `uv`, which only this task needs) to
     rejected, posted and when), and a failed run's whole error. A PR
     skipped because someone reviewed its head, or because you approved it,
     leads with `Skipped`: the status cell already says who, and your ✓
-    with the pushes since. Folded rows show the line too, so a wrong skip
-    is easy to spot.
+    with the pushes since.
   - **The status cell**: who reviewed it, always, on both lists: `no
     reviews`, `you`, `@alice`, `you and @alice`, `@alice and @bob`,
     `@alice + 2 others`, `you and 2 others`. Each name has a mark, ✓
@@ -2764,10 +2747,7 @@ fonttools (run through `uv`, which only this task needs) to
     of 5 on GitHub; 2 aren't in this group". An open member's cells are the
     index's (`owed_cells` and `my_cells`, the same leads, reviewed-by and
     popovers); one a refresh found merged, closed or gone has a fixed
-    `Merged`, `Closed` or `Gone` tag instead, whose line is your latest
-    stance ("you approved", "you commented", "you requested changes",
-    "before a review"), "your PR" for yours or "not visible with your
-    token"; an archived one shows `Archived` in its lead's place. Under the
+    `Merged`, `Closed` or `Gone` tag instead; an archived one shows `Archived` in its lead's place. Under the
     ref: "also in <other group>", and, while the group is open, "not polled:
     over the 60-PR group cap" or "not polled: no profile covers <repo>" for
     a member the poller doesn't poll (no pin, and nothing the lists have
@@ -2880,7 +2860,8 @@ fonttools (run through `uv`, which only this task needs) to
   the index. A confirm, page or dialog, takes `y`, and `Esc` or `q`
   cancels; on a result page `Esc` takes its way back. Keys are
   ignored while you type in a draft; `Esc` leaves it. Like every key, `/` and `b` are ignored
-  while a dialog or the help is open. The help shows only the keys the
+  while a dialog or the help is open. Pages carry no key hints of their own: the
+  top bar's `? keys` is the way in. The help shows only the keys the
   page it opens on takes, grouped by what they do in two columns that
   stack in a narrow window. Getting around has Everywhere, Move (lists,
   drafts, and the page's own ways around: the index's tabs and Groups

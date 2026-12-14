@@ -834,14 +834,13 @@ async fn index_counts_down_waiting_reviews_and_marks_held_ones() {
     assert!(page.body.contains("manual reviews"), "{}", page.body);
     // A `.claude` hold, still checking the head, wins over manual reviews.
     assert!(
-        page.body.contains(
-            r#"<span class="stag t-held-claude s-diamond">Held</span><span class="why">checking for .claude changes</span>"#
-        ),
+        page.body
+            .contains(r#"<span class="stag t-held-claude s-diamond">Held</span>"#),
         "{}",
         page.body
     );
     assert!(
-        page.body.contains("quiet period · 1:00:00 left"),
+        page.body.contains("quiet period: queued in 1:00:00"),
         "{}",
         page.body
     );
@@ -2186,7 +2185,7 @@ async fn archiving_writes_the_store_and_the_index_hides_archived_prs() {
     );
     let all = f.get("/?archived=true").await.body;
     assert!(all.contains("Fix &lt;script&gt; escaping"));
-    assert!(all.contains(r#"<span class="stag t-done s-dash">Archived</span>"#));
+    assert!(all.contains(&stag("t-done s-dash", "Archived")));
 
     let reply = f
         .post(
@@ -2655,7 +2654,7 @@ async fn an_approved_pr_is_skipped_as_approved_by_you() {
     let quiet = f.get("/?status=nothing-to-do").await.body;
     assert!(quiet.contains("/pr/org/repo/12"), "{quiet}");
     assert!(quiet.contains(words), "{quiet}");
-    assert!(quiet.contains("skipped"), "{quiet}");
+    assert!(quiet.contains(&stag("t-done s-dash", "Skipped")), "{quiet}");
     let needs = f.get("/?status=needs-you").await.body;
     assert!(!needs.contains("/pr/org/repo/12"), "{needs}");
     // The PR page carries the status, as for `reviewed by you`.
@@ -2744,7 +2743,7 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
         ">1 to answer</span>",
         r#"<span class="u-quiet">changes requested</span>"#,
         // Yours leads with it.
-        r#"<span class="stag t-post s-check">Mergeable</span><span class="why">ready to merge</span><span class="pop""#,
+        r#"<span class="stag t-post s-check">Mergeable</span><span class="pop""#,
     ] {
         assert!(index.contains(cell), "{cell}: {index}");
     }
@@ -2791,9 +2790,7 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
     .await;
     let all = f.get("/?archived=true").await.body;
     assert!(
-        all.contains(
-            r#"<span class="stag t-done s-dash">Archived</span><span class="why">by you · unarchive?</span><span class="pop""#
-        ),
+        all.contains(r#"<span class="stag t-done s-dash">Archived</span><span class="pop""#),
         "{all}"
     );
 }
@@ -2829,11 +2826,11 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     assert_eq!(group("WIP: try things"), "NOTHING TO DO NOW");
     // The held one leads with it; the waiting one says no review is queued.
     assert!(
-        index.contains(r#"<span class="stag t-held-claude s-diamond">Held</span>"#),
+        index.contains(&stag("t-held-claude s-diamond", "Held")),
         "{index}"
     );
     assert!(
-        index.contains(r#"<span class="stag t-quiet s-ring">Waiting</span>"#),
+        index.contains(&stag("t-quiet s-ring", "Waiting")),
         "{index}"
     );
     // Rows carry the PR they're about, for selection to follow.
@@ -2985,14 +2982,14 @@ async fn decided_drafts_and_blocked_approvals_are_grouped_by_whose_move_it_is() 
     ] {
         assert_eq!(group_of(&index, title), group, "{title}");
     }
-    for lead in [
-        r#"<span class="stag t-fail s-dot">CI failing</span>"#,
-        r#"<span class="stag t-fail s-dot">Conflicts</span>"#,
-        r#"<span class="stag t-post s-check">2 to post</span>"#,
-        r#"<span class="stag t-ready s-check">Submit review</span>"#,
-        r#"<span class="stag t-post s-check">Posted</span>"#,
+    for (classes, word) in [
+        ("t-fail s-dot", "CI failing"),
+        ("t-fail s-dot", "Conflicts"),
+        ("t-post s-check", "2 to post"),
+        ("t-ready s-check", "Submit review"),
+        ("t-post s-check", "Posted"),
     ] {
-        assert!(index.contains(lead), "{lead}: {index}");
+        assert!(index.contains(&stag(classes, word)), "{word}: {index}");
     }
 
     // A newer review on its way will replace the rejected drafts.
@@ -3046,7 +3043,7 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
     assert_eq!(rows(&index).1, "NEEDS YOU");
     assert_eq!(group_of(&index, "Listed, but a draft"), "NOTHING TO DO NOW");
     assert!(
-        index.contains(r#"<span class="stag t-quiet s-dash">Not queued</span>"#),
+        index.contains(&stag("t-quiet s-dash", "Not queued")),
         "{index}"
     );
     assert!(
@@ -3135,8 +3132,10 @@ async fn a_review_request_your_comment_cleared_is_needs_you_with_a_note() {
 
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Cleared by a comment"), "NEEDS YOU");
-    let lead = r#"<span class="stag t-answer s-ring">Not approved</span>"#;
-    assert!(index.contains(lead), "{index}");
+    assert!(
+        index.contains(&stag("t-answer s-ring", "Not approved")),
+        "{index}"
+    );
     // The popover and the PR page say why.
     assert!(index.contains(REQUEST_CLEARED_NOTE), "{index}");
     let page = f.get("/pr/org/repo/61").await.body;
@@ -3232,7 +3231,7 @@ async fn a_direct_request_your_comment_cleared_is_needs_you() {
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Asked directly"), "NEEDS YOU");
     assert!(
-        index.contains(r#"<span class="stag t-answer s-ring">Not approved</span>"#),
+        index.contains(&stag("t-answer s-ring", "Not approved")),
         "{index}"
     );
 }
@@ -3363,10 +3362,7 @@ async fn rows_say_who_reviewed_with_their_verdicts() {
     // Skipped because someone reviewed the head, the lead says only that.
     let at = index.find(r#"title="PR 42""#).unwrap();
     let row = &index[index[..at].rfind(r#"<div class="ib"#).unwrap()..at];
-    assert!(
-        row.contains(r#"<span class="stag t-done s-dash">Skipped</span>"#),
-        "{row}"
-    );
+    assert!(row.contains(&stag("t-done s-dash", "Skipped")), "{row}");
     assert!(row.contains("someone reviewed the current head"), "{row}");
 }
 
@@ -3839,7 +3835,7 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
     queue_then_move("h3", "ring", "default");
     let row = row_of_8(&f.get("/").await.body);
     assert!(
-        row.contains(r#"<span class="stag t-held-manual s-pause">Held</span>"#),
+        row.contains(&stag("t-held-manual s-pause", "Manual")),
         "{row}"
     );
     assert!(row.contains(r#"class="linkbtn start""#), "{row}");
@@ -3892,7 +3888,7 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
         "{index}"
     );
     assert!(
-        index.contains(r#"<span class="stag t-held-manual s-pause">Held</span>"#),
+        index.contains(&stag("t-held-manual s-pause", "Manual")),
         "{index}"
     );
     assert!(
@@ -8729,20 +8725,15 @@ fn lead_row<'a>(index: &'a str, title: &str) -> &'a str {
     &index[start..end]
 }
 
-/// The tag classes, word and reason markup of `title`'s lead.
-fn lead_of(index: &str, title: &str) -> (String, String, String) {
+/// The tag classes and word of `title`'s lead.
+fn lead_of(index: &str, title: &str) -> (String, String) {
     let row = lead_row(index, title);
     let lead = &row[row.find(r#"<span class="x">"#).unwrap()..];
     let tag =
         &lead[lead.find(r#"<span class="stag "#).expect(lead) + r#"<span class="stag "#.len()..];
     let (classes, rest) = tag.split_once("\">").unwrap();
-    let (word, rest) = rest.split_once("</span>").unwrap();
-    let rest = rest.strip_prefix("</a>").unwrap_or(rest);
-    let why = rest
-        .strip_prefix(r#"<span class="why">"#)
-        .and_then(|rest| rest.split_once(r#"</span><span class="pop""#))
-        .map_or("", |(why, _)| why);
-    (classes.into(), word.into(), why.into())
+    let (word, _) = rest.split_once("</span>").unwrap();
+    (classes.into(), word.into())
 }
 
 /// Records PR `number` and a queued review of it. `check` is the result of
@@ -8779,36 +8770,21 @@ async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
     queue_pr(&f, 53, "Claude check failed", Some(Err("no network")));
     queue_pr(&f, 54, "Claude checking", None);
     let index = f.get("/").await.body;
-    let lead = |title| {
-        let (classes, word, why) = lead_of(&index, title);
-        (classes, word, why)
-    };
+    let lead = |title| lead_of(&index, title);
     assert_eq!(
         lead("Fix &lt;script&gt; escaping"),
-        (
-            "t-fail s-dot".into(),
-            "Failed".into(),
-            "failed · retry?".into()
-        )
+        ("t-fail s-dot".into(), "Failed".into())
     );
-    // Manual reviews hold a run: a pause, in the held tone.
+    // Manual reviews hold a run: `Manual`, a pause, in the held tone.
     assert_eq!(
         lead("Manual hold"),
-        (
-            "t-held-manual s-pause".into(),
-            "Held".into(),
-            "manual reviews · start?".into()
-        )
+        ("t-held-manual s-pause".into(), "Manual".into())
     );
     // `.claude` holds win over manual reviews, and stay orange.
-    for (title, why) in [
-        ("Claude findings", "touches .claude · start?"),
-        ("Claude check failed", ".claude check failed · start?"),
-        ("Claude checking", "checking for .claude changes"),
-    ] {
+    for title in ["Claude findings", "Claude check failed", "Claude checking"] {
         assert_eq!(
             lead(title),
-            ("t-held-claude s-diamond".into(), "Held".into(), why.into()),
+            ("t-held-claude s-diamond".into(), "Held".into()),
             "{title}"
         );
     }
@@ -8848,11 +8824,7 @@ async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
     assert_eq!(group_of(&index, "Manual hold"), "HELD", "{index}");
     assert_eq!(
         lead_of(&index, "Manual hold"),
-        (
-            "t-held-manual s-pause".into(),
-            "Held".into(),
-            "manual reviews · start?".into()
-        )
+        ("t-held-manual s-pause".into(), "Manual".into())
     );
     // Held doesn't count toward the tab's "need you".
     assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
@@ -8860,10 +8832,6 @@ async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
     let held = "HELD · 1";
     let heads = headings(&index);
     assert_eq!(heads[1], held, "{heads:?}");
-    assert!(
-        index.contains("Won't start on its own. Nothing is wrong; start one when you want it."),
-        "{index}"
-    );
     // Its row offers Start, to the same address Review now has.
     let row = lead_row(&index, "Manual hold");
     assert!(row.contains(&start_link(51)), "{row}");
@@ -8895,7 +8863,7 @@ async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
     let index = f.get("/").await.body;
     for (number, title) in [(52, "Claude findings"), (53, "Claude check failed")] {
         assert_eq!(group_of(&index, title), "HELD", "{title}");
-        let (classes, word, _) = lead_of(&index, title);
+        let (classes, word) = lead_of(&index, title);
         assert_eq!(
             (classes.as_str(), word.as_str()),
             ("t-held-claude s-diamond", "Held")
@@ -8960,7 +8928,7 @@ async fn a_held_pr_with_something_to_do_stays_in_needs_you() {
         .unwrap();
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Held with drafts"), "NEEDS YOU", "{index}");
-    let (classes, word, _) = lead_of(&index, "Held with drafts");
+    let (classes, word) = lead_of(&index, "Held with drafts");
     assert_eq!(
         (classes.as_str(), word.as_str()),
         ("t-held-claude s-diamond", "Held")
@@ -10886,44 +10854,25 @@ async fn status_tag_follows_a_review_from_queued_to_done() {
     );
     let index = f.get("/").await.body;
     let tag = |title| lead_of(&index, title);
-    let owned = |classes: &str, word: &str, why: &str| (classes.into(), word.into(), why.into());
-    assert_eq!(
-        tag("Queued one"),
-        owned("t-quiet s-ring", "Queued", "waits for a free slot")
-    );
-    let (classes, word, why) = tag("Running one");
-    assert_eq!(
-        (classes.as_str(), word.as_str()),
-        ("t-answer s-spinner", "Running")
-    );
-    assert!(why.starts_with("started <time class=\"ago\""), "{why}");
-    assert_eq!(
-        tag("Waiting one"),
-        owned("t-quiet s-clock", "Waiting", "quiet period · 1:00:00 left")
-    );
+    assert_eq!(tag("Queued one"), owned("t-quiet s-ring", "Queued"));
+    assert_eq!(tag("Running one"), owned("t-answer s-spinner", "Running"));
+    assert_eq!(tag("Waiting one"), owned("t-quiet s-clock", "Waiting"));
     assert_eq!(
         tag("Nothing queued yet"),
-        owned("t-quiet s-ring", "Waiting", "no review queued yet")
+        owned("t-quiet s-ring", "Waiting")
     );
-    // Drafts: the tag is the count, and the reason says whether it's new.
-    assert_eq!(
-        tag("Add the thing"),
-        owned("t-ready s-check", "3 drafts", "review ready · new")
-    );
-    assert_eq!(
-        tag("Pending one"),
-        owned("t-ready s-check", "1 draft", "review ready")
-    );
-    f.store().record_view(&key(7)).unwrap();
-    let index = f.get("/").await.body;
-    assert_eq!(
-        lead_of(&index, "Add the thing"),
-        owned("t-ready s-check", "3 drafts", "review ready")
-    );
+    // Drafts: the tag is the count.
+    assert_eq!(tag("Add the thing"), owned("t-ready s-check", "3 drafts"));
+    assert_eq!(tag("Pending one"), owned("t-ready s-check", "1 draft"));
 }
 
-fn owned(classes: &str, word: &str, why: &str) -> (String, String, String) {
-    (classes.into(), word.into(), why.into())
+fn owned(classes: &str, word: &str) -> (String, String) {
+    (classes.into(), word.into())
+}
+
+/// A status tag of `classes` saying `word`, as the lead renders it.
+fn stag(classes: &str, word: &str) -> String {
+    format!(r#"<span class="stag {classes}">{word}</span>"#)
 }
 
 #[tokio::test]
@@ -10965,29 +10914,12 @@ async fn status_tag_says_what_waits_on_you() {
     reviewed_pr(&f, &snapshot(64, "dave", "All rejected"), &["rejected"]);
     let index = f.get("/").await.body;
     let tag = |title| lead_of(&index, title);
-    assert_eq!(
-        tag("Replied to"),
-        owned("t-answer s-ring", "1 to answer", "replies waiting on you")
-    );
-    assert_eq!(
-        tag("Cleared one"),
-        owned(
-            "t-answer s-ring",
-            "Not approved",
-            "your review cleared the request"
-        )
-    );
-    assert_eq!(
-        tag("Two to post"),
-        owned("t-post s-check", "2 to post", "accepted, not submitted")
-    );
+    assert_eq!(tag("Replied to"), owned("t-answer s-ring", "1 to answer"));
+    assert_eq!(tag("Cleared one"), owned("t-answer s-ring", "Not approved"));
+    assert_eq!(tag("Two to post"), owned("t-post s-check", "2 to post"));
     assert_eq!(
         tag("All rejected"),
-        owned(
-            "t-ready s-check",
-            "Submit review",
-            "every draft rejected · write yours"
-        )
+        owned("t-ready s-check", "Submit review")
     );
     for title in ["Replied to", "Cleared one", "Two to post", "All rejected"] {
         assert_eq!(group_of(&index, title), "NEEDS YOU", "{title}");
@@ -10995,7 +10927,7 @@ async fn status_tag_says_what_waits_on_you() {
 }
 
 #[tokio::test]
-async fn status_tag_says_what_is_done_and_why_it_is_skipped() {
+async fn status_tag_says_what_is_done_and_what_is_skipped() {
     let f = fixture(true).await;
     let yours = Review {
         id: "r65".into(),
@@ -11014,7 +10946,7 @@ async fn status_tag_says_what_is_done_and_why_it_is_skipped() {
     let archived = snapshot(66, "dave", "Archived one");
     f.store().record(&archived, "me", "default", &[]).unwrap();
     f.store().set_archived(&archived.key, true, "me").unwrap();
-    // A title with markup in the pattern is escaped.
+    // A title with markup in it is escaped.
     let text = "[review_requests]\nskip_titles = [\"Bump <*\"]\n\
                 [profile.default]\nrepos = [{ github = \"org\" }]\n";
     let config = Config::parse(text, std::path::Path::new("/"), &NoCheckouts).unwrap();
@@ -11025,29 +10957,11 @@ async fn status_tag_says_what_is_done_and_why_it_is_skipped() {
 
     let index = f.get("/?archived=true").await.body;
     let tag = |title| lead_of(&index, title);
-    let (classes, word, why) = tag("Posted one");
-    assert_eq!(
-        (classes.as_str(), word.as_str()),
-        ("t-post s-check", "Posted")
-    );
-    assert!(why.starts_with("on GitHub · <time class=\"ago\""), "{why}");
-    assert_eq!(
-        tag("Archived one"),
-        owned("t-done s-dash", "Archived", "by you · unarchive?")
-    );
-    assert_eq!(
-        tag("Bump &lt;deps&gt;"),
-        owned(
-            "t-done s-dash",
-            "Skipped",
-            "title matches &quot;<code>Bump &lt;*</code>&quot;"
-        )
-    );
+    assert_eq!(tag("Posted one"), owned("t-post s-check", "Posted"));
+    assert_eq!(tag("Archived one"), owned("t-done s-dash", "Archived"));
+    assert_eq!(tag("Bump &lt;deps&gt;"), owned("t-done s-dash", "Skipped"));
     // Skipped for being a draft.
-    assert_eq!(
-        tag("WIP: try things"),
-        owned("t-done s-dash", "Skipped", "draft PR")
-    );
+    assert_eq!(tag("WIP: try things"), owned("t-done s-dash", "Skipped"));
     for title in ["Archived one", "Bump &lt;deps&gt;", "WIP: try things"] {
         assert_eq!(group_of(&index, title), "NOTHING TO DO NOW", "{title}");
     }
@@ -11073,11 +10987,7 @@ async fn status_tag_says_a_pr_is_listed_but_not_queued() {
     let index = f.get("/").await.body;
     assert_eq!(
         lead_of(&index, "Listed only"),
-        owned(
-            "t-quiet s-dash",
-            "Not queued",
-            "author not on the auto list · review?"
-        )
+        owned("t-quiet s-dash", "Not queued")
     );
     assert_eq!(group_of(&index, "Listed only"), "NOT QUEUED");
 }
@@ -11163,42 +11073,15 @@ async fn status_tag_says_where_your_prs_stand() {
     let index = f.get("/").await.body;
     let tag = |title| lead_of(&index, title);
     for (title, expected) in [
-        (
-            "Mine, ci failing",
-            owned("t-fail s-dot", "CI failing", "approved · fix CI to merge"),
-        ),
-        (
-            "Mine, conflicts",
-            owned("t-fail s-dot", "Conflicts", "approved · resolve to merge"),
-        ),
-        (
-            "Mine, blocked",
-            owned("t-post s-check", "Approved", "blocked"),
-        ),
-        (
-            "Mine, behind",
-            owned("t-post s-check", "Approved", "behind its base"),
-        ),
-        (
-            "Mine, ci pending",
-            owned("t-post s-check", "Approved", "ci pending"),
-        ),
-        (
-            "My change",
-            owned("t-post s-check", "Mergeable", "ready to merge"),
-        ),
-        (
-            "Mine, a draft",
-            owned("t-quiet s-dash", "Draft PR", "not ready for review"),
-        ),
-        (
-            "Mine, unreviewed",
-            owned("t-quiet s-ring", "Waiting", "on reviewers"),
-        ),
-        (
-            "Mine, changes",
-            owned("t-fail s-ring", "Changes requested", "push a fix"),
-        ),
+        ("Mine, ci failing", owned("t-fail s-dot", "CI failing")),
+        ("Mine, conflicts", owned("t-fail s-dot", "Conflicts")),
+        ("Mine, blocked", owned("t-post s-check", "Approved")),
+        ("Mine, behind", owned("t-post s-check", "Approved")),
+        ("Mine, ci pending", owned("t-post s-check", "Approved")),
+        ("My change", owned("t-post s-check", "Mergeable")),
+        ("Mine, a draft", owned("t-quiet s-dash", "Draft PR")),
+        ("Mine, unreviewed", owned("t-quiet s-ring", "Waiting")),
+        ("Mine, changes", owned("t-fail s-ring", "Changes requested")),
     ] {
         assert_eq!(tag(title), expected, "{title}");
     }
@@ -12302,14 +12185,8 @@ async fn group_page_shows_closed_member_tags_and_not_polled_reasons() {
 
     let page = f.get(&format!("/labels/{label}")).await.body;
     for tag in ["Merged", "Closed", "Gone"] {
-        assert!(
-            page.contains(&format!(r#"<span class="stag t-done s-dash">{tag}</span>"#)),
-            "{tag}: {page}"
-        );
+        assert!(page.contains(&stag("t-done s-dash", tag)), "{tag}: {page}");
     }
-    assert!(page.contains("you approved"), "{page}");
-    assert!(page.contains("before a review"), "{page}");
-    assert!(page.contains("not visible with your token"), "{page}");
     assert!(
         page.contains("not polled: over the 60-PR group cap"),
         "{page}"
@@ -12693,14 +12570,12 @@ async fn a_flagged_run_waiting_for_its_check_says_so_wherever_it_shows() {
         let run = store.queue_review_by_hand(&req, None).unwrap().unwrap();
         assert!(store.mark_start_after_check(run.id).unwrap());
     }
-    let tag = "checking for .claude changes · starts after";
+    // The popover says what it waits for.
+    let waits = "waits until its head is checked for .claude changes";
     for uri in [format!("/labels/{label}"), "/".to_owned()] {
         let page = f.get(&uri).await.body;
-        assert!(page.contains(tag), "{uri}: {page}");
-        assert!(
-            page.contains(r#"<span class="stag t-quiet s-ring">Queued</span>"#),
-            "{uri}"
-        );
+        assert!(page.contains(waits), "{uri}: {page}");
+        assert!(page.contains(&stag("t-quiet s-ring", "Queued")), "{uri}");
     }
 }
 
