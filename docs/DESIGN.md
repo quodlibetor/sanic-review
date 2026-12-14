@@ -224,6 +224,17 @@ reviews of other people's PRs: your own are never checked or held.
   now card, its Agent… card and its chat section each show a red box that
   lists what reaches `.claude` (each path, or the link it's under), the
   head that first showed each, a failed check and why it all matters.
+  On the index row it's folded when the row's lead is the hold's chip
+  (`Touches .claude` or `Couldn't check claude config`): the chip is a
+  button that opens and folds it, the refresh keeps it as you left it,
+  and folded it isn't an alert. From the keyboard, `d` focuses the
+  row's lead and Enter then opens or folds the warning, as a click on
+  the chip does. Moving the selection takes the focus off the lead, or a
+  chip a click left it on, so Enter opens the selected row. Under any
+  other lead nothing else would open it, so it shows open, as it does
+  without the script. The page and
+  the cards that start an agent always show it open, so a held review
+  never starts without it in front of you.
   The Review now card says the review is held for its `.claude` changes.
   The TUI adds a red line under the PR's row, and one on its `r` card,
   saying the same, and `sanic-review chat` prints the warning before it
@@ -1641,7 +1652,8 @@ fonttools (run through `uv`, which only this task needs) to
     check included, leads over pending drafts. On reviews you owe:
     - `Failed`; a `.claude` hold ahead of manual reviews: `Touches
       .claude` (the check found `.claude` changes) or `Couldn't check
-      claude config`, both a warning in the `.claude` tone, or `Checking
+      claude config`, both a warning in the `.claude` tone that opens
+      the row's folded warning (see The `.claude` hold), or `Checking
       for claude changes` (quiet, a diamond) while the check runs; else
       `Manual`;
     - `N drafts`; `N to answer`; `Changes requested`; `N to post`;
@@ -3135,7 +3147,8 @@ fonttools (run through `uv`, which only this task needs) to
   files changed between unified and split, `a` opens the selected draft's
   Revise box, and
   on the index `v` and `d` open the selected row's reviewers and lead
-  popovers, which `Esc` closes, `+` focuses the selected row's "+ group"
+  popovers, which `Esc` closes (with `d` on a `.claude` hold's chip,
+  `Enter` opens or folds its warning; see The `.claude` hold), `+` focuses the selected row's "+ group"
   box (see Groups on rows), and `l` focuses the first Groups strip name
   (saying so when no group is open), where `j`/`k` move among the names,
   `Enter` opens one and `Esc` goes back to the lists. On a group page `j`/`k`/`g`/`G`/`Enter`

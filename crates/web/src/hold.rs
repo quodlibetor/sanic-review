@@ -1,5 +1,6 @@
 //! The warning on a PR with a `.claude` hold: on its index row, its page,
-//! and the cards that start an agent on it.
+//! and the cards that start an agent on it. The index row's is folded
+//! under its lead's chip when that chip is the hold's.
 
 use maud::{Markup, html};
 use sanic_core::{
@@ -14,6 +15,26 @@ use crate::pr::short;
 /// check of the current head that failed. A hold that only waits for its
 /// head's check gets a quiet note instead.
 pub fn warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
+    warning_box(key, hold, false)
+}
+
+/// The id of `key`'s folded warning, which its chip controls.
+pub fn fold_id(key: &PrKey) -> String {
+    format!("claudehold-{key}")
+}
+
+/// [`warning`], folded on the index under its lead's chip, which opens
+/// it with the script. It isn't an alert: it's hidden until you ask for
+/// it, and the chip already says what holds it. Without the script the
+/// chip can't open it, so it shows open, as [`warning`].
+pub fn folded_warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
+    html! {
+        (warning_box(key, hold, true))
+        noscript { (warning(key, hold)) }
+    }
+}
+
+fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
     if !hold.warns() {
         return html! {
             p.claudewait.dim {
@@ -23,7 +44,8 @@ pub fn warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
         };
     }
     html! {
-        div.claudehold role="alert" {
+        div.claudehold id=[folded.then(|| fold_id(key))] role=[(!folded).then_some("alert")]
+            hidden[folded] {
             strong {
                 @if hold.findings.is_empty() {
                     "Held: this PR's changes to " code { ".claude" } " couldn't be checked."

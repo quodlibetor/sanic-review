@@ -1252,11 +1252,15 @@ pub(crate) fn unseen(overview: &Overview, key: &PrKey) -> Markup {
 /// An owed review's row cells, as the index shows them: its lead, who
 /// reviewed it, and its title and ref. `archived_lead` shows the
 /// `Archived` tag in the lead's place, whatever else it has to say.
+///
+/// `folds_hold` says the row folds its `.claude` warning under the lead's
+/// chip (see [`folds_hold`]), so the chip opens it.
 pub(crate) fn owed_cells(
     app: &App,
     pr: &OwedReview,
     overview: &Overview,
     archived_lead: bool,
+    folds_hold: bool,
 ) -> Markup {
     let (label, class) = index_status(pr, overview);
     let now = app.clock.now();
@@ -1291,6 +1295,7 @@ pub(crate) fn owed_cells(
             .filter(|run| matches!(run.status.as_str(), "queued" | "running"))
             .filter(|run| lead.tag.word.eq_ignore_ascii_case(&run.status))
             .map(|run| output::href(&pr.key, run.id)),
+        opens_hold: folds_hold.then(|| hold::fold_id(&pr.key)),
         now,
     };
     let row = Row {
@@ -1308,6 +1313,15 @@ pub(crate) fn owed_cells(
     row.cells(app, &pr.title)
 }
 
+/// Whether `pr`'s index row folds its `.claude` warning under its lead:
+/// only when the lead is the hold's chip (`Touches .claude` or `Couldn't
+/// check claude config`), which opens it. Under any other lead the
+/// warning shows open, as nothing else on the row would open it.
+fn folds_hold(pr: &OwedReview, overview: &Overview) -> bool {
+    let (label, class) = index_status(pr, overview);
+    owed_lead(pr, overview, &label, class).tag.tone == Tone::HeldClaude
+}
+
 /// `back` is the index's URL, which archiving goes back to.
 fn owed_row(
     app: &App,
@@ -1318,6 +1332,7 @@ fn owed_row(
     back: &str,
 ) -> Markup {
     let starts = owed_now(pr, overview).starts();
+    let folds = folds_hold(pr, overview);
     let href = pr_href(&pr.key);
     let actions = html! {
         @if group == OwedGroup::Held {
@@ -1339,10 +1354,12 @@ fn owed_row(
             data-ignore={ (href) "/ignore" }
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
             (unseen(overview, &pr.key))
-            (owed_cells(app, pr, overview, false))
+            (owed_cells(app, pr, overview, false, folds))
             (rows.chips(app, &pr.key, back))
             span.a { (actions) }
-            @if let Some(hold) = &pr.claude_hold { (hold::warning(&pr.key, hold)) }
+            @if let Some(hold) = &pr.claude_hold {
+                @if folds { (hold::folded_warning(&pr.key, hold)) } @else { (hold::warning(&pr.key, hold)) }
+            }
         }
     }
 }
@@ -1366,6 +1383,7 @@ pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
         manual_reviews: run.is_some_and(|run| overview.manual.holds(&run.profile, &app.me)),
         claude_hold: None,
         output: None,
+        opens_hold: None,
         now: app.clock.now(),
     };
     let row = Row {
@@ -1402,6 +1420,7 @@ pub(crate) fn closed_cells(app: &App, member: &Member, overview: &Overview, tag:
         manual_reviews: false,
         claude_hold: None,
         output: None,
+        opens_hold: None,
         now: app.clock.now(),
     };
     let (title, state, is_draft, author, head) = match member {

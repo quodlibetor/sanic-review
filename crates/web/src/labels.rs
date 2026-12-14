@@ -807,7 +807,7 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
     let held = owed.is_some_and(|pr| pr.held(&overview.manual));
     let cells = match (member.closed_as, &member.member) {
         (Some(how), m) => closed_cells(app, m, overview, &closed_tag(how)),
-        (None, Member::Owed(pr)) => owed_cells(app, pr, overview, true),
+        (None, Member::Owed(pr)) => owed_cells(app, pr, overview, true, false),
         (None, Member::Mine(pr)) => my_cells(app, pr, overview),
     };
     let polled = !group.not_polled(member);

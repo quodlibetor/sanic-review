@@ -109,10 +109,10 @@
     const all = rows(list);
     if (all.length === 0) return;
     selected[focus] = idOf(all[Math.max(0, Math.min(target, all.length - 1))]);
-    // Moving on leaves a Copy that c focused, so Enter opens the draft
-    // rather than copying again.
+    // Moving on leaves a Copy that c focused, or a `.claude` hold's chip
+    // a click focused, so Enter opens the row rather than pressing it again.
     const active = document.activeElement;
-    if (active && active.matches("button[data-copy], .rb, .pp")) active.blur();
+    if (active && active.matches("button[data-copy], button[data-hold-toggle], .rb, .pp")) active.blur();
     draw(true);
   }
 
@@ -732,6 +732,13 @@
         moveTo(Infinity);
         break;
       case "Enter": {
+        // A lead d focused that's a `.claude` hold's chip: Enter opens or
+        // folds the warning, as a click on the chip does.
+        const chip = e.target.matches && e.target.matches(".pp") && e.target.querySelector("button[data-hold-toggle]");
+        if (chip) {
+          chip.click();
+          break;
+        }
         const row = currentRow();
         if (!row || e.target !== document.body) return;
         if (page === "index" || page === "queue" || page === "label") go(row.dataset.href);
@@ -1870,6 +1877,51 @@
     },
     true
   );
+  // An index row's `.claude` warning, folded under its lead's chip: the
+  // chip opens and folds it. The refresh brings them back folded, so the
+  // ones you opened, by id, open again, and a chip that had the focus,
+  // or its lead that `d` focused, gets it back, so Enter still presses it.
+  const holdsOpen = new Set();
+  let holdFocus = null;
+  let holdLead = false;
+  function showHold(chip, box, open) {
+    box.hidden = !open;
+    chip.setAttribute("aria-expanded", String(open));
+  }
+  function holdChip(box) {
+    const row = box.closest("[data-row]");
+    return row && row.querySelector("button[data-hold-toggle]");
+  }
+  document.addEventListener("click", function (e) {
+    const chip = e.target.closest && e.target.closest("button[data-hold-toggle]");
+    const box = chip && document.getElementById(chip.getAttribute("aria-controls"));
+    if (!box) return;
+    const open = box.hidden;
+    showHold(chip, box, open);
+    if (open) holdsOpen.add(box.id);
+    else holdsOpen.delete(box.id);
+  });
+  document.body.addEventListener("htmx:beforeSwap", function () {
+    const active = document.activeElement;
+    holdLead = Boolean(active && active.matches && active.matches(".pp"));
+    const chip = holdLead ? active.querySelector("button[data-hold-toggle]") : active;
+    holdFocus = chip && chip.matches && chip.matches("button[data-hold-toggle]") ? chip.getAttribute("aria-controls") : null;
+  });
+  document.body.addEventListener("htmx:afterSwap", function () {
+    holdsOpen.forEach(function (id) {
+      const box = document.getElementById(id);
+      const chip = box && holdChip(box);
+      // Gone, or no longer folded under a chip: forgotten, so it doesn't
+      // open by itself when it comes back.
+      if (!chip) holdsOpen.delete(id);
+      else showHold(chip, box, true);
+    });
+    const box = holdFocus && document.getElementById(holdFocus);
+    const chip = box && holdChip(box);
+    const back = chip && (holdLead ? chip.closest(".pp") : chip);
+    if (back && back !== document.activeElement) back.focus({ preventScroll: true });
+    holdFocus = null;
+  });
   // The facet sections on a wide window start open, and the refresh brings
   // them back closed; the ones you folded, by id, stay folded.
   const folded = new Set();

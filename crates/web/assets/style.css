@@ -4824,10 +4824,28 @@ form.qmove {
   padding-left: 1.2rem;
 }
 
-/* On an index row, under its cells, across all but the unseen dot. */
-.ib > .claudehold {
+/* On an index row, under its cells, across all but the unseen dot. A
+   folded one's open copy for no script is in a noscript, which takes its
+   place in the grid. */
+.ib > .claudehold,
+.ib > noscript {
   grid-column: 2 / -1;
   font-size: var(--text-md);
+}
+
+/* The lead's chip for a `.claude` hold opens the warning folded under its
+   row: a button that looks like any tag. */
+.pp > .holdchip {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pp > .holdchip[aria-expanded="true"] > .stag {
+  box-shadow: 0 0 0 1px var(--tag-line);
 }
 
 /* A run's agent output: the transcript as a column of events. */

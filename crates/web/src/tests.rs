@@ -9090,6 +9090,105 @@ async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
     assert_eq!(*f.serve.started.lock().unwrap(), [key(52)]);
 }
 
+/// On the index, a held row's `.claude` warning is folded under its lead's
+/// chip, which opens it with the script; the cards that start it show it
+/// open.
+#[tokio::test]
+async fn a_claude_hold_on_the_index_folds_under_its_chip() {
+    let f = fixture(false).await;
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    queue_pr(&f, 52, "Claude findings", Some(Ok(&found)));
+    queue_pr(&f, 53, "Claude check failed", Some(Err("no network")));
+    let index = f.get("/").await.body;
+    for (number, title, held) in [
+        (
+            52,
+            "Claude findings",
+            "Held: this PR changes <code>.claude</code>",
+        ),
+        (
+            53,
+            "Claude check failed",
+            "Held: this PR's changes to <code>.claude</code> couldn't be checked.",
+        ),
+    ] {
+        let row = lead_row(&index, title);
+        let id = format!("claudehold-org/repo#{number}");
+        // The chip is a button that controls it, folded.
+        assert!(
+            row.contains(&format!(
+                r#"<button class="holdchip" type="button" aria-expanded="false" aria-controls="{id}""#
+            )),
+            "{row}"
+        );
+        // Hidden, and no alert: nothing announces what you haven't opened.
+        let folded = format!(r#"<div class="claudehold" id="{id}" hidden><strong>{held}"#);
+        assert!(row.contains(&folded), "{row}");
+        // Without the script it shows open, as it did.
+        let noscript = &row[row.find("<noscript>").expect(row)..];
+        assert!(
+            noscript.starts_with(&format!(
+                r#"<noscript><div class="claudehold" role="alert"><strong>{held}"#
+            )),
+            "{row}"
+        );
+        // The card Start opens still shows it open.
+        let ask = f
+            .get(&format!("/pr/org/repo/{number}/review-now"))
+            .await
+            .body;
+        assert!(
+            ask.contains(&format!(
+                r#"<div class="claudehold" role="alert"><strong>{held}"#
+            )),
+            "{ask}"
+        );
+        assert!(!ask.contains("holdchip"), "{ask}");
+    }
+    // The script opens and folds it from the chip, and opens it again
+    // after a refresh.
+    let script = f.get("/assets/app.js").await.body;
+    assert!(script.contains(r#"e.target.closest("button[data-hold-toggle]")"#));
+    assert!(script.contains("box.hidden = !open;"));
+    assert!(script.contains(r#"chip.setAttribute("aria-expanded", String(open));"#));
+    assert!(script.contains("else showHold(chip, box, true);"));
+    // From the keyboard: `d` focuses the chip's lead, and Enter there
+    // presses the chip, ahead of Enter opening the selected row.
+    let enter = &script[script.find(r#"case "Enter": {"#).expect("the Enter key")..];
+    let chip = enter
+        .find(r#"e.target.matches(".pp") && e.target.querySelector("button[data-hold-toggle]")"#)
+        .expect("Enter on a focused lead finds its chip");
+    let row = enter
+        .find("const row = currentRow();")
+        .expect("Enter on a row");
+    assert!(chip < row, "{enter}");
+    assert!(enter[chip..row].contains("chip.click();"), "{enter}");
+    // A refresh gives the focus back to the lead `d` focused.
+    assert!(script.contains(r#"holdLead ? chip.closest(".pp") : chip"#));
+    let index = f.get("/").await.body;
+    assert!(
+        index.contains("Enter opens or folds a .claude hold's warning"),
+        "{index}"
+    );
+}
+
+/// A hold under another lead has no chip to open it, so its warning
+/// shows open.
+#[tokio::test]
+async fn a_claude_hold_under_another_lead_shows_open() {
+    let f = fixture(false).await;
+    claude_hold(&f, 1);
+    let index = f.get("/").await.body;
+    // PR 8's review failed: its lead is `Failed`.
+    let row = lead_row(&index, "Fix &lt;script&gt; escaping");
+    assert!(!row.contains("holdchip"), "{row}");
+    assert!(!row.contains("<noscript>"), "{row}");
+    assert!(
+        row.contains(r#"<div class="claudehold" role="alert">"#),
+        "{row}"
+    );
+}
+
 #[tokio::test]
 async fn a_run_only_waiting_for_its_claude_check_is_in_flight_with_nothing_to_start() {
     let f = fixture(false).await;

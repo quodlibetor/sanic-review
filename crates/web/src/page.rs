@@ -149,7 +149,10 @@ const SELECTED: Group = Group {
         ("i", "skip PRs with titles like it"),
         ("c", "chat with the agent that reviewed it"),
         ("v", "who reviewed it; Esc closes"),
-        ("d", "its review run and drafts; Esc closes"),
+        (
+            "d",
+            "its review run and drafts; Enter opens or folds a .claude hold's warning; Esc closes",
+        ),
         (
             "+",
             "add it, and its stack, to a group of its kind; Enter adds, Esc leaves",

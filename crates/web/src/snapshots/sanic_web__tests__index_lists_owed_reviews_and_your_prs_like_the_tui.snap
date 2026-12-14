@@ -771,7 +771,7 @@ and more detail</pre>
 <th>
 <kbd>d</kbd>
 </th>
-<td>its review run and drafts; Esc closes</td>
+<td>its review run and drafts; Enter opens or folds a .claude hold's warning; Esc closes</td>
 </tr>
 <tr>
 <th>

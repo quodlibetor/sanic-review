@@ -81,6 +81,9 @@ pub struct LeadPop<'a> {
     /// Where to watch the latest run's agent, when the lead is that run's
     /// queued or running word.
     pub output: Option<String>,
+    /// The id of the folded `.claude` warning under the row, when the
+    /// tag is that hold's chip: the tag is then a button that opens it.
+    pub opens_hold: Option<String>,
     pub now: SystemTime,
 }
 
@@ -133,7 +136,12 @@ impl LeadPop<'_> {
         let decided = facts.and_then(|f| f.decided.as_ref());
         html! {
             span.pp tabindex="0" aria-describedby=(pid) {
-                @if let Some(output) = &self.output {
+                @if let Some(hold) = &self.opens_hold {
+                    button.holdchip type="button" aria-expanded="false" aria-controls=(hold)
+                        title="Show why it's held" data-hold-toggle {
+                        (self.tag.render_tag())
+                    }
+                } @else if let Some(output) = &self.output {
                     a href=(output) title="watch the agent's output" { (self.tag.render_tag()) }
                 } @else {
                     (self.tag.render_tag())
