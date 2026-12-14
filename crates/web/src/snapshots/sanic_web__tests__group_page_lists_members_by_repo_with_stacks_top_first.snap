@@ -182,15 +182,7 @@ org/other
 </span>
 </span>
 <span class="y">
-<span class="rb" tabindex="0" aria-describedby="rb-org/repo#23">
-<span class="none">no reviews</span>
-<span class="pop" role="tooltip" id="rb-org/repo#23">
-<div class="ph">head <b class="mono">head23</b>, first seen <time>
-</div>
-<p class="dim nobody">Nobody has reviewed it yet.</p>
-<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
-</span>
-</span>
+<span class="norev">no reviews</span>
 <span class="needs">
 </span>
 </span>
@@ -240,15 +232,7 @@ org/other
 </span>
 </span>
 <span class="y">
-<span class="rb" tabindex="0" aria-describedby="rb-org/repo#22">
-<span class="none">no reviews</span>
-<span class="pop" role="tooltip" id="rb-org/repo#22">
-<div class="ph">head <b class="mono">head22</b>, first seen <time>
-</div>
-<p class="dim nobody">Nobody has reviewed it yet.</p>
-<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
-</span>
-</span>
+<span class="norev">no reviews</span>
 <span class="needs">
 </span>
 </span>
@@ -298,15 +282,7 @@ org/other
 </span>
 </span>
 <span class="y">
-<span class="rb" tabindex="0" aria-describedby="rb-org/repo#21">
-<span class="none">no reviews</span>
-<span class="pop" role="tooltip" id="rb-org/repo#21">
-<div class="ph">head <b class="mono">head21</b>, first seen <time>
-</div>
-<p class="dim nobody">Nobody has reviewed it yet.</p>
-<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
-</span>
-</span>
+<span class="norev">no reviews</span>
 <span class="needs">
 </span>
 </span>
@@ -364,15 +340,7 @@ org/other
 </span>
 </span>
 <span class="y">
-<span class="rb" tabindex="0" aria-describedby="rb-org/repo#7">
-<span class="none">no reviews</span>
-<span class="pop" role="tooltip" id="rb-org/repo#7">
-<div class="ph">head <b class="mono">head7</b>, first seen <time>
-</div>
-<p class="dim nobody">Nobody has reviewed it yet.</p>
-<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
-</span>
-</span>
+<span class="norev">no reviews</span>
 <span class="needs">
 <span class="sig you" title="comments by others you haven't answered">1 to answer</span>
 </span>
@@ -422,15 +390,7 @@ and more detail</pre>
 </span>
 </span>
 <span class="y">
-<span class="rb" tabindex="0" aria-describedby="rb-org/repo#8">
-<span class="none">no reviews</span>
-<span class="pop" role="tooltip" id="rb-org/repo#8">
-<div class="ph">head <b class="mono">head8</b>, first seen <time>
-</div>
-<p class="dim nobody">Nobody has reviewed it yet.</p>
-<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
-</span>
-</span>
+<span class="norev">no reviews</span>
 <span class="needs">
 </span>
 </span>
@@ -480,15 +440,7 @@ and more detail</pre>
 </span>
 </span>
 <span class="y">
-<span class="rb" tabindex="0" aria-describedby="rb-org/repo#9">
-<span class="none">no reviews</span>
-<span class="pop" role="tooltip" id="rb-org/repo#9">
-<div class="ph">head <b class="mono">head9</b>, first seen <time>
-</div>
-<p class="dim nobody">Nobody has reviewed it yet.</p>
-<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
-</span>
-</span>
+<span class="norev">no reviews</span>
 <span class="needs">
 </span>
 </span>
@@ -539,15 +491,7 @@ and more detail</pre>
 </span>
 </span>
 <span class="y">
-<span class="rb" tabindex="0" aria-describedby="rb-org/repo#10">
-<span class="none">no reviews</span>
-<span class="pop" role="tooltip" id="rb-org/repo#10">
-<div class="ph">head <b class="mono">head10</b>, first seen <time>
-</div>
-<p class="dim nobody">Nobody has reviewed it yet.</p>
-<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
-</span>
-</span>
+<span class="norev">no reviews</span>
 <span class="needs">
 </span>
 </span>
@@ -601,15 +545,7 @@ and more detail</pre>
 </span>
 </span>
 <span class="y">
-<span class="rb" tabindex="0" aria-describedby="rb-org/other#5">
-<span class="none">no reviews</span>
-<span class="pop" role="tooltip" id="rb-org/other#5">
-<div class="ph">head <b class="mono">head5</b>, first seen <time>
-</div>
-<p class="dim nobody">Nobody has reviewed it yet.</p>
-<div class="foot">Each person's latest review; bots and dismissed reviews left out.</div>
-</span>
-</span>
+<span class="norev">no reviews</span>
 <span class="needs">
 </span>
 </span>

@@ -1531,7 +1531,10 @@ details.grp[open] > summary .group-h::before {
   color: var(--dim);
 }
 
-.rb .none {
+/* Nobody has reviewed it: plain text, with no popover to open. */
+.norev {
+  font-size: var(--text-sm-plus);
+  color: var(--dim);
   font-style: italic;
 }
 
@@ -1739,10 +1742,6 @@ details.grp[open] > summary .group-h::before {
   font-weight: 600;
 }
 
-.pop .nobody {
-  margin: 0;
-}
-
 .pop table {
   border-collapse: collapse;
   width: 100%;
@@ -1769,13 +1768,6 @@ details.grp[open] > summary .group-h::before {
 
 .pop .before {
   color: var(--held);
-}
-
-.pop .foot {
-  color: var(--dim);
-  margin-top: var(--space-5);
-  border-top: 1px solid var(--line-soft);
-  padding-top: var(--space-4);
 }
 
 .pop pre.perr {

@@ -3273,12 +3273,18 @@ async fn an_archived_cleared_request_stays_nothing_to_do() {
 /// The text of the reviewed-by element of the row titled `title`, tags
 /// and its popover left out.
 fn reviewed_by(index: &str, title: &str) -> String {
-    let at = index.find(&format!(r#"title="{title}""#)).unwrap();
-    let start = index[..at].rfind(r#"<span class="rb""#).unwrap();
-    let end = start + index[start..].find(r#"<span class="pop""#).unwrap();
+    let row = lead_row(index, title);
+    // No reviews is plain text, with no popover.
+    if let Some(at) = row.find(r#"<span class="norev">"#) {
+        assert!(!row.contains(r#"<span class="rb""#), "{row}");
+        let text = &row[at + r#"<span class="norev">"#.len()..];
+        return text[..text.find('<').unwrap()].to_owned();
+    }
+    let start = row.find(r#"<span class="rb""#).unwrap();
+    let end = start + row[start..].find(r#"<span class="pop""#).unwrap();
     let mut text = String::new();
     let mut tag = false;
-    for c in index[start..end].chars() {
+    for c in row[start..end].chars() {
         match c {
             '<' => tag = true,
             '>' => tag = false,
@@ -3357,6 +3363,7 @@ async fn rows_say_who_reviewed_with_their_verdicts() {
     }
     let index = f.get("/").await.body;
     assert_eq!(reviewed_by(&index, "Add the thing"), "no reviews");
+    assert!(!index.contains("bots and dismissed reviews"), "{index}");
     for (number, _, words) in &cases {
         assert_eq!(reviewed_by(&index, &format!("PR {number}")), *words);
     }

@@ -1581,8 +1581,11 @@ fonttools (run through `uv`, which only this task needs) to
     head is dimmed, and after your own it says `N pushes since your
     review`: heads the poller has seen since, so several pushes between
     polls count as one. Hovering or focusing it, or `v`, opens a popover
-    with each person's latest review: login, verdict, when, and whether
-    it's on the latest push. Bots and dismissed reviews are left out. Under
+    with the head and when it was first seen, then each person's latest
+    review: login, verdict, when, and whether it's on the latest push.
+    Bots and dismissed reviews are left out; the popover doesn't say so.
+    With nobody reviewed, `no reviews` is plain text with no popover, and
+    `v` says what it shows rather than opening anything. Under
     it are what the PR asks of you or waits on, besides the lead:
     `N to answer`, `N to post`, `submit review`, `N awaiting @author`
     (your comments the PR's author hasn't answered with a comment, or a

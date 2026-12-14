@@ -229,7 +229,8 @@ fn skip_words(skip: &Skip) -> Markup {
 }
 
 /// Who reviewed the PR, each with their verdict, and a popover with each
-/// one's latest review. Always shown: "no reviews" says so.
+/// one's latest review. Always shown: "no reviews" says so, as plain text
+/// with no popover.
 pub struct ReviewedBy<'a> {
     pub key: &'a PrKey,
     pub me: &'a str,
@@ -244,6 +245,9 @@ impl ReviewedBy<'_> {
         let reviewers = self.facts.map_or(&[][..], |f| &f.reviewers[..]);
         let you = reviewers.iter().find(|r| is_login(&r.login, self.me));
         let since_yours = you.map_or(0, |r| r.pushes_since);
+        if reviewers.is_empty() {
+            return html! { span.norev { "no reviews" } };
+        }
         html! {
             span.rb tabindex="0" aria-describedby=(pid) {
                 (self.names(reviewers))
@@ -282,6 +286,7 @@ impl ReviewedBy<'_> {
         }
     }
 
+    /// Who reviewed it, `reviewers` being at least one.
     fn names(&self, reviewers: &[Reviewer]) -> Markup {
         let you = reviewers.iter().find(|r| is_login(&r.login, self.me));
         let others: Vec<&Reviewer> = reviewers
@@ -289,24 +294,20 @@ impl ReviewedBy<'_> {
             .filter(|r| !is_login(&r.login, self.me))
             .collect();
         html! {
-            @if reviewers.is_empty() {
-                span.none { "no reviews" }
+            span.lbl { "reviewed by " }
+            @if let Some(you) = you {
+                (self.who(you))
+                @match others.as_slice() {
+                    [] => {}
+                    [other] => { " and " (self.who(other)) }
+                    others => { " and " (Self::others(others)) }
+                }
             } @else {
-                span.lbl { "reviewed by " }
-                @if let Some(you) = you {
-                    (self.who(you))
-                    @match others.as_slice() {
-                        [] => {}
-                        [other] => { " and " (self.who(other)) }
-                        others => { " and " (Self::others(others)) }
-                    }
-                } @else {
-                    @match others.as_slice() {
-                        [] => {}
-                        [one] => (self.who(one)),
-                        [one, two] => { (self.who(one)) " and " (self.who(two)) }
-                        [first, rest @ ..] => { (self.who(first)) " + " (Self::others(rest)) }
-                    }
+                @match others.as_slice() {
+                    [] => {}
+                    [one] => (self.who(one)),
+                    [one, two] => { (self.who(one)) " and " (self.who(two)) }
+                    [first, rest @ ..] => { (self.who(first)) " + " (Self::others(rest)) }
                 }
             }
         }
@@ -320,10 +321,7 @@ impl ReviewedBy<'_> {
                 "head " b.mono { (short) }
                 @if let Some(seen) = seen { ", first seen " (since(self.now, seen)) }
             }
-            @if reviewers.is_empty() {
-                p.dim.nobody { "Nobody has reviewed it yet." }
-            } @else {
-                table {
+            table {
                     @for r in reviewers {
                         tr {
                             td {
@@ -350,8 +348,6 @@ impl ReviewedBy<'_> {
                         }
                     }
                 }
-            }
-            div.foot { "Each person's latest review; bots and dismissed reviews left out." }
         }
     }
 }
