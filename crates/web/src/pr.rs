@@ -2329,7 +2329,7 @@ pub async fn archive(
     let url = key.url();
     let changed = app
         .store()
-        .set_archived(&key, form.archived)
+        .set_archived(&key, form.archived, &app.me)
         .map_err(Error::pr(&key))?;
     if !changed {
         return Err(Error::NotFound(format!("{url} isn't tracked")));

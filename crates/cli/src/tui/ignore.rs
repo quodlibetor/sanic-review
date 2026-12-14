@@ -277,6 +277,7 @@ mod tests {
             request_cleared: false,
             approved_by_me: false,
             review_requested: false,
+            in_open_label: false,
         }
     }
 

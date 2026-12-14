@@ -2,6 +2,7 @@
 
 mod dashboard;
 mod hold;
+mod labels;
 mod overview;
 mod pinned;
 mod posted;
@@ -64,6 +65,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0035_pr_pinned.sql"),
     include_str!("migrations/0036_pr_closed_as.sql"),
     include_str!("migrations/0037_pr_stack.sql"),
+    include_str!("migrations/0038_labels.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -74,6 +76,10 @@ const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 pub use dashboard::{
     DraftRow, DraftStatus, EndCursor, Ended, EndedRun, OnGithub, PendingReview, PostedDraft,
     PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,
+};
+pub use labels::{
+    ClosedWhy, Label, LabelId, LabelPin, LabelPins, MAX_LABEL_PINNED, Member, MemberRow, Progress,
+    Removal, Renamed, Reused, progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
@@ -229,20 +235,7 @@ impl Store {
         }
         write_snapshot(&tx, snapshot, me, profile)?;
         hold::skip_own(&tx, snapshot, me)?;
-        let repo = snapshot.key.repo.to_string();
-        for trigger in triggers {
-            tx.execute(
-                &format!(
-                    "INSERT INTO events (at, repo, number, kind, detail) VALUES ({NOW}, ?1, ?2, ?3, ?4)"
-                ),
-                params![
-                    repo,
-                    snapshot.key.number,
-                    trigger.kind(),
-                    serde_json::to_string(trigger)?
-                ],
-            )?;
-        }
+        log_triggers(&tx, snapshot, triggers)?;
         if let Some(at) = pin_at {
             pinned::pin(&tx, &snapshot.key, at)?;
         }
@@ -335,19 +328,24 @@ impl Store {
     }
 
     /// Marks `key` as no longer open, found `how` by a refresh, if it's
-    /// tracked. A later [`Store::record`] marks it open again.
-    pub fn mark_closed(&self, key: &PrKey, how: ClosedAs) -> Result<()> {
-        self.conn.execute(
-            "UPDATE prs SET open = 0, pinned_at = NULL, closed_as = ?3
+    /// tracked, and ends both its pins. Every open label that holds it and
+    /// has only settled members left closes; see [`Store::close_if_settled`].
+    /// `me` is your login. A later [`Store::record`] marks it open again.
+    pub fn mark_closed(&mut self, key: &PrKey, how: ClosedAs, me: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL, closed_as = ?3
              WHERE repo = ?1 AND number = ?2",
             params![key.repo.to_string(), key.number, how.as_str()],
         )?;
-        Ok(())
+        labels::close_settled(&tx, key, me)?;
+        tx.commit()
+            .wrap_err_with(|| format!("marking {} closed", key.url()))
     }
 
     /// Marks every tracked PR not in `open` as no longer open: `open` is the
-    /// complete set a reconcile found. Pinned PRs are left alone: they're
-    /// added by URL, so no search finds them.
+    /// complete set a reconcile found. Pinned PRs, by URL or by a label,
+    /// are left alone: no search need find them.
     pub fn keep_open(&mut self, open: &[PrKey]) -> Result<()> {
         let open: HashSet<(String, u32)> = open
             .iter()
@@ -355,7 +353,10 @@ impl Store {
             .collect();
         let tx = self.conn.transaction()?;
         let tracked = tx
-            .prepare("SELECT repo, number FROM prs WHERE open AND pinned_at IS NULL")?
+            .prepare(&format!(
+                "SELECT repo, number FROM prs p WHERE p.open AND NOT {}",
+                labels::PINNED
+            ))?
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
             })?
@@ -444,11 +445,13 @@ impl Store {
         Ok(place.flatten())
     }
 
-    /// Archives or unarchives `key`. Archiving also unpins it and
-    /// supersedes every run of the PR that's queued but not started,
-    /// whatever its kind: an archived PR is meant to be silent. A running one finishes. `false` if the PR
-    /// isn't tracked.
-    pub fn set_archived(&mut self, key: &PrKey, archived: bool) -> Result<bool> {
+    /// Archives or unarchives `key`, for `me`. Archiving also ends both its
+    /// pins, closes every open label it settles, and supersedes every run
+    /// of the PR that's queued but not started, whatever its kind: an
+    /// archived PR is meant to be silent. A running one finishes.
+    /// Unarchiving pins a member of an open label again, under
+    /// [`MAX_LABEL_PINNED`]. `false` if the PR isn't tracked.
+    pub fn set_archived(&mut self, key: &PrKey, archived: bool, me: &str) -> Result<bool> {
         let repo = key.repo.to_string();
         let tx = self.conn.transaction()?;
         let changed = tx.execute(
@@ -464,6 +467,9 @@ impl Store {
                 ),
                 params![repo, key.number],
             )?;
+            labels::close_settled(&tx, key, me)?;
+        } else if changed == 1 {
+            labels::pin(&tx, key, me)?;
         }
         tx.commit()
             .wrap_err_with(|| format!("archiving {}", key.url()))?;
@@ -622,6 +628,25 @@ fn migrate(conn: &mut Connection) -> Result<()> {
             .wrap_err_with(|| format!("applying migration {}", i + 1))?;
         tx.pragma_update(None, "user_version", u32::try_from(i + 1)?)?;
         tx.commit()?;
+    }
+    Ok(())
+}
+
+/// Logs `triggers` as events of `snapshot`'s PR.
+fn log_triggers(tx: &Transaction<'_>, snapshot: &PrSnapshot, triggers: &[Trigger]) -> Result<()> {
+    let repo = snapshot.key.repo.to_string();
+    for trigger in triggers {
+        tx.execute(
+            &format!(
+                "INSERT INTO events (at, repo, number, kind, detail) VALUES ({NOW}, ?1, ?2, ?3, ?4)"
+            ),
+            params![
+                repo,
+                snapshot.key.number,
+                trigger.kind(),
+                serde_json::to_string(trigger)?
+            ],
+        )?;
     }
     Ok(())
 }
@@ -941,7 +966,7 @@ mod tests {
         store.keep_open(std::slice::from_ref(&other.key)).unwrap();
         assert_eq!(open(&store), [8]);
         store
-            .mark_closed(&other.key, sanic_core::pr::ClosedAs::Closed)
+            .mark_closed(&other.key, sanic_core::pr::ClosedAs::Closed, "me")
             .unwrap();
         assert_eq!(open(&store), Vec::<u32>::new());
         // Seen open again.
@@ -979,18 +1004,18 @@ mod tests {
         let snap = snapshot();
         let mut other = snapshot();
         other.key.number = 8;
-        assert!(!store.set_archived(&snap.key, true).unwrap());
+        assert!(!store.set_archived(&snap.key, true, "me").unwrap());
         store.record(&snap, "me", "default", &[]).unwrap();
         let run = store
             .queue_review(&store.review_request(&snap.key).unwrap().unwrap())
             .unwrap()
             .unwrap();
 
-        assert!(store.set_archived(&snap.key, true).unwrap());
+        assert!(store.set_archived(&snap.key, true, "me").unwrap());
         assert_eq!(store.run(run.id).unwrap().unwrap().status, "superseded");
         store.record(&snap, "me", "default", &[]).unwrap();
         assert!(store.pr_summary(&snap.key).unwrap().unwrap().archived);
-        assert!(store.set_archived(&snap.key, false).unwrap());
+        assert!(store.set_archived(&snap.key, false, "me").unwrap());
         assert!(!store.pr_summary(&snap.key).unwrap().unwrap().archived);
     }
 
@@ -1080,7 +1105,7 @@ mod tests {
             store.record(&snap, "me", "default", &[]).unwrap();
             assert!(is_open(&store));
             assert_eq!(store.closed_as(&snap.key).unwrap(), None);
-            store.mark_closed(&snap.key, how).unwrap();
+            store.mark_closed(&snap.key, how, "me").unwrap();
             assert!(!is_open(&store));
             assert_eq!(store.closed_as(&snap.key).unwrap(), Some(how));
             assert!(!store.is_pinned(&snap.key).unwrap());
@@ -1099,7 +1124,9 @@ mod tests {
         // Untracked: nothing is stored.
         let mut stranger = snapshot();
         stranger.key.number = 99;
-        store.mark_closed(&stranger.key, ClosedAs::Merged).unwrap();
+        store
+            .mark_closed(&stranger.key, ClosedAs::Merged, "me")
+            .unwrap();
         assert_eq!(store.closed_as(&stranger.key).unwrap(), None);
         assert_eq!(store.tracked_prs().unwrap(), 1);
     }

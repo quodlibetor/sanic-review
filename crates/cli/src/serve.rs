@@ -175,6 +175,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         .await
         .wrap_err("identifying the GitHub user")?;
     info!(user = %me, config = %config_path.display(), "watching GitHub");
+    store.set_viewer(&me)?;
 
     let mut watcher = ConfigWatcher::new(&config_path)?;
     let (updates, updates_rx) = mpsc::unbounded_channel();
@@ -758,7 +759,9 @@ async fn handle_requests(
         tokio::select! {
             request = requests.recv(), if open => match request {
                 Some(Request::Rerun(key)) => review_now(&key, None, &store, &starter),
-                Some(Request::Archive { key, archived }) => archive(&key, archived, &store),
+                Some(Request::Archive { key, archived }) => {
+                    archive(&key, archived, &store, worker.me());
+                }
                 Some(Request::MoveRun { run, up }) => move_run(run, up, &store),
                 Some(Request::Cancel(run)) => {
                     if let Err(err) = cancel_run(&store, &worker, run) {
@@ -790,11 +793,11 @@ async fn handle_requests(
     }
 }
 
-fn archive(key: &PrKey, archived: bool, store: &Mutex<Store>) {
+fn archive(key: &PrKey, archived: bool, store: &Mutex<Store>, me: &str) {
     let set = store
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .set_archived(key, archived);
+        .set_archived(key, archived, me);
     let url = key.url();
     match set {
         Ok(true) if archived => info!(url = %url, "archived"),
@@ -1214,11 +1217,11 @@ async fn poll_forever<G: GithubApi>(
                     let (requested, involved) = (found.requested.len(), found.involved.len());
                     pending.extend(found.requested, Priority::Requested);
                     pending.extend(found.involved, Priority::Involved);
-                    // Added by URL, so no search finds them; bounded by the pin cap.
+                    // Pinned by URL or by a label, so no search need find them; bounded by both caps.
                     let pinned = match poller.store().pinned_prs() {
                         Ok(pinned) => pinned,
                         Err(err) => {
-                            warn!("listing the PRs added by URL failed: {err:?}");
+                            warn!("listing the pinned PRs failed: {err:?}");
                             Vec::new()
                         }
                     };
@@ -1226,7 +1229,7 @@ async fn poll_forever<G: GithubApi>(
                     pending.extend(pinned, Priority::Involved);
                     info!(
                         "reconcile: {requested} review requests, {involved} involving you, \
-                         {pinned_count} added by URL, {} queued",
+                         {pinned_count} pinned, {} queued",
                         pending.len()
                     );
                 }

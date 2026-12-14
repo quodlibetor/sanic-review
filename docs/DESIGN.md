@@ -106,7 +106,10 @@ head) makes the PR an ordinary one from then on: later review triggers on it
 `"hold"`, never run automatically. A hand start is consent to spend tokens
 on one review, not standing consent, and the held run puts the PR under
 Held, so you see that one you engaged with has moved. Reviews made only
-on GitHub don't count as started by hand. `reply` and `respond` runs aren't
+on GitHub don't count as started by hand. A member of an open label (see
+Recent PRs only) is never list-only either: adding a PR to a group is
+consent to queue its review, not to run it, so manual reviews still hold
+the queued run. Closing the group takes that back. `reply` and `respond` runs aren't
 reviews, and are unaffected. Where the rule sits among the skips is under
 Triggers.
 
@@ -442,6 +445,30 @@ against stored state, never from notification payloads.
   it closed, merged or gone; or when a refresh finds that no profile
   covers it any more. After that the window applies as usual. Your own
   PRs are stored when added but never pinned: `author:@me` finds them.
+  A PR can instead be pinned by a label (`prs.label_pinned_at`): a local
+  group of PRs, as the paste intake and group page build them. The two
+  pins are one predicate, so a PR pinned either way is polled and listed
+  whatever the window, is refreshed on each reconcile, is kept by
+  `keep_open`, and has its current head's `.claude` check reported. At
+  most `MAX_LABEL_PINNED` (60) PRs are label-pinned at once, a count of
+  their own beside the 20 URL pins, and every write that sets a label
+  pin checks it in the same transaction: adding PRs to a label, opening a
+  closed label again (by hand or by reusing its name), unarchiving a
+  member of an open label, and Poll again on a member. Only a PR in an
+  open label that isn't yours, isn't archived and wasn't last found
+  merged, closed or gone is pinned; members are pinned in paste order
+  until the cap, and the rest stay labelled and unpinned, never refused.
+  A label pin ends, in the transaction that causes it, when the PR's last
+  open label closes or is deleted or the PR is removed from it, when a
+  refresh finds it merged, closed or gone, when you archive it, or when
+  a refresh finds that no profile covers it. Unlike a URL pin it outlives
+  your review: a group is followed until its PRs merge. A PR that
+  reopens on GitHub isn't pinned again by itself, since no poll sees it;
+  Poll again does it. A group closes by itself, with `closed_why =
+  'done'`, once every member is settled (yours, merged, closed, gone or
+  archived), checked by each write that can settle one: a refresh that
+  finds a member closed, archiving, and removing a member, and at the end
+  of an intake. You can close or reopen one by hand.
 - **Open PRs only.** A notification can point at a closed or merged PR,
   which still lists its pending review requests. Refreshes skip those PRs,
   so they don't look like new requests.
@@ -671,12 +698,21 @@ Rules:
   starts a review without going through it. After you start a review of
   the PR by hand it's no longer list-only, and its later review triggers
   are queued and held, not run (see `other_authors` under Process model).
+  A member of an open label is never list-only: the scheduler, the
+  dashboard's and TUI's rows, and the sweep that supersedes automatic
+  reviews on a config change all take membership as a reason, so a pasted
+  PR is queued and held under manual reviews.
 - **Stale reviews.** A queued review is dropped (marked `superseded`) once
   its PR no longer needs one, as last polled:
   - a refresh found it closed or merged. Falling out of the recency window
     doesn't count: that's a view of the PR, not a fact about it;
   - you wrote it;
-  - your request was withdrawn and you never reviewed it;
+  - your request was withdrawn and you never reviewed it, and it's in no
+    open label: membership counts as being asked to review, so a pasted PR
+    that never requested you isn't dropped for it. Closing the group, or
+    removing the PR from it, ends that, and the next sweep drops its
+    queued, unstarted automatic review unless a request to you or another
+    open label still covers it;
   - someone other than its author left an approving or
     changes-requested review on its current head, or a commenting one
     with a body. Bots' reviews don't count, nor do the empty commenting
@@ -1198,7 +1234,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), how a refresh last found it not open (`closed_as`: merged, closed or gone), matched profile, the head and base branch names and the commit count as last polled, and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a label pinned it (`label_pinned_at`, which does the same, under its own cap), how a refresh last found it not open (`closed_as`: merged, closed or gone), matched profile, the head and base branch names and the commit count as last polled, and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |
@@ -1208,10 +1244,12 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `pending_reviews` | per PR, a review a submit created pending on GitHub, or sent in one call without an answer yet, and hasn't seen posted or gone: its run, its drafts with their bodies as posted, and the pending review's id or what the call sent |
 | `in_progress_reviews` | per PR, your own review pending on GitHub as last polled: its node id and comments |
 | `closed_prs` | PRs a refresh found closed or not visible, and when |
+| `labels` | local groups of PRs: name, its lowercase key (unique), the suggestion it came from, when it was created and, if closed, when and why (`done` when every member was settled, or `you`) |
+| `pr_labels` | the PRs in each label: when each was added and its place in paste order (`seq`). A PR can carry several labels; deleting a label drops its rows |
 | `start_requests` | PRs `sanic-review review` asked the running `serve` to review now, each with the effort it asked for, if any |
 | `views` | last time you looked at each PR in the dashboard. Drives "unseen" |
 | `reactions` | everyone's latest reaction to each comment, as last polled |
-| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, and each list's hidden count |
+| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, each list's hidden count, and your login as `serve` resolved it, for the commands that write the store without asking GitHub |
 
 A run's summary is stored as a `summary` draft, so it can be edited like any
 other draft. When `serve` exits (Ctrl-C, or quitting the TUI), running
@@ -2570,7 +2608,8 @@ fonttools (run through `uv`, which only this task needs) to
     out the quiet period shows `waiting` with a countdown to when it's
     queued; the scheduler shares those due times with the TUI in memory.
     `waiting` without a countdown means no run and no known due time.
-    A list-only PR shows `not queued`, dim and with no countdown, in
+    A PR pinned by a label shows here whatever the window, as one pinned
+    by URL does; the TUI has no group view. A list-only PR shows `not queued`, dim and with no countdown, in
     place of `waiting`; its `r` card says what the dashboard's does. A PR
     whose request your review cleared, with no approval, shows
     `not approved` in yellow, after `archived` and before the skip, wait
@@ -2987,7 +3026,15 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   again and goes through the `.claude` hold. The PR's head is checked
   for `.claude` changes before that card shows, and a head with no check
   holds: the card waits for it rather than offering a start that looks
-  clean. At most 20 PRs are pinned, which bounds what polling them costs.
+  clean. At most 20 PRs are pinned by URL, which bounds what polling them
+  costs. Labels pin under a cap of their own, `MAX_LABEL_PINNED` (60), and
+  every write that sets a label pin checks it in the same transaction, so
+  a paste, a reopened group, an unarchive or Poll again can't make `serve`
+  poll without bound. Membership of an open label counts as being asked to
+  review only for the stale check and list-only; the other skips,
+  idempotency, manual reviews and the `.claude` hold are unchanged, and
+  nothing about labels posts, pushes, starts a run or touches the agent's
+  tools, environment or plugin.
 - Every agent, whether a review, a regeneration or a chat, runs without
   any environment variable whose name looks like a GitHub credential,
   ignoring case: any that names GitHub or starts `GH_` and also names a

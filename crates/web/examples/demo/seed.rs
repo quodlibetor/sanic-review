@@ -163,7 +163,7 @@ fn owed(store: &mut Store, s: &mut Seeded) -> Result<()> {
         30,
     );
     record(store, s, &pr, &[("rewrite", 30)])?;
-    store.set_archived(&pr.key, true)?;
+    store.set_archived(&pr.key, true, ME)?;
     store.set_hidden(List::Owed, WINDOW_DAYS, 3)?;
     Ok(())
 }

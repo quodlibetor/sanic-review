@@ -72,8 +72,11 @@ pub fn review(args: &ReviewArgs) -> Result<()> {
 
 pub fn archive(args: &PrArgs, archived: bool) -> Result<()> {
     let (key, mut store) = args.open()?;
+    // `serve` records who you are; without it no label can exist, so nothing
+    // needs to know whether the PR is yours.
+    let me = store.viewer()?.unwrap_or_default();
     let set = store
-        .set_archived(&key, archived)
+        .set_archived(&key, archived, &me)
         .wrap_err_with(|| format!("updating {}", key.url()))?;
     if !set {
         return Err(not_tracked(&key));
