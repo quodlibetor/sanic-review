@@ -22,7 +22,7 @@ use sanic_core::{
         Severity, Side, Verdict,
     },
 };
-use sanic_store::{DraftRow, DraftStatus, List, Store};
+use sanic_store::{DraftRow, DraftStatus, LabelKind, List, Store};
 use sha2::{Digest, Sha256};
 
 /// The GitHub login the demo dashboard is for.
@@ -89,7 +89,7 @@ fn groups(store: &mut Store, s: &mut Seeded) -> Result<()> {
 /// A new label made `hours` ago, from `source`.
 fn label(store: &mut Store, s: &mut Seeded, name: &str, source: &str, hours: f64) -> Result<i64> {
     let name = LabelName::parse(name).map_err(|err| eyre!("{err}"))?;
-    let (id, _) = store.create_or_reuse_label(&name, Some(source), ME)?;
+    let (id, _) = store.create_or_reuse_label(&name, Some(source), LabelKind::Review, ME)?;
     s.pins.label(id, hours);
     Ok(id)
 }

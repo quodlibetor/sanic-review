@@ -282,17 +282,18 @@ async fn a_chips_x_removes_only_that_pr_and_undo_puts_it_back() {
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }
 
-/// Groups on the index are for reviews you owe: your own PR is refused,
-/// with a note and before `serve` is asked, and a stack's own PRs of yours
-/// are left out of an add (see `plus_group_adds_the_pr_and_its_stack...`).
+/// A group holds one kind: your own PR is refused from a group of reviews,
+/// and someone else's from a group of your PRs, with a note and before
+/// `serve` is asked.
 #[tokio::test]
-async fn plus_group_refuses_your_own_pr_with_a_note() {
+async fn plus_group_refuses_a_pr_of_the_other_kind_with_a_note() {
     let f = fixture(false).await;
     f.stack_of_three();
+    f.new_label("sanic-speed", None);
     let refused = f
         .post(
             "/pr/org/repo/34/groups",
-            &[("name", "sanic-speed"), ("back", "/")],
+            &[("name", "Sanic-Speed"), ("back", "/")],
         )
         .await;
     assert_eq!(refused.status, StatusCode::SEE_OTHER, "{}", refused.body);
@@ -300,12 +301,48 @@ async fn plus_group_refuses_your_own_pr_with_a_note() {
     let page = f.get(location(&refused)).await.body;
     let note = note_of(&page).unwrap_or_else(|| panic!("{page}"));
     assert!(
-        note.contains("org/repo#34 is your own PR: groups on the index are for PRs you review, so it wasn't added."),
+        note.contains(
+            "org/repo#34 is your own PR, and sanic-speed is a group of PRs you review: \
+             a group holds one kind, so it wasn't added."
+        ),
         "{note}"
     );
     assert!(!note.contains("/groups/undo/"), "{note}");
-    // Nor is the fixture's own PR 9.
-    f.post("/pr/org/repo/9/groups", &[("name", "sanic-speed")])
+
+    let name = sanic_core::label::LabelName::parse("rings").unwrap();
+    f.store()
+        .create_or_reuse_label(&name, None, sanic_store::LabelKind::Mine, "me")
+        .unwrap();
+    let refused = f
+        .post(
+            "/pr/org/repo/31/groups",
+            &[("name", "rings"), ("back", "/")],
+        )
         .await;
+    let page = f.get(location(&refused)).await.body;
+    let note = note_of(&page).unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        note.contains("org/repo#31 isn't yours, and rings is a group of your own PRs"),
+        "{note}"
+    );
     assert!(f.serve.intakes.lock().unwrap().is_empty());
+}
+
+/// Your own PR goes to intake for a group of your PRs, or a new name,
+/// with only your PRs of its stack.
+#[tokio::test]
+async fn plus_group_adds_your_own_pr_with_your_stack() {
+    let f = fixture(false).await;
+    f.stack_of_three();
+    f.intake_joins(77, &[key(34)], true);
+    let added = f
+        .post(
+            "/pr/org/repo/34/groups",
+            &[("name", "rings"), ("back", "/")],
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::SEE_OTHER, "{}", added.body);
+    let intakes = f.serve.intakes.lock().unwrap().clone();
+    assert_eq!(intakes.len(), 1);
+    assert_eq!(intakes[0].0, [key(34)]);
 }

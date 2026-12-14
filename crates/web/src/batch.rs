@@ -5,7 +5,7 @@
 use std::{fmt, time::Duration};
 
 use sanic_core::{pr::PrKey, stack::StackPlace};
-use sanic_store::{ClosedWhy, LabelId};
+use sanic_store::{ClosedWhy, LabelId, LabelKind};
 
 /// The most PRs one preview or intake takes. Past it the call is refused,
 /// not cut short.
@@ -35,11 +35,16 @@ pub enum Outcome {
     NotVisible,
     /// No profile covers its repo or paths. Not labelled.
     NoProfile,
+    /// It's yours and the label is a review label, or someone else's and
+    /// the label is one of your PRs: a label holds one kind. Not labelled.
+    /// Only an Add decides it, since a preview doesn't know the labels.
+    OtherKind(LabelKind),
     /// Merged. Labelled, not pinned.
     Merged,
     /// Closed without merging. Labelled, not pinned.
     Closed,
-    /// You wrote it. Labelled, not pinned.
+    /// You wrote it. Labelled in a label of your PRs, and pinned by it
+    /// under [`sanic_store::MAX_MINE_PINNED`]; never queued.
     Yours,
     /// You archived it. Labelled, not pinned.
     Archived,
@@ -63,10 +68,13 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// Whether the PR joins the labels: every row but the first two.
+    /// Whether the PR joins the labels: every row but the first three.
     #[must_use]
     pub fn labelled(&self) -> bool {
-        !matches!(self, Self::NotVisible | Self::NoProfile)
+        !matches!(
+            self,
+            Self::NotVisible | Self::NoProfile | Self::OtherKind(_)
+        )
     }
 
     /// Whether a label pins it: the rows from already queued on.
@@ -142,6 +150,22 @@ impl Preview {
             queues,
             held,
         }
+    }
+}
+
+/// Why `key` wasn't added to `name`, a label of `kind`: it's of the other
+/// kind.
+#[must_use]
+pub fn other_kind_words(key: &PrKey, name: &str, kind: LabelKind) -> String {
+    match kind {
+        LabelKind::Review => format!(
+            "{key} is your own PR, and {name} is a group of PRs you review: \
+             a group holds one kind, so it wasn't added."
+        ),
+        LabelKind::Mine => format!(
+            "{key} isn't yours, and {name} is a group of your own PRs: \
+             a group holds one kind, so it wasn't added."
+        ),
     }
 }
 
@@ -235,6 +259,8 @@ mod tests {
         let all = [
             (Outcome::NotVisible, false, false, false),
             (Outcome::NoProfile, false, false, false),
+            (Outcome::OtherKind(LabelKind::Review), false, false, false),
+            (Outcome::OtherKind(LabelKind::Mine), false, false, false),
             (Outcome::Merged, true, false, false),
             (Outcome::Closed, true, false, false),
             (Outcome::Yours, true, false, false),

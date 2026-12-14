@@ -56,10 +56,10 @@ pub(crate) fn pin(tx: &Transaction<'_>, key: &PrKey, at: &str) -> Result<()> {
     Ok(())
 }
 
-/// Ends both of `key`'s pins, by URL and by a label.
+/// Ends all of `key`'s pins: by URL and by a label of either kind.
 pub(crate) fn unpin(tx: &Transaction<'_>, key: &PrKey) -> Result<()> {
     tx.execute(
-        "UPDATE prs SET pinned_at = NULL, label_pinned_at = NULL
+        "UPDATE prs SET pinned_at = NULL, label_pinned_at = NULL, mine_pinned_at = NULL
          WHERE repo = ?1 AND number = ?2",
         params![key.repo.to_string(), key.number],
     )?;
@@ -102,7 +102,7 @@ impl Store {
         self.record_with(snapshot, me, profile, triggers, Some(now))
     }
 
-    /// Ends both pins of `key`: a refresh found that no profile covers it,
+    /// Ends every pin of `key`: a refresh found that no profile covers it,
     /// which it records until the next snapshot.
     pub fn unpin(&mut self, key: &PrKey) -> Result<()> {
         let tx = self.conn.transaction()?;
@@ -153,7 +153,7 @@ impl Store {
     pub fn pinned_prs(&self) -> Result<Vec<PrKey>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT p.repo, p.number FROM prs p WHERE {PINNED}
-             ORDER BY coalesce(p.pinned_at, p.label_pinned_at), p.repo, p.number"
+             ORDER BY coalesce(p.pinned_at, p.label_pinned_at, p.mine_pinned_at), p.repo, p.number"
         ))?;
         let rows = stmt
             .query_map([], |row| {

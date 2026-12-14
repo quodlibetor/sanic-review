@@ -56,9 +56,15 @@ fn owed_terms() -> String {
     )
 }
 
-/// The PRs of your-PRs list, as [`owed_terms`] is for its list.
-const MINE: &str = "p.open AND lower(p.author) = lower(?1)
-    AND (?2 IS NULL OR p.github_updated_at IS NULL OR p.github_updated_at >= ?2)";
+/// The PRs of your-PRs list, as [`owed_terms`] is for its list: a PR a
+/// label of yours pins is listed whatever the window.
+fn mine_terms() -> String {
+    format!(
+        "p.open AND lower(p.author) = lower(?1)
+         AND (?2 IS NULL OR {PINNED} OR p.github_updated_at IS NULL
+              OR p.github_updated_at >= ?2)"
+    )
+}
 
 /// Which PRs a list is built over.
 #[derive(Debug, Clone, Copy)]
@@ -582,7 +588,7 @@ impl Store {
     /// Your PRs in `scope`: [`Store::my_prs`], and a label's members that
     /// you wrote.
     pub(crate) fn mine(&self, me: &str, scope: Scope<'_>) -> Result<Vec<MyPr>> {
-        let (filter, params) = scope.filter(MINE, "=");
+        let (filter, params) = scope.filter(&mine_terms(), "=");
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT p.repo, p.number, p.title, p.is_draft, p.archived, {pending}
              FROM prs p
@@ -638,10 +644,11 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT profile, author, n FROM (
                  SELECT p.profile, p.author, {pending} AS n FROM prs p
-                 WHERE (({owed}) OR ({MINE})) AND (?3 OR NOT p.archived))
+                 WHERE (({owed}) OR ({mine})) AND (?3 OR NOT p.archived))
              WHERE n > 0",
             pending = pending_drafts(),
-            owed = owed_terms()
+            owed = owed_terms(),
+            mine = mine_terms()
         ))?;
         let rows = stmt.query_map(params![me, since, with_archived], |row| {
             Ok((

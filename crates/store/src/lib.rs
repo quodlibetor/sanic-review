@@ -68,6 +68,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0038_labels.sql"),
     include_str!("migrations/0039_run_start_after_check.sql"),
     include_str!("migrations/0040_pr_partial.sql"),
+    include_str!("migrations/0041_label_kind.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -80,8 +81,9 @@ pub use dashboard::{
     PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,
 };
 pub use labels::{
-    ClosedWhy, Label, LabelId, LabelPin, LabelPins, LabelWas, MAX_LABEL_PINNED, Member, MemberRow,
-    Progress, Removal, Renamed, Reused, StackRow, UndoneAdd, progress,
+    ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins, LabelWas, MAX_LABEL_PINNED,
+    MAX_MINE_PINNED, Member, MemberRow, Progress, Removal, Renamed, Reused, StackRow, UndoneAdd,
+    progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
@@ -337,7 +339,8 @@ impl Store {
     pub fn mark_closed(&mut self, key: &PrKey, how: ClosedAs, me: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL, closed_as = ?3
+            "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL,
+                     mine_pinned_at = NULL, closed_as = ?3
              WHERE repo = ?1 AND number = ?2",
             params![key.repo.to_string(), key.number, how.as_str()],
         )?;

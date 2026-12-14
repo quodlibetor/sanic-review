@@ -20,14 +20,14 @@ use sanic_core::{
     label::{LabelName, MAX_NAME_CHARS},
     pr::PrKey,
 };
-use sanic_store::{LabelId, LabelWas, UndoneAdd};
+use sanic_store::{LabelId, LabelKind, LabelWas, UndoneAdd};
 use serde::Deserialize;
 use tracing::info;
 
 use crate::{
     App, Error, Intake, Intaken, MAX_INTAKE_PRS, PrPath, Shared,
     filter::IndexQuery,
-    labels,
+    labels, other_kind_words,
     page::csrf_field,
     paste::{notice_lines, seconds},
     pr_href,
@@ -227,10 +227,10 @@ pub struct AddForm {
 
 /// `POST /pr/<owner>/<name>/<number>/groups`: adds the PR, and the other
 /// open members of its GitHub stack the store tracks, to the group named
-/// `name`, through intake. Only someone else's PR the store tracks: the
-/// index lists nothing else, and a made-up key isn't fetched. Your own PR
-/// is refused with a note, and your own PRs in its stack are left out:
-/// these groups are for reviews you owe.
+/// `name`, through intake. Only a PR the store tracks: a made-up key isn't
+/// fetched. A group holds one kind, set by whose PR creates it: a PR of
+/// the other kind than the group's is refused with a note, and its stack
+/// siblings are only those of its own kind.
 pub async fn add(
     State(app): State<Shared>,
     Path(path): Path<PrPath>,
@@ -243,19 +243,22 @@ pub async fn add(
         let Some(pr) = store.pr_summary(&key).map_err(Error::pr(&key))? else {
             return Err(Error::NotFound(format!("{} isn't tracked", key.url())));
         };
-        if pr.author.eq_ignore_ascii_case(&app.me) {
+        let kind = LabelKind::of(&pr.author, &app.me);
+        if let Some(label) = store
+            .label_named(&name)
+            .map_err(Error::internal)?
+            .filter(|label| label.kind != kind)
+        {
             drop(store);
-            info!(url = %key.url(), "not added to a group from the index: it's yours");
+            info!(url = %key.url(), group = label.id, "not added to a group: it's of the other kind");
             let note = RowNote {
-                lines: vec![format!(
-                    "{key} is your own PR: groups on the index are for PRs you review, so it wasn't added."
-                )],
+                lines: vec![other_kind_words(&key, &label.name, label.kind)],
                 undo: None,
             };
             return Ok(landing(&app, form.back.as_deref(), note));
         }
         store
-            .stack_siblings(&key, &app.me)
+            .stack_siblings(&key, kind, &app.me)
             .map_err(Error::pr(&key))?
     };
     let mut keys = vec![key.clone()];

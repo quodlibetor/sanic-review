@@ -1,6 +1,8 @@
-//! Labels: local groups of PRs. A label pins its members, as a URL does,
-//! under [`MAX_LABEL_PINNED`], and while it's open its members count as
-//! being asked to review.
+//! Labels: local groups of PRs, of one [`LabelKind`] each. A review label
+//! pins its members, as a URL does, under [`MAX_LABEL_PINNED`], and while
+//! it's open its members count as being asked to review. A label of your
+//! own PRs pins them under [`MAX_MINE_PINNED`] until they merge or close,
+//! never queues anything, and never closes by itself.
 
 use std::collections::HashMap;
 
@@ -26,19 +28,76 @@ use crate::{
 /// fetches for them on each reconcile.
 pub const MAX_LABEL_PINNED: u32 = 60;
 
+/// How many of your own PRs labels of [`LabelKind::Mine`] can pin at once,
+/// a count of their own beside [`MAX_LABEL_PINNED`]. A backstop against a
+/// runaway script calling `labels add`, not a budget: a mine pin costs one
+/// PR fetch per reconcile, and only for your open PRs that have gone quiet,
+/// since the `author:@me` search fetches active ones anyway and merged or
+/// closed ones aren't polled. A low cap would only leave members stale as
+/// "not polled".
+pub const MAX_MINE_PINNED: u32 = 1000;
+
 /// A label's id.
 pub type LabelId = i64;
 
-/// The PRs `p` is polled and listed whatever the window: pinned by URL or
-/// by a label.
-pub(crate) const PINNED: &str = "(p.pinned_at IS NOT NULL OR p.label_pinned_at IS NOT NULL)";
+/// What a label groups. Set when it's created, by whose PR creates it, and
+/// never changed: a PR of the other kind can't join it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LabelKind {
+    /// Others' PRs, for reviewing: membership counts as being asked to.
+    Review,
+    /// Your own PRs, for reporting on: nothing is queued for them.
+    Mine,
+}
+
+impl LabelKind {
+    /// As the `kind` column holds it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::Mine => "mine",
+        }
+    }
+
+    /// The kind a PR by `author` belongs in, for `me`.
+    #[must_use]
+    pub fn of(author: &str, me: &str) -> Self {
+        if sanic_core::pr::is_login(author, me) {
+            Self::Mine
+        } else {
+            Self::Review
+        }
+    }
+
+    fn parse(text: &str) -> Self {
+        if text == "mine" {
+            Self::Mine
+        } else {
+            Self::Review
+        }
+    }
+}
+
+/// The PRs `p` is polled and listed whatever the window: pinned by URL, by
+/// a review label, or by a label of your own PRs.
+pub(crate) const PINNED: &str = "(p.pinned_at IS NOT NULL OR p.label_pinned_at IS NOT NULL
+    OR p.mine_pinned_at IS NOT NULL)";
 
 /// Whether the PR whose repo and number are the SQL `repo` and `number` is
-/// in an open label, which counts as being asked to review it.
+/// in an open review label, which counts as being asked to review it.
 pub(crate) fn in_open_label(repo: &str, number: &str) -> String {
+    in_open_label_of(repo, number, LabelKind::Review)
+}
+
+/// Whether the PR whose repo and number are the SQL `repo` and `number` is
+/// in an open label of `kind`.
+fn in_open_label_of(repo: &str, number: &str, kind: LabelKind) -> String {
     format!(
         "EXISTS (SELECT 1 FROM pr_labels l JOIN labels b ON b.id = l.label_id
-                 WHERE l.repo = {repo} AND l.number = {number} AND b.closed_at IS NULL)"
+                 WHERE l.repo = {repo} AND l.number = {number} AND b.closed_at IS NULL
+                       AND b.kind = '{}')",
+        kind.as_str()
     )
 }
 
@@ -54,11 +113,11 @@ fn settled(me: &str) -> String {
 pub enum LabelPin {
     /// It's pinned by a label, now or already.
     Pinned,
-    /// It qualifies, but [`MAX_LABEL_PINNED`] others are pinned: it's left
-    /// unpinned.
+    /// It qualifies, but its kind's cap ([`MAX_LABEL_PINNED`] or
+    /// [`MAX_MINE_PINNED`]) is reached: it's left unpinned.
     OverCap,
-    /// It doesn't qualify: it's yours, archived or not open, or in no open
-    /// label.
+    /// It doesn't qualify: it's archived or not open, or in no open label
+    /// of its kind.
     NotPinned,
 }
 
@@ -67,7 +126,7 @@ pub enum LabelPin {
 pub struct LabelPins {
     /// Members pinned by a label now.
     pub pinned: u32,
-    /// Members left unpinned because [`MAX_LABEL_PINNED`] was reached.
+    /// Members left unpinned because their kind's cap was reached.
     pub over_cap: u32,
 }
 
@@ -151,6 +210,7 @@ pub enum UndoneAdd {
 pub struct Label {
     pub id: LabelId,
     pub name: String,
+    pub kind: LabelKind,
     /// The suggestion it came from, e.g. a Slack post.
     pub source: Option<String>,
     pub created_at: String,
@@ -211,47 +271,69 @@ fn stack_place(
     })
 }
 
-/// How many PRs are label-pinned.
-fn pinned_count(tx: &Transaction<'_>) -> Result<u32> {
+/// The `prs` column that holds a pin by a label of `kind`.
+fn pin_column(kind: LabelKind) -> &'static str {
+    match kind {
+        LabelKind::Review => "label_pinned_at",
+        LabelKind::Mine => "mine_pinned_at",
+    }
+}
+
+/// How many PRs labels of `kind` pin.
+fn pinned_count(tx: &Transaction<'_>, kind: LabelKind) -> Result<u32> {
     Ok(tx.query_row(
-        "SELECT count(*) FROM prs WHERE label_pinned_at IS NOT NULL",
+        &format!(
+            "SELECT count(*) FROM prs WHERE {} IS NOT NULL",
+            pin_column(kind)
+        ),
         [],
         |row| row.get(0),
     )?)
 }
 
-/// Pins `key` by a label if it's in an open label and qualifies, unless that
-/// passes [`MAX_LABEL_PINNED`]. A PR pinned already takes no new slot.
+/// Pins `key` by a label if it's in an open label of its kind (yours or
+/// someone else's PR) and qualifies, unless that passes the kind's cap:
+/// [`MAX_LABEL_PINNED`] or [`MAX_MINE_PINNED`]. A PR pinned already takes
+/// no new slot.
 pub(crate) fn pin(tx: &Transaction<'_>, key: &PrKey, me: &str) -> Result<LabelPin> {
-    // `closed_as` is how a refresh last found it, so a PR reopened on GitHub
-    // stays unpinned until a poll sees that.
-    let row: Option<(bool, bool, bool)> = tx
+    let author: Option<String> = tx
         .query_row(
-            &format!(
-                "SELECT p.label_pinned_at IS NOT NULL,
-                        p.closed_as IS NULL AND NOT p.archived AND lower(p.author) != lower(?3),
-                        {member}
-                 FROM prs p WHERE p.repo = ?1 AND p.number = ?2",
-                member = in_open_label("p.repo", "p.number")
-            ),
-            params![key.repo.to_string(), key.number, me],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            "SELECT author FROM prs WHERE repo = ?1 AND number = ?2",
+            params![key.repo.to_string(), key.number],
+            |row| row.get(0),
         )
         .optional()?;
-    let Some((pinned, eligible, member)) = row else {
+    let Some(author) = author else {
         return Ok(LabelPin::NotPinned);
     };
+    let kind = LabelKind::of(&author, me);
+    let column = pin_column(kind);
+    // `closed_as` is how a refresh last found it, so a PR reopened on GitHub
+    // stays unpinned until a poll sees that.
+    let (pinned, eligible, member): (bool, bool, bool) = tx.query_row(
+        &format!(
+            "SELECT p.{column} IS NOT NULL, p.closed_as IS NULL AND NOT p.archived, {member}
+             FROM prs p WHERE p.repo = ?1 AND p.number = ?2",
+            member = in_open_label_of("p.repo", "p.number", kind)
+        ),
+        params![key.repo.to_string(), key.number],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
     if !eligible || !member {
         return Ok(LabelPin::NotPinned);
     }
     if pinned {
         return Ok(LabelPin::Pinned);
     }
-    if pinned_count(tx)? >= MAX_LABEL_PINNED {
+    let cap = match kind {
+        LabelKind::Review => MAX_LABEL_PINNED,
+        LabelKind::Mine => MAX_MINE_PINNED,
+    };
+    if pinned_count(tx, kind)? >= cap {
         return Ok(LabelPin::OverCap);
     }
     tx.execute(
-        &format!("UPDATE prs SET label_pinned_at = {NOW} WHERE repo = ?1 AND number = ?2"),
+        &format!("UPDATE prs SET {column} = {NOW} WHERE repo = ?1 AND number = ?2"),
         params![key.repo.to_string(), key.number],
     )?;
     Ok(LabelPin::Pinned)
@@ -284,17 +366,21 @@ fn members_of(tx: &Transaction<'_>, label: LabelId) -> Result<Vec<PrKey>> {
         .collect()
 }
 
-/// Ends `key`'s label pin unless another open label holds it.
+/// Ends `key`'s label pins unless another open label of their kind holds
+/// them.
 fn unpin_unheld(tx: &Transaction<'_>, key: &PrKey) -> Result<()> {
-    tx.execute(
-        &format!(
-            "UPDATE prs SET label_pinned_at = NULL
-             WHERE repo = ?1 AND number = ?2 AND label_pinned_at IS NOT NULL
-                   AND NOT {}",
-            in_open_label("prs.repo", "prs.number")
-        ),
-        params![key.repo.to_string(), key.number],
-    )?;
+    for kind in [LabelKind::Review, LabelKind::Mine] {
+        let column = pin_column(kind);
+        tx.execute(
+            &format!(
+                "UPDATE prs SET {column} = NULL
+                 WHERE repo = ?1 AND number = ?2 AND {column} IS NOT NULL
+                       AND NOT {}",
+                in_open_label_of("prs.repo", "prs.number", kind)
+            ),
+            params![key.repo.to_string(), key.number],
+        )?;
+    }
     Ok(())
 }
 
@@ -316,13 +402,15 @@ fn close(tx: &Transaction<'_>, label: LabelId, why: &str) -> Result<bool> {
     Ok(changed == 1)
 }
 
-/// [`Store::close_if_settled`], in a transaction.
+/// [`Store::close_if_settled`], in a transaction. A label of your own PRs
+/// never closes by itself: it reports on them until you close it.
 fn close_if_settled(tx: &Transaction<'_>, label: LabelId, me: &str) -> Result<bool> {
     let unsettled: bool = tx.query_row(
         &format!(
-            "SELECT EXISTS (SELECT 1 FROM pr_labels m
-                            JOIN prs p ON p.repo = m.repo AND p.number = m.number
-                            WHERE m.label_id = ?1 AND NOT {})",
+            "SELECT (SELECT kind FROM labels WHERE id = ?1) = 'mine'
+                    OR EXISTS (SELECT 1 FROM pr_labels m
+                               JOIN prs p ON p.repo = m.repo AND p.number = m.number
+                               WHERE m.label_id = ?1 AND NOT {})",
             settled("?2")
         ),
         params![label, me],
@@ -334,13 +422,14 @@ fn close_if_settled(tx: &Transaction<'_>, label: LabelId, me: &str) -> Result<bo
     close(tx, label, "done")
 }
 
-/// Closes every open label that holds `key` and has only settled members:
-/// the check each write that can settle a member runs.
+/// Closes every open review label that holds `key` and has only settled
+/// members: the check each write that can settle a member runs.
 pub(crate) fn close_settled(tx: &Transaction<'_>, key: &PrKey, me: &str) -> Result<()> {
     let open = tx
         .prepare_cached(
             "SELECT l.label_id FROM pr_labels l JOIN labels b ON b.id = l.label_id
              WHERE l.repo = ?1 AND l.number = ?2 AND b.closed_at IS NULL
+                   AND b.kind = 'review'
              ORDER BY l.label_id",
         )?
         .query_map(params![key.repo.to_string(), key.number], |row| {
@@ -371,6 +460,7 @@ fn label_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Label> {
     Ok(Label {
         id: row.get(0)?,
         name: row.get(1)?,
+        kind: LabelKind::parse(&row.get::<_, String>(7)?),
         source: row.get(2)?,
         created_at: row.get(3)?,
         closed_at: row.get(4)?,
@@ -383,16 +473,18 @@ fn label_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Label> {
 }
 
 const LABEL_COLUMNS: &str = "b.id, b.name, b.source, b.created_at, b.closed_at, b.closed_why,
-    (SELECT count(*) FROM pr_labels m WHERE m.label_id = b.id)";
+    (SELECT count(*) FROM pr_labels m WHERE m.label_id = b.id), b.kind";
 
 impl Store {
     /// The label named `name` ignoring case, opening it again if it's
-    /// closed, or else a new one from `source`. A reopened label's members
-    /// are pinned again for `me`, under [`MAX_LABEL_PINNED`].
+    /// closed, or else a new one of `kind` from `source`. A reopened
+    /// label's members are pinned again for `me`, under their kind's cap.
+    /// A label found keeps its own kind, which [`Store::label`] reads.
     pub fn create_or_reuse_label(
         &mut self,
         name: &LabelName,
         source: Option<&str>,
+        kind: LabelKind,
         me: &str,
     ) -> Result<(LabelId, Reused)> {
         let tx = self.conn.transaction()?;
@@ -409,10 +501,15 @@ impl Store {
             None => {
                 tx.execute(
                     &format!(
-                        "INSERT INTO labels (name, name_key, source, created_at)
-                         VALUES (?1, ?2, ?3, {NOW})"
+                        "INSERT INTO labels (name, name_key, source, created_at, kind)
+                         VALUES (?1, ?2, ?3, {NOW}, ?4)"
                     ),
-                    params![name.as_str(), name.key(), source.and_then(clean_source)],
+                    params![
+                        name.as_str(),
+                        name.key(),
+                        source.and_then(clean_source),
+                        kind.as_str()
+                    ],
                 )?;
                 (tx.last_insert_rowid(), Reused::New)
             }
@@ -533,17 +630,22 @@ impl Store {
 
     /// The other tracked PRs in `key`'s GitHub stack, as last polled,
     /// bottom first: those not found merged, closed or gone, not archived,
-    /// and not by `me`. Empty when it's in no stack.
-    pub fn stack_siblings(&self, key: &PrKey, me: &str) -> Result<Vec<PrKey>> {
-        let mut stmt = self.conn.prepare_cached(
+    /// and of `kind` for `me` (by `me` for [`LabelKind::Mine`], by others
+    /// for [`LabelKind::Review`]). Empty when it's in no stack.
+    pub fn stack_siblings(&self, key: &PrKey, kind: LabelKind, me: &str) -> Result<Vec<PrKey>> {
+        let author = match kind {
+            LabelKind::Review => "!=",
+            LabelKind::Mine => "=",
+        };
+        let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT s.number FROM prs p
              JOIN prs s ON s.repo = p.repo AND s.stack_number = p.stack_number
                         AND s.number != p.number
              WHERE p.repo = ?1 AND p.number = ?2 AND p.stack_number IS NOT NULL
                    AND s.closed_as IS NULL AND NOT s.archived
-                   AND lower(s.author) != lower(?3)
-             ORDER BY s.stack_position, s.number",
-        )?;
+                   AND lower(s.author) {author} lower(?3)
+             ORDER BY s.stack_position, s.number"
+        ))?;
         let numbers = stmt
             .query_map(params![key.repo.to_string(), key.number, me], |row| {
                 row.get::<_, u32>(0)
@@ -673,7 +775,8 @@ impl Store {
         crate::log_triggers(&tx, snapshot, triggers)?;
         if let Some(how) = closed {
             tx.execute(
-                "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL, closed_as = ?3
+                "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL,
+                     mine_pinned_at = NULL, closed_as = ?3
                  WHERE repo = ?1 AND number = ?2",
                 params![
                     snapshot.key.repo.to_string(),
@@ -721,7 +824,8 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL, closed_as = ?3
+            "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL,
+                     mine_pinned_at = NULL, closed_as = ?3
              WHERE repo = ?1 AND number = ?2",
             params![key.repo.to_string(), key.number, how.as_str()],
         )?;
@@ -833,6 +937,76 @@ impl Store {
         Ok(Some(pinned))
     }
 
+    /// Takes every member of `label` that a refresh last found merged,
+    /// closed or gone out of it at once: Clear merged & closed, on a label
+    /// of your own PRs. Their pins have ended already. Returns each with
+    /// its place in paste order, for [`Store::restore_members`]. The label
+    /// stays open, even if that empties it.
+    pub fn clear_finished(&mut self, label: LabelId) -> Result<Vec<(PrKey, i64)>> {
+        let tx = self.conn.transaction()?;
+        let rows = tx
+            .prepare_cached(
+                "SELECT m.repo, m.number, m.seq FROM pr_labels m
+                 JOIN prs p ON p.repo = m.repo AND p.number = m.number
+                 WHERE m.label_id = ?1 AND p.closed_as IS NOT NULL
+                 ORDER BY m.seq",
+            )?
+            .query_map([label], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut cleared = Vec::with_capacity(rows.len());
+        for (repo, number, seq) in rows {
+            let pr = key(&repo, number)?;
+            tx.execute(
+                "DELETE FROM pr_labels WHERE label_id = ?1 AND repo = ?2 AND number = ?3",
+                params![label, repo, number],
+            )?;
+            unpin_unheld(&tx, &pr)?;
+            cleared.push((pr, seq));
+        }
+        tx.commit().wrap_err("clearing merged and closed PRs")?;
+        Ok(cleared)
+    }
+
+    /// Puts `members` back in `label` at their places in paste order: the
+    /// Undo after [`Store::clear_finished`]. Each is pinned again if it
+    /// qualifies, which a merged or closed PR doesn't. `false` if the
+    /// label is gone.
+    pub fn restore_members(
+        &mut self,
+        label: LabelId,
+        members: &[(PrKey, i64)],
+        me: &str,
+    ) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let found: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM labels WHERE id = ?1)",
+            [label],
+            |row| row.get(0),
+        )?;
+        if !found {
+            return Ok(false);
+        }
+        for (key, seq) in members {
+            tx.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq)
+                     SELECT ?1, ?2, ?3, {NOW}, ?4
+                     WHERE EXISTS (SELECT 1 FROM prs WHERE repo = ?2 AND number = ?3)"
+                ),
+                params![label, key.repo.to_string(), key.number, seq],
+            )?;
+            pin(&tx, key, me)?;
+        }
+        tx.commit().wrap_err("putting PRs back in their label")?;
+        Ok(true)
+    }
+
     /// The names of the other labels each member of `label` is in, by
     /// name, for the group page's "also in".
     pub fn other_labels(&self, label: LabelId) -> Result<HashMap<PrKey, Vec<String>>> {
@@ -914,7 +1088,8 @@ impl Store {
         )?)
     }
 
-    /// How many PRs are label-pinned, against [`MAX_LABEL_PINNED`].
+    /// How many PRs are pinned by a review label, against
+    /// [`MAX_LABEL_PINNED`].
     pub fn label_pinned_count(&self) -> Result<u32> {
         Ok(self.conn.query_row(
             "SELECT count(*) FROM prs WHERE label_pinned_at IS NOT NULL",
@@ -923,12 +1098,23 @@ impl Store {
         )?)
     }
 
-    /// Whether a label pins `key`.
+    /// How many of your PRs are pinned by a label of them, against
+    /// [`MAX_MINE_PINNED`].
+    pub fn mine_pinned_count(&self) -> Result<u32> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM prs WHERE mine_pinned_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether a label, of either kind, pins `key`.
     pub fn is_label_pinned(&self, key: &PrKey) -> Result<bool> {
         Ok(self
             .conn
             .query_row(
-                "SELECT label_pinned_at IS NOT NULL FROM prs WHERE repo = ?1 AND number = ?2",
+                "SELECT label_pinned_at IS NOT NULL OR mine_pinned_at IS NOT NULL
+                 FROM prs WHERE repo = ?1 AND number = ?2",
                 params![key.repo.to_string(), key.number],
                 |row| row.get(0),
             )
@@ -972,7 +1158,8 @@ impl Store {
             .collect();
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT m.repo, m.number, m.seq, p.closed_as, p.archived,
-                    p.label_pinned_at IS NOT NULL, p.pinned_at IS NOT NULL,
+                    p.label_pinned_at IS NOT NULL OR p.mine_pinned_at IS NOT NULL,
+                    p.pinned_at IS NOT NULL,
                     p.head_ref, p.base_ref, p.stack_number, p.stack_position, p.stack_size,
                     coalesce((SELECT c.head_sha = p.head_sha FROM runs c WHERE c.id = {current}), 0),
                     EXISTS (SELECT 1 FROM reviews v
@@ -1113,7 +1300,7 @@ pub struct MemberRow {
     /// How a refresh last found it not open.
     pub closed_as: Option<ClosedAs>,
     pub archived: bool,
-    /// Pinned by a label, and so polled.
+    /// Pinned by a label of its kind, and so polled.
     pub label_pinned: bool,
     /// Pinned by its URL.
     pub url_pinned: bool,
@@ -1277,7 +1464,12 @@ mod tests {
     fn partial_row_has_no_baseline_until_a_full_write() {
         let mut store = Store::open_in_memory().unwrap();
         let label = store
-            .create_or_reuse_label(&LabelName::parse("Done").unwrap(), None, ME)
+            .create_or_reuse_label(
+                &LabelName::parse("Done").unwrap(),
+                None,
+                LabelKind::Review,
+                ME,
+            )
             .unwrap()
             .0;
         let mut brief = snap(1, "alice");
@@ -1306,7 +1498,12 @@ mod tests {
     fn record_labelled_closed_keeps_a_tracked_prs_threads() {
         let mut store = Store::open_in_memory().unwrap();
         let label = store
-            .create_or_reuse_label(&LabelName::parse("Done").unwrap(), None, ME)
+            .create_or_reuse_label(
+                &LabelName::parse("Done").unwrap(),
+                None,
+                LabelKind::Review,
+                ME,
+            )
             .unwrap()
             .0;
         let mut full = snap(1, "alice");
@@ -1408,7 +1605,7 @@ mod tests {
 
     fn open(store: &mut Store, text: &str) -> LabelId {
         store
-            .create_or_reuse_label(&name(text), None, ME)
+            .create_or_reuse_label(&name(text), None, LabelKind::Review, ME)
             .unwrap()
             .0
     }
@@ -1873,7 +2070,9 @@ mod tests {
 
         // So does reusing its name at intake.
         assert!(store.close_label(b).unwrap());
-        let (id, reused) = store.create_or_reuse_label(&name("B"), None, ME).unwrap();
+        let (id, reused) = store
+            .create_or_reuse_label(&name("B"), None, LabelKind::Review, ME)
+            .unwrap();
         assert_eq!(id, b);
         assert_eq!(
             reused,
@@ -2246,7 +2445,12 @@ mod tests {
     fn names_reuse_ignoring_case_and_reopen() {
         let mut store = Store::open_in_memory().unwrap();
         let (id, reused) = store
-            .create_or_reuse_label(&name(" SANIC-3368 "), Some("Quinn\u{202e}'s post"), ME)
+            .create_or_reuse_label(
+                &name(" SANIC-3368 "),
+                Some("Quinn\u{202e}'s post"),
+                LabelKind::Review,
+                ME,
+            )
             .unwrap();
         assert_eq!(reused, Reused::New);
         let label = store.label(id).unwrap().unwrap();
@@ -2255,7 +2459,7 @@ mod tests {
         assert!(label.is_open() && label.members == 0);
 
         let (again, reused) = store
-            .create_or_reuse_label(&name("sanic-3368"), None, ME)
+            .create_or_reuse_label(&name("sanic-3368"), None, LabelKind::Review, ME)
             .unwrap();
         assert_eq!((again, reused), (id, Reused::Open));
         assert_eq!(store.labels(false).unwrap().len(), 1);
@@ -2273,7 +2477,7 @@ mod tests {
 
         // Reusing the name opens it again, and pins its members.
         let (back, reused) = store
-            .create_or_reuse_label(&name("Sanic-3368"), None, ME)
+            .create_or_reuse_label(&name("Sanic-3368"), None, LabelKind::Review, ME)
             .unwrap();
         assert_eq!(back, id);
         assert_eq!(
@@ -2321,7 +2525,9 @@ mod tests {
             store.rename_label(999, &name("x")).unwrap(),
             Renamed::NotFound
         );
-        let (id, reused) = store.create_or_reuse_label(&name("one"), None, ME).unwrap();
+        let (id, reused) = store
+            .create_or_reuse_label(&name("one"), None, LabelKind::Review, ME)
+            .unwrap();
         assert_eq!((id, reused), (one, Reused::Open));
         // Open labels list newest first.
         let names: Vec<String> = store
@@ -2483,7 +2689,7 @@ mod tests {
 
         let numbers = |of| -> Vec<u32> {
             store
-                .stack_siblings(&key(of), ME)
+                .stack_siblings(&key(of), LabelKind::Review, ME)
                 .unwrap()
                 .iter()
                 .map(|k| k.number)
@@ -2561,7 +2767,9 @@ mod tests {
         // One the add reopened closes again, for the reason it had.
         let old = open(&mut store, "old");
         store.close_label(old).unwrap();
-        store.create_or_reuse_label(&name("old"), None, ME).unwrap();
+        store
+            .create_or_reuse_label(&name("old"), None, LabelKind::Review, ME)
+            .unwrap();
         add(&mut store, &snap(6, "alice"), &[old]);
         assert_eq!(
             store
@@ -2684,6 +2892,201 @@ mod tests {
         assert_eq!(
             store.restore_member(big, &key(4000), 1, true, ME).unwrap(),
             None
+        );
+    }
+
+    fn open_mine(store: &mut Store, text: &str) -> LabelId {
+        store
+            .create_or_reuse_label(&name(text), None, LabelKind::Mine, ME)
+            .unwrap()
+            .0
+    }
+
+    fn mine_pinned(store: &Store, number: u32) -> bool {
+        store
+            .conn
+            .query_row(
+                "SELECT mine_pinned_at IS NOT NULL FROM prs
+                 WHERE repo = 'org/repo' AND number = ?1",
+                [number],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_label_keeps_the_kind_it_was_created_with() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mine = open_mine(&mut store, "sanic rings");
+        assert_eq!(store.label(mine).unwrap().unwrap().kind, LabelKind::Mine);
+        // Reusing it by name doesn't change it.
+        let (again, reused) = store
+            .create_or_reuse_label(&name("Sanic Rings"), None, LabelKind::Review, ME)
+            .unwrap();
+        assert_eq!((again, reused), (mine, Reused::Open));
+        assert_eq!(store.label(mine).unwrap().unwrap().kind, LabelKind::Mine);
+        let review = open(&mut store, "chili dogs");
+        assert_eq!(
+            store
+                .label_named(&name("chili dogs"))
+                .unwrap()
+                .unwrap()
+                .kind,
+            LabelKind::Review
+        );
+        assert_eq!(LabelKind::of("Me", ME), LabelKind::Mine);
+        assert_eq!(LabelKind::of("tails", ME), LabelKind::Review);
+        assert_ne!(mine, review);
+    }
+
+    /// A label of your PRs pins them whatever the window, under its own cap
+    /// and not the review cap, and lists them; a refresh that finds one
+    /// merged ends its pin but keeps it in the label, which stays open.
+    #[test]
+    fn a_label_of_your_prs_pins_them_until_they_merge_and_never_closes_itself() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mine = open_mine(&mut store, "sanic rings");
+        assert_eq!(add(&mut store, &snap(1, ME), &[mine]), LabelPin::Pinned);
+        assert!(mine_pinned(&store, 1));
+        assert!(!label_pinned(&store, 1));
+        assert_eq!(store.mine_pinned_count().unwrap(), 1);
+        assert_eq!(store.label_pinned_count().unwrap(), 0);
+        assert!(store.is_pinned(&key(1)).unwrap());
+        assert_eq!(store.pinned_prs().unwrap(), [key(1)]);
+        // Quiet since before the window, and listed anyway.
+        let listed = store.my_prs(ME, Some(WINDOW)).unwrap();
+        assert_eq!(
+            listed.iter().map(|pr| pr.key.number).collect::<Vec<_>>(),
+            [1]
+        );
+        // Membership in it isn't being asked to review.
+        assert!(!store.in_open_label(&key(1)).unwrap());
+
+        store.mark_closed(&key(1), ClosedAs::Merged, ME).unwrap();
+        assert!(!mine_pinned(&store, 1));
+        assert!(store.member_seq(mine, &key(1)).unwrap().is_some());
+        assert!(store.label(mine).unwrap().unwrap().is_open());
+        assert!(!store.close_if_settled(mine, ME).unwrap());
+        assert!(store.label(mine).unwrap().unwrap().is_open());
+    }
+
+    /// Copies PR 1, a pinned member of `label`, to each of `numbers`, which
+    /// fills a cap far faster than going through `add` for each.
+    fn seed_mine_pins(store: &mut Store, label: LabelId, numbers: std::ops::RangeInclusive<u32>) {
+        let tx = store.conn.transaction().unwrap();
+        tx.execute_batch(
+            "CREATE TEMP TABLE seed AS SELECT * FROM prs WHERE repo = 'org/repo' AND number = 1",
+        )
+        .unwrap();
+        for number in numbers {
+            tx.execute("UPDATE seed SET number = ?1", [number]).unwrap();
+            tx.execute("INSERT INTO prs SELECT * FROM seed", [])
+                .unwrap();
+            tx.execute(
+                "INSERT INTO pr_labels (label_id, repo, number, added_at, seq)
+                 SELECT ?1, repo, ?2, added_at, ?2 FROM pr_labels
+                 WHERE label_id = ?1 AND repo = 'org/repo' AND number = 1",
+                params![label, number],
+            )
+            .unwrap();
+        }
+        tx.execute_batch("DROP TABLE seed").unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn mine_pins_stop_at_their_own_cap() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mine = open_mine(&mut store, "sanic rings");
+        for number in 1..=3 {
+            assert_eq!(
+                add(&mut store, &snap(number, ME), &[mine]),
+                LabelPin::Pinned
+            );
+        }
+        seed_mine_pins(&mut store, mine, 4..=MAX_MINE_PINNED);
+        assert_eq!(store.mine_pinned_count().unwrap(), MAX_MINE_PINNED);
+        assert_eq!(
+            add(&mut store, &snap(MAX_MINE_PINNED + 1, ME), &[mine]),
+            LabelPin::OverCap
+        );
+        // The review cap is untouched.
+        let review = open(&mut store, "chili dogs");
+        assert_eq!(
+            add(&mut store, &snap(5000, "tails"), &[review]),
+            LabelPin::Pinned
+        );
+        // Removing one frees its slot for the next pin.
+        store.remove_member(mine, &key(1), ME).unwrap();
+        assert!(!mine_pinned(&store, 1));
+        assert_eq!(
+            store.label_repin(&key(MAX_MINE_PINNED + 1), ME).unwrap(),
+            LabelPin::Pinned
+        );
+        // Closing the label ends its pins; reopening pins them again.
+        assert!(store.close_label(mine).unwrap());
+        assert_eq!(store.mine_pinned_count().unwrap(), 0);
+        let pins = store.reopen_label(mine, ME).unwrap();
+        assert_eq!(pins.pinned, MAX_MINE_PINNED);
+    }
+
+    #[test]
+    fn clear_finished_takes_out_merged_and_closed_members_and_its_undo_puts_them_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mine = open_mine(&mut store, "sanic rings");
+        for number in 1..=4 {
+            add(&mut store, &snap(number, ME), &[mine]);
+        }
+        store.mark_closed(&key(2), ClosedAs::Merged, ME).unwrap();
+        store.mark_closed(&key(3), ClosedAs::Closed, ME).unwrap();
+        let cleared = store.clear_finished(mine).unwrap();
+        assert_eq!(cleared, [(key(2), 2), (key(3), 3)]);
+        assert_eq!(store.label(mine).unwrap().unwrap().members, 2);
+        assert!(store.label(mine).unwrap().unwrap().is_open());
+        assert!(mine_pinned(&store, 1));
+
+        assert!(store.restore_members(mine, &cleared, ME).unwrap());
+        assert_eq!(store.member_seq(mine, &key(2)).unwrap(), Some(2));
+        assert_eq!(store.member_seq(mine, &key(3)).unwrap(), Some(3));
+        // Merged and closed: back, but not polled.
+        assert!(!mine_pinned(&store, 2));
+        assert_eq!(store.clear_finished(mine).unwrap().len(), 2);
+        store.delete_label(mine).unwrap();
+        assert!(!store.restore_members(mine, &cleared, ME).unwrap());
+    }
+
+    #[test]
+    fn stack_siblings_are_of_the_kind_asked_for() {
+        let mut store = Store::open_in_memory().unwrap();
+        let in_stack = |number: u32, position: u32, author: &str| PrSnapshot {
+            stack: Some(sanic_core::stack::GitHubStack {
+                place: StackPlace {
+                    number: 9,
+                    position,
+                    size: 3,
+                },
+                members: vec![],
+            }),
+            ..snap(number, author)
+        };
+        store
+            .record(&in_stack(1, 1, ME), ME, "default", &[])
+            .unwrap();
+        store
+            .record(&in_stack(2, 2, "tails"), ME, "default", &[])
+            .unwrap();
+        store
+            .record(&in_stack(3, 3, ME), ME, "default", &[])
+            .unwrap();
+        assert_eq!(
+            store.stack_siblings(&key(1), LabelKind::Mine, ME).unwrap(),
+            [key(3)]
+        );
+        assert_eq!(
+            store
+                .stack_siblings(&key(1), LabelKind::Review, ME)
+                .unwrap(),
+            [key(2)]
         );
     }
 }

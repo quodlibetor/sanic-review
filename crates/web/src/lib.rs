@@ -82,7 +82,7 @@ use tracing::{info, warn};
 
 pub use crate::batch::{
     Held, INTAKE_LIMIT, Intake, IntakeRefusal, Intaken, MAX_INTAKE_LABELS, MAX_INTAKE_PRS, Outcome,
-    Preview, PreviewRow, Previewed, Sibling,
+    Preview, PreviewRow, Previewed, Sibling, other_kind_words,
 };
 use crate::guard::Csrf;
 

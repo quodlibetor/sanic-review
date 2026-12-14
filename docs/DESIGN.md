@@ -496,6 +496,27 @@ against stored state, never from notification payloads.
   archived), checked by each write that can settle one: a refresh that
   finds a member closed, archiving, and removing a member, and at the end
   of an intake. You can close or reopen one by hand.
+- **Group kinds.** A label has a kind, set when it's created by whose PR
+  creates it and never changed: a review group holds others' PRs, as
+  above, and a group of your PRs ("mine", as pr-roundup's tags) holds
+  your own. A PR of the other kind is refused wherever PRs join a group:
+  intake leaves it out (`Outcome::OtherKind`, not stored), and the
+  index's "+ group" refuses it before asking `serve`. Labels from before
+  kinds are review groups, and keep any of your PRs they hold, settled
+  as before. A group of your PRs pins its members (`prs.mine_pinned_at`)
+  as a review group pins its own, so they're refreshed on each reconcile
+  and listed whatever the window, under `MAX_MINE_PINNED`, a cap of their
+  own beside the review groups'. That cap is a backstop against a runaway
+  script calling `labels add`, not a budget: a pin of your PR costs a
+  fetch per reconcile only while it's open and quiet, since the
+  `author:@me` search fetches the active ones anyway and merged or closed
+  ones aren't polled, so a low cap would only leave members "not polled".
+  The pin ends as a label pin does: when a refresh finds the PR merged,
+  closed or gone, when you archive it, when no profile covers it, or when
+  its last open group of your PRs closes, is deleted or loses it. A merged or closed member stays in the
+  group, showing its final state, until you take it out. Such a group
+  never closes by itself, and membership in it is never being asked to
+  review: nothing is queued for its PRs, which, being yours, never are.
 - **Open PRs only.** A notification can point at a closed or merged PR,
   which still lists its pending review requests. Refreshes skip those PRs,
   so they don't look like new requests.
@@ -741,7 +762,9 @@ Rules:
   tracked stack; see Groups on rows) is a source of queued reviews that
   isn't a trigger: nothing was polled, so nothing is debounced. `serve`
   decides each PR from the preview table's rows, in order, the first that
-  matches winning: not visible, no profile, merged or closed, yours,
+  matches winning: not visible, no profile, of the other kind than the
+  labels (Add only: a new label takes the kind of the batch's first
+  visible PR, and the preview doesn't know the labels), merged or closed, yours,
   archived, over the label cap, already queued, already reviewed (a
   succeeded review of its head, or one you left on it), skipped, and will
   queue. A PR that will queue goes to the scheduler's `queue_request`
@@ -1348,7 +1371,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a label pinned it (`label_pinned_at`, which does the same, under its own cap), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next full snapshot), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next full snapshot), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |
@@ -1358,7 +1381,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `pending_reviews` | per PR, a review a submit created pending on GitHub, or sent in one call without an answer yet, and hasn't seen posted or gone: its run, its drafts with their bodies as posted, and the pending review's id or what the call sent |
 | `in_progress_reviews` | per PR, your own review pending on GitHub as last polled: its node id and comments |
 | `closed_prs` | PRs a refresh found closed or not visible, and when |
-| `labels` | local groups of PRs: name, its lowercase key (unique), the suggestion it came from, when it was created and, if closed, when and why (`done` when every member was settled, or `you`) |
+| `labels` | local groups of PRs: name, its lowercase key (unique), its kind (`review` or `mine`; see Group kinds), the suggestion it came from, when it was created and, if closed, when and why (`done` when every member was settled, or `you`) |
 | `pr_labels` | the PRs in each label: when each was added and its place in paste order (`seq`). A PR can carry several labels; deleting a label drops its rows |
 | `start_requests` | PRs `sanic-review review` asked the running `serve` to review now, each with the effort it asked for, if any |
 | `views` | last time you looked at each PR in the dashboard. Drives "unseen" |
@@ -1642,16 +1665,17 @@ fonttools (run through `uv`, which only this task needs) to
   text adds it to the group of that name (see Add). `Esc` closes the
   list, then leaves the box. Without the script it's a plain form with
   the open groups as a datalist and an add button. Your PRs' rows have
-  neither: these groups are for reviews you owe, and your own PRs are
-  meant to get a kind of group of their own. Neither asks first:
+  neither yet. Neither asks first:
   - **Add** posts the name to `/pr/<owner>/<name>/<number>/groups`. The
     name goes through `LabelName::parse` and the path through the PR key's
     checks, and a PR the store doesn't track is a 404, so a made-up key is
-    never fetched. Your own PR is refused on the server, whatever the
-    page sent: nothing is asked of `serve`, and the index's note says it
-    wasn't added. The PR and the rest of its GitHub stack that the store
-    tracks and that isn't yours, merged, closed, gone or archived (same
-    stack number, as last polled) go to `Control::intake` as one batch under
+    never fetched. A PR of the other kind than an existing group of that
+    name (see Group kinds) is refused on the server, whatever the page
+    sent: nothing is asked of `serve`, and the index's note says it wasn't
+    added. The PR and the rest of its GitHub stack that the store tracks,
+    of its kind (by you for yours, by others for theirs) and not merged,
+    closed, gone or archived (same stack number, as last polled) go to
+    `Control::intake` as one batch under
     that one name, with no source, as pr-roundup's `set` tags a stack.
     So intake decides everything as it does for a paste: an open group of
     that name, ignoring case, is reused, a closed one is reopened, a new

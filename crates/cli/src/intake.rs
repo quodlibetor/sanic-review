@@ -29,7 +29,7 @@ use sanic_core::{
     trigger::detect,
 };
 use sanic_github::{ApiError, MAX_BRIEFS, PrFetch};
-use sanic_store::{ClosedWhy, LabelId, MAX_LABEL_PINNED, Stale, Store};
+use sanic_store::{ClosedWhy, LabelId, LabelKind, MAX_LABEL_PINNED, Stale, Store};
 use sanic_web::{Held, Intaken, MAX_INTAKE_PRS, Outcome, Preview, PreviewRow, Previewed, Sibling};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{info, warn};
@@ -786,10 +786,109 @@ async fn add_batch<G: GithubApi>(
     Ok(Some(queue_batch(&request.queue, batch, decided)?))
 }
 
+/// The labels a batch asked for, as [`open_labels`] left them.
+struct Opened {
+    /// In the order asked for.
+    labels: Vec<LabelId>,
+    /// Each label's kind.
+    kinds: Vec<LabelKind>,
+    /// The closed ones it opened again, with why each had closed.
+    reopened: Vec<(LabelId, ClosedWhy)>,
+    created: Vec<LabelId>,
+}
+
+/// Creates or reuses each label `request` names. A new one is of the kind
+/// of the first visible PR, as `kinds` has the batch's.
+fn open_labels(
+    store: &mut Store,
+    request: &StoreRequest,
+    kinds: &[Option<LabelKind>],
+    me: &str,
+) -> Result<Opened> {
+    let kind = kinds
+        .iter()
+        .flatten()
+        .next()
+        .copied()
+        .unwrap_or(LabelKind::Review);
+    let mut opened = Opened {
+        labels: Vec::with_capacity(request.labels.len()),
+        kinds: Vec::with_capacity(request.labels.len()),
+        reopened: Vec::new(),
+        created: Vec::new(),
+    };
+    let source = request.source.as_deref().and_then(clean_source);
+    for name in &request.labels {
+        // Why it had closed, for the Undo of an add that opens it again.
+        let found = store.label_named(name)?;
+        let had = found.as_ref().and_then(|label| label.closed_why);
+        let kind = found.map_or(kind, |label| label.kind);
+        let (id, how) = store.create_or_reuse_label(name, source.as_deref(), kind, me)?;
+        match how {
+            sanic_store::Reused::Reopened(_) => {
+                opened.reopened.push((id, had.unwrap_or(ClosedWhy::You)));
+            }
+            sanic_store::Reused::New => opened.created.push(id),
+            sanic_store::Reused::Open => {}
+        }
+        opened.labels.push(id);
+        opened.kinds.push(kind);
+    }
+    Ok(opened)
+}
+
+impl Source {
+    /// Whether a profile covers it: a PR the store answers for has one.
+    fn profiled(&self) -> bool {
+        match self {
+            Self::Stored => true,
+            Self::Closed { profile, .. } | Self::Fetched(_, profile) => profile.is_some(),
+        }
+    }
+}
+
+/// The label kind each PR `sources` found belongs in for `me`, by its
+/// author; `None` for one that isn't visible.
+fn kinds_of(
+    store: &Store,
+    keys: &[PrKey],
+    sources: &[Source],
+    me: &str,
+) -> Result<Vec<Option<LabelKind>>> {
+    let mut kinds = Vec::with_capacity(sources.len());
+    for (key, source) in keys.iter().zip(sources) {
+        let author = match source {
+            Source::Stored => store.pr_summary(key)?.map(|pr| pr.author),
+            Source::Closed { snapshot, .. }
+            | Source::Fetched(Peeked::Open(snapshot) | Peeked::Closed { snapshot, .. }, _) => {
+                Some(snapshot.author.clone())
+            }
+            Source::Fetched(Peeked::Gone, _) => None,
+        };
+        kinds.push(author.map(|author| LabelKind::of(&author, me)));
+    }
+    Ok(kinds)
+}
+
+/// The `labels` of `kind`, whose kinds are `kinds`; all of them for a PR
+/// that isn't visible, which joins none either way.
+fn fitting(labels: &[LabelId], kinds: &[LabelKind], kind: Option<LabelKind>) -> Vec<LabelId> {
+    labels
+        .iter()
+        .zip(kinds)
+        .filter(|(_, k)| kind.is_none_or(|kind| **k == kind))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
 /// Fetches what `request` needs and then writes it: the labels, each PR and
 /// its memberships, and last the auto-close check. Nothing is written if a
 /// fetch fails, or if `abandoned` says nobody waits for the answer.
 /// `None` if abandoned.
+///
+/// A label holds one [`LabelKind`]: a new one takes the kind of the first
+/// visible PR in the batch, and a PR joins only the labels of its own
+/// kind. One that joins none isn't stored, and is [`Outcome::OtherKind`].
 async fn store_batch<G: GithubApi>(
     poller: &mut Poller<G>,
     request: &StoreRequest,
@@ -802,23 +901,13 @@ async fn store_batch<G: GithubApi>(
         return Ok(None);
     }
     let store = poller.store_mut();
-    let mut labels = Vec::with_capacity(request.labels.len());
-    let mut reopened = Vec::new();
-    let mut created = Vec::new();
-    let source = request.source.as_deref().and_then(clean_source);
-    for name in &request.labels {
-        // Why it had closed, for the Undo of an add that opens it again.
-        let had = store.label_named(name)?.and_then(|label| label.closed_why);
-        let (id, how) = store.create_or_reuse_label(name, source.as_deref(), &me)?;
-        match how {
-            sanic_store::Reused::Reopened(_) => {
-                reopened.push((id, had.unwrap_or(ClosedWhy::You)));
-            }
-            sanic_store::Reused::New => created.push(id),
-            sanic_store::Reused::Open => {}
-        }
-        labels.push(id);
-    }
+    let kinds = kinds_of(store, &request.keys, &sources, &me)?;
+    let Opened {
+        labels,
+        kinds: label_kinds,
+        reopened,
+        created,
+    } = open_labels(store, request, &kinds, &me)?;
     // The memberships this batch may make, checked again once it's written.
     let mut fresh = Vec::new();
     for key in &request.keys {
@@ -829,11 +918,21 @@ async fn store_batch<G: GithubApi>(
         }
     }
     let mut entries = Vec::with_capacity(request.keys.len());
-    for (key, source) in request.keys.iter().zip(sources) {
+    for ((key, source), kind) in request.keys.iter().zip(sources).zip(kinds) {
+        let fits = fitting(&labels, &label_kinds, kind);
+        // Not visible and no profile come first, as in the table.
+        if fits.is_empty()
+            && source.profiled()
+            && let Some(other) = label_kinds.first()
+        {
+            entries.push((key.clone(), Written::Hidden(Outcome::OtherKind(*other))));
+            continue;
+        }
+        let labels = &fits;
         let written = match source {
             Source::Stored => {
                 let mut present = true;
-                for label in &labels {
+                for label in labels {
                     present &= store.add_member(*label, key, &me)?.is_some();
                 }
                 if present {
@@ -852,7 +951,7 @@ async fn store_batch<G: GithubApi>(
                 profile: Some(profile),
             } => {
                 // A closed PR's triggers are history; only its brief is read.
-                store.record_labelled_closed(&snapshot, how, &me, &profile, &labels)?;
+                store.record_labelled_closed(&snapshot, how, &me, &profile, labels)?;
                 Written::Stored
             }
             Source::Fetched(peeked, Some(profile)) => {
@@ -868,7 +967,7 @@ async fn store_batch<G: GithubApi>(
                 } else {
                     detect(&me, store.known(key)?.as_ref(), &snapshot)
                 };
-                store.record_labelled(&snapshot, closed, &me, &profile, &triggers, &labels)?;
+                store.record_labelled(&snapshot, closed, &me, &profile, &triggers, labels)?;
                 Written::Stored
             }
         };
@@ -1401,7 +1500,7 @@ pub(crate) mod tests {
     fn open_label(rig: &mut Rig, text: &str) -> LabelId {
         rig.poller
             .store_mut()
-            .create_or_reuse_label(&name(text), None, ME)
+            .create_or_reuse_label(&name(text), None, LabelKind::Review, ME)
             .unwrap()
             .0
     }
@@ -2298,19 +2397,81 @@ pub(crate) mod tests {
         let done = done(rig.intake(&pasted, &["Done already"]).await);
         assert_eq!(outcome_of(&done, &merged), Outcome::Merged);
         assert_eq!(outcome_of(&done, &closed), Outcome::Closed);
-        assert_eq!(outcome_of(&done, &yours), Outcome::Yours);
-        assert_eq!((done.added, done.queued), (3, 0));
+        // The first PR made it a review label, which yours can't join.
+        assert_eq!(
+            outcome_of(&done, &yours),
+            Outcome::OtherKind(LabelKind::Review)
+        );
+        assert_eq!((done.added, done.queued), (2, 0));
         assert_eq!(done.closed, done.labels);
         let store = rig.view();
         assert!(store.labels(false).unwrap().is_empty());
         let labels = store.labels(true).unwrap();
         assert_eq!(labels.len(), 1);
         assert_eq!(labels[0].closed_why, Some(ClosedWhy::Done));
-        assert_eq!(labels[0].members, 3);
+        assert_eq!(labels[0].kind, LabelKind::Review);
+        assert_eq!(labels[0].members, 2);
         // Stored as found, and none pinned.
         assert_eq!(store.closed_as(&merged).unwrap(), Some(ClosedAs::Merged));
         assert_eq!(store.closed_as(&closed).unwrap(), Some(ClosedAs::Closed));
         assert_eq!(store.label_pinned_count().unwrap(), 0);
+        assert!(runs.try_recv().is_err());
+    }
+
+    /// A new label takes the kind of the batch's first visible PR: yours
+    /// make a label of your PRs, which pins them and queues nothing, and
+    /// never closes by itself. Someone else's PR is refused from it, and an
+    /// existing label keeps its kind whatever the batch.
+    #[tokio::test]
+    async fn intake_of_your_prs_makes_a_label_of_them_that_others_cant_join() {
+        let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
+        // In neither of the fake's maps: not visible.
+        let gone = PrKey {
+            repo: sanic_core::repo::RepoName::new("org", "other"),
+            number: 9,
+        };
+        let yours = rig.pr("org/other", 1, "me");
+        let merged = rig.pr("org/other", 2, "Me");
+        rig.github()
+            .closed
+            .borrow_mut()
+            .insert(merged.clone(), true);
+        let theirs = rig.pr("org/other", 3, "alice");
+        let pasted = [gone.clone(), yours.clone(), merged.clone(), theirs.clone()];
+
+        let added = done(rig.intake(&pasted, &["sanic rings"]).await);
+        assert_eq!(outcome_of(&added, &gone), Outcome::NotVisible);
+        assert_eq!(outcome_of(&added, &yours), Outcome::Yours);
+        assert_eq!(outcome_of(&added, &merged), Outcome::Merged);
+        assert_eq!(
+            outcome_of(&added, &theirs),
+            Outcome::OtherKind(LabelKind::Mine)
+        );
+        assert_eq!((added.added, added.queued), (2, 0));
+        assert!(
+            added.closed.is_empty(),
+            "a label of yours never closes itself"
+        );
+        let store = rig.view();
+        let label = store.label(added.labels[0]).unwrap().unwrap();
+        assert_eq!(label.kind, LabelKind::Mine);
+        assert!(label.is_open());
+        assert_eq!(label.members, 2);
+        assert_eq!(store.mine_pinned_count().unwrap(), 1);
+        assert_eq!(store.label_pinned_count().unwrap(), 0);
+        assert!(store.pr_summary(&theirs).unwrap().is_none(), "not stored");
+        assert!(runs.try_recv().is_err());
+
+        // Pasted again, others' PR first, the label is still yours.
+        let again = done(
+            rig.intake(&[theirs.clone(), yours.clone()], &["Sanic Rings"])
+                .await,
+        );
+        assert_eq!(
+            outcome_of(&again, &theirs),
+            Outcome::OtherKind(LabelKind::Mine)
+        );
+        assert_eq!(outcome_of(&again, &yours), Outcome::Yours);
         assert!(runs.try_recv().is_err());
     }
 

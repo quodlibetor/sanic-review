@@ -57,6 +57,7 @@ expression: "readable(&f, card)"
 <span class="vh">Add org/repo#5</span>
 </label>
 <span class="stag t-done s-dot">Yours</span>
+<span class="pb-more">joins only a group of your PRs</span>
 <span class="pb-t">feat: mine</span>
 <span class="pb-m">
 <a class="ref" href="https://github.com/org/repo/pull/5" title="https://github.com/org/repo/pull/5">org/repo#5 ↗</a> · alice</span>

@@ -14,7 +14,7 @@ use sanic_core::{
     pr::PrKey,
     repo::RepoName,
 };
-use sanic_store::MAX_LABEL_PINNED;
+use sanic_store::{LabelKind, MAX_LABEL_PINNED};
 use serde::Deserialize;
 use tracing::info;
 
@@ -182,9 +182,19 @@ fn outcome_words(outcome: &Outcome, key: &PrKey) -> (&'static str, &'static str,
             "t-fail",
             format!("no profile covers {}", key.repo),
         ),
+        Outcome::OtherKind(LabelKind::Review) => (
+            "Not added",
+            "t-fail",
+            "yours: a group of PRs you review can't hold it".into(),
+        ),
+        Outcome::OtherKind(LabelKind::Mine) => (
+            "Not added",
+            "t-fail",
+            "not yours: a group of your PRs can't hold it".into(),
+        ),
         Outcome::Merged => ("Merged", "t-done", String::new()),
         Outcome::Closed => ("Closed", "t-done", String::new()),
-        Outcome::Yours => ("Yours", "t-done", String::new()),
+        Outcome::Yours => ("Yours", "t-done", "joins only a group of your PRs".into()),
         Outcome::Archived => ("Archived", "t-done", String::new()),
         Outcome::OverCap => (
             "Over the cap",

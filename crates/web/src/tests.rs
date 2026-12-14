@@ -11556,7 +11556,10 @@ async fn intake_preview_lists_each_outcome_and_counts_what_it_adds() {
         let mut store = f.store();
         let mut label = |name: &str| {
             let name = sanic_core::label::LabelName::parse(name).unwrap();
-            store.create_or_reuse_label(&name, None, "me").unwrap().0
+            store
+                .create_or_reuse_label(&name, None, sanic_store::LabelKind::Review, "me")
+                .unwrap()
+                .0
         };
         label("SANIC-3368");
         label("Quinn <b>& co</b>");
@@ -12218,7 +12221,7 @@ impl Fixture {
     fn new_label(&self, name: &str, source: Option<&str>) -> i64 {
         let name = sanic_core::label::LabelName::parse(name).unwrap();
         self.store()
-            .create_or_reuse_label(&name, source, "me")
+            .create_or_reuse_label(&name, source, sanic_store::LabelKind::Review, "me")
             .unwrap()
             .0
     }

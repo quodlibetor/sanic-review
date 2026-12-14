@@ -1603,7 +1603,12 @@ pub(crate) mod tests {
         let label = {
             let store = poller.store_mut();
             let (label, _) = store
-                .create_or_reuse_label(&LabelName::parse("paste").unwrap(), None, "me")
+                .create_or_reuse_label(
+                    &LabelName::parse("paste").unwrap(),
+                    None,
+                    sanic_store::LabelKind::Review,
+                    "me",
+                )
                 .unwrap();
             store
                 .record_labelled(&quiet_pr(&member), None, "me", "default", &[], &[label])

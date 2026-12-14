@@ -1311,7 +1311,12 @@ mod tests {
             let mut store = store.lock().unwrap();
             // Nobody asked you to review it: pasting it is the consent.
             let (label, _) = store
-                .create_or_reuse_label(&LabelName::parse("group").unwrap(), None, "me")
+                .create_or_reuse_label(
+                    &LabelName::parse("group").unwrap(),
+                    None,
+                    sanic_store::LabelKind::Review,
+                    "me",
+                )
                 .unwrap();
             store
                 .record_labelled(
