@@ -721,6 +721,11 @@
         openDialog(left.dataset.reviewLeft, false);
         break;
       }
+      case "C":
+        // Copy for Slack, on a group's page.
+        if (page !== "label") return;
+        copyForSlack();
+        break;
       case "S":
         if (page !== "queue") return;
         openDialog("/queue/clear-stale", true);
@@ -1538,6 +1543,51 @@
       }
     );
   });
+  // Copy for Slack: the server's plain and HTML text onto the clipboard, as
+  // text read from the page and never inserted into it as markup.
+  document.querySelectorAll("[data-slack-copy]").forEach(function (b) {
+    b.hidden = false;
+  });
+  function slackSaid(text) {
+    const status = document.getElementById("slack-said");
+    if (status) status.textContent = text;
+    say(text);
+  }
+  function copyForSlack() {
+    const plain = document.getElementById("slack-plain");
+    const html = document.getElementById("slack-html");
+    if (!plain || !html || !navigator.clipboard) {
+      slackSaid("Copy failed");
+      return;
+    }
+    const text = plain.textContent;
+    let written;
+    try {
+      written =
+        typeof ClipboardItem === "undefined" || !navigator.clipboard.write
+          ? navigator.clipboard.writeText(text)
+          : navigator.clipboard.write([
+              new ClipboardItem({
+                "text/plain": new Blob([text], { type: "text/plain" }),
+                "text/html": new Blob([html.textContent], { type: "text/html" }),
+              }),
+            ]);
+    } catch (err) {
+      slackSaid("Copy failed");
+      return;
+    }
+    written.then(
+      function () {
+        slackSaid("Copied");
+      },
+      function () {
+        slackSaid("Copy failed");
+      }
+    );
+  }
+  document.addEventListener("click", function (e) {
+    if (e.target.closest("button[data-slack-copy]")) copyForSlack();
+  });
   // Coming back to a page after confirming in its dialog finds it closed,
   // not showing a spent card.
   window.addEventListener("pageshow", function (e) {
@@ -1679,6 +1729,13 @@
     const group = document.getElementById("group");
     if (group && e.detail.target === group && e.detail.elt === group) {
       if (group.querySelector(".a:hover") || (active && group.contains(active))) {
+        e.detail.shouldSwap = false;
+      }
+      // And while part of Copy for Slack's text is selected, which a swap
+      // would clear.
+      const copy = document.getElementById("slack-copy");
+      const picked = window.getSelection();
+      if (copy && picked && !picked.isCollapsed && picked.containsNode(copy, true)) {
         e.detail.shouldSwap = false;
       }
     }

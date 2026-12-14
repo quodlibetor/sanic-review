@@ -74,10 +74,17 @@ pub const MAX_SOURCE_CHARS: usize = 120;
 /// refuses, trimmed and cut to [`MAX_SOURCE_CHARS`]. `None` if nothing is left.
 #[must_use]
 pub fn clean_source(text: &str) -> Option<String> {
-    let kept: String = text.chars().filter(|c| !forbidden(*c)).collect();
+    let kept = clean_text(text);
     let kept: String = kept.trim().chars().take(MAX_SOURCE_CHARS).collect();
     let kept = kept.trim_end().to_owned();
     (!kept.is_empty()).then_some(kept)
+}
+
+/// `text` without the characters a label name refuses: controls, and every
+/// bidi and invisible character.
+#[must_use]
+pub fn clean_text(text: &str) -> String {
+    text.chars().filter(|c| !forbidden(*c)).collect()
 }
 
 /// Control characters (Cc) and Unicode's format characters (Cf), which
@@ -142,6 +149,11 @@ mod tests {
             Some("Wentan's post")
         );
         assert_eq!(clean_source(" \u{200b} "), None);
+        assert_eq!(
+            clean_text("feat(VULN-3368): a\u{202e}b\u{200b}c\nd\te"),
+            "feat(VULN-3368): abcde"
+        );
+        assert_eq!(clean_text("Fix é 日本 — it's ok"), "Fix é 日本 — it's ok");
         assert_eq!(
             clean_source(&"a".repeat(500)).map(|s| s.chars().count()),
             Some(MAX_SOURCE_CHARS)

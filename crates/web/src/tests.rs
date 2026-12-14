@@ -18,7 +18,7 @@ use http_body_util::BodyExt;
 use sanic_core::hold::Finding;
 use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
-    config::{CheckoutResolver, Config, Effort, Unloadable, Vcs},
+    config::{CheckoutResolver, Config, Effort, SlackEmoji, Unloadable, Vcs},
     manual::{ManualReviews, OtherAuthors},
     pr::{
         Comment, Placement, PrKey, PrSnapshot, Reaction, RequestEvent, RequestedReviewer, Review,
@@ -74,6 +74,8 @@ struct FakeServe {
     /// `dashboard.confirm_local_actions`, as `serve` publishes it once it
     /// reloads.
     confirm_local_actions: Mutex<Option<watch::Sender<bool>>>,
+    /// `dashboard.slack_emoji`, likewise.
+    slack_emoji: Mutex<Option<watch::Sender<SlackEmoji>>>,
     /// Each switch of it the dashboard asked for, in order.
     confirm_switched: Mutex<Vec<bool>>,
     /// Why the config file doesn't load, if it doesn't.
@@ -438,8 +440,22 @@ fn fixture_prs() -> Vec<PrSnapshot> {
     ]
 }
 
+impl FakeServe {
+    /// The emoji `serve` publishes, with the sender kept for
+    /// [`Fixture::slack_emoji`].
+    fn watch_slack_emoji(&self) -> watch::Receiver<SlackEmoji> {
+        let (sender, receiver) = watch::channel(SlackEmoji::default());
+        *self.slack_emoji.lock().unwrap() = Some(sender);
+        receiver
+    }
+}
+
 /// A store with [`fixture_prs`], a finished review of 7 and a failed one
 /// of 8.
+#[allow(
+    clippy::too_many_lines,
+    reason = "it wires each watch channel the dashboard follows, in turn"
+)]
 async fn fixture(manual_reviews: bool) -> Fixture {
     let mut store = Store::open_in_memory().unwrap();
     for snap in fixture_prs() {
@@ -517,6 +533,7 @@ async fn fixture(manual_reviews: bool) -> Fixture {
         me: "me".into(),
         manual_reviews: manual_rx,
         confirm_local_actions: confirm_rx,
+        slack_emoji: serve.watch_slack_emoji(),
         data_dir: data.path().to_owned(),
         config_path: "/config/sanic review.toml".into(),
         store,
@@ -588,6 +605,13 @@ impl Fixture {
     fn confirm_local_actions(&self, confirm: bool) {
         let sender = self.serve.confirm_local_actions.lock().unwrap();
         sender.as_ref().unwrap().send_replace(confirm);
+    }
+
+    /// What `serve` does on reloading a config with `dashboard.slack_emoji`
+    /// set to `emoji`.
+    fn slack_emoji(&self, emoji: SlackEmoji) {
+        let sender = self.serve.slack_emoji.lock().unwrap();
+        sender.as_ref().unwrap().send_replace(emoji);
     }
 
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -12871,4 +12895,134 @@ async fn groups_strip_escapes_label_names() {
         closed.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
         "{closed}"
     );
+}
+
+/// The folded Copy for Slack panel of a group page.
+fn slack_panel(body: &str) -> &str {
+    let start = position(body, r#"<details class="lb-slack">"#);
+    let end = start + position(&body[start..], "</details>");
+    &body[start..end]
+}
+
+#[tokio::test]
+async fn slack_group_page_panel_has_the_copy_and_nothing_private() {
+    let f = fixture(false).await;
+    let label = f.group();
+    f.label_pr(label, &snapshot(31, "alice", "@here deploy <!channel> now"));
+    f.label_pr(label, &snapshot(32, "alice", "Clean title"));
+    let page = f.get(&format!("/labels/{label}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let body = &page.body;
+
+    // The button is hidden until the script unhides it; the status is live.
+    assert!(body.contains("data-slack-copy hidden"), "{body}");
+    assert!(body.contains(r#"id="slack-said""#), "{body}");
+    assert!(body.contains(r#"aria-live="polite""#), "{body}");
+    assert!(body.contains("#lb-left,#lb-summary,#slack-copy"), "{body}");
+
+    let panel = slack_panel(body);
+    assert!(
+        panel.contains("What Copy for Slack puts on your clipboard"),
+        "{panel}"
+    );
+    assert!(panel.contains(r#"id="slack-plain""#), "{panel}");
+    assert!(
+        panel.contains(":memo: Add the thing https://github.com/org/repo/pull/7"),
+        "{panel}"
+    );
+    assert!(
+        panel
+            .contains(":hourglass: Fix &lt;script&gt; escaping https://github.com/org/repo/pull/8"),
+        "{panel}"
+    );
+    assert!(
+        panel.contains(":hourglass: Clean title https://github.com/org/repo/pull/32"),
+        "{panel}"
+    );
+    // Defanged, and said so; the legend follows the design's order.
+    assert!(
+        panel.contains(":hourglass: here deploy channel now https://github.com/org/repo/pull/31"),
+        "{panel}"
+    );
+    assert!(!panel.contains("@here"), "{panel}");
+    assert!(!panel.contains("&lt;!"), "{panel}");
+    assert!(
+        panel.contains("Slack mentions defanged in: org/repo#31"),
+        "{panel}"
+    );
+    assert!(!panel.contains("org/repo#32"), "{panel}");
+    let legend = position(panel, ":white_check_mark:");
+    assert!(legend < position(panel, ":no_entry_sign:"), "{panel}");
+
+    // The HTML flavour is escaped text, never markup in the page.
+    assert!(panel.contains(r#"id="slack-html" hidden"#), "{panel}");
+    assert!(panel.contains("&lt;ul&gt;&lt;li&gt;"), "{panel}");
+    assert!(!panel.contains("<li>"), "{panel}");
+    assert!(!panel.contains("<ul>"), "{panel}");
+
+    // Not what drafts say, and not your own PR.
+    assert!(!panel.contains("Mostly fine"), "{panel}");
+    assert!(!panel.contains("Why `m`?"), "{panel}");
+    assert!(!panel.contains("isn't in the diff"), "{panel}");
+    assert!(!panel.contains("My change"), "{panel}");
+    assert!(!panel.contains("org/repo/pull/9\n"), "{panel}");
+    assert!(!panel.contains("org/repo/pull/9&"), "{panel}");
+    assert!(!panel.contains("org/repo/pull/9<"), "{panel}");
+    assert!(!panel.contains("alice"), "{panel}");
+
+    // What the page shows around it uses no emoji glyphs.
+    assert!(
+        !body
+            .chars()
+            .any(|c| ('\u{1f300}'..='\u{1faff}').contains(&c)),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn slack_group_page_uses_the_configured_emoji() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let page = f.get(&format!("/labels/{label}")).await;
+    let panel = slack_panel(&page.body);
+    assert!(panel.contains(":memo: Add the thing"), "{panel}");
+
+    f.slack_emoji(SlackEmoji {
+        drafted: ":pencil:".into(),
+        left: ":+1:".into(),
+        ..SlackEmoji::default()
+    });
+    let page = f.get(&format!("/labels/{label}")).await;
+    let panel = slack_panel(&page.body);
+    assert!(panel.contains(":pencil: Add the thing"), "{panel}");
+    assert!(panel.contains(":+1: Fix &lt;script&gt;"), "{panel}");
+    assert!(panel.contains("<code>:pencil:</code>"), "{panel}");
+    assert!(!panel.contains(":memo:"), "{panel}");
+    assert!(!panel.contains(":hourglass:"), "{panel}");
+}
+
+#[tokio::test]
+async fn slack_group_page_leaves_out_a_group_of_only_your_prs() {
+    let f = fixture(false).await;
+    let label = f.new_label("Mine", None);
+    f.store().add_member(label, &key(9), "me").unwrap();
+    let page = f.get(&format!("/labels/{label}")).await;
+    let panel = slack_panel(&page.body);
+    assert!(panel.contains(">Mine\n</pre>"), "{panel}");
+    assert!(!panel.contains("org/repo"), "{panel}");
+    assert!(!panel.contains("My change"), "{panel}");
+}
+
+#[tokio::test]
+async fn slack_help_lists_the_copy_key() {
+    let f = fixture(false).await;
+    let label = f.group();
+    for uri in ["/".to_owned(), format!("/labels/{label}")] {
+        let page = f.get(&uri).await;
+        assert!(
+            page.body.contains("on a group page: Copy for Slack"),
+            "{uri}: {}",
+            page.body
+        );
+    }
 }

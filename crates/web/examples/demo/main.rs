@@ -15,7 +15,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
-    config::{CheckoutResolver, Config, Unloadable, Vcs},
+    config::{CheckoutResolver, Config, SlackEmoji, Unloadable, Vcs},
     pr::PrKey,
     repo::RepoName,
 };
@@ -83,6 +83,7 @@ async fn demo(dir: &Path, port: u16) -> Result<Bound> {
         me: seed::ME.into(),
         manual_reviews: watch::channel(config.manual_reviews()).1,
         confirm_local_actions: watch::channel(true).1,
+        slack_emoji: watch::channel(SlackEmoji::default()).1,
         data_dir: dir.to_owned(),
         config_path: "~/.config/sanic-review/config.toml".into(),
         store: Store::open(&db)?,

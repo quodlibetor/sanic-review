@@ -66,6 +66,7 @@ const KEYS: &[(&str, &str)] = &[
         "on the index: the Groups strip; j/k move, Enter opens, Esc goes back",
     ),
     ("R", "on a group page: Review all left (always asks first)"),
+    ("C", "on a group page: Copy for Slack"),
     ("K/J", "in the queue: move the selected queued run up, down"),
     ("c", "in the queue: cancel the selected run (asks first)"),
     (

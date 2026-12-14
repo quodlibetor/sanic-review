@@ -59,6 +59,10 @@ expression: "readable(&f, &shown)"
 </p>
 </div>
 <div class="lb-buttons">
+<button class="btn" type="button" data-slack-copy hidden>Copy for Slack <span class="k">C</span>
+</button>
+<span class="dim" id="slack-said" role="status" aria-live="polite">
+</span>
 <span id="lb-left">
 <a class="btn primary" href="/labels/1/review-left" data-dialog data-review-left="/labels/1/review-left">Review all left 6 <span class="k">R</span>
 </a>
@@ -73,8 +77,7 @@ expression: "readable(&f, &shown)"
 </details>
 </div>
 </div>
-<div id="group" hx-get="/labels/1" hx-trigger="every 5s" hx-select="#group" hx-select-oob="#lb-left" hx-swap="outerHTML">
-<div class="lb-summary">
+<div class="lb-summary" id="lb-summary">
 <span class="lb-seg lb-posted dim">
 <b>0</b> posted</span>
 <span class="lb-seg lb-drafted">
@@ -91,6 +94,72 @@ expression: "readable(&f, &shown)"
 <b>1</b> yours</span>
 <p class="lb-sentence">1 of 7 others' PRs reviewed or on the way</p>
 </div>
+<details class="lb-slack">
+<summary>What Copy for Slack puts on your clipboard</summary>
+<div id="slack-copy">
+<pre class="lb-code" id="slack-plain">VULN-3368: 1 drafted, 6 left
+org/repo
+:hourglass: Top of stack https://github.com/org/repo/pull/23
+:hourglass: Middle of stack https://github.com/org/repo/pull/22
+:hourglass: Base of stack https://github.com/org/repo/pull/21
+
+:memo: Add the thing https://github.com/org/repo/pull/7
+
+:hourglass: Fix &lt;script&gt; escaping https://github.com/org/repo/pull/8
+
+:hourglass: WIP: try things https://github.com/org/repo/pull/10
+
+org/other
+:hourglass: Other repo's https://github.com/org/other/pull/5
+</pre>
+<pre id="slack-html" hidden>&lt;p&gt;&lt;b&gt;VULN-3368&lt;/b&gt;: 1 drafted, 6 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/23&quot;&gt;Top of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/22&quot;&gt;Middle of stack&lt;/a&gt;&lt;/li&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/21&quot;&gt;Base of stack&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:memo: &lt;a href=&quot;https://github.com/org/repo/pull/7&quot;&gt;Add the thing&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/8&quot;&gt;Fix &amp;lt;script&amp;gt; escaping&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/10&quot;&gt;WIP: try things&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;&lt;i&gt;org/other&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/other/pull/5&quot;&gt;Other repo's&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+<table class="lb-legend">
+<tr>
+<td>
+<code>:white_check_mark:</code>
+</td>
+<td>posted, your stance approved</td>
+</tr>
+<tr>
+<td>
+<code>:speech_balloon:</code>
+</td>
+<td>posted, commented or changes requested</td>
+</tr>
+<tr>
+<td>
+<code>:memo:</code>
+</td>
+<td>drafted</td>
+</tr>
+<tr>
+<td>
+<code>:eyes:</code>
+</td>
+<td>running, queued or held</td>
+</tr>
+<tr>
+<td>
+<code>:hourglass:</code>
+</td>
+<td>left</td>
+</tr>
+<tr>
+<td>
+<code>:merged:</code>
+</td>
+<td>merged</td>
+</tr>
+<tr>
+<td>
+<code>:no_entry_sign:</code>
+</td>
+<td>closed</td>
+</tr>
+</table>
+</div>
+</details>
+<div id="group" hx-get="/labels/1" hx-trigger="every 5s" hx-select="#group" hx-select-oob="#lb-left,#lb-summary,#slack-copy" hx-swap="outerHTML">
 <section class="lb-repo">
 <h2 class="group-h">org/repo <span class="dim">— one stack of 3, top first, and 4 loose PRs</span>
 </h2>
@@ -643,6 +712,12 @@ and more detail</pre>
 <kbd>R</kbd>
 </th>
 <td>on a group page: Review all left (always asks first)</td>
+</tr>
+<tr>
+<th>
+<kbd>C</kbd>
+</th>
+<td>on a group page: Copy for Slack</td>
 </tr>
 <tr>
 <th>

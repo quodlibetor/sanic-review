@@ -36,6 +36,7 @@ mod review_any;
 mod review_now;
 mod run_files;
 mod settings;
+mod slack;
 mod status;
 mod strip;
 mod submit;
@@ -64,7 +65,7 @@ use axum::{
 use color_eyre::eyre::{self, Result, WrapErr};
 use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
-    config::Unloadable,
+    config::{SlackEmoji, Unloadable},
     label::LabelName,
     manual::ManualReviews,
     pr::PrKey,
@@ -236,6 +237,9 @@ pub struct Context {
     /// an action that changes only sanic-review's own state. Follows config
     /// reloads.
     pub confirm_local_actions: watch::Receiver<bool>,
+    /// `dashboard.slack_emoji`: the shortcodes Copy for Slack writes.
+    /// Follows config reloads.
+    pub slack_emoji: watch::Receiver<SlackEmoji>,
     /// Where runs keep their files, under `runs/<id>/`.
     pub data_dir: PathBuf,
     /// `serve`'s config file, for the commands the dashboard shows.
@@ -260,6 +264,7 @@ struct App {
     me: String,
     manual_reviews: watch::Receiver<ManualReviews>,
     confirm_local_actions: watch::Receiver<bool>,
+    slack_emoji: watch::Receiver<SlackEmoji>,
     data_dir: PathBuf,
     config_path: PathBuf,
     store: Mutex<Store>,
@@ -299,6 +304,11 @@ impl App {
         *self.confirm_local_actions.borrow()
     }
 
+    /// The Copy for Slack emoji, as the config last loaded.
+    fn slack_emoji(&self) -> SlackEmoji {
+        self.slack_emoji.borrow().clone()
+    }
+
     fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -329,6 +339,7 @@ impl Dashboard {
             me,
             manual_reviews,
             confirm_local_actions,
+            slack_emoji,
             data_dir,
             config_path,
             store,
@@ -345,6 +356,7 @@ impl Dashboard {
                 me,
                 manual_reviews,
                 confirm_local_actions,
+                slack_emoji,
                 data_dir,
                 config_path,
                 store: Mutex::new(store),
