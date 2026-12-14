@@ -781,6 +781,8 @@ pub(crate) mod tests {
         /// `pull_request` is rate limited for this long once it has been
         /// asked for this many PRs (`.0`).
         pub(crate) pr_rate_limit: Cell<Option<(usize, Duration)>>,
+        /// How long each `pull_request` takes, on the (paused) test clock.
+        pub(crate) pr_delay: Cell<Option<Duration>>,
     }
 
     impl<G> Poller<G> {
@@ -839,6 +841,9 @@ pub(crate) mod tests {
                 && self.fetched.borrow().len() >= after
             {
                 return Err(ApiError::RateLimited { retry_after });
+            }
+            if let Some(delay) = self.pr_delay.get() {
+                tokio::time::sleep(delay).await;
             }
             self.fetched.borrow_mut().push(key.clone());
             self.requests.borrow_mut().push(Req::Pr(key.clone()));

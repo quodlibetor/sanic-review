@@ -674,6 +674,12 @@ against stored state, never from notification payloads.
   notification pointed at. A PR is queued once, at its most urgent
   priority. A rate limit pauses everything and keeps the queue, priorities
   included.
+- **A picked window first.** Picking a recency window (the dashboard's
+  window chip or tab-line menu) reconciles under it next: a batch under
+  way stops before its next PR, keeping the rest queued, and the
+  reconcile runs ahead of a notification poll that is also due; then the
+  batch goes on. Picks made before that reconcile starts are one
+  reconcile, under the latest. A rate limit's pause still holds it.
 - **Refresh after a post.** Once GitHub takes anything the dashboard
   posts (a review, its replies, a 👍, or a review an earlier submit left
   that GitHub submitted after all), the dashboard asks `serve`, through
@@ -1810,8 +1816,9 @@ fonttools (run through `uv`, which only this task needs) to
   one is picked in place of the configured one or the window's count
   isn't known yet. Each window keeps its own last count, so going back to
   one shows its count at once; one never counted, as just after picking
-  it, is named until the reconcile the pick prompts has counted it, which
-  waits for the poll cycle under way to finish.
+  it, is named until the reconcile the pick prompts has counted it,
+  which runs before the rest of a refresh batch under way (see A picked
+  window first).
   The note, with a ☰ after it to show it opens, is the button of a
   `details` dropdown like the window chip's, so a click anywhere on it,
   script or none, lists the windows: the configured one, last month, last 6 months and all

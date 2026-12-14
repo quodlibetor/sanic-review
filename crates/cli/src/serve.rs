@@ -1672,6 +1672,13 @@ async fn poll_forever<G: GithubApi>(
         let min_notification = poller.config().poll.min_notification_interval;
         let now = Instant::now();
         let mut backoff = None;
+        // A window picked while the last cycle ran, which stopped its
+        // refreshes for it, is reconciled first, unless a pause holds it.
+        // The channel keeps only the latest pick, so several are one.
+        if window.has_changed().unwrap_or(false) {
+            window.mark_unchanged();
+            next_reconcile = now.max(paused_until);
+        }
 
         if now >= next_reconcile {
             next_reconcile = now + reconcile_every;
@@ -1730,8 +1737,16 @@ async fn poll_forever<G: GithubApi>(
         }
 
         let triggered = if backoff.is_none() {
-            let (triggered, wait) =
-                refresh_queued(poller, &mut pending, &mut asks, &mut seen, updates, live).await?;
+            let (triggered, wait) = refresh_queued(
+                poller,
+                &mut pending,
+                &mut asks,
+                &mut seen,
+                updates,
+                live,
+                &window,
+            )
+            .await?;
             backoff = wait;
             triggered
         } else {
@@ -1819,8 +1834,10 @@ async fn serve_intake<G: GithubApi>(
         .await
 }
 
-/// Refreshes queued PRs, most urgent first, until the queue is empty or a
-/// rate limit says to wait. Returns the triggers found and that wait.
+/// Refreshes queued PRs, most urgent first, until the queue is empty, a
+/// rate limit says to wait, or a recency window is picked (`window`
+/// changes), which leaves the rest queued for after its reconcile. Returns
+/// the triggers found and the wait.
 /// Refreshes the dashboard asks for during a long batch join the queue
 /// before each pop, so they go next rather than after the batch; PRs it
 /// asks to add by URL are fetched before it.
@@ -1831,11 +1848,17 @@ async fn refresh_queued<G: GithubApi>(
     seen: &mut HashSet<PrKey>,
     updates: &mpsc::UnboundedSender<Update>,
     live: &Live,
+    window: &watch::Receiver<RecencyWindow>,
 ) -> Result<(usize, Option<Duration>)> {
     let mut triggered = 0;
     let mut backoff = None;
     let mut progress = ProgressLog::new(Instant::now());
     while backoff.is_none() {
+        // A window picked on the dashboard stops the batch, its PRs kept
+        // queued, so its reconcile needn't wait for the rest.
+        if window.has_changed().unwrap_or(false) {
+            break;
+        }
         // What a preview hit stops the batch, as if the poller had.
         while backoff.is_none()
             && let Ok(err) = asked.previews.try_recv()
@@ -2904,6 +2927,81 @@ mod tests {
         }
     }
 
+    /// A window picked mid-batch is reconciled before the rest of the
+    /// batch, which then goes on with nothing dropped; picks made close
+    /// together are one reconcile.
+    #[tokio::test(start_paused = true)]
+    async fn a_window_picked_mid_batch_is_reconciled_before_the_rest() {
+        use crate::poll::tests::{FakeGithub, Req, key, poller, snapshot};
+
+        let prs: Vec<PrKey> = (1..=10).map(|n| key("org/repo", n)).collect();
+        let github = FakeGithub::default();
+        github.pr_delay.set(Some(Duration::from_secs(1)));
+        for pr in &prs {
+            github
+                .prs
+                .borrow_mut()
+                .insert(pr.clone(), snapshot(pr, "alice", &[]));
+        }
+        let mut poller = poller(github);
+        let mut polling = Polling::new(&poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        for pr in &prs {
+            refreshes.send(pr.clone()).unwrap();
+        }
+        let config_path = polling.dir.path().join("config.toml");
+        let live = &polling.live;
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(30),
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes,
+                    previews: &mut limits,
+                },
+                &polling.worker,
+                live,
+            ),
+        );
+        let pick = async {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            live.choose_window(Some(WindowChoice::Days(180)));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            live.choose_window(Some(WindowChoice::All));
+        };
+        let (stopped, ()) = tokio::join!(polling_forever, pick);
+        assert!(stopped.is_err(), "poll_forever never returns");
+        // What GitHub was asked, in order: a reconcile's searches, then a
+        // PR fetched, as `S` and `P`.
+        let asked: String = poller
+            .github()
+            .requests
+            .borrow()
+            .iter()
+            .map(|req| match req {
+                Req::Search | Req::Count => 'S',
+                Req::Pr(_) => 'P',
+                _ => '?',
+            })
+            .collect();
+        // The startup reconcile (two searches and the two lists' counts),
+        // the PRs fetched before the picks, one reconcile for both picks,
+        // then the rest of the batch.
+        assert_eq!(asked, "SSSSPPPSSSSPPPPPPP", "{asked}");
+        let mut fetched = poller.github().fetched.borrow().clone();
+        fetched.sort();
+        assert_eq!(fetched, prs);
+    }
+
     /// A PR added by URL is fetched and stored pinned, and its triggers
     /// are recorded as the baseline, but nothing reaches the scheduler and
     /// no review is queued.
@@ -3132,6 +3230,7 @@ mod tests {
             &mut HashSet::new(),
             &updates,
             &live,
+            &live.recency.subscribe(),
         )
         .await
         .unwrap();
@@ -3179,6 +3278,7 @@ mod tests {
                 &mut HashSet::new(),
                 &updates,
                 &live,
+                &live.recency.subscribe(),
             )
             .await
             .unwrap();
@@ -4352,6 +4452,7 @@ mod tests {
             &mut HashSet::new(),
             &updates,
             &live,
+            &live.recency.subscribe(),
         )
         .await
         .unwrap();
@@ -4373,6 +4474,7 @@ mod tests {
             &mut HashSet::new(),
             &updates,
             &live,
+            &live.recency.subscribe(),
         )
         .await;
         assert!(ended.is_err());
