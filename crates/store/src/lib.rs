@@ -66,6 +66,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0036_pr_closed_as.sql"),
     include_str!("migrations/0037_pr_stack.sql"),
     include_str!("migrations/0038_labels.sql"),
+    include_str!("migrations/0039_run_start_after_check.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -677,7 +678,7 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
                  base_ref = excluded.base_ref, commits = excluded.commits,
                  stack_number = excluded.stack_number,
                  stack_position = excluded.stack_position,
-                 stack_size = excluded.stack_size,
+                 stack_size = excluded.stack_size, uncovered_at = NULL,
                  updated_at = excluded.updated_at"
         ),
         params![

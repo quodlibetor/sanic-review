@@ -21,7 +21,7 @@ use sanic_core::{
     start::{ReviewNow, Why},
     state::{Approval, Block, Checks, Merge, PrState, Urgency},
 };
-use sanic_store::{Decided, List, MyPr, OwedReview, RowFacts};
+use sanic_store::{Decided, List, Member, MemberRow, MyPr, OwedReview, RowFacts};
 use serde::Deserialize;
 use tracing::info;
 
@@ -119,6 +119,55 @@ impl Overview {
         })
     }
 
+    /// [`Overview::load`] for the `members` of a label, whatever the
+    /// recency window: only `owed` (listed and unlisted alike), `mine`,
+    /// `skipped`, `waiting`, `unseen`, `facts` and `manual` are filled in,
+    /// and only for them.
+    pub(crate) fn load_label(app: &App, members: &[MemberRow]) -> Result<Self> {
+        let due = app.due.borrow();
+        let now = Instant::now();
+        let waiting = members
+            .iter()
+            .filter_map(|m| {
+                let key = m.member.key();
+                Some((key.clone(), due.get(key)?.saturating_duration_since(now)))
+            })
+            .collect();
+        drop(due);
+        let owed = members
+            .iter()
+            .filter_map(|m| match &m.member {
+                Member::Owed(pr) => Some(pr.clone()),
+                Member::Mine(_) => None,
+            })
+            .collect();
+        let mine = members
+            .iter()
+            .filter_map(|m| match &m.member {
+                Member::Mine(pr) => Some(pr.clone()),
+                Member::Owed(_) => None,
+            })
+            .collect();
+        let (skipped, owed, unlisted) = sort_owed(app, owed);
+        let store = app.store();
+        let mut facts = HashMap::new();
+        for member in members {
+            let key = member.member.key();
+            facts.insert(key.clone(), store.row_facts(key, &app.me)?);
+        }
+        Ok(Self {
+            owed: owed.into_iter().chain(unlisted).collect(),
+            unlisted: Vec::new(),
+            mine,
+            waiting,
+            skipped,
+            unseen: store.unseen()?,
+            facts,
+            hidden: Hidden::default(),
+            manual: app.manual_reviews(),
+        })
+    }
+
     /// Reads [`Overview::facts`], which only the index needs.
     pub fn load_facts(&mut self, app: &App) -> Result<()> {
         let store = app.store();
@@ -171,7 +220,7 @@ impl Overview {
 /// The reviews you owe in `owed`, as the lists sort them: why each that
 /// isn't reviewed automatically isn't, and the listed apart from the
 /// unlisted.
-fn sort_owed(
+pub(crate) fn sort_owed(
     app: &App,
     owed: Vec<OwedReview>,
 ) -> (HashMap<PrKey, Skip>, Vec<OwedReview>, Vec<OwedReview>) {
@@ -687,6 +736,15 @@ fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
     // A `.claude` hold wins over manual reviews, as in the popover.
     match &pr.claude_hold {
         Some(hold) => {
+            if hold.findings.is_empty()
+                && !hold.warns()
+                && pr
+                    .latest_run
+                    .as_ref()
+                    .is_some_and(|run| run.start_after_check)
+            {
+                return after_check_tag();
+            }
             let why = if !hold.findings.is_empty() {
                 "touches .claude · start?"
             } else if hold.warns() {
@@ -700,6 +758,13 @@ fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
             Tag::new("Held", Tone::HeldManual, Shape::Pause).why(plain("manual reviews · start?"))
         }
     }
+}
+
+/// A run Review all left queued, waiting for its head's `.claude` check: it
+/// starts once that finds nothing.
+fn after_check_tag() -> Tag {
+    Tag::new("Queued", Tone::Quiet, Shape::Ring)
+        .why(plain("checking for .claude changes · starts after"))
 }
 
 /// An owed review's tag when nothing of yours is pending: the arms follow
@@ -725,6 +790,18 @@ fn owed_run_tag(pr: &OwedReview, overview: &Overview, now: SystemTime) -> Tag {
     let done = |word: &str, why: &str| Tag::new(word, Tone::Done, Shape::Dash).why(plain(why));
     match pr.latest_status() {
         None => quiet("Waiting", Shape::Ring, "no review queued yet"),
+        Some("queued")
+            if pr
+                .latest_run
+                .as_ref()
+                .is_some_and(|run| run.start_after_check)
+                && pr
+                    .claude_hold
+                    .as_ref()
+                    .is_some_and(|hold| hold.findings.is_empty() && !hold.warns()) =>
+        {
+            after_check_tag()
+        }
         Some("queued") => quiet("Queued", Shape::Ring, "waits for a free slot"),
         Some("running") => {
             let why = match times.and_then(|t| t.started_at.as_deref()) {
@@ -1236,7 +1313,7 @@ fn hidden_banner(
 }
 
 /// The `new` mark.
-fn unseen(overview: &Overview, key: &PrKey) -> Markup {
+pub(crate) fn unseen(overview: &Overview, key: &PrKey) -> Markup {
     html! {
         span.n {
             @if overview.unseen.contains(key) {
@@ -1246,19 +1323,22 @@ fn unseen(overview: &Overview, key: &PrKey) -> Markup {
     }
 }
 
-/// `back` is the index's URL, which archiving goes back to.
-fn owed_row(
+/// An owed review's row cells, as the index shows them: its lead, who
+/// reviewed it, and its title and ref. `archived_lead` shows the
+/// `Archived` tag in the lead's place, whatever else it has to say.
+pub(crate) fn owed_cells(
     app: &App,
     pr: &OwedReview,
-    group: OwedGroup,
     overview: &Overview,
-    back: &str,
+    archived_lead: bool,
 ) -> Markup {
     let (label, class) = index_status(pr, overview);
     let now = app.clock.now();
-    let lead = owed_lead(pr, overview, &label, class, now);
-    let starts = owed_now(pr, overview).starts();
-    let href = pr_href(&pr.key);
+    let lead = if archived_lead && pr.archived {
+        Lead::run(archived_tag())
+    } else {
+        owed_lead(pr, overview, &label, class, now)
+    };
     let facts = overview.facts.get(&pr.key);
     let waiting = overview
         .waiting
@@ -1299,6 +1379,19 @@ fn owed_row(
         author: Some(&pr.author),
         is_draft: pr.is_draft,
     };
+    row.cells(app, &pr.title)
+}
+
+/// `back` is the index's URL, which archiving goes back to.
+fn owed_row(
+    app: &App,
+    pr: &OwedReview,
+    group: OwedGroup,
+    overview: &Overview,
+    back: &str,
+) -> Markup {
+    let starts = owed_now(pr, overview).starts();
+    let href = pr_href(&pr.key);
     let actions = html! {
         @if group == OwedGroup::Held {
             a.linkbtn.start href={ (href) "/review-now" } data-dialog { "Start " (keycap("r")) }
@@ -1318,15 +1411,15 @@ fn owed_row(
             data-ignore={ (href) "/ignore" }
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
             (unseen(overview, &pr.key))
-            (row.cells(app, &pr.title))
+            (owed_cells(app, pr, overview, false))
             span.a { (actions) }
             @if let Some(hold) = &pr.claude_hold { (hold::warning(&pr.key, hold)) }
         }
     }
 }
 
-fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
-    let href = pr_href(&pr.key);
+/// Your own PR's row cells, as the index shows them.
+pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
     let lead = my_lead(pr, overview);
     let facts = overview.facts.get(&pr.key);
     let run = facts.and_then(|f| f.latest_run.as_ref());
@@ -1358,12 +1451,69 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
         author: None,
         is_draft: pr.is_draft,
     };
+    row.cells(app, &pr.title)
+}
+
+/// The row cells of a member a refresh found merged, closed or gone: its
+/// lead is the fixed `tag`, as the home leads assume an open PR.
+pub(crate) fn closed_cells(app: &App, member: &Member, overview: &Overview, tag: &Tag) -> Markup {
+    let key = member.key();
+    let facts = overview.facts.get(key);
+    let lead_pop = LeadPop {
+        key,
+        tag,
+        facts,
+        status: None,
+        error: None,
+        no_update: false,
+        skip: None,
+        waiting: None,
+        not_queued: None,
+        request_cleared: false,
+        manual_reviews: false,
+        claude_hold: None,
+        output: None,
+        now: app.clock.now(),
+    };
+    let (title, state, is_draft, author, head) = match member {
+        Member::Owed(pr) => (
+            &pr.title,
+            pr.state,
+            pr.is_draft,
+            Some(pr.author.as_str()),
+            pr.head_sha.as_str(),
+        ),
+        Member::Mine(pr) => (
+            &pr.title,
+            pr.state,
+            pr.is_draft,
+            None,
+            facts.map_or("", |f| f.head_sha.as_str()),
+        ),
+    };
+    let row = Row {
+        key,
+        lead: &lead_pop,
+        lead_kind: LeadKind::Run,
+        head,
+        state,
+        pending: 0,
+        facts,
+        submit_review: false,
+        author,
+        is_draft,
+    };
+    row.cells(app, title)
+}
+
+fn my_row(app: &App, pr: &MyPr, overview: &Overview, back: &str) -> Markup {
+    let href = pr_href(&pr.key);
     html! {
         div.ib.archived[pr.archived] data-row data-key=(pr.key) data-href=(href)
             data-review-now={ (href) "/review-now" }
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
             (unseen(overview, &pr.key))
-            (row.cells(app, &pr.title))
+            (my_cells(app, pr, overview))
             span.a {
                 @if pr.chat_run.is_some() {
                     a.linkbtn href={ (href) "#chat" } { "chat " (keycap("c")) }
@@ -1586,6 +1736,22 @@ pub fn archive_form(app: &App, key: &PrKey, archived: bool, back: Option<&str>) 
                 button.btn type="submit" {
                     @if archived { "Unarchive" } @else { "Archive" } (keycap("x"))
                 }
+            }
+        }
+    }
+}
+
+/// [`archive_form`] for a row of the group page `label`, which archiving
+/// comes back to.
+pub(crate) fn archive_form_in_group(app: &App, key: &PrKey, archived: bool, label: i64) -> Markup {
+    html! {
+        form.archive method="post" action={ (pr_href(key)) "/archive" } data-in-place {
+            (csrf_field(app))
+            input type="hidden" name="archived" value=(!archived);
+            input type="hidden" name="next" value="label";
+            input type="hidden" name="label" value=(label);
+            button.linkbtn type="submit" {
+                @if archived { "unarchive " } @else { "archive " } (keycap("x"))
             }
         }
     }

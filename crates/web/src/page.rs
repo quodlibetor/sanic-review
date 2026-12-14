@@ -26,6 +26,8 @@ pub enum Kind {
     },
     Pr,
     Queue,
+    /// A group's page.
+    Label,
     Confirm,
     Other,
 }
@@ -36,6 +38,7 @@ impl Kind {
             Self::Index { .. } => "index",
             Self::Pr => "pr",
             Self::Queue => "queue",
+            Self::Label => "label",
             Self::Confirm => "confirm",
             Self::Other => "other",
         }
@@ -58,6 +61,7 @@ const KEYS: &[(&str, &str)] = &[
         "on the index: fold or unfold the selected PR's group; with none selected, unfold the one you folded",
     ),
     ("Q", "the run queue: what's running and what's next"),
+    ("R", "on a group page: Review all left (always asks first)"),
     ("K/J", "in the queue: move the selected queued run up, down"),
     ("c", "in the queue: cancel the selected run (asks first)"),
     (

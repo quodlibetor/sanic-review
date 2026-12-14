@@ -21,6 +21,7 @@ mod hold;
 mod ignore;
 mod index;
 mod intake;
+mod labels;
 mod links;
 mod markdown;
 mod notify;
@@ -104,6 +105,12 @@ pub trait Control: Send + Sync {
     /// Start a review of `key` now: its held run, or a full review of its
     /// head as last polled.
     fn review_now(&self, key: PrKey);
+
+    /// Review all left's version of [`Control::review_now`], with the same
+    /// decision. A head still being checked for `.claude` changes starts
+    /// once that finds nothing; a head whose check found something or failed
+    /// isn't started, but stays queued and held. Never posts.
+    fn review_when_checked(&self, key: PrKey);
 
     /// Turns `runner.manual_reviews` on or off in the config file, as the
     /// TUI's `m` does; `serve` picks it up by reloading, and turning it
@@ -274,6 +281,9 @@ struct App {
     /// Drafts GitHub has that the store failed to mark posted, so they're
     /// never sent again while `serve` runs.
     taken: Mutex<HashSet<i64>>,
+    /// Members just removed from a group, with their place in it and
+    /// whether that closed it: all the Undo after Remove may put back.
+    removed: Mutex<HashMap<(sanic_store::LabelId, PrKey), (i64, bool)>>,
 }
 
 impl App {
@@ -298,6 +308,10 @@ impl App {
 
     fn taken(&self) -> MutexGuard<'_, HashSet<i64>> {
         self.taken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn removed(&self) -> MutexGuard<'_, HashMap<(sanic_store::LabelId, PrKey), (i64, bool)>> {
+        self.removed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -344,6 +358,7 @@ impl Dashboard {
                 picks: Mutex::new(HashMap::new()),
                 posting: tokio::sync::Mutex::new(HashSet::new()),
                 taken: Mutex::new(HashSet::new()),
+                removed: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -424,6 +439,7 @@ impl Dashboard {
                 "/queue/{run}/cancel",
                 get(queue::confirm_cancel).post(queue::cancel),
             )
+            .merge(labels::routes())
             .route("/window", post(index::set_window))
             .route("/settings", get(settings::page))
             .route(

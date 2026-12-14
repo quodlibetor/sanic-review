@@ -212,6 +212,14 @@ reviews of other people's PRs: your own are never checked or held.
   doesn't start them, and they don't count among the reviews it would
   start. Starting one by hand (`r`, Review now, `sanic-review review`)
   runs it.
+- **Review all left.** A run that Review all left started
+  (`runs.start_after_check`, set only by that card's post; intake never
+  sets it) is released past manual reviews once its head's check is done
+  and the PR has no findings: `serve`'s hold task starts it, as a hand
+  start, when the checker hands it back, and again at startup for a check
+  that finished while `serve` was down. Findings and a failed check
+  release nothing: it's held like any other run and starts only from its
+  own Review now card. `held_why` is unchanged for every other run.
 - **Warning.** On the dashboard, the PR's index row, its page, its Review
   now card, its Agent… card and its chat section each show a red box that
   lists what reaches `.claude` (each path, or the link it's under), the
@@ -1275,12 +1283,12 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a label pinned it (`label_pinned_at`, which does the same, under its own cap), how a refresh last found it not open (`closed_as`: merged, closed or gone), matched profile, the head and base branch names and the commit count as last polled, and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a label pinned it (`label_pinned_at`, which does the same, under its own cap), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |
 | `events` | raw normalized events from both poll loops |
-| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON |
+| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON |
 | `drafts` | run, kind (comment/reply/summary), anchor, original body, edited body, status (`pending/accepted/rejected/stale/posted/dismissed`), unanchored flag, the agent's private note, why the agent dropped it when asked to revise it, why a push review dismissed it as obsolete, for a comment posted in an existing thread, the thread and whether it's a reply or a 👍 (and on which comment), and for one posted inline, the comment GitHub made of it |
 | `pending_reviews` | per PR, a review a submit created pending on GitHub, or sent in one call without an answer yet, and hasn't seen posted or gone: its run, its drafts with their bodies as posted, and the pending review's id or what the call sent |
 | `in_progress_reviews` | per PR, your own review pending on GitHub as last polled: its node id and comments |
@@ -2613,6 +2621,80 @@ fonttools (run through `uv`, which only this task needs) to
   nothing. Only `http(s)` images off this machine get one. Each text's
   rendering is kept, since pages redraw the same ones often.
 - Opening a PR page updates `views`.
+- **Group page.** `/labels/<id>` shows one label (the UI says group): a
+  crumb (`Home / Groups / <name>`), the name, and a meta line ("11 PRs in 3
+  repos · from Wentan's Slack post, pasted Dec 9", with "closed: every PR
+  settled" or "closed by you" when it is). Unknown ids are a 404. The header
+  has Review all left, with its count and disabled at 0, and a More menu:
+  Rename, Close group or Reopen group, Delete group. Every post is behind
+  the token and origin checks, and nothing here reaches GitHub or the
+  agent. The page rereads itself every 5 seconds like the index, keeping
+  the selection by PR and leaving the rows alone while a row's actions are
+  in use; without the script it still works as plain pages.
+  - **State summary.** One count per progress state, in the strip's order
+    (posted, drafted, running or queued, held, left, merged, yours), merged
+    and closed summed and zeroes dimmed, then "X of Y others' PRs reviewed
+    or on the way": Y counts the members that aren't yours, merged, closed,
+    gone or archived, and X those of them posted, drafted, running, queued
+    or held. Every state comes from `sanic_store::progress`.
+  - **Rows.** Repos in paste order, each with a note ("one stack of 4, top
+    first"), then its stacks top first, then its loose PRs
+    (`sanic_core::stack::arrange`). A stack's rows have a rail, a dot per PR,
+    and a dim "on #2511" (when the base is the PR under it) or "on main";
+    when GitHub's stack has more PRs than the group, a dim note says "stack
+    of 5 on GitHub; 2 aren't in this group". An open member's cells are the
+    index's (`owed_cells` and `my_cells`, the same leads, reviewed-by and
+    popovers); one a refresh found merged, closed or gone has a fixed
+    `Merged`, `Closed` or `Gone` tag instead, whose line is your latest
+    stance ("you approved", "you commented", "you requested changes",
+    "before a review"), "your PR" for yours or "not visible with your
+    token"; an archived one shows `Archived` in its lead's place. Under the
+    ref: "also in <other group>", and, while the group is open, "not polled:
+    over the 60-PR group cap" or "not polled: no profile covers <repo>" for
+    a member the poller doesn't poll (no pin, and nothing the lists have
+    within the window; `prs.uncovered_at` tells them apart; it's set
+    where the poller unpins for no profile and cleared by the next
+    snapshot).
+  - **Row actions.** Those of the index: click or Enter opens the PR,
+    Review now or Start (the same card), Archive (which comes back here);
+    then Remove from group, which has no card and leaves an Undo in the
+    notice (the dashboard remembers what it just removed, and Undo puts back
+    only that, at its old place, opening the group again only if that
+    removal closed it, under the pin cap), and Poll
+    again on a member that isn't polled, which pins it again under the cap
+    and asks the poller to refresh it, which ends the pin again if no
+    profile covers it.
+  - **More.** Rename is a card with a text field: names are trimmed, up to
+    80 characters, unique ignoring case, and a taken one is refused naming
+    it. Close and Delete are cards that say how many queued reviews they
+    drop (those of members nothing else asks you to review), as the stale
+    sweep then does. Reopen pins under the cap and says how many it
+    pinned and how many were over it. Delete leaves the PRs tracked.
+  - **Review all left.** The card starts every PR the group has *left*, or
+    held by manual reviews alone, that nothing else is doing: polled (as
+    above; a closed group pins nothing, so none of its PRs start from
+    here), with no `.claude` findings and no failed check on
+    its head, and that Review now would start. Merged, closed, yours and
+    archived members are settled and left out of both lists. The card is
+    always shown, whatever `confirm_local_actions` says, and is never
+    `data-direct`. "Start N reviews?" lists each in queue order (repos in
+    paste order, each stack bottom first, then the loose PRs by place), with
+    what it costs as Review now words it, and how many "start now" (head
+    checked and clean) and how many start "once their `.claude` check finds
+    nothing". Then the ones left out, each with why: `.claude` findings or a
+    failed check (with a Start link to the PR's own card and its warning),
+    not polled ("Poll again first", or "the group is closed" in a closed
+    group), or nothing to start. The post carries
+    the keys and which of them start after their check, at most 200,
+    decides the set again, and re-asks with the new card if anything
+    differs; otherwise it asks
+    `serve` once per PR, in order, through `Control::review_when_checked`,
+    and lands here with "Started K reviews; J start after their .claude
+    check". That is `review_now`'s decision with `runs.start_after_check`
+    set, except that it never starts a head whose check found something or
+    failed: such a run stays queued and held (see The `.claude` hold). A run
+    still waiting for its check shows `Queued · checking for .claude changes
+    · starts after`.
 - **Keys.** The TUI's, where they make sense in a browser: `?` help, `Tab`
   and Shift-Tab switch tab, `j`/`k` or the arrows move, `g`/`G` jump, `r`
   opens the review-now confirm, `x` archives or unarchives, `X` shows
@@ -2625,7 +2707,10 @@ fonttools (run through `uv`, which only this task needs) to
   files changed between unified and split, `a` opens the selected draft's
   Revise box, and
   on the index `v` and `d` open the selected row's reviewers and lead
-  popovers, which `Esc` closes.
+  popovers, which `Esc` closes. On a group page `j`/`k`/`g`/`G`/`Enter`
+  move and open as on the index, `r`, `x`, `v` and `d` act on the selected
+  row, `R` opens the Review all left card, which always asks first (the
+  help says so), and `q` goes back to the index.
   `Enter` opens the selected PR, `j`/`k` skip a folded group, and `z`
   folds or unfolds the selected row's group.
   Clicking an index row opens its PR, as its title does, unless the click
@@ -3162,6 +3247,19 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   edited by hand gains nothing over typing it: a forged key is a PR you
   could have pasted, under the same cap, skips and holds. Paste text,
   labels and the sender never reach an agent.
+- Review all left (a group page's card) starts reviews of many PRs at
+  once, so it's guarded. It starts a run only after a clean check: a PR
+  with `.claude` findings or a failed check is left out of the card and
+  needs its own Review now card, `review_when_checked` refuses such a head
+  again at post time, and a run it flagged (`start_after_check`) is
+  released only by a completed check with no findings anywhere on the PR.
+  The flag is set by nothing else, and every other run's hold is unchanged,
+  so it's no new way to review someone else's PR that touches `.claude`
+  without the warning. The card is always shown, whatever
+  `confirm_local_actions` says; its post decides the set again and asks
+  again if it differs, so a stale card can't start more than was shown, and
+  it carries at most 200 PRs. It writes only the store, and asks `serve` to
+  queue or start local runs; nothing posts to GitHub.
 - Every agent, whether a review, a regeneration or a chat, runs without
   any environment variable whose name looks like a GitHub credential,
   ignoring case: any that names GitHub or starts `GH_` and also names a

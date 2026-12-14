@@ -107,6 +107,8 @@ struct DemoServe {
 impl Control for DemoServe {
     fn review_now(&self, _: PrKey) {}
 
+    fn review_when_checked(&self, _: PrKey) {}
+
     fn refresh(&self, _: PrKey) {}
 
     fn track(&self, _: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>> {
@@ -242,6 +244,16 @@ mod tests {
         ] {
             assert!(index.contains(title), "no {title:?} in the index:\n{index}");
         }
+
+        // Its groups: the ticket's stack, and the rollout's PR nothing polls.
+        let vuln = get(&url, "/labels/1").await;
+        assert!(vuln.starts_with("HTTP/1.1 200"), "{vuln}");
+        assert!(vuln.contains("one stack of 4, top first"), "{vuln}");
+        let rollout = get(&url, "/labels/2").await;
+        assert!(
+            rollout.contains("not polled: no profile covers"),
+            "{rollout}"
+        );
 
         let (owner, name, number) = seed::SHOWCASE;
         let page = get(&url, &format!("/pr/{owner}/{name}/{number}")).await;

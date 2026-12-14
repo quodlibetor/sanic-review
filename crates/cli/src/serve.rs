@@ -506,6 +506,11 @@ impl sanic_web::Control for DashboardControl {
         let _ = self.requests.send(Request::Rerun(key));
     }
 
+    fn review_when_checked(&self, key: PrKey) {
+        // Only fails once `serve` is stopping.
+        let _ = self.requests.send(Request::RerunWhenChecked(key));
+    }
+
     fn refresh(&self, key: PrKey) {
         info!(url = %key.url(), "refreshing after a post");
         // Only fails once `serve` is stopping.
@@ -868,7 +873,10 @@ async fn handle_requests(
     loop {
         tokio::select! {
             request = requests.recv(), if open => match request {
-                Some(Request::Rerun(key)) => review_now(&key, None, &store, &starter),
+                Some(Request::Rerun(key)) => review_now(&key, None, false, &store, &starter),
+                Some(Request::RerunWhenChecked(key)) => {
+                    review_now(&key, None, true, &store, &starter);
+                }
                 Some(Request::Archive { key, archived }) => {
                     archive(&key, archived, &store, worker.me());
                 }
@@ -893,7 +901,7 @@ async fn handle_requests(
                 match taken {
                     Ok(requests) => {
                         for (key, effort) in requests {
-                            review_now(&key, effort, &store, &starter);
+                            review_now(&key, effort, false, &store, &starter);
                         }
                     }
                     Err(err) => warn!("reading `sanic-review review` requests failed: {err:?}"),
@@ -949,7 +957,19 @@ fn save_layout(sizes: Sizes, store: &Mutex<Store>) {
 /// review is left alone. See [`resumed_request`] for which kind. Given an
 /// `effort`, the review runs at that rather than its profile's, as does a
 /// queued one that isn't held.
-fn review_now(key: &PrKey, effort: Option<Effort>, store: &Mutex<Store>, starter: &Starter) {
+///
+/// With `when_checked` (Review all left) the run is also flagged to start
+/// once its head's `.claude` check finds nothing. A head that's checked and
+/// clean starts at once, but one whose check found something or failed
+/// stays queued and held, where `review_now` would start it past its
+/// warning: the card that asked was drawn before that.
+fn review_now(
+    key: &PrKey,
+    effort: Option<Effort>,
+    when_checked: bool,
+    store: &Mutex<Store>,
+    starter: &Starter,
+) {
     let _span = info_span!("review_now", url = %key.url()).entered();
     let mut queued_at = None;
     let run = {
@@ -983,6 +1003,21 @@ fn review_now(key: &PrKey, effort: Option<Effort>, store: &Mutex<Store>, starter
                 None => Ok(None),
             }),
         })
+        .and_then(|run| match run {
+            Some(run) if when_checked => {
+                store.mark_start_after_check(run.id)?;
+                Ok(Some(run))
+            }
+            run => Ok(run),
+        })
+    };
+    // Fails closed: a hold that can't be read keeps the run held.
+    let withheld = |run: &QueuedRun| {
+        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        let req = &run.request;
+        !store
+            .claude_holds_run(&req.key, &req.base_sha, &req.head_sha)
+            .is_ok_and(|why| why.is_none())
     };
     let pending = |run: &QueuedRun| {
         let store = store.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1000,6 +1035,13 @@ fn review_now(key: &PrKey, effort: Option<Effort>, store: &Mutex<Store>, starter
                  start it again once that's done"
             );
             let _ = starter.checks.send(run);
+        }
+        Ok(Some(run)) if when_checked && withheld(&run) => {
+            info!(
+                head = %run.request.head_sha,
+                "not started: its `.claude` check found something or failed, so it stays held; \
+                 start it from its own Review now card"
+            );
         }
         Ok(Some(run)) => {
             info!(
@@ -1132,15 +1174,24 @@ async fn hold(inputs: Inputs, jobs: mpsc::UnboundedSender<Job>) {
                 holding = now;
             }
             Some(run) = runs.recv() => {
-                let (why, unchecked) = {
+                let (why, unchecked, after_check) = {
                     let store = store.lock().unwrap_or_else(PoisonError::into_inner);
                     let req = &run.request;
                     let check = store.head_check(&req.key, &req.base_sha, &req.head_sha);
-                    (
-                        held_why(&holding, &store, &run),
-                        !check.is_ok_and(|c| c == HeadCheck::Done),
-                    )
+                    let why = held_why(&holding, &store, &run);
+                    let after_check = why.is_some() && starts_after_check(&store, &run);
+                    (why, !check.is_ok_and(|c| c == HeadCheck::Done), after_check)
                 };
+                if after_check {
+                    info!(
+                        url = %run.request.key.url(),
+                        run = run.id,
+                        head = %run.request.head_sha,
+                        "started after its `.claude` check found nothing, as Review all left asked"
+                    );
+                    send(run, false);
+                    continue;
+                }
                 // Checked only once a review of it is queued, so PRs that
                 // only involve you cost nothing.
                 if unchecked {
@@ -1170,6 +1221,20 @@ async fn hold(inputs: Inputs, jobs: mpsc::UnboundedSender<Job>) {
             else => return,
         }
     }
+}
+
+/// Whether Review all left asked for `run` to start once its head's
+/// `.claude` check finds nothing, and that has happened: the check is done
+/// and the PR has no findings. Nothing else releases a held run.
+fn starts_after_check(store: &Store, run: &QueuedRun) -> bool {
+    let req = &run.request;
+    store.starts_after_check(run.id).unwrap_or(false)
+        && store
+            .head_check(&req.key, &req.base_sha, &req.head_sha)
+            .is_ok_and(|check| check == HeadCheck::Done)
+        && store
+            .claude_holds_run(&req.key, &req.base_sha, &req.head_sha)
+            .is_ok_and(|why| why.is_none())
 }
 
 /// Why an automatic `run` is held, if it is: `manual` holds its profile
@@ -2643,12 +2708,12 @@ mod tests {
             checks,
         };
 
-        review_now(&unchecked, None, &store, &starter);
+        review_now(&unchecked, None, false, &store, &starter);
         assert!(begun.try_recv().is_err(), "started before its check");
         let sent = checking.try_recv().expect("sent to the checker");
         assert_eq!(sent.request.key, unchecked);
 
-        review_now(&checked, None, &store, &starter);
+        review_now(&checked, None, false, &store, &starter);
         assert_eq!(begun.try_recv().unwrap().request.key, checked);
         assert!(checking.try_recv().is_err());
     }
@@ -3234,7 +3299,7 @@ mod tests {
             None
         );
 
-        review_now(&key, None, &pipeline.store, &hand);
+        review_now(&key, None, false, &pipeline.store, &hand);
         let run = started.try_recv().expect("a run was started");
         {
             let store = pipeline.store.lock().unwrap();
@@ -3483,6 +3548,227 @@ mod tests {
         let queued = rig.run_store.lock().unwrap().queued_reviews().unwrap();
         assert_eq!(queued.len(), 2);
         holding.gate.abort();
+    }
+
+    /// A PR pasted under manual reviews, whose queued review is held and
+    /// sent for its head check; then `review_now` on it, flagged to start
+    /// after the check or not. Returns the run the check was asked for, and
+    /// what `review_now` started.
+    async fn asked_while_unchecked(
+        when_checked: bool,
+    ) -> (
+        crate::intake::tests::Rig,
+        Holding,
+        QueuedRun,
+        mpsc::UnboundedReceiver<QueuedRun>,
+    ) {
+        use crate::intake::tests::{Rig, done};
+        use crate::poll::tests::FakeGithub;
+
+        let (mut rig, runs_rx) = Rig::new(FakeGithub::default(), "");
+        rig.manual.send_replace(ManualReviews::runner(true));
+        let pr = rig.pr("org/other", 1, "alice");
+        let mut holding = Holding::start(&rig, runs_rx);
+        done(rig.intake(std::slice::from_ref(&pr), &["Batch"]).await);
+        // Unchecked, so the hold sends it to the checker and nowhere else.
+        let queued = holding.checks.recv().await.unwrap();
+        assert!(holding.hands_nothing_on().await);
+
+        let (start, begun) = mpsc::unbounded_channel();
+        let (checks, mut checking) = mpsc::unbounded_channel();
+        let starter = Starter {
+            manual: rig.manual.subscribe(),
+            start,
+            checks,
+        };
+        review_now(&pr, None, when_checked, &rig.run_store, &starter);
+        let sent = checking.try_recv().expect("sent to the checker");
+        assert_eq!(sent.id, queued.id);
+        {
+            let store = rig.run_store.lock().unwrap();
+            assert!(store.started_by_hand(&pr).unwrap());
+            assert_eq!(store.starts_after_check(sent.id).unwrap(), when_checked);
+        }
+        (rig, holding, sent, begun)
+    }
+
+    /// What the checker does: records `check` for the run's head, and hands
+    /// the PR's queued review back to the hold.
+    fn checked(rig: &crate::intake::tests::Rig, run: &QueuedRun, check: Result<&[Finding], &str>) {
+        let req = &run.request;
+        rig.run_store
+            .lock()
+            .unwrap()
+            .record_check(&req.key, &req.base_sha, &req.head_sha, check)
+            .unwrap();
+        let queued = rig
+            .run_store
+            .lock()
+            .unwrap()
+            .queued_review(&req.key)
+            .unwrap()
+            .unwrap();
+        rig.runs.send(queued).unwrap();
+    }
+
+    /// A review Review all left flagged starts, past manual reviews, once
+    /// its head's check finds nothing.
+    #[tokio::test(start_paused = true)]
+    async fn flagged_run_starts_after_a_clean_check() {
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true).await;
+        assert!(holding.hands_nothing_on().await);
+
+        checked(&rig, &run, Ok(&[]));
+        let job = holding.jobs.recv().await.unwrap();
+        assert_eq!(job.run.id, run.id);
+        assert!(!job.automatic, "a hand start, past the manual hold");
+        holding.gate.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flagged_run_stays_held_on_findings() {
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true).await;
+        let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+        checked(&rig, &run, Ok(&found));
+        assert!(holding.hands_nothing_on().await);
+        assert_eq!(status(&rig.run_store, run.id), "queued");
+        holding.gate.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flagged_run_stays_held_when_the_check_fails() {
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true).await;
+        // A failed check isn't handed back by the checker; sent anyway, the
+        // hold still doesn't let it through.
+        let req = &run.request;
+        rig.run_store
+            .lock()
+            .unwrap()
+            .record_check(&req.key, &req.base_sha, &req.head_sha, Err("fetch failed"))
+            .unwrap();
+        rig.runs.send(run.clone()).unwrap();
+        assert!(holding.hands_nothing_on().await);
+        assert_eq!(status(&rig.run_store, run.id), "queued");
+        holding.gate.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unflagged_held_run_is_unaffected_by_a_clean_check() {
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(false).await;
+        checked(&rig, &run, Ok(&[]));
+        assert!(holding.hands_nothing_on().await, "manual reviews hold it");
+        assert_eq!(status(&rig.run_store, run.id), "queued");
+        holding.gate.abort();
+    }
+
+    /// A check that finished while `serve` was down starts the flagged run
+    /// when it comes back up.
+    #[tokio::test(start_paused = true)]
+    async fn flagged_run_starts_on_resume_once_checked() {
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true).await;
+        let req = &run.request;
+        rig.run_store
+            .lock()
+            .unwrap()
+            .record_check(&req.key, &req.base_sha, &req.head_sha, Ok(&[]))
+            .unwrap();
+        assert!(
+            holding.hands_nothing_on().await,
+            "nothing hands it back yet"
+        );
+
+        let (manual, skips) = (rig.manual.borrow().clone(), rig.skips.borrow().clone());
+        resume_queued(&rig.run_store, &manual, &skips, "me", &rig.runs).unwrap();
+        let job = holding.jobs.recv().await.unwrap();
+        assert_eq!(job.run.id, run.id);
+        assert!(!job.automatic);
+        holding.gate.abort();
+    }
+
+    /// Unlike `review_now`, which starts past a failed check under its
+    /// warning, Review all left never does.
+    #[tokio::test]
+    async fn review_when_checked_does_not_start_past_a_failed_check() {
+        let (unflagged, flagged) = (key(), PrKey { number: 8, ..key() });
+        let mut store = Store::open_in_memory().unwrap();
+        for pr in [&unflagged, &flagged] {
+            store.record(&pr_snapshot(pr), "me", "p", &[]).unwrap();
+            store.record_check(pr, "b1", "h1", Err("boom")).unwrap();
+        }
+        let store = Mutex::new(store);
+        let (start, mut begun) = mpsc::unbounded_channel();
+        let (checks, mut checking) = mpsc::unbounded_channel();
+        let starter = Starter {
+            manual: watch::channel(ManualReviews::default()).1,
+            start,
+            checks,
+        };
+
+        review_now(&unflagged, None, false, &store, &starter);
+        assert_eq!(begun.try_recv().unwrap().request.key, unflagged);
+
+        review_now(&flagged, None, true, &store, &starter);
+        assert!(begun.try_recv().is_err(), "started past a failed check");
+        assert!(checking.try_recv().is_err());
+        let store = store.lock().unwrap();
+        let run = store.queued_review(&flagged).unwrap().unwrap();
+        assert!(store.starts_after_check(run.id).unwrap());
+        assert!(
+            store
+                .claude_holds_run(&flagged, "b1", "h1")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// A hold the store can't read keeps a flagged run held, as `held_why`
+    /// does, rather than starting it.
+    #[tokio::test]
+    async fn review_when_checked_does_not_start_when_the_hold_cannot_be_read() {
+        let pr = key();
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("state.db");
+        {
+            let mut store = Store::open(&db).unwrap();
+            store.record(&pr_snapshot(&pr), "me", "p", &[]).unwrap();
+            store.record_check(&pr, "b1", "h1", Ok(&[])).unwrap();
+        }
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch("DROP TABLE claude_holds")
+            .unwrap();
+        let store = Mutex::new(Store::open(&db).unwrap());
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .claude_holds_run(&pr, "b1", "h1")
+                .is_err()
+        );
+        let (start, mut begun) = mpsc::unbounded_channel();
+        let starter = Starter {
+            manual: watch::channel(ManualReviews::default()).1,
+            start,
+            checks: mpsc::unbounded_channel().0,
+        };
+        review_now(&pr, None, true, &store, &starter);
+        assert!(begun.try_recv().is_err(), "started with an unreadable hold");
+    }
+
+    /// A head that's checked and clean starts at once, flagged or not.
+    #[tokio::test]
+    async fn review_when_checked_starts_a_clean_checked_head_at_once() {
+        let pr = key();
+        let store = Mutex::new(store_with_pr(&pr));
+        let (start, mut begun) = mpsc::unbounded_channel();
+        let starter = Starter {
+            manual: watch::channel(ManualReviews::default()).1,
+            start,
+            checks: mpsc::unbounded_channel().0,
+        };
+        review_now(&pr, None, true, &store, &starter);
+        let run = begun.try_recv().unwrap();
+        assert!(store.lock().unwrap().starts_after_check(run.id).unwrap());
     }
 
     /// While a rate limit pauses polling, a preview and an intake are both

@@ -7,7 +7,7 @@ use color_eyre::eyre::Result;
 use rusqlite::{OptionalExtension, Transaction, params};
 use sanic_core::pr::{PrKey, PrSnapshot};
 
-use crate::{Store, labels::PINNED};
+use crate::{NOW, Store, labels::PINNED};
 
 /// How many PRs can be pinned at once, which bounds what the poller
 /// fetches for them on each reconcile.
@@ -102,10 +102,15 @@ impl Store {
         self.record_with(snapshot, me, profile, triggers, Some(now))
     }
 
-    /// Ends both pins of `key`: a refresh found that no profile covers it.
+    /// Ends both pins of `key`: a refresh found that no profile covers it,
+    /// which it records until the next snapshot.
     pub fn unpin(&mut self, key: &PrKey) -> Result<()> {
         let tx = self.conn.transaction()?;
         unpin(&tx, key)?;
+        tx.execute(
+            &format!("UPDATE prs SET uncovered_at = {NOW} WHERE repo = ?1 AND number = ?2"),
+            params![key.repo.to_string(), key.number],
+        )?;
         tx.commit()?;
         Ok(())
     }

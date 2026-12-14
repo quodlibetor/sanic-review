@@ -865,6 +865,11 @@ pub enum Flow {
 pub enum Request {
     /// You confirmed a rerun of this PR's review.
     Rerun(PrKey),
+    /// Review all left asked for this PR's review: as `Rerun`, but a head
+    /// still being checked for `.claude` changes starts once that finds
+    /// nothing, and a head whose check found something or failed isn't
+    /// started.
+    RerunWhenChecked(PrKey),
     Archive {
         key: PrKey,
         archived: bool,
@@ -2028,6 +2033,7 @@ mod tests {
             kind: sanic_core::run::RunKind::Review,
             error: error.map(Into::into),
             no_update: false,
+            start_after_check: false,
         }
     }
 

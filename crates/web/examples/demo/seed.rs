@@ -14,7 +14,8 @@ use color_eyre::eyre::{Result, WrapErr, ensure, eyre};
 use sanic_core::{
     clock::rfc3339,
     hold::Finding,
-    pr::{Comment, Placement, PrKey, PrSnapshot, Review, ReviewState, Thread},
+    label::LabelName,
+    pr::{ClosedAs, Comment, Placement, PrKey, PrSnapshot, Review, ReviewState, Thread},
     repo::RepoName,
     run::{
         Confidence, DraftComment, InlineComment, ReviewRequest, ReviewResult, ReviewTrigger,
@@ -74,7 +75,176 @@ pub fn seed(store: &mut Store) -> Result<Seeded> {
     };
     owed(store, &mut seeded)?;
     mine_prs(store, &mut seeded)?;
+    groups(store, &mut seeded)?;
     Ok(seeded)
+}
+
+/// Two groups for the group page: a ticket's PRs across two repos, one of
+/// them a stack of four, and a rollout with a PR nothing polls.
+fn groups(store: &mut Store, s: &mut Seeded) -> Result<()> {
+    ticket(store, s)?;
+    rollout(store, s)
+}
+
+/// A new label made `hours` ago, from `source`.
+fn label(store: &mut Store, s: &mut Seeded, name: &str, source: &str, hours: f64) -> Result<i64> {
+    let name = LabelName::parse(name).map_err(|err| eyre!("{err}"))?;
+    let (id, _) = store.create_or_reuse_label(&name, Some(source), ME)?;
+    s.pins.label(id, hours);
+    Ok(id)
+}
+
+/// Stores `pr` as intake does, in `label`, first seen `hours` ago, its head
+/// checked clean.
+fn add(
+    store: &mut Store,
+    s: &mut Seeded,
+    pr: &PrSnapshot,
+    profile: &str,
+    closed: Option<ClosedAs>,
+    label: i64,
+    hours: u32,
+) -> Result<()> {
+    store.record_labelled(pr, closed, ME, profile, &[], &[label])?;
+    s.pins.head(&pr.key, &pr.head_sha, hours);
+    store.record_check(&pr.key, &pr.base_sha, &pr.head_sha, Ok(&[]))?;
+    Ok(())
+}
+
+/// `pr` as a branch `head` on `base`, as a stack's PRs are.
+fn stacked(pr: PrSnapshot, head: &str, base: &str) -> PrSnapshot {
+    PrSnapshot {
+        head_ref: Some(head.into()),
+        base_ref: Some(base.into()),
+        ..pr
+    }
+}
+
+/// VULN-3368: the nursery's stack, bottom first merged, posted, held and
+/// left, and the flock's drafted PR.
+fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
+    let vuln = label(store, s, "VULN-3368", "Wentan's Slack post", 30.0)?;
+    let merged = stacked(
+        snapshot(
+            ("nursery", 201),
+            "ringcollector",
+            "Give the nursery a retry budget",
+            28,
+        ),
+        "retry-budget",
+        "main",
+    );
+    add(
+        store,
+        s,
+        &merged,
+        "careful",
+        Some(ClosedAs::Merged),
+        vuln,
+        28,
+    )?;
+    let mut posted = stacked(
+        snapshot(
+            ("nursery", 202),
+            "ringcollector",
+            "Count each rhyme's retries",
+            26,
+        ),
+        "retry-count",
+        "retry-budget",
+    );
+    posted.reviews = vec![review(&posted, ME, ReviewState::Approved, 3)];
+    add(store, s, &posted, "careful", None, vuln, 26)?;
+    let held = stacked(
+        snapshot(
+            ("nursery", 203),
+            "ringcollector",
+            "Back off between retries",
+            25,
+        ),
+        "retry-backoff",
+        "retry-count",
+    );
+    add(store, s, &held, "careful", None, vuln, 25)?;
+    let request = ReviewRequest {
+        key: held.key.clone(),
+        author: held.author.clone(),
+        profile: "careful".into(),
+        head_sha: held.head_sha.clone(),
+        base_sha: held.base_sha.clone(),
+        trigger: ReviewTrigger::Requested,
+    };
+    let run = store
+        .queue_review(&request)?
+        .ok_or_else(|| eyre!("{} was already reviewed", held.key.url()))?
+        .id;
+    s.pins.run(run, 1.0, None, None);
+    let left = stacked(
+        snapshot(
+            ("nursery", 204),
+            "ringcollector",
+            "Log every retry at debug",
+            24,
+        ),
+        "retry-log",
+        "retry-backoff",
+    );
+    add(store, s, &left, "careful", None, vuln, 24)?;
+
+    let drafted = snapshot(
+        ("flock", 205),
+        "gotta-go-fast",
+        "Let the flock vote on its heading",
+        22,
+    );
+    add(store, s, &drafted, "default", None, vuln, 22)?;
+    let run = finished(
+        store,
+        &drafted,
+        "The vote works. Ties go to the loudest bird, which is a policy.",
+        Verdict::Comment,
+        vec![draft(
+            ("src/vote.rs", 31),
+            Severity::Minor,
+            Confidence::Medium,
+            "A tie here picks the first bird, not the loudest.",
+            None,
+        )],
+    )?;
+    s.pins.run(run, 2.0, Some(1.9), Some(1.5));
+    Ok(())
+}
+
+/// The spark rollout: queued, left, yours, and one a refresh found no
+/// profile covers.
+fn rollout(store: &mut Store, s: &mut Seeded) -> Result<()> {
+    let rollout = label(store, s, "spark rollout", "Brandon's Slack post", 20.0)?;
+    let queued = snapshot(
+        ("flock", 211),
+        "chilidog-enjoyer",
+        "Roll the flock out in waves",
+        18,
+    );
+    add(store, s, &queued, "default", None, rollout, 18)?;
+    let run = queue(store, &queued)?;
+    s.pins.run(run, 0.5, None, None);
+    let idle = snapshot(("flock", 212), "chilidog-enjoyer", "Add a canary bird", 17);
+    add(store, s, &idle, "default", None, rollout, 17)?;
+    let own = mine(("flock", 213), "Document the rollout order", 16);
+    add(store, s, &own, "default", None, rollout, 16)?;
+    let uncovered = PrSnapshot {
+        // Quiet for a month, so only a pin would have it polled.
+        updated_at: Some(ago(24.0 * 30.0)),
+        ..snapshot(
+            ("jsonlogprint", 214),
+            "chilidog-enjoyer",
+            "Colour the rollout's log lines",
+            15,
+        )
+    };
+    add(store, s, &uncovered, "default", None, rollout, 15)?;
+    store.unpin(&uncovered.key)?;
+    Ok(())
 }
 
 /// Reviews you owe, in each of the index's groups.
@@ -1013,6 +1183,8 @@ struct Pins {
     heads: Vec<(PrKey, String, String)>,
     /// When you last opened each PR's page.
     views: Vec<(PrKey, String)>,
+    /// When each label was made.
+    labels: Vec<(i64, String)>,
 }
 
 impl Pins {
@@ -1023,6 +1195,10 @@ impl Pins {
 
     fn posted(&mut self, run: i64, hours: f64) {
         self.posted.push((run, ago(hours)));
+    }
+
+    fn label(&mut self, label: i64, hours: f64) {
+        self.labels.push((label, ago(hours)));
     }
 
     fn head(&mut self, key: &PrKey, head: &str, hours: u32) {
@@ -1075,6 +1251,13 @@ pub fn pin_times(db: &Path, seeded: &Seeded) -> Result<()> {
             rusqlite::params![key.repo.to_string(), key.number, at],
         )?;
         pinned(changed, &format!("the view of {}", key.url()))?;
+    }
+    for (label, at) in &pins.labels {
+        let changed = conn.execute(
+            "UPDATE labels SET created_at = ?2 WHERE id = ?1",
+            rusqlite::params![label, at],
+        )?;
+        pinned(changed, &format!("label {label}"))?;
     }
     Ok(())
 }
