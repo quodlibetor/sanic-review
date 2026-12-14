@@ -1646,6 +1646,14 @@ details.grp[open] > summary .group-h::before {
   transform: rotate(45deg);
 }
 
+/* A warning triangle: held for safety. */
+.s-warning::before {
+  width: 10px;
+  height: 9px;
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
 .s-check::before {
   width: 5px;
   height: 10px;

@@ -659,11 +659,6 @@ Rules:
     config loads;
   - drafts, while `skip_drafts` is on (the default; a profile's own
     `skip_drafts` overrides `[review_requests]`);
-  - ones already reviewed: someone, you included, left a submitted review
-    (approving, requesting changes or commenting) on the current head
-    commit. Pending and dismissed reviews don't count, and bot accounts'
-    reviews (a `Bot` author, or a login ending in `[bot]`) are ignored
-    altogether. A push makes the PR eligible again;
   - ones you approved, while the approval stands, so a push after your
     approval queues no review. Your approval stands when your latest
     approving or change-requesting review is an approval
@@ -671,9 +666,9 @@ Rules:
     keeps it, and a change request, or a dismissal (GitHub's stale-approval
     dismissal on push included), ends it, so the push review runs as before.
     It doesn't apply while a request to you is pending, direct or through a
-    team `teams` allows, so a re-request gets a full review. It comes after
-    already reviewed, so an approval on the current head still reads
-    `reviewed by you`; this one shows once the head has moved past it. It
+    team `teams` allows, so a re-request gets a full review. It comes before
+    already reviewed, so a PR you approved reads `approved by you` whoever
+    else reviewed its head. It
     holds for every automatic start, a draft turning ready included, and
     Review now still starts a review by hand. It's decided from the stored
     reviews, like the others, so a restart or the first reconcile, which
@@ -681,6 +676,11 @@ Rules:
     doesn't dismiss stale approvals, pushes after your approval aren't
     reviewed automatically; the reviewed-by cell's "N pushes since your
     review" is what tells you;
+  - ones already reviewed: someone, you included, left a submitted review
+    (approving, requesting changes or commenting) on the current head
+    commit. Pending and dismissed reviews don't count, and bot accounts'
+    reviews (a `Bot` author, or a login ending in `[bot]`) are ignored
+    altogether. A push makes the PR eligible again;
   - ones whose title matches a `skip_titles` glob, from `[review_requests]`
     or from the PR's profile. Globs match the whole title, ignoring case,
     and only glob syntax is special, so `(` and `)` match themselves.
@@ -1518,14 +1518,15 @@ fonttools (run through `uv`, which only this task needs) to
 
   Within a group, PRs with a review you haven't looked at come first, marked
   with a dot. Each row has three cells, and says each fact once:
-  - **The lead**: its one next thing, as a status tag, which carries the
-    state alone; the details are in its popover. The tag is mono 12px with a 3px radius and a 1px border: a
+  - **The lead**: its one next thing, as a status tag whose word names
+    the state; its popover has the run's details. The tag is mono 12px with a 3px radius and a 1px border: a
     shape, then a sentence-case word. The tone says how much it asks of
     you; the shape says what kind of state it is, so it reads without
     colour. Shapes: a check (a result is ready), a ring (waiting on
     someone), a dotted ring (the quiet period), a spinner (working; it
     stops under `prefers-reduced-motion`), a pause (held for you), a
-    diamond (held for safety), a dash (won't be reviewed on its own) and a
+    diamond (waiting on the `.claude` check), a warning triangle (held for
+    safety), a dash (won't be reviewed on its own) and a
     filled dot (something went wrong). They're drawn by CSS, so the markup
     holds only the word. Tones: ready (ink: drafts, submit review), post
     (green: to post, posted, approved), answer (blue: to answer, not
@@ -1534,13 +1535,21 @@ fonttools (run through `uv`, which only this task needs) to
     one), quiet (white) and done (dashed grey). Each tone has light and
     dark values, every pair at least 4.5:1. The words are one
     vocabulary; the same word always means the same state, on both
-    lists. The first match wins, in this order. On reviews you owe:
-    - `Failed`; a `.claude` hold ahead of manual reviews: `Held`, else
+    lists. The first match wins, in this order, so a hold, the `.claude`
+    check included, leads over pending drafts. On reviews you owe:
+    - `Failed`; a `.claude` hold ahead of manual reviews: `Touches
+      .claude` (the check found `.claude` changes) or `Couldn't check
+      claude config`, both a warning in the `.claude` tone, or `Checking
+      for claude changes` (quiet, a diamond) while the check runs; else
       `Manual`;
     - `N drafts`; `N to answer`; `Changes requested`; `N to post`;
       `Submit review`; `Not approved`; `Posted`;
-    - `Archived`; `Skipped`, whatever the reason; `Waiting` (the quiet
-      period, or no review queued yet); `Not queued`; `Queued`;
+    - `Archived`; `You approved`; `You reviewed` or `Reviewed by others`
+      (you, or someone else, reviewed this head); else `Skipped` for a
+      rule (title, author, draft PR);
+      `Debouncing` (the quiet period); `Waiting` (no review queued yet);
+      `Not queued`; `Checking for claude changes` (queued, to start once the
+      `.claude` check finds nothing); `Queued`;
       `Running`; `No update`; `Reviewed`; `Cancelled`; `Superseded`; any
       other run status, capitalised.
 
@@ -1558,9 +1567,9 @@ fonttools (run through `uv`, which only this task needs) to
     re-request or a dismissed approval brings reviews back)"), the latest
     succeeded review's drafts by status (pending, accepted but not posted,
     rejected, posted and when), and a failed run's whole error. A PR
-    skipped because someone reviewed its head, or because you approved it,
-    leads with `Skipped`: the status cell already says who, and your ✓
-    with the pushes since.
+    skipped because someone reviewed its head leads with `You reviewed`
+    or `Reviewed by others`, and one you approved with `You approved`: the status
+    cell says who, and your ✓ with the pushes since.
   - **The status cell**: who reviewed it, always, on both lists: `no
     reviews`, `you`, `@alice`, `you and @alice`, `@alice and @bob`,
     `@alice + 2 others`, `you and 2 others`. Each name has a mark, ✓
@@ -2747,7 +2756,8 @@ fonttools (run through `uv`, which only this task needs) to
     of 5 on GitHub; 2 aren't in this group". An open member's cells are the
     index's (`owed_cells` and `my_cells`, the same leads, reviewed-by and
     popovers); one a refresh found merged, closed or gone has a fixed
-    `Merged`, `Closed` or `Gone` tag instead; an archived one shows `Archived` in its lead's place. Under the
+    `Merged`, `Closed` or `Not visible` (not visible with your token) tag
+    instead; an archived one shows `Archived` in its lead's place. Under the
     ref: "also in <other group>", and, while the group is open, "not polled:
     over the 60-PR group cap" or "not polled: no profile covers <repo>" for
     a member the poller doesn't poll (no pin, and nothing the lists have

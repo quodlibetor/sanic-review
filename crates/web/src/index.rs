@@ -17,6 +17,7 @@ use sanic_core::{
     clock::{WindowChoice, window_start},
     manual::ManualReviews,
     pr::PrKey,
+    run::RunKind,
     skip::{PrFacts, Skip},
     start::{ReviewNow, Why},
     state::{Approval, Block, Checks, Merge, PrState, Urgency},
@@ -707,26 +708,35 @@ fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
     }
     // A `.claude` hold wins over manual reviews, as in the popover.
     match &pr.claude_hold {
-        Some(hold) => {
-            if hold.findings.is_empty()
-                && !hold.warns()
-                && pr
-                    .latest_run
-                    .as_ref()
-                    .is_some_and(|run| run.start_after_check)
-            {
-                return after_check_tag();
-            }
-            Tag::new("Held", Tone::HeldClaude, Shape::Diamond)
+        Some(hold) if !hold.findings.is_empty() => {
+            Tag::new("Touches .claude", Tone::HeldClaude, Shape::Warning)
         }
+        Some(hold) if hold.warns() => Tag::new(
+            "Couldn't check claude config",
+            Tone::HeldClaude,
+            Shape::Warning,
+        ),
+        Some(_) => checking_tag(),
         None => Tag::new("Manual", Tone::HeldManual, Shape::Pause),
     }
 }
 
-/// A run Review all left queued, waiting for its head's `.claude` check: it
-/// starts once that finds nothing.
-fn after_check_tag() -> Tag {
-    Tag::new("Queued", Tone::Quiet, Shape::Ring)
+/// A run waiting for its head's `.claude` check, held or queued to start
+/// once that finds nothing.
+fn checking_tag() -> Tag {
+    Tag::new("Checking for claude changes", Tone::Quiet, Shape::Diamond)
+}
+
+/// Whether `pr`'s latest run is a review waiting for its head's `.claude`
+/// check. A regeneration is started by hand, so the check never holds it.
+fn checking(pr: &OwedReview) -> bool {
+    pr.latest_run
+        .as_ref()
+        .is_some_and(|run| run.kind == RunKind::Review)
+        && pr
+            .claude_hold
+            .as_ref()
+            .is_some_and(|hold| hold.findings.is_empty() && !hold.warns())
 }
 
 /// An owed review's tag when nothing of yours is pending: the arms follow
@@ -740,7 +750,7 @@ fn owed_run_tag(pr: &OwedReview, overview: &Overview) -> Tag {
         return skip_tag(skip);
     }
     if overview.waiting.contains_key(key) {
-        return Tag::new("Waiting", Tone::Quiet, Shape::Clock);
+        return Tag::new("Debouncing", Tone::Quiet, Shape::Clock);
     }
     if not_queued(pr, overview) {
         return Tag::new("Not queued", Tone::Quiet, Shape::Dash);
@@ -749,18 +759,7 @@ fn owed_run_tag(pr: &OwedReview, overview: &Overview) -> Tag {
     let done = |word: &str| Tag::new(word, Tone::Done, Shape::Dash);
     match pr.latest_status() {
         None => quiet("Waiting", Shape::Ring),
-        Some("queued")
-            if pr
-                .latest_run
-                .as_ref()
-                .is_some_and(|run| run.start_after_check)
-                && pr
-                    .claude_hold
-                    .as_ref()
-                    .is_some_and(|hold| hold.findings.is_empty() && !hold.warns()) =>
-        {
-            after_check_tag()
-        }
+        Some("queued") if checking(pr) => checking_tag(),
         Some("queued") => quiet("Queued", Shape::Ring),
         Some("running") => Tag::new("Running", Tone::Answer, Shape::Spinner),
         Some("succeeded") if pr.latest_run.as_ref().is_some_and(|r| r.no_update) => {
@@ -773,12 +772,16 @@ fn owed_run_tag(pr: &OwedReview, overview: &Overview) -> Tag {
     }
 }
 
-/// Why a PR isn't reviewed automatically, as a tag: `Skipped`, whatever
-/// the reason, which the popover gives.
+/// Why a PR isn't reviewed automatically, as a tag: who settled it, or
+/// `Skipped` for a rule, which the popover names.
 fn skip_tag(skip: &Skip) -> Tag {
+    let done = |word: &str| Tag::new(word, Tone::Done, Shape::Dash);
     match skip {
         Skip::Archived => archived_tag(),
-        _ => Tag::new("Skipped", Tone::Done, Shape::Dash),
+        Skip::Approved => done("You approved"),
+        Skip::Reviewed { by, .. } if by.you => done("You reviewed"),
+        Skip::Reviewed { .. } => done("Reviewed by others"),
+        Skip::Title { .. } | Skip::Author { .. } | Skip::Draft => done("Skipped"),
     }
 }
 

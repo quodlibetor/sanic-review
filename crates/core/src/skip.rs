@@ -367,7 +367,7 @@ impl SkipRules {
 
     /// Why `pr` isn't reviewed automatically, if it isn't. When several
     /// reasons apply, the first of these wins: archived, author, draft,
-    /// already reviewed, approved, title.
+    /// approved, already reviewed, title.
     #[must_use]
     pub fn decide(&self, pr: &PrFacts<'_>) -> Option<Skip> {
         if pr.archived {
@@ -379,14 +379,14 @@ impl SkipRules {
         if let Some(skip) = self.draft(pr.profile, pr.is_draft) {
             return Some(skip);
         }
+        if pr.approved_by_me && !pr.review_requested {
+            return Some(Skip::Approved);
+        }
         if let Some(by) = ReviewedBy::new(pr.me, pr.head_reviewers) {
             return Some(Skip::Reviewed {
                 by,
                 head: pr.head_sha.to_owned(),
             });
-        }
-        if pr.approved_by_me && !pr.review_requested {
-            return Some(Skip::Approved);
         }
         self.title(pr.profile, pr.title)
     }
@@ -588,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn archived_then_author_then_draft_then_reviewed_then_approved_then_title() {
+    fn archived_then_author_then_draft_then_approved_then_reviewed_then_title() {
         let mut rules = rules(&["wip*"], &[]);
         rules.authors = authors(&["*", "!dependabot"]);
         let names = logins(&["alice"]);
@@ -625,7 +625,7 @@ mod tests {
             approved_by_me: true,
             ..base
         };
-        assert_eq!(label(approved), Some("reviewed"));
+        assert_eq!(label(approved), Some("approved"));
         assert_eq!(
             label(PrFacts {
                 head_reviewers: &[],
@@ -676,12 +676,19 @@ mod tests {
             ..approved
         };
         assert_eq!(decide(requested), None);
+        // Your standing approval wins over someone's review of the head.
         let names = logins(&["bob"]);
         let by_bob = PrFacts {
             head_reviewers: &names,
             ..approved
         };
-        assert_eq!(decide(by_bob).unwrap().label(), "reviewed");
+        assert_eq!(decide(by_bob), Some(Skip::Approved));
+        // Asked again, the review of the head still skips it.
+        let asked = PrFacts {
+            review_requested: true,
+            ..by_bob
+        };
+        assert_eq!(decide(asked).unwrap().label(), "reviewed");
         for (archived, is_draft, author, want) in [
             (true, false, "alice", "archived"),
             (false, true, "alice", "draft"),

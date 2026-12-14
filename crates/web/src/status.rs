@@ -1,5 +1,5 @@
 //! The status tag of an index row's lead: a shape and a word, coloured by
-//! how much the state asks of you, with a line under it saying why.
+//! how much the state asks of you.
 
 use maud::{Markup, html};
 
@@ -15,7 +15,7 @@ pub enum Tone {
     Fail,
     /// Held because manual reviews are on.
     HeldManual,
-    /// Held for safety: the PR touches `.claude`.
+    /// Held for safety: the PR touches `.claude`, or its check failed.
     HeldClaude,
     Quiet,
     Done,
@@ -50,8 +50,10 @@ pub enum Shape {
     Spinner,
     /// Held for you.
     Pause,
-    /// Held for safety.
+    /// Waiting on the `.claude` safety check.
     Diamond,
+    /// Held for safety: the check found `.claude` changes, or failed.
+    Warning,
     /// Won't be reviewed on its own.
     Dash,
     /// Something went wrong.
@@ -67,6 +69,7 @@ impl Shape {
             Self::Spinner => "s-spinner",
             Self::Pause => "s-pause",
             Self::Diamond => "s-diamond",
+            Self::Warning => "s-warning",
             Self::Dash => "s-dash",
             Self::Dot => "s-dot",
         }

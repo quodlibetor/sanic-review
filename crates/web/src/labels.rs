@@ -636,7 +636,7 @@ fn closed_tag(how: ClosedAs) -> Tag {
     let word = match how {
         ClosedAs::Merged => "Merged",
         ClosedAs::Closed => "Closed",
-        ClosedAs::Gone => "Gone",
+        ClosedAs::Gone => "Not visible",
     };
     Tag::new(word, TagTone::Done, Shape::Dash)
 }
