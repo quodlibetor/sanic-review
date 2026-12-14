@@ -1246,41 +1246,72 @@ pub async fn delete(State(app): State<Shared>, Path(id): Path<LabelId>) -> Resul
 
 // A member.
 
-pub async fn remove(
-    State(app): State<Shared>,
-    Path(path): Path<MemberPath>,
-) -> Result<Redirect, Error> {
-    let key = path.key()?;
-    let id = path.id;
+/// Takes `key` out of group `id`, as Remove from group does from here or
+/// an index row's ×. Returns its place in the group and whether that
+/// closed it, which is what an Undo needs.
+pub(crate) fn take_out(app: &App, id: LabelId, key: &PrKey) -> Result<(i64, bool), Error> {
     let removed = {
         let mut store = app.store();
-        let seq = store.member_seq(id, &key).map_err(Error::pr(&key))?;
+        let seq = store.member_seq(id, key).map_err(Error::pr(key))?;
         let removal = store
-            .remove_member(id, &key, &app.me)
-            .map_err(Error::pr(&key))?;
+            .remove_member(id, key, &app.me)
+            .map_err(Error::pr(key))?;
         seq.map(|seq| (seq, removal))
     };
     match removed {
         Some((seq, Removal::Removed { label_closed })) => {
             info!(url = %key.url(), group = id, "removed from a group from the dashboard");
-            let mut removed = app.removed();
-            // Bounded: a long session of removals forgets the oldest Undo.
-            if removed.len() >= MOST_KEYS {
-                removed.clear();
-            }
-            removed.insert((id, key.clone()), (seq, label_closed));
-            drop(removed);
-            let mut query = vec![("removed", key.to_string())];
-            if label_closed {
-                query.push(("closed", "1".into()));
-            }
-            Ok(redirect(id, &query))
+            Ok((seq, label_closed))
         }
         _ => Err(Error::NotFound(format!(
             "{} isn't in group {id}",
             key.url()
         ))),
     }
+}
+
+/// Puts `key` back in group `id` at `seq`, reopening it if the removal
+/// closed it: the Undo of [`take_out`].
+pub(crate) fn put_back(
+    app: &App,
+    id: LabelId,
+    key: &PrKey,
+    seq: i64,
+    closed: bool,
+) -> Result<(), Error> {
+    let restored = app
+        .store()
+        .restore_member(id, key, seq, closed, &app.me)
+        .map_err(Error::pr(key))?;
+    if restored.is_none() {
+        return Err(Error::NotFound(format!(
+            "group {id} or {} is gone",
+            key.url()
+        )));
+    }
+    info!(url = %key.url(), group = id, "put back in a group from the dashboard");
+    Ok(())
+}
+
+pub async fn remove(
+    State(app): State<Shared>,
+    Path(path): Path<MemberPath>,
+) -> Result<Redirect, Error> {
+    let key = path.key()?;
+    let id = path.id;
+    let (seq, label_closed) = take_out(&app, id, &key)?;
+    let mut removed = app.removed();
+    // Bounded: a long session of removals forgets the oldest Undo.
+    if removed.len() >= MOST_KEYS {
+        removed.clear();
+    }
+    removed.insert((id, key.clone()), (seq, label_closed));
+    drop(removed);
+    let mut query = vec![("removed", key.to_string())];
+    if label_closed {
+        query.push(("closed", "1".into()));
+    }
+    Ok(redirect(id, &query))
 }
 
 pub async fn restore(
@@ -1294,17 +1325,7 @@ pub async fn restore(
     let (seq, closed) = app.removed().remove(&(id, key.clone())).ok_or_else(|| {
         Error::Refused(format!("{} wasn't just removed from group {id}", key.url()))
     })?;
-    let restored = app
-        .store()
-        .restore_member(id, &key, seq, closed, &app.me)
-        .map_err(Error::pr(&key))?;
-    if restored.is_none() {
-        return Err(Error::NotFound(format!(
-            "group {id} or {} is gone",
-            key.url()
-        )));
-    }
-    info!(url = %key.url(), group = id, "put back in a group from the dashboard");
+    put_back(&app, id, &key, seq, closed)?;
     Ok(redirect(id, &[("restored", key.to_string())]))
 }
 

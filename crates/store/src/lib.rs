@@ -80,8 +80,8 @@ pub use dashboard::{
     PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,
 };
 pub use labels::{
-    ClosedWhy, Label, LabelId, LabelPin, LabelPins, MAX_LABEL_PINNED, Member, MemberRow, Progress,
-    Removal, Renamed, Reused, StackRow, progress,
+    ClosedWhy, Label, LabelId, LabelPin, LabelPins, LabelWas, MAX_LABEL_PINNED, Member, MemberRow,
+    Progress, Removal, Renamed, Reused, StackRow, UndoneAdd, progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,

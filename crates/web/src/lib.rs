@@ -34,6 +34,7 @@ mod queue;
 mod regenerate;
 mod review_any;
 mod review_now;
+mod row_groups;
 mod run_files;
 mod settings;
 mod slack;
@@ -290,6 +291,11 @@ struct App {
     /// Members just removed from a group, with their place in it and
     /// whether that closed it: all the Undo after Remove may put back.
     removed: Mutex<HashMap<(sanic_store::LabelId, PrKey), (i64, bool)>>,
+    /// What an index row's group add or remove just did, by the number its
+    /// redirect names, with the Undo that goes with it.
+    row_notes: Mutex<HashMap<u64, row_groups::RowNote>>,
+    /// The number the next of those gets.
+    next_note: std::sync::atomic::AtomicU64,
 }
 
 impl App {
@@ -323,6 +329,12 @@ impl App {
 
     fn removed(&self) -> MutexGuard<'_, HashMap<(sanic_store::LabelId, PrKey), (i64, bool)>> {
         self.removed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn row_notes(&self) -> MutexGuard<'_, HashMap<u64, row_groups::RowNote>> {
+        self.row_notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -372,6 +384,8 @@ impl Dashboard {
                 posting: tokio::sync::Mutex::new(HashSet::new()),
                 taken: Mutex::new(HashSet::new()),
                 removed: Mutex::new(HashMap::new()),
+                row_notes: Mutex::new(HashMap::new()),
+                next_note: std::sync::atomic::AtomicU64::new(1),
             }),
         })
     }
@@ -454,6 +468,7 @@ impl Dashboard {
             )
             .merge(labels::routes())
             .merge(groups::routes())
+            .merge(row_groups::routes())
             .route("/window", post(index::set_window))
             .route("/settings", get(settings::page))
             .route(

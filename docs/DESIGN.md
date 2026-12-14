@@ -737,7 +737,8 @@ Rules:
   reviews on a config change all take membership as a reason, so a pasted
   PR is queued and held under manual reviews.
 - **Intake.** Pasting a batch of PRs (`Control::intake`, which the dashboard's
-  paste dialog calls) is a source of queued reviews that
+  paste dialog calls, as does an index row's "+ group" with the PR and its
+  tracked stack; see Groups on rows) is a source of queued reviews that
   isn't a trigger: nothing was polled, so nothing is debounced. `serve`
   decides each PR from the preview table's rows, in order, the first that
   matches winning: not visible, no profile, merged or closed, yours,
@@ -1608,12 +1609,66 @@ fonttools (run through `uv`, which only this task needs) to
   It rereads the lists, and the counts in the top bar, every few seconds;
   selection follows the PR, so a refresh that reorders rows keeps it, as
   does a popover opened by key. The swapped-in rows are marked before the
-  browser paints them, so the selection never blinks. When the PR leaves the list, the
+  browser paints them, so the selection never blinks. A refresh leaves the lists alone while a
+  row's "+ group" box (below) has focus, open or typed in; the next one
+  after it comes back to them. When the PR leaves the list, the
   selection passes to the next row left in it, else the one before, else
   its first. PR state is the TUI's: urgent words
   highlighted, approved and mergeable ones green, the rest muted. The PR
   page's header shows it too, for an open PR whether or not either list
   has it, and leaves out `—`.
+
+  **Groups on rows.** Under the PR's dim line, a row of Reviews you owe
+  has a chip for each open group (label) it's in, linking to the group page,
+  with a × (`Remove from <group>`); a closed group has none. Its actions
+  end with "+ group", a box for a group's name, as pr-roundup's tag field
+  is. With the script it's the Paste a batch label picker, the same code:
+  focus lists the open groups the row isn't in, typing filters them, and
+  Enter or a click on one adds the PR to it at once, as Enter on typed
+  text adds it to the group of that name (see Add). `Esc` closes the
+  list, then leaves the box. Without the script it's a plain form with
+  the open groups as a datalist and an add button. Your PRs' rows have
+  neither: these groups are for reviews you owe, and your own PRs are
+  meant to get a kind of group of their own. Neither asks first:
+  - **Add** posts the name to `/pr/<owner>/<name>/<number>/groups`. The
+    name goes through `LabelName::parse` and the path through the PR key's
+    checks, and a PR the store doesn't track is a 404, so a made-up key is
+    never fetched. Your own PR is refused on the server, whatever the
+    page sent: nothing is asked of `serve`, and the index's note says it
+    wasn't added. The PR and the rest of its GitHub stack that the store
+    tracks and that isn't yours, merged, closed, gone or archived (same
+    stack number, as last polled) go to `Control::intake` as one batch under
+    that one name, with no source, as pr-roundup's `set` tags a stack.
+    So intake decides everything as it does for a paste: an open group of
+    that name, ignoring case, is reused, a closed one is reopened, a new
+    name creates a group, the label pin cap and auto-close apply, and each
+    PR that needs a review has one queued (never started) through the
+    scheduler, under manual reviews and the `.claude` hold. Adding a PR to
+    a group is consent to queue its review, as for a paste.
+  - **×** posts to `/pr/<owner>/<name>/<number>/groups/<id>/remove`, which
+    takes that one PR out, as the group page's Remove from group does,
+    stack siblings staying.
+  - Both land back on the index as it was filtered, with a note above the
+    Groups strip that says what happened, in the words a paste's result
+    uses ("Added org/repo#5 and its stack (org/repo#4) to sanic-speed and
+    queued 2 reviews (2 held: manual reviews)."), including how many are
+    not polled for the group cap and a group that closed or reopened, and
+    an Undo. The dashboard keeps, in memory and by a number the redirect
+    names (`?did=`), what the action changed: the memberships an add made
+    (siblings included, but none the PR or a sibling already had),
+    whether it created the group, reopened it (and why it had closed) or
+    closed it by settling it; or a removal's place in the group and
+    whether it closed it. Undo (`/groups/undo/<n>`) reverts exactly that,
+    once: an add's memberships come out, a group it created is deleted
+    unless something else has joined it since, one it reopened closes
+    again as it had, and one it closed opens again under the pin cap;
+    taking the added PRs out doesn't close a group that was open with what
+    is left. A removal's Undo puts the PR back at its place. Queued
+    reviews aren't cancelled by an Undo: as after Remove from group, the
+    next stale sweep drops those nothing else asks for. A number nothing
+    made shows no note, and every post is behind the token and origin
+    checks. Adding a PR that's already in the group, with nothing else
+    changed, says so and offers no Undo.
 
   When something is hidden, a banner under each list's heading, above its
   rows, says so: `N PRs are hidden by these filters`, with `, M more by
@@ -2576,11 +2631,12 @@ fonttools (run through `uv`, which only this task needs) to
     before `Control::intake` is called. A rate limit or refusal from
     `serve` is shown as an error. While it runs the card says "Reading N
     PRs from GitHub and adding them…", N counted from the ticked boxes.
-    Until the group page exists, the answer
-    is a card with the notice, "Added 11 PRs to VULN-3368 and queued 5
-    reviews (5 held: manual reviews)." and, when they apply, how many PRs
-    are not polled for the group cap and which labels the batch closed or
-    reopened.
+    The answer is a result card, in the dialog (or as the page without
+    the script), headed with the notice, "Added 11 PRs to sanic-speed and
+    queued 5 reviews (5 held: manual reviews).", then a line each, when
+    they apply, for how many PRs are not polled for the group cap and
+    which labels the batch closed or reopened, and a Home link. It doesn't
+    go to the group page; the Groups strip on the index links to it.
   - The dialog never skips its ask, whatever `dashboard.confirm_local_actions`
     says: neither form is `direct`, and `y` sends neither. `Esc` in a box
     closes the dialog and drops what was typed, and the Cancel buttons close
@@ -2856,7 +2912,8 @@ fonttools (run through `uv`, which only this task needs) to
   files changed between unified and split, `a` opens the selected draft's
   Revise box, and
   on the index `v` and `d` open the selected row's reviewers and lead
-  popovers, which `Esc` closes, and `l` focuses the first Groups strip name
+  popovers, which `Esc` closes, `+` focuses a review you owe's "+ group"
+  box (see Groups on rows), and `l` focuses the first Groups strip name
   (saying so when no group is open), where `j`/`k` move among the names,
   `Enter` opens one and `Esc` goes back to the lists. On a group page `j`/`k`/`g`/`G`/`Enter`
   move and open as on the index, `r`, `x`, `v` and `d` act on the selected

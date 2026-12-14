@@ -33,6 +33,7 @@ use crate::{
     groups, hold, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref, row_key},
     pr_href,
+    row_groups::{self, RowGroups},
     status::{Shape, Tag, Tone},
 };
 
@@ -346,11 +347,13 @@ pub async fn index(
             .sum()
     });
     let groups = groups::strip(&app)?;
+    let rows = RowGroups::load(&app)?;
     let content = html! {
+        (row_groups::note(&app, raw.as_deref(), &query.href()))
         (groups)
         (tabs(&listed, &query))
         (filter::toolbar(&query, &values, &app.me, &window_chip(&app, &query)))
-        (lists(&app, &overview, &listed, &query))
+        (lists(&app, &overview, &rows, &listed, &query))
     };
     let page = page::layout(
         &app,
@@ -832,14 +835,21 @@ fn index_status(pr: &OwedReview, overview: &Overview) -> (String, &'static str) 
 
 /// Both lists, grouped by what they ask of you. The page rereads them, and
 /// the counts, every few seconds, as the TUI rereads the store.
-fn lists(app: &App, overview: &Overview, listed: &Listed, query: &IndexQuery) -> Markup {
+fn lists(
+    app: &App,
+    overview: &Overview,
+    rows: &RowGroups,
+    listed: &Listed,
+    query: &IndexQuery,
+) -> Markup {
     // X shows or hides archived PRs, keeping the filter.
     let toggled = query.with_archived(!query.archived).href();
     html! {
         div #panes hx-get=(query.href()) hx-trigger="every 5s" hx-select="#panes"
             hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled) {
-            (owed_list(app, overview, &listed.owed, query))
+            (owed_list(app, overview, rows, &listed.owed, query))
             (my_list(app, overview, &listed.mine, query))
+            (rows.names())
         }
     }
 }
@@ -906,6 +916,7 @@ fn archived_toggle(query: &IndexQuery, hidden: usize) -> Markup {
 fn owed_list(
     app: &App,
     overview: &Overview,
+    rows: &RowGroups,
     listed: &[Listing<OwedReview, OwedGroup>],
     query: &IndexQuery,
 ) -> Markup {
@@ -950,7 +961,7 @@ fn owed_list(
                     "owed-needs-you",
                     true,
                     &html! { span.group-h.act { "NEEDS YOU · " (count(need.0.len(), need.1)) } },
-                    &html! { @for pr in &need.0 { (owed_row(app, pr, OwedGroup::NeedsYou, overview, &back)) } },
+                    &html! { @for pr in &need.0 { (owed_row(app, pr, OwedGroup::NeedsYou, overview, rows, &back)) } },
                 ))
             }
             @if !held.0.is_empty() {
@@ -958,7 +969,7 @@ fn owed_list(
                     "owed-held",
                     true,
                     &html! { span.group-h { "HELD · " (count(held.0.len(), held.1)) } },
-                    &html! { @for pr in &held.0 { (owed_row(app, pr, OwedGroup::Held, overview, &back)) } },
+                    &html! { @for pr in &held.0 { (owed_row(app, pr, OwedGroup::Held, overview, rows, &back)) } },
                 ))
             }
             @if !flight.0.is_empty() {
@@ -966,7 +977,7 @@ fn owed_list(
                     "owed-in-flight",
                     true,
                     &html! { span.group-h { "IN FLIGHT · " (count(flight.0.len(), flight.1)) } },
-                    &html! { @for pr in &flight.0 { (owed_row(app, pr, OwedGroup::InFlight, overview, &back)) } },
+                    &html! { @for pr in &flight.0 { (owed_row(app, pr, OwedGroup::InFlight, overview, rows, &back)) } },
                 ))
             }
             @if !unqueued.0.is_empty() {
@@ -974,7 +985,7 @@ fn owed_list(
                     "owed-not-queued",
                     true,
                     &html! { span.group-h { "NOT QUEUED · " (count(unqueued.0.len(), unqueued.1)) } },
-                    &html! { @for pr in &unqueued.0 { (owed_row(app, pr, OwedGroup::NotQueued, overview, &back)) } },
+                    &html! { @for pr in &unqueued.0 { (owed_row(app, pr, OwedGroup::NotQueued, overview, rows, &back)) } },
                 ))
             }
             @if !quiet.0.is_empty() {
@@ -982,7 +993,7 @@ fn owed_list(
                     "owed-quiet",
                     false,
                     &html! { span.group-h { "NOTHING TO DO NOW · " (count(quiet.0.len(), quiet.1)) } },
-                    &html! { @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, &back)) } },
+                    &html! { @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, rows, &back)) } },
                 ))
             }
         }
@@ -1294,6 +1305,7 @@ fn owed_row(
     pr: &OwedReview,
     group: OwedGroup,
     overview: &Overview,
+    rows: &RowGroups,
     back: &str,
 ) -> Markup {
     let starts = owed_now(pr, overview).starts();
@@ -1309,6 +1321,7 @@ fn owed_row(
             a.linkbtn href={ (href) "#chat" } { "chat" (row_key("c")) }
         }
         (archive_form(app, &pr.key, pr.archived, Some(back)))
+        (row_groups::add_form(app, &pr.key, back))
     };
     html! {
         // Selection follows the PR across refreshes, not the row's place.
@@ -1318,6 +1331,7 @@ fn owed_row(
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
             (unseen(overview, &pr.key))
             (owed_cells(app, pr, overview, false))
+            (rows.chips(app, &pr.key, back))
             span.a { (actions) }
             @if let Some(hold) = &pr.claude_hold { (hold::warning(&pr.key, hold)) }
         }

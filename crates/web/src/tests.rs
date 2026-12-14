@@ -47,6 +47,7 @@ use wiremock::{
 use crate::{App, Context, Control, Dashboard, Sources, Tracked};
 
 mod home_sections;
+mod row_groups;
 
 const HOST: &str = "127.0.0.1:7117";
 
@@ -11386,6 +11387,8 @@ fn intaken() -> crate::Intaken {
         over_cap: 0,
         closed: vec![],
         reopened: vec![],
+        created: vec![],
+        joined: vec![],
     }
 }
 
@@ -11777,7 +11780,7 @@ async fn intake_confirm_says_what_it_did_in_a_card() {
 
     done.over_cap = 3;
     done.closed = vec![5];
-    done.reopened = vec![4];
+    done.reopened = vec![(4, sanic_store::ClosedWhy::Done)];
     done.held = 0;
     done.queued = 1;
     done.added = 1;

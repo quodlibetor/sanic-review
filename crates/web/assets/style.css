@@ -1294,7 +1294,7 @@ details.grp[open] > summary .group-h::before {
 .ib {
   display: grid;
   grid-template-columns: 0.9rem 11rem 17rem minmax(0, 1fr);
-  grid-template-areas: "n x y t" "n x y m" "n x y .";
+  grid-template-areas: "n x y t" "n x y m" "n x y gl";
   grid-template-rows: auto auto 1fr;
   column-gap: var(--space-9);
   padding: var(--space-5) var(--space-8);
@@ -1456,6 +1456,101 @@ details.grp[open] > summary .group-h::before {
 
 .ib.archived > .t a {
   color: var(--dim);
+}
+
+/* An index row's open groups, under its ref: a chip each, linking to the
+   group, whose × takes the PR out of it. "+ group" is one of the row's
+   actions. */
+.ib > .gl {
+  grid-area: gl;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-5);
+  margin-top: var(--space-2);
+  font-size: var(--text-sm-plus);
+}
+
+.gchip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 16rem;
+  padding: 0 0 0 var(--space-5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--raise);
+}
+
+.gchip > a {
+  color: var(--fg);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gchip > a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.gchip > form {
+  display: contents;
+}
+
+.quiet .ib > .gl {
+  display: none;
+}
+
+/* "+ group": a box that reads as a link until it's used. Its picker's list
+   opens under it. Without the script it has an add button. */
+form.gadd {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+form.gadd input[type="text"] {
+  width: 6.5rem;
+  font: inherit;
+  font-size: var(--text-md);
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-3);
+}
+
+form.gadd input[type="text"]::placeholder {
+  color: var(--accent);
+  opacity: 1;
+}
+
+form.gadd input[type="text"]:focus {
+  width: 12rem;
+  outline: none;
+  border-color: var(--accent);
+  background: var(--card);
+}
+
+form.gadd input[type="text"]:focus::placeholder {
+  color: var(--dim);
+}
+
+.js form.gadd .gadd-go {
+  display: none;
+}
+
+form.gadd .pb-menu {
+  top: 100%;
+  left: 0;
+  right: auto;
+  min-width: 12rem;
+  text-align: left;
+}
+
+.gnote form {
+  display: inline;
 }
 
 /* The lists' column heads. */
@@ -1835,7 +1930,7 @@ details.grp[open] > summary .group-h::before {
   .quiet .ib,
   .quiet .ib.selected {
     grid-template-columns: 0.9rem 10rem minmax(0, 1fr);
-    grid-template-areas: "n x y" "n t t" "n m m" "n a a";
+    grid-template-areas: "n x y" "n t t" "n m m" "n gl gl" "n a a";
     grid-template-rows: none;
   }
 
@@ -1895,7 +1990,7 @@ details.grp[open] > summary .group-h::before {
   .quiet .ib,
   .quiet .ib.selected {
     grid-template-columns: 0.9rem minmax(0, 1fr);
-    grid-template-areas: "n x" "n y" "n t" "n m" "n a";
+    grid-template-areas: "n x" "n y" "n t" "n m" "n gl" "n a";
     padding: var(--space-6) var(--space-4);
   }
 

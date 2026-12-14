@@ -3755,6 +3755,63 @@ mod tests {
         holding.gate.abort();
     }
 
+    /// An index row's "+ group" adds the PR and its stack through intake
+    /// in one call (see `sanic_web`'s `row_groups`). With manual reviews
+    /// off, a member whose head reaches `.claude` is still held once its
+    /// check finds that, while a clean one starts: the hold, not the path,
+    /// decides.
+    #[tokio::test(start_paused = true)]
+    async fn a_stack_added_from_an_index_row_holds_the_member_that_reaches_claude() {
+        use crate::intake::tests::{Rig, done};
+        use crate::poll::tests::FakeGithub;
+
+        let (mut rig, runs_rx) = Rig::new(FakeGithub::default(), "");
+        rig.manual.send_replace(ManualReviews::runner(false));
+        let clean = rig.pr("org/other", 1, "alice");
+        let reaches = rig.pr("org/other", 2, "alice");
+        let mut holding = Holding::start(&rig, runs_rx);
+        let intaken = done(
+            rig.intake(&[clean.clone(), reaches.clone()], &["sanic-speed"])
+                .await,
+        );
+        assert_eq!(intaken.queued, 2);
+
+        // Both go to the checker first, and neither to the worker.
+        let mut sent = Vec::new();
+        for _ in 0..2 {
+            sent.push(holding.checks.recv().await.unwrap());
+        }
+        assert!(holding.hands_nothing_on().await);
+        for run in &sent {
+            let found = if run.request.key == reaches {
+                vec![Finding::Path(".claude/agents/x.md".into())]
+            } else {
+                vec![]
+            };
+            rig.run_store
+                .lock()
+                .unwrap()
+                .record_check(
+                    &run.request.key,
+                    &run.request.base_sha,
+                    &run.request.head_sha,
+                    Ok(&found),
+                )
+                .unwrap();
+            rig.runs.send(run.clone()).unwrap();
+        }
+        let job = holding.jobs.recv().await.unwrap();
+        assert_eq!(job.run.request.key, clean);
+        assert!(job.automatic);
+        assert!(holding.hands_nothing_on().await);
+        let store = rig.run_store.lock().unwrap();
+        assert!(!store.started_by_hand(&reaches).unwrap());
+        drop(store);
+        let held = sent.iter().find(|run| run.request.key == reaches).unwrap();
+        assert_eq!(status(&rig.run_store, held.id), "queued");
+        holding.gate.abort();
+    }
+
     /// Manual reviews hold what intake queues, and the counts say so.
     #[tokio::test(start_paused = true)]
     async fn intake_reviews_are_held_under_manual_reviews() {

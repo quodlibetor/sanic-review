@@ -29,7 +29,7 @@ use sanic_core::{
     trigger::detect,
 };
 use sanic_github::{ApiError, MAX_BRIEFS, PrFetch};
-use sanic_store::{LabelId, MAX_LABEL_PINNED, Stale, Store};
+use sanic_store::{ClosedWhy, LabelId, MAX_LABEL_PINNED, Stale, Store};
 use sanic_web::{Held, Intaken, MAX_INTAKE_PRS, Outcome, Preview, PreviewRow, Previewed, Sibling};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{info, warn};
@@ -751,10 +751,14 @@ pub(crate) enum Written {
 pub(crate) struct StoredBatch {
     /// The labels, in the order asked for.
     pub labels: Vec<LabelId>,
-    /// The closed labels the batch opened again.
-    pub reopened: Vec<LabelId>,
+    /// The closed labels the batch opened again, with why each had closed.
+    pub reopened: Vec<(LabelId, ClosedWhy)>,
     /// The labels the batch left closed, every member being settled.
     pub closed: Vec<LabelId>,
+    /// The labels the batch created.
+    pub created: Vec<LabelId>,
+    /// The memberships the batch made, in paste order.
+    pub joined: Vec<(LabelId, PrKey)>,
     pub entries: Vec<(PrKey, Written)>,
 }
 
@@ -800,13 +804,29 @@ async fn store_batch<G: GithubApi>(
     let store = poller.store_mut();
     let mut labels = Vec::with_capacity(request.labels.len());
     let mut reopened = Vec::new();
+    let mut created = Vec::new();
     let source = request.source.as_deref().and_then(clean_source);
     for name in &request.labels {
+        // Why it had closed, for the Undo of an add that opens it again.
+        let had = store.label_named(name)?.and_then(|label| label.closed_why);
         let (id, how) = store.create_or_reuse_label(name, source.as_deref(), &me)?;
-        if matches!(how, sanic_store::Reused::Reopened(_)) {
-            reopened.push(id);
+        match how {
+            sanic_store::Reused::Reopened(_) => {
+                reopened.push((id, had.unwrap_or(ClosedWhy::You)));
+            }
+            sanic_store::Reused::New => created.push(id),
+            sanic_store::Reused::Open => {}
         }
         labels.push(id);
+    }
+    // The memberships this batch may make, checked again once it's written.
+    let mut fresh = Vec::new();
+    for key in &request.keys {
+        for label in &labels {
+            if store.member_seq(*label, key)?.is_none() {
+                fresh.push((*label, key.clone()));
+            }
+        }
     }
     let mut entries = Vec::with_capacity(request.keys.len());
     for (key, source) in request.keys.iter().zip(sources) {
@@ -854,6 +874,12 @@ async fn store_batch<G: GithubApi>(
         };
         entries.push((key.clone(), written));
     }
+    let mut joined = Vec::with_capacity(fresh.len());
+    for (label, key) in fresh {
+        if store.member_seq(label, &key)?.is_some() {
+            joined.push((label, key));
+        }
+    }
     let mut closed = Vec::new();
     for label in &labels {
         if store.close_if_settled(*label, &me)? {
@@ -864,6 +890,8 @@ async fn store_batch<G: GithubApi>(
         labels,
         reopened,
         closed,
+        created,
+        joined,
         entries,
     }))
 }
@@ -967,6 +995,8 @@ pub(crate) fn queue_batch(
         labels,
         reopened,
         closed,
+        created,
+        joined,
         entries,
     } = batch;
     // Each decided from what was stored, so the cap split is what the
@@ -1012,6 +1042,8 @@ pub(crate) fn queue_batch(
         outcomes,
         closed,
         reopened,
+        created,
+        joined,
     })
 }
 
@@ -2370,7 +2402,14 @@ pub(crate) mod tests {
         );
         // The same label, opened again, with both PRs in it.
         assert_eq!(second.labels, first.labels);
-        assert_eq!(second.reopened, first.labels);
+        assert_eq!(
+            second.reopened,
+            [(first.labels[0], sanic_store::ClosedWhy::Done)]
+        );
+        assert_eq!(first.created, first.labels);
+        assert!(second.created.is_empty());
+        // Only the new PR joined: the merged one was in it already.
+        assert_eq!(second.joined, [(first.labels[0], fresh.clone())]);
         assert!(second.closed.is_empty());
         let store = rig.view();
         let open = store.labels(false).unwrap();

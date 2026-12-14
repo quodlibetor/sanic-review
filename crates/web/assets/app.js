@@ -869,6 +869,15 @@
         else return;
         break;
       }
+      case "+": {
+        // The selected row's "+ group" box.
+        if (page !== "index") return;
+        const row = currentRow();
+        const box = row && row.querySelector(ROW_BOX);
+        if (box) box.focus();
+        else say("+ adds the selected review you owe to a group");
+        break;
+      }
       case "f": {
         // On the index, the filter's text box.
         if (page === "index") {
@@ -1434,9 +1443,48 @@
 
   // The label suggestions. Focusing the box lists the open labels; typing
   // filters them. Enter on a highlighted one, or a click, makes it a chip;
-  // Tab copies it into the box to edit; Esc closes the list.
+  // Tab copies it into the box to edit; Esc closes the list. An index row's
+  // "+ group" box is the same picker, where picking or Enter adds the PR
+  // to the group at once.
+  const ROW_BOX = "form.gadd input[name=name]";
   function isLabelBox(el) {
-    return Boolean(el && el.matches && el.matches(INTAKE + " #intake-label"));
+    return Boolean(el && el.matches && el.matches(INTAKE + " #intake-label, " + ROW_BOX));
+  }
+
+  function isRowBox(input) {
+    return input.matches(ROW_BOX);
+  }
+
+  // The names a box offers, and whether one is taken already: a chip of the
+  // card, or a group the row is in.
+  function pickerNames(input) {
+    const list = isRowBox(input)
+      ? document.querySelectorAll("#open-groups option")
+      : input.closest(INTAKE).querySelectorAll("#open-labels option");
+    return Array.from(list, function (o) {
+      return o.value;
+    });
+  }
+
+  // The script's list replaces the browser's, as on the paste card.
+  function setupRowBoxes(root) {
+    root.querySelectorAll(ROW_BOX).forEach(function (input) {
+      input.removeAttribute("list");
+      input.setAttribute("role", "combobox");
+      input.setAttribute("aria-autocomplete", "list");
+      input.setAttribute("aria-haspopup", "listbox");
+      input.setAttribute("aria-expanded", "false");
+      input.setAttribute("aria-controls", "open-menu");
+    });
+  }
+
+  function pickerHas(input, name) {
+    if (!isRowBox(input)) return hasChip(input.closest(INTAKE), name);
+    const row = input.closest("[data-row]");
+    const key = name.trim().toLowerCase();
+    return Array.from(row ? row.querySelectorAll(".gchip > a") : []).some(function (a) {
+      return a.textContent.trim().toLowerCase() === key;
+    });
   }
 
   function closeMenu() {
@@ -1452,13 +1500,9 @@
 
   function renderMenu() {
     const input = combo.input;
-    const card = input.closest(INTAKE);
     const needle = combo.typed ? input.value.trim().toLowerCase() : "";
-    const names = Array.from(card.querySelectorAll("#open-labels option"), function (o) {
-      return o.value;
-    });
-    combo.items = names.filter(function (name) {
-      return !hasChip(card, name) && name.toLowerCase().includes(needle);
+    combo.items = pickerNames(input).filter(function (name) {
+      return !pickerHas(input, name) && name.toLowerCase().includes(needle);
     });
     if (combo.index >= combo.items.length) combo.index = combo.items.length - 1;
     if (combo.items.length === 0) {
@@ -1470,7 +1514,7 @@
       combo.menu.className = "pb-menu";
       combo.menu.id = "open-menu";
       combo.menu.setAttribute("role", "listbox");
-      card.querySelector(".pb-labels").append(combo.menu);
+      (isRowBox(input) ? input.form : input.closest(INTAKE).querySelector(".pb-labels")).append(combo.menu);
     }
     combo.menu.replaceChildren.apply(
       combo.menu,
@@ -1507,6 +1551,13 @@
   }
 
   function applyLabel(input, name) {
+    if (isRowBox(input)) {
+      // Adds the PR to it now; the index comes back saying so, with Undo.
+      input.value = name.trim();
+      closeMenu();
+      input.form.requestSubmit();
+      return;
+    }
     addChip(input.closest(INTAKE), name);
     input.value = "";
     combo.typed = false;
@@ -1587,11 +1638,17 @@
           else if (input.value.trim()) applyLabel(input, input.value);
           break;
         case "Escape":
-          // The first closes the list; a second reaches the card's.
+          // The first closes the list; a second reaches the card's, or
+          // leaves a row's box.
           if (combo.menu) {
             e.preventDefault();
             e.stopPropagation();
             closeMenu();
+          } else if (isRowBox(input)) {
+            e.preventDefault();
+            e.stopPropagation();
+            input.value = "";
+            input.blur();
           }
           break;
       }
@@ -1599,9 +1656,13 @@
     true
   );
   setupIntake(document);
+  setupRowBoxes(document);
+  document.body.addEventListener("htmx:afterSwap", function () {
+    setupRowBoxes(document);
+  });
 
   // What in a row is its own target, so a click there isn't the row's.
-  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .a";
+  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .a, .gl";
   // Clicking a row, not one of its own targets, selects it; on the index it
   // also opens the PR, as its title does, and a middle click or one with
   // Ctrl, Cmd or Shift opens it in a new tab. Dragging to select text opens
@@ -1851,7 +1912,13 @@
         e.detail.shouldSwap = false;
       }
     }
-    if (page === "index" && e.detail.target && e.detail.target.id === "panes") {
+    // And the index's rows while a row's "+ group" box is in use: open, or
+    // typed in. The next tick comes back to them.
+    const panes = page === "index" && e.detail.target && e.detail.target.id === "panes";
+    if (panes && active && active.matches && active.matches(ROW_BOX) && e.detail.target.contains(active)) {
+      e.detail.shouldSwap = false;
+    }
+    if (panes && e.detail.shouldSwap) {
       before = lists().map(function (list) {
         return rows(list).map(idOf);
       });

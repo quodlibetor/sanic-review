@@ -5,7 +5,7 @@
 use std::{fmt, time::Duration};
 
 use sanic_core::{pr::PrKey, stack::StackPlace};
-use sanic_store::LabelId;
+use sanic_store::{ClosedWhy, LabelId};
 
 /// The most PRs one preview or intake takes. Past it the call is refused,
 /// not cut short.
@@ -171,8 +171,14 @@ pub struct Intaken {
     pub over_cap: u32,
     /// The labels the batch left closed, because every member was settled.
     pub closed: Vec<LabelId>,
-    /// The closed labels that adding the batch opened again.
-    pub reopened: Vec<LabelId>,
+    /// The closed labels that adding the batch opened again, with why each
+    /// had closed.
+    pub reopened: Vec<(LabelId, ClosedWhy)>,
+    /// The labels the batch created.
+    pub created: Vec<LabelId>,
+    /// The memberships the batch made: each label with a PR that wasn't in
+    /// it before, in paste order.
+    pub joined: Vec<(LabelId, PrKey)>,
 }
 
 /// Why an intake wasn't attempted.

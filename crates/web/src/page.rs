@@ -147,6 +147,10 @@ const SELECTED: Group = Group {
         ("c", "chat with the agent that reviewed it"),
         ("v", "who reviewed it; Esc closes"),
         ("d", "its review run and drafts; Esc closes"),
+        (
+            "+",
+            "a review you owe: add it, and its stack, to a group; Enter adds, Esc leaves",
+        ),
     ],
 };
 

@@ -160,7 +160,7 @@ pub async fn preview(
     Ok(page_of(&app, &content))
 }
 
-fn seconds(wait: Duration) -> String {
+pub(crate) fn seconds(wait: Duration) -> String {
     format!("{} s", wait.as_secs().max(1))
 }
 
@@ -536,6 +536,11 @@ pub async fn intake(State(app): State<Shared>, body: Bytes) -> Result<Markup, Er
 /// labels asked for, in the order `done.labels` has them.
 #[must_use]
 pub fn landing_notice(done: &Intaken, names: &[String]) -> Vec<String> {
+    notice_lines(done, names, &plural(done.added, "PR", "PRs"))
+}
+
+/// [`landing_notice`], saying `what` was added in place of how many PRs.
+pub(crate) fn notice_lines(done: &Intaken, names: &[String], what: &str) -> Vec<String> {
     let manual = count_held(done, Held::Manual);
     let claude = count_held(done, Held::Claude);
     let mut held = Vec::new();
@@ -559,8 +564,7 @@ pub fn landing_notice(done: &Intaken, names: &[String]) -> Vec<String> {
         format!(" ({})", held.join(", "))
     };
     let first = format!(
-        "Added {} to {to} and queued {}{held_note}.",
-        plural(done.added, "PR", "PRs"),
+        "Added {what} to {to} and queued {}{held_note}.",
         plural(done.queued, "review", "reviews")
     );
     let mut lines = vec![first];
@@ -583,7 +587,7 @@ pub fn landing_notice(done: &Intaken, names: &[String]) -> Vec<String> {
             name_of(*id)
         ));
     }
-    for id in &done.reopened {
+    for (id, _) in &done.reopened {
         lines.push(format!("Reopened {}", name_of(*id)));
     }
     lines

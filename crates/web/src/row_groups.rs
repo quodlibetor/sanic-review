@@ -1,0 +1,431 @@
+//! Groups from the index's rows: each row's open groups as chips, whose ×
+//! takes the PR out of one, and "+ group", which adds the PR, and the rest
+//! of its GitHub stack the store tracks, to a group by name. Adding goes
+//! through [`Control::intake`](crate::Control::intake), as a pasted batch
+//! does, so the group cap, auto-close and reopening, and review queueing
+//! under the manual reviews and `.claude` holds are decided in one place.
+//! Neither asks first; the index says what it did, with an Undo.
+
+use std::{collections::HashMap, sync::atomic::Ordering};
+
+use axum::{
+    Form, Router,
+    extract::{Path, State},
+    response::Redirect,
+    routing::post,
+};
+use color_eyre::eyre::eyre;
+use maud::{Markup, html};
+use sanic_core::{
+    label::{LabelName, MAX_NAME_CHARS},
+    pr::PrKey,
+};
+use sanic_store::{LabelId, LabelWas, UndoneAdd};
+use serde::Deserialize;
+use tracing::info;
+
+use crate::{
+    App, Error, Intake, Intaken, MAX_INTAKE_PRS, PrPath, Shared,
+    filter::IndexQuery,
+    labels,
+    page::csrf_field,
+    paste::{notice_lines, seconds},
+    pr_href,
+};
+
+/// The most notes kept for their Undo; past it the oldest are forgotten.
+const MOST_NOTES: usize = 200;
+
+/// The id of the list of open group names the "+ group" boxes complete from.
+const NAMES_LIST: &str = "open-groups";
+
+pub(crate) fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/pr/{owner}/{name}/{number}/groups", post(add))
+        .route(
+            "/pr/{owner}/{name}/{number}/groups/{id}/remove",
+            post(remove),
+        )
+        .route("/groups/undo/{note}", post(undo))
+}
+
+/// What a row's group add or remove did, as the index says it.
+pub(crate) struct RowNote {
+    lines: Vec<String>,
+    /// Taken by the Undo, so it undoes once.
+    undo: Option<Undo>,
+}
+
+/// Exactly what an add or remove changed, so its Undo reverts that and no
+/// more.
+enum Undo {
+    Added {
+        label: LabelId,
+        /// The memberships the add made, stack siblings included.
+        keys: Vec<PrKey>,
+        was: LabelWas,
+        /// Whether the add closed the label, every member being settled.
+        closed: bool,
+    },
+    Removed {
+        label: LabelId,
+        key: PrKey,
+        /// Its place in the label's paste order.
+        seq: i64,
+        /// Whether the removal closed the label.
+        closed: bool,
+    },
+}
+
+/// The open groups each row is in, and every open group's name.
+pub(crate) struct RowGroups {
+    by_pr: HashMap<PrKey, Vec<(LabelId, String)>>,
+    names: Vec<String>,
+}
+
+impl RowGroups {
+    pub(crate) fn load(app: &App) -> color_eyre::Result<Self> {
+        let store = app.store();
+        let by_pr = store.open_memberships()?;
+        let names = store
+            .labels(false)?
+            .into_iter()
+            .map(|label| label.name)
+            .collect();
+        Ok(Self { by_pr, names })
+    }
+
+    /// `key`'s chips, for a row of reviews you owe: each linking to its group with a × that takes the PR
+    /// out of it and comes back to the index at `back`.
+    pub(crate) fn chips(&self, app: &App, key: &PrKey, back: &str) -> Markup {
+        let Some(groups) = self.by_pr.get(key).filter(|g| !g.is_empty()) else {
+            return html! {};
+        };
+        html! {
+            span.gl {
+                @for (id, name) in groups {
+                    span.gchip {
+                        a href=(labels::href(*id)) title=(name) { (name) }
+                        form method="post" action={ (pr_href(key)) "/groups/" (id) "/remove" } data-in-place {
+                            (csrf_field(app))
+                            input type="hidden" name="back" value=(back);
+                            @let what = format!("Remove from {name}");
+                            button.pb-x type="submit" aria-label=(what) title=(what) { "×" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The datalist the "+ group" boxes complete from without the script,
+    /// and the script's picker lists.
+    pub(crate) fn names(&self) -> Markup {
+        html! {
+            datalist #(NAMES_LIST) {
+                @for name in &self.names { option value=(name) {} }
+            }
+        }
+    }
+}
+
+/// A row's "+ group": a box for a group's name that adds the PR to it when
+/// sent, coming back to the index at `back`. Without the script it's a
+/// plain form with the browser's completion; with it, the picker.
+pub(crate) fn add_form(app: &App, key: &PrKey, back: &str) -> Markup {
+    html! {
+        form.gadd method="post" action={ (pr_href(key)) "/groups" } data-in-place {
+            (csrf_field(app))
+            input type="hidden" name="back" value=(back);
+            input type="text" name="name" list=(NAMES_LIST) placeholder="+ group"
+                aria-label="Add to a group: its name, new or open" autocomplete="off"
+                maxlength=(MAX_NAME_CHARS) required;
+            button.linkbtn.gadd-go type="submit" { "add" }
+        }
+    }
+}
+
+/// The note above the index for what a row's add, remove or Undo just
+/// did, from the `did` its redirect named, with its Undo if it has one
+/// left. A number nothing just did shows nothing.
+pub(crate) fn note(app: &App, raw: Option<&str>, back: &str) -> Markup {
+    let Some(id) = did(raw) else {
+        return html! {};
+    };
+    let Some((lines, undo)) = app
+        .row_notes()
+        .get(&id)
+        .map(|note| (note.lines.clone(), note.undo.is_some()))
+    else {
+        return html! {};
+    };
+    html! {
+        div.note.lb-note.gnote role="status" {
+            @for (i, line) in lines.iter().enumerate() {
+                @if i > 0 { " · " }
+                (line)
+            }
+            @if undo {
+                " "
+                form method="post" action={ "/groups/undo/" (id) } data-in-place {
+                    (csrf_field(app))
+                    input type="hidden" name="back" value=(back);
+                    button.btn type="submit" { "Undo" }
+                }
+            }
+        }
+    }
+}
+
+/// The note number in the index's query, if it names one.
+fn did(raw: Option<&str>) -> Option<u64> {
+    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(raw?).ok()?;
+    pairs
+        .into_iter()
+        .find(|(key, _)| key == "did")
+        .and_then(|(_, value)| value.trim().parse().ok())
+}
+
+/// Keeps `note` for the index to show, and returns the index's URL at
+/// `back` (or unfiltered) that shows it.
+fn landing(app: &App, back: Option<&str>, note: RowNote) -> Redirect {
+    let id = app.next_note.fetch_add(1, Ordering::Relaxed);
+    let mut notes = app.row_notes();
+    // Bounded: a long session of adds forgets the oldest Undo.
+    if notes.len() >= MOST_NOTES {
+        notes.clear();
+    }
+    notes.insert(id, note);
+    drop(notes);
+    let href = IndexQuery::from_href(back).href();
+    let sep = if href.contains('?') { '&' } else { '?' };
+    Redirect::to(&format!("{href}{sep}did={id}"))
+}
+
+/// The name `label` has now, for words about it.
+fn label_name(app: &App, label: LabelId) -> Result<Option<String>, Error> {
+    Ok(app
+        .store()
+        .label(label)
+        .map_err(Error::internal)?
+        .map(|label| label.name))
+}
+
+/// `keys`, as words: `org/repo#1, org/repo#2`.
+fn listed(keys: &[PrKey]) -> String {
+    keys.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AddForm {
+    name: String,
+    back: Option<String>,
+}
+
+/// `POST /pr/<owner>/<name>/<number>/groups`: adds the PR, and the other
+/// open members of its GitHub stack the store tracks, to the group named
+/// `name`, through intake. Only someone else's PR the store tracks: the
+/// index lists nothing else, and a made-up key isn't fetched. Your own PR
+/// is refused with a note, and your own PRs in its stack are left out:
+/// these groups are for reviews you owe.
+pub async fn add(
+    State(app): State<Shared>,
+    Path(path): Path<PrPath>,
+    Form(form): Form<AddForm>,
+) -> Result<Redirect, Error> {
+    let key = path.key()?;
+    let name = LabelName::parse(&form.name).map_err(|why| Error::BadRequest(why.to_string()))?;
+    let siblings = {
+        let store = app.store();
+        let Some(pr) = store.pr_summary(&key).map_err(Error::pr(&key))? else {
+            return Err(Error::NotFound(format!("{} isn't tracked", key.url())));
+        };
+        if pr.author.eq_ignore_ascii_case(&app.me) {
+            drop(store);
+            info!(url = %key.url(), "not added to a group from the index: it's yours");
+            let note = RowNote {
+                lines: vec![format!(
+                    "{key} is your own PR: groups on the index are for PRs you review, so it wasn't added."
+                )],
+                undo: None,
+            };
+            return Ok(landing(&app, form.back.as_deref(), note));
+        }
+        store
+            .stack_siblings(&key, &app.me)
+            .map_err(Error::pr(&key))?
+    };
+    let mut keys = vec![key.clone()];
+    keys.extend(siblings.into_iter().take(MAX_INTAKE_PRS - 1));
+    info!(
+        url = %key.url(),
+        stack = keys.len() - 1,
+        "adding to a group from the index"
+    );
+    let done = match app.control.intake(keys, vec![name.clone()], None).await? {
+        Intake::Done(done) => done,
+        Intake::RateLimited(wait) => {
+            return Err(Error::Refused(format!(
+                "GitHub rate limit; nothing was added; try again in {}",
+                seconds(wait)
+            )));
+        }
+        Intake::Refused(why) => return Err(Error::Refused(why.to_string())),
+    };
+    let label = *done
+        .labels
+        .first()
+        .ok_or_else(|| Error::internal(eyre!("intake answered with no label")))?;
+    let shown = label_name(&app, label)?.unwrap_or_else(|| name.to_string());
+    let note = added_note(&done, label, &key, &shown);
+    Ok(landing(&app, form.back.as_deref(), note))
+}
+
+/// What adding `key` to `label` did, and its Undo if it changed anything.
+fn added_note(done: &Intaken, label: LabelId, key: &PrKey, name: &str) -> RowNote {
+    let joined: Vec<PrKey> = done
+        .joined
+        .iter()
+        .filter(|(l, _)| *l == label)
+        .map(|(_, k)| k.clone())
+        .collect();
+    let was = if done.created.contains(&label) {
+        LabelWas::New
+    } else if let Some((_, why)) = done.reopened.iter().find(|(l, _)| *l == label) {
+        LabelWas::Closed(*why)
+    } else {
+        LabelWas::Open
+    };
+    let closed = done.closed.contains(&label);
+    if joined.is_empty() && was == LabelWas::Open && !closed {
+        return RowNote {
+            lines: vec![format!("{key} is already in {name}.")],
+            undo: None,
+        };
+    }
+    let stack: Vec<PrKey> = joined.iter().filter(|k| *k != key).cloned().collect();
+    let what = match (joined.contains(key), stack.is_empty()) {
+        (true, true) => key.to_string(),
+        (true, false) => format!("{key} and its stack ({})", listed(&stack)),
+        (false, false) => format!("the rest of {key}'s stack ({})", listed(&stack)),
+        (false, true) => "nothing new".to_owned(),
+    };
+    RowNote {
+        lines: notice_lines(done, &[name.to_owned()], &what),
+        undo: Some(Undo::Added {
+            label,
+            keys: joined,
+            was,
+            closed,
+        }),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RowGroupPath {
+    owner: String,
+    name: String,
+    number: u32,
+    id: LabelId,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BackForm {
+    back: Option<String>,
+}
+
+/// `POST /pr/<owner>/<name>/<number>/groups/<id>/remove`: takes the PR,
+/// and only it, out of the group, as the group page's Remove from group
+/// does.
+pub async fn remove(
+    State(app): State<Shared>,
+    Path(path): Path<RowGroupPath>,
+    Form(form): Form<BackForm>,
+) -> Result<Redirect, Error> {
+    let key = PrPath {
+        owner: path.owner,
+        name: path.name,
+        number: path.number,
+    }
+    .key()?;
+    let label = path.id;
+    let (seq, closed) = labels::take_out(&app, label, &key)?;
+    let name = label_name(&app, label)?.unwrap_or_else(|| "the group".into());
+    let mut line = format!("Removed {key} from {name}.");
+    if closed {
+        line.push_str(" That closed it: every PR left in it is settled.");
+    }
+    let note = RowNote {
+        lines: vec![line],
+        undo: Some(Undo::Removed {
+            label,
+            key,
+            seq,
+            closed,
+        }),
+    };
+    Ok(landing(&app, form.back.as_deref(), note))
+}
+
+/// `POST /groups/undo/<note>`: reverts what that note's add or remove did,
+/// once. A note with no Undo left, or one nothing just did, is refused.
+pub async fn undo(
+    State(app): State<Shared>,
+    Path(id): Path<u64>,
+    Form(form): Form<BackForm>,
+) -> Result<Redirect, Error> {
+    let undo = app
+        .row_notes()
+        .get_mut(&id)
+        .and_then(|note| note.undo.take())
+        .ok_or_else(|| Error::Refused("there's nothing to undo".into()))?;
+    let line = match undo {
+        Undo::Added {
+            label,
+            keys,
+            was,
+            closed,
+        } => {
+            let name = label_name(&app, label)?.unwrap_or_else(|| "the group".into());
+            let undone = app
+                .store()
+                .undo_add(label, &keys, was, closed, &app.me)
+                .map_err(Error::internal)?
+                .ok_or_else(|| Error::NotFound(format!("group {label} is gone")))?;
+            for key in &keys {
+                info!(url = %key.url(), group = label, "taken out of a group by an Undo");
+            }
+            let mut line = if keys.is_empty() {
+                String::new()
+            } else {
+                format!("Took {} back out of {name}.", listed(&keys))
+            };
+            let more = match undone {
+                UndoneAdd::Members => "",
+                UndoneAdd::Deleted => " Deleted the group, which that add created.",
+                UndoneAdd::Closed => " Closed it again.",
+                UndoneAdd::Reopened => " Opened it again.",
+            };
+            line.push_str(more);
+            line.trim().to_owned()
+        }
+        Undo::Removed {
+            label,
+            key,
+            seq,
+            closed,
+        } => {
+            labels::put_back(&app, label, &key, seq, closed)?;
+            let name = label_name(&app, label)?.unwrap_or_else(|| "the group".into());
+            format!("Put {key} back in {name}.")
+        }
+    };
+    let note = RowNote {
+        lines: vec![line],
+        undo: None,
+    };
+    Ok(landing(&app, form.back.as_deref(), note))
+}

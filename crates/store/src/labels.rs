@@ -111,6 +111,41 @@ pub enum ClosedWhy {
     You,
 }
 
+impl ClosedWhy {
+    /// As the `closed_why` column holds it.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::You => "you",
+        }
+    }
+}
+
+/// What a label was before PRs were added to it, so the Undo of that add
+/// can put it back: see [`Store::undo_add`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelWas {
+    /// The add created it.
+    New,
+    Open,
+    /// The add opened it again; it had closed for this reason.
+    Closed(ClosedWhy),
+}
+
+/// What [`Store::undo_add`] did to the label itself, beyond taking its
+/// new members out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoneAdd {
+    /// Nothing more.
+    Members,
+    /// The add created it, and nothing else is in it now: it's deleted.
+    Deleted,
+    /// The add opened it again: it's closed as it was.
+    Closed,
+    /// The add closed it, every member being settled: it's open again.
+    Reopened,
+}
+
 /// A label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label {
@@ -456,6 +491,135 @@ impl Store {
                 label_row,
             )
             .optional()?)
+    }
+
+    /// The label named `name`, ignoring case, if there is one.
+    pub fn label_named(&self, name: &LabelName) -> Result<Option<Label>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {LABEL_COLUMNS} FROM labels b WHERE b.name_key = ?1"),
+                [name.key()],
+                label_row,
+            )
+            .optional()?)
+    }
+
+    /// The open labels each PR is in, by name ignoring case, for the
+    /// index's rows.
+    pub fn open_memberships(&self) -> Result<HashMap<PrKey, Vec<(LabelId, String)>>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.repo, m.number, b.id, b.name
+             FROM pr_labels m JOIN labels b ON b.id = m.label_id
+             WHERE b.closed_at IS NULL
+             ORDER BY b.name_key, b.id",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, LabelId>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out: HashMap<PrKey, Vec<(LabelId, String)>> = HashMap::new();
+        for (repo, number, id, name) in rows {
+            out.entry(key(&repo, number)?).or_default().push((id, name));
+        }
+        Ok(out)
+    }
+
+    /// The other tracked PRs in `key`'s GitHub stack, as last polled,
+    /// bottom first: those not found merged, closed or gone, not archived,
+    /// and not by `me`. Empty when it's in no stack.
+    pub fn stack_siblings(&self, key: &PrKey, me: &str) -> Result<Vec<PrKey>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT s.number FROM prs p
+             JOIN prs s ON s.repo = p.repo AND s.stack_number = p.stack_number
+                        AND s.number != p.number
+             WHERE p.repo = ?1 AND p.number = ?2 AND p.stack_number IS NOT NULL
+                   AND s.closed_as IS NULL AND NOT s.archived
+                   AND lower(s.author) != lower(?3)
+             ORDER BY s.stack_position, s.number",
+        )?;
+        let numbers = stmt
+            .query_map(params![key.repo.to_string(), key.number, me], |row| {
+                row.get::<_, u32>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(numbers
+            .into_iter()
+            .map(|number| PrKey {
+                repo: key.repo.clone(),
+                number,
+            })
+            .collect())
+    }
+
+    /// The Undo of adding `keys` to `label`: takes them out again, ending
+    /// the label pins no other open label holds, and puts the label back as
+    /// it `was`. A label the add created is deleted unless something else
+    /// is in it now; one the add opened again closes as it had; and one the
+    /// add closed (`closed_by_add`, every member being settled) opens again,
+    /// pinning its members under [`MAX_LABEL_PINNED`], if it's still closed
+    /// for that. Taking members out never closes it, as removing one does:
+    /// it was open with them before the add. `None` if the label is gone.
+    pub fn undo_add(
+        &mut self,
+        label: LabelId,
+        keys: &[PrKey],
+        was: LabelWas,
+        closed_by_add: bool,
+        me: &str,
+    ) -> Result<Option<UndoneAdd>> {
+        let tx = self.conn.transaction()?;
+        let found: Option<(bool, Option<String>)> = tx
+            .query_row(
+                "SELECT closed_at IS NULL, closed_why FROM labels WHERE id = ?1",
+                [label],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((open, why)) = found else {
+            return Ok(None);
+        };
+        for key in keys {
+            tx.execute(
+                "DELETE FROM pr_labels WHERE label_id = ?1 AND repo = ?2 AND number = ?3",
+                params![label, key.repo.to_string(), key.number],
+            )?;
+            unpin_unheld(&tx, key)?;
+        }
+        let undone = match was {
+            LabelWas::New => {
+                if members_of(&tx, label)?.is_empty() {
+                    tx.execute("DELETE FROM labels WHERE id = ?1", [label])?;
+                    UndoneAdd::Deleted
+                } else {
+                    UndoneAdd::Members
+                }
+            }
+            LabelWas::Closed(had) => {
+                if open {
+                    close(&tx, label, had.as_str())?;
+                } else {
+                    tx.execute(
+                        "UPDATE labels SET closed_why = ?2 WHERE id = ?1",
+                        params![label, had.as_str()],
+                    )?;
+                }
+                UndoneAdd::Closed
+            }
+            LabelWas::Open if closed_by_add && !open && why.as_deref() == Some("done") => {
+                reopen(&tx, label, me)?;
+                UndoneAdd::Reopened
+            }
+            LabelWas::Open => UndoneAdd::Members,
+        };
+        tx.commit().wrap_err("undoing an add to a label")?;
+        Ok(Some(undone))
     }
 
     /// The open labels, most recently created first, or with `closed` the
@@ -2276,6 +2440,165 @@ mod tests {
         store.close_label(group).unwrap();
         assert_eq!(store.supersede_stale_reviews(ME, None).unwrap().len(), 2);
         assert_eq!(store.label_close_drops(group, ME).unwrap(), 0);
+    }
+
+    /// `snap` in GitHub's stack `stack` at `position`.
+    fn stacked(number: u32, stack: u32, position: u32) -> PrSnapshot {
+        PrSnapshot {
+            stack: Some(sanic_core::stack::GitHubStack {
+                place: StackPlace {
+                    number: stack,
+                    position,
+                    size: 4,
+                },
+                members: vec![],
+            }),
+            ..snap(number, "alice")
+        }
+    }
+
+    #[test]
+    fn stack_siblings_are_others_open_unarchived_tracked_members_bottom_first() {
+        let mut store = Store::open_in_memory().unwrap();
+        for (number, position) in [(13, 3), (11, 1), (12, 2), (14, 4)] {
+            store
+                .record(&stacked(number, 7, position), ME, "default", &[])
+                .unwrap();
+        }
+        // Yours, in the same stack.
+        let mine = PrSnapshot {
+            author: "ME".into(),
+            ..stacked(15, 7, 5)
+        };
+        store.record(&mine, ME, "default", &[]).unwrap();
+        // Another stack, and a PR in none.
+        store
+            .record(&stacked(20, 8, 1), ME, "default", &[])
+            .unwrap();
+        store
+            .record(&snap(30, "alice"), ME, "default", &[])
+            .unwrap();
+        store.mark_closed(&key(14), ClosedAs::Merged, ME).unwrap();
+        store.set_archived(&key(13), true, ME).unwrap();
+
+        let numbers = |of| -> Vec<u32> {
+            store
+                .stack_siblings(&key(of), ME)
+                .unwrap()
+                .iter()
+                .map(|k| k.number)
+                .collect()
+        };
+        assert_eq!(numbers(12), [11]);
+        assert_eq!(numbers(11), [12]);
+        assert!(numbers(20).is_empty());
+        assert!(numbers(30).is_empty());
+        assert!(numbers(99).is_empty());
+    }
+
+    #[test]
+    fn open_memberships_list_each_prs_open_labels_by_name() {
+        let mut store = Store::open_in_memory().unwrap();
+        let zeta = open(&mut store, "zeta");
+        let alpha = open(&mut store, "Alpha");
+        let shut = open(&mut store, "shut");
+        add(&mut store, &snap(1, "alice"), &[zeta, alpha, shut]);
+        add(&mut store, &snap(2, "alice"), &[zeta]);
+        store.close_label(shut).unwrap();
+        let groups = store.open_memberships().unwrap();
+        assert_eq!(
+            groups[&key(1)],
+            [(alpha, "Alpha".to_owned()), (zeta, "zeta".to_owned())]
+        );
+        assert_eq!(groups[&key(2)], [(zeta, "zeta".to_owned())]);
+        assert_eq!(
+            store.label_named(&name("ALPHA")).unwrap().map(|l| l.id),
+            Some(alpha)
+        );
+        assert!(store.label_named(&name("beta")).unwrap().is_none());
+    }
+
+    #[test]
+    fn undo_add_takes_out_only_what_was_added_and_puts_the_label_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        // Created by the add: deleted again.
+        let made = open(&mut store, "made");
+        add(&mut store, &snap(1, "alice"), &[made]);
+        assert_eq!(
+            store
+                .undo_add(made, &[key(1)], LabelWas::New, false, ME)
+                .unwrap(),
+            Some(UndoneAdd::Deleted)
+        );
+        assert!(store.label(made).unwrap().is_none());
+        assert!(!label_pinned(&store, 1));
+        // Unless something else joined it since.
+        let shared = open(&mut store, "shared");
+        add(&mut store, &snap(2, "alice"), &[shared]);
+        add(&mut store, &snap(3, "alice"), &[shared]);
+        assert_eq!(
+            store
+                .undo_add(shared, &[key(2)], LabelWas::New, false, ME)
+                .unwrap(),
+            Some(UndoneAdd::Members)
+        );
+        assert!(store.member_seq(shared, &key(3)).unwrap().is_some());
+        assert!(store.member_seq(shared, &key(2)).unwrap().is_none());
+
+        // An open label keeps its other members, and stays open though
+        // only settled ones are left: it was open with them before.
+        let group = open(&mut store, "group");
+        add(&mut store, &snap(4, "me"), &[group]);
+        add(&mut store, &snap(5, "alice"), &[group]);
+        assert_eq!(
+            store
+                .undo_add(group, &[key(5)], LabelWas::Open, false, ME)
+                .unwrap(),
+            Some(UndoneAdd::Members)
+        );
+        assert!(store.label(group).unwrap().unwrap().is_open());
+
+        // One the add reopened closes again, for the reason it had.
+        let old = open(&mut store, "old");
+        store.close_label(old).unwrap();
+        store.create_or_reuse_label(&name("old"), None, ME).unwrap();
+        add(&mut store, &snap(6, "alice"), &[old]);
+        assert_eq!(
+            store
+                .undo_add(old, &[key(6)], LabelWas::Closed(ClosedWhy::You), false, ME)
+                .unwrap(),
+            Some(UndoneAdd::Closed)
+        );
+        let old_now = store.label(old).unwrap().unwrap();
+        assert_eq!(
+            (old_now.is_open(), old_now.closed_why),
+            (false, Some(ClosedWhy::You))
+        );
+        assert!(!label_pinned(&store, 6));
+
+        // One the add closed, every member being settled, opens again.
+        let settled = open(&mut store, "settled");
+        add(&mut store, &snap(7, "alice"), &[settled]);
+        add(&mut store, &snap(8, "me"), &[settled]);
+        // Merging the last that wasn't settled closes it, as an add of a
+        // settled PR can.
+        store.mark_closed(&key(7), ClosedAs::Merged, ME).unwrap();
+        assert!(!store.label(settled).unwrap().unwrap().is_open());
+        assert_eq!(
+            store
+                .undo_add(settled, &[key(8)], LabelWas::Open, true, ME)
+                .unwrap(),
+            Some(UndoneAdd::Reopened)
+        );
+        assert!(store.label(settled).unwrap().unwrap().is_open());
+
+        // Gone: nothing to undo.
+        assert_eq!(
+            store
+                .undo_add(999, &[key(1)], LabelWas::Open, false, ME)
+                .unwrap(),
+            None
+        );
     }
 
     #[test]

@@ -1,0 +1,311 @@
+//! Groups from the index's rows: chips with ×, "+ group", and the Undo in
+//! the note each leaves.
+
+use sanic_core::stack::{GitHubStack, StackPlace};
+
+use super::*;
+
+/// `number` in org/repo, someone else's and asking for you, at `position`
+/// of GitHub's stack 4.
+fn in_stack(number: u32, position: u32) -> PrSnapshot {
+    PrSnapshot {
+        stack: Some(GitHubStack {
+            place: StackPlace {
+                number: 4,
+                position,
+                size: 3,
+            },
+            members: vec![],
+        }),
+        ..snapshot(number, "alice", &format!("Sanic speed, part {position}"))
+    }
+}
+
+impl Fixture {
+    /// A stack of 31, 32 and 33 the store tracks, 33 merged since, and
+    /// 34 on top, which is yours.
+    fn stack_of_three(&self) {
+        let mut store = self.store();
+        for (number, position) in [(31, 1), (32, 2), (33, 3)] {
+            store
+                .record(&in_stack(number, position), "me", "default", &[])
+                .unwrap();
+        }
+        let yours = PrSnapshot {
+            author: "me".into(),
+            ..in_stack(34, 4)
+        };
+        store.record(&yours, "me", "default", &[]).unwrap();
+        store
+            .mark_closed(&key(33), sanic_core::pr::ClosedAs::Merged, "me")
+            .unwrap();
+    }
+
+    /// What `serve`'s intake answers next: `keys` joined `label`, which it
+    /// created if `created`.
+    fn intake_joins(&self, label: i64, keys: &[PrKey], created: bool) {
+        let done = crate::Intaken {
+            labels: vec![label],
+            outcomes: keys
+                .iter()
+                .map(|k| {
+                    (
+                        k.clone(),
+                        crate::Outcome::WillQueue {
+                            held: Some(crate::Held::Manual),
+                        },
+                    )
+                })
+                .collect(),
+            added: u32::try_from(keys.len()).unwrap(),
+            queued: u32::try_from(keys.len()).unwrap(),
+            held: u32::try_from(keys.len()).unwrap(),
+            over_cap: 1,
+            closed: vec![],
+            reopened: vec![],
+            created: if created { vec![label] } else { vec![] },
+            joined: keys.iter().map(|k| (label, k.clone())).collect(),
+        };
+        *self.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(done));
+    }
+}
+
+/// The note above the index, if it has one.
+fn note_of(page: &str) -> Option<&str> {
+    let start = page.find(r#"class="note lb-note gnote""#)?;
+    let end = start + page[start..].find("</div>")?;
+    Some(&page[start..end])
+}
+
+#[tokio::test]
+async fn index_rows_show_their_open_groups_and_a_plus_group_box() {
+    let f = fixture(false).await;
+    let open = f.new_label("sanic-speed", None);
+    let shut = f.new_label("gotta-go-fast", None);
+    f.store().add_member(open, &key(7), "me").unwrap();
+    f.store().add_member(shut, &key(7), "me").unwrap();
+    f.store().close_label(shut).unwrap();
+
+    let page = f.get("/").await.body;
+    let row = &page[position(&page, r#"data-key="org/repo#7""#)..];
+    let row = &row[..row.find("data-row").unwrap_or(row.len())];
+    // A chip for the open group, linking to it, with a × that posts.
+    assert!(
+        row.contains(&format!(
+            r#"<a href="/labels/{open}" title="sanic-speed">sanic-speed</a>"#
+        )),
+        "{row}"
+    );
+    assert!(
+        row.contains(&format!(r#"action="/pr/org/repo/7/groups/{open}/remove""#)),
+        "{row}"
+    );
+    assert!(
+        row.contains(r#"aria-label="Remove from sanic-speed""#),
+        "{row}"
+    );
+    // None for the closed one.
+    assert!(!row.contains("gotta-go-fast"), "{row}");
+    // "+ group" adds to a group by name, from the open groups' list.
+    assert!(row.contains(r#"action="/pr/org/repo/7/groups""#), "{row}");
+    assert!(row.contains(r#"placeholder="+ group""#), "{row}");
+    assert!(
+        page.contains(r#"<datalist id="open-groups"><option value="sanic-speed">"#),
+        "{page}"
+    );
+    // Your own PRs' rows have neither: groups there will be a kind of
+    // their own.
+    assert!(!page.contains(r#"action="/pr/org/repo/9/groups"#), "{page}");
+}
+
+/// Adding goes through `serve`'s intake, with the PR's open, unarchived
+/// stack siblings the store tracks, so the group cap and the manual reviews
+/// and `.claude` holds decide its reviews there: nothing here starts one.
+#[tokio::test]
+async fn plus_group_adds_the_pr_and_its_stack_through_intake_with_an_undo() {
+    let f = fixture(false).await;
+    f.stack_of_three();
+    // As `serve` would have: it created the group and both PRs joined it.
+    let label = f.new_label("sanic-speed", None);
+    for n in [32, 31] {
+        f.store().add_member(label, &key(n), "me").unwrap();
+    }
+    f.intake_joins(label, &[key(32), key(31)], true);
+
+    let added = f
+        .post(
+            "/pr/org/repo/32/groups",
+            &[("name", " sanic-speed "), ("back", "/?q=sanic")],
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::SEE_OTHER, "{}", added.body);
+    let intakes = f.serve.intakes.lock().unwrap().clone();
+    assert_eq!(intakes.len(), 1);
+    let (keys, names, source) = &intakes[0];
+    assert_eq!(keys, &[key(32), key(31)]);
+    assert_eq!(names[0].as_str(), "sanic-speed");
+    assert_eq!(*source, None);
+    // Nothing is started or tracked by URL on this path.
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    assert!(f.serve.started_when_checked.lock().unwrap().is_empty());
+    assert!(f.serve.tracked.lock().unwrap().is_empty());
+
+    // Back to the index as it was filtered, saying what it did.
+    let target = location(&added).to_owned();
+    assert!(target.starts_with("/?q=sanic&did="), "{target}");
+    let page = f.get(&target).await.body;
+    let note = note_of(&page).unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        note.contains(
+            "Added org/repo#32 and its stack (org/repo#31) to sanic-speed and queued 2 reviews (2 held: manual reviews)."
+        ),
+        "{note}"
+    );
+    assert!(note.contains("1 not polled: over the "), "{note}");
+    let undo_action = format!(
+        r#"action="/groups/undo/{}""#,
+        &target[target.find("did=").unwrap() + 4..]
+    );
+    assert!(note.contains(&undo_action), "{note}");
+
+    // Undo takes out what the add made, and the group it created.
+    let undo_uri = undo_action
+        .trim_start_matches(r#"action=""#)
+        .trim_end_matches('"')
+        .to_owned();
+    let undone = f.post(&undo_uri, &[("back", "/")]).await;
+    assert_eq!(undone.status, StatusCode::SEE_OTHER, "{}", undone.body);
+    assert!(f.store().label(label).unwrap().is_none());
+    let page = f.get(location(&undone)).await.body;
+    let note = note_of(&page).unwrap();
+    assert!(
+        note.contains("Took org/repo#32, org/repo#31 back out of sanic-speed. Deleted the group, which that add created."),
+        "{note}"
+    );
+    assert!(!note.contains("Undo"), "{note}");
+    // Once.
+    let again = f.post(&undo_uri, &[("back", "/")]).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn plus_group_refuses_bad_names_untracked_prs_and_posts_without_the_token() {
+    let f = fixture(false).await;
+    let blank = f.post("/pr/org/repo/7/groups", &[("name", "   ")]).await;
+    assert_eq!(blank.status, StatusCode::BAD_REQUEST, "{}", blank.body);
+    let untracked = f
+        .post("/pr/org/repo/404/groups", &[("name", "sanic-speed")])
+        .await;
+    assert_eq!(
+        untracked.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        untracked.body
+    );
+    let forged = f
+        .send(
+            form("/pr/org/repo/7/groups")
+                .body(encode(&[("name", "sanic-speed")]))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+    // None of them reached `serve`.
+    assert!(f.serve.intakes.lock().unwrap().is_empty());
+
+    // A note nobody made says nothing.
+    let page = f.get("/?did=12345").await.body;
+    assert!(note_of(&page).is_none(), "{page}");
+}
+
+#[tokio::test]
+async fn plus_group_on_a_member_says_so_and_offers_no_undo() {
+    let f = fixture(false).await;
+    let label = f.new_label("sanic-speed", None);
+    f.store().add_member(label, &key(7), "me").unwrap();
+    f.intake_joins(label, &[], false);
+    let added = f
+        .post("/pr/org/repo/7/groups", &[("name", "SANIC-SPEED")])
+        .await;
+    let page = f.get(location(&added)).await.body;
+    let note = note_of(&page).unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        note.contains("org/repo#7 is already in sanic-speed."),
+        "{note}"
+    );
+    assert!(!note.contains("/groups/undo/"), "{note}");
+}
+
+#[tokio::test]
+async fn a_chips_x_removes_only_that_pr_and_undo_puts_it_back() {
+    let f = fixture(false).await;
+    f.stack_of_three();
+    let label = f.new_label("sanic-speed", None);
+    for n in [31, 32] {
+        f.store().add_member(label, &key(n), "me").unwrap();
+    }
+    let removed = f
+        .post(
+            &format!("/pr/org/repo/32/groups/{label}/remove"),
+            &[("back", "/")],
+        )
+        .await;
+    assert_eq!(removed.status, StatusCode::SEE_OTHER, "{}", removed.body);
+    assert!(f.store().member_seq(label, &key(32)).unwrap().is_none());
+    // Its stack sibling stays.
+    assert!(f.store().member_seq(label, &key(31)).unwrap().is_some());
+
+    let page = f.get(location(&removed)).await.body;
+    let note = note_of(&page).unwrap();
+    assert!(
+        note.contains("Removed org/repo#32 from sanic-speed."),
+        "{note}"
+    );
+    let start = note.find("/groups/undo/").unwrap();
+    let undo_uri = &note[start..start + note[start..].find('"').unwrap()];
+    let undone = f.post(undo_uri, &[]).await;
+    assert_eq!(undone.status, StatusCode::SEE_OTHER, "{}", undone.body);
+    // At the place it had.
+    assert_eq!(f.store().member_seq(label, &key(32)).unwrap(), Some(2));
+    let page = f.get(location(&undone)).await.body;
+    assert!(
+        note_of(&page)
+            .unwrap()
+            .contains("Put org/repo#32 back in sanic-speed."),
+        "{page}"
+    );
+
+    // Not a member: nothing to remove.
+    let missing = f
+        .post(&format!("/pr/org/repo/8/groups/{label}/remove"), &[])
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+/// Groups on the index are for reviews you owe: your own PR is refused,
+/// with a note and before `serve` is asked, and a stack's own PRs of yours
+/// are left out of an add (see `plus_group_adds_the_pr_and_its_stack...`).
+#[tokio::test]
+async fn plus_group_refuses_your_own_pr_with_a_note() {
+    let f = fixture(false).await;
+    f.stack_of_three();
+    let refused = f
+        .post(
+            "/pr/org/repo/34/groups",
+            &[("name", "sanic-speed"), ("back", "/")],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::SEE_OTHER, "{}", refused.body);
+    assert!(f.serve.intakes.lock().unwrap().is_empty());
+    let page = f.get(location(&refused)).await.body;
+    let note = note_of(&page).unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        note.contains("org/repo#34 is your own PR: groups on the index are for PRs you review, so it wasn't added."),
+        "{note}"
+    );
+    assert!(!note.contains("/groups/undo/"), "{note}");
+    // Nor is the fixture's own PR 9.
+    f.post("/pr/org/repo/9/groups", &[("name", "sanic-speed")])
+        .await;
+    assert!(f.serve.intakes.lock().unwrap().is_empty());
+}

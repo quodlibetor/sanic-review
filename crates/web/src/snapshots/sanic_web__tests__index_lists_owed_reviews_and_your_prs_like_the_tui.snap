@@ -307,6 +307,12 @@ expression: "readable(&f, &page.body)"
 </span>
 </button>
 </form>
+<form class="gadd" method="post" action="/pr/org/repo/7/groups" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="text" name="name" list="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<button class="linkbtn gadd-go" type="submit">add</button>
+</form>
 </span>
 </div>
 <div class="ib" data-row data-key="org/repo#8" data-href="/pr/org/repo/8" data-review-now="/pr/org/repo/8/review-now" data-ignore="/pr/org/repo/8/ignore">
@@ -354,6 +360,12 @@ and more detail</pre>
 <button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
 </span>
 </button>
+</form>
+<form class="gadd" method="post" action="/pr/org/repo/8/groups" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="text" name="name" list="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<button class="linkbtn gadd-go" type="submit">add</button>
 </form>
 </span>
 </div>
@@ -408,6 +420,12 @@ and more detail</pre>
 <button class="linkbtn" type="submit">archive<span class="rk"> <span class="k">x</span>
 </span>
 </button>
+</form>
+<form class="gadd" method="post" action="/pr/org/repo/10/groups" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<input type="text" name="name" list="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<button class="linkbtn gadd-go" type="submit">add</button>
 </form>
 </span>
 </div>
@@ -473,6 +491,8 @@ and more detail</pre>
 </div>
 </details>
 </section>
+<datalist id="open-groups">
+</datalist>
 </div>
 </main>
 <div class="overlay" id="help" hidden>
@@ -618,6 +638,12 @@ and more detail</pre>
 <kbd>d</kbd>
 </th>
 <td>its review run and drafts; Esc closes</td>
+</tr>
+<tr>
+<th>
+<kbd>+</kbd>
+</th>
+<td>a review you owe: add it, and its stack, to a group; Enter adds, Esc leaves</td>
 </tr>
 </table>
 </section>
