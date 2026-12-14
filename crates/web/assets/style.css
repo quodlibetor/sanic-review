@@ -404,6 +404,25 @@ header.top a:hover {
   border-color: #13479f;
 }
 
+/* The top bar's Paste a batch button. */
+.topbar a.btn.paste {
+  height: 36px;
+  box-sizing: border-box;
+  align-items: center;
+  background: var(--top-field);
+  border-color: var(--top-field-line);
+  color: var(--top-fg);
+}
+
+.topbar a.btn.paste:hover {
+  background: var(--top-field-line);
+}
+
+.topbar a.btn.paste .k {
+  color: var(--top-dim);
+  border-color: var(--top-field-line);
+}
+
 .vh {
   position: absolute;
   width: 1px;
@@ -4763,4 +4782,207 @@ form.qmove {
 
 :is(#output, .runlog).runlog .tail {
   margin: var(--space-5) 0;
+}
+
+/* Paste a batch: the paste box and the preview, as a page or over one. */
+.popup.dialog:has(.cf[data-intake]) {
+  max-width: 46rem;
+  max-height: calc(100vh - 3rem);
+  overflow-y: auto;
+}
+
+main:has(> .cf[data-intake]) {
+  max-width: 46rem;
+}
+
+.cf[data-intake] .pb-err {
+  margin: var(--space-8) 0 0;
+  color: var(--bad);
+  font-size: var(--text-lg);
+}
+
+.cf[data-intake] .pb-note {
+  color: var(--dim);
+  font-size: var(--text-md);
+}
+
+.cf[data-intake] .btns {
+  margin-top: var(--space-10);
+}
+
+.pb-repo h2 {
+  font-size: var(--text-lg);
+  font-family: var(--font-mono);
+  margin: var(--space-10) 0 var(--space-4);
+}
+
+.pb-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pb-row {
+  display: grid;
+  grid-template-columns: 1.5rem auto 1fr;
+  grid-template-areas:
+    "pick tag more"
+    ".    t   t"
+    ".    m   m";
+  column-gap: var(--space-8);
+  align-items: baseline;
+  padding: var(--space-6) 0;
+  border-top: 1px solid var(--line);
+}
+
+.pb-row:first-child {
+  border-top: 0;
+}
+
+.pb-pick {
+  grid-area: pick;
+}
+
+.pb-row .stag {
+  grid-area: tag;
+}
+
+.pb-more {
+  grid-area: more;
+  color: var(--dim);
+  font-size: var(--text-md);
+}
+
+.pb-t {
+  grid-area: t;
+  font-weight: 600;
+}
+
+.pb-m {
+  grid-area: m;
+  color: var(--dim);
+  font-size: var(--text-md);
+}
+
+.pb-sibling .pb-m {
+  grid-area: t;
+}
+
+.pb-labels {
+  position: relative;
+  margin-top: var(--space-11);
+}
+
+.pb-labels > input[type="text"],
+.pb-field {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: var(--text-lg);
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-5);
+}
+
+.pb-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  align-items: center;
+}
+
+.pb-field:focus-within {
+  border-color: var(--accent);
+}
+
+.pb-field input[type="text"] {
+  flex: 1 1 10rem;
+  min-width: 8rem;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.pb-chiplist {
+  display: contents;
+}
+
+.pb-tagchip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-6);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--raise);
+}
+
+.pb-x {
+  border: 0;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+  font: inherit;
+  padding: 0 var(--space-3);
+}
+
+.pb-x:hover {
+  color: var(--fg);
+}
+
+.pb-chips {
+  margin: var(--space-7) 0 0;
+  font-size: var(--text-md);
+}
+
+.pb-chip {
+  display: inline-block;
+  margin-right: var(--space-8);
+  padding: 0 var(--space-6);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.pb-chip[hidden] {
+  display: none;
+}
+
+.js .pb-chip input {
+  display: none;
+}
+
+.pb-menu {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3);
+  max-height: 12rem;
+  overflow-y: auto;
+  list-style: none;
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+}
+
+.pb-menu li {
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.pb-menu li:hover,
+.pb-menu li.active {
+  background: var(--raise);
+}
+
+.cf .btn.go[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

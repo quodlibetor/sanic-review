@@ -1,0 +1,23 @@
+---
+source: crates/web/src/tests.rs
+expression: "readable(&f, card_of(&page.body))"
+---
+<div class="cf" data-intake="paste">
+<p class="kind">Paste a batch</p>
+<h1>Paste a batch</h1>
+<form class="pb-paste" method="post" action="/intake/preview" data-max-bytes="262144">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="html" value="">
+<input type="hidden" name="day" value="">
+<label class="instruction" for="intake-text">Slack messages, one or several</label>
+<textarea id="intake-text" name="text" rows="10" autofocus spellcheck="false" placeholder="Paste here">
+</textarea>
+<p class="note pb-note">Only GitHub pull request links are read; the rest of the text is ignored. Nothing is posted anywhere.</p>
+<div class="btns">
+<button class="btn go" type="submit">Preview<span class="k">Ctrl/Cmd-Enter</span>
+</button>
+<a class="btn" id="cancel" href="/">Cancel<span class="k">Esc</span>
+</a>
+</div>
+</form>
+</div>

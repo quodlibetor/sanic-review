@@ -79,6 +79,15 @@ const KEYS: &[(&str, &str)] = &[
         "/",
         "review any PR: a URL or owner/repo#N, from the top bar",
     ),
+    (
+        "b",
+        "paste a batch of PRs from Slack: opens the dialog that previews them",
+    ),
+    ("Ctrl/Cmd-Enter", "in the paste box: preview the paste"),
+    (
+        "Ctrl/Cmd-Enter",
+        "in the preview: add the PRs to the labels and queue their reviews",
+    ),
     ("s", "in the files changed: one column, or old beside new"),
     ("t", "on a PR page: jump to its review threads"),
     (
@@ -128,6 +137,7 @@ pub fn layout_in(
                     a.home href="/" { "sanic-review" }
                     @for crumb in crumbs { span.crumb { "/ " (crumb) } }
                     (review_any(app))
+                    (paste_button())
                     @if let Kind::Index { archived, pending } = kind {
                         (counts(app, archived, pending))
                     } @else {
@@ -168,6 +178,14 @@ fn review_any(app: &App) -> Markup {
             }
             button.btn.primary type="submit" { "Review now" }
         }
+    }
+}
+
+/// The top bar's Paste a batch button: a link to the paste page, which the
+/// page's script opens over the page instead.
+fn paste_button() -> Markup {
+    html! {
+        a.btn.paste #paste-batch href="/intake" data-dialog { "Paste a batch" (keycap("b")) }
     }
 }
 

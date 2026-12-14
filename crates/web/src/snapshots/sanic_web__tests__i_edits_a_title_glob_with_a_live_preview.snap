@@ -41,6 +41,8 @@ expression: "readable(&f, &page.body)"
 </span>
 <button class="btn primary" type="submit">Review now</button>
 </form>
+<a class="btn paste" id="paste-batch" href="/intake" data-dialog>Paste a batch<span class="k">b</span>
+</a>
 <span class="counts" id="counts">
 <a class="qlink" href="/queue" title="the run queue">
 <b>0</b> queued · <b>0</b> running</a> · <b class="cnt">3</b> pending drafts <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
@@ -206,6 +208,24 @@ expression: "readable(&f, &page.body)"
 <kbd>/</kbd>
 </th>
 <td>review any PR: a URL or owner/repo#N, from the top bar</td>
+</tr>
+<tr>
+<th>
+<kbd>b</kbd>
+</th>
+<td>paste a batch of PRs from Slack: opens the dialog that previews them</td>
+</tr>
+<tr>
+<th>
+<kbd>Ctrl/Cmd-Enter</kbd>
+</th>
+<td>in the paste box: preview the paste</td>
+</tr>
+<tr>
+<th>
+<kbd>Ctrl/Cmd-Enter</kbd>
+</th>
+<td>in the preview: add the PRs to the labels and queue their reviews</td>
 </tr>
 <tr>
 <th>

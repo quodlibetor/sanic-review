@@ -706,8 +706,8 @@ Rules:
   dashboard's and TUI's rows, and the sweep that supersedes automatic
   reviews on a config change all take membership as a reason, so a pasted
   PR is queued and held under manual reviews.
-- **Intake.** Pasting a batch of PRs (`Control::intake`; the dashboard's
-  paste dialog will call it) is a source of queued reviews that
+- **Intake.** Pasting a batch of PRs (`Control::intake`, which the dashboard's
+  paste dialog calls) is a source of queued reviews that
   isn't a trigger: nothing was polled, so nothing is debounced. `serve`
   decides each PR from the preview table's rows, in order, the first that
   matches winning: not visible, no profile, merged or closed, yours,
@@ -1701,6 +1701,11 @@ fonttools (run through `uv`, which only this task needs) to
   card is always opened as a page, never as a dialog, so
   `dashboard.confirm_local_actions` can't let it start one. The error and
   "Another site sent you here" pages have no bar to hold it.
+
+  After the Review any PR box, on the same pages, sits a Paste a batch
+  button with its `b` keycap: a link to `/intake`, which the script opens
+  as a dialog over the page and which is a page of its own without it
+  (see Paste a batch).
 - **Queue.** `/queue` lists every queued and running run in the order
   they'll run: running ones first, marked `▶`, then the queued ones
   numbered. Each row says the PR, its author, whether it's a review (and
@@ -2404,6 +2409,57 @@ fonttools (run through `uv`, which only this task needs) to
   check for its current head, as while the check runs or after it failed,
   shows the quiet wait or the failure, and starting it waits for the
   check, as for any held review; neither is ever marked `direct`.
+- **Paste a batch.** The top bar's button, or `b`, opens a dialog for a
+  batch of PRs pasted from Slack: three routes, `GET /intake` for the
+  paste box, `POST /intake/preview` and `POST /intake`. The box takes the
+  text and, from the paste event, the clipboard's HTML, which accumulates
+  over several pastes and is dropped when the box is emptied; the browser's
+  local date goes with it. The script refuses a text plus HTML over 256 KiB
+  before sending, in the server's own words, and the server bounds it again.
+  - **Preview.** The post reads the paste (`sanic_core::intake`, the HTML
+    flattened in `crates/web`) and asks `serve` what adding its PRs would
+    do (`Control::intake_preview`). A paste that can't be read (too long,
+    over 50 PRs, no links, links that aren't PRs, or Slack's Copy message,
+    which drops links) shows the paste box again with the reason and the
+    text kept, and `serve` isn't asked; so does a rate limit, with the wait.
+    Otherwise the card lists the PRs under their repo, each with its
+    outcome (the table under Triggers, in its words), title, author and
+    stack position; a PR that isn't visible has no title to show. Every PR
+    that would be labelled has a ticked box so it can be left out; not
+    visible and no-profile PRs have none and are never sent. Members of a
+    pasted PR's GitHub stack that weren't pasted are listed under their
+    repo, "in a stack with #N, not pasted", each with an unticked box.
+    Links that weren't GitHub PRs are counted. The button reads "Add N PRs
+    and queue M reviews" from the preview's counts, and the script
+    recounts it as boxes are ticked, noting that ticked siblings may add
+    reviews of their own, which `serve` decides on adding. Under manual
+    reviews a line says how many reviews will be held and that they start
+    from the group page; a hold for `.claude` is said on its row only. With
+    nothing to add the button is disabled.
+  - **Labels.** The field is prefilled from the paste's suggestions (its
+    heading, a ticket key in every title, else the sender and date, with
+    the date the browser sent, or today's UTC date if it sent none), and the
+    others are chips, "+ name", to add. A datalist of the open labels
+    completes names without the script; with it the field is a chip field
+    ported from pr-roundup's tag picker: focus lists the open labels,
+    typing filters them, Enter applies the highlighted one or the typed
+    text as a chip, Tab copies the highlighted one into the box, and `Esc`
+    closes the list. The paste's sender, as "<sender>'s Slack post", goes
+    with the confirm as the labels' source.
+  - **Add.** `POST /intake` reads the ticked keys, the labels and the
+    source again as untrusted: at most 50 keys and 20 labels, every key
+    through `PrKey::parse_ref`, every label through `LabelName::parse`,
+    duplicates collapsed (labels ignoring case), and at least one of each,
+    before `Control::intake` is called. A rate limit or refusal from
+    `serve` is shown as an error. Until the group page exists, the answer
+    is a card with the notice, "Added 11 PRs to VULN-3368 and queued 5
+    reviews (5 held: manual reviews)." and, when they apply, how many PRs
+    are not polled for the group cap and which labels the batch closed or
+    reopened.
+  - The dialog never skips its ask, whatever `dashboard.confirm_local_actions`
+    says: neither form is `direct`, and `y` sends neither. `Esc` in a box
+    closes the dialog and drops what was typed, and the Cancel buttons close
+    it.
 - **Chat with the reviewer.** A PR page with a review that has an agent
   session ends with a compact card for the run whose drafts it shows, or,
   if that one has no session, the latest that does:
@@ -2562,6 +2618,8 @@ fonttools (run through `uv`, which only this task needs) to
   opens the review-now confirm, `x` archives or unarchives, `X` shows
   archived PRs, `i` opens the ignore editor, `c` the chat commands, `/`
   focuses the top bar's Review any PR box on every page that has the bar,
+  `b` opens Paste a batch from every page that has the bar (it opens the
+  page itself from a confirm page, so two asks never stack),
   `f` switches a PR page between its drafts and the files changed (on the
   index it focuses the filter's text box), `s` the
   files changed between unified and split, `a` opens the selected draft's
@@ -2574,10 +2632,12 @@ fonttools (run through `uv`, which only this task needs) to
   is on something of its own (a link, a button or other control, an
   action, or a popover or its opener) or ends a text selection; with Ctrl,
   Cmd or Shift, or a middle click, it opens in a new tab. The title stays a
-  link. Clicking a draft selects it. `q` closes the help, or else goes back to
+  link. Clicking a draft selects it. In the paste box and the preview,
+  `Ctrl/Cmd-Enter` previews and adds, and `Esc` in the paste box closes the
+  dialog, dropping the text; `y` sends neither. `q` closes the help, or else goes back to
   the index. A confirm, page or dialog, takes `y`, and `Esc` or `q`
   cancels; on a result page `Esc` takes its way back. Keys are
-  ignored while you type in a draft; `Esc` leaves it. Like every key, `/` is ignored
+  ignored while you type in a draft; `Esc` leaves it. Like every key, `/` and `b` are ignored
   while a dialog or the help is open. The help lists `r`,
   `c` and `S` as asking first only while `dashboard.confirm_local_actions`
   is on; `r` says it still asks for a PR with `.claude` changes when it's
@@ -3090,6 +3150,18 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   `javascript:` or `data:` link is no candidate. Suggested labels and the
   sender are stripped of control and bidi characters and bounded to 80
   characters.
+- The dashboard's paste intake writes only on `POST /intake`, behind the
+  same loopback `Host`, token and same-origin checks as every post; the
+  preview post fetches and writes only the bookkeeping any fetch does.
+  Neither form is ever `data-direct`, and `y` sends neither, so
+  `dashboard.confirm_local_actions` can't skip the ask. The paste's HTML
+  is tokenised for its lines and `href`s and never rendered, echoed or
+  stored, and the preview echoes only the text back, escaped. Confirm
+  reads every `key` again through `PrKey::parse_ref` and every `label`
+  through `LabelName::parse`, with at most 50 and 20, so a hidden field
+  edited by hand gains nothing over typing it: a forged key is a PR you
+  could have pasted, under the same cap, skips and holds. Paste text,
+  labels and the sender never reach an agent.
 - Every agent, whether a review, a regeneration or a chat, runs without
   any environment variable whose name looks like a GitHub credential,
   ignoring case: any that names GitHub or starts `GH_` and also names a
