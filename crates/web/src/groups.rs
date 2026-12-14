@@ -4,13 +4,13 @@
 
 use axum::{Router, extract::Query, extract::State, routing::get};
 use maud::{Markup, html};
-use sanic_store::{Label, LabelId};
+use sanic_store::{Label, LabelId, LabelKind};
 use serde::Deserialize;
 
 use crate::{
     App, Error, Shared,
     cells::plural,
-    labels::{Counts, Group, SEGMENTS, counts, href, short_date},
+    labels::{Counts, Group, counts, href, segments, short_date},
     page::{self, Kind, csrf_field},
 };
 
@@ -32,9 +32,15 @@ pub(crate) fn strip(app: &App) -> Result<Markup, Error> {
         )
     };
     let mut lines = Vec::with_capacity(open.len());
+    let mut kinds = Vec::new();
     for label in &open {
         match Group::load(app, label.id) {
-            Ok(group) => lines.push(line(&group, &counts(&group))),
+            Ok(group) => {
+                if !kinds.contains(&label.kind) {
+                    kinds.push(label.kind);
+                }
+                lines.push(line(&group, &counts(&group)));
+            }
             // Deleted since the list was read: the next refresh drops it.
             Err(Error::NotFound(_)) => {}
             Err(err) => return Err(err),
@@ -48,7 +54,11 @@ pub(crate) fn strip(app: &App) -> Result<Markup, Error> {
         section #groups .groups aria-labelledby="groups-h" {
             div.groups-head {
                 h2 #groups-h { "Groups · " (n) " open" }
-                (legend())
+                // Each kind open has its own legend; the review one
+                // first, unlabelled, as it always was.
+                @for kind in [LabelKind::Review, LabelKind::Mine] {
+                    @if kinds.contains(&kind) { (legend(kind, kinds.len() > 1)) }
+                }
             }
             @for line in &lines { (line) }
             @if closed > 0 {
@@ -60,10 +70,13 @@ pub(crate) fn strip(app: &App) -> Result<Markup, Error> {
     })
 }
 
-fn legend() -> Markup {
+/// `kind`'s segment colours; `named` says which kind it's for, when both
+/// are open.
+fn legend(kind: LabelKind, named: bool) -> Markup {
     html! {
         p.lb-legend {
-            @for segment in &SEGMENTS {
+            @if named && kind == LabelKind::Mine { span.lb-kind { "your PRs" } " " }
+            @for segment in segments(kind) {
                 span.lb-key { i.lb-sw.(format!("lb-{}", segment.class)) {} " " (segment.word) }
             }
         }
@@ -71,8 +84,8 @@ fn legend() -> Markup {
 }
 
 /// What a label's counts say, spelled out for a reader who can't see the bar.
-fn bar_label(c: &Counts) -> String {
-    SEGMENTS
+fn bar_label(kind: LabelKind, c: &Counts) -> String {
+    segments(kind)
         .iter()
         .map(|s| format!("{} {}", (s.count)(c), s.word))
         .collect::<Vec<_>>()
@@ -82,10 +95,10 @@ fn bar_label(c: &Counts) -> String {
 /// The bar: one segment per state with members, as wide as they are many.
 /// An SVG, since the page's CSP allows no inline `style` to size a flex
 /// item; every number in it is an integer.
-fn bar(c: &Counts) -> Markup {
+fn bar(kind: LabelKind, c: &Counts) -> Markup {
     let mut at = 0;
     let mut rects = Vec::new();
-    for segment in &SEGMENTS {
+    for segment in segments(kind) {
         let n = (segment.count)(c);
         if n > 0 {
             rects.push((segment.class, at, n));
@@ -93,7 +106,7 @@ fn bar(c: &Counts) -> Markup {
         }
     }
     html! {
-        div.lb-bar role="img" aria-label=(bar_label(c)) {
+        div.lb-bar role="img" aria-label=(bar_label(kind, c)) {
             svg viewBox={ "0 0 " (at.max(1)) " 1" } preserveAspectRatio="none"
                 aria-hidden="true" focusable="false" {
                 @for (class, x, width) in rects {
@@ -120,6 +133,9 @@ fn line(group: &Group, c: &Counts) -> Markup {
         div.lb-line data-label=(label.id) {
             div.lb-top {
                 a.lb-name href=(page) title=(label.name) { (label.name) }
+                @if group.is_mine() {
+                    span.lb-kind title="A group of your own PRs" { "mine" }
+                }
                 details.more data-label=(label.id) {
                     summary.linkbtn { "More" }
                     div.menu {
@@ -129,9 +145,9 @@ fn line(group: &Group, c: &Counts) -> Markup {
                 }
             }
             p.lb-src.dim { (source_line(label)) }
-            (bar(c))
+            (bar(label.kind, c))
             p.lb-words {
-                @for (i, segment) in SEGMENTS.iter().enumerate() {
+                @for (i, segment) in segments(label.kind).iter().enumerate() {
                     @let n = (segment.count)(c);
                     @if i > 0 { " · " }
                     span.lb-w.(format!("lb-w-{}", segment.class)).dim[n == 0] {
@@ -142,7 +158,7 @@ fn line(group: &Group, c: &Counts) -> Markup {
                     " · " a.notpolled href=(page) { (c.not_polled) " not polled" }
                 }
             }
-            @if c.nothing_for_you() {
+            @if !group.is_mine() && c.nothing_for_you() {
                 p.lb-done {
                     "nothing left for you "
                     a.linkbtn href=(close) data-dialog { "Close" }
@@ -209,6 +225,9 @@ fn list_item(app: &App, label: &Label) -> Markup {
     html! {
         li.group-item {
             a.lb-name href=(href(id)) title=(label.name) { (label.name) }
+            @if label.kind == LabelKind::Mine {
+                span.lb-kind title="A group of your own PRs" { "mine" }
+            }
             span.dim {
                 " " (source_line(label))
                 @match (label.closed_at.as_deref().and_then(short_date), label.closed_why) {

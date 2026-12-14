@@ -47,6 +47,7 @@ use wiremock::{
 use crate::{App, Context, Control, Dashboard, Sources, Tracked};
 
 mod home_sections;
+mod mine_groups;
 mod row_groups;
 
 const HOST: &str = "127.0.0.1:7117";
@@ -12773,6 +12774,8 @@ fn label_posts(label: i64) -> Vec<String> {
         "reopen",
         "delete",
         "review-left",
+        "clear-finished",
+        "clear-finished/undo",
         "pr/org/repo/22/remove",
         "pr/org/repo/22/restore",
         "pr/org/repo/22/poll-again",

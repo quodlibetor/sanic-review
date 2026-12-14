@@ -1,7 +1,8 @@
 //! The group page: a label's PRs by repo and stack, how far along they are,
-//! and what to do with them, including Review all left. Everything here
-//! writes only the store, or asks `serve` to queue or start a local run; it
-//! never reaches GitHub.
+//! and what to do with them, including Review all left. A group of your own
+//! PRs shows their reviewers' decisions instead, with Clear merged & closed
+//! in place of Review all left. Everything here writes only the store, or
+//! asks `serve` to queue or start a local run; it never reaches GitHub.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,8 +21,8 @@ use sanic_core::{
     start::ReviewNow,
 };
 use sanic_store::{
-    ClosedWhy, Label, LabelId, LabelPin, MAX_LABEL_PINNED, Member, MemberRow, Progress, Removal,
-    Renamed, progress,
+    ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
+    MemberRow, MineState, Progress, Removal, Renamed, mine_state, progress,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -53,6 +54,8 @@ pub(crate) fn routes() -> Router<Shared> {
             "/labels/{id}/review-left",
             get(review_left_card).post(start_left),
         )
+        .route("/labels/{id}/clear-finished", post(clear_finished))
+        .route("/labels/{id}/clear-finished/undo", post(unclear_finished))
         .route(
             "/labels/{id}/pr/{owner}/{name}/{number}/remove",
             post(remove),
@@ -150,14 +153,42 @@ impl Group {
         )
     }
 
+    /// Whether it's a group of your own PRs.
+    pub(crate) fn is_mine(&self) -> bool {
+        self.label.kind == LabelKind::Mine
+    }
+
     /// Whether a refresh should be polling the member, and isn't: it's open,
-    /// someone else's and not archived, in a label that's open, with no pin.
+    /// of the group's kind and not archived, in a label that's open, with
+    /// no pin.
     pub(crate) fn not_polled(&self, member: &MemberRow) -> bool {
+        let of_kind = match member.member {
+            Member::Owed(_) => !self.is_mine(),
+            Member::Mine(_) => self.is_mine(),
+        };
         self.label.is_open()
             && member.closed_as.is_none()
             && !member.archived
-            && matches!(member.member, Member::Owed(_))
+            && of_kind
             && !self.polled.contains(member.member.key())
+    }
+
+    /// The cap on the pins of a group of this kind.
+    fn cap(&self) -> u32 {
+        if self.is_mine() {
+            MAX_MINE_PINNED
+        } else {
+            MAX_LABEL_PINNED
+        }
+    }
+
+    /// How many members a refresh last found merged, closed or gone: what
+    /// Clear merged & closed takes out.
+    fn finished(&self) -> usize {
+        self.members
+            .iter()
+            .filter(|m| m.closed_as.is_some())
+            .count()
     }
 }
 
@@ -180,6 +211,9 @@ pub struct Note {
     /// What Poll again did for `pr`: `pinned`, `over` or `none`.
     polled: Option<String>,
     pr: Option<String>,
+    /// Clear merged & closed: how many it took out, or its Undo put back.
+    cleared: Option<u32>,
+    restored_all: Option<u32>,
 }
 
 pub async fn page(
@@ -197,7 +231,9 @@ pub async fn page(
     };
     Ok(page::layout_in(
         &app,
-        Kind::Label,
+        Kind::Label {
+            mine: group.is_mine(),
+        },
         &group.label.name,
         &[
             html! { a href="/labels" { "Groups" } },
@@ -240,6 +276,7 @@ fn header(app: &App, group: &Group) -> Markup {
             div.lb-title {
                 h1 { (label.name) }
                 p.lb-meta {
+                    @if group.is_mine() { span.lb-kind { "your PRs" } " · " }
                     (plural(n, "PR", "PRs")) " in " (plural(repos, "repo", "repos"))
                     @match (&label.source, &date) {
                         (Some(source), Some(date)) => { " · from " (source) ", pasted " (date) }
@@ -261,7 +298,9 @@ fn header(app: &App, group: &Group) -> Markup {
                 }
                 span #slack-said.dim role="status" aria-live="polite" {}
                 span #lb-left {
-                    @if included.is_empty() {
+                    @if group.is_mine() {
+                        (clear_button(app, group))
+                    } @else if included.is_empty() {
                         button.btn type="button" disabled { "Review all left 0" }
                     } @else {
                         a.btn.primary href={ (href(id)) "/review-left" } data-dialog
@@ -290,6 +329,28 @@ fn header(app: &App, group: &Group) -> Markup {
     }
 }
 
+/// Clear merged & closed, as pr-roundup has it: takes every merged or
+/// closed member out at once, with an Undo. Disabled while there's none.
+fn clear_button(app: &App, group: &Group) -> Markup {
+    let finished = group.finished();
+    html! {
+        @if finished == 0 {
+            button.btn type="button" disabled
+                title="Takes every merged or closed PR out of the group" {
+                "Clear merged & closed"
+            }
+        } @else {
+            form method="post" action={ (href(group.label.id)) "/clear-finished" } data-in-place {
+                (csrf_field(app))
+                button.btn type="submit"
+                    title="Takes every merged or closed PR out of the group" {
+                    "Clear merged & closed " (finished)
+                }
+            }
+        }
+    }
+}
+
 /// The line under the header for what has just happened, with the Undo that
 /// goes with it.
 fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
@@ -300,7 +361,12 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
             // Only a member's, so a made-up URL can't put words about any PR in the page.
             .filter(|key| group.members.iter().any(|m| m.member.key() == key))
     };
-    let said: Option<Markup> = if let Some(started) = note.started {
+    let cleared = note.cleared.filter(|_| app.cleared().contains_key(&id));
+    let said: Option<Markup> = if let Some(n) = note.cleared.filter(|_| cleared.is_none()) {
+        Some(html! { "Cleared " (plural(n, "merged or closed PR", "merged or closed PRs")) "." })
+    } else if let Some(n) = note.restored_all {
+        Some(html! { "Put " (plural(n, "PR", "PRs")) " back in the group." })
+    } else if let Some(started) = note.started {
         let after = note.after.unwrap_or(0).min(started);
         Some(html! {
             "Started " (plural(started, "review", "reviews")) "; "
@@ -313,7 +379,7 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
         Some(html! {
             "Reopened. " (plural(pinned, "PR", "PRs")) " polled again"
             @if over > 0 {
-                "; " (over) " over the " (MAX_LABEL_PINNED) "-PR group cap aren't polled"
+                "; " (over) " over the " (group.cap()) "-PR group cap aren't polled"
             }
             "."
         })
@@ -322,8 +388,11 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
             @match how.as_str() {
                 "pinned" => { "Polling " (key) " again: asked for a refresh now." }
                 "over" => {
-                    (key) " is over the " (MAX_LABEL_PINNED)
+                    (key) " is over the " (group.cap())
                     "-PR group cap, so it isn't polled."
+                }
+                _ if group.is_mine() => {
+                    (key) " can't be polled by this group: it's archived, not open, or in no open group."
                 }
                 _ => { (key) " can't be polled by this group: it's yours, archived or in no open group." }
             }
@@ -340,6 +409,15 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
     html! {
         @if let Some(said) = said {
             div.note.lb-note role="status" { (said) }
+        }
+        @if let Some(n) = cleared {
+            div.note.lb-note role="status" {
+                "Cleared " (plural(n, "merged or closed PR", "merged or closed PRs")) " from the group. "
+                form method="post" action={ (href(id)) "/clear-finished/undo" } data-in-place {
+                    (csrf_field(app))
+                    button.btn type="submit" { "Undo" }
+                }
+            }
         }
         @if let Some(key) = undo {
             @let action = format!("{}/pr/{}/{}/{}/restore", href(id), key.repo.owner, key.repo.name, key.number);
@@ -369,6 +447,12 @@ pub(crate) struct Counts {
     /// Others' PRs not yet settled, and of them those reviewed or on the way.
     others: u32,
     on_way: u32,
+    /// A group of your PRs: each by its reviewers' decision, merged and
+    /// closed together.
+    waiting: u32,
+    changes: u32,
+    approved: u32,
+    draft: u32,
     /// Members a refresh should be polling and isn't.
     pub(crate) not_polled: u32,
 }
@@ -378,6 +462,49 @@ impl Counts {
     /// posted or settled, so the group could be closed.
     pub(crate) fn nothing_for_you(&self) -> bool {
         self.left == 0 && self.drafted == 0 && self.active == 0 && self.held == 0
+    }
+}
+
+/// A group of your PRs' states, as [`SEGMENTS`] are a review group's,
+/// coloured as the review states that read alike.
+pub(crate) const MINE_SEGMENTS: [Segment; 5] = [
+    Segment {
+        class: "left",
+        word: "waiting for review",
+        short: "waiting",
+        count: |c| c.waiting,
+    },
+    Segment {
+        class: "held",
+        word: "changes requested",
+        short: "changes requested",
+        count: |c| c.changes,
+    },
+    Segment {
+        class: "posted",
+        word: "approved",
+        short: "approved",
+        count: |c| c.approved,
+    },
+    Segment {
+        class: "yours",
+        word: "draft",
+        short: "draft",
+        count: |c| c.draft,
+    },
+    Segment {
+        class: "merged",
+        word: "merged or closed",
+        short: "merged/closed",
+        count: |c| c.merged,
+    },
+];
+
+/// The segments a group of `kind` is counted in.
+pub(crate) fn segments(kind: LabelKind) -> &'static [Segment] {
+    match kind {
+        LabelKind::Review => &SEGMENTS,
+        LabelKind::Mine => &MINE_SEGMENTS,
     }
 }
 
@@ -449,7 +576,27 @@ pub(crate) fn counts(group: &Group) -> Counts {
         others: 0,
         on_way: 0,
         not_polled: 0,
+        waiting: 0,
+        changes: 0,
+        approved: 0,
+        draft: 0,
     };
+    if group.is_mine() {
+        for member in &group.members {
+            match mine_state(member) {
+                Some(MineState::Waiting) => c.waiting += 1,
+                Some(MineState::ChangesRequested) => c.changes += 1,
+                Some(MineState::Approved) => c.approved += 1,
+                Some(MineState::Draft) => c.draft += 1,
+                Some(MineState::Merged | MineState::Closed) => c.merged += 1,
+                None => {}
+            }
+            if group.not_polled(member) {
+                c.not_polled += 1;
+            }
+        }
+        return c;
+    }
     for member in &group.members {
         let state = group.progress(member);
         match state {
@@ -485,16 +632,21 @@ pub(crate) fn counts(group: &Group) -> Counts {
 
 fn summary(group: &Group) -> Markup {
     let c = counts(group);
+    let open = c.waiting + c.changes + c.approved + c.draft;
     html! {
         div #lb-summary.lb-summary {
-            @for segment in &SEGMENTS {
+            @for segment in segments(group.label.kind) {
                 @let n = (segment.count)(&c);
                 span.lb-seg.(format!("lb-{}", segment.class)).dim[n == 0] {
                     b { (n) } " " (segment.word)
                 }
             }
             p.lb-sentence {
-                (c.on_way) " of " (c.others) " others' PRs reviewed or on the way"
+                @if group.is_mine() {
+                    (c.approved) " of " (open) " open PRs approved"
+                } @else {
+                    (c.on_way) " of " (c.others) " others' PRs reviewed or on the way"
+                }
             }
         }
     }
@@ -686,7 +838,7 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
                         @if member.uncovered {
                             "no profile covers " (key.repo)
                         } @else {
-                            "over the " (MAX_LABEL_PINNED) "-PR group cap"
+                            "over the " (group.cap()) "-PR group cap"
                         }
                     }
                 }
@@ -717,8 +869,14 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
 
 // Copy for Slack.
 
-/// How a member reads in the copy.
+/// How a member reads in the copy: in a group of your PRs, by its
+/// reviewers' decision.
 fn copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
+    if group.is_mine()
+        && let Some(state) = mine_state(member)
+    {
+        return state.into();
+    }
     match group.progress(member) {
         Progress::Yours => CopyState::Yours,
         Progress::Posted => {
@@ -760,7 +918,12 @@ fn slack_copy(app: &App, group: &Group) -> slack::SlackCopy {
                 .collect(),
         })
         .collect();
-    slack::render(&group.label.name, &blocks, &app.slack_emoji())
+    slack::render(
+        &group.label.name,
+        group.label.kind,
+        &blocks,
+        &app.slack_emoji(),
+    )
 }
 
 /// The folded panel under the summary: what the button puts on the
@@ -786,7 +949,7 @@ fn slack_panel(app: &App, group: &Group) -> Markup {
                     }
                 }
                 table.lb-legend {
-                    @for (shortcode, state) in slack::legend(&emoji) {
+                    @for (shortcode, state) in slack::legend(&emoji, group.label.kind) {
                         tr { td { code { (shortcode) } } td { (state) } }
                     }
                 }
@@ -1327,6 +1490,59 @@ pub async fn restore(
     })?;
     put_back(&app, id, &key, seq, closed)?;
     Ok(redirect(id, &[("restored", key.to_string())]))
+}
+
+/// `POST /labels/<id>/clear-finished`: takes every member a refresh last
+/// found merged, closed or gone out of a group of your PRs at once, and
+/// keeps them for the Undo.
+pub async fn clear_finished(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+) -> Result<Redirect, Error> {
+    let group = Group::load(&app, id)?;
+    if !group.is_mine() {
+        return Err(Error::Refused(
+            "only a group of your own PRs is cleared of merged and closed PRs".into(),
+        ));
+    }
+    let cleared = app.store().clear_finished(id).map_err(Error::internal)?;
+    for (key, _) in &cleared {
+        info!(url = %key.url(), group = id, "cleared from a group as merged or closed");
+    }
+    let n = u32::try_from(cleared.len()).unwrap_or(u32::MAX);
+    let mut kept = app.cleared();
+    // Bounded: a long session forgets the oldest Undo.
+    if kept.len() >= MOST_KEYS {
+        kept.clear();
+    }
+    kept.insert(id, cleared);
+    drop(kept);
+    Ok(redirect(id, &[("cleared", n.to_string())]))
+}
+
+/// `POST /labels/<id>/clear-finished/undo`: puts back what the group's
+/// last Clear merged & closed took out, once.
+pub async fn unclear_finished(
+    State(app): State<Shared>,
+    Path(id): Path<LabelId>,
+) -> Result<Redirect, Error> {
+    Group::load(&app, id)?;
+    let cleared = app
+        .cleared()
+        .remove(&id)
+        .ok_or_else(|| Error::Refused("there's nothing to undo".into()))?;
+    let back = app
+        .store()
+        .restore_members(id, &cleared, &app.me)
+        .map_err(Error::internal)?;
+    if !back {
+        return Err(Error::NotFound(format!("there's no group {id}")));
+    }
+    for (key, _) in &cleared {
+        info!(url = %key.url(), group = id, "put back in a group by an Undo");
+    }
+    let n = u32::try_from(cleared.len()).unwrap_or(u32::MAX);
+    Ok(redirect(id, &[("restored_all", n.to_string())]))
 }
 
 pub async fn poll_again(

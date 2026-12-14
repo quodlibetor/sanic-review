@@ -251,10 +251,11 @@ pub struct DashboardSettings {
 }
 
 /// The Slack shortcode Copy for Slack writes for each state of a group's PR;
-/// see `dashboard.slack_emoji`.
+/// see `dashboard.slack_emoji`. A group of your own PRs uses `waiting`,
+/// `changes_requested`, `approved`, `draft`, `merged` and `closed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackEmoji {
-    /// Posted, and your stance is approved.
+    /// Posted, and your stance is approved; or, your own PR, approved.
     pub approved: String,
     /// Posted, and your stance is commented or changes requested.
     pub commented: String,
@@ -264,6 +265,12 @@ pub struct SlackEmoji {
     pub left: String,
     pub merged: String,
     pub closed: String,
+    /// Your own PR, open and waiting for review.
+    pub waiting: String,
+    /// Your own PR, with changes requested.
+    pub changes_requested: String,
+    /// Your own PR, a draft.
+    pub draft: String,
 }
 
 impl Default for SlackEmoji {
@@ -276,6 +283,9 @@ impl Default for SlackEmoji {
             left: ":hourglass:".into(),
             merged: ":merged:".into(),
             closed: ":no_entry_sign:".into(),
+            waiting: ":hourglass_flowing_sand:".into(),
+            changes_requested: ":warning:".into(),
+            draft: ":construction:".into(),
         }
     }
 }
@@ -292,6 +302,13 @@ impl SlackEmoji {
             ("left", raw.left, &mut emoji.left),
             ("merged", raw.merged, &mut emoji.merged),
             ("closed", raw.closed, &mut emoji.closed),
+            ("waiting", raw.waiting, &mut emoji.waiting),
+            (
+                "changes_requested",
+                raw.changes_requested,
+                &mut emoji.changes_requested,
+            ),
+            ("draft", raw.draft, &mut emoji.draft),
         ];
         for (key, value, slot) in slots {
             let Some(value) = value else { continue };
@@ -1140,6 +1157,9 @@ struct RawSlackEmoji {
     left: Option<String>,
     merged: Option<String>,
     closed: Option<String>,
+    waiting: Option<String>,
+    changes_requested: Option<String>,
+    draft: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1487,6 +1507,29 @@ mod tests {
                 ..emoji
             },
             SlackEmoji::default()
+        );
+    }
+
+    #[test]
+    fn dashboard_slack_emoji_has_keys_for_your_prs_review_states() {
+        let text = format!(
+            "[dashboard.slack_emoji]\nwaiting = \":ring:\"\nchanges_requested = \":x:\"\n\
+             draft = \":pencil2:\"\n{EXAMPLE}"
+        );
+        let emoji = parse(&text).unwrap().dashboard.slack_emoji;
+        assert_eq!(
+            (
+                emoji.waiting.as_str(),
+                emoji.changes_requested.as_str(),
+                emoji.draft.as_str()
+            ),
+            (":ring:", ":x:", ":pencil2:")
+        );
+        let bad = format!("[dashboard.slack_emoji]\nwaiting = \"<!here>\"\n{EXAMPLE}");
+        let err = format!("{:#}", parse(&bad).unwrap_err());
+        assert!(
+            err.contains("`dashboard.slack_emoji.waiting` must be a Slack shortcode"),
+            "{err}"
         );
     }
 

@@ -26,8 +26,11 @@ pub enum Kind {
     },
     Pr,
     Queue,
-    /// A group's page.
-    Label,
+    /// A group's page, and whether it's a group of your own PRs, which
+    /// has no Review all left.
+    Label {
+        mine: bool,
+    },
     Confirm,
     Other,
 }
@@ -38,7 +41,7 @@ impl Kind {
             Self::Index { .. } => "index",
             Self::Pr => "pr",
             Self::Queue => "queue",
-            Self::Label => "label",
+            Self::Label { .. } => "label",
             Self::Confirm => "confirm",
             Self::Other => "other",
         }
@@ -176,6 +179,11 @@ const THIS_PR: Group = Group {
     ],
 };
 
+const MINE_GROUP_ACTIONS: Group = Group {
+    name: "This page's actions",
+    keys: &[("C", "Copy for Slack")],
+};
+
 const GROUP_ACTIONS: Group = Group {
     name: "This page's actions",
     keys: &[
@@ -229,9 +237,13 @@ fn columns(kind: Kind) -> Columns {
             &[&EVERYWHERE, &MOVE_ON_INDEX, &VIEW_INDEX],
             &[&SELECTED, &IN_DIALOG],
         ),
-        Kind::Label => (
+        Kind::Label { mine: false } => (
             &[&EVERYWHERE, &MOVE_IN_LIST],
             &[&SELECTED_IN_GROUP, &GROUP_ACTIONS, &IN_DIALOG],
+        ),
+        Kind::Label { mine: true } => (
+            &[&EVERYWHERE, &MOVE_IN_LIST],
+            &[&SELECTED_IN_GROUP, &MINE_GROUP_ACTIONS, &IN_DIALOG],
         ),
         Kind::Pr => (
             &[&EVERYWHERE, &MOVE_ON_PR, &VIEW_PR],

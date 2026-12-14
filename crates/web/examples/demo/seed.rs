@@ -79,11 +79,13 @@ pub fn seed(store: &mut Store) -> Result<Seeded> {
     Ok(seeded)
 }
 
-/// Two groups for the group page: a ticket's PRs across two repos, one of
-/// them a stack of four, and a rollout with a PR nothing polls.
+/// Three groups for the group page: a ticket's PRs across two repos, one
+/// of them a stack of four, a rollout with a PR nothing polls, and a group
+/// of your own PRs.
 fn groups(store: &mut Store, s: &mut Seeded) -> Result<()> {
     ticket(store, s)?;
-    rollout(store, s)
+    rollout(store, s)?;
+    go_faster(store, s)
 }
 
 /// A new label made `hours` ago, from `source`.
@@ -92,6 +94,34 @@ fn label(store: &mut Store, s: &mut Seeded, name: &str, source: &str, hours: f64
     let (id, _) = store.create_or_reuse_label(&name, Some(source), LabelKind::Review, ME)?;
     s.pins.label(id, hours);
     Ok(id)
+}
+
+/// "go faster", a group of your PRs: those of [`mine_prs`], a draft, and
+/// one merged since.
+fn go_faster(store: &mut Store, s: &mut Seeded) -> Result<()> {
+    let name = LabelName::parse("go faster").map_err(|err| eyre!("{err}"))?;
+    let (id, _) = store.create_or_reuse_label(&name, None, LabelKind::Mine, ME)?;
+    s.pins.label(id, 2.0);
+    for (repo, number) in [
+        ("sanic-review", 271),
+        ("s3glob", 129),
+        ("mdserve", 12),
+        ("jj-spr", 77),
+    ] {
+        let key = mine((repo, number), "", 0).key;
+        store.add_member(id, &key, ME)?;
+    }
+    let draft = PrSnapshot {
+        is_draft: true,
+        ..mine(("sanic-review", 272), "Spin dash the startup path", 1)
+    };
+    add(store, s, &draft, "default", None, id, 1)?;
+    let merged = mine(
+        ("sanic-review", 268),
+        "Collect every ring on the way in",
+        30,
+    );
+    add(store, s, &merged, "default", Some(ClosedAs::Merged), id, 30)
 }
 
 /// Stores `pr` as intake does, in `label`, first seen `hours` ago, its head

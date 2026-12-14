@@ -341,6 +341,9 @@ struct App {
     /// Members just removed from a group, with their place in it and
     /// whether that closed it: all the Undo after Remove may put back.
     removed: Mutex<HashMap<(sanic_store::LabelId, PrKey), (i64, bool)>>,
+    /// The members each group's last Clear merged & closed took out, with
+    /// their places in it: all its Undo may put back.
+    cleared: Mutex<HashMap<sanic_store::LabelId, Vec<(PrKey, i64)>>>,
     /// What an index row's group add or remove just did, by the number its
     /// redirect names, with the Undo that goes with it.
     row_notes: Mutex<HashMap<u64, row_groups::RowNote>>,
@@ -382,6 +385,10 @@ impl App {
 
     fn removed(&self) -> MutexGuard<'_, HashMap<(sanic_store::LabelId, PrKey), (i64, bool)>> {
         self.removed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn cleared(&self) -> MutexGuard<'_, HashMap<sanic_store::LabelId, Vec<(PrKey, i64)>>> {
+        self.cleared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn row_notes(&self) -> MutexGuard<'_, HashMap<u64, row_groups::RowNote>> {
@@ -437,6 +444,7 @@ impl Dashboard {
                 posting: tokio::sync::Mutex::new(HashSet::new()),
                 taken: Mutex::new(HashSet::new()),
                 removed: Mutex::new(HashMap::new()),
+                cleared: Mutex::new(HashMap::new()),
                 row_notes: Mutex::new(HashMap::new()),
                 next_note: std::sync::atomic::AtomicU64::new(1),
                 fetches: Mutex::new(HashMap::new()),

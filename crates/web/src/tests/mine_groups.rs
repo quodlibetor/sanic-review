@@ -1,0 +1,222 @@
+//! A group of your own PRs: its page reads by their reviewers' decisions,
+//! with Clear merged & closed in place of Review all left, and the strip
+//! marks it.
+
+use sanic_core::pr::ClosedAs;
+use sanic_store::LabelKind;
+
+use super::*;
+
+/// One of your PRs in sanic/zone.
+fn yours(number: u32, title: &str) -> PrSnapshot {
+    snapshot_in("sanic/zone", number, "me", title)
+}
+
+fn zone(number: u32) -> PrKey {
+    PrKey::parse_ref(&format!("sanic/zone#{number}")).unwrap()
+}
+
+impl Fixture {
+    /// "spin dash", a group of yours: one waiting, one with changes
+    /// requested, one approved, a draft, one merged and one closed.
+    fn mine_group(&self) -> i64 {
+        let name = sanic_core::label::LabelName::parse("spin dash").unwrap();
+        let label = self
+            .store()
+            .create_or_reuse_label(&name, None, LabelKind::Mine, "me")
+            .unwrap()
+            .0;
+        let changes = PrSnapshot {
+            review_decision: Some("CHANGES_REQUESTED".into()),
+            ..yours(2, "Spin dash, part 2")
+        };
+        let approved = PrSnapshot {
+            review_decision: Some("APPROVED".into()),
+            ..yours(3, "Spin dash, part 3")
+        };
+        let draft = PrSnapshot {
+            is_draft: true,
+            ..yours(4, "Spin dash, part 4")
+        };
+        let open = [yours(1, "Spin dash, part 1"), changes, approved, draft];
+        for snap in &open {
+            self.store()
+                .record_labelled(snap, None, "me", "default", &[], &[label])
+                .unwrap();
+        }
+        for (snap, how) in [
+            (yours(5, "Collect rings"), ClosedAs::Merged),
+            (yours(6, "Chili dogs"), ClosedAs::Closed),
+        ] {
+            self.store()
+                .record_labelled(&snap, Some(how), "me", "default", &[], &[label])
+                .unwrap();
+        }
+        label
+    }
+}
+
+#[tokio::test]
+async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() {
+    let f = fixture(false).await;
+    let label = f.mine_group();
+    let page = f.get(&format!("/labels/{label}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains("your PRs"), "{body}");
+    assert!(!body.contains("Review all left"), "{body}");
+    assert!(body.contains("Clear merged &amp; closed 2"), "{body}");
+    for words in [
+        "<b>1</b> waiting for review",
+        "<b>1</b> changes requested",
+        "<b>1</b> approved",
+        "<b>1</b> draft",
+        "<b>2</b> merged or closed",
+        "1 of 4 open PRs approved",
+    ] {
+        assert!(body.contains(words), "{words}: {body}");
+    }
+    assert!(!body.contains("others' PRs reviewed"), "{body}");
+
+    // Copy for Slack lists every PR by its reviewers' decision.
+    let panel = slack_panel(body);
+    for line in [
+        ":hourglass_flowing_sand: Spin dash, part 1",
+        ":warning: Spin dash, part 2",
+        ":white_check_mark: Spin dash, part 3",
+        ":construction: Spin dash, part 4",
+        ":merged: Collect rings",
+        ":no_entry_sign: Chili dogs",
+    ] {
+        assert!(panel.contains(line), "{line}: {panel}");
+    }
+    assert!(panel.contains("waiting for review"), "{panel}");
+    assert!(!panel.contains("running, queued or held"), "{panel}");
+}
+
+#[tokio::test]
+async fn clear_merged_and_closed_takes_them_out_and_undo_puts_them_back() {
+    let f = fixture(false).await;
+    let label = f.mine_group();
+    let uri = format!("/labels/{label}/clear-finished");
+    let cleared = f.post(&uri, &[]).await;
+    assert!(cleared.status.is_redirection(), "{}", cleared.body);
+    let target = location(&cleared).to_owned();
+    assert!(target.contains("cleared=2"), "{target}");
+    for n in [5, 6] {
+        assert!(f.store().member_seq(label, &zone(n)).unwrap().is_none());
+    }
+    assert!(f.store().member_seq(label, &zone(1)).unwrap().is_some());
+    // The group stays open with what's left.
+    assert!(f.store().label(label).unwrap().unwrap().is_open());
+
+    let page = f.get(&target).await.body;
+    assert!(
+        page.contains("Cleared 2 merged or closed PRs from the group."),
+        "{page}"
+    );
+    let undo = format!("/labels/{label}/clear-finished/undo");
+    assert!(page.contains(&undo), "{page}");
+    assert!(!page.contains("Collect rings"), "{page}");
+    assert!(page.contains(r#"type="button" disabled"#), "{page}");
+
+    let back = f.post(&undo, &[]).await;
+    assert!(back.status.is_redirection(), "{}", back.body);
+    for n in [5, 6] {
+        assert!(f.store().member_seq(label, &zone(n)).unwrap().is_some());
+    }
+    let page = f.get(location(&back)).await.body;
+    assert!(page.contains("Put 2 PRs back in the group."), "{page}");
+    assert!(page.contains("Collect rings"), "{page}");
+    // Once only: the Undo was spent, and a forged link offers none.
+    assert_eq!(f.post(&undo, &[]).await.status, StatusCode::CONFLICT);
+    let forged = f.get(&format!("/labels/{label}?cleared=2")).await.body;
+    assert!(!forged.contains(&undo), "{forged}");
+}
+
+#[tokio::test]
+async fn clear_merged_and_closed_is_only_for_a_group_of_your_prs() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    assert!(!page.contains("Clear merged"), "{page}");
+    let refused = f
+        .post(&format!("/labels/{label}/clear-finished"), &[])
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_strip_marks_a_group_of_your_prs_and_counts_its_states() {
+    let f = fixture(false).await;
+    let mine = f.mine_group();
+    let review = f.new_label("emerald hill", None);
+    f.label_pr(review, &quiet_snapshot(91, "Loop de loop"));
+
+    let page = f.get("/").await.body;
+    let strip = groups_of(&page);
+    let line = |label: i64| {
+        let at = position(strip, &format!(r#"data-label="{label}""#));
+        let end = strip[at..]
+            .find(r#"class="lb-line""#)
+            .map_or(strip.len(), |end| at + end);
+        &strip[at..end]
+    };
+    let mine_line = line(mine);
+    assert!(mine_line.contains(r#"class="lb-kind""#), "{mine_line}");
+    assert!(mine_line.contains("1 waiting"), "{mine_line}");
+    assert!(mine_line.contains("2 merged/closed"), "{mine_line}");
+    assert!(!mine_line.contains("nothing left for you"), "{mine_line}");
+    let review_line = line(review);
+    assert!(!review_line.contains(r#"class="lb-kind""#), "{review_line}");
+    // Both kinds open: each has its legend.
+    assert!(strip.contains("waiting for review"), "{strip}");
+    assert!(strip.contains("running or queued"), "{strip}");
+
+    let list = f.get("/labels").await.body;
+    assert!(list.contains(r#"class="lb-kind""#), "{list}");
+}
+
+#[tokio::test]
+async fn a_member_over_the_cap_of_your_groups_names_that_cap() {
+    let f = fixture(false).await;
+    let label = f.mine_group();
+    // Fill the cap of groups of your PRs from another group of yours.
+    let name = sanic_core::label::LabelName::parse("filler").unwrap();
+    let filler = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine, "me")
+        .unwrap()
+        .0;
+    {
+        let mut store = f.store();
+        let taken = store.mine_pinned_count().unwrap();
+        for n in taken..sanic_store::MAX_MINE_PINNED {
+            store
+                .record_labelled(
+                    &snapshot_in("sanic/filler", n + 1, "me", "Filler"),
+                    None,
+                    "me",
+                    "default",
+                    &[],
+                    &[filler],
+                )
+                .unwrap();
+        }
+    }
+    // Quiet since before the window, so nothing else polls it.
+    let quiet = PrSnapshot {
+        updated_at: Some("2026-01-01T00:00:00Z".into()),
+        ..yours(7, "Over the cap")
+    };
+    f.label_pr(label, &quiet);
+
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    let mine = format!(
+        "not polled: over the {}-PR group cap",
+        sanic_store::MAX_MINE_PINNED
+    );
+    assert_eq!(page.matches(&mine).count(), 1, "{page}");
+    let review = format!("over the {}-PR", sanic_store::MAX_LABEL_PINNED);
+    assert!(!page.contains(&review), "{page}");
+}

@@ -5534,6 +5534,22 @@ details.lb-slack > summary {
   font-size: var(--text-sm);
 }
 
+/* A group of your own PRs, marked on the strip, the lists and its page. */
+.lb-kind {
+  padding: 0 var(--space-3);
+  border: 1px dashed var(--fg-2);
+  border-radius: var(--radius-xs);
+  color: var(--fg-2);
+  font-size: var(--text-sm);
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+/* Beside the name, with the line's More menu still at the end. */
+.lb-top .lb-kind {
+  margin-right: auto;
+}
+
 /* The bar is an SVG whose widths are the counts, stretched to the line. */
 .lb-bar {
   height: 0.6rem;

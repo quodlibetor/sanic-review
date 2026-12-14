@@ -415,6 +415,10 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # left = ":hourglass:"
 # merged = ":merged:"                  # a custom emoji a workspace may not have
 # closed = ":no_entry_sign:"
+# A group of your own PRs uses approved, merged and closed above, and:
+# waiting = ":hourglass_flowing_sand:"  # open, no approval or change request standing
+# changes_requested = ":warning:"
+# draft = ":construction:"
 
 # When several `repos` entries match a PR, the most specific wins:
 # path-scoped, then repo, then org. Between equally specific ones, the
@@ -1911,11 +1915,18 @@ fonttools (run through `uv`, which only this task needs) to
     lists' refresh and the filter's submits replace it with them, keeping
     the name or menu in use. It posts nothing and starts nothing; every
     label name and source goes through the page's escaping alone.
+    A group of your PRs (see Group kinds) is marked "mine" beside its
+    name, and its bar and words count its PRs by their reviewers'
+    decision instead (`labels::MINE_SEGMENTS`: waiting, changes
+    requested, approved, draft, merged/closed, coloured as the review
+    states that read alike); it never says "nothing left for you", since
+    it never closes by itself. With both kinds open, the head has both
+    legends, that of your PRs marked "your PRs".
   - `/labels` lists the open groups, and `/labels?closed=1` the closed
     ones, most recently closed first, with "closed: every PR settled" or
     "closed by you", the date, and a Reopen form that posts to the group's
     `/reopen` behind the token and origin checks. Any other `closed` value
-    is a 400. The group page's crumb "Groups" links to `/labels`, and so
+    is a 400. A group of your PRs is marked "mine" in both lists. The group page's crumb "Groups" links to `/labels`, and so
     does deleting a group.
 - **Top bar.** Every page's: home, where the page is, "manual reviews"
   while they're on, or "manual reviews: <profiles>" while only some
@@ -3022,6 +3033,26 @@ fonttools (run through `uv`, which only this task needs) to
     dropped wherever it appears, terminated or not, with the `>` that ends
     its token), and the panel lists the PRs, and the name, it changed under
     "Slack mentions defanged in". A name with nothing left reads "Group".
+  - **A group of your PRs.** The page of a group of your own PRs (see
+    Group kinds) reads by their reviewers' decision, as pr-roundup's tags
+    do. The meta line starts "your PRs". In Review all left's place is
+    Clear merged & closed, with the count of members a refresh last found
+    merged, closed or gone, disabled at 0: one post takes all of them out
+    at once (`Store::clear_finished`), leaving the group open, and lands
+    here with an Undo, which puts back what that clear took out, each at
+    its place (`Store::restore_members`); the dashboard remembers each
+    group's last clear until its Undo or a restart, as it does Remove from
+    group's. The summary counts waiting for review, changes requested,
+    approved, draft, and merged or closed (`sanic_store::mine_state`:
+    GitHub's review decision, with a draft and a settled PR their own
+    states), then "X of Y open PRs approved". The rows' cells are those
+    of the index's Your PRs, with no chips yet; "not polled" names the cap
+    of groups of your PRs. Copy for Slack lists every member, by the same
+    states: the heading counts "2 waiting, 1 changes requested, 1
+    approved, 1 draft", and each line's emoji is
+    `dashboard.slack_emoji`'s `waiting`, `changes_requested`, `approved`,
+    `draft`, `merged` or `closed`, with the panel's legend to match. The
+    help's actions drop `R`.
 - **Keys.** The TUI's, where they make sense in a browser: `?` help, `Tab`
   and Shift-Tab switch tab, `j`/`k` or the arrows move, `g`/`G` jump, `r`
   opens the review-now confirm, `x` archives or unarchives, `X` shows
