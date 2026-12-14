@@ -169,7 +169,7 @@ async fn the_help_lists_the_fold_key() {
     let f = busy().await;
     let page = f.get(ALL).await.body;
     assert!(
-        page.contains("<th><kbd>z</kbd></th><td>on the index: fold or unfold"),
+        page.contains("<th><kbd>z</kbd></th><td>fold or unfold"),
         "{page}"
     );
 }

@@ -2054,6 +2054,44 @@ fieldset label {
   font-weight: normal;
 }
 
+/* The help scrolls within the window, as narrow or short as it is, and
+   takes the focus as it opens, so the keys scroll it. */
+#help > .popup {
+  width: 40rem;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  box-sizing: border-box;
+  overscroll-behavior: contain;
+}
+
+#help > .popup:focus {
+  outline: none;
+}
+
+#help h3 {
+  margin: var(--space-11) 0 var(--space-5);
+  font-size: var(--text-sm);
+  color: var(--dim);
+}
+
+#help th {
+  width: 9rem;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+@media (width <= 32rem) {
+  #help > .popup {
+    padding: var(--space-7) var(--space-8);
+  }
+
+  #help th {
+    width: auto;
+    padding-right: var(--space-8);
+  }
+}
+
 #notice {
   position: fixed;
   bottom: 1rem;

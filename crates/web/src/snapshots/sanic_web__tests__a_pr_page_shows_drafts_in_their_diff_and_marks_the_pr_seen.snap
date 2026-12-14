@@ -1,6 +1,5 @@
 ---
 source: crates/web/src/tests.rs
-assertion_line: 806
 expression: "readable(&f, &page.body)"
 ---
 <!DOCTYPE html>
@@ -532,38 +531,64 @@ expression: "readable(&f, &page.body)"
 <span class="k">c</span> act on the PR · <span class="k">q</span> index</p>
 </main>
 <div class="overlay" id="help" hidden>
-<div class="popup">
-<h2>Keys</h2>
+<div class="popup" role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1">
+<h2 id="help-title">Keys</h2>
+<section class="keys">
+<h3>PR page</h3>
 <table>
-<tr>
-<th>
-<kbd>q</kbd>
-</th>
-<td>close this help; otherwise back to the index</td>
-</tr>
-<tr>
-<th>
-<kbd>Tab, Shift-Tab</kbd>
-</th>
-<td>next, previous tab</td>
-</tr>
 <tr>
 <th>
 <kbd>j/k, Down/Up</kbd>
 </th>
-<td>move in the list</td>
+<td>move between drafts</td>
 </tr>
 <tr>
 <th>
 <kbd>g/G, Home/End</kbd>
 </th>
-<td>first, last row</td>
+<td>first, last draft</td>
 </tr>
 <tr>
 <th>
-<kbd>Enter</kbd>
+<kbd>Enter, e</kbd>
 </th>
-<td>open the selected PR</td>
+<td>edit the selected draft; Esc leaves it</td>
+</tr>
+<tr>
+<th>
+<kbd>y/n/u</kbd>
+</th>
+<td>accept, reject, undo the selected draft</td>
+</tr>
+<tr>
+<th>
+<kbd>Y</kbd>
+</th>
+<td>accept every pending draft (Undo puts them back)</td>
+</tr>
+<tr>
+<th>
+<kbd>a</kbd>
+</th>
+<td>revise the selected draft with the agent, from a note</td>
+</tr>
+<tr>
+<th>
+<kbd>p</kbd>
+</th>
+<td>preview and submit</td>
+</tr>
+<tr>
+<th>
+<kbd>f</kbd>
+</th>
+<td>the drafts, or the files changed with the drafts in them</td>
+</tr>
+<tr>
+<th>
+<kbd>t</kbd>
+</th>
+<td>jump to the PR's review threads</td>
 </tr>
 <tr>
 <th>
@@ -575,91 +600,53 @@ expression: "readable(&f, &page.body)"
 <th>
 <kbd>x</kbd>
 </th>
-<td>archive or unarchive the selected PR</td>
+<td>archive or unarchive</td>
 </tr>
 <tr>
 <th>
-<kbd>X</kbd>
+<kbd>i</kbd>
 </th>
-<td>show or hide archived PRs</td>
+<td>skip PRs with titles like this one</td>
 </tr>
 <tr>
 <th>
-<kbd>z</kbd>
+<kbd>c</kbd>
 </th>
-<td>on the index: fold or unfold the selected PR's group; with none selected, unfold the one you folded</td>
+<td>chat with the agent that reviewed it</td>
+</tr>
+</table>
+</section>
+<section class="keys">
+<h3>Files changed</h3>
+<table>
+<tr>
+<th>
+<kbd>s</kbd>
+</th>
+<td>one column, or old beside new</td>
+</tr>
+</table>
+</section>
+<section class="keys">
+<h3>Everywhere</h3>
+<table>
+<tr>
+<th>
+<kbd>?, Esc</kbd>
+</th>
+<td>show, close this help</td>
+</tr>
+<tr>
+<th>
+<kbd>q</kbd>
+</th>
+<td>back to the index</td>
 </tr>
 <tr>
 <th>
 <kbd>Q</kbd>
 </th>
 <td>the run queue: what's running and what's next</td>
-</tr>
-<tr>
-<th>
-<kbd>l</kbd>
-</th>
-<td>on the index: the Groups strip; j/k move, Enter opens, Esc goes back</td>
-</tr>
-<tr>
-<th>
-<kbd>R</kbd>
-</th>
-<td>on a group page: Review all left (always asks first)</td>
-</tr>
-<tr>
-<th>
-<kbd>C</kbd>
-</th>
-<td>on a group page: Copy for Slack</td>
-</tr>
-<tr>
-<th>
-<kbd>K/J</kbd>
-</th>
-<td>in the queue: move the selected queued run up, down</td>
-</tr>
-<tr>
-<th>
-<kbd>c</kbd>
-</th>
-<td>in the queue: cancel the selected run (asks first)</td>
-</tr>
-<tr>
-<th>
-<kbd>S</kbd>
-</th>
-<td>in the queue: drop reviews of closed, reviewed or no-longer-yours PRs (asks first)</td>
-</tr>
-<tr>
-<th>
-<kbd>i</kbd>
-</th>
-<td>skip PRs with titles like the selected one</td>
-</tr>
-<tr>
-<th>
-<kbd>v</kbd>
-</th>
-<td>who reviewed the selected PR, and when; Esc closes</td>
-</tr>
-<tr>
-<th>
-<kbd>d</kbd>
-</th>
-<td>the selected PR's review run and drafts; Esc closes</td>
-</tr>
-<tr>
-<th>
-<kbd>c</kbd>
-</th>
-<td>chat with the agent that reviewed it: shows the command</td>
-</tr>
-<tr>
-<th>
-<kbd>f</kbd>
-</th>
-<td>on a PR page: the drafts, or the files changed with the drafts in them; on the index: the filter</td>
 </tr>
 <tr>
 <th>
@@ -671,52 +658,44 @@ expression: "readable(&f, &page.body)"
 <th>
 <kbd>b</kbd>
 </th>
-<td>paste a batch of PRs from Slack: opens the dialog that previews them</td>
-</tr>
-<tr>
-<th>
-<kbd>Ctrl/Cmd-Enter</kbd>
-</th>
-<td>in the paste box: preview the paste</td>
-</tr>
-<tr>
-<th>
-<kbd>Ctrl/Cmd-Enter</kbd>
-</th>
-<td>in the preview: add the PRs to the labels and queue their reviews</td>
-</tr>
-<tr>
-<th>
-<kbd>s</kbd>
-</th>
-<td>in the files changed: one column, or old beside new</td>
-</tr>
-<tr>
-<th>
-<kbd>t</kbd>
-</th>
-<td>on a PR page: jump to its review threads</td>
-</tr>
-<tr>
-<th>
-<kbd>Y</kbd>
-</th>
-<td>on a PR page: accept every pending draft (Undo puts them back)</td>
-</tr>
-<tr>
-<th>
-<kbd>a</kbd>
-</th>
-<td>on a PR page: revise the selected draft with the agent, from a note</td>
-</tr>
-<tr>
-<th>
-<kbd>?, Esc</kbd>
-</th>
-<td>show, close this help</td>
+<td>paste a batch of PRs from Slack</td>
 </tr>
 </table>
-<p class="dim">On a PR page j/k move between drafts, and r and a act on the PR. On a confirm page y confirms and Esc or q cancels.</p>
+</section>
+<section class="keys">
+<h3>Paste a batch</h3>
+<table>
+<tr>
+<th>
+<kbd>Ctrl/Cmd-Enter</kbd>
+</th>
+<td>preview the paste; in the preview, add the PRs to the labels and queue their reviews</td>
+</tr>
+<tr>
+<th>
+<kbd>Esc</kbd>
+</th>
+<td>in the paste box: close, dropping the text</td>
+</tr>
+</table>
+</section>
+<section class="keys">
+<h3>Confirm cards</h3>
+<table>
+<tr>
+<th>
+<kbd>y</kbd>
+</th>
+<td>confirm</td>
+</tr>
+<tr>
+<th>
+<kbd>Esc, q, n</kbd>
+</th>
+<td>cancel; on a result, Esc goes back</td>
+</tr>
+</table>
+</section>
 </div>
 </div>
 <div class="overlay" id="dialog" hidden>

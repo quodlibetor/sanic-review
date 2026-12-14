@@ -174,10 +174,12 @@
   }
 
   // While it's open the page behind takes no focus, so Tab can't reach its
-  // buttons and Enter can't press them.
-  function behind(inert) {
+  // buttons and Enter can't press them. `over` is what's open: the dialog,
+  // or the help.
+  function behind(inert, over) {
+    const front = over || dialog;
     Array.from(document.body.children).forEach(function (el) {
-      if (el !== dialog && el !== notice) el.inert = inert;
+      if (el !== front && el !== notice) el.inert = inert;
     });
   }
 
@@ -298,6 +300,9 @@
 
   function showCard(card) {
     toIndex(card);
+    // A card that arrives while the help is open closes it, so the help's
+    // keys, which reach the browser unsettled, can't press the card's.
+    if (!help.hidden) closeHelp();
     const popup = dialogPopup();
     popup.replaceChildren(document.importNode(card, true));
     homeLinks(popup);
@@ -502,7 +507,36 @@
   const wide = window.matchMedia("(width > 1000px)");
   const dropdown = () => (wide.matches ? "details#fwindow" : "details.fdd, details#fwindow");
 
+  // The help takes the focus as it opens, so the arrows, Page Up/Down and
+  // Space scroll it, and gives it back to what had it as it closes. The page
+  // behind takes no focus meanwhile, so Tab can't leave the help for a
+  // button the keys would then press.
+  let helpOpener = null;
+  function openHelp() {
+    helpOpener = document.activeElement;
+    help.hidden = false;
+    behind(true, help);
+    help.querySelector(".popup").focus();
+  }
+  function closeHelp() {
+    help.hidden = true;
+    behind(false, help);
+    if (helpOpener && helpOpener !== document.body && helpOpener.isConnected) helpOpener.focus();
+    else if (help.contains(document.activeElement)) document.activeElement.blur();
+    helpOpener = null;
+  }
+
   function onKey(e) {
+    // The open help takes ?, Esc and q to close it, and leaves every other
+    // key to the browser, held or not, so they scroll it.
+    if (!help.hidden) {
+      const closes = e.key === "?" || e.key === "Escape" || e.key === "q";
+      if (closes && !e.repeat && !(e.ctrlKey || e.metaKey || e.altKey)) {
+        closeHelp();
+        e.preventDefault();
+      }
+      return;
+    }
     // Esc closes an open dropdown and gives its button the focus; a click
     // blurs the button, so with focus elsewhere it closes the open one.
     if (e.key === "Escape" && e.target instanceof Element) {
@@ -540,13 +574,6 @@
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (!help.hidden) {
-      if (e.key === "?" || e.key === "Escape" || e.key === "q") {
-        help.hidden = true;
-        e.preventDefault();
-      }
-      return;
-    }
     // An open dialog takes every key but the ones that move between and
     // press its buttons.
     if (dialogOpen()) {
@@ -568,7 +595,7 @@
       const cancel = document.getElementById("cancel");
       if (e.key === "y" && confirm) confirm.requestSubmit();
       else if (e.key === "Escape" || e.key === "q" || e.key === "n") go(cancel && cancel.href);
-      else if (e.key === "?") help.hidden = false;
+      else if (e.key === "?") openHelp();
       else if (e.key === "b" && document.getElementById("paste-batch")) go("/intake");
       else if (e.key === "/" && document.getElementById("review-any-pr")) {
         document.getElementById("review-any-pr").focus();
@@ -604,7 +631,7 @@
     }
     switch (e.key) {
       case "?":
-        help.hidden = false;
+        openHelp();
         break;
       case "l": {
         // The index's Groups strip.

@@ -2873,7 +2873,14 @@ fonttools (run through `uv`, which only this task needs) to
   the index. A confirm, page or dialog, takes `y`, and `Esc` or `q`
   cancels; on a result page `Esc` takes its way back. Keys are
   ignored while you type in a draft; `Esc` leaves it. Like every key, `/` and `b` are ignored
-  while a dialog or the help is open. The help lists `r`,
+  while a dialog or the help is open. The help shows only the keys the
+  page it opens on takes, as headed groups: the page's own (Index, Group
+  page, PR page and Files changed, Queue; the index and group page share
+  Lists and The selected PR, less `i` and `c` on a group page), then Everywhere, Paste a batch and Confirm
+  cards, which open over every page. A confirm page's Everywhere leaves
+  out `q` and `Q`, which it doesn't take. The help takes the focus as it
+  opens, so the arrows, Page Up/Down and Space scroll it within the
+  window, and gives the focus back as it closes. It lists `r`,
   `c` and `S` as asking first only while `dashboard.confirm_local_actions`
   is on; `r` says it still asks for a PR with `.claude` changes when it's
   off.

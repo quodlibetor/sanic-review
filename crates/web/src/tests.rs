@@ -8120,12 +8120,70 @@ async fn the_local_actions_setting_switches_from_the_settings_page() {
 #[tokio::test]
 async fn help_says_which_keys_ask_first_only_while_local_actions_are_confirmed() {
     let f = fixture(false).await;
-    let on = f.get("/").await.body;
-    assert_eq!(on.matches("(asks first)").count(), 3, "{on}");
+    // The index's r, and the queue's c and S.
+    let asks = |page: &str| help_of(page).matches("(asks first)").count();
+    assert_eq!(asks(&f.get("/").await.body), 1);
+    assert_eq!(asks(&f.get("/queue").await.body), 2);
     f.confirm_local_actions(false);
     let off = f.get("/").await.body;
-    assert_eq!(off.matches("(asks first)").count(), 0, "{off}");
-    assert!(off.contains("asks first only for a PR with"), "{off}");
+    assert_eq!(asks(&off), 0, "{off}");
+    assert!(
+        help_of(&off).contains("asks first only for a PR with"),
+        "{off}"
+    );
+    assert_eq!(asks(&f.get("/queue").await.body), 0);
+}
+
+/// The help overlay of a page.
+fn help_of(page: &str) -> &str {
+    let start = page.find(r#"<div class="overlay" id="help""#).unwrap();
+    let end = start + page[start..].find(r#"id="dialog""#).unwrap();
+    &page[start..end]
+}
+
+/// The headings of a page's help groups.
+fn help_groups(page: &str) -> Vec<&str> {
+    help_of(page)
+        .split("<h3>")
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</h3>").unwrap()])
+        .collect()
+}
+
+#[tokio::test]
+async fn help_shows_only_the_groups_of_keys_the_page_takes() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let shared = ["Everywhere", "Paste a batch", "Confirm cards"];
+    for (uri, own) in [
+        ("/".to_owned(), &["Index", "Lists", "The selected PR"][..]),
+        (
+            format!("/labels/{label}"),
+            &["Group page", "Lists", "The selected PR"],
+        ),
+        ("/pr/org/repo/7".to_owned(), &["PR page", "Files changed"]),
+        ("/queue".to_owned(), &["Queue", "Lists"]),
+        ("/intake".to_owned(), &[]),
+        ("/settings".to_owned(), &[]),
+    ] {
+        let page = f.get(&uri).await.body;
+        let mut groups = help_groups(&page);
+        groups.sort_unstable();
+        let mut want: Vec<&str> = own.iter().chain(&shared).copied().collect();
+        want.sort_unstable();
+        assert_eq!(groups, want, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn help_on_a_confirm_page_leaves_out_the_keys_it_ignores() {
+    let f = fixture(false).await;
+    let help = help_of(&f.get("/intake").await.body).to_owned();
+    assert!(help.contains("<kbd>/</kbd>"), "{help}");
+    assert!(!help.contains("<kbd>Q</kbd>"), "{help}");
+    assert!(!help.contains("back to the index"), "{help}");
+    let index = f.get("/").await.body;
+    assert!(help_of(&index).contains("<kbd>Q</kbd>"), "{index}");
 }
 
 #[tokio::test]
@@ -11180,7 +11238,10 @@ async fn top_bar_help_lists_the_review_any_and_filter_keys() {
         ),
         "{page}"
     );
-    assert!(page.contains("on the index: the filter</td>"), "{page}");
+    assert!(
+        page.contains("<th><kbd>f</kbd></th><td>the filter</td>"),
+        "{page}"
+    );
 }
 
 /// A same-origin post of `fields`, to the endpoint the top bar's form names.
@@ -11839,11 +11900,9 @@ async fn intake_button_and_key_are_on_every_page_with_the_top_bar() {
             "{uri}"
         );
         assert!(
-            page.contains("<th><kbd>Ctrl/Cmd-Enter</kbd></th><td>in the paste box"),
-            "{uri}"
-        );
-        assert!(
-            page.contains("<th><kbd>Ctrl/Cmd-Enter</kbd></th><td>in the preview"),
+            page.contains(
+                "<th><kbd>Ctrl/Cmd-Enter</kbd></th><td>preview the paste; in the preview, add"
+            ),
             "{uri}"
         );
     }
@@ -13128,15 +13187,33 @@ async fn slack_group_page_leaves_out_a_group_of_only_your_prs() {
 }
 
 #[tokio::test]
-async fn slack_help_lists_the_copy_key() {
+async fn slack_help_lists_the_copy_key_on_group_pages() {
     let f = fixture(false).await;
     let label = f.group();
-    for uri in ["/".to_owned(), format!("/labels/{label}")] {
-        let page = f.get(&uri).await;
+    let group = f.get(&format!("/labels/{label}")).await.body;
+    assert!(
+        help_of(&group).contains("<th><kbd>C</kbd></th><td>Copy for Slack</td>"),
+        "{group}"
+    );
+    let index = f.get("/").await.body;
+    assert!(!help_of(&index).contains("Copy for Slack"), "{index}");
+}
+
+#[tokio::test]
+async fn help_on_a_group_page_leaves_out_the_row_keys_it_lacks() {
+    let f = fixture(false).await;
+    let label = f.group();
+    let group = help_of(&f.get(&format!("/labels/{label}")).await.body).to_owned();
+    for key in ["r", "x", "v", "d"] {
         assert!(
-            page.body.contains("on a group page: Copy for Slack"),
-            "{uri}: {}",
-            page.body
+            group.contains(&format!("<kbd>{key}</kbd>")),
+            "{key}: {group}"
+        );
+    }
+    for key in ["i", "c"] {
+        assert!(
+            !group.contains(&format!("<kbd>{key}</kbd>")),
+            "{key}: {group}"
         );
     }
 }
