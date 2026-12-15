@@ -51,6 +51,7 @@ expression: "readable(&f, &preview.body)"
 <b>0</b> queued · <b>0</b> running</a> · <b class="cnt">0</b> pending drafts <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
 </header>
 <main>
+<div id="submitpreview">
 <h1>Post this review?</h1>
 <div class="sumline">
 <span class="verdict-chip rc">REQUEST CHANGES</span>
@@ -115,12 +116,14 @@ expression: "readable(&f, &preview.body)"
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="event" value="REQUEST_CHANGES">
 <input type="hidden" name="payload" value="{&quot;left&quot;:null,&quot;review&quot;:{&quot;commit_id&quot;:&quot;head7&quot;,&quot;body&quot;:&quot;Mostly fine; see inline.\n\n**[src/gone.rs:40](https://github.com/org/repo/blob/head7/src/gone.rs?plain=1#L40)**\n\nThis file isn't in the diff.&quot;,&quot;event&quot;:&quot;REQUEST_CHANGES&quot;,&quot;comments&quot;:[{&quot;path&quot;:&quot;src/lib.rs&quot;,&quot;body&quot;:&quot;Why `m`?&quot;,&quot;line&quot;:3,&quot;side&quot;:&quot;RIGHT&quot;}]},&quot;replies&quot;:[],&quot;reactions&quot;:[]}">
+<input type="hidden" name="since" value="0">
 <button class="btn go" type="submit">Confirm and post to GitHub<span class="k">y</span>
 </button>
 <a class="btn" id="cancel" href="/pr/org/repo/7?run=1">Back to the drafts<span class="k">Esc</span>
 </a>
 <span class="dim">Sent once, only if the drafts still match this preview.</span>
 </form>
+</div>
 </main>
 <div class="overlay" id="help" hidden>
 <div class="popup" role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1">

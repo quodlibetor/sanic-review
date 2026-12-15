@@ -23,7 +23,7 @@ use crate::{
     bodies::{BODY_STATE, body_state},
     hold::claude_held,
     labels::in_open_label,
-    posted::same_body,
+    posted::matches_body,
 };
 
 const REVIEW: &str = RunKind::Review.as_str();
@@ -1415,6 +1415,18 @@ impl Store {
         Ok(keys)
     }
 
+    /// Whether run `id` was started or released by hand: queued by hand,
+    /// or a held run you started. `false` if there's no such run.
+    pub fn run_by_hand(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT by_hand FROM runs WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .unwrap_or(false))
+    }
+
     /// Whether you've started a review of `key` by hand, of any head and
     /// whatever came of it. Such a PR isn't list-only: see
     /// `ManualReviews::lists`.
@@ -1723,6 +1735,30 @@ impl Store {
         // One read transaction, so every read below sees the same commit
         // (the store is in WAL mode); dropped, it ends without writing.
         let _read = self.conn.unchecked_transaction()?;
+        self.context(key, viewer)
+    }
+
+    /// [`Store::pr_context`] once the bodies of comments `ids` are settled
+    /// for a wait that began at `cursor` (see [`Store::detail_settled`]),
+    /// both read in one transaction, so the context is what was settled.
+    /// `None` while any is still waiting; `Some(None)` if the PR isn't
+    /// stored.
+    pub fn settled_context(
+        &self,
+        key: &PrKey,
+        viewer: &str,
+        ids: &[String],
+        cursor: i64,
+    ) -> Result<Option<Option<PrContext>>> {
+        let _read = self.conn.unchecked_transaction()?;
+        if !self.detail_settled(ids, cursor)? {
+            return Ok(None);
+        }
+        self.context(key, viewer).map(Some)
+    }
+
+    /// [`Store::pr_context`], in whatever transaction the caller holds.
+    fn context(&self, key: &PrKey, viewer: &str) -> Result<Option<PrContext>> {
         let repo = key.repo.to_string();
         let Some((title, body, url, author)) = self
             .conn
@@ -1788,7 +1824,7 @@ impl Store {
                 .flat_map(|t| &t.comments)
                 .rev()
                 .find(|c| {
-                    !ids.contains(&c.id) && is_login(&c.author, viewer) && same_body(&c.body, &body)
+                    !ids.contains(&c.id) && is_login(&c.author, viewer) && matches_body(c, &body)
                 });
             if let Some(reply) = reply {
                 ids.insert(reply.id.clone());

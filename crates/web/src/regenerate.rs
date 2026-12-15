@@ -10,7 +10,7 @@ use axum::{
 };
 use maud::{Markup, html};
 use sanic_core::pr::PrKey;
-use sanic_store::{PrPage, ReviewRun};
+use sanic_store::{BodyWait, PrPage, ReviewRun};
 use serde::Deserialize;
 use tracing::info;
 
@@ -29,11 +29,16 @@ pub const COST: &str = "Spends tokens: the agent works again, with your instruct
 /// A card's go that revises `run`, a review of `pr`, with the card's
 /// instruction box.
 pub fn go(app: &App, pr: &PrKey, run: i64) -> Markup {
+    go_unless(app, pr, run, false)
+}
+
+/// [`go`], its button disabled while `waiting`.
+fn go_unless(app: &App, pr: &PrKey, run: i64, waiting: bool) -> Markup {
     let action = format!("{}/runs/{run}/regenerate", pr_href(pr));
     html! {
         form #confirm method="post" action=(action) data-in-place {
             (csrf_field(app))
-            button.btn.go type="submit" { "Revise the review" (keycap("y")) }
+            button.btn.go type="submit" disabled[waiting] { "Revise the review" (keycap("y")) }
         }
     }
 }
@@ -80,6 +85,9 @@ fn card(pr: &PrPage, (run, number): (&ReviewRun, usize), extra: Markup, go: Mark
 #[derive(Debug, Deserialize)]
 pub struct ConfirmQuery {
     about: Option<String>,
+    /// The attempt cursor when the card first asked for the thread's
+    /// comments, which its rereads carry.
+    since: Option<i64>,
 }
 
 pub async fn confirm(
@@ -88,17 +96,41 @@ pub async fn confirm(
     Query(query): Query<ConfirmQuery>,
 ) -> Result<Markup, Error> {
     let (pr, run, number) = load(&app, &path)?;
+    // The thread's comments first, to quote them whole: until each is in,
+    // or its fetches have given up, the box waits and the card rereads.
+    let mut reread = None;
     let about = match &query.about {
         Some(id) => {
+            let since = threads::asked_since(&app, &pr.key, query.since)?;
             let threads = app.store().threads(&pr.key).map_err(Error::pr(&pr.key))?;
             let thread = threads
                 .iter()
                 .find(|t| &t.id == id)
                 .ok_or_else(|| Error::NotFound(format!("{} has no thread {id}", pr.key.url())))?;
-            threads::answer_prompt(thread)
+            let ids: Vec<String> = thread.comments.iter().map(|c| c.id.clone()).collect();
+            let waits = app
+                .store()
+                .body_waits(&ids, since)
+                .map_err(Error::pr(&pr.key))?;
+            if waits.values().any(|wait| *wait == BodyWait::Loading) {
+                let query = serde_urlencoded::to_string([
+                    ("about", id.as_str()),
+                    ("since", since.to_string().as_str()),
+                ])
+                .unwrap_or_default();
+                reread = Some(format!(
+                    "{}/runs/{}/regenerate?{query}",
+                    pr_href(&pr.key),
+                    run.id
+                ));
+                String::new()
+            } else {
+                threads::answer_prompt(thread)
+            }
         }
         None => String::new(),
     };
+    let waiting = reread.is_some();
     let hold = app
         .store()
         .claude_hold(&pr.key)
@@ -125,10 +157,21 @@ pub async fn confirm(
             }
         }
         label.instruction for="instruction" { "Your instruction" }
-        textarea #instruction form="confirm" name="instruction" rows="4" required autofocus
-            placeholder="e.g. Drop the nits, and say more about the error handling." { (about) }
+        @if waiting {
+            textarea #instruction form="confirm" name="instruction" rows="4" required disabled
+                placeholder="loading the thread…" {}
+        } @else {
+            textarea #instruction form="confirm" name="instruction" rows="4" required autofocus
+                placeholder="e.g. Drop the nits, and say more about the error handling." { (about) }
+        }
     };
-    let content = card(&pr, (&run, number), explain, go(&app, &pr.key, run.id));
+    let card = card(
+        &pr,
+        (&run, number),
+        explain,
+        go_unless(&app, &pr.key, run.id, waiting),
+    );
+    let content = page::rereading("revisecard", reread.as_deref(), None, &card);
     Ok(page::layout_in(
         &app,
         Kind::Confirm,

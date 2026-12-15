@@ -66,6 +66,8 @@ expression: "readable(&f, &page.body)"
 </span>
 <span class="sep" aria-hidden="true">·</span>
 <span class="state act">1 unanswered</span>
+<span id="prrefresh">
+</span>
 </div>
 <div class="runbanner ready" role="status">
 <svg class="shape" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -351,6 +353,7 @@ expression: "readable(&f, &page.body)"
 </div>
 </div>
 </details>
+<div id="prthreads">
 <section id="threads">
 <h2>Review threads · <span class="hot">1 waiting on you</span>
 </h2>
@@ -397,6 +400,7 @@ expression: "readable(&f, &page.body)"
 </p>
 </div>
 </section>
+</div>
 <section class="chat" id="chat">
 <h2>Chat with the reviewer <span class="dim">run 1 · paste into a terminal</span>
 </h2>

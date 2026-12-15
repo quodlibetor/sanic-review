@@ -20,7 +20,7 @@ use sanic_core::{
 };
 use sanic_runner::diff::DiffIndex;
 use sanic_store::{
-    DraftRow, DraftStatus, OwedReview, Posted, PrPage, ReviewRun, Reviewer, ThreadChoice,
+    BodyWait, DraftRow, DraftStatus, OwedReview, Posted, PrPage, ReviewRun, Reviewer, ThreadChoice,
 };
 use serde::Deserialize;
 use tracing::{info, warn};
@@ -53,6 +53,10 @@ pub struct PageQuery {
     accepted: Option<String>,
     /// How many drafts Accept all's Undo just put back.
     unaccepted: Option<usize>,
+    /// The attempt cursor when the page first asked for the PR's
+    /// comments, which the threads section's rereads carry: they don't ask
+    /// again, which would start the fetches' backoff over.
+    since: Option<i64>,
 }
 
 pub async fn page(
@@ -62,7 +66,6 @@ pub async fn page(
 ) -> Result<Markup, Error> {
     let key = path.key()?;
     let overview = Overview::load(&app).map_err(Error::pr(&key))?;
-    let owed = overview.owed_review(&key);
     let (pr, state, runs, shown, drafts, threads, posted, reviewers) =
         load(&app, &key, &query, &overview)
             .map_err(Error::pr(&key))?
@@ -88,18 +91,20 @@ pub async fn page(
         _ => None,
     };
     let views = Views::new(&app, &key, &query, files_head).await;
+    let refresh = refresh(&app, &key, &query, &views)?;
     let drift_run = succeeded.or(other.as_ref().map(|other| &other.run));
     let (drift, starts) = offers(&app, &pr, &runs, drift_run)?;
     let header = Header {
         pr: &pr,
         state,
-        owed,
+        owed: overview.owed_review(&key),
         overview: &overview,
         runs: &runs,
         shown: shown.as_ref(),
         chat: chat.is_some(),
         revisable,
         starts,
+        refresh: refresh.as_deref(),
     };
     let existing = whole_pr(
         &app,
@@ -108,12 +113,15 @@ pub async fn page(
         (&threads, &posted),
         diff.as_ref(),
     );
-    let code = threads::Code::new(existing);
     let ask = |thread: &Thread| ask_the_agent(&pr.key, shown.as_ref(), thread);
     // Under whichever tab is shown, after the drafts: threads are for once
     // you've read them, and so is the chat.
+    let section = threads::section(existing, &drafts, &threads::Code::new(existing), ask);
     let after = html! {
-        (threads::section(existing, &drafts, &code, ask))
+        // Its reread takes the header's word along. Drafts and the run
+        // strip are outside it, so a reread never takes a box you're
+        // typing in.
+        (page::rereading("prthreads", header.refresh, Some("#prrefresh"), &section))
         @if let Some(chat) = &chat { (chat) }
     };
     let side = Side {
@@ -265,6 +273,35 @@ pub fn read_diff(app: &App, run: i64) -> Option<DiffIndex> {
         .map(|text| DiffIndex::parse(&text))
 }
 
+/// Asks `serve` for the PR's comments on the page's first load, and says
+/// where its threads reread themselves from while any body that isn't
+/// current is still being fetched, as the submit preview and the Agent
+/// card decide it, or `None` once each has settled.
+fn refresh(
+    app: &App,
+    key: &PrKey,
+    query: &PageQuery,
+    views: &Views,
+) -> Result<Option<String>, Error> {
+    let since = threads::asked_since(app, key, query.since)?;
+    let loading = {
+        let store = app.store();
+        let stale: Vec<String> = store
+            .stale_bodies(key)
+            .map_err(Error::pr(key))?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let waits = store.body_waits(&stale, since).map_err(Error::pr(key))?;
+        waits.values().any(|wait| *wait == BodyWait::Loading)
+    };
+    let refreshing = loading || app.control.detailing(key);
+    Ok(refreshing.then(|| {
+        let view = views.href(key, View::parse(query.view.as_deref()));
+        format!("{view}&since={since}")
+    }))
+}
+
 /// What the PR page's header shows.
 struct Header<'a> {
     pr: &'a PrPage,
@@ -278,6 +315,9 @@ struct Header<'a> {
     revisable: bool,
     /// Review now would start a review; see [`offers`].
     starts: bool,
+    /// Where its threads reread from while its comments are being
+    /// fetched; see [`refresh`].
+    refresh: Option<&'a str>,
 }
 
 /// An icon's inline stroke SVG: 16px grid, drawn in the text's colour.
@@ -395,6 +435,9 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
                 @for (i, cell) in cells.iter().enumerate() {
                     @if i > 0 { span.sep aria-hidden="true" { "·" } }
                     (cell)
+                }
+                span #prrefresh {
+                    @if h.refresh.is_some() { span.stag.quiet { "refreshing…" } }
                 }
             }
             @if h.owed.is_some_and(index::request_cleared) {
@@ -2200,7 +2243,7 @@ fn choose_form(app: &App, draft: &DraftRow, thread: &Thread) -> Markup {
                             @for (i, c) in thread.comments.iter().enumerate() {
                                 option value=(c.id)
                                     selected[reacted.map_or(i == 0, |p| *p == c.id)] {
-                                    (c.author) ": " (threads::excerpt_of(&c.body, 40))
+                                    (c.author) ": " (threads::comment_excerpt(c, 40))
                                 }
                             }
                         }

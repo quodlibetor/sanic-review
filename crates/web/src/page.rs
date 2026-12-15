@@ -678,3 +678,18 @@ pub fn card(card: &Card<'_>) -> Markup {
         }
     }
 }
+
+/// `content` in an element `id` that, given `from`, rereads itself from
+/// there every few seconds, as a page waiting on a fetch does, taking the
+/// element `oob` along when given.
+pub fn rereading(id: &str, from: Option<&str>, oob: Option<&str>, content: &Markup) -> Markup {
+    let on = from.is_some();
+    let select = format!("#{id}");
+    html! {
+        div id=(id) hx-get=[from] hx-trigger=[on.then_some("every 3s")]
+            hx-select=[on.then_some(&select)] hx-select-oob=[oob.filter(|_| on)]
+            hx-swap=[on.then_some("outerHTML")] {
+            (content)
+        }
+    }
+}

@@ -3,21 +3,24 @@
 //! and the rest folded away. A thread a draft was posted as is that
 //! draft's posted form, and an existing thread to every other draft.
 
-use std::{collections::HashSet, time::SystemTime};
+use std::{
+    collections::{HashMap, HashSet},
+    time::SystemTime,
+};
 
 use maud::{Markup, html};
 use sanic_core::{
-    pr::{CONVERSATION_THREAD, Comment, PrKey, Thread, is_login},
+    pr::{BodyState, CONVERSATION_THREAD, Comment, PrKey, Thread, is_login},
     run::Side,
     state::is_unanswered,
 };
 use sanic_runner::diff::DiffIndex;
 use sanic_store::{DraftRow, Posted, Store, ThreadChoice, draft_span};
 
-use crate::{cells, links::At, markdown, pr_href};
+use crate::{App, cells, links::At, markdown, pr_href};
 
 /// How much of a comment's body an excerpt shows.
-const EXCERPT: usize = 160;
+pub const EXCERPT: usize = 160;
 
 /// The review threads a run's drafts are shown with, and the head their
 /// lines are compared on: the run's.
@@ -412,6 +415,26 @@ pub fn thread_box_with(
     marks: Marks,
     around: &Around,
 ) -> Markup {
+    thread_box_failing(
+        at,
+        people,
+        diff,
+        thread,
+        (mine, marks, around),
+        &HashMap::new(),
+    )
+}
+
+/// [`thread_box_with`], its comments in `failed` (by id, with GitHub's
+/// error) shown as given up on rather than still loading.
+pub fn thread_box_failing(
+    at: At<'_>,
+    people: People<'_>,
+    diff: Option<&DiffIndex>,
+    thread: &Thread,
+    (mine, marks, around): (Mine, Marks, &Around),
+    failed: &HashMap<String, String>,
+) -> Markup {
     let cx = markdown::Context::thread(diff, thread, at.reviewed);
     html! {
         div.thread.resolved[thread.resolved].chosen[marks.chosen].waiting[marks.waiting] {
@@ -430,7 +453,7 @@ pub fn thread_box_with(
                                 span.dim { @if i == 0 { "commented" } @else { "replied" } }
                                 (cells::since(people.now, &comment.created_at))
                             }
-                            (markdown::render(&comment.body, &cx))
+                            (body(comment, &cx, failed.get(&comment.id).map(String::as_str)))
                         }
                     }
                 }
@@ -570,11 +593,56 @@ pub fn thread_head_with(at: At<'_>, thread: &Thread, mine: Mine, waiting: bool) 
     }
 }
 
+/// The attempt cursor a page that waits on `key`'s comments counts their
+/// fetches from: `since`, carried by its rereads, or else, on its first
+/// load, now, having asked `serve` for them.
+pub fn asked_since(app: &App, key: &PrKey, since: Option<i64>) -> Result<i64, crate::Error> {
+    if let Some(since) = since {
+        return Ok(since);
+    }
+    let now = app
+        .store()
+        .attempt_cursor()
+        .map_err(crate::Error::pr(key))?;
+    app.control.details(key.clone());
+    Ok(now)
+}
+
+/// A comment's body, rendered, as far as fetches have brought it: one
+/// none has brought says "loading…", and an earlier version's text is
+/// marked "edited, refreshing…". With `failed`, GitHub's error once its
+/// fetches gave up, they say "couldn't load this comment" and "couldn't
+/// load the latest edit", the error on hover.
+pub fn body(comment: &Comment, cx: &markdown::Context, failed: Option<&str>) -> Markup {
+    let note = |refreshing: &str, gave_up: &str| match failed {
+        None => html! { p.bodynote.dim { (refreshing) } },
+        Some(error) => html! { p.bodynote.dim title=(error) { (gave_up) } },
+    };
+    match comment.body_state {
+        BodyState::Current => markdown::render(&comment.body, cx),
+        BodyState::Old => html! {
+            (note("edited, refreshing…", "couldn't load the latest edit"))
+            (markdown::render(&comment.body, cx))
+        },
+        BodyState::Missing => note("loading…", "couldn't load this comment"),
+    }
+}
+
+/// [`excerpt_of`] a comment's body, as far as fetches have brought it:
+/// "loading…" for one none has, an earlier version marked as such.
+pub fn comment_excerpt(comment: &Comment, max: usize) -> String {
+    match comment.body_state {
+        BodyState::Current => excerpt_of(&comment.body, max),
+        BodyState::Old => format!("{} (edited, refreshing…)", excerpt_of(&comment.body, max)),
+        BodyState::Missing => "loading…".into(),
+    }
+}
+
 /// Who said what, shortened, with all of it on hover.
 pub fn said(comment: &Comment) -> Markup {
     html! {
         b { (comment.author) } ": "
-        span.excerpt title=(comment.body) { (excerpt(&comment.body)) }
+        span.excerpt title=(comment.body) { (comment_excerpt(comment, EXCERPT)) }
     }
 }
 
@@ -593,12 +661,17 @@ pub fn answer_prompt(thread: &Thread) -> String {
     }
     out.push_str(".\n\n");
     for comment in &thread.comments {
-        let _ = writeln!(
-            out,
-            "{}: {}",
-            comment.author,
-            excerpt_of(&comment.body, 400)
-        );
+        // Asked once the thread's fetches have settled, so a body still
+        // not current is one they gave up on, and says so.
+        let said = match comment.body_state {
+            BodyState::Current => excerpt_of(&comment.body, 400),
+            BodyState::Old => format!(
+                "{} (an earlier version; the latest couldn't be loaded)",
+                excerpt_of(&comment.body, 400)
+            ),
+            BodyState::Missing => "(this comment couldn't be loaded)".into(),
+        };
+        let _ = writeln!(out, "{}: {said}", comment.author);
     }
     out
 }
@@ -610,11 +683,6 @@ pub fn link(thread: &Thread) -> Option<&str> {
         .first()
         .and_then(|c| c.url.as_deref())
         .filter(|url| url.starts_with("https://"))
-}
-
-/// `body` on one line, cut at [`EXCERPT`] characters.
-pub fn excerpt(body: &str) -> String {
-    excerpt_of(body, EXCERPT)
 }
 
 /// `body` on one line, cut at `max` characters.
@@ -678,9 +746,9 @@ mod tests {
 
     #[test]
     fn excerpts_are_one_line_and_cut_short() {
-        assert_eq!(excerpt("why\n\n  this?"), "why this?");
+        assert_eq!(excerpt_of("why\n\n  this?", EXCERPT), "why this?");
         let long = "word ".repeat(100);
-        let cut = excerpt(&long);
+        let cut = excerpt_of(&long, EXCERPT);
         assert!(cut.ends_with("word…"), "{cut}");
         assert!(cut.chars().count() <= EXCERPT + 1);
     }

@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use sanic_core::{
-    pr::{CONVERSATION_THREAD, Comment, Thread, is_login},
+    pr::{BodyState, CONVERSATION_THREAD, Comment, Thread, is_login},
     run::Side,
 };
 
@@ -34,6 +34,14 @@ fn first_id(thread: &Thread) -> Option<&str> {
 #[must_use]
 pub fn same_body(body: &str, draft: &str) -> bool {
     body.replace("\r\n", "\n").trim() == draft.replace("\r\n", "\n").trim()
+}
+
+/// Whether `comment` is word for word `draft`, as [`same_body`] says. A
+/// body that isn't current can't say either way, so it never matches: its
+/// thread is left undecided until the body lands.
+#[must_use]
+pub fn matches_body(comment: &Comment, draft: &str) -> bool {
+    comment.body_state == BodyState::Current && same_body(&comment.body, draft)
 }
 
 /// A draft's side, as the store has it, and its first and last lines,
@@ -65,8 +73,9 @@ impl Posted {
     /// comment, deleted or not, is the one recorded for it, or, for a
     /// draft posted before
     /// that was recorded, the one whose first comment is `me`'s, word for
-    /// word the draft, on its lines of its run's head. A thread goes to one
-    /// draft at most; a draft left without one that's word for word one
+    /// word the draft, on its lines of its run's head (a body that isn't
+    /// current matches none, so its thread waits undecided). A thread goes
+    /// to one draft at most; a draft left without one that's word for word one
     /// with a thread, on its lines of its head, is a copy of it (a
     /// revision's, or one marked posted with it) and shares its thread.
     #[must_use]
@@ -89,7 +98,7 @@ impl Posted {
                 !posted.drafts.contains_key(&t.id)
                     && t.path.as_deref() == Some(draft.path.as_str())
                     && first(t)
-                        .is_some_and(|c| is_login(&c.author, me) && same_body(&c.body, &draft.body))
+                        .is_some_and(|c| is_login(&c.author, me) && matches_body(c, &draft.body))
                     && t.place.lines_at(t.line, &draft.head) == Some(spot(draft))
             });
             if let Some(thread) = thread {
@@ -238,6 +247,22 @@ mod tests {
                 .draft_of(&threads[0])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_body_not_current_leaves_its_thread_undecided() {
+        let mut old = thread("a", None, 5, "me", "Why?");
+        old.comments[0].body_state = BodyState::Old;
+        let mut missing = thread("b", None, 5, "me", "");
+        missing.comments[0].body_state = BodyState::Missing;
+        let threads = [old, missing];
+        let found = Posted::of(&threads, &[posted(1, None, 5, None)], "me");
+        assert!(found.draft_of(&threads[0]).is_none());
+        assert!(found.draft_of(&threads[1]).is_none());
+        assert!(!matches_body(&threads[0].comments[0], "Why?"));
+        // Its recorded comment still finds it, body or not.
+        let recorded = Posted::of(&threads, &[posted(2, None, 5, Some("b-c1"))], "me");
+        assert_eq!(recorded.draft_of(&threads[1]).map(|d| d.id), Some(2));
     }
 
     #[test]

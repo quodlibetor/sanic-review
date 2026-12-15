@@ -9,7 +9,7 @@ use std::{fmt::Write as _, path::Path};
 
 use sanic_core::{
     config::Effort,
-    pr::{Comment, InProgressReview, Thread, is_login},
+    pr::{BodyState, Comment, InProgressReview, Thread, is_login},
     run::{BaselineDraft, PrContext, Resume, ReviewRequest, ReviewTrigger, Side},
 };
 
@@ -573,12 +573,17 @@ fn discussion(ctx: &PrContext, in_progress: Option<&InProgressReview>) -> String
             } else {
                 ""
             };
-            let _ = write!(
-                out,
-                "\n{}{own} wrote:\n{}",
-                comment.author,
-                fenced(&comment.body, "text")
-            );
+            // A body a fetch never brought, or brought only an earlier
+            // version of, says so rather than passing for the latest.
+            let (note, body) = match comment.body_state {
+                BodyState::Current => ("", fenced(&comment.body, "text")),
+                BodyState::Old => (
+                    " (edited since; this is an earlier version)",
+                    fenced(&comment.body, "text"),
+                ),
+                BodyState::Missing => (" (not fetched)", String::new()),
+            };
+            let _ = write!(out, "\n{}{own} wrote{note}:\n{body}", comment.author);
         }
     }
     out
@@ -1099,6 +1104,26 @@ mod tests {
             Path::new("/d"),
         );
         assert!(text.contains("you last saw (h1)"), "{text}");
+    }
+
+    #[test]
+    fn a_body_not_current_says_so() {
+        let mut ctx = context();
+        ctx.threads[1].comments[0].body_state = BodyState::Old;
+        ctx.threads[1].comments[1].body_state = BodyState::Missing;
+        ctx.threads[1].comments[1].body = String::new();
+        let text = brief(
+            &request(ReviewTrigger::Requested),
+            &ctx,
+            DIFF,
+            Path::new("/d"),
+        );
+        assert!(
+            text.contains("(edited since; this is an earlier version):\n```text\nwhy?"),
+            "{text}"
+        );
+        assert!(text.contains("alice wrote (not fetched):\n"), "{text}");
+        assert!(!text.contains("because"), "{text}");
     }
 
     #[test]

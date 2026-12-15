@@ -2,7 +2,7 @@
 //! of GitHub, so nothing leaves the machine.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex, Weak},
@@ -105,6 +105,10 @@ struct FakeServe {
     previews: Mutex<Vec<Vec<PrKey>>>,
     /// The PRs, labels and source of each `intake`, in order.
     intakes: Mutex<Vec<IntakeCall>>,
+    /// The PRs whose details were asked for, in order.
+    pub(crate) detailed: Mutex<Vec<PrKey>>,
+    /// The PRs `detailing` says are being fetched.
+    pub(crate) detailing: Mutex<HashSet<PrKey>>,
 }
 
 type IntakeCall = (Vec<PrKey>, sanic_core::label::LabelName, Option<String>);
@@ -120,6 +124,14 @@ impl Control for FakeServe {
 
     fn refresh(&self, key: PrKey) {
         self.refreshed.lock().unwrap().push(key);
+    }
+
+    fn details(&self, key: PrKey) {
+        self.detailed.lock().unwrap().push(key);
+    }
+
+    fn detailing(&self, key: &PrKey) -> bool {
+        self.detailing.lock().unwrap().contains(key)
     }
 
     fn track(
@@ -4634,6 +4646,50 @@ fn review_thread(id: &str, path: &str, line: Option<u32>, author: &str, body: &s
 /// outdated from another commit, `t-other` is on another file, and `t1`,
 /// on 2, is in its diff but not on its lines.
 fn record_threads(f: &Fixture) {
+    f.dashboard
+        .app
+        .store()
+        .record(&threads_snapshot(), "me", "default", &[])
+        .unwrap();
+}
+
+/// [`record_threads`]' threads as a summary brings them, without bodies:
+/// a comment the store has no body for is missing, and one of `edited`,
+/// edited since, keeps the body it has as an old one.
+fn summarize_threads(f: &Fixture, edited: &[&str]) {
+    let mut snap = threads_snapshot();
+    for c in snap.threads.iter_mut().flat_map(|t| &mut t.comments) {
+        c.body = String::new();
+        if edited.contains(&c.id.as_str()) {
+            c.edited_at = Some("2026-09-22T00:00:00Z".into());
+        }
+    }
+    f.dashboard
+        .app
+        .store()
+        .record_summary(&snap, "me", "default", &[])
+        .unwrap();
+}
+
+/// Records `fetch` as the answer for each of `ids`, at their creation.
+fn fetched(f: &Fixture, ids: &[&str], fetch: &sanic_core::pr::BodyFetch) {
+    let answers: Vec<sanic_store::BodyAnswer> = ids
+        .iter()
+        .map(|&id| sanic_store::BodyAnswer {
+            id: id.into(),
+            want: "2026-09-21T00:00:00Z".into(),
+            fetch: fetch.clone(),
+        })
+        .collect();
+    f.dashboard
+        .app
+        .store()
+        .record_bodies(&answers, &[], sanic_store::RetryAfter::Asked)
+        .unwrap();
+}
+
+/// The fixture PR with threads of every kind.
+fn threads_snapshot() -> PrSnapshot {
     // The fixture's own thread, now placed.
     let mut near = review_thread("t1", "src/lib.rs", Some(2), "me", "hm");
     near.comments = fixture_prs()[0].threads[0].comments.clone();
@@ -4657,15 +4713,242 @@ fn record_threads(f: &Fixture) {
     moved.place.original_line = Some(3);
     moved.place.original_commit = Some("head6".into());
     let other = review_thread("t-other", "src/other.rs", Some(3), "frank", "Elsewhere.");
-    let snap = PrSnapshot {
+    PrSnapshot {
         threads: vec![near, range, resolved, outdated, moved, other],
         ..snapshot(7, "alice", "Add the thing")
+    }
+}
+
+/// Thread `id`'s box in the PR page's threads section, as far as the
+/// next box.
+fn card_of_thread<'a>(html: &'a str, id: &str) -> &'a str {
+    let html = &html[html.find(r#"<section id="threads">"#).unwrap()..];
+    let at = html
+        .find(&format!("discussion_{id}\""))
+        .unwrap_or_else(|| panic!("no thread {id}: {html}"));
+    let start = html[..at].rfind(r#"<div class="thread"#).unwrap();
+    let end = html[at..]
+        .find(r#"<div class="thread"#)
+        .map_or(html.len(), |end| at + end);
+    &html[start..end]
+}
+
+/// The `hx-get` of the element `id`, unescaped.
+fn reread_of(html: &str, id: &str) -> String {
+    let at = html
+        .find(&format!(r#"id="{id}""#))
+        .unwrap_or_else(|| panic!("no #{id}: {html}"));
+    let tag = &html[at..at + html[at..].find('>').unwrap()];
+    let start = tag
+        .find(r#"hx-get=""#)
+        .unwrap_or_else(|| panic!("#{id} rereads nothing: {tag}"))
+        + r#"hx-get=""#.len();
+    tag[start..start + tag[start..].find('"').unwrap()].replace("&amp;", "&")
+}
+
+/// Opening a PR asks `serve` for its comments; while they're coming the
+/// header says it's refreshing, the threads say what's still loading
+/// and reread themselves, without asking again.
+#[tokio::test]
+async fn the_pr_page_asks_for_its_comments_and_shows_what_is_still_loading() {
+    let f = fixture(false).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert_eq!(*f.serve.detailed.lock().unwrap(), [key(7)]);
+    assert!(!page.contains("refreshing…"), "{page}");
+
+    summarize_threads(&f, &[]);
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(r#"<span class="stag quiet">refreshing…</span>"#),
+        "{page}"
+    );
+    let other = card_of_thread(&page, "t-other");
+    assert!(other.contains("loading…"), "{other}");
+    let reread = reread_of(&page, "prthreads");
+    assert!(reread.contains("&since="), "{reread}");
+    // The reread asks nothing, and goes on while anything is loading,
+    // whether or not the poller has picked the ask up yet.
+    let again = f.get(&reread).await.body;
+    assert_eq!(f.serve.detailed.lock().unwrap().len(), 2);
+    assert!(again.contains("refreshing…"), "{again}");
+    assert_eq!(reread_of(&again, "prthreads"), reread);
+    // Once the fetches since it asked give up, it stops, unless serve
+    // still says it's fetching.
+    let failed = sanic_core::pr::BodyFetch::Failed("FORBIDDEN".into());
+    let ids = [
+        "t-range-c1",
+        "t-resolved-c1",
+        "t-outdated-c1",
+        "t-moved-c1",
+        "t-other-c1",
+    ];
+    for _ in 0..sanic_store::MAX_BODY_TRIES {
+        fetched(&f, &ids, &failed);
+    }
+    let again = f.get(&reread).await.body;
+    assert!(!again.contains("refreshing…"), "{again}");
+    f.serve.detailing.lock().unwrap().insert(key(7));
+    let again = f.get(&reread).await.body;
+    assert!(again.contains("refreshing…"), "{again}");
+    f.serve.detailing.lock().unwrap().clear();
+
+    // An edit not yet fetched shows the text there is, marked.
+    record_threads(&f);
+    summarize_threads(&f, &["t-other-c1"]);
+    let page = f.get("/pr/org/repo/7").await.body;
+    let other = card_of_thread(&page, "t-other");
+    assert!(other.contains("edited, refreshing…"), "{other}");
+    assert!(other.contains("Elsewhere."), "{other}");
+}
+
+/// Confirm waits for the comments a submit answers, and the handler
+/// refuses meanwhile; once their fetches give up, it says so and lets
+/// you post.
+#[tokio::test]
+async fn confirm_waits_for_the_comments_it_answers() {
+    use sanic_core::pr::BodyFetch;
+
+    let f = fixture(false).await;
+    summarize_threads(&f, &[]);
+    accept(&f, 0).await;
+    choose(&f, 1, "reply", "t-range", "").await;
+    choose(&f, 2, "react", "t-outdated", "t-outdated-c1").await;
+    let asked = f.serve.detailed.lock().unwrap().len();
+    let preview = f.get(&f.preview_uri("COMMENT")).await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert_eq!(f.serve.detailed.lock().unwrap().len(), asked + 1);
+    let body = &preview.body;
+    assert!(
+        body.contains("Loading the comments you're answering…"),
+        "{body}"
+    );
+    assert!(body.contains(r#"type="submit" disabled"#), "{body}");
+    let since = hidden_value(body, "since");
+    let payload = hidden_value(body, "payload");
+    let reread = reread_of(body, "submitpreview");
+    assert!(reread.contains(&format!("since={since}")), "{reread}");
+    let refused = f
+        .post(
+            &f.submit_uri(),
+            &[
+                ("event", "COMMENT"),
+                ("payload", &payload),
+                ("since", &since),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(
+        refused.body.contains("Nothing was sent."),
+        "{}",
+        refused.body
+    );
+
+    let failed = BodyFetch::Failed("FORBIDDEN".into());
+    for _ in 0..sanic_store::MAX_BODY_TRIES {
+        fetched(&f, &["t-range-c1", "t-outdated-c1"], &failed);
+    }
+    let after = f.get(&reread).await.body;
+    assert_eq!(
+        f.serve.detailed.lock().unwrap().len(),
+        asked + 1,
+        "a reread asks nothing"
+    );
+    assert!(!after.contains("Loading the comments"), "{after}");
+    assert!(!after.contains(r#"type="submit" disabled"#), "{after}");
+    assert!(
+        after.contains(r#"title="FORBIDDEN">couldn't load this comment"#),
+        "{after}"
+    );
+    // A form can't count from earlier than the preview did: older
+    // failures don't settle a comment the preview still waits for.
+    let fresh = f.get(&f.preview_uri("COMMENT")).await.body;
+    let lowered = f
+        .post(
+            &f.submit_uri(),
+            &[
+                ("event", "COMMENT"),
+                ("payload", &hidden_value(&fresh, "payload")),
+                ("since", "0"),
+            ],
+        )
+        .await;
+    assert_eq!(lowered.status, StatusCode::CONFLICT, "{}", lowered.body);
+    assert!(
+        lowered.body.contains("Nothing was sent."),
+        "{}",
+        lowered.body
+    );
+    // Without the preview's cursor, earlier failures don't count: a page
+    // opened now waits again.
+    let fresh = f.get(&f.preview_uri("COMMENT")).await.body;
+    assert!(fresh.contains(r#"type="submit" disabled"#), "{fresh}");
+}
+
+/// A confirm refused while comments load leaves an approval's pick for
+/// the confirm once they're in.
+#[tokio::test]
+async fn a_refused_approval_keeps_its_pick() {
+    let f = fixture(false).await;
+    summarize_threads(&f, &[]);
+    accept(&f, 0).await;
+    choose(&f, 1, "reply", "t-range", "").await;
+    let preview = f.get(&f.picked_preview_uri("APPROVE").await).await.body;
+    assert!(preview.contains(r#"type="submit" disabled"#), "{preview}");
+    let form = [
+        ("event", "APPROVE".to_owned()),
+        ("payload", hidden_value(&preview, "payload")),
+        ("pick", hidden_value(&preview, "pick")),
+        ("since", hidden_value(&preview, "since")),
+    ];
+    let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let refused = f.post(&f.submit_uri(), &form).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(
+        refused.body.contains("Loading the comments"),
+        "{}",
+        refused.body
+    );
+
+    let pick = hidden_value(&preview, "pick");
+    assert!(
+        f.dashboard.app.picks().contains_key(&pick),
+        "the refusal used up the pick"
+    );
+}
+
+/// The Agent card asked about a thread whose comments aren't in yet
+/// waits for them before quoting it.
+#[tokio::test]
+async fn the_agent_card_waits_for_the_thread_it_quotes() {
+    use sanic_core::pr::BodyFetch;
+
+    let f = fixture(false).await;
+    summarize_threads(&f, &[]);
+    let card = f
+        .get("/pr/org/repo/7/runs/1/regenerate?about=t-range")
+        .await;
+    assert_eq!(card.status, StatusCode::OK, "{}", card.body);
+    assert_eq!(*f.serve.detailed.lock().unwrap(), [key(7)]);
+    let body = &card.body;
+    assert!(
+        body.contains(r#"placeholder="loading the thread…""#),
+        "{body}"
+    );
+    assert!(body.contains(r#"type="submit" disabled"#), "{body}");
+    let reread = reread_of(body, "revisecard");
+    assert!(reread.contains("about=t-range&since="), "{reread}");
+
+    let body = BodyFetch::Body {
+        body: "Is `m` used anywhere?".into(),
+        edited_at: None,
     };
-    f.dashboard
-        .app
-        .store()
-        .record(&snap, "me", "default", &[])
-        .unwrap();
+    fetched(&f, &["t-range-c1"], &body);
+    let card = f.get(&reread).await.body;
+    assert_eq!(f.serve.detailed.lock().unwrap().len(), 1);
+    let box_ = &card[card.find("<textarea").unwrap()..];
+    assert!(box_.contains("bob: Is `m` used anywhere?"), "{box_}");
+    assert!(!card.contains(r#"type="submit" disabled"#), "{card}");
 }
 
 #[tokio::test]

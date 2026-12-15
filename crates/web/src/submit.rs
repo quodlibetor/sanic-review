@@ -15,14 +15,16 @@ use axum::{
 use maud::{Markup, html};
 use sanic_core::{
     clock::rfc3339,
-    pr::{PrKey, Thread},
+    pr::{BodyState, PrKey, Thread},
     run::Side,
 };
 use sanic_github::{
     ApiError, CreatedReview, NewComment, NewReaction, NewReply, NewReview, PostError, ReviewEvent,
     ReviewStatus, Step, find_review_step, review_state_step,
 };
-use sanic_store::{DraftRow, OnGithub, PendingReview, PrPage, ReviewRun, SentReview, ThreadChoice};
+use sanic_store::{
+    BodyWait, DraftRow, OnGithub, PendingReview, PrPage, ReviewRun, SentReview, ThreadChoice,
+};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -468,6 +470,49 @@ impl Pick {
 }
 
 /// What an approval without a live pick is told.
+/// Why Confirm waits, and why the handler refuses meanwhile.
+const LOADING: &str = "Loading the comments you're answering…";
+
+/// Where the comments a submit shows and answers stand: those of each
+/// thread a draft replies in, and each 👍 target.
+struct Waits {
+    /// Some are still being fetched, which holds Confirm back.
+    loading: bool,
+    /// Those whose fetches gave up, with GitHub's error, which no longer
+    /// hold it back.
+    failed: HashMap<String, String>,
+}
+
+impl Waits {
+    /// For a wait that began at `since`, the attempt cursor when the
+    /// preview first asked; without one, now, so only current bodies pass.
+    fn of(app: &App, key: &PrKey, built: &Built, since: Option<i64>) -> Result<Self, Error> {
+        let ids: Vec<String> = built
+            .replies
+            .iter()
+            .flat_map(|reply| &reply.thread.comments)
+            .chain(built.reactions.iter().map(|reaction| &reaction.comment))
+            .map(|comment| comment.id.clone())
+            .collect();
+        let store = app.store();
+        let since = match since {
+            Some(since) => since,
+            None => store.attempt_cursor().map_err(Error::pr(key))?,
+        };
+        let waits = store.body_waits(&ids, since).map_err(Error::pr(key))?;
+        Ok(Self {
+            loading: waits.values().any(|wait| *wait == BodyWait::Loading),
+            failed: waits
+                .into_iter()
+                .filter_map(|(id, wait)| match wait {
+                    BodyWait::Failed(error) => Some((id, error)),
+                    _ => None,
+                })
+                .collect(),
+        })
+    }
+}
+
 const PICK_AGAIN: &str =
     "This approval's pick is used up or expired: pick Approve again on the PR page.";
 
@@ -523,7 +568,7 @@ fn take_pick(app: &App, id: &str, run: i64, payload: &str) -> bool {
         .is_some_and(|pick| pick.live(run, now) && pick.shown.as_deref() == Some(payload))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct PreviewQuery {
     event: ReviewEvent,
     /// An approval's pick; see [`Pick`].
@@ -533,21 +578,44 @@ pub struct PreviewQuery {
     /// is on its way; see [`on_its_way`].
     #[serde(default)]
     anyway: bool,
+    /// The attempt cursor when the preview first asked for the comments it
+    /// shows: fetches before it don't count; see [`Waits`].
+    since: Option<i64>,
+}
+
+impl PreviewQuery {
+    /// The preview of `run` of `key` this asks for.
+    fn href(&self, key: &PrKey, run: i64) -> String {
+        let query = serde_urlencoded::to_string([
+            ("event", self.event.as_str()),
+            ("pick", self.pick.as_str()),
+            ("anyway", if self.anyway { "true" } else { "false" }),
+            (
+                "since",
+                &self.since.map_or_else(String::new, |s| s.to_string()),
+            ),
+        ])
+        .unwrap_or_default();
+        format!("{}/runs/{run}/preview?{query}", pr_href(key))
+    }
 }
 
 pub async fn preview(
     State(app): State<Shared>,
     Path(path): Path<RunPath>,
-    Query(query): Query<PreviewQuery>,
+    Query(mut query): Query<PreviewQuery>,
 ) -> Result<Response, Error> {
     let PreviewQuery {
         event,
         pick,
         anyway,
-    } = query;
+        since,
+    } = query.clone();
     if event == ReviewEvent::Approve && !picked(&app, &pick, path.run) {
         return Err(Error::Refused(PICK_AGAIN.into()));
     }
+    let since = asked_since(&app, &path, since)?;
+    query.since = Some(since);
     let (pr, built) = load(&app, &path, event)?;
     let back = format!("{}?run={}", pr_href(&pr.key), path.run);
     if !anyway && let Some(card) = on_its_way(&app, &pr, &path, event, &pick, &back)? {
@@ -583,13 +651,16 @@ pub async fn preview(
         .as_ref()
         .is_some_and(|r| r.body.is_empty() && r.comments.is_empty())
         && built.replies.is_empty();
+    let waits = Waits::of(&app, &pr.key, &built, Some(since))?;
+    // Rereads itself until the comments it answers are there.
+    let reread = waits.loading.then(|| query.href(&pr.key, path.run));
     let content = html! {
         h1 { "Post this review?" }
         (sumline(&pr, &built))
         div.cols {
             div {
                 (checklist(&built, &pr, &back))
-                (readable_review(&app, &pr, path.run, &built))
+                (readable_review(&app, &pr, path.run, &built, &waits.failed))
             }
             div.wirecol {
                 @for (i, step) in steps.iter().enumerate() {
@@ -609,7 +680,9 @@ pub async fn preview(
             @if approve {
                 input type="hidden" name="pick" value=(pick);
             }
-            button.btn.go type="submit" {
+            input type="hidden" name="since" value=(since);
+            @if waits.loading { p.note.dim { (LOADING) } }
+            button.btn.go type="submit" disabled[waits.loading] {
                 @if approve && bare {
                     "Approve this PR"
                 } @else if approve {
@@ -623,6 +696,7 @@ pub async fn preview(
             span.dim { "Sent once, only if the drafts still match this preview." }
         }
     };
+    let content = page::rereading("submitpreview", reread.as_deref(), None, &content);
     Ok(page::layout_in(
         &app,
         Kind::Confirm,
@@ -860,7 +934,13 @@ fn checklist(built: &Built, pr: &PrPage, back: &str) -> Markup {
 /// The review as GitHub will show it: its body, then each inline comment;
 /// then the replies in existing threads, and the thumbs-ups. Their
 /// suggestions are against the lines of the run's `diff`.
-fn readable_review(app: &App, pr: &PrPage, run: i64, built: &Built) -> Markup {
+fn readable_review(
+    app: &App,
+    pr: &PrPage,
+    run: i64,
+    built: &Built,
+    failed: &HashMap<String, String>,
+) -> Markup {
     let at = links::At {
         key: &pr.key,
         reviewed: &built.head,
@@ -906,7 +986,14 @@ fn readable_review(app: &App, pr: &PrPage, run: i64, built: &Built) -> Markup {
         h2.sec { "Replies in existing threads " span.dim { (built.replies.len()) } }
         @for reply in &built.replies {
             div.rv {
-                (threads::thread_box(at, people, diff, &reply.thread))
+                (threads::thread_box_failing(
+                    at,
+                    people,
+                    diff,
+                    &reply.thread,
+                    (threads::Mine::Theirs, threads::Marks::default(), &threads::Around::default()),
+                    failed,
+                ))
                 div.dim { "draft " (reply.draft) ", in reply:" }
                 (markdown::render(&reply.new.body, &Context::thread(diff, &reply.thread, at.reviewed)))
             }
@@ -917,7 +1004,23 @@ fn readable_review(app: &App, pr: &PrPage, run: i64, built: &Built) -> Markup {
         @for reaction in &built.reactions {
             div.rv {
                 (threads::thread_head(at, &reaction.thread, threads::Mine::Theirs))
-                div { "👍 on " (threads::said(&reaction.comment)) }
+                div {
+                    "👍 on "
+                    @match failed.get(&reaction.comment.id) {
+                        Some(error) if reaction.comment.body_state != BodyState::Current => {
+                            b { (reaction.comment.author) } ": "
+                            span.dim title=(error) {
+                                @if reaction.comment.body_state == BodyState::Missing {
+                                    "couldn't load this comment"
+                                } @else {
+                                    (threads::excerpt_of(&reaction.comment.body, threads::EXCERPT))
+                                    " (couldn't load the latest edit)"
+                                }
+                            }
+                        }
+                        _ => (threads::said(&reaction.comment)),
+                    }
+                }
                 div.dim {
                     "in place of "
                     @for (i, id) in reaction.drafts.iter().enumerate() {
@@ -931,6 +1034,33 @@ fn readable_review(app: &App, pr: &PrPage, run: i64, built: &Built) -> Markup {
     }
 }
 
+/// The attempt cursor a preview of `path` counts fetches from: `since`,
+/// carried by its rereads, or else, on a first load, now, having asked for
+/// the PR's comments, which the server keeps for the run's confirm.
+fn asked_since(app: &App, path: &RunPath, since: Option<i64>) -> Result<i64, Error> {
+    if let Some(since) = since {
+        return Ok(since);
+    }
+    let since = threads::asked_since(app, &path.pr().key()?, None)?;
+    app.previewed().insert(path.run, since);
+    Ok(since)
+}
+
+/// Whether a comment the review of `path` answers is still loading, for
+/// a wait that began at `since`; see [`Waits`].
+fn loading(
+    app: &App,
+    path: &RunPath,
+    event: ReviewEvent,
+    since: Option<i64>,
+) -> Result<bool, Error> {
+    // What can't be loaded is refused as before, after the pick.
+    match load(app, path, event) {
+        Ok((pr, Ok(built))) => Ok(Waits::of(app, &pr.key, &built, since)?.loading),
+        _ => Ok(false),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SubmitForm {
     event: ReviewEvent,
@@ -939,6 +1069,9 @@ pub struct SubmitForm {
     /// An approval's pick, as the preview had it; see [`Pick`].
     #[serde(default)]
     pick: String,
+    /// The preview's [`PreviewQuery::since`]; never earlier than the one
+    /// the server kept for the run's preview.
+    since: Option<i64>,
 }
 
 /// Posts the review with its replies, then the thumbs-ups, if they're
@@ -950,6 +1083,12 @@ pub async fn submit(
     Path(path): Path<RunPath>,
     Form(form): Form<SubmitForm>,
 ) -> Result<Response, Error> {
+    // No earlier than the preview's own, which a form can't lower.
+    let since = app.previewed().get(&path.run).copied().max(form.since);
+    // Read-only, so a confirm refused here keeps an approval's pick.
+    if loading(&app, &path, form.event, since)? {
+        return Err(Error::Refused(format!("{LOADING} Nothing was sent.")));
+    }
     let approve = form.event == ReviewEvent::Approve;
     if approve && !take_pick(&app, &form.pick, path.run, &form.payload) {
         return Err(Error::Refused(format!("{PICK_AGAIN} Nothing was sent.")));
@@ -967,6 +1106,10 @@ pub async fn submit(
             return Ok((StatusCode::CONFLICT, page).into_response());
         }
     };
+    // As the preview's Confirm: never past a comment still loading.
+    if Waits::of(&app, key, &built, since)?.loading {
+        return Err(Error::Refused(format!("{LOADING} Nothing was sent.")));
+    }
     let mut marking = Vec::new();
     if let Some(left) = &built.left {
         match settle(&app, key, path.run, left).await {

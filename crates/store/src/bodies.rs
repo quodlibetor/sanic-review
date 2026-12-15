@@ -4,7 +4,7 @@
 //! version held (`body_at`) is at least its latest (`edited_at`, else
 //! `created_at`).
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use color_eyre::eyre::Result;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -88,6 +88,20 @@ impl RetryAfter {
             Self::Asked => Duration::from_secs(5 * 3u64.pow(n)),
         }
     }
+}
+
+/// Where the body of a comment something waits for stands, for a wait
+/// that began at a cursor; see [`Store::body_waits`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyWait {
+    /// Nothing to wait for: current, deleted, not stored, or answered
+    /// since the wait began (an older version, or not found).
+    Settled,
+    /// Still being fetched.
+    Loading,
+    /// [`MAX_BODY_TRIES`] fetches have failed since the wait began, the
+    /// last with this error.
+    Failed(String),
 }
 
 /// A comment whose body the background drain wants, at version `want`.
@@ -356,6 +370,41 @@ impl Store {
             )
             .optional()?;
         Ok(cursor.unwrap_or(0))
+    }
+
+    /// Where the body of each of `ids` stands for a wait that began at
+    /// `cursor`, by id, as [`Store::detail_settled`] decides it: only
+    /// [`BodyWait::Loading`] isn't settled.
+    pub fn body_waits(&self, ids: &[String], cursor: i64) -> Result<HashMap<String, BodyWait>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT c.deleted_at IS NOT NULL OR {CURRENT}
+                    OR EXISTS (SELECT 1 FROM body_attempts a
+                               WHERE a.comment_id = c.id AND a.id > ?2
+                                 AND (a.error IS NULL OR a.not_found)),
+                    (SELECT count(*) FROM body_attempts a
+                     WHERE a.comment_id = c.id AND a.error IS NOT NULL AND a.id > ?2),
+                    (SELECT a.error FROM body_attempts a
+                     WHERE a.comment_id = c.id AND a.error IS NOT NULL AND a.id > ?2
+                     ORDER BY a.id DESC LIMIT 1)
+             FROM comments c WHERE c.id = ?1"
+        ))?;
+        let mut waits = HashMap::new();
+        for id in ids {
+            let row: Option<(bool, u32, Option<String>)> = stmt
+                .query_row(params![id, cursor], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .optional()?;
+            let wait = match row {
+                None | Some((true, ..)) => BodyWait::Settled,
+                Some((false, failed, error)) if failed >= MAX_BODY_TRIES => {
+                    BodyWait::Failed(error.unwrap_or_default())
+                }
+                Some(_) => BodyWait::Loading,
+            };
+            waits.insert(id.clone(), wait);
+        }
+        Ok(waits)
     }
 
     /// Whether each of `ids` is settled for something that began waiting
@@ -1123,6 +1172,103 @@ mod tests {
         // A wait that began after it waits for a newer answer.
         let later = store.attempt_cursor().unwrap();
         assert!(!store.detail_settled(&ids, later).unwrap());
+    }
+
+    #[test]
+    fn a_wait_settles_on_an_answer_or_enough_failures_since_it_began() {
+        let mut store = Store::open_in_memory().unwrap();
+        let key = snapshot().key;
+        store
+            .record_summary(
+                &summary(vec![
+                    comment("c1", "", None),
+                    comment("c2", "", None),
+                    comment("c3", "", None),
+                ]),
+                "me",
+                "default",
+                &[],
+            )
+            .unwrap();
+        // Failures before the wait began don't count toward it.
+        for _ in 0..MAX_BODY_TRIES {
+            store
+                .record_bodies(&[failed("c2", T0)], &[], RetryAfter::Asked)
+                .unwrap();
+        }
+        let cursor = store.attempt_cursor().unwrap();
+        let ids: Vec<String> = ["c1", "c2", "c3", "gone"].map(String::from).to_vec();
+        let waits = |store: &Store| {
+            let waits = store.body_waits(&ids, cursor).unwrap();
+            ids.iter().map(|id| waits[id].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            waits(&store),
+            [
+                BodyWait::Loading,
+                BodyWait::Loading,
+                BodyWait::Loading,
+                BodyWait::Settled
+            ]
+        );
+        assert_eq!(
+            store.settled_context(&key, "me", &ids, cursor).unwrap(),
+            None
+        );
+        store
+            .record_bodies(
+                &[body("c1", T0, "old", None), failed("c2", T0)],
+                &[],
+                RetryAfter::Asked,
+            )
+            .unwrap();
+        for _ in 1..MAX_BODY_TRIES {
+            store
+                .record_bodies(&[failed("c2", T0)], &[], RetryAfter::Asked)
+                .unwrap();
+        }
+        let mut answered = waits(&store);
+        answered.truncate(3);
+        assert_eq!(
+            answered,
+            [
+                BodyWait::Settled,
+                BodyWait::Failed("FORBIDDEN".into()),
+                BodyWait::Loading
+            ]
+        );
+        assert!(!store.detail_settled(&ids, cursor).unwrap());
+        // c3 answered not found alone: settled too, and the context is read.
+        store
+            .record_bodies(&[not_found("c3", T0)], &[], RetryAfter::Asked)
+            .unwrap();
+        let ctx = store
+            .settled_context(&key, "me", &ids, cursor)
+            .unwrap()
+            .expect("settled")
+            .expect("stored");
+        let states: Vec<_> = ctx.threads[0]
+            .comments
+            .iter()
+            .map(|c| (c.id.as_str(), c.body_state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("c1", BodyState::Current),
+                ("c2", BodyState::Missing),
+                ("c3", BodyState::Missing)
+            ]
+        );
+        // A PR not stored is settled and has no context.
+        let other = PrKey {
+            number: 99,
+            ..key.clone()
+        };
+        assert_eq!(
+            store.settled_context(&other, "me", &[], cursor).unwrap(),
+            Some(None)
+        );
     }
 
     #[test]

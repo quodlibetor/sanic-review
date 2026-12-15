@@ -767,6 +767,30 @@ against stored state, never from notification payloads.
   trigger, since triggers ignore your own reviews, comments and
   reactions, so the refresh starts no run. The index shows the result at
   its next reread, and a PR page when it's next opened.
+- **Asked details.** A page that shows comments (a PR page, a submit
+  preview, the Agent card asked about a thread) asks `serve`, through
+  `sanic_web::Control::details`, for the PR's comments; so does a run
+  about to start, whose bodies aren't current (see Run gate under
+  Runner). That only puts the PR at the front of a detail queue, which
+  asks GitHub nothing itself: the poll task takes the PRs whose round is
+  due before each refresh batch, and fetches each one's bodies that
+  aren't current, by id, through the same fetch a body alone takes (see
+  Comment bodies under Storage), up to `MAX_BODIES` to a request. Hunks a
+  thread lacks aren't asked for: nothing waits on them. A request GitHub
+  answers but fails whole, naming no id, is split in halves until the
+  failure is down to the one id it can be put down to, which records it,
+  as a PR batch is read one PR at a time. A request that fails outright
+  (a connection error, a timeout, a 5xx) singles no id out, so it isn't
+  split: each of its ids counts one failed try. A PR with anything left
+  is asked again after a backoff that grows each round, until each body
+  has an answer, or as many failures as a body is allowed since the PR
+  was asked for; asking again puts it at the front, its round and count
+  starting over. A rate limit or rejected token stops the round as it
+  stops a batch, keeping the PR first and not counting the round. Each
+  round tells whoever waits on the PR that something was written, and
+  `sanic_web::Control::detailing` says a PR is in the queue, or waits for
+  a summary the run gate asked for. Nothing polls with summaries yet,
+  so the queue fetches only what an earlier fetch of bodies left behind.
 - **Progress.** Each reconcile logs what it found ("reconcile: 21 review
   requests, 29 involving you, 50 queued"), and a notification poll that
   queues PRs logs how many. A big refresh batch logs "refreshed 37/264"
@@ -1052,6 +1076,46 @@ Cancelling a running run kills its agent, removes its worktree and records
 the run `cancelled` with no drafts. That's distinct from the two stops that
 already existed: a shutdown queues the run again, and a newer head marks
 it `superseded`.
+
+**Run gate.** A review, before it reads its PR for the brief, asks the
+poll task for a summary of it now, ahead of everything queued (for now a
+full refresh, as the dashboard's refresh is), and waits for it, as it
+waits for anything else, only until the run is stopped. A rate limit
+holds the answer until the pause is over rather than failing it, and
+logs that the review waits, since it holds its slot meanwhile. What the
+refresh found decides:
+
+- A refresh that recorded nothing (the fetch failed, or the PR is
+  outside the recency window or matches no profile) leaves the store as
+  it was: the run goes on with what's stored, and says so in a warning.
+- GitHub no longer shows the PR to the token: the run fails, saying so.
+- The same head, open or closed: it goes on.
+- Another head, for a regeneration, which revises a review of its own
+  head: it goes on.
+- Another head, for a run you started or released by hand: the run is
+  `superseded` with no drafts, and a review of the new head is started
+  in its place as Review all left starts one (`review_now` flagged to
+  start once checked), at the run's effort: past manual reviews, and
+  only once the new head's `.claude` check finds nothing, so the hold
+  still decides.
+- Another head, for an automatic run: it's `superseded` the same way.
+  When the refresh raised a `Push`, the scheduler queues the new head's
+  review by its usual path; otherwise a review of the new head is
+  queued as intake queues one (`queue_request`), under every skip and
+  hold.
+
+A replacement is queued only once the run is superseded: one cancelled,
+or stopped by a shutdown, at that moment stays cancelled, or queued
+again, with nothing queued in its place. A shutdown just after the
+supersede can still lose the replacement, which isn't stored; the new
+head is then reviewed at its next trigger.
+
+Then, if any of the PR's bodies aren't current, it asks for its details
+(see Asked details under GitHub ingestion) and waits until each body it
+lacked has settled for this wait: current, deleted, answered since it
+began, or failed as many times as a body is allowed since then, earlier
+failures not counting. A body whose fetches gave up starts the run with
+what's stored, marked in the brief, and a warning says how many.
 
 1. **Checkout.** There's one bare mirror per repo. Checkouts into a mirror
    (its fetch and `worktree add`) take turns: a lock per mirror within the
@@ -1568,9 +1632,22 @@ time SQLite can't read leaves a body current, so nothing waits on it.
 Comments stored before edit times were kept have none, so a PR stored
 then has `edits_known` cleared until its next full snapshot, and until
 then a snapshot without bodies leaves its comments' edit times alone,
-rather than marking a comment edited before then as old. Nothing writes
-either kind yet: every snapshot is full, so every body is current. An agent's brief (`pr_context`) reads
-the PR in one read transaction, so its reads see one commit.
+rather than marking a comment edited before then as old. Polls still
+store full snapshots, so a body is old or missing only while a fetch of
+it alone hasn't answered (see Asked details under GitHub ingestion).
+An agent's brief (`pr_context`) reads the PR in one read transaction, so
+its reads see one commit; the run gate's read checks, in the same
+transaction, that the bodies it waited for have settled.
+
+A body that isn't current never passes for the latest. A missing one
+shows "loading…" where it would be, an old one its text under "edited,
+refreshing…"; the brief says "(not fetched)" with no text, or "(edited
+since; this is an earlier version)" above the text it has; and a
+thread whose first comment of yours isn't current isn't taken for a
+posted draft's by its words (`Posted::of`), only by the comment the
+draft recorded. Where a page waits on a fetch that gave up, it says
+"couldn't load this comment", or "couldn't load the latest edit" over
+the old text, with GitHub's error on hover.
 
 A run's summary is stored as a `summary` draft, so it can be edited like any
 other draft. When `serve` exits (Ctrl-C, or quitting the TUI), running
@@ -2751,6 +2828,12 @@ fonttools (run through `uv`, which only this task needs) to
   hunk doesn't parse, shows none. Each thread offers "Agent…", which opens
   the Agent card with an instruction to answer it, quoting its comments,
   for you to edit; with no review to revise it offers Review now instead.
+  The card asks for the PR's comments first. Until each of the thread's
+  has settled, as the run gate's wait decides, counted from when the card
+  first asked, its box is empty and disabled, saying "loading the
+  thread…", Revise the review is disabled, and the card rereads itself.
+  Then it quotes them, a comment whose fetches gave up saying so in
+  place of its text, so a line is never quoted without it.
   Nothing here posts: the agent drafts, and you submit as always. `t`
   jumps to the section.
   An overlapping draft is nested in one thread, the one it posts in, else
@@ -3123,6 +3206,18 @@ fonttools (run through `uv`, which only this task needs) to
   `addReaction`, one at a time, unless the comment already has yours. With nothing but 👍s accepted there's
   no review, unless you picked Approve; Request changes then has nothing
   to post.
+  The preview asks for the PR's comments when first opened, and carries
+  the store's attempt count from then in its rereads and its confirm;
+  the server keeps it too, by run, and a confirm counts from no earlier
+  than that, whatever its form says. The
+  comments it answers (each thread a reply goes in, and each 👍's) must
+  have settled, as the run gate's wait decides, counting failures only
+  since then: while any hasn't, Confirm is disabled with "Loading the
+  comments you're answering…", the preview rereads itself, and a confirm
+  posted anyway is refused with nothing sent, before an approval's pick
+  is used up, so the confirm once they're in still has it. One whose fetches gave up
+  shows "couldn't load this comment" or "couldn't load the latest edit",
+  GitHub's error on hover, and no longer holds Confirm back.
   You confirm, then it posts, only if what's sent is still exactly what
   the preview showed; otherwise nothing is sent and you preview again.
   Each request is sent once: a GitHub error is shown and nothing is
@@ -3213,7 +3308,16 @@ fonttools (run through `uv`, which only this task needs) to
   you click it (or press Enter on it), so opening a page fetches
   nothing. Only `http(s)` images off this machine get one. Each text's
   rendering is kept, since pages redraw the same ones often.
-- Opening a PR page updates `views`.
+- Opening a PR page updates `views`, and asks `serve` for its comments
+  (see Asked details under GitHub ingestion), counting their fetches
+  from then, as the submit preview and the Agent card do. While any body
+  that isn't current is still loading by that count, or `serve` says it
+  is fetching the PR, the header says "refreshing…" and the threads
+  section rereads itself every few seconds, taking the header's word
+  with it; the drafts and the run strip are outside it, so a reread
+  never takes a box you're typing in. A reread carries the count and
+  doesn't ask again, which would start the backoff over, so once the
+  fetches give up the page stops rereading.
 - **Group page.** `/labels/<id>` shows one label (the UI says group), and
   is where Enter on its index row goes and where a past group is read: a
   crumb (`Home / Groups / <name>`), the name with "(i)" ("mine" too for a

@@ -9,7 +9,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, RwLock,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -20,19 +20,22 @@ use sanic_core::{
     config::{Config, RunnerSettings},
     hold::findings,
     manual::{ManualReviews, TeamMembers},
-    pr::PrKey,
+    pr::{ClosedAs, PrKey},
     run::{
-        DraftRevision, ProcedureCheck, QueuedRun, Resume, ReviewResult, ReviewTrigger, Revision,
+        DraftRevision, PrContext, ProcedureCheck, QueuedRun, Resume, ReviewResult, ReviewTrigger,
+        Revision,
     },
     skip::SkipRules,
 };
 use sanic_runner::review::{AgentProfile, ReviewRunner, Reviewed, RunSettings};
 use sanic_store::Store;
 use tokio::{
-    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::{self, JoinError, JoinSet},
 };
 use tracing::{Instrument, Span, debug, error, info, info_span, warn};
+
+use crate::gate::{Gate, Replace};
 
 pub struct Worker {
     runner: ReviewRunner,
@@ -56,6 +59,9 @@ pub struct Worker {
     /// Set by [`Worker::cancel_all`]: stopped runs are queued again rather
     /// than superseded, and nothing new starts.
     stopping: AtomicBool,
+    /// How a run reaches the poller before it starts; see
+    /// [`Worker::gated_context`]. Without one a run reads its PR as stored.
+    gate: OnceLock<Gate>,
 }
 
 /// A worktree path a run is using, until it's dropped.
@@ -92,8 +98,19 @@ struct Active {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
     NewerHead,
+    /// The gate found the PR moved to another head before the run began.
+    HeadMoved,
     Shutdown,
     Cancelled,
+}
+
+/// What the run gate's summary says of a run's head.
+enum Head {
+    /// The run goes on: its head is the PR's, or it's a regeneration.
+    Kept,
+    /// The PR moved past it, so it's superseded, and this review, if
+    /// any, is queued in its place.
+    Moved(Option<Replace>),
 }
 
 /// The signal that stops a running run, and why.
@@ -105,12 +122,15 @@ struct Stopper {
 
 impl Stopper {
     /// The first reason wins: a shutdown during a supersede is a supersede.
-    fn stop(&self, reason: Stop) {
+    /// Returns whether `reason` is the one that won.
+    fn stop(&self, reason: Stop) -> bool {
         let mut held = self.reason.lock().unwrap_or_else(PoisonError::into_inner);
+        let won = held.is_none();
         held.get_or_insert(reason);
         drop(held);
         // `notify_one` keeps the wakeup if the run isn't waiting yet.
         self.notify.notify_one();
+        won
     }
 
     fn reason(&self) -> Option<Stop> {
@@ -241,7 +261,14 @@ impl Worker {
             worktrees: Mutex::default(),
             resuming: Mutex::default(),
             stopping: AtomicBool::new(false),
+            gate: OnceLock::new(),
         }
+    }
+
+    /// Has every run from now on fetch its PR, and wait for its comments,
+    /// through `gate` before it starts. Only the first gate set counts.
+    pub(crate) fn set_gate(&self, gate: Gate) {
+        let _ = self.gate.set(gate);
     }
 
     /// Stops every running review for shutdown, returning their PRs. Each
@@ -614,6 +641,7 @@ impl Worker {
                     info!("stopped: a newer head of the PR was queued");
                     self.store().supersede_run(run.id)
                 }
+                Some(Stop::HeadMoved) => self.store().supersede_run(run.id),
             },
             Ok(Some(Reviewed::Review {
                 result,
@@ -742,10 +770,9 @@ impl Worker {
     async fn review(&self, run: &QueuedRun, stop: &Stopper) -> Result<Option<Reviewed>> {
         let req = &run.request;
         let settings = self.run_settings(&req.profile)?;
-        let ctx = self
-            .store()
-            .pr_context(&req.key, &self.me)?
-            .ok_or_else(|| eyre!("{} is not in the database", req.key.url()))?;
+        let Some(ctx) = self.gated_context(run, stop).await? else {
+            return Ok(None);
+        };
         if let Some(revision) = &run.revision {
             if let Some(draft) = revision.draft {
                 info!(
@@ -801,6 +828,143 @@ impl Worker {
         self.runner
             .review(run, &ctx, &settings, stop.stopped())
             .await
+    }
+
+    /// `run`'s PR as the brief reads it, once the gate lets it through;
+    /// `None` if `stop` fired or the gate superseded it, which sets `stop`.
+    ///
+    /// The gate asks the poller for one summary of the PR and waits for it
+    /// (through any rate limit's pause). A PR no longer visible fails the
+    /// run. One moved to another head supersedes it, unless it's a
+    /// regeneration, which revises drafts of its own head and goes on: one
+    /// started or released by hand is replaced by a review of the new head
+    /// started as Review all left starts one, and an automatic one by a
+    /// review queued as intake queues one, unless the summary raised a
+    /// `Push` that the scheduler reviews it for. Then it asks for the
+    /// details of the comments not current after the summary, and waits
+    /// until each is settled ([`Store::detail_settled`]), reading the
+    /// context in the same transaction as the last check.
+    async fn gated_context(&self, run: &QueuedRun, stop: &Stopper) -> Result<Option<PrContext>> {
+        let key = &run.request.key;
+        let missing = || eyre!("{} is not in the database", key.url());
+        let Some(gate) = self.gate.get() else {
+            return self
+                .store()
+                .pr_context(key, &self.me)?
+                .ok_or_else(missing)
+                .map(Some);
+        };
+        let stopping = || eyre!("serve is stopping");
+        let (reply, summarized) = oneshot::channel();
+        gate.summaries
+            .send((key.clone(), reply))
+            .map_err(|_| stopping())?;
+        let summarized = tokio::select! {
+            summarized = summarized => summarized.map_err(|_| stopping())?,
+            () = stop.stopped() => return Ok(None),
+        };
+        if !summarized.fetched {
+            warn!(
+                url = %key.url(),
+                "refreshing the PR before its review recorded nothing (the fetch failed, or the PR \
+                 is outside the recency window or matches no profile); reviewing it as stored"
+            );
+        } else if let Head::Moved(replace) = self.moved(run, summarized.pushed)? {
+            // Only a run this supersedes is replaced: one cancelled or shut
+            // down first stays as that made it.
+            if stop.stop(Stop::HeadMoved)
+                && let Some(replace) = replace
+            {
+                // Only fails once `serve` is stopping.
+                let _ = gate.replace.send(replace);
+            }
+            return Ok(None);
+        }
+        let (cursor, waiting) = {
+            let store = self.store();
+            let waiting: Vec<String> = store
+                .stale_bodies(key)?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            (store.attempt_cursor()?, waiting)
+        };
+        if !waiting.is_empty() {
+            info!(comments = waiting.len(), "waiting for comments");
+            gate.details.send(key.clone()).map_err(|_| stopping())?;
+        }
+        let mut written = gate.written.clone();
+        loop {
+            written.mark_unchanged();
+            let settled = self
+                .store()
+                .settled_context(key, &self.me, &waiting, cursor)?;
+            if let Some(ctx) = settled {
+                self.warn_unfetched(key, &waiting)?;
+                return ctx.ok_or_else(missing).map(Some);
+            }
+            tokio::select! {
+                changed = written.changed() => changed.map_err(|_| stopping())?,
+                () = stop.stopped() => return Ok(None),
+            }
+        }
+    }
+
+    /// Whether `run`'s PR moved to another head, as the summary just
+    /// stored says, so it's superseded, and if so the review to queue in
+    /// its place, if any; see [`Worker::gated_context`]. Fails if GitHub
+    /// no longer shows the PR.
+    fn moved(&self, run: &QueuedRun, pushed: bool) -> Result<Head> {
+        let key = &run.request.key;
+        let (head, by_hand) = {
+            let store = self.store();
+            if store.closed_as(key)? == Some(ClosedAs::Gone) {
+                return Err(eyre!("the PR isn't visible to the token"));
+            }
+            let Some(request) = store.review_request(key)? else {
+                return Ok(Head::Kept);
+            };
+            (request.head_sha, store.run_by_hand(run.id)?)
+        };
+        if head == run.request.head_sha {
+            return Ok(Head::Kept);
+        }
+        if run.revision.is_some() {
+            info!(head = %head, "the PR moved to {head}; regenerating at the run's own head");
+            return Ok(Head::Kept);
+        }
+        let replace = if by_hand {
+            info!(
+                head = %head,
+                "the PR moved to {head} while the review you started waited; reviewing {head} instead"
+            );
+            Some(Replace::ByHand {
+                key: key.clone(),
+                effort: run.effort,
+            })
+        } else {
+            info!(head = %head, "the PR moved to {head} while it waited to start");
+            (!pushed).then(|| Replace::Automatic(key.clone()))
+        };
+        Ok(Head::Moved(replace))
+    }
+
+    /// Warns if any of `waiting` starts the run without its latest body,
+    /// its fetches having failed.
+    fn warn_unfetched(&self, key: &PrKey, waiting: &[String]) -> Result<()> {
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let stale = self.store().stale_bodies(key)?;
+        let unfetched = stale.iter().filter(|(id, _)| waiting.contains(id)).count();
+        if unfetched > 0 {
+            warn!(
+                url = %key.url(),
+                comments = unfetched,
+                "starting the review without the latest text of some comments: fetching them failed"
+            );
+        }
+        Ok(())
     }
 
     /// For a push review, `run` resuming the session of the PR's current
@@ -2137,5 +2301,379 @@ mod tests {
         assert_eq!(runs[0].id, new.id);
         assert_eq!(runs[0].in_progress_comments, Some(1));
         assert!(briefs(&fake).contains("My own pending comment."));
+    }
+
+    /// The fixture PR at `head`, with one thread of `comments`, bodies and
+    /// all.
+    fn gated_pr(head: &str, comments: &[&str]) -> PrSnapshot {
+        let key = queued(0).request.key;
+        PrSnapshot {
+            stack: None,
+            url: key.url(),
+            key,
+            title: "t".into(),
+            body: String::new(),
+            author: "alice".into(),
+            head_sha: head.into(),
+            base_sha: "b1".into(),
+            is_draft: false,
+            review_requested: true,
+            requested_teams: vec![],
+            request_events: vec![],
+            asked_at: None,
+            head_ref: None,
+            base_ref: None,
+            commits: None,
+            reviews: vec![],
+            threads: vec![sanic_core::pr::Thread {
+                id: "t1".into(),
+                path: None,
+                line: None,
+                resolved: false,
+                diff_hunk: None,
+                place: sanic_core::pr::Placement::default(),
+                comments: comments
+                    .iter()
+                    .map(|&id| sanic_core::pr::Comment {
+                        id: id.into(),
+                        author: "bob".into(),
+                        body: String::new(),
+                        created_at: "2026-01-01T00:00:00Z".into(),
+                        url: None,
+                        by_bot: false,
+                        reacted_at: None,
+                        reactions: vec![],
+                        edited_at: None,
+                        body_state: sanic_core::pr::BodyState::Current,
+                    })
+                    .collect(),
+                first_id: None,
+                complete: false,
+            }],
+            files: None,
+            updated_at: None,
+            review_decision: None,
+            merge_state: None,
+            checks: None,
+            in_progress: None,
+            last_push: None,
+            threads_complete: false,
+        }
+    }
+
+    /// The poller's side of the gate, as the test plays it.
+    struct Poller {
+        summaries: mpsc::UnboundedReceiver<crate::gate::SummaryAsk>,
+        details: mpsc::UnboundedReceiver<PrKey>,
+        written: tokio::sync::watch::Sender<u64>,
+        replaced: mpsc::UnboundedReceiver<Replace>,
+    }
+
+    /// A worker on a store holding the fixture PR at `h1`, its comments
+    /// `comments` known only by a summary, with a gate the returned
+    /// [`Poller`] answers; and a run of it queued by hand or not.
+    fn gated(
+        by_hand: bool,
+        comments: &[&str],
+    ) -> (Arc<Worker>, Arc<Mutex<Store>>, QueuedRun, Poller) {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .record_summary(&gated_pr("h1", comments), "me", "p", &[])
+            .unwrap();
+        let request = queued(0).request;
+        let run = if by_hand {
+            store.queue_review_by_hand(&request, None).unwrap().unwrap()
+        } else {
+            store.queue_review(&request).unwrap().unwrap()
+        };
+        let store = Arc::new(Mutex::new(store));
+        let worker = Arc::new(Worker::new(
+            Path::new("/data"),
+            Arc::clone(&store),
+            &config(1, "p"),
+            "me",
+        ));
+        let (summaries, summaries_rx) = mpsc::unbounded_channel();
+        let (details, details_rx) = mpsc::unbounded_channel();
+        let (written, written_rx) = tokio::sync::watch::channel(0);
+        let (replace, replaced) = mpsc::unbounded_channel();
+        worker.set_gate(Gate {
+            summaries,
+            details,
+            written: written_rx,
+            replace,
+        });
+        let run = QueuedRun {
+            id: run.id,
+            ..queued(run.id)
+        };
+        let poller = Poller {
+            summaries: summaries_rx,
+            details: details_rx,
+            written,
+            replaced,
+        };
+        (worker, store, run, poller)
+    }
+
+    /// Answers the next asked summary as `summarized`, having stored
+    /// `then` first.
+    async fn summarize(
+        poller: &mut Poller,
+        then: impl FnOnce(),
+        summarized: crate::gate::Summarized,
+    ) {
+        let (_, reply) = poller.summaries.recv().await.unwrap();
+        then();
+        reply.send(summarized).unwrap();
+    }
+
+    const FETCHED: crate::gate::Summarized = crate::gate::Summarized {
+        fetched: true,
+        pushed: false,
+    };
+
+    #[tokio::test]
+    async fn the_gate_goes_on_at_the_same_head_and_reads_the_pr_once_asked() {
+        let (worker, _store, run, mut poller) = gated(false, &[]);
+        let stop = Stopper::default();
+        let (ctx, ()) = tokio::join!(
+            worker.gated_context(&run, &stop),
+            summarize(&mut poller, || {}, FETCHED)
+        );
+        assert!(ctx.unwrap().is_some());
+        assert!(stop.reason().is_none());
+        assert!(poller.replaced.try_recv().is_err());
+        assert!(poller.details.try_recv().is_err(), "nothing to wait for");
+    }
+
+    /// A run of a PR that moved while it waited is superseded; one you
+    /// started is replaced at the new head through Review now, and an
+    /// automatic one as intake queues it, unless a `Push` already queued
+    /// the new head's review.
+    #[tokio::test]
+    async fn the_gate_supersedes_a_run_of_a_moved_pr_and_replaces_it() {
+        for (by_hand, pushed) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (worker, store, run, mut poller) = gated(by_hand, &[]);
+            let stop = Stopper::default();
+            let moved = || {
+                store
+                    .lock()
+                    .unwrap()
+                    .record_summary(&gated_pr("h2", &[]), "me", "p", &[])
+                    .unwrap();
+            };
+            let summarized = crate::gate::Summarized {
+                fetched: true,
+                pushed,
+            };
+            let (ctx, ()) = tokio::join!(
+                worker.gated_context(&run, &stop),
+                summarize(&mut poller, moved, summarized)
+            );
+            assert!(ctx.unwrap().is_none(), "{by_hand} {pushed}");
+            assert_eq!(stop.reason(), Some(Stop::HeadMoved));
+            let replaced = poller.replaced.try_recv().ok();
+            let expected = match (by_hand, pushed) {
+                (true, _) => Some(Replace::ByHand {
+                    key: run.request.key.clone(),
+                    effort: None,
+                }),
+                (false, false) => Some(Replace::Automatic(run.request.key.clone())),
+                (false, true) => None,
+            };
+            assert_eq!(replaced, expected, "{by_hand} {pushed}");
+        }
+    }
+
+    /// Through the whole run: a run the gate supersedes is recorded
+    /// `superseded`, with no drafts, and its replacement queued.
+    #[tokio::test]
+    async fn a_run_of_a_moved_pr_is_recorded_superseded() {
+        let (worker, store, run, mut poller) = gated(true, &[]);
+        assert!(store.lock().unwrap().claim_run(run.id).unwrap());
+        let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+        let moved = || {
+            store
+                .lock()
+                .unwrap()
+                .record_summary(&gated_pr("h2", &[]), "me", "p", &[])
+                .unwrap();
+        };
+        let executing =
+            Arc::clone(&worker).execute(run.clone(), Arc::new(Stopper::default()), permit);
+        tokio::join!(executing, summarize(&mut poller, moved, FETCHED));
+        let store = store.lock().unwrap();
+        let recorded = store.review_runs(&run.request.key).unwrap();
+        let ended = recorded.iter().find(|r| r.id == run.id).unwrap();
+        assert_eq!(ended.status, "superseded");
+        assert!(store.draft_rows(run.id).unwrap().is_empty());
+        assert!(matches!(
+            poller.replaced.try_recv(),
+            Ok(Replace::ByHand { .. })
+        ));
+    }
+
+    /// A cancel that lands before the gate supersedes the run keeps it
+    /// cancelled, with nothing queued in its place.
+    #[tokio::test]
+    async fn a_run_cancelled_as_its_pr_moves_is_not_replaced() {
+        let (worker, store, run, mut poller) = gated(true, &[]);
+        let stop = Stopper::default();
+        let moved = || {
+            store
+                .lock()
+                .unwrap()
+                .record_summary(&gated_pr("h2", &[]), "me", "p", &[])
+                .unwrap();
+            stop.stop(Stop::Cancelled);
+        };
+        let (ctx, ()) = tokio::join!(
+            worker.gated_context(&run, &stop),
+            summarize(&mut poller, moved, FETCHED)
+        );
+        assert!(ctx.unwrap().is_none());
+        assert_eq!(stop.reason(), Some(Stop::Cancelled));
+        assert!(poller.replaced.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_gate_lets_a_regeneration_go_on_and_fails_a_pr_gone_from_view() {
+        let (worker, store, run, mut poller) = gated(false, &[]);
+        let stop = Stopper::default();
+        let regeneration = QueuedRun {
+            revision: Some(sanic_core::run::Revision {
+                source_run: run.id,
+                revises: run.id,
+                session_id: "s".into(),
+                instruction: "shorter".into(),
+                baseline: vec![],
+                draft: None,
+            }),
+            ..run.clone()
+        };
+        let moved = || {
+            store
+                .lock()
+                .unwrap()
+                .record_summary(&gated_pr("h2", &[]), "me", "p", &[])
+                .unwrap();
+        };
+        let (ctx, ()) = tokio::join!(
+            worker.gated_context(&regeneration, &stop),
+            summarize(&mut poller, moved, FETCHED)
+        );
+        assert!(ctx.unwrap().is_some());
+        assert!(poller.replaced.try_recv().is_err());
+
+        let gone = || {
+            store
+                .lock()
+                .unwrap()
+                .mark_closed(&run.request.key, ClosedAs::Gone, "me")
+                .unwrap();
+        };
+        let (ctx, ()) = tokio::join!(
+            worker.gated_context(&run, &stop),
+            summarize(&mut poller, gone, FETCHED)
+        );
+        assert!(
+            ctx.unwrap_err()
+                .to_string()
+                .contains("isn't visible to the token"),
+        );
+        assert!(stop.reason().is_none());
+    }
+
+    /// A summary that failed leaves the store as it was: the run goes on
+    /// with it rather than waiting.
+    #[tokio::test]
+    async fn the_gate_reviews_as_stored_when_the_summary_fails() {
+        let (worker, _store, run, mut poller) = gated(false, &[]);
+        let stop = Stopper::default();
+        let failed = crate::gate::Summarized {
+            fetched: false,
+            pushed: false,
+        };
+        let (ctx, ()) = tokio::join!(
+            worker.gated_context(&run, &stop),
+            summarize(&mut poller, || {}, failed)
+        );
+        assert!(ctx.unwrap().is_some());
+    }
+
+    /// With bodies not current, the gate asks for them and reads the PR
+    /// only once each is in or its tries since the ask ran out; a stop
+    /// ends the wait.
+    #[tokio::test]
+    async fn the_gate_waits_for_the_details_it_asked_for() {
+        use sanic_core::pr::BodyFetch;
+        use sanic_store::{BodyAnswer, MAX_BODY_TRIES, RetryAfter};
+
+        let (worker, store, run, mut poller) = gated(false, &["c1", "c2"]);
+        let stop = Stopper::default();
+        let answer = |id: &str, fetch: BodyFetch| BodyAnswer {
+            id: id.into(),
+            want: "2026-01-01T00:00:00Z".into(),
+            fetch,
+        };
+        let failed = || answer("c2", BodyFetch::Failed("FORBIDDEN".into()));
+        let gate = worker.gated_context(&run, &stop);
+        tokio::pin!(gate);
+        let first = async {
+            summarize(&mut poller, || {}, FETCHED).await;
+            let asked = poller.details.recv().await.unwrap();
+            assert_eq!(asked, run.request.key);
+            let body = BodyFetch::Body {
+                body: "hi".into(),
+                edited_at: None,
+            };
+            store
+                .lock()
+                .unwrap()
+                .record_bodies(&[answer("c1", body), failed()], &[], RetryAfter::Asked)
+                .unwrap();
+            poller.written.send_modify(|n| *n += 1);
+        };
+        tokio::select! {
+            _ = &mut gate => panic!("the gate went on before the details came"),
+            () = first => {}
+        }
+        // c2 has tries left: still waiting.
+        let waiting = tokio::time::timeout(Duration::from_millis(50), &mut gate).await;
+        assert!(waiting.is_err(), "c2 still had tries left");
+        for _ in 1..MAX_BODY_TRIES {
+            store
+                .lock()
+                .unwrap()
+                .record_bodies(&[failed()], &[], RetryAfter::Asked)
+                .unwrap();
+        }
+        poller.written.send_modify(|n| *n += 1);
+        let ctx = gate.await;
+        let ctx = ctx.unwrap().unwrap();
+        let states: Vec<_> = ctx.threads[0]
+            .comments
+            .iter()
+            .map(|c| (c.id.as_str(), c.body_state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("c1", sanic_core::pr::BodyState::Current),
+                ("c2", sanic_core::pr::BodyState::Missing)
+            ]
+        );
+
+        // Asked again, nothing answers; the stop ends the wait.
+        let (worker, _store, run, mut poller) = gated(false, &["c1"]);
+        let stop = Stopper::default();
+        let play = async {
+            summarize(&mut poller, || {}, FETCHED).await;
+            poller.details.recv().await.unwrap();
+            stop.stop(Stop::Cancelled);
+        };
+        let (ctx, ()) = tokio::join!(worker.gated_context(&run, &stop), play);
+        assert!(ctx.unwrap().is_none());
     }
 }

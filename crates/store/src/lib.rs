@@ -84,7 +84,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
-pub use bodies::{BodyAnswer, HunkAnswer, MAX_BODY_TRIES, RetryAfter, WantedBody, WantedHunk};
+pub use bodies::{
+    BodyAnswer, BodyWait, HunkAnswer, MAX_BODY_TRIES, RetryAfter, WantedBody, WantedHunk,
+};
 pub use dashboard::{
     DraftRow, DraftStatus, EndCursor, Ended, EndedRun, OnGithub, PendingReview, PostedDraft,
     PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,
@@ -1241,6 +1243,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(own.effort, Some(Effort::Low));
+        // The run gate tells the by-hand one from the automatic one.
+        assert!(store.run_by_hand(own.id).unwrap());
+        assert!(!store.run_by_hand(run.id).unwrap());
+        assert!(!store.run_by_hand(-1).unwrap());
         assert_eq!(
             store.queued_review(&snap.key).unwrap().unwrap().effort,
             Some(Effort::Low)

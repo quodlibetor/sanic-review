@@ -14,13 +14,14 @@ use sanic_core::{
     clock::{Clock, SystemClock, rfc3339, window_start},
     config::Config,
     manual::TeamMembers,
-    pr::{ClosedAs, PrKey, PrSnapshot},
+    pr::{BodyFetch, ClosedAs, PrKey, PrSnapshot},
     trigger::{Trigger, detect},
 };
 use sanic_github::{
-    ApiError, Client, CommentBodies, Halt, MAX_BRIEFS, MAX_PRS, NotificationPoll, PrAsk, PrFetch,
+    ApiError, Client, CommentBodies, Halt, MAX_BODIES, MAX_BRIEFS, MAX_PRS, NotificationPoll,
+    PrAsk, PrFetch,
 };
-use sanic_store::{List, Pinned, Store};
+use sanic_store::{BodyAnswer, BodyWait, List, Pinned, RetryAfter, Store};
 
 const LAST_MODIFIED_KEY: &str = "notifications.last_modified";
 const REVIEW_REQUESTED: &str = "review-requested:@me";
@@ -791,6 +792,98 @@ impl<G: GithubApi> Poller<G> {
             .ok_or_else(|| eyre!("GitHub left PR {} out of its answer", key.url()))?
     }
 
+    /// One round of an asked detail fetch of `key`, for a wait that began
+    /// at `cursor`: the bodies of its comments that aren't current and are
+    /// still being waited for, [`MAX_BODIES`] to a request. Hunks are left
+    /// to the background: an ask fetches only what a page or run waits on.
+    /// Ignores the background's backoff; attempts count and back off as
+    /// [`RetryAfter::Asked`]. A request GitHub answers but fails whole,
+    /// naming no id, is asked again in halves, down to one id, so only an
+    /// id failing alone counts a try. A request that fails outright (a
+    /// connection error, a timeout, a 5xx) singles no id out: each of its
+    /// ids counts one failed try, unsplit. Returns whether anything is left
+    /// to ask for in a later round.
+    ///
+    /// # Errors
+    ///
+    /// A rate limit or a rejected token, which stops the round; what was
+    /// answered before it is kept.
+    pub async fn detail_round(&mut self, key: &PrKey, cursor: i64) -> Result<bool, ApiError> {
+        let wanted = self.waiting_bodies(key, cursor)?;
+        if wanted.is_empty() {
+            return Ok(false);
+        }
+        tracing::debug!(url = %key.url(), bodies = wanted.len(), "fetching comments");
+        let mut work: Vec<Vec<(String, String)>> =
+            wanted.chunks(MAX_BODIES).map(<[_]>::to_vec).collect();
+        work.reverse();
+        while let Some(chunk) = work.pop() {
+            let ids: Vec<String> = chunk.iter().map(|(id, _)| id.clone()).collect();
+            let error = match self.github.comment_bodies(&ids, &[]).await {
+                Ok(answer) => match answer.failed_whole {
+                    Some(_) if chunk.len() > 1 => {
+                        let mut first = chunk;
+                        let second = first.split_off(first.len().div_ceil(2));
+                        work.push(second);
+                        work.push(first);
+                        continue;
+                    }
+                    _ => {
+                        self.record_details(&chunk, answer.bodies)?;
+                        continue;
+                    }
+                },
+                Err(err @ (ApiError::RateLimited { .. } | ApiError::Unauthorized)) => {
+                    return Err(err);
+                }
+                Err(ApiError::Other(report)) => format!("{report:#}"),
+            };
+            let failed = ids
+                .into_iter()
+                .map(|id| (id, BodyFetch::Failed(error.clone())))
+                .collect();
+            self.record_details(&chunk, failed)?;
+        }
+        Ok(!self.waiting_bodies(key, cursor)?.is_empty())
+    }
+
+    /// `key`'s comments whose bodies aren't current and a wait that began
+    /// at `cursor` still waits for, each with its latest version.
+    fn waiting_bodies(&self, key: &PrKey, cursor: i64) -> Result<Vec<(String, String)>, ApiError> {
+        let stale = self.store.stale_bodies(key)?;
+        let ids: Vec<String> = stale.iter().map(|(id, _)| id.clone()).collect();
+        let waits = self.store.body_waits(&ids, cursor)?;
+        Ok(stale
+            .into_iter()
+            .filter(|(id, _)| waits.get(id) == Some(&BodyWait::Loading))
+            .collect())
+    }
+
+    /// Stores what GitHub answered for `chunk`.
+    fn record_details(
+        &mut self,
+        chunk: &[(String, String)],
+        bodies: Vec<(String, BodyFetch)>,
+    ) -> Result<(), ApiError> {
+        let want = |id: &str| {
+            chunk
+                .iter()
+                .find_map(|(asked, want)| (asked == id).then(|| want.clone()))
+        };
+        let bodies: Vec<BodyAnswer> = bodies
+            .into_iter()
+            .filter_map(|(id, fetch)| {
+                Some(BodyAnswer {
+                    want: want(&id)?,
+                    id,
+                    fetch,
+                })
+            })
+            .collect();
+        self.store.record_bodies(&bodies, &[], RetryAfter::Asked)?;
+        Ok(())
+    }
+
     /// [`Poller::refresh`] for each of `keys`, in order, fetched
     /// [`MAX_PRS`] to a request: each PR's result is what refreshing it
     /// alone would have been. A rate limit or a rejected token fails the
@@ -884,6 +977,7 @@ impl<G: GithubApi> Poller<G> {
 #[cfg(test)]
 pub(crate) mod tests {
     use sanic_core::pr::{BodyFetch, BodyState, HunkFetch};
+    use sanic_store::MAX_BODY_TRIES;
     use std::{
         cell::{Cell, RefCell},
         collections::HashMap,
@@ -977,6 +1071,9 @@ pub(crate) mod tests {
         pub(crate) bodies_fail_whole: Cell<bool>,
         /// `comment_bodies` is rate limited for this long.
         pub(crate) bodies_rate_limit: Cell<Option<Duration>>,
+        /// `comment_bodies` fails outright, as a 502 or a dropped
+        /// connection does.
+        pub(crate) bodies_down: Cell<bool>,
     }
 
     impl<G> Poller<G> {
@@ -1117,6 +1214,9 @@ pub(crate) mod tests {
             self.requests
                 .borrow_mut()
                 .push(Req::Bodies(ids.to_vec(), starts.to_vec()));
+            if self.bodies_down.get() {
+                return Err(ApiError::Other(eyre!("502 Bad Gateway")));
+            }
             if self.bodies_fail_whole.get() && ids.len() + starts.len() > 1 {
                 return Ok(CommentBodies {
                     bodies: Vec::new(),
@@ -2359,6 +2459,142 @@ pub(crate) mod tests {
         }
         // Nothing was recorded from a misaligned answer.
         assert!(poller.store().known(&keys[0]).unwrap().is_none());
+    }
+
+    /// A poller whose store has the fixture PR with a thread of comments
+    /// `c1`, `c2` and `c3` known only by a summary, with no hunk, and whose
+    /// GitHub has them whole; and the attempt cursor after that.
+    fn unfetched() -> (Poller<FakeGithub>, PrKey, i64) {
+        let mut poller = poller(FakeGithub::default());
+        let key = key("org/repo", 1);
+        let mut full = snapshot(&key, "alice", &[]);
+        full.threads.push(Thread {
+            id: "t1".into(),
+            path: Some("src/lib.rs".into()),
+            diff_hunk: Some("@@ h".into()),
+            comments: vec![
+                comment("c1", "bob"),
+                comment("c2", "bob"),
+                comment("c3", "bob"),
+            ],
+            ..full.threads[0].clone()
+        });
+        let mut summary = full.clone();
+        for thread in &mut summary.threads {
+            thread.diff_hunk = None;
+            for c in &mut thread.comments {
+                c.body = String::new();
+            }
+        }
+        poller
+            .store_mut()
+            .record_summary(&summary, "me", "default", &[])
+            .unwrap();
+        poller.github.prs.borrow_mut().insert(key.clone(), full);
+        let cursor = poller.store().attempt_cursor().unwrap();
+        (poller, key, cursor)
+    }
+
+    /// The bodies requests sent, in order.
+    fn bodies_asked(poller: &Poller<FakeGithub>) -> Vec<Vec<String>> {
+        poller
+            .github
+            .requests
+            .borrow()
+            .iter()
+            .filter_map(|r| match r {
+                Req::Bodies(ids, starts) => {
+                    assert!(starts.is_empty(), "an ask fetched hunks: {starts:?}");
+                    Some(ids.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An asked round fetches a PR's bodies that aren't current, and no
+    /// hunk; splits a request that fails whole down to the one id it can
+    /// blame; and leaves the rest waiting until their tries since the ask
+    /// run out. A rate limit is no failed try.
+    #[tokio::test]
+    async fn a_detail_round_fetches_what_a_pr_lacks_and_blames_one_id() {
+        let (mut poller, key, cursor) = unfetched();
+        poller.github.bodies_fail_whole.set(true);
+        poller
+            .github
+            .body_errors
+            .borrow_mut()
+            .insert("c2".into(), "FORBIDDEN".into());
+
+        poller
+            .github
+            .bodies_rate_limit
+            .set(Some(Duration::from_secs(30)));
+        assert!(matches!(
+            poller.detail_round(&key, cursor).await,
+            Err(ApiError::RateLimited { .. })
+        ));
+        poller.github.bodies_rate_limit.set(None);
+
+        let mut rounds = 1;
+        while poller.detail_round(&key, cursor).await.unwrap() {
+            rounds += 1;
+            assert!(rounds <= MAX_BODY_TRIES, "it never gives up");
+        }
+        // c2 alone failed each round; the rate limit counted for none.
+        assert_eq!(rounds, MAX_BODY_TRIES);
+        let states: Vec<_> = poller.store().threads(&key).unwrap()[1]
+            .comments
+            .iter()
+            .map(|c| (c.id.clone(), c.body_state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("c1".into(), BodyState::Current),
+                ("c2".into(), BodyState::Missing),
+                ("c3".into(), BodyState::Current)
+            ]
+        );
+        assert!(
+            poller
+                .store()
+                .detail_settled(&["c2".into()], cursor)
+                .unwrap()
+        );
+        // Halved until one id is to blame, then only c2 again.
+        let ids = |list: &[&str]| -> Vec<String> { list.iter().map(|&id| id.into()).collect() };
+        let mut expected = vec![
+            ids(&["c1", "c2", "c3"]),
+            ids(&["c1", "c2"]),
+            ids(&["c1"]),
+            ids(&["c2"]),
+            ids(&["c3"]),
+        ];
+        expected.extend((1..MAX_BODY_TRIES).map(|_| ids(&["c2"])));
+        assert_eq!(bodies_asked(&poller), expected);
+        // Hunks are left to the background.
+        assert!(!poller.store().missing_hunks(&key).unwrap().is_empty());
+    }
+
+    /// A request that fails outright singles out no id: it isn't split,
+    /// and each of its ids counts one failed try, so the wait ends only
+    /// after as many rounds as a body is allowed.
+    #[tokio::test]
+    async fn a_failed_request_counts_one_try_for_each_id_without_splitting() {
+        let (mut poller, key, cursor) = unfetched();
+        poller.github.bodies_down.set(true);
+        let mut rounds = 1;
+        while poller.detail_round(&key, cursor).await.unwrap() {
+            rounds += 1;
+            assert!(rounds <= MAX_BODY_TRIES, "it never gives up");
+        }
+        assert_eq!(rounds, MAX_BODY_TRIES);
+        let all = vec!["c1".to_owned(), "c2".into(), "c3".into()];
+        let sent = bodies_asked(&poller);
+        assert_eq!(sent.len(), usize::try_from(MAX_BODY_TRIES).unwrap());
+        assert!(sent.iter().all(|ids| *ids == all), "{sent:?}");
+        assert!(poller.store().detail_settled(&all, cursor).unwrap());
     }
 
     /// The fake answers bodies and hunks from its PRs, and its knobs fail

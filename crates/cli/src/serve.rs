@@ -7,7 +7,7 @@
 //! debounces them into queued runs for the worker.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::Future,
     io::IsTerminal,
     path::{Path, PathBuf},
@@ -54,6 +54,8 @@ use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
     ServeArgs, Stdout, Ui, config_edit,
+    details::DetailQueue,
+    gate::{Gate, Replace, Summarized, SummaryAsk},
     intake::{self, Added, IntakeAsk, Queue, StoreRequest},
     logging,
     poll::{Fetched, GithubApi, Poller, Priority, Progress, RefreshQueue, Refreshed},
@@ -202,6 +204,11 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         &runs,
     )?;
     let worker = Arc::new(Worker::new(&data_dir, Arc::clone(&run_store), &config, &me));
+    // What a run asks the poller for before it starts, and the review it
+    // queues in its place if the PR moved on.
+    let (summaries, summaries_rx) = mpsc::unbounded_channel();
+    let (details, details_rx) = mpsc::unbounded_channel();
+    let (replaces, replaces_rx) = mpsc::unbounded_channel();
 
     let (requests, requests_rx) = mpsc::unbounded_channel();
     let (refreshes, mut refreshes_rx) = mpsc::unbounded_channel();
@@ -213,9 +220,16 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let (due_tx, due) = watch::channel(DueTimes::new());
     let config = Arc::new(config);
     let live = Arc::new(Live::new(&config, store.window_choice()?));
+    worker.set_gate(Gate {
+        summaries,
+        details: details.clone(),
+        written: live.written.subscribe(),
+        replace: replaces,
+    });
     let control = Arc::new(DashboardControl {
         requests: requests.clone(),
         refreshes,
+        details,
         tracks,
         intakes,
         github: github.clone(),
@@ -306,6 +320,9 @@ pub async fn run(args: ServeArgs) -> Result<()> {
                 tracks: &mut tracks_rx,
                 intakes: &mut intakes_rx,
                 previews: &mut limits_rx,
+                summaries: summaries_rx,
+                details: details_rx,
+                gating: Gating::default(),
             }, &worker, &live,
         ) => result,
         () = check_heads(checks_rx, Arc::clone(&worker), Arc::clone(&run_store), runs.clone()) => {
@@ -315,10 +332,12 @@ pub async fn run(args: ServeArgs) -> Result<()> {
             updates_rx, Arc::clone(&run_store), runs.clone(), due_tx, live.skips.subscribe(),
             live.manual_reviews.subscribe(), me_for_scheduler,
         ) => result,
-        () = handle_requests(requests_rx, run_store, Arc::clone(&worker), Starter {
+        () = handle_requests(requests_rx, replaces_rx, run_store, Arc::clone(&worker), Starter {
             manual: live.manual_reviews.subscribe(),
             start: started,
             checks,
+            runs: runs.clone(),
+            skips: live.skips.subscribe(),
         }) => Ok(()),
         () = &mut reviews => Ok(()),
         () = handle_group_requests(group_control, group_store) => Ok(()),
@@ -445,6 +464,12 @@ struct Live {
     config: watch::Sender<Arc<Config>>,
     /// Your teams as the last reconcile listed them, for the same.
     teams: watch::Sender<Arc<HashSet<TeamRef>>>,
+    /// The PRs an asked summary or detail fetch is queued or under way
+    /// for, which their pages say are refreshing.
+    detailing: watch::Sender<HashSet<PrKey>>,
+    /// Moves after each round of asked detail fetches, so what waits on
+    /// one rereads the store.
+    written: watch::Sender<u64>,
 }
 
 impl Live {
@@ -467,6 +492,8 @@ impl Live {
             paused: watch::Sender::new(None),
             config: watch::Sender::new(Arc::clone(config)),
             teams: watch::Sender::new(Arc::default()),
+            detailing: watch::Sender::new(HashSet::new()),
+            written: watch::Sender::new(0),
         }
     }
 
@@ -596,6 +623,8 @@ struct DashboardControl {
     requests: mpsc::UnboundedSender<Request>,
     /// PRs to refresh from GitHub now, for the poller.
     refreshes: mpsc::UnboundedSender<PrKey>,
+    /// PRs whose details to fetch first, for the poller.
+    details: mpsc::UnboundedSender<PrKey>,
     /// PRs to fetch and pin now, for the poller, each with where to say
     /// what came of it.
     tracks: mpsc::UnboundedSender<Track>,
@@ -641,6 +670,15 @@ impl sanic_web::Control for DashboardControl {
         info!(url = %key.url(), "refreshing after a post");
         // Only fails once `serve` is stopping.
         let _ = self.refreshes.send(key);
+    }
+
+    fn details(&self, key: PrKey) {
+        // Only fails once `serve` is stopping.
+        let _ = self.details.send(key);
+    }
+
+    fn detailing(&self, key: &PrKey) -> bool {
+        self.live.detailing.borrow().contains(key)
     }
 
     fn track(&self, key: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>> {
@@ -1021,12 +1059,18 @@ struct Starter {
     /// Where a review whose head isn't checked for `.claude` yet goes to
     /// be.
     checks: mpsc::UnboundedSender<QueuedRun>,
+    /// Where an automatic review queued in a moved run's place goes, to be
+    /// held or started, and the skip rules it's queued under.
+    runs: mpsc::UnboundedSender<QueuedRun>,
+    skips: watch::Receiver<SkipRules>,
 }
 
-/// Carries out what the TUI and `sanic-review review` ask for. Never
+/// Carries out what the TUI and `sanic-review review` ask for, and queues
+/// the reviews runs the gate superseded ask for in their place. Never
 /// returns.
 async fn handle_requests(
     mut requests: mpsc::UnboundedReceiver<Request>,
+    mut replaces: mpsc::UnboundedReceiver<Replace>,
     store: Arc<Mutex<Store>>,
     worker: Arc<Worker>,
     starter: Starter,
@@ -1058,6 +1102,9 @@ async fn handle_requests(
                 Some(Request::SaveLayout(sizes)) => save_layout(sizes, &store),
                 None => open = false,
             },
+            Some(replace) = replaces.recv() => {
+                replace_moved(replace, &store, &starter, worker.me());
+            }
             _ = poll.tick() => {
                 let taken = store
                     .lock()
@@ -1351,6 +1398,43 @@ fn review_now(
     }
 }
 
+/// Queues the review a run the gate superseded asks for in its place.
+/// One for a run started by hand goes through [`review_now`] as Review
+/// all left's does: past the manual reviews hold you released, but
+/// started only once the new head's `.claude` check finds nothing. One for
+/// an automatic run goes through the scheduler's `queue_request`, as
+/// intake queues one, under every skip and hold.
+fn replace_moved(replace: Replace, store: &Mutex<Store>, starter: &Starter, me: &str) {
+    match replace {
+        Replace::ByHand { key, effort } => review_now(&key, effort, true, store, starter),
+        Replace::Automatic(key) => {
+            let _span = info_span!("replace", url = %key.url()).entered();
+            let request = {
+                let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+                store
+                    .review_request(&key)
+                    .and_then(|req| req.map(|req| resumed_request(&store, req)).transpose())
+            };
+            match request {
+                Ok(Some(request)) => {
+                    crate::schedule::queue_request(
+                        request,
+                        store,
+                        &starter.runs,
+                        &starter.skips,
+                        &starter.manual,
+                        me,
+                    );
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    warn!(url = %key.url(), "queueing a review of the new head failed: {err:?}");
+                }
+            }
+        }
+    }
+}
+
 /// `req`, a full review of the PR's head, or when the PR's latest run
 /// succeeded on an older head a push from that head instead, so it resumes
 /// that review's session if it can, as a push's review does. A review
@@ -1588,6 +1672,62 @@ struct Asks<'a> {
     intakes: &'a mut mpsc::UnboundedReceiver<IntakeAsk>,
     /// Rate limits and a rejected token the dashboard's previews hit.
     previews: &'a mut mpsc::UnboundedReceiver<ApiError>,
+    /// PRs a run asks a summary of before it starts.
+    summaries: mpsc::UnboundedReceiver<SummaryAsk>,
+    /// PRs whose comment bodies a page or a run asks for.
+    details: mpsc::UnboundedReceiver<PrKey>,
+    /// What's owed on those two.
+    gating: Gating,
+}
+
+/// The poller's asked work beyond its summary queue: who waits on an
+/// asked summary, and the detail queue.
+#[derive(Default)]
+struct Gating {
+    waiting: HashMap<PrKey, Vec<oneshot::Sender<Summarized>>>,
+    details: DetailQueue,
+}
+
+impl Gating {
+    /// Publishes the PRs asked for, if they changed.
+    fn publish(&self, live: &Live) {
+        let keys: HashSet<PrKey> = self
+            .waiting
+            .keys()
+            .chain(self.details.keys())
+            .cloned()
+            .collect();
+        live.detailing.send_if_modified(|held| {
+            let changed = *held != keys;
+            if changed {
+                *held = keys;
+            }
+            changed
+        });
+    }
+
+    /// Queues an asked summary of `key`, first, and who waits for it.
+    fn summary(&mut self, (key, reply): SummaryAsk, pending: &mut RefreshQueue) {
+        pending.push(key.clone(), Priority::Asked);
+        self.waiting.entry(key).or_default().push(reply);
+    }
+
+    /// Puts `key`'s details at the front of the detail queue, counting
+    /// attempts from now.
+    fn detail<G: GithubApi>(&mut self, poller: &Poller<G>, key: PrKey) {
+        let cursor = poller.store().attempt_cursor().unwrap_or_else(|err| {
+            warn!(url = %key.url(), "reading the attempt cursor failed: {err:?}");
+            0
+        });
+        self.details.ask(key, cursor, Instant::now());
+    }
+
+    /// Tells who waits on `key`'s asked summary what came of it.
+    fn summarized(&mut self, key: &PrKey, summarized: Summarized) {
+        for reply in self.waiting.remove(key).unwrap_or_default() {
+            let _ = reply.send(summarized);
+        }
+    }
 }
 
 #[allow(
@@ -1615,8 +1755,37 @@ async fn poll_forever<G: GithubApi>(
     let mut paused_until = Instant::now();
 
     loop {
+        // An asked detail's retry wakes the loop, but not during a pause.
+        let details_due = asks
+            .gating
+            .details
+            .next_due()
+            .map_or(next_reconcile, |due| due.max(paused_until));
         tokio::select! {
-            () = sleep_until(next_reconcile.min(next_notifications)) => {}
+            () = sleep_until(next_reconcile.min(next_notifications).min(details_due)) => {}
+            Some(ask) = asks.summaries.recv() => {
+                // As an asked refresh, with someone waiting for it.
+                let paused = Instant::now() < paused_until;
+                if paused {
+                    // The run holds its slot meanwhile, showing as running.
+                    info!(
+                        url = %ask.0.url(),
+                        "the review waits for the rate limit's pause to end before fetching its PR"
+                    );
+                }
+                asks.gating.summary(ask, &mut pending);
+                asks.gating.publish(live);
+                if paused {
+                    continue;
+                }
+            }
+            Some(key) = asks.details.recv() => {
+                asks.gating.detail(poller, key);
+                asks.gating.publish(live);
+                if Instant::now() < paused_until {
+                    continue;
+                }
+            }
             Ok(()) = window.changed() => {
                 // A wider window takes in PRs nothing has fetched yet,
                 // once any pause is over.
@@ -1851,7 +2020,13 @@ async fn serve_intake<G: GithubApi>(
 /// The queue is read [`MAX_PRS`] PRs to a request. Refreshes the
 /// dashboard asks for during a long batch join the queue before each
 /// request, so they go next rather than after the batch; PRs it asks to
-/// add by URL are fetched before it.
+/// add by URL are fetched before it, and asked details whose round is due
+/// before each request. Whoever waits on an asked summary is told once
+/// its PR is refreshed or fails other than by a rate limit.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one batch loop; each step answers what's asked before the next request"
+)]
 async fn refresh_queued<G: GithubApi>(
     poller: &mut Poller<G>,
     pending: &mut RefreshQueue,
@@ -1894,6 +2069,16 @@ async fn refresh_queued<G: GithubApi>(
             break;
         }
         take_asked(asked.refreshes, pending);
+        while let Ok(ask) = asked.summaries.try_recv() {
+            asked.gating.summary(ask, pending);
+        }
+        while let Ok(key) = asked.details.try_recv() {
+            asked.gating.detail(poller, key);
+        }
+        backoff = serve_details(poller, &mut asked.gating, live).await?;
+        if backoff.is_some() {
+            break;
+        }
         let batch: Vec<(PrKey, Priority)> =
             std::iter::from_fn(|| pending.pop()).take(MAX_PRS).collect();
         if batch.is_empty() {
@@ -1920,6 +2105,30 @@ async fn refresh_queued<G: GithubApi>(
                 }
                 other => other,
             };
+            // Ok(None) is also a PR left unrecorded, outside the recency
+            // window or no profile's; only one found closed or gone was.
+            let recorded = match &result {
+                Ok(Some(_)) => true,
+                Ok(None) => poller
+                    .store()
+                    .closed_as(&key)
+                    .is_ok_and(|how| how.is_some()),
+                Err(_) => false,
+            };
+            asked.gating.summarized(
+                &key,
+                Summarized {
+                    fetched: recorded,
+                    pushed: result.as_ref().is_ok_and(|refreshed| {
+                        refreshed.as_ref().is_some_and(|refreshed| {
+                            refreshed
+                                .triggers
+                                .iter()
+                                .any(|t| matches!(t, Trigger::Push { .. }))
+                        })
+                    }),
+                },
+            );
             let step = progress.step(pending.len() + left, Instant::now());
             live.progress.send_replace(Some(step.progress));
             if step.log {
@@ -1953,7 +2162,46 @@ async fn refresh_queued<G: GithubApi>(
         }
     }
     live.progress.send_replace(None);
+    asked.gating.publish(live);
     Ok((triggered, backoff))
+}
+
+/// Fetches each asked detail whose round is due, as
+/// [`Poller::detail_round`] does, queueing it again on its backoff while
+/// anything is left. Returns how long a rate limit pauses polling for, if
+/// one hit; the PR it stopped stays first, its round not counted.
+async fn serve_details<G: GithubApi>(
+    poller: &mut Poller<G>,
+    gating: &mut Gating,
+    live: &Live,
+) -> Result<Option<Duration>> {
+    let now = Instant::now();
+    let mut backoff = None;
+    while let Some(ask) = gating.details.take_due(now) {
+        let url = ask.key.url();
+        let round = poller
+            .detail_round(&ask.key, ask.cursor)
+            .instrument(info_span!("details", url = %url))
+            .await;
+        match round {
+            Ok(true) => gating.details.retry(ask, Instant::now()),
+            Ok(false) => {}
+            Err(err @ (ApiError::RateLimited { .. } | ApiError::Unauthorized)) => {
+                gating.details.put_back(ask);
+                backoff = handle(err)?;
+            }
+            Err(err) => {
+                warn!(url = %url, "fetching comments failed: {err}");
+                gating.details.retry(ask, Instant::now());
+            }
+        }
+        live.written.send_modify(|n| *n = n.wrapping_add(1));
+        if backoff.is_some() {
+            break;
+        }
+    }
+    gating.publish(live);
+    Ok(backoff)
 }
 
 /// Supersedes `key`'s queued review if the refresh just recorded made it
@@ -2139,6 +2387,7 @@ mod tests {
         DashboardControl {
             requests: mpsc::unbounded_channel().0,
             refreshes: mpsc::unbounded_channel().0,
+            details: mpsc::unbounded_channel().0,
             tracks: mpsc::unbounded_channel().0,
             intakes: mpsc::unbounded_channel().0,
             github: idle_github(),
@@ -2286,12 +2535,15 @@ mod tests {
             Duration::from_secs(1),
             handle_requests(
                 requests_rx,
+                mpsc::unbounded_channel().1,
                 Arc::clone(store),
                 worker,
                 Starter {
                     manual: watch::channel(manual).1,
                     start,
                     checks: mpsc::unbounded_channel().0,
+                    runs: mpsc::unbounded_channel().0,
+                    skips: watch::channel(SkipRules::default()).1,
                 },
             ),
         );
@@ -2923,6 +3175,9 @@ mod tests {
                         tracks: &mut tracked,
                         intakes: &mut intakes,
                         previews: &mut limits,
+                        summaries: mpsc::unbounded_channel().1,
+                        details: mpsc::unbounded_channel().1,
+                        gating: Gating::default(),
                     },
                     &worker,
                     &live,
@@ -3008,6 +3263,9 @@ mod tests {
                     tracks: &mut tracked,
                     intakes: &mut intakes,
                     previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
                 },
                 &polling.worker,
                 live,
@@ -3077,6 +3335,9 @@ mod tests {
                     tracks: &mut tracked,
                     intakes: &mut intakes,
                     previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
                 },
                 &polling.worker,
                 &polling.live,
@@ -3131,6 +3392,9 @@ mod tests {
                     tracks: &mut tracked,
                     intakes: &mut intakes,
                     previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
                 },
                 &polling.worker,
                 &polling.live,
@@ -3187,6 +3451,9 @@ mod tests {
                     tracks: &mut tracked,
                     intakes: &mut intakes,
                     previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
                 },
                 &polling.worker,
                 &polling.live,
@@ -3224,6 +3491,8 @@ mod tests {
             manual: watch::channel(ManualReviews::default()).1,
             start,
             checks,
+            runs: mpsc::unbounded_channel().0,
+            skips: watch::channel(SkipRules::default()).1,
         };
 
         review_now(&unchecked, None, false, &store, &starter);
@@ -3273,6 +3542,9 @@ mod tests {
                 tracks: &mut tracked,
                 intakes: &mut intakes,
                 previews: &mut limits,
+                summaries: mpsc::unbounded_channel().1,
+                details: mpsc::unbounded_channel().1,
+                gating: Gating::default(),
             },
             &mut HashSet::new(),
             &updates,
@@ -3330,6 +3602,9 @@ mod tests {
                 tracks: &mut tracked,
                 intakes: &mut intakes,
                 previews: &mut limits,
+                summaries: mpsc::unbounded_channel().1,
+                details: mpsc::unbounded_channel().1,
+                gating: Gating::default(),
             },
             &mut HashSet::new(),
             &updates,
@@ -3378,6 +3653,9 @@ mod tests {
                     tracks: &mut tracked,
                     intakes: &mut intakes,
                     previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
                 },
                 &mut HashSet::new(),
                 &updates,
@@ -3850,6 +4128,8 @@ mod tests {
             manual: pipeline.manual.subscribe(),
             start,
             checks: mpsc::unbounded_channel().0,
+            runs: mpsc::unbounded_channel().0,
+            skips: watch::channel(SkipRules::default()).1,
         };
 
         // Nothing is queued, but it can be started.
@@ -4186,6 +4466,7 @@ mod tests {
     /// what `review_now` started.
     async fn asked_while_unchecked(
         when_checked: bool,
+        replaced: bool,
     ) -> (
         crate::intake::tests::Rig,
         Holding,
@@ -4210,8 +4491,21 @@ mod tests {
             manual: rig.manual.subscribe(),
             start,
             checks,
+            runs: mpsc::unbounded_channel().0,
+            skips: watch::channel(SkipRules::default()).1,
         };
-        review_now(&pr, None, when_checked, &rig.run_store, &starter);
+        if replaced {
+            // As the run gate replaces a run you started of a head the PR
+            // moved past.
+            assert!(when_checked, "a replacement always waits for its check");
+            let replace = Replace::ByHand {
+                key: pr.clone(),
+                effort: None,
+            };
+            replace_moved(replace, &rig.run_store, &starter, "me");
+        } else {
+            review_now(&pr, None, when_checked, &rig.run_store, &starter);
+        }
         let sent = checking.try_recv().expect("sent to the checker");
         assert_eq!(sent.id, queued.id);
         {
@@ -4245,7 +4539,7 @@ mod tests {
     /// its head's check finds nothing.
     #[tokio::test(start_paused = true)]
     async fn flagged_run_starts_after_a_clean_check() {
-        let (rig, mut holding, run, _begun) = asked_while_unchecked(true).await;
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true, false).await;
         assert!(holding.hands_nothing_on().await);
 
         checked(&rig, &run, Ok(&[]));
@@ -4255,9 +4549,30 @@ mod tests {
         holding.gate.abort();
     }
 
+    /// The run gate's replacement of a run you started is held as Review
+    /// all left's is: past manual reviews only once its head is checked
+    /// and clean.
+    #[tokio::test(start_paused = true)]
+    async fn a_replacement_starts_after_a_clean_check_and_not_on_findings() {
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true, true).await;
+        assert!(holding.hands_nothing_on().await);
+        checked(&rig, &run, Ok(&[]));
+        let job = holding.jobs.recv().await.unwrap();
+        assert_eq!(job.run.id, run.id);
+        assert!(!job.automatic, "a hand start, past the manual hold");
+        holding.gate.abort();
+
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true, true).await;
+        let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+        checked(&rig, &run, Ok(&found));
+        assert!(holding.hands_nothing_on().await);
+        assert_eq!(status(&rig.run_store, run.id), "queued");
+        holding.gate.abort();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn flagged_run_stays_held_on_findings() {
-        let (rig, mut holding, run, _begun) = asked_while_unchecked(true).await;
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true, false).await;
         let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
         checked(&rig, &run, Ok(&found));
         assert!(holding.hands_nothing_on().await);
@@ -4267,7 +4582,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn flagged_run_stays_held_when_the_check_fails() {
-        let (rig, mut holding, run, _begun) = asked_while_unchecked(true).await;
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true, false).await;
         // A failed check isn't handed back by the checker; sent anyway, the
         // hold still doesn't let it through.
         let req = &run.request;
@@ -4284,7 +4599,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn unflagged_held_run_is_unaffected_by_a_clean_check() {
-        let (rig, mut holding, run, _begun) = asked_while_unchecked(false).await;
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(false, false).await;
         checked(&rig, &run, Ok(&[]));
         assert!(holding.hands_nothing_on().await, "manual reviews hold it");
         assert_eq!(status(&rig.run_store, run.id), "queued");
@@ -4295,7 +4610,7 @@ mod tests {
     /// when it comes back up.
     #[tokio::test(start_paused = true)]
     async fn flagged_run_starts_on_resume_once_checked() {
-        let (rig, mut holding, run, _begun) = asked_while_unchecked(true).await;
+        let (rig, mut holding, run, _begun) = asked_while_unchecked(true, false).await;
         let req = &run.request;
         rig.run_store
             .lock()
@@ -4332,6 +4647,8 @@ mod tests {
             manual: watch::channel(ManualReviews::default()).1,
             start,
             checks,
+            runs: mpsc::unbounded_channel().0,
+            skips: watch::channel(SkipRules::default()).1,
         };
 
         review_now(&unflagged, None, false, &store, &starter);
@@ -4380,6 +4697,8 @@ mod tests {
             manual: watch::channel(ManualReviews::default()).1,
             start,
             checks: mpsc::unbounded_channel().0,
+            runs: mpsc::unbounded_channel().0,
+            skips: watch::channel(SkipRules::default()).1,
         };
         review_now(&pr, None, true, &store, &starter);
         assert!(begun.try_recv().is_err(), "started with an unreadable hold");
@@ -4395,6 +4714,8 @@ mod tests {
             manual: watch::channel(ManualReviews::default()).1,
             start,
             checks: mpsc::unbounded_channel().0,
+            runs: mpsc::unbounded_channel().0,
+            skips: watch::channel(SkipRules::default()).1,
         };
         review_now(&pr, None, true, &store, &starter);
         let run = begun.try_recv().unwrap();
@@ -4430,6 +4751,9 @@ mod tests {
                     tracks: &mut tracked,
                     intakes: &mut intakes_rx,
                     previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
                 },
                 &polling.worker,
                 &polling.live,
@@ -4491,6 +4815,9 @@ mod tests {
                     tracks: &mut tracked,
                     intakes: &mut intakes,
                     previews: &mut limits_rx,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
                 },
                 &polling.worker,
                 &polling.live,
@@ -4552,6 +4879,9 @@ mod tests {
                 tracks: &mut tracked,
                 intakes: &mut intakes,
                 previews: &mut limits_rx,
+                summaries: mpsc::unbounded_channel().1,
+                details: mpsc::unbounded_channel().1,
+                gating: Gating::default(),
             },
             &mut HashSet::new(),
             &updates,
@@ -4574,6 +4904,9 @@ mod tests {
                 tracks: &mut tracked,
                 intakes: &mut intakes,
                 previews: &mut limits_rx,
+                summaries: mpsc::unbounded_channel().1,
+                details: mpsc::unbounded_channel().1,
+                gating: Gating::default(),
             },
             &mut HashSet::new(),
             &updates,
@@ -4582,6 +4915,188 @@ mod tests {
         )
         .await;
         assert!(ended.is_err());
+    }
+
+    /// A summary the run gate asks for is refreshed first and answered
+    /// with what came of it; asked details are fetched in the same pass,
+    /// each round a write the gate hears of.
+    #[tokio::test]
+    async fn the_poller_answers_the_gates_summaries_and_details() {
+        use sanic_core::pr::{BodyState, Comment, Thread};
+
+        use crate::poll::tests::{FakeGithub, key, poller, snapshot};
+
+        let (moved, detailed) = (key("org/a", 1), key("org/b", 2));
+        // No profile covers it, so its refresh records nothing.
+        let uncovered = key("elsewhere/x", 3);
+        let github = FakeGithub::default();
+        github
+            .prs
+            .borrow_mut()
+            .insert(uncovered.clone(), snapshot(&uncovered, "alice", &[]));
+        let mut pushed = snapshot(&moved, "alice", &[]);
+        pushed.head_sha = "h2".into();
+        github.prs.borrow_mut().insert(moved.clone(), pushed);
+        let mut full = snapshot(&detailed, "alice", &[]);
+        full.threads.push(Thread {
+            id: "t1".into(),
+            comments: vec![Comment {
+                id: "c1".into(),
+                author: "bob".into(),
+                body: "hi".into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                url: None,
+                by_bot: false,
+                reacted_at: None,
+                reactions: vec![],
+                edited_at: None,
+                body_state: BodyState::Current,
+            }],
+            ..full.threads[0].clone()
+        });
+        let mut summary = full.clone();
+        summary.threads[1].comments[0].body = String::new();
+        github.prs.borrow_mut().insert(detailed.clone(), full);
+        let mut poller = poller(github);
+        let store = poller.store_mut();
+        store
+            .record(&snapshot(&moved, "alice", &[]), "me", "default", &[])
+            .unwrap();
+        store
+            .record_summary(&summary, "me", "default", &[])
+            .unwrap();
+
+        let (summaries, summaries_rx) = mpsc::unbounded_channel();
+        let (details, details_rx) = mpsc::unbounded_channel();
+        let (reply, summarized) = oneshot::channel();
+        summaries.send((moved.clone(), reply)).unwrap();
+        let (reply, unrecorded) = oneshot::channel();
+        summaries.send((uncovered, reply)).unwrap();
+        details.send(detailed.clone()).unwrap();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let live = Live::new(&poller.config_arc(), None);
+        let written = live.written.subscribe();
+        let mut asks = Asks {
+            refreshes: &mut asked,
+            tracks: &mut tracked,
+            intakes: &mut intakes,
+            previews: &mut limits,
+            summaries: summaries_rx,
+            details: details_rx,
+            gating: Gating::default(),
+        };
+        let (_, backoff) = refresh_queued(
+            &mut poller,
+            &mut RefreshQueue::default(),
+            &mut asks,
+            &mut HashSet::new(),
+            &updates,
+            &live,
+            &live.recency.subscribe(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(backoff, None);
+        let summarized = summarized.await.unwrap();
+        assert!(summarized.fetched);
+        assert!(!unrecorded.await.unwrap().fetched, "nothing was recorded");
+        assert_eq!(
+            poller
+                .store()
+                .review_request(&moved)
+                .unwrap()
+                .unwrap()
+                .head_sha,
+            "h2"
+        );
+        let states: Vec<_> = poller.store().threads(&detailed).unwrap()[1]
+            .comments
+            .iter()
+            .map(|c| c.body_state)
+            .collect();
+        assert_eq!(states, [BodyState::Current]);
+        assert!(written.has_changed().unwrap());
+        assert!(
+            asks.gating.details.next_due().is_none(),
+            "nothing left to fetch"
+        );
+        assert!(live.detailing.borrow().is_empty());
+    }
+
+    /// The review that replaces a run you started of a head the PR moved
+    /// past goes through Review now, flagged to start once its head's check
+    /// finds nothing; findings on the PR from its old head hold it.
+    #[tokio::test]
+    async fn a_hand_started_runs_replacement_waits_for_a_clean_check() {
+        let pr = key();
+        let mut store = Store::open_in_memory().unwrap();
+        store.record(&pr_snapshot(&pr), "me", "p", &[]).unwrap();
+        let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+        store.record_check(&pr, "b1", "h1", Ok(&found)).unwrap();
+        let moved = PrSnapshot {
+            head_sha: "h2".into(),
+            ..pr_snapshot(&pr)
+        };
+        store.record(&moved, "me", "p", &[]).unwrap();
+        store.record_check(&pr, "b1", "h2", Ok(&[])).unwrap();
+        let store = Mutex::new(store);
+        let (start, mut begun) = mpsc::unbounded_channel();
+        let (checks, mut checking) = mpsc::unbounded_channel();
+        let starter = Starter {
+            manual: watch::channel(ManualReviews::default()).1,
+            start,
+            checks,
+            runs: mpsc::unbounded_channel().0,
+            skips: watch::channel(SkipRules::default()).1,
+        };
+        let replace = Replace::ByHand {
+            key: pr.clone(),
+            effort: Some(Effort::High),
+        };
+        replace_moved(replace, &store, &starter, "me");
+        assert!(
+            begun.try_recv().is_err(),
+            "started past the old head's findings"
+        );
+        assert!(checking.try_recv().is_err());
+        let store = store.lock().unwrap();
+        let run = store.queued_review(&pr).unwrap().unwrap();
+        assert_eq!(run.request.head_sha, "h2");
+        assert_eq!(run.effort, Some(Effort::High));
+        assert!(store.run_by_hand(run.id).unwrap());
+        assert!(store.starts_after_check(run.id).unwrap());
+    }
+
+    /// An automatic run's replacement is queued as intake queues one, and
+    /// handed to the hold.
+    #[tokio::test]
+    async fn an_automatic_runs_replacement_is_queued_under_the_hold() {
+        let pr = key();
+        let mut store = Store::open_in_memory().unwrap();
+        let moved = PrSnapshot {
+            head_sha: "h2".into(),
+            ..pr_snapshot(&pr)
+        };
+        store.record(&moved, "me", "p", &[]).unwrap();
+        let store = Mutex::new(store);
+        let (start, mut begun) = mpsc::unbounded_channel();
+        let (runs, mut held) = mpsc::unbounded_channel();
+        let starter = Starter {
+            manual: watch::channel(ManualReviews::default()).1,
+            start,
+            checks: mpsc::unbounded_channel().0,
+            runs,
+            skips: watch::channel(SkipRules::default()).1,
+        };
+        replace_moved(Replace::Automatic(pr.clone()), &store, &starter, "me");
+        assert!(begun.try_recv().is_err(), "never started past the hold");
+        let run = held.try_recv().unwrap();
+        assert_eq!(run.request.head_sha, "h2");
+        assert!(!store.lock().unwrap().run_by_hand(run.id).unwrap());
     }
 
     /// What stops a preview reaches the poller, and the pause holds the
@@ -4641,6 +5156,7 @@ mod tests {
         let control = DashboardControl {
             requests: mpsc::unbounded_channel().0,
             refreshes: mpsc::unbounded_channel().0,
+            details: mpsc::unbounded_channel().0,
             tracks: mpsc::unbounded_channel().0,
             intakes,
             github: idle_github(),
@@ -4674,6 +5190,9 @@ mod tests {
                     tracks: &mut tracked,
                     intakes: &mut intakes_rx,
                     previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
                 },
                 &polling.worker,
                 &polling.live,
@@ -4738,6 +5257,7 @@ mod tests {
         let control = DashboardControl {
             requests: mpsc::unbounded_channel().0,
             refreshes: mpsc::unbounded_channel().0,
+            details: mpsc::unbounded_channel().0,
             tracks: mpsc::unbounded_channel().0,
             intakes,
             github: idle_github(),
@@ -4770,6 +5290,9 @@ mod tests {
                     tracks: &mut tracked,
                     intakes: &mut intakes_rx,
                     previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
                 },
                 &polling.worker,
                 &polling.live,

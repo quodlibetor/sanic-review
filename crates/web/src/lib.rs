@@ -167,6 +167,17 @@ pub trait Control: Send + Sync {
         source: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<Intake>> + Send + '_>>;
 
+    /// Puts `key`'s comment bodies and hunks at the front of the detail
+    /// queue: the poller asks GitHub for those that aren't current, ahead
+    /// of its summaries, and again on a short backoff until each is
+    /// current or has failed enough times. It asks for nothing else, and
+    /// nothing at all if every body is current.
+    fn details(&self, key: PrKey);
+
+    /// Whether an asked summary or detail fetch of `key` is queued or
+    /// under way, which its page says as "refreshing…".
+    fn detailing(&self, key: &PrKey) -> bool;
+
     /// Refreshes `key` from GitHub now, ahead of anything else queued,
     /// rather than at the next reconcile; a rate limit's pause still holds
     /// it back. Asked after a post, so the dashboard shows what GitHub has.
@@ -334,6 +345,10 @@ struct App {
     /// Approvals picked on the PR page's verdict form, by pick id; see
     /// [`submit::Pick`].
     picks: Mutex<HashMap<String, submit::Pick>>,
+    /// The attempt cursor when a submit preview of each run last first
+    /// asked for its comments, by run: a confirm counts failures from no
+    /// earlier, whatever its form says.
+    previewed: Mutex<HashMap<i64, i64>>,
     /// Held while a review is being posted, so two confirms can't both
     /// post before either marks its drafts posted. It holds each run's
     /// posted payloads, as `<run>:<payload>`, so a second confirm of an
@@ -388,6 +403,12 @@ impl App {
 
     fn picks(&self) -> MutexGuard<'_, HashMap<String, submit::Pick>> {
         self.picks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn previewed(&self) -> MutexGuard<'_, HashMap<i64, i64>> {
+        self.previewed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn taken(&self) -> MutexGuard<'_, HashSet<i64>> {
@@ -460,6 +481,7 @@ impl Dashboard {
                 clock,
                 csrf: Csrf::generate()?,
                 picks: Mutex::new(HashMap::new()),
+                previewed: Mutex::new(HashMap::new()),
                 posting: tokio::sync::Mutex::new(HashSet::new()),
                 taken: Mutex::new(HashSet::new()),
                 removed: Mutex::new(HashMap::new()),

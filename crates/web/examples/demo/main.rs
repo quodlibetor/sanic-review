@@ -113,6 +113,12 @@ impl Control for DemoServe {
 
     fn refresh(&self, _: PrKey) {}
 
+    fn details(&self, _: PrKey) {}
+
+    fn detailing(&self, _: &PrKey) -> bool {
+        false
+    }
+
     fn track(&self, _: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>> {
         Box::pin(async { Ok(Tracked::NotOpen) })
     }
