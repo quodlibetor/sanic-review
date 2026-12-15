@@ -604,6 +604,17 @@ async fn fixture(manual_reviews: bool) -> Fixture {
             },
         )
         .unwrap();
+    // The store stamps a run's start and end with SQLite's own clock, to
+    // the millisecond, and a page reads them to the second: a claim and a
+    // finish either side of a second's turn would say it took 1s, not 0s.
+    // Its start is pinned to its end, so the page always says 0s.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE runs SET started_at = finished_at WHERE id = ?1",
+            [run],
+        )
+        .unwrap();
     let failed = store.queue_review(&request(8)).unwrap().unwrap().id;
     store.claim_run(failed).unwrap();
     store
