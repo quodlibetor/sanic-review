@@ -2067,11 +2067,14 @@ fonttools (run through `uv`, which only this task needs) to
   which the stylesheet treats as hover (its group's box included), until
   the mouse's next event.
   htmx's settle, a moment after the swap, hands an element with an id its
-  served `class` and `style` back, so the selection, a group's fold, the
-  `.hov` marks and a focused or hovered popover's placement are put back
-  then too. A refresh leaves the lists alone while a
-  row's "group" menu (below) is open, its box perhaps typed in; the next
-  one after it comes back to them, and adding or removing loads the page
+  served `class` back, so the selection, a group's fold and the `.hov`
+  marks are put back then too, and a focused or hovered popover, which
+  comes back unplaced, is placed again. Settle leaves `style` alone
+  (the page's htmx config drops it from `attributesToSettle`): htmx
+  copies settled attributes with `setAttribute`, which the CSP's
+  `style-src 'self'` blocks for `style`. A refresh leaves the lists
+  alone while a row's "group" menu (below) is open, its box perhaps typed
+  in; the next one after it comes back to them, and adding or removing loads the page
   anew. When the PR leaves the list, the
   selection passes to the next row left in it, else the one before, else
   its first. PR state is the TUI's: urgent words

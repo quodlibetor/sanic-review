@@ -4175,6 +4175,29 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
     );
 }
 
+/// htmx's settle copies attributes with `setAttribute`, which the CSP
+/// blocks for `style`, so settle leaves `style` out.
+#[tokio::test]
+async fn settling_copies_no_inline_style_the_csp_would_block() {
+    let f = fixture(false).await;
+    let page = f.get("/").await;
+    let csp = page.headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("style-src 'self'"), "{csp}");
+    assert!(!csp.contains("unsafe"), "{csp}");
+    let marker = r#"<meta name="htmx-config" content=""#;
+    let start = page.body.find(marker).expect("the htmx config") + marker.len();
+    let content = &page.body[start..];
+    let content = content[..content.find('"').expect("its end")].replace("&quot;", "\"");
+    let config: serde_json::Value = serde_json::from_str(&content).unwrap();
+    let settled = config["attributesToSettle"]
+        .as_array()
+        .expect("attributesToSettle is set");
+    assert!(!settled.contains(&serde_json::json!("style")), "{config}");
+    assert!(settled.contains(&serde_json::json!("class")), "{config}");
+}
+
 /// The dialog's card goes into its popup even when a browser extension, such
 /// as Grammarly, has put elements of its own in the overlay ahead of it.
 #[tokio::test]

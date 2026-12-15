@@ -314,9 +314,11 @@ pub fn layout_in(
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 // htmx's indicator styles would need an inline style the CSP
-                // forbids; eval stays off since nothing needs it.
+                // forbids; eval stays off since nothing needs it. Settling
+                // leaves `style` alone: htmx would copy it with
+                // setAttribute, which the CSP blocks.
                 meta name="htmx-config"
-                    content=r#"{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false}"#;
+                    content=r#"{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"attributesToSettle":["class","width","height"]}"#;
                 title { (title) " · sanic-review" }
                 (icon_and_style())
                 // The files view's highlighting, and Markdown's code blocks.

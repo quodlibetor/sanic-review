@@ -1243,6 +1243,9 @@
     pop.classList.remove("fixed");
     pop.style.left = "";
     pop.style.top = "";
+    // An empty `style` left behind would be one more inline style for
+    // anything that copies attributes to trip the CSP on.
+    if (!pop.getAttribute("style")) pop.removeAttribute("style");
   }
   document.addEventListener("mouseover", function (e) {
     const opener = e.target.closest && e.target.closest(OPENERS);
