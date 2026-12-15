@@ -105,6 +105,18 @@ const MOVE_ON_INDEX: Group = Group {
         ("g/G, Home/End", "first, last row"),
         ("Enter", "open the selected PR"),
         ("Tab, Shift-Tab", "next, previous tab"),
+        ("Esc", "clear the selection, when nothing else is open"),
+    ],
+};
+
+/// A group page's [`MOVE_IN_LIST`], with Esc clearing the selection.
+const MOVE_ON_GROUP: Group = Group {
+    name: "Move",
+    keys: &[
+        ("j/k, Down/Up", "next, previous row"),
+        ("g/G, Home/End", "first, last row"),
+        ("Enter", "open the selected PR"),
+        ("Esc", "clear the selection, when nothing else is open"),
     ],
 };
 
@@ -262,11 +274,11 @@ fn columns(kind: Kind) -> Columns {
             &[&SELECTED, &SELECTED_GROUP, &IN_DIALOG],
         ),
         Kind::Label { mine: false } => (
-            &[&EVERYWHERE, &MOVE_IN_LIST],
+            &[&EVERYWHERE, &MOVE_ON_GROUP],
             &[&SELECTED_IN_GROUP, &GROUP_ACTIONS, &IN_DIALOG],
         ),
         Kind::Label { mine: true } => (
-            &[&EVERYWHERE, &MOVE_IN_LIST],
+            &[&EVERYWHERE, &MOVE_ON_GROUP],
             &[&SELECTED_IN_GROUP, &MINE_GROUP_ACTIONS, &IN_DIALOG],
         ),
         Kind::Pr => (

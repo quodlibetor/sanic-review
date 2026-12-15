@@ -698,6 +698,12 @@ and more detail</pre>
 </th>
 <td>next, previous tab</td>
 </tr>
+<tr>
+<th>
+<kbd>Esc</kbd>
+</th>
+<td>clear the selection, when nothing else is open</td>
+</tr>
 </table>
 </section>
 <section class="keys">

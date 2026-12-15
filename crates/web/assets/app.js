@@ -735,9 +735,28 @@
       case "Escape": {
         // A result card's way back.
         const back = document.querySelector("main .cf #cancel");
-        if (!back) return;
-        go(back.href);
-        break;
+        if (back) {
+          go(back.href);
+          break;
+        }
+        // An open More menu closes, its button keeping the focus it had.
+        const more = Array.from(document.querySelectorAll("details.more[open]")).find(function (menu) {
+          return menu.getClientRects().length > 0;
+        });
+        if (more) {
+          more.open = false;
+          if (more.contains(document.activeElement)) more.querySelector("summary").focus();
+          break;
+        }
+        // Nothing else takes it: Esc clears the selected row, on the index
+        // and a group's page. The selection lives only here, so a refresh
+        // doesn't bring it back.
+        if ((page === "index" || page === "label") && currentRow()) {
+          selected[focus] = undefined;
+          draw(false);
+          break;
+        }
+        return;
       }
       case "q":
         if (page === "index") say("q goes back from other pages; close the tab to leave");

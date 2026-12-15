@@ -3289,7 +3289,13 @@ fonttools (run through `uv`, which only this task needs) to
   goes back to.
   `Enter` opens the selected PR, `j`/`k` move into a folded group,
   opening it until the selection leaves, and `z` folds or unfolds the
-  selected row's group.
+  selected row's group. On the index and a group page, `Esc` with
+  nothing else to take it clears the selection, a PR's row or a group's:
+  everything that already took `Esc` keeps it (the help, a dialog or
+  confirm, a result page's way back, a dropdown, a text box, the
+  filter, an open popover), and an open More menu closes first. The
+  selection lives only in the page's script, so a refresh doesn't bring
+  it back; the next `j`/`k` starts again from the top.
   Clicking an index row opens its PR, as its title does, unless the click
   is on something of its own (a link, a button or other control, an
   action, or a popover or its opener) or ends a text selection; with Ctrl,

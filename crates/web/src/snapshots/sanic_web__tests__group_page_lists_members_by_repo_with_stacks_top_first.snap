@@ -653,6 +653,12 @@ and more detail</pre>
 </th>
 <td>open the selected PR</td>
 </tr>
+<tr>
+<th>
+<kbd>Esc</kbd>
+</th>
+<td>clear the selection, when nothing else is open</td>
+</tr>
 </table>
 </section>
 </div>

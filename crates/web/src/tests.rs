@@ -13784,6 +13784,53 @@ async fn the_refresh_keeps_a_hovered_row_and_popover_steady() {
     }
 }
 
+/// Esc with nothing else to take it clears the selected row, on the index
+/// and a group's page; an open More menu closes first, and the help says
+/// so on both.
+#[tokio::test]
+async fn esc_clears_the_selection_when_nothing_else_takes_it() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let esc = &script[script.find(r#"case "Escape": {"#).unwrap()..];
+    let esc = &esc[..esc.find("case \"q\":").unwrap()];
+    // After a result card's way back, and the More menu.
+    let back = esc.find("main .cf #cancel").unwrap();
+    let more = esc
+        .find(r#"document.querySelectorAll("details.more[open]")"#)
+        .unwrap();
+    let clear = esc
+        .find(r#"if ((page === "index" || page === "label") && currentRow()) {"#)
+        .unwrap();
+    assert!(back < more && more < clear, "{esc}");
+    assert!(
+        esc.contains("selected[focus] = undefined;\n          draw(false);"),
+        "{esc}"
+    );
+    // Everything that took Esc before still comes first: the help, the
+    // dropdowns, text boxes, the filter, a dialog, a confirm page and an
+    // open popover all return before the switch.
+    let switch = script
+        .find("    switch (e.key) {\n      case \"?\":")
+        .unwrap();
+    for earlier in [
+        "if (!help.hidden) {",
+        r#"if (e.key === "Escape" && e.target instanceof Element) {"#,
+        "if (typing(e.target)) {",
+        r##"if (e.target.closest && e.target.closest("#filter")) {"##,
+        "if (dialogOpen()) {",
+        r#"if (page === "confirm") {"#,
+        r#"if (e.key === "Escape" && popover(document.activeElement)) {"#,
+    ] {
+        assert!(script.find(earlier).unwrap() < switch, "{earlier}");
+    }
+    let help = "<kbd>Esc</kbd></th><td>clear the selection, when nothing else is open</td>";
+    let index = f.get("/").await.body;
+    assert!(index.contains(help), "{index}");
+    let label = f.group();
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    assert!(page.contains(help), "{page}");
+}
+
 #[tokio::test]
 async fn past_groups_list_is_history_only() {
     let f = fixture(false).await;
