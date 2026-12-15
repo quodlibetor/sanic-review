@@ -17,7 +17,7 @@ expression: "readable(&f, &page.body)"
 <script src="/assets/app.js" defer>
 </script>
 </head>
-<body data-page="index" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}">
+<body data-page="index" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}" data-change="<change>">
 <header class="topbar">
 <a class="home" href="/">sanic-review</a>
 <form id="review-any" method="post" action="/review-any" data-in-place data-working="Looking up the PR…">
@@ -365,7 +365,7 @@ expression: "readable(&f, &page.body)"
 </details>
 </div>
 </div>
-<div id="panes" hx-get="/" hx-trigger="every 5s" hx-select="#panes" hx-select-oob="#counts,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" data-archived-href="/?archived=true">
+<div id="panes" hx-get="/" hx-trigger="sanic-change from:body, sanic-again" hx-select="#panes" hx-select-oob="#counts,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" data-archived-href="/?archived=true">
 <section class="list" id="owed">
 <h2>
 <span class="ttl">Reviews you owe <span class="dim">3</span>

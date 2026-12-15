@@ -1235,6 +1235,17 @@ impl Store {
         .transpose()
     }
 
+    /// The ids of every run running, of any kind, in id order.
+    pub fn running_run_ids(&self) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id FROM runs WHERE status = 'running' ORDER BY id")?;
+        let ids = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     /// PRs with a review or regeneration running, by repo and number.
     pub fn running_reviews(&self) -> Result<Vec<PrKey>> {
         let mut stmt = self.conn.prepare_cached(
@@ -2736,6 +2747,32 @@ mod tests {
         });
         assert!(store.queue_review(&request("h1")).unwrap().is_some());
         commit.join().unwrap();
+    }
+
+    /// `data_version` moves for another connection's commits, a
+    /// read-only one's view included, and not for the connection's own.
+    #[test]
+    fn data_version_moves_only_for_other_connections_commits() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("state.db");
+        let mut store = Store::open(&path).unwrap();
+        let watcher = Store::open_read_only(&path).unwrap();
+        let (own, seen) = (
+            store.data_version().unwrap(),
+            watcher.data_version().unwrap(),
+        );
+        assert_eq!(watcher.data_version().unwrap(), seen, "nothing committed");
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
+        assert_eq!(store.data_version().unwrap(), own, "its own commit");
+        let after = watcher.data_version().unwrap();
+        assert_ne!(after, seen, "another connection's commit");
+        let run = store.queue_review(&request("h1")).unwrap().unwrap();
+        assert_ne!(watcher.data_version().unwrap(), after);
+        assert!(watcher.running_run_ids().unwrap().is_empty());
+        store.claim_run(run.id).unwrap();
+        assert_eq!(watcher.running_run_ids().unwrap(), [run.id]);
     }
 
     #[test]

@@ -31,9 +31,9 @@ use sanic_web::{SyncAsk, SyncStatus};
 use tokio::{sync::Notify, time::Instant};
 
 /// How long a tab counts as in view after its last report: a few of the
-/// heartbeats its page sends while it is, so a late one or two don't
-/// count it gone.
-pub(crate) const TAB_EXPIRY: Duration = Duration::from_secs(75);
+/// heartbeats its page sends every second while it is, so a late one or
+/// two don't count it gone.
+pub(crate) const TAB_EXPIRY: Duration = Duration::from_secs(5);
 /// How long a visible tab counts as in front after the last input in it
 /// (mouse movement, pointer press, key, wheel, touch): a dashboard left visible in a
 /// covered window doesn't keep syncs coming.
@@ -87,7 +87,7 @@ struct Inner {
 struct State {
     min_refresh: Duration,
     reconcile: Duration,
-    /// Each tab in view, by its id.
+    /// Each tab that reported within [`TAB_EXPIRY`], by its id.
     tabs: HashMap<String, Tab>,
     tui: Tui,
     /// When the timed sync is due.
@@ -117,6 +117,12 @@ struct State {
 struct Tab {
     /// When it last reported.
     reported: Instant,
+    /// Whether that report said it's visible. A hidden one is kept until
+    /// it expires, for its `seq`, so a beat it overtook can't bring it
+    /// back.
+    visible: bool,
+    /// The report's place among the tab's, if its page numbers them.
+    seq: Option<u64>,
     /// When its last input was, as that report put it; `None` if longer
     /// ago than can be told, which is idle.
     active: Option<Instant>,
@@ -125,7 +131,8 @@ struct Tab {
 impl Tab {
     /// Still reporting, and used within [`TAB_IDLE`].
     fn in_front(self, now: Instant) -> bool {
-        now.saturating_duration_since(self.reported) < TAB_EXPIRY
+        self.visible
+            && now.saturating_duration_since(self.reported) < TAB_EXPIRY
             && self
                 .active
                 .is_some_and(|at| now.saturating_duration_since(at) < TAB_IDLE)
@@ -409,20 +416,48 @@ impl Syncs {
     }
 
     /// A dashboard tab says whether it's in view, and how long ago its
+    /// last input was (`idle`), unnumbered.
+    #[cfg(test)]
+    pub(crate) fn tab(&self, id: &str, visible: bool, idle: Duration) {
+        self.report(id, None, visible, idle);
+    }
+
+    /// A dashboard tab says whether it's in view, and how long ago its
     /// last input was (`idle`). It counts as in front while it reports
     /// and has had input within [`TAB_IDLE`], judged here as time goes on.
-    pub(crate) fn tab(&self, id: &str, visible: bool, idle: Duration) {
+    /// A report numbered (`seq`) no later than one already taken from the
+    /// tab arrived out of order, and is ignored.
+    pub(crate) fn report(&self, id: &str, seq: Option<u64>, visible: bool, idle: Duration) {
         let now = Instant::now();
         let mut state = self.state();
         let was = state.focused(now);
         state
             .tabs
             .retain(|_, tab| now.saturating_duration_since(tab.reported) < TAB_EXPIRY);
-        if !visible {
-            state.tabs.remove(id);
-        } else if state.tabs.len() < MAX_TABS || state.tabs.contains_key(id) {
+        let overtaken = state
+            .tabs
+            .get(id)
+            .and_then(|tab| tab.seq)
+            .zip(seq)
+            .is_some_and(|(taken, this)| this <= taken);
+        if !overtaken && state.tabs.len() >= MAX_TABS && !state.tabs.contains_key(id) {
+            // Full: a hidden tab, kept only for its number, makes room,
+            // the longest hidden first. With none, the report is ignored.
+            let hidden = state
+                .tabs
+                .iter()
+                .filter(|(_, tab)| !tab.visible)
+                .min_by_key(|(_, tab)| tab.reported)
+                .map(|(id, _)| id.clone());
+            if let Some(hidden) = hidden {
+                state.tabs.remove(&hidden);
+            }
+        }
+        if !overtaken && (state.tabs.len() < MAX_TABS || state.tabs.contains_key(id)) {
             let tab = Tab {
                 reported: now,
+                visible,
+                seq,
                 // Older than the window is as good as never; a time the
                 // clock can't go back to is idle too.
                 active: now.checked_sub(idle.min(TAB_IDLE)),
@@ -582,10 +617,11 @@ mod tests {
         assert_eq!(syncs.ask(true), SyncAsk::Started);
         assert!(syncs.take(Instant::now()).unwrap().forced());
 
-        // Once it's over, focus syncs at once.
+        // Once it's over, focus syncs at once, the tab still beating.
         syncs.start(Instant::now(), Cause::Asked { force: true });
         syncs.finish(Instant::now(), true);
         tokio::time::advance(DEFAULT_MIN_REFRESH).await;
+        syncs.tab("a", true, Duration::ZERO);
         assert_eq!(syncs.take(Instant::now()), Some(Cause::Focus));
     }
 
@@ -730,6 +766,66 @@ mod tests {
         assert!(!syncs.focused());
     }
 
+    /// A beat the report that the tab was hidden overtook doesn't bring
+    /// it back; a later one does. Unnumbered reports are taken in the
+    /// order they come.
+    #[tokio::test(start_paused = true)]
+    async fn a_beat_arriving_after_the_tab_hid_is_ignored() {
+        let (syncs, _) = syncs();
+        syncs.report("a", Some(1), true, Duration::ZERO);
+        assert!(syncs.focused());
+        syncs.report("a", Some(3), false, Duration::ZERO);
+        assert!(!syncs.focused());
+        syncs.report("a", Some(2), true, Duration::ZERO);
+        assert!(!syncs.focused(), "the late beat");
+        syncs.report("a", Some(3), true, Duration::ZERO);
+        assert!(!syncs.focused(), "the same number again");
+        syncs.report("a", Some(4), true, Duration::ZERO);
+        assert!(syncs.focused(), "shown again");
+        // Gone past the timeout, the tab starts over.
+        syncs.report("a", Some(5), false, Duration::ZERO);
+        tokio::time::advance(TAB_EXPIRY).await;
+        syncs.report("a", Some(1), true, Duration::ZERO);
+        assert!(syncs.focused());
+        syncs.tab("b", false, Duration::ZERO);
+        syncs.tab("b", true, Duration::ZERO);
+        syncs.report("a", Some(6), false, Duration::ZERO);
+        assert!(syncs.focused(), "b, unnumbered");
+    }
+
+    /// A full table of tabs makes room for a new one by dropping a hidden
+    /// tab, the longest hidden first, and only ignores a new tab's report
+    /// when every tab kept is visible.
+    #[tokio::test(start_paused = true)]
+    async fn hidden_tabs_make_room_for_new_ones() {
+        let (syncs, _) = syncs();
+        for i in 0..MAX_TABS - 2 {
+            syncs.tab(&format!("shown-{i}"), true, Duration::from_secs(3600));
+        }
+        syncs.report("hid-first", Some(1), false, Duration::ZERO);
+        tokio::time::advance(Duration::from_millis(10)).await;
+        syncs.report("hid-later", Some(1), false, Duration::ZERO);
+        assert!(!syncs.focused());
+        syncs.tab("new", true, Duration::ZERO);
+        assert!(syncs.focused(), "room made");
+        let kept = |id: &str| syncs.state().tabs.contains_key(id);
+        assert!(!kept("hid-first"), "the longest hidden goes");
+        assert!(kept("hid-later"));
+        tokio::time::advance(Duration::from_millis(10)).await;
+        syncs.tab("new", false, Duration::ZERO);
+        syncs.tab("newer", true, Duration::ZERO);
+        assert!(syncs.focused());
+        assert!(!kept("hid-later"));
+        // Every tab visible: a new one is ignored.
+        syncs.tab("new", true, Duration::from_secs(3600));
+        syncs.tab("newer", false, Duration::ZERO);
+        assert!(kept("newer"), "hidden, and kept");
+        syncs.tab("newer", true, Duration::from_secs(3600));
+        syncs.tab("newest", true, Duration::ZERO);
+        assert!(!kept("newest"));
+        assert!(!syncs.focused());
+    }
+
     /// A visible tab still reporting leaves the front once its input is
     /// older than the idle window, and comes back, waking the poller, at
     /// its next input. The TUI's focus doesn't go idle that way.
@@ -737,7 +833,7 @@ mod tests {
     async fn a_visible_tab_left_alone_leaves_the_front() {
         let (syncs, _) = syncs();
         syncs.tab("a", true, Duration::ZERO);
-        let beat = Duration::from_secs(30);
+        let beat = Duration::from_secs(1);
         let mut idle = Duration::ZERO;
         while idle + beat < TAB_IDLE {
             tokio::time::advance(beat).await;

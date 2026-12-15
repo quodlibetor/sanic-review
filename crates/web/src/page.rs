@@ -326,7 +326,7 @@ pub fn layout_in(
                 script src="/assets/htmx.min.js" defer {}
                 script src="/assets/app.js" defer {}
             }
-            body data-page=(kind.as_str()) hx-headers=(headers) {
+            body data-page=(kind.as_str()) hx-headers=(headers) data-change=[crate::live::page_token()] {
                 header.topbar {
                     a.home href="/" { "sanic-review" }
                     @for crumb in crumbs { span.crumb { "/ " (crumb) } }
@@ -685,13 +685,14 @@ pub fn card(card: &Card<'_>) -> Markup {
 }
 
 /// `content` in an element `id` that, given `from`, rereads itself from
-/// there every few seconds, as a page waiting on a fetch does, taking the
+/// there as things change (see [`crate::live`]), as a page waiting on a
+/// fetch does, taking the
 /// element `oob` along when given.
 pub fn rereading(id: &str, from: Option<&str>, oob: Option<&str>, content: &Markup) -> Markup {
     let on = from.is_some();
     let select = format!("#{id}");
     html! {
-        div id=(id) hx-get=[from] hx-trigger=[on.then_some("every 3s")]
+        div id=(id) hx-get=[from] hx-trigger=[on.then_some(crate::live::TRIGGER)]
             hx-select=[on.then_some(&select)] hx-select-oob=[oob.filter(|_| on)]
             hx-swap=[on.then_some("outerHTML")] {
             (content)

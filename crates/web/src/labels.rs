@@ -629,7 +629,7 @@ fn body(app: &App, group: &Group) -> Markup {
     let id = group.label.id;
     let arranged = arrange(group.members.clone());
     html! {
-        div #group hx-get=(href(id)) hx-trigger="every 5s" hx-select="#group"
+        div #group hx-get=(href(id)) hx-trigger=(crate::live::TRIGGER) hx-select="#group"
             hx-select-oob="#lb-name,#lb-acts,#lb-state" hx-swap="outerHTML" {
             @if group.members.is_empty() {
                 p.dim { "This group has no PRs." }

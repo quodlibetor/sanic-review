@@ -55,7 +55,7 @@ fn list(app: &App) -> Result<Markup, Error> {
         })
         .collect();
     Ok(html! {
-        div #queue hx-get="/queue" hx-trigger="every 5s" hx-select="#queue"
+        div #queue hx-get="/queue" hx-trigger=(crate::live::TRIGGER) hx-select="#queue"
             hx-select-oob="#counts" hx-swap="outerHTML" {
             h1 { "Queue" }
             @if queued > 0 {

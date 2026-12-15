@@ -55,8 +55,14 @@ const HOST: &str = "127.0.0.1:7117";
 /// A PR on the fake GitHub, with what its head's `.claude` check found.
 type Fetchable = (PrSnapshot, Option<Vec<Finding>>);
 
+/// A tab's report as `serve` heard it: its id, number, whether it's
+/// visible, and how long since its last input.
+type Presence = (String, Option<u64>, bool, Duration);
+
 #[derive(Default)]
 struct FakeServe {
+    /// Where syncing stands; without one, synced three minutes ago.
+    sync_status: Mutex<Option<crate::SyncStatus>>,
     started: Mutex<Vec<PrKey>>,
     /// The PRs Review all left asked to start once checked, in order.
     started_when_checked: Mutex<Vec<PrKey>>,
@@ -116,7 +122,7 @@ struct FakeServe {
     /// What `sync` answers; `Started` without one.
     pub(crate) sync_answer: Mutex<Option<crate::SyncAsk>>,
     /// Each tab's presence report, in order.
-    pub(crate) presences: Mutex<Vec<(String, bool, Duration)>>,
+    pub(crate) presences: Mutex<Vec<Presence>>,
 }
 
 type IntakeCall = (Vec<PrKey>, sanic_core::label::LabelName, Option<String>);
@@ -143,14 +149,17 @@ impl Control for FakeServe {
     }
 
     fn sync_status(&self) -> crate::SyncStatus {
-        crate::SyncStatus::Synced(Duration::from_mins(3))
+        self.sync_status
+            .lock()
+            .unwrap()
+            .unwrap_or(crate::SyncStatus::Synced(Duration::from_mins(3)))
     }
 
-    fn presence(&self, tab: &str, visible: bool, idle: Duration) {
+    fn presence(&self, tab: &str, seq: Option<u64>, visible: bool, idle: Duration) {
         self.presences
             .lock()
             .unwrap()
-            .push((tab.into(), visible, idle));
+            .push((tab.into(), seq, visible, idle));
     }
 
     fn details(&self, key: PrKey) {
@@ -465,6 +474,9 @@ struct Fixture {
     due: watch::Sender<HashMap<PrKey, Instant>>,
     /// The skip rules, as `serve` publishes them on a reload.
     skips: watch::Sender<SkipRules>,
+    /// Stands for `serve`'s state the control answers pages from that
+    /// isn't in the store, such as what's being fetched.
+    in_memory: watch::Sender<u64>,
     /// The run of PR 7 with drafts: summary, an inline comment and an
     /// unanchored one, in that order.
     run: i64,
@@ -549,7 +561,10 @@ impl FakeServe {
     reason = "it wires each watch channel the dashboard follows, in turn"
 )]
 async fn fixture(manual_reviews: bool) -> Fixture {
-    let mut store = Store::open_in_memory().unwrap();
+    // On disk, so the change token's read-only connection sees its writes.
+    let data = TempDir::new().unwrap();
+    let db = data.path().join("state.db");
+    let mut store = Store::open(&db).unwrap();
     for snap in fixture_prs() {
         store.record_whole(&snap, "me", "default", &[]).unwrap();
         store
@@ -601,7 +616,6 @@ async fn fixture(manual_reviews: bool) -> Fixture {
         .map(|d| d.id)
         .collect();
 
-    let data = TempDir::new().unwrap();
     let run_dir = data.path().join("runs").join(run.to_string());
     std::fs::create_dir_all(&run_dir).unwrap();
     std::fs::write(run_dir.join("pr.diff"), DIFF).unwrap();
@@ -621,6 +635,7 @@ async fn fixture(manual_reviews: bool) -> Fixture {
     let clock = Arc::new(FixedClock::default());
     let mirror = Arc::new(FakeMirror::default());
     let (skips, skips_rx) = watch::channel(skip_rules());
+    let (in_memory, in_memory_rx) = watch::channel(0);
     let dashboard = Dashboard::new(Context {
         me: "me".into(),
         manual_reviews: manual_rx,
@@ -630,6 +645,8 @@ async fn fixture(manual_reviews: bool) -> Fixture {
         data_dir: data.path().to_owned(),
         config_path: "/config/sanic review.toml".into(),
         store,
+        changes: Store::open_read_only(&db).unwrap(),
+        watches: crate::Watches::default().with(&in_memory_rx),
         github: Client::new(&github.uri(), Token::new("t0ken".into())).unwrap(),
         control: Arc::clone(&serve) as Arc<dyn Control>,
         sources: Arc::clone(&mirror) as Arc<dyn Sources>,
@@ -646,6 +663,7 @@ async fn fixture(manual_reviews: bool) -> Fixture {
         github,
         due,
         skips,
+        in_memory,
         run,
         drafts: [ids[0], ids[1], ids[2]],
         data,
@@ -861,6 +879,22 @@ fn hidden_value(html: &str, name: &str) -> String {
 
 /// `html` with a line per tag and the random token, data dir, times and
 /// extra unset token variables masked, for snapshots.
+/// `html` with the page's change token, which differs for every process,
+/// as `<change>`.
+fn without_change_token(html: &str) -> String {
+    const AT: &str = r#"data-change=""#;
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(AT) {
+        let (head, tail) = rest.split_at(at + AT.len());
+        out.push_str(head);
+        out.push_str("<change>");
+        rest = tail.find('"').map_or("", |end| &tail[end..]);
+    }
+    out.push_str(rest);
+    out
+}
+
 fn readable(fixture: &Fixture, html: &str) -> String {
     // The chat commands also unset any other token variable the test's
     // environment has, such as CI's.
@@ -871,7 +905,8 @@ fn readable(fixture: &Fixture, html: &str) -> String {
             // Trailing space, so `X` doesn't eat the head of `X_FILE`.
             html.replace(&format!(" -u {} ", sanic_runner::chat::quote(var)), " ")
         });
-    html.replace(&fixture.token(), "<token>")
+    without_change_token(&html)
+        .replace(&fixture.token(), "<token>")
         // Not `<data>`: the tag split below would put a newline in the
         // command it ends.
         .replace(&fixture.data.path().display().to_string(), "$DATA")
@@ -7769,7 +7804,7 @@ async fn the_strip_follows_a_review_of_the_new_head_until_its_drafts_are_ready()
     );
     assert!(
         strip.contains(&format!(
-            r#"class="head coming" id="run-state" hx-get="{poll}" hx-trigger="every 5s" hx-swap="outerHTML""#
+            r#"class="head coming" id="run-state" hx-get="{poll}" hx-trigger="sanic-change from:body, sanic-again" hx-swap="outerHTML""#
         )),
         "{strip}"
     );
@@ -9059,7 +9094,10 @@ async fn output_shows_a_truncated_last_line_as_incomplete() {
     assert!(!poll.contains("incomplete last line"), "{poll}");
     assert!(!poll.contains("cut &lt;i&gt;off"), "{poll}");
     assert_eq!(next_at(&poll), TRANSCRIPT.len() as u64);
-    assert!(poll.contains(r#"hx-trigger="every 2s""#), "{poll}");
+    assert!(
+        poll.contains(r#"hx-trigger="sanic-change from:body, sanic-again""#),
+        "{poll}"
+    );
 }
 
 #[tokio::test]
@@ -9078,7 +9116,10 @@ async fn output_follows_a_running_run_by_offset() {
     );
     let tail = f.get(&format!("{poll}?at=0")).await.body;
     assert!(tail.contains(r#"hx-get="/pr/org/repo/9/runs/"#), "{tail}");
-    assert!(tail.contains(r#"hx-trigger="every 2s""#), "{tail}");
+    assert!(
+        tail.contains(r#"hx-trigger="sanic-change from:body, sanic-again""#),
+        "{tail}"
+    );
 
     // Time moves, as the tail says.
     let started = f.store().review_runs(&key(9)).unwrap()[0]
@@ -9873,7 +9914,10 @@ async fn output_ignores_retry_files_left_by_an_earlier_attempt() {
     }
     let page = output_uri(9, run);
     let poll = f.get(&format!("{page}/1?at={}", head.len())).await.body;
-    assert!(poll.contains(r#"hx-trigger="every 2s""#), "{poll}");
+    assert!(
+        poll.contains(r#"hx-trigger="sanic-change from:body, sanic-again""#),
+        "{poll}"
+    );
     assert!(!poll.contains("session 1 ended"), "{poll}");
     assert!(
         !poll.contains("session-2") && !poll.contains("sess-retry"),
@@ -10859,12 +10903,18 @@ async fn run_log_polls_through_the_existing_fragment() {
         waiting.contains("waiting for the agent to start"),
         "{waiting}"
     );
-    assert!(waiting.contains(r#"hx-trigger="every 2s""#), "{waiting}");
+    assert!(
+        waiting.contains(r#"hx-trigger="sanic-change from:body, sanic-again""#),
+        "{waiting}"
+    );
 
     write_transcript(&run_dir(&f, run), None);
     let live = f.get(&url).await.body;
     assert!(live.contains("Final answer"), "{live}");
-    assert!(live.contains(r#"hx-trigger="every 2s""#), "{live}");
+    assert!(
+        live.contains(r#"hx-trigger="sanic-change from:body, sanic-again""#),
+        "{live}"
+    );
     assert!(
         live.contains(&format!(
             "/pr/org/repo/7/runs/{run}/output/1?at={}",
@@ -10888,7 +10938,10 @@ async fn run_log_polls_through_the_existing_fragment() {
         format!("/pr/org/repo/7/runs/{queued}/output/1?at=0&box=1")
     );
     let tail = f.get(&url).await.body;
-    assert!(tail.contains(r#"hx-trigger="every 2s""#), "{tail}");
+    assert!(
+        tail.contains(r#"hx-trigger="sanic-change from:body, sanic-again""#),
+        "{tail}"
+    );
     assert!(tail.contains("queued"), "{tail}");
 }
 
@@ -10910,7 +10963,10 @@ async fn run_log_box_marks_the_end_of_its_run() {
     assert!(!waiting.contains("data-run-ended"), "{waiting}");
     write_transcript(&run_dir(&f, run), None);
     let live = f.get(&url).await.body;
-    assert!(live.contains(r#"hx-trigger="every 2s""#), "{live}");
+    assert!(
+        live.contains(r#"hx-trigger="sanic-change from:body, sanic-again""#),
+        "{live}"
+    );
     assert!(
         live.contains(&format!("at={}&amp;box=1", TRANSCRIPT.len())),
         "{live}"
@@ -14907,7 +14963,7 @@ async fn a_head_the_mirror_lacks_is_fetched_once_while_the_page_polls() {
     let page = f.get("/pr/org/repo/10?view=files").await.body;
     assert!(
         page.contains(
-            r##"<div id="prdiff" hx-get="/pr/org/repo/10?view=files&amp;since=0" hx-trigger="every 3s" hx-select="#prdiff" hx-swap="outerHTML">"##
+            r##"<div id="prdiff" hx-get="/pr/org/repo/10?view=files&amp;since=0" hx-trigger="sanic-change from:body, sanic-again" hx-select="#prdiff" hx-swap="outerHTML">"##
         ),
         "{page}"
     );
@@ -15012,7 +15068,10 @@ async fn a_held_pages_status_neither_fetches_its_head_nor_polls() {
 
     // Clicked, Files changed fetches the head and polls until it lands.
     let files = f.get("/pr/org/repo/8?view=files").await.body;
-    assert!(files.contains(r#"hx-trigger="every 3s""#), "{files}");
+    assert!(
+        files.contains(r#"hx-trigger="sanic-change from:body, sanic-again""#),
+        "{files}"
+    );
     until(|| f.mirror.fetched.lock().unwrap().len() == 1).await;
     assert!(f.serve.started.lock().unwrap().is_empty());
 }
@@ -15265,14 +15324,19 @@ async fn sync_and_presence_posts_need_the_token_and_the_own_origin() {
     let reply = f
         .send(scripted(
             "/presence",
-            &[("tab", "a-1"), ("visible", "1"), ("idle_ms", "90000")],
+            &[
+                ("tab", "a-1"),
+                ("visible", "1"),
+                ("idle_ms", "90000"),
+                ("seq", "7"),
+            ],
         ))
         .await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let reply = f
         .send(scripted("/presence", &[("tab", "a-1"), ("visible", "0")]))
         .await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let odd = f
         .send(scripted("/presence", &[("tab", "<a>"), ("visible", "1")]))
         .await;
@@ -15280,9 +15344,212 @@ async fn sync_and_presence_posts_need_the_token_and_the_own_origin() {
     assert_eq!(
         *f.serve.presences.lock().unwrap(),
         [
-            ("a-1".to_owned(), true, Duration::from_secs(90)),
-            // A page that doesn't say when it was used isn't used.
-            ("a-1".to_owned(), false, Duration::MAX)
+            ("a-1".to_owned(), Some(7), true, Duration::from_secs(90)),
+            // A page that doesn't say when it was used isn't used, nor
+            // numbers its reports.
+            ("a-1".to_owned(), None, false, Duration::MAX)
         ]
+    );
+}
+
+/// A heartbeat, as the page's script sends it, answered as JSON.
+async fn beat(f: &Fixture) -> serde_json::Value {
+    let reply = f
+        .send(
+            form("/presence")
+                .header("x-csrf-token", f.token())
+                .body(encode(&[
+                    ("tab", "a-1"),
+                    ("visible", "1"),
+                    ("idle_ms", "0"),
+                ]))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    serde_json::from_str(&reply.body).unwrap()
+}
+
+/// The heartbeat's change token.
+async fn change(f: &Fixture) -> String {
+    beat(f).await["token"].as_str().unwrap().to_owned()
+}
+
+/// The heartbeat answers with the change token, which a page starts with,
+/// and with where syncing stands; the token holds while nothing a page
+/// shows changes, and moves when anything does.
+#[tokio::test]
+async fn the_heartbeat_answers_a_token_that_moves_when_anything_shown_does() {
+    let f = fixture(false).await;
+    let answer = beat(&f).await;
+    assert_eq!(
+        answer["status"],
+        r#"<span class="sync" id="sync-status">synced 3m ago</span>"#
+    );
+    assert_eq!(answer["synced_secs"], 180);
+    let token = answer["token"].as_str().unwrap().to_owned();
+    let page = f.get("/").await.body;
+    assert!(
+        page.contains(&format!(r#"data-change="{token}""#)),
+        "{page}"
+    );
+    assert_eq!(change(&f).await, token, "nothing changed");
+
+    // A commit to the store, the dashboard's own included.
+    f.dashboard.app.store().record_view(&key(7)).unwrap();
+    let stored = change(&f).await;
+    assert_ne!(stored, token, "the store changed");
+    assert_eq!(change(&f).await, stored);
+
+    // A running run's transcript growing, which isn't in the store.
+    let running = {
+        let mut store = f.dashboard.app.store();
+        let run = store
+            .queue_review(&ReviewRequest {
+                key: key(10),
+                author: "alice".into(),
+                profile: "default".into(),
+                head_sha: "head10".into(),
+                base_sha: "base".into(),
+                trigger: ReviewTrigger::Requested,
+            })
+            .unwrap()
+            .unwrap()
+            .id;
+        store.claim_run(run).unwrap();
+        run
+    };
+    let claimed = change(&f).await;
+    let dir = f.data.path().join("runs").join(running.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("transcript.jsonl"), "{}\n").unwrap();
+    let started = change(&f).await;
+    assert_ne!(started, claimed, "the transcript appeared");
+    std::fs::write(dir.join("transcript.jsonl"), "{}\n{}\n").unwrap();
+    let grew = change(&f).await;
+    assert_ne!(grew, started, "the transcript grew");
+    assert_eq!(change(&f).await, grew);
+
+    // Where syncing stands, but not how long ago, within the minute.
+    *f.serve.sync_status.lock().unwrap() = Some(crate::SyncStatus::Synced(Duration::from_mins(4)));
+    assert_eq!(change(&f).await, grew, "only the age moved");
+    *f.serve.sync_status.lock().unwrap() = Some(crate::SyncStatus::Syncing);
+    let syncing = beat(&f).await;
+    assert_ne!(syncing["token"], grew.as_str(), "a sync started");
+    assert_eq!(syncing["synced_secs"], serde_json::Value::Null);
+    let syncing = syncing["token"].as_str().unwrap().to_owned();
+
+    // A config reload, or the scheduler's due reviews.
+    f.skips.send_modify(|_| {});
+    let reloaded = change(&f).await;
+    assert_ne!(reloaded, syncing, "a reload");
+    assert_eq!(change(&f).await, reloaded, "counted once");
+    f.due.send_modify(|due| {
+        due.insert(key(7), Instant::now());
+    });
+    let due = change(&f).await;
+    assert_ne!(due, reloaded, "a review came due");
+    f.in_memory.send_modify(|n| *n += 1);
+    let fetching = change(&f).await;
+    assert_ne!(fetching, due, "serve's own state a page shows");
+    let due = fetching;
+
+    // The minute, so relative times stay true on a quiet store.
+    *f.clock.0.lock().unwrap() += Duration::from_mins(1);
+    assert_ne!(change(&f).await, due, "a minute passed");
+}
+
+/// A head diff's background fetch ending moves the token, so Files
+/// changed, waiting on it, rereads.
+#[tokio::test]
+async fn a_head_diff_fetch_ending_moves_the_token() {
+    let f = fixture(false).await;
+    f.mirror
+        .remote
+        .lock()
+        .unwrap()
+        .insert("head10".into(), DIFF.into());
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *f.mirror.hold.lock().unwrap() = Some(Arc::clone(&hold));
+    let page = f.get("/pr/org/repo/10?view=files").await.body;
+    assert!(page.contains("Fetching the PR's diff"), "{page}");
+    until(|| f.mirror.fetched.lock().unwrap().len() == 1).await;
+    let fetching = change(&f).await;
+    hold.notify_one();
+    until(|| f.dashboard.app.fetches.lock().unwrap().is_empty()).await;
+    assert_ne!(change(&f).await, fetching);
+}
+
+/// A page `serve` restarted under asks for the new CSRF token; only the
+/// dashboard's own script may read it.
+#[tokio::test]
+async fn the_csrf_token_is_read_only_by_the_dashboards_own_script() {
+    let f = fixture(false).await;
+    let read = |site: Option<&str>, origin: Option<&str>, host: &str| {
+        let mut req = Request::get("/csrf").header(header::HOST, host);
+        if let Some(site) = site {
+            req = req.header("sec-fetch-site", site);
+        }
+        if let Some(origin) = origin {
+            req = req.header(header::ORIGIN, origin);
+        }
+        req.body(Body::empty()).unwrap()
+    };
+    let own = format!("http://{HOST}");
+    for (site, origin) in [
+        (Some("same-origin"), None),
+        (Some("same-origin"), Some(own.as_str())),
+        // A browser that sends neither.
+        (None, None),
+    ] {
+        let reply = f.send(read(site, origin, HOST)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{site:?} {origin:?}");
+        assert_eq!(reply.body, f.token());
+        assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
+        assert!(
+            !reply
+                .headers
+                .keys()
+                .any(|name| name.as_str().starts_with("access-control-")),
+            "{:?}",
+            reply.headers
+        );
+    }
+    for (site, origin, host) in [
+        // Another site's script, or a page it sent you to.
+        (Some("cross-site"), Some("https://evil.example"), HOST),
+        (Some("same-site"), None, HOST),
+        // A typed URL is a navigation, not the script.
+        (Some("none"), None, HOST),
+        (Some("same-origin"), Some("https://evil.example"), HOST),
+        (None, Some("null"), HOST),
+        // A DNS-rebinding page, reaching the dashboard under its own name.
+        (Some("same-origin"), None, "evil.example:7117"),
+    ] {
+        // Refused, or for a navigation from elsewhere, the guard's link to
+        // the page: never the token.
+        let reply = f.send(read(site, origin, host)).await;
+        assert!(
+            !reply.body.contains(&f.token()),
+            "{site:?} {origin:?} {host}"
+        );
+    }
+}
+
+/// A page starts with the token as it stood before its handler read or
+/// wrote anything: opening a PR page records the view, after the token
+/// was taken, so the page's token is behind and its first beat rereads.
+#[tokio::test]
+async fn a_page_starts_with_the_token_from_before_its_handler_ran() {
+    let f = fixture(false).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    let at = page.find(r#"data-change=""#).expect(&page) + r#"data-change=""#.len();
+    let rendered = &page[at..at + page[at..].find('"').unwrap()];
+    assert_ne!(rendered, change(&f).await, "the view it recorded");
+    // A page that writes nothing starts with the token as it stands.
+    let quiet = f.get("/queue").await.body;
+    assert!(
+        quiet.contains(&format!(r#"data-change="{}""#, change(&f).await)),
+        "{quiet}"
     );
 }

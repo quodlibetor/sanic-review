@@ -29,8 +29,9 @@ use crate::{
     transcript,
 };
 
-/// How often the page asks for what's new.
-const POLL: &str = "every 2s";
+/// When the page asks for what's new: at each change it hears of, a
+/// running run's transcript growing among them (see [`crate::live`]).
+const POLL: &str = crate::live::TRIGGER;
 
 /// The page's URL for run `run` of `key`.
 pub fn href(key: &PrKey, run: i64) -> String {

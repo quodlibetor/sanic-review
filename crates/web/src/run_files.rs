@@ -117,6 +117,14 @@ pub fn exists_since(data_dir: &Path, run: i64, name: &str, since: SystemTime) ->
         .is_ok_and(|written| written >= since)
 }
 
+/// The length of run `run`'s file `name`, or `None` without one: what the
+/// change token watches a running run's transcripts grow by.
+pub fn size(data_dir: &Path, run: i64, name: &str) -> Option<u64> {
+    fs::symlink_metadata(run_dir(data_dir, run).join(name))
+        .ok()
+        .map(|meta| meta.len())
+}
+
 /// Opens run `run`'s file `name`, a constant, refusing a symlink for the
 /// directory or the file and a file swapped for another while opening.
 pub fn open(data_dir: &Path, run: i64, name: &'static str) -> Opened {

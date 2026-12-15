@@ -17,7 +17,7 @@ expression: "readable(&f, &page.body)"
 <script src="/assets/app.js" defer>
 </script>
 </head>
-<body data-page="confirm" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}">
+<body data-page="confirm" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}" data-change="<change>">
 <header class="topbar">
 <a class="home" href="/">sanic-review</a>
 <form id="review-any" method="post" action="/review-any" data-in-place data-working="Looking up the PR…">

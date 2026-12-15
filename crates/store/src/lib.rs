@@ -172,6 +172,16 @@ impl Store {
         Ok(Self { conn })
     }
 
+    /// SQLite's `data_version`: it moves whenever another connection,
+    /// another process's included, commits to the database, and never for
+    /// this connection's own commits. So the dashboard's change token reads
+    /// it on a connection that never writes.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))?)
+    }
+
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }

@@ -352,7 +352,9 @@ finish. Manual reviews, the runner's and the profiles' own, apply at
 once, as above.
 
 The poller has its own SQLite connection; the scheduler and runner share a
-second one, so polling never waits on them.
+second one, so polling never waits on them. The dashboard has its own, and
+one more that never writes, for its change token (see Change token under
+Storage).
 
 The web server binds to `127.0.0.1` only. Remote access goes through SSH or
 port forwarding.
@@ -549,12 +551,19 @@ against stored state, never from notification payloads.
   window drops to the timed sync. Its page reports to `serve`
   (`POST /presence`, through the guard as every post is) whether it's
   visible and how long ago its last input was: as visibility changes,
-  again every so often while it's visible, at the first input after a
-  quiet spell, and as it's closed. Input in between only notes the time
-  in the page. `serve` judges both limits as time goes on: one that
-  stops reporting counts as gone after a timeout a few reports long, and
+  every second while it's visible (the heartbeat, which also carries the
+  dashboard's live refresh; see Live refresh under Dashboard), and as
+  it's closed. Input only notes the time in the page, for the next beat
+  to carry. Reports are numbered in the order the page sends them, and
+  `serve` ignores one that arrives after a later one, so a beat overtaken
+  by the report that the tab was hidden can't count it visible again; a
+  hidden tab is remembered, with its number, until the timeout, or until
+  the tabs kept are at their cap and a new one needs the room, the
+  longest hidden first. `serve` judges both limits as time goes on: one
+  that stops reporting counts as gone after a timeout a few beats long, and
   one whose last input passes the idle window leaves the front between
-  reports. Input in a visible tab brings it back at once, its sync due
+  reports. Input in a visible tab brings it back at the next beat, its
+  sync due
   as the cadence says. The page's own scrolling doesn't count as input,
   nor does a mouse move the browser sends a resting pointer as what's
   under it scrolls or moves: only one where the pointer moved counts. So
@@ -1801,6 +1810,15 @@ run keeps the place it had, so the order survives a restart.
 Keeping both the original and the edited body means the edit history is
 available when tuning instruction files.
 
+**Change token.** The dashboard's live refresh (see Live refresh under
+Dashboard) learns that the store changed from SQLite's
+`PRAGMA data_version`, which moves whenever another connection commits,
+another process's included, so a CLI command writing the shared database
+counts as much as `serve`'s own poller, scheduler and dashboard. It
+doesn't move for the reading connection's own commits, so it's read on a
+connection that never writes and is used for nothing else. Nothing is
+added to the schema and no write is made to mark a change.
+
 ## Dashboard
 
 `serve` serves it on `http://127.0.0.1:<port>/`. Pages are rendered on the
@@ -2057,8 +2075,9 @@ fonttools (run through `uv`, which only this task needs) to
   works: on a wide window over the end of the PR's dim line, which
   otherwise has the cell's whole width. A status cell taller than the
   title and dim line leaves the space under them, not between them.
-  It rereads the lists, and the counts in the top bar, every few seconds;
-  selection follows the PR, so a refresh that reorders rows keeps it, as
+  It rereads the lists, and the counts in the top bar, when something
+  changes (see Live refresh); selection follows the PR, so a refresh that
+  reorders rows keeps it, as
   does a popover opened by key. The swapped-in rows are marked before the
   browser paints them, so the selection never blinks. Nor does hover: a
   browser calls a row swapped in under a resting mouse hovered only at
@@ -2074,8 +2093,9 @@ fonttools (run through `uv`, which only this task needs) to
   copies settled attributes with `setAttribute`, which the CSP's
   `style-src 'self'` blocks for `style`. A refresh leaves the lists
   alone while a row's "group" menu (below) is open, its box perhaps typed
-  in; the next one after it comes back to them, and adding or removing loads the page
-  anew. When the PR leaves the list, the
+  in; it stays owed, and the first one after the menu closes comes back
+  to them, and adding or removing loads the page anew. When the PR leaves
+  the list, the
   selection passes to the next row left in it, else the one before, else
   its first. PR state is the TUI's: urgent words
   highlighted, approved and mergeable ones green, the rest muted. The PR
@@ -2410,8 +2430,12 @@ fonttools (run through `uv`, which only this task needs) to
   ahead of the counts, where syncing stands: "syncing…", "paused for
   12m", "budget low until 14:00" (the reset as a time of day in your own
   zone, so it stays true on a page that isn't reread) or "synced 3m
-  ago", which the index's reread keeps current. Each page also reports whether its tab is visible and when it was
-  last used, which sets how often `serve` syncs (see Sync cadence).
+  ago". Each page reports whether its tab is visible and when it was
+  last used, which sets how often `serve` syncs (see Sync cadence), and
+  the answer brings where syncing stands, so the status is current on
+  every page, not only those that reread the counts. While `serve`
+  doesn't answer, it reads "server down · synced 3m ago" (see Live
+  refresh).
 
   After the home link and the page's crumbs, on every page that has the
   bar, sits the Review any PR box (placeholder "Review any PR: URL or
@@ -2435,6 +2459,80 @@ fonttools (run through `uv`, which only this task needs) to
   button with its `b` keycap: a link to `/intake`, which the script opens
   as a dialog over the page and which is a page of its own without it
   (see Paste a batch).
+- **Live refresh.** No part of a page rereads itself on a timer. The
+  presence heartbeat (see Sync cadence under GitHub ingestion), every
+  second while the tab is visible, is answered with a change token, which
+  the page only compares: when it differs from the one the tab holds, the
+  tab fires a change event, and each part that rereads itself sends the
+  htmx request it always did, on that event. Those are the index's lists
+  and counts, the queue, a group page, the status strip's head part while
+  a review is on its way, the PR page's threads section while it's
+  refreshing, Files changed while the diff is fetched, the submit preview
+  and the revise card while they wait for comments, and a run's output
+  tail. A page starts with the token as it stood when its request came
+  in, taken before the handler reads anything, so a change that lands
+  while the page renders leaves the page's token behind and the first
+  beat rereads (a page whose own request wrote, like a PR page recording
+  the view, rereads once at its first beat for nothing). A hidden tab,
+  which doesn't beat, catches up with the report it sends as it comes
+  back into view. A beat goes a second after the last was answered, so a
+  slow answer never stacks them. A part a skip rule leaves alone (a
+  reorder in the queue, a row's actions in use on a group page, a row's
+  "group" menu open on the index) stays owed. It alone is asked again
+  as the hold may have ended: focus leaving it, the pointer leaving the
+  row whose actions it was on or leaving the part, or a menu in it
+  closing, once things settle. Still held, it's skipped again and waits
+  for the next of those, or asked again after a long while regardless;
+  it's never asked each beat. While `serve` doesn't answer, or the tab
+  is hidden, it isn't asked at all, and waits for the next answered
+  beat. A change meanwhile asks every part, the owed one included. Your
+  own forms and buttons never wait on any of this.
+
+  The token changes when anything a page shows may have: the store (its
+  `data_version`; see Change token under Storage), a running run's output
+  (the sizes of its transcript files, which are written outside the
+  store), what `serve` holds in memory that a page shows (where syncing
+  stands; the config as loaded, which the settings, the run settings and
+  the mirrors read; the reviews the scheduler has due, the skip rules and
+  the recency window; the PRs an asked summary or detail fetch is on,
+  which
+  their pages say are refreshing; what each run the gate holds waits for;
+  a head diff's background fetch), the minute, so "synced 3m ago", "queued
+  4m"
+  and the like stay true to the minute on a quiet store, and an id `serve`
+  picks as it starts, so a restart always changes it. Its shape is the
+  server's alone.
+
+  **Server down.** When a heartbeat gets no answer (the fetch itself
+  fails), the tab sends no part's request. The top bar's sync status reads
+  "server down · synced
+  3m ago", the age the last answer gave, ticking on in the page (just
+  "server down" if it had none), and the tab tries again, waiting longer
+  after each failure, up to a few seconds. The first answer puts the
+  status back and rereads every part once, whatever its token. So while
+  `serve` is down the console has only the browser's own line for each
+  failed heartbeat: htmx, which logs every request that fails, sends
+  none. A part's request already on its way as `serve` stops can still
+  fail and be logged; that's accepted. A heartbeat answered with an
+  error status isn't the server down: the status stays as it was (or,
+  after "server down", says "server error · synced 3m ago"), nothing
+  rereads, and the heartbeat backs off the same way until an answer. The
+  notifications poll, which runs
+  in a hidden tab too and so keeps its own timer, backs off the same way
+  (see Notifications).
+
+  **A restart.** A restarted `serve` has a new CSRF token, and the guard
+  refuses the old one the page holds. A heartbeat refused so takes the
+  new one from `GET /csrf` (see Security), puts it in the page's htmx
+  header and in every `csrf` field on the page, and goes again; the
+  answer then rereads every part, since a restart always changes the
+  change token. Nothing reloads, so what you've typed stays. If the new
+  token is refused too, or `/csrf` answers with an error, it's a
+  heartbeat answered with an error, and if `/csrf` doesn't answer, one
+  with no answer, each backed off as above. Known limit: a restart onto a
+  new
+  build doesn't bring its `app.js`, or a new shape of the page outside
+  the parts that reread, into a page already open; reloading does.
 - **Queue.** `/queue` lists every queued and running run in the order
   they'll run: running ones first, marked `▶`, then the queued ones
   numbered. Each row says the PR, its author, whether it's a review (and
@@ -2466,9 +2564,10 @@ fonttools (run through `uv`, which only this task needs) to
   says which it was. Cancelling is one-shot: it doesn't stop a
   later trigger from reviewing the same head, and a new push always does.
 
-  The list rereads itself every few seconds, and a refresh is skipped while
-  the pointer or the keyboard is on its buttons, so a poll can't swap the
-  list out mid-reorder. Cancel is only here, not on index rows: a PR can
+  The list rereads itself when something changes (see Live refresh), and
+  a refresh is skipped while the pointer or the keyboard is on its
+  buttons, so it can't swap the list out mid-reorder; it stays owed
+  until they leave. Cancel is only here, not on index rows: a PR can
   have a queued review and a running regeneration at once, so a per-PR
   button wouldn't say which run it kills.
 - **PR page.** A header, tabs, and under them the drafts beside a sidebar.
@@ -2684,7 +2783,8 @@ fonttools (run through `uv`, which only this task needs) to
   fetch of them in the background, one per repo and head however many
   pages ask. Files changed says, in a plain line unlike a run's status,
   that it's fetching the diff, and that no review is running unless one
-  is queued or running, and rereads itself until the diff is there, or
+  is queued or running, and rereads itself as things change (see Live
+  refresh) until the diff is there, or
   until a run's is, should one write its diff or succeed first: every
   layout of Files changed carries what the reread replaces. A failed
   fetch says why, and a page load tries it again only after a while. The
@@ -2733,19 +2833,21 @@ fonttools (run through `uv`, which only this task needs) to
   held in memory: the reader counts past it and the page says "event of N
   bytes not shown".
 
-  **Live follow is polling by byte offset, not SSE.** The tail at the end
-  of what's shown asks `/runs/<run>/output/<1|2>?at=<offset>` every 2s while
-  the run is queued or running, and htmx swaps the answer in place of the
+  **Live follow is a reread by byte offset, not SSE.** The tail at the end
+  of what's shown asks `/runs/<run>/output/<1|2>?at=<offset>` at each
+  change the page hears of (see Live refresh; a running run's output
+  growing is one) while the run is queued or running, and htmx swaps the
+  answer in place of the
   tail: new events, then a new tail. The server renders it all, so escaping
   stays in maud and the page needs no rendering script; `app.js` only keeps
   the view at the bottom if it was within 80px of it (the run log's box
-  has its own rule, under PR page). Polling fits the CSP's
+  has its own rule, under PR page). A reread fits the CSP's
   `connect-src 'self'` and the status strip's pattern, and it's stateless:
   the offset lives in the page, so there's no per-tab task, file watcher or
   reconnect protocol (SSE would need offsets for reconnects anyway, and
-  hold a connection and a tail loop per tab). It's cheap: a poll is one
+  hold a connection and a tail loop per tab). It's cheap: a reread is one
   store lookup, a `stat` and a read of only the new bytes. It's a GET with
-  no side effects, so every poll is tested like any other handler.
+  no side effects, so every reread is tested like any other handler.
 
   The state machine, in the order the handler does it: it reads the run's
   status from the store first and the file after, so a finished status
@@ -2776,7 +2878,7 @@ fonttools (run through `uv`, which only this task needs) to
   `app.js` acts on the marker (PR page, below). The server marks it, not
   the client on any finished tail, because a run still going whose file
   can't be read also ends in a `done` tail: the refreshed page would show
-  the same box and reload every few seconds. The marker needs the store to
+  the same box and reload at every change. The marker needs the store to
   say the run is over, and the refreshed page's boxes never send `box`, so
   a page can't flip twice for one run. The output page and a folded box
   never send the flag, so they never get a marker: there the log is the
@@ -2838,8 +2940,9 @@ fonttools (run through `uv`, which only this task needs) to
   requeued run that ends again isn't swallowed.
 
   Only one tab polls: when notifications are on, a tab asks for the Web
-  Lock `sanic-review.notify` and polls every 5s, the status strip's and
-  the index's cadence, while it holds it. Closing it or turning
+  Lock `sanic-review.notify` and polls every 5s while it holds it: it
+  has its own timer, since it must run in a hidden tab, which the live
+  refresh's heartbeat doesn't reach. Closing it or turning
   notifications off releases the lock and the next tab takes over.
   Without `navigator.locks`, every enabled tab polls, and the shared
   cursor and the `tag` still give one notification. The cursor is shared in
@@ -2851,7 +2954,10 @@ fonttools (run through `uv`, which only this task needs) to
   browser closed, notifications off, storage cleared) never notify on the
   next load. Before showing runs, a poll re-reads the stored cursor and
   skips them if another tab has already passed it. A failed fetch (`serve`
-  restarting) is ignored and asked again, from the same cursor. The title
+  restarting) is ignored and asked again, from the same cursor, after a
+  wait that doubles with each one `serve` doesn't answer, up to a
+  ceiling, so a stopped `serve` costs the console a line now and then,
+  not one a poll; an answer puts the poll back on its cadence. The title
   and body only ever reach the Notification API, which renders plain text;
   the script puts nothing from the answer in the page, and follows a
   notification's link only if it is a path on the dashboard (`/`, not
@@ -2908,7 +3014,8 @@ fonttools (run through `uv`, which only this task needs) to
   doesn't count.
   While a review is waiting, queued (not held, or only waiting for its
   head's check) or running, that part
-  rereads itself every few seconds (`/runs/<id>/strip`, htmx) and the
+  rereads itself as things change (`/runs/<id>/strip`, htmx; see Live
+  refresh) and the
   drafts shown are dimmed, though they still take every key and click; an
   answer that finds nothing on its way comes back without the poll, so
   it stops, and the dimming, which goes by that part, lifts. Preview then
@@ -3462,7 +3569,8 @@ fonttools (run through `uv`, which only this task needs) to
   their fetches from then, as the submit preview and the Agent card do. While any body
   that isn't current is still loading by that count, or `serve` says it
   is fetching the PR, the header says "refreshing…" and the threads
-  section rereads itself every few seconds, taking the header's word
+  section rereads itself as things change (see Live refresh), taking the
+  header's word
   with it; the drafts and the run strip are outside it, so a reread
   never takes a box you're typing in. A reread carries the count and
   doesn't ask again, which would start the backoff over, so once the
@@ -3479,9 +3587,10 @@ fonttools (run through `uv`, which only this task needs) to
   Slack and More (Rename, Delete), with no Paste into group, Review all
   left or Ungroup. Unknown ids are a 404. Every post is behind the token
   and origin checks, and nothing here reaches GitHub or the agent. The
-  page rereads itself every 5 seconds like the index, keeping the
-  selection by PR and leaving the rows alone while a row's actions are in
-  use, and swaps the name, the actions and the bar with it; without the script it
+  page rereads itself when something changes, like the index, keeping
+  the selection by PR and leaving the rows alone while a row's actions
+  are in use (the refresh stays owed until they aren't), and swaps the
+  name, the actions and the bar with it; without the script it
   still works as plain pages.
   - **Counts.** The bar and "(i)", here and on the index row, open a
     popover, on hover or on focus: Tab reaches "(i)", `d` on the selected
@@ -4276,6 +4385,15 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   the dashboard itself. Firefox can send `Origin: null` for the
   dashboard's own form posts; that passes only beside `Sec-Fetch-Site:
   same-origin`, which only the browser sets.
+- `GET /csrf` answers the token as text, for a page `serve` restarted
+  under (see Live refresh under Dashboard). Every page served to a GET
+  already carries it, so this is no wider, and it's narrower than a page
+  load: on top of the loopback `Host` every request needs, which keeps a
+  DNS-rebinding page from reading it under its own name, `Sec-Fetch-Site`,
+  when sent, must be `same-origin`, so not even a typed URL gets it, and
+  `Origin`, when sent, the dashboard's own (`null` doesn't pass). It
+  sends no CORS headers, so another site's script can't read the answer,
+  and `Cache-Control: no-store`, so nothing keeps it.
 - A page another site sends you to, by a link or `window.open`, shows only
   a link to itself, so that site can't open a confirm page and catch a key
   you're typing. Browsers that send `Sec-Fetch-Site` say where a
@@ -4391,6 +4509,11 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   one response unbounded. The guard, CSP, framing and token rules are
   unchanged: the output routes are GETs behind them, so a cross-site
   fetch gets the "elsewhere" page, and they have no side effects.
+- `POST /presence` goes through the guard as every post does. Its answer
+  is the change token and the top bar's sync status, which every page
+  already shows to a GET; the token is opaque and says only that
+  something changed. The read-only connection it's read on can't write
+  the store.
 - `/runs/ended`, which the notifications poll (see Notifications under
   Dashboard), is a GET behind the unchanged guard: a non-loopback `Host`
   is refused, a cross-site navigation gets the "elsewhere" page, and it

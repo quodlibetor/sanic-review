@@ -855,7 +855,8 @@ fn index_status(pr: &OwedReview, overview: &Overview) -> (String, &'static str) 
 }
 
 /// Both lists, grouped by what they ask of you. The page rereads them, and
-/// the counts, every few seconds, as the TUI rereads the store.
+/// the counts, when something changes (see [`crate::live`]), as the TUI
+/// rereads the store.
 fn lists(
     app: &App,
     overview: &Overview,
@@ -867,7 +868,7 @@ fn lists(
     // X shows or hides archived PRs, keeping the filter.
     let toggled = query.with_archived(!query.archived).href();
     html! {
-        div #panes hx-get=(query.href()) hx-trigger="every 5s" hx-select="#panes"
+        div #panes hx-get=(query.href()) hx-trigger=(crate::live::TRIGGER) hx-select="#panes"
             hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled) {
             (owed_list(app, overview, rows, groups, &listed.owed, query))
             (my_list(app, overview, rows, groups, &listed.mine, query))

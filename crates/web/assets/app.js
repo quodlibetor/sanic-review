@@ -2054,81 +2054,6 @@
     );
   });
 
-  // Whether this tab is in view, and how long ago it was last used, which
-  // tell the server how often to sync with GitHub: a visible tab counts
-  // only while it's used now and then, so one left in a covered window
-  // doesn't. A report goes as visibility changes, again every BEAT_MS
-  // while it's visible, since a tab that stops reporting counts as gone
-  // (the server's timeout is a few beats), and at the first input after a
-  // quiet beat, so coming back to it counts at once. Input itself only
-  // notes the time: no report per mouse move. Times are the page's own
-  // monotonic clock, so setting the wall clock can't skew them.
-  (function () {
-    const BEAT_MS = 30000;
-    // Scrolling counts by the wheel, keys and touch that do it: a scroll
-    // event also fires for the page's own scrolling, a run log following
-    // its output among them.
-    const INPUT = ["mousemove", "pointerdown", "keydown", "wheel", "touchstart"];
-    const headers = JSON.parse(document.body.getAttribute("hx-headers") || "{}");
-    const tab =
-      window.crypto && crypto.randomUUID
-        ? crypto.randomUUID()
-        : String(Date.now()) + "-" + String(Math.random()).slice(2);
-    let beat = null;
-    // Opening the page, or bringing it into view, is using it.
-    let usedAt = performance.now();
-    // Where the pointer was: a browser sends a mousemove to a resting
-    // pointer when what's under it scrolls or moves, as a run log following
-    // its output does, which isn't anyone using the page.
-    let pointerX = null;
-    let pointerY = null;
-    function visible() {
-      return document.visibilityState === "visible";
-    }
-    function report(shown) {
-      const idle = Math.round(Math.max(0, performance.now() - usedAt));
-      fetch("/presence", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: headers,
-        body: new URLSearchParams({ tab: tab, visible: shown ? "1" : "0", idle_ms: String(idle) }),
-        keepalive: true,
-      }).catch(function () {});
-    }
-    function update() {
-      const shown = visible();
-      if (shown) usedAt = performance.now();
-      clearInterval(beat);
-      beat = shown ? setInterval(report, BEAT_MS, true) : null;
-      report(shown);
-    }
-    function used(e) {
-      if (e.type === "mousemove") {
-        const moved =
-          e.movementX || e.movementY || e.screenX !== pointerX || e.screenY !== pointerY;
-        pointerX = e.screenX;
-        pointerY = e.screenY;
-        if (!moved) return;
-      }
-      const now = performance.now();
-      const quiet = now - usedAt >= BEAT_MS;
-      usedAt = now;
-      if (quiet && visible()) report(true);
-    }
-    INPUT.forEach(function (type) {
-      window.addEventListener(type, used, { capture: true, passive: true });
-    });
-    document.addEventListener("visibilitychange", update);
-    window.addEventListener("pagehide", function () {
-      clearInterval(beat);
-      beat = null;
-      report(false);
-    });
-    window.addEventListener("pageshow", function (e) {
-      if (e.persisted) update();
-    });
-    update();
-  })();
   const confirmForm = page === "confirm" && document.getElementById("confirm");
   if (confirmForm && !("inPlace" in confirmForm.dataset)) sendOnce(confirmForm);
   // A form marked data-resend is safe to send again, so coming back to it
@@ -2278,8 +2203,8 @@
     const menu = document.querySelector(GROUP_MORE + "[open]");
     moreOpen = menu ? moreOf(menu) : null;
     moreFocused = Boolean(menu && menu.contains(active));
-    // Leave a reorder alone: the poll would swap the list out from under
-    // the buttons. The next tick is seconds away and brings fresher HTML.
+    // Leave a reorder alone: the reread would swap the list out from under
+    // the buttons. It stays owed, and is asked again at the next beat.
     const poll = queue && e.detail.target === queue && e.detail.elt === queue;
     if (poll && (refocus || queue.querySelector(".a:hover"))) {
       e.detail.shouldSwap = false;
@@ -2292,7 +2217,7 @@
       }
     }
     // And the index's rows while a row's "group" menu is open, its box
-    // perhaps typed in. The next tick comes back to them; adding or
+    // perhaps typed in. The owed reread comes back to them; adding or
     // removing loads the page anew.
     const panes = page === "index" && e.detail.target && e.detail.target.id === "panes";
     if (panes && e.detail.target.querySelector(GROUP_MENU + "[open]")) {
@@ -2355,7 +2280,7 @@
     // One shown by hover came back unpinned, so the row would clip it.
     document.querySelectorAll(HOVERED).forEach(place);
     applyHovered();
-    // The lists reread every few seconds; mark the selection now, before
+    // The lists reread as things change; mark the selection now, before
     // the browser paints the new rows, or it blinks out until they settle.
     if (before) keepNearest(before);
     before = null;
@@ -2988,6 +2913,11 @@
   const NOTIFY_KEY = "sanic-review.notify";
   const NOTIFY_AT_KEY = "sanic-review.notify-at";
   const NOTIFY_EVERY = 5000;
+  // The longest wait between polls while the server doesn't answer: each
+  // unanswered one doubles the wait, up to this.
+  const NOTIFY_DOWN_MAX = 60000;
+  // What a poll the server didn't answer resolves to.
+  const NOTIFY_UNANSWERED = {};
   // A cursor this fresh is a tab handing over to the next one; an older
   // one is from a time nothing was watching, so its runs stay quiet.
   const NOTIFY_HANDOFF = 15000;
@@ -3081,8 +3011,9 @@
     });
   }
 
-  // One poll from `cursor`; resolves to the cursor to ask from next, or
-  // nothing when the answer is unusable and the same one is asked again.
+  // One poll from `cursor`; resolves to the cursor to ask from next,
+  // nothing when the answer is unusable and the same one is asked again,
+  // or NOTIFY_UNANSWERED when there was no answer.
   function notifyPoll(cursor, signal) {
     const url = "/runs/ended" + (cursor ? "?after=" + encodeURIComponent(cursor) : "");
     return fetch(url, { credentials: "same-origin", signal: signal })
@@ -3102,8 +3033,8 @@
         return keep;
       })
       .catch(function () {
-        // serve restarting, or the network: ask again next time.
-        return undefined;
+        // serve restarting, or the network: ask again, after a while.
+        return NOTIFY_UNANSWERED;
       });
   }
 
@@ -3111,6 +3042,7 @@
     return new Promise(function (release) {
       let cursor = notifyStart();
       let timer = null;
+      let wait = NOTIFY_EVERY;
       ctl.signal.addEventListener("abort", function () {
         clearTimeout(timer);
         release();
@@ -3118,8 +3050,13 @@
       const tick = function () {
         if (ctl.signal.aborted) return;
         notifyPoll(cursor, ctl.signal).then(function (next) {
-          if (next !== undefined) cursor = next;
-          if (!ctl.signal.aborted) timer = setTimeout(tick, NOTIFY_EVERY);
+          if (next === NOTIFY_UNANSWERED) {
+            wait = Math.min(wait * 2, NOTIFY_DOWN_MAX);
+          } else {
+            wait = NOTIFY_EVERY;
+            if (next !== undefined) cursor = next;
+          }
+          if (!ctl.signal.aborted) timer = setTimeout(tick, wait);
         });
       };
       tick();
@@ -3176,4 +3113,343 @@
     if (e.key === NOTIFY_KEY || e.key === null) notifyChanged();
   });
   notifyChanged();
+
+  // Whether this tab is in view, and how long ago it was last used, which
+  // tell the server how often to sync with GitHub: a visible tab counts
+  // only while it's used now and then, so one left in a covered window
+  // doesn't. A report goes as visibility changes, as the page is closed,
+  // and as a heartbeat every BEAT_MS while it's visible, since a tab that
+  // stops reporting counts as gone (the server's timeout is a few beats).
+  // Input itself only notes the time, for the next beat to carry. Times
+  // are the page's own monotonic clock, so setting the wall clock can't
+  // skew them. Reports are numbered, so the server can drop a beat that
+  // the report that the tab was hidden overtook.
+  //
+  // The heartbeat is also the live refresh: its answer carries a change
+  // token, and when it differs from the one the tab holds, the tab fires
+  // LIVE_EVENT on the body, which every part of the page that rereads
+  // itself is triggered by (`hx-trigger="sanic-change from:body, ..."`).
+  // Nothing rereads on a timer. While the server doesn't answer, nothing
+  // is asked of it but the heartbeat, which backs off, and the top bar
+  // says so. This is registered last, so the skip rules above have had
+  // their say on a swap before it looks.
+  (function () {
+    const BEAT_MS = 1000;
+    // The longest wait between heartbeats while the server doesn't answer,
+    // or answers with an error.
+    const DOWN_MAX_MS = 8000;
+    const LIVE_EVENT = "sanic-change";
+    // Fired on one part alone, to ask again for a reread a skip rule held
+    // back.
+    const AGAIN_EVENT = "sanic-again";
+    // How long a held-back reread waits for its hold to end before it's
+    // asked again anyway.
+    const OWED_FALLBACK_MS = 15000;
+    // How long after a hold may have ended (focus or the pointer moved
+    // on) to ask again, so a move within it doesn't ask once per step.
+    const OWED_SETTLE_MS = 300;
+    // Scrolling counts by the wheel, keys and touch that do it: a scroll
+    // event also fires for the page's own scrolling, a run log following
+    // its output among them.
+    const INPUT = ["mousemove", "pointerdown", "keydown", "wheel", "touchstart"];
+    const tab =
+      window.crypto && crypto.randomUUID
+        ? crypto.randomUUID()
+        : String(Date.now()) + "-" + String(Math.random()).slice(2);
+    // Each report's number, counting up.
+    let seq = 0;
+    // Moves as the tab hides, so a beat's answer that comes after is let
+    // go: the tab isn't showing what it would reread.
+    let hidings = 0;
+    // Opening the page, or bringing it into view, is using it.
+    let usedAt = performance.now();
+    // Where the pointer was: a browser sends a mousemove to a resting
+    // pointer when what's under it scrolls or moves, as a run log following
+    // its output does, which isn't anyone using the page.
+    let pointerX = null;
+    let pointerY = null;
+    // The token the page holds: the one it was rendered with, at first,
+    // which the server took before reading anything for it.
+    let token = document.body.dataset.change || null;
+    let timer = null;
+    let beating = false;
+    // Whether the last heartbeat went unanswered.
+    let down = false;
+    // Whether the parts must reread at the next answer whatever its
+    // token, having missed changes while the server was down.
+    let stale = false;
+    // How long to wait before the next heartbeat.
+    let wait = BEAT_MS;
+    // The parts whose reread a skip rule held back, each with when it was
+    // last asked.
+    const owed = new Map();
+    // The last sync's age as an answer gave it, and when, to count on
+    // from while the server doesn't answer.
+    let synced = null;
+    // The status the last answer brought, so an unchanged one isn't
+    // swapped in again.
+    let shownStatus = null;
+
+    function visible() {
+      return document.visibilityState === "visible";
+    }
+    function csrfHeaders() {
+      try {
+        return JSON.parse(document.body.getAttribute("hx-headers") || "{}");
+      } catch (err) {
+        return {};
+      }
+    }
+    function send(shown, keepalive) {
+      const idle = Math.round(Math.max(0, performance.now() - usedAt));
+      seq += 1;
+      return fetch("/presence", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: csrfHeaders(),
+        body: new URLSearchParams({
+          tab: tab,
+          seq: String(seq),
+          visible: shown ? "1" : "0",
+          idle_ms: String(idle),
+        }),
+        keepalive: keepalive,
+      });
+    }
+    // A restarted server has a new CSRF token, and refuses the one the
+    // page holds: take its new one, in the htmx header and every form.
+    // Resolves to whether it did; rejects if the server didn't answer.
+    function renewCsrf() {
+      return fetch("/csrf", { credentials: "same-origin" })
+        .then(function (resp) {
+          return resp.ok ? resp.text() : null;
+        })
+        .then(function (fresh) {
+          if (!fresh || !/^[0-9a-f]+$/.test(fresh)) return false;
+          const headers = csrfHeaders();
+          headers["x-csrf-token"] = fresh;
+          document.body.setAttribute("hx-headers", JSON.stringify(headers));
+          document.querySelectorAll('input[name="csrf"]').forEach(function (field) {
+            field.value = fresh;
+          });
+          return true;
+        });
+    }
+    function ago(secs) {
+      if (secs < 60) return "just now";
+      if (secs < 3600) return Math.floor(secs / 60) + "m ago";
+      return Math.floor(secs / 3600) + "h ago";
+    }
+    // The top bar's status in the page's own words: `what` (the server is
+    // down, or answering with errors) and the last sync's age, counted on.
+    function sayTrouble(what) {
+      const status = document.getElementById("sync-status");
+      if (!status) return;
+      let words = what;
+      if (synced) {
+        const secs = synced.secs + (performance.now() - synced.at) / 1000;
+        words += " · synced " + ago(Math.floor(secs));
+      }
+      status.textContent = words;
+      shownStatus = null;
+    }
+    function showStatus(html) {
+      const status = document.getElementById("sync-status");
+      if (!status || typeof html !== "string" || html === shownStatus) return;
+      const holder = document.createElement("template");
+      holder.innerHTML = html;
+      const fresh = holder.content.firstElementChild;
+      if (!fresh || fresh.id !== "sync-status") return;
+      status.replaceWith(fresh);
+      localTimes(fresh);
+      shownStatus = html;
+    }
+    function refresh() {
+      stale = false;
+      owed.clear();
+      document.body.dispatchEvent(new CustomEvent(LIVE_EVENT));
+    }
+    // Asks `part` alone for its reread again. It doesn't bubble, so a part
+    // around it isn't asked too. While the server is down or the tab
+    // hidden nothing is asked: the part stays owed, due at the next
+    // answered beat.
+    function again(part) {
+      if (!part.isConnected) {
+        owed.delete(part);
+        return;
+      }
+      if (down || !visible()) {
+        owed.set(part, -Infinity);
+        return;
+      }
+      owed.delete(part);
+      part.dispatchEvent(new CustomEvent(AGAIN_EVENT));
+    }
+    function answered(answer) {
+      if (typeof answer.synced_secs === "number") {
+        synced = { secs: answer.synced_secs, at: performance.now() };
+      }
+      showStatus(answer.status);
+      down = false;
+      wait = BEAT_MS;
+      const was = token;
+      token = typeof answer.token === "string" ? answer.token : null;
+      if (stale || token !== was) refresh();
+      const now = performance.now();
+      owed.forEach(function (asked, part) {
+        if (now - asked >= OWED_FALLBACK_MS) again(part);
+      });
+    }
+    // No answer: the server is down, or the network is.
+    function unanswered() {
+      down = true;
+      stale = true;
+      sayTrouble("server down");
+      wait = Math.min(wait * 2, DOWN_MAX_MS);
+    }
+    // An answer, but an error (a token refused even after renewing it, or
+    // the server failing): it's up, so the status doesn't say down, but
+    // nothing rereads and the heartbeat backs off the same way.
+    function refused() {
+      if (down) sayTrouble("server error");
+      down = false;
+      wait = Math.min(wait * 2, DOWN_MAX_MS);
+    }
+    // One heartbeat, then the next a beat after its answer, so a slow
+    // answer never stacks them; or, after trouble, a longer wait.
+    function beat() {
+      clearTimeout(timer);
+      timer = null;
+      if (beating || !visible()) return;
+      beating = true;
+      const hid = hidings;
+      // Resolves to the answer, or null for an error status; rejects for
+      // no answer.
+      const once = function (renewed) {
+        return send(true, false).then(function (resp) {
+          if (resp.status === 403 && !renewed) {
+            return renewCsrf().then(function (ok) {
+              return ok ? once(true) : null;
+            });
+          }
+          return resp.ok ? resp.json() : null;
+        });
+      };
+      once(false)
+        .then(
+          function (answer) {
+            if (hid !== hidings) return;
+            if (answer && typeof answer === "object") answered(answer);
+            else refused();
+          },
+          function () {
+            if (hid !== hidings) return;
+            unanswered();
+          }
+        )
+        .then(function () {
+          beating = false;
+          if (visible()) timer = setTimeout(beat, wait);
+        });
+    }
+    function hide() {
+      hidings += 1;
+      clearTimeout(timer);
+      timer = null;
+      send(false, true).catch(function () {});
+    }
+    function update() {
+      if (visible()) {
+        usedAt = performance.now();
+        beat();
+      } else {
+        hide();
+      }
+    }
+    function used(e) {
+      if (e.type === "mousemove") {
+        const moved =
+          e.movementX || e.movementY || e.screenX !== pointerX || e.screenY !== pointerY;
+        pointerX = e.screenX;
+        pointerY = e.screenY;
+        if (!moved) return;
+      }
+      usedAt = performance.now();
+    }
+    // A reread whose swap a skip rule held back stays owed, by its part.
+    const swapped = new WeakSet();
+    function live(e) {
+      const config = e.detail.requestConfig;
+      const by = config && config.triggeringEvent;
+      return Boolean(by && (by.type === LIVE_EVENT || by.type === AGAIN_EVENT));
+    }
+    document.body.addEventListener("htmx:afterSwap", function (e) {
+      if (live(e)) swapped.add(e.detail.xhr);
+    });
+    document.body.addEventListener("htmx:afterRequest", function (e) {
+      const part = e.detail.elt;
+      if (live(e) && e.detail.successful && !swapped.has(e.detail.xhr) && part.isConnected) {
+        owed.set(part, performance.now());
+      }
+    });
+    // A hold ends as focus leaves the part, as the pointer leaves the row
+    // whose actions it was on, or as a menu in it closes; the owed reread
+    // is asked again then, once things settle. Still held, it's skipped
+    // again and waits for the next.
+    const settling = new Map();
+    function ended(target, moving) {
+      owed.forEach(function (_, part) {
+        if (!(target instanceof Node) || !part.contains(target) || !moving(part)) return;
+        clearTimeout(settling.get(part));
+        settling.set(
+          part,
+          setTimeout(function () {
+            settling.delete(part);
+            if (owed.has(part)) again(part);
+          }, OWED_SETTLE_MS)
+        );
+      });
+    }
+    document.addEventListener(
+      "focusout",
+      function (e) {
+        ended(e.target, function (part) {
+          return !(e.relatedTarget instanceof Node && part.contains(e.relatedTarget));
+        });
+      },
+      true
+    );
+    document.addEventListener(
+      "pointerout",
+      function (e) {
+        const row = e.target instanceof Element ? e.target.closest(".a") : null;
+        ended(e.target, function (part) {
+          const into = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+          if (into && part.contains(into) && !row) return false;
+          return !(row && into && row.contains(into));
+        });
+      },
+      true
+    );
+    document.addEventListener(
+      "toggle",
+      function (e) {
+        if (e.target instanceof HTMLDetailsElement && !e.target.open) {
+          ended(e.target, function () {
+            return true;
+          });
+        }
+      },
+      true
+    );
+    INPUT.forEach(function (type) {
+      window.addEventListener(type, used, { capture: true, passive: true });
+    });
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", function (e) {
+      if (e.persisted) update();
+    });
+    update();
+  })();
 })();

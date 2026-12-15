@@ -17,7 +17,7 @@ expression: "readable(&f, &page.body)"
 <script src="/assets/app.js" defer>
 </script>
 </head>
-<body data-page="queue" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}">
+<body data-page="queue" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}" data-change="<change>">
 <header class="topbar">
 <a class="home" href="/">sanic-review</a>
 <span class="crumb">/ queue</span>
@@ -55,7 +55,7 @@ expression: "readable(&f, &page.body)"
 <b>1</b> queued · <b>1</b> running</a> · <b class="cnt">3</b> pending drafts <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
 </header>
 <main>
-<div id="queue" hx-get="/queue" hx-trigger="every 5s" hx-select="#queue" hx-select-oob="#counts" hx-swap="outerHTML">
+<div id="queue" hx-get="/queue" hx-trigger="sanic-change from:body, sanic-again" hx-select="#queue" hx-select-oob="#counts" hx-swap="outerHTML">
 <h1>Queue</h1>
 <p class="qtools">
 <a class="linkbtn" data-dialog href="/queue/clear-stale">clear stale <span class="k">S</span>

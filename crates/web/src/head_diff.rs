@@ -227,6 +227,9 @@ fn start_fetch(app: &Shared, key: &PrKey, base: &str, head: &str) -> HeadDiff {
                 );
             }
         }
+        // The pages waiting on it reread. Bumped before the fetch is let
+        // go of, so whoever sees it gone sees the token moved too.
+        app.changes.bump();
     });
     HeadDiff::Loading
 }

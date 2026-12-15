@@ -1,16 +1,20 @@
 //! Syncing with GitHub on the dashboard's behalf: Refresh now (`F`), and
 //! each tab reporting whether it's in view, which sets how often `serve`
-//! syncs. Both go through [`crate::guard`], as every post does.
+//! syncs and is answered with the live refresh's change token (see
+//! [`crate::live`]). Both go through [`crate::guard`], as every post does.
+//! So does `GET /csrf`, which a page `serve` restarted under reads its new
+//! token from ([`crate::guard::token`]).
 
 use axum::{
-    Form, Router,
+    Form, Json, Router,
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
-    routing::post,
+    routing::{get, post},
 };
 use maud::{Markup, html};
 use serde::Deserialize;
+use serde_json::json;
 use tracing::info;
 
 use std::time::Duration;
@@ -31,6 +35,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/sync", post(sync))
         .route("/presence", post(presence))
+        .route("/csrf", get(crate::guard::token))
 }
 
 #[derive(Deserialize)]
@@ -75,9 +80,16 @@ pub struct PresenceForm {
     /// since nothing says it's used.
     #[serde(default)]
     idle_ms: Option<u64>,
+    /// The report's place among the tab's, counting up; see
+    /// [`crate::Control::presence`].
+    #[serde(default)]
+    seq: Option<u64>,
 }
 
-/// A tab says whether it's in view.
+/// A tab says whether it's in view, and hears the change token and where
+/// syncing stands: the top bar's words, and how long ago the last sync
+/// finished, in seconds, for the page to count on from while `serve`
+/// doesn't answer.
 pub async fn presence(State(app): State<Shared>, Form(form): Form<PresenceForm>) -> Response {
     let fits = !form.tab.is_empty()
         && form.tab.len() <= MAX_TAB_ID
@@ -93,8 +105,18 @@ pub async fn presence(State(app): State<Shared>, Form(form): Form<PresenceForm>)
             .into_response();
     }
     let idle = form.idle_ms.map_or(Duration::MAX, Duration::from_millis);
-    app.control.presence(&form.tab, form.visible == "1", idle);
-    StatusCode::NO_CONTENT.into_response()
+    app.control
+        .presence(&form.tab, form.seq, form.visible == "1", idle);
+    let synced = match app.control.sync_status() {
+        SyncStatus::Synced(ago) => Some(ago.as_secs()),
+        _ => None,
+    };
+    Json(json!({
+        "token": crate::live::token(&app),
+        "status": status(&app).into_string(),
+        "synced_secs": synced,
+    }))
+    .into_response()
 }
 
 /// The top bar's Refresh now: a post to `/sync?force=1`, which the page's

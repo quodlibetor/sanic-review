@@ -615,6 +615,14 @@ impl Live {
             data_dir: data_dir.to_owned(),
             config_path: control.config_path.clone(),
             store: Store::open(&data_dir.join("state.db"))?,
+            changes: Store::open_read_only(&data_dir.join("state.db"))?,
+            // What `DashboardControl` answers pages from that isn't in the
+            // store: what's being fetched, what runs wait on, and the
+            // config the run settings and the mirrors read.
+            watches: sanic_web::Watches::default()
+                .with(&self.detailing.subscribe())
+                .with(&self.run_waits.subscribe())
+                .with(&self.config.subscribe()),
             github: github.clone(),
             control,
             sources: Arc::new(sanic_web::MirrorSources::new(
@@ -743,8 +751,8 @@ impl sanic_web::Control for DashboardControl {
         self.live.syncs.status()
     }
 
-    fn presence(&self, tab: &str, visible: bool, idle: Duration) {
-        self.live.syncs.tab(tab, visible, idle);
+    fn presence(&self, tab: &str, seq: Option<u64>, visible: bool, idle: Duration) {
+        self.live.syncs.report(tab, seq, visible, idle);
     }
 
     fn set_window(&self, choice: Option<WindowChoice>) -> Result<()> {
@@ -5846,13 +5854,13 @@ mod tests {
     /// their own interval throughout.
     #[tokio::test(start_paused = true)]
     async fn the_focused_cadence_follows_presence() {
-        // In view from 100 s, reporting every 30 s, then hidden at 250 s:
+        // In view from 100 s, beating every second, then hidden at 250 s:
         // syncs once on focus, then every minute while it's in view.
         let (syncs, extras) = syncs_over(1000, |syncs| async move {
             tokio::time::sleep(Duration::from_secs(100)).await;
-            for _ in 0..5 {
+            for _ in 0..150 {
                 syncs.tab("a", true, Duration::ZERO);
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
             syncs.tab("a", false, Duration::ZERO);
         })
@@ -5860,29 +5868,30 @@ mod tests {
         assert_eq!(syncs, [0, 100, 160, 220, 820]);
         assert_eq!(extras, [0, 600]);
 
-        // Reporting every 30 s up to 300 s, then silent: it counts as
-        // gone once its last report is older than the timeout, at 375 s.
+        // Beating up to 330 s, then silent: it counts as gone once its
+        // last report is older than the timeout, a few seconds later, so
+        // the next focused sync, at 360 s, doesn't run.
         let (syncs, _) = syncs_over(1000, |syncs| async move {
-            for _ in 0..=10 {
+            for _ in 0..=330 {
                 syncs.tab("a", true, Duration::ZERO);
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         })
         .await;
-        assert_eq!(crate::sync::TAB_EXPIRY, Duration::from_secs(75));
-        assert_eq!(syncs, [0, 60, 120, 180, 240, 300, 360, 960]);
+        assert!(crate::sync::TAB_EXPIRY < Duration::from_secs(30));
+        assert_eq!(syncs, [0, 60, 120, 180, 240, 300, 900]);
     }
 
     /// Coming to the front within `poll.min_refresh_secs` of the last
     /// sync waits out the rest of it rather than syncing at once.
     #[tokio::test(start_paused = true)]
     async fn focus_soon_after_a_sync_waits_out_the_interval() {
-        // In view from 30 s, reporting every 25 s, then hidden at 105 s.
+        // In view from 30 s, beating every second, then hidden at 105 s.
         let (syncs, _) = syncs_over(1000, |syncs| async move {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            for _ in 0..3 {
+            for _ in 0..75 {
                 syncs.tab("a", true, Duration::ZERO);
-                tokio::time::sleep(Duration::from_secs(25)).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
             syncs.tab("a", false, Duration::ZERO);
         })
@@ -5900,11 +5909,14 @@ mod tests {
             let mut at = 0;
             while at < idle_secs + 600 {
                 syncs.tab("a", true, Duration::from_secs(at));
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                at += 30;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                at += 1;
             }
-            // Used again.
-            syncs.tab("a", true, Duration::ZERO);
+            // Used again, and still beating.
+            for idle in 0..70 {
+                syncs.tab("a", true, Duration::from_secs(idle));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
         })
         .await;
         // Every minute while it was used lately; then the timed sync, a

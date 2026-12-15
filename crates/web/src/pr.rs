@@ -933,7 +933,7 @@ fn head_files(u: &Unfinished<'_>, at_head: &HeadDiff, files: Option<usize>) -> M
         .iter()
         .any(|run| matches!(run.status.as_str(), "queued" | "running"));
     html! {
-        div #prdiff hx-get=[loading.then_some(&poll)] hx-trigger=[loading.then_some("every 3s")]
+        div #prdiff hx-get=[loading.then_some(&poll)] hx-trigger=[loading.then_some(crate::live::TRIGGER)]
             hx-select=[loading.then_some("#prdiff")] hx-swap=[loading.then_some("outerHTML")] {
             (u.views.tabs(key, None, files))
             @match at_head {

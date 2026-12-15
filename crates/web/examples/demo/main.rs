@@ -95,6 +95,8 @@ async fn demo(dir: &Path, port: u16) -> Result<Bound> {
         data_dir: dir.to_owned(),
         config_path: "~/.config/sanic-review/config.toml".into(),
         store: Store::open(&db)?,
+        changes: Store::open_read_only(&db)?,
+        watches: sanic_web::Watches::default(),
         // Port 9 is discard, and nothing listens there.
         github: Client::new("http://127.0.0.1:9", Token::new("demo".into()))?,
         control: Arc::new(DemoServe { config, window }),
@@ -128,7 +130,7 @@ impl Control for DemoServe {
         SyncStatus::Synced(Duration::from_mins(2))
     }
 
-    fn presence(&self, _: &str, _: bool, _: Duration) {}
+    fn presence(&self, _: &str, _: Option<u64>, _: bool, _: Duration) {}
 
     fn details(&self, _: PrKey) {}
 

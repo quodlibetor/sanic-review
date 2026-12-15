@@ -160,6 +160,52 @@ async fn check(csrf: &Csrf, req: Request) -> Result<Request, &'static str> {
     Ok(Request::from_parts(parts, Body::from(bytes)))
 }
 
+/// `GET /csrf`: the token, for a page `serve` restarted under, whose
+/// token the guard now refuses. Only to the dashboard's own script: on
+/// top of the loopback `Host` every request needs, `Sec-Fetch-Site`, when
+/// sent, must be `same-origin` (so not a navigation, even a typed one) and
+/// `Origin`, when sent, the dashboard's own. It sends no CORS headers, so
+/// another site's script can't read it either way, and it's never cached.
+pub async fn token(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    if !own_read(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            "only the dashboard's own pages may ask",
+        )
+            .into_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        app.csrf.token().to_owned(),
+    )
+        .into_response()
+}
+
+/// Whether a GET is the dashboard's own script reading: see [`token`].
+/// `check` has already made sure of a loopback `Host`.
+fn own_read(headers: &HeaderMap) -> bool {
+    if headers
+        .get_all("sec-fetch-site")
+        .iter()
+        .any(|site| site != "same-origin")
+    {
+        return false;
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    let own = own_origin(host);
+    headers.get_all(header::ORIGIN).iter().all(|origin| {
+        origin
+            .to_str()
+            .is_ok_and(|origin| origin.to_ascii_lowercase() == own)
+    })
+}
+
 /// Whether another site sent you to this page, by a link, a redirect or
 /// `window.open`. Such a page is shown only as a link to itself: keys
 /// you're typing on the other site mustn't land on a confirm page, and

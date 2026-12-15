@@ -25,6 +25,7 @@ mod index;
 mod intake;
 mod labels;
 mod links;
+mod live;
 mod markdown;
 mod notify;
 mod output;
@@ -86,6 +87,7 @@ pub use crate::batch::{
     PreviewRow, Previewed, Sibling, other_kind_words,
 };
 use crate::guard::Csrf;
+pub use crate::live::Watches;
 pub use crate::row_groups::added_words;
 
 /// What a running review waits for before its agent starts, as its PR
@@ -291,8 +293,11 @@ pub trait Control: Send + Sync {
     /// touch) was `idle` ago, [`Duration::MAX`] if its page didn't say.
     /// While any is visible and lately used (and reports again within a
     /// timeout), syncs run every `poll.min_refresh_secs` rather than every
-    /// `poll.reconcile_secs`.
-    fn presence(&self, tab: &str, visible: bool, idle: Duration);
+    /// `poll.reconcile_secs`. `seq` numbers the tab's reports in the order
+    /// its page sent them: one that arrives after a later one (a beat
+    /// overtaken by the report that the tab was hidden) is ignored. A page
+    /// that doesn't number them (one loaded before an upgrade) sends `None`.
+    fn presence(&self, tab: &str, seq: Option<u64>, visible: bool, idle: Duration);
 
     /// Adds `pattern` to `skip_titles` in the config file, in
     /// `[review_requests]` for `None` or else that profile's table, as the
@@ -422,6 +427,14 @@ pub struct Context {
     pub config_path: PathBuf,
     /// The dashboard's own connection; it edits drafts and records views.
     pub store: Store,
+    /// A connection to the same database that never writes, for the live
+    /// refresh's change token: its `data_version` moves for every other
+    /// connection's commits. Open it with [`Store::open_read_only`].
+    pub changes: Store,
+    /// `serve`'s state a page shows that isn't in the store and that the
+    /// [`Control`] answers from (what it's fetching, what runs wait on,
+    /// the config as loaded): a change to any moves the change token.
+    pub watches: Watches,
     /// Posts reviews, their replies and thumbs-ups, and nothing else.
     pub github: Client,
     pub control: Arc<dyn Control>,
@@ -445,6 +458,8 @@ struct App {
     data_dir: PathBuf,
     config_path: PathBuf,
     store: Mutex<Store>,
+    /// What the live refresh's change token is made of; see [`live`].
+    changes: live::Changes,
     github: Client,
     control: Arc<dyn Control>,
     sources: Arc<dyn Sources>,
@@ -565,6 +580,8 @@ impl Dashboard {
             data_dir,
             config_path,
             store,
+            changes,
+            watches: control_watches,
             github,
             control,
             sources,
@@ -573,6 +590,16 @@ impl Dashboard {
             window,
             clock,
         } = ctx;
+        let watches = live::Watches::default()
+            .with(&manual_reviews)
+            .with(&confirm_local_actions)
+            .with(&slack_emoji)
+            .with(&ignore_authors)
+            .with(&due)
+            .with(&skips)
+            .with(&window)
+            .and(control_watches);
+        let changes = live::Changes::new(changes, watches)?;
         Ok(Self {
             app: Arc::new(App {
                 me,
@@ -583,6 +610,7 @@ impl Dashboard {
                 data_dir,
                 config_path,
                 store: Mutex::new(store),
+                changes,
                 github,
                 control,
                 sources,
@@ -695,6 +723,10 @@ impl Dashboard {
             .route("/drafts/{id}/revise", post(pr::revise_draft))
             .route("/assets/{file}", get(assets::asset))
             .route("/favicon.ico", get(assets::favicon_ico))
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(&self.app),
+                live::stamp,
+            ))
             .layer(middleware::from_fn_with_state(
                 Arc::clone(&self.app),
                 guard::guard,

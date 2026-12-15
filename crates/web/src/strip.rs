@@ -202,7 +202,7 @@ impl<'a> Drift<'a> {
         };
         html! {
             span.head #run-state .coming[coming]
-                hx-get=[coming.then_some(&poll)] hx-trigger=[coming.then_some("every 5s")]
+                hx-get=[coming.then_some(&poll)] hx-trigger=[coming.then_some(crate::live::TRIGGER)]
                 hx-swap=[coming.then_some("outerHTML")] {
                 span title="The review shown: its comments post against this commit" {
                     "Showing " code { (short(&self.shown.head_sha)) }

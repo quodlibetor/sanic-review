@@ -17,7 +17,7 @@ expression: "readable(&f, &shown)"
 <script src="/assets/app.js" defer>
 </script>
 </head>
-<body data-page="label" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}">
+<body data-page="label" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}" data-change="<change>">
 <header class="topbar">
 <a class="home" href="/">sanic-review</a>
 <span class="crumb">/ <a href="/labels">Groups</a>
@@ -174,7 +174,7 @@ org/other
 </span>
 </span>
 </div>
-<div id="group" hx-get="/labels/1" hx-trigger="every 5s" hx-select="#group" hx-select-oob="#lb-name,#lb-acts,#lb-state" hx-swap="outerHTML">
+<div id="group" hx-get="/labels/1" hx-trigger="sanic-change from:body, sanic-again" hx-select="#group" hx-select-oob="#lb-name,#lb-acts,#lb-state" hx-swap="outerHTML">
 <section class="lb-repo">
 <h2 class="group-h">org/repo <span class="dim">— one stack of 3, top first, and 4 loose PRs</span>
 </h2>
