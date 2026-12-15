@@ -245,10 +245,10 @@ fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
     Ok(())
 }
 
-/// The spark rollout: queued, left (its title pings @here), yours, and one a
+/// The murmuration: queued, left (its title pings @here), yours, and one a
 /// refresh found no profile covers.
 fn rollout(store: &mut Store, s: &mut Seeded) -> Result<()> {
-    let rollout = label(store, s, "spark rollout", "Brandon's Slack post", 20.0)?;
+    let rollout = label(store, s, "murmuration", "Brandon's Slack post", 20.0)?;
     let queued = snapshot(
         ("flock", 211),
         "chilidog-enjoyer",
