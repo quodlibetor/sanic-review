@@ -291,6 +291,9 @@ pub struct Context {
     /// `dashboard.slack_emoji`: the shortcodes Copy for Slack writes.
     /// Follows config reloads.
     pub slack_emoji: watch::Receiver<SlackEmoji>,
+    /// `github.ignore_authors`: logins whose reviews and comments on your PRs
+    /// aren't feedback. Follows config reloads.
+    pub ignore_authors: watch::Receiver<Vec<String>>,
     /// Where runs keep their files, under `runs/<id>/`.
     pub data_dir: PathBuf,
     /// `serve`'s config file, for the commands the dashboard shows.
@@ -316,6 +319,7 @@ struct App {
     manual_reviews: watch::Receiver<ManualReviews>,
     confirm_local_actions: watch::Receiver<bool>,
     slack_emoji: watch::Receiver<SlackEmoji>,
+    ignore_authors: watch::Receiver<Vec<String>>,
     data_dir: PathBuf,
     config_path: PathBuf,
     store: Mutex<Store>,
@@ -373,6 +377,11 @@ impl App {
         self.slack_emoji.borrow().clone()
     }
 
+    /// `github.ignore_authors`, as the config last loaded.
+    fn ignore_authors(&self) -> Vec<String> {
+        self.ignore_authors.borrow().clone()
+    }
+
     fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -420,6 +429,7 @@ impl Dashboard {
             manual_reviews,
             confirm_local_actions,
             slack_emoji,
+            ignore_authors,
             data_dir,
             config_path,
             store,
@@ -437,6 +447,7 @@ impl Dashboard {
                 manual_reviews,
                 confirm_local_actions,
                 slack_emoji,
+                ignore_authors,
                 data_dir,
                 config_path,
                 store: Mutex::new(store),

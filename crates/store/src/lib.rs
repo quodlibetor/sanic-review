@@ -72,6 +72,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0041_label_kind.sql"),
     include_str!("migrations/0042_group_requests.sql"),
     include_str!("migrations/0043_one_group_per_pr.sql"),
+    include_str!("migrations/0044_pr_last_push.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -506,29 +507,58 @@ impl Store {
     }
 
     /// Where `key` stands, as last polled; see [`PrState`]. `mine` says
-    /// it's your own PR.
-    pub fn pr_state(&self, key: &PrKey, me: &str, mine: bool) -> Result<PrState> {
-        let (decision, merge, checks): (Option<String>, Option<String>, Option<String>) =
-            self.conn.query_row(
-                "SELECT review_decision, merge_state, checks FROM prs
-                 WHERE repo = ?1 AND number = ?2",
-                params![key.repo.to_string(), key.number],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
+    /// it's your own PR; `ignore` is the logins whose reviews and comments
+    /// aren't feedback on it (`github.ignore_authors`).
+    pub fn pr_state(
+        &self,
+        key: &PrKey,
+        me: &str,
+        mine: bool,
+        ignore: &[String],
+    ) -> Result<PrState> {
+        type Row = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<String>,
+        );
+        let (decision, merge, checks, author, last_push): Row = self.conn.query_row(
+            "SELECT review_decision, merge_state, checks, author, last_push FROM prs
+             WHERE repo = ?1 AND number = ?2",
+            params![key.repo.to_string(), key.number],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
         let threads = self.threads(key)?;
         let mut stmt = self.conn.prepare_cached(
-            "SELECT author, state FROM reviews
+            "SELECT author, state, submitted_at FROM reviews
              WHERE repo = ?1 AND number = ?2 AND NOT by_bot
              ORDER BY submitted_at, rowid",
         )?;
         let reviews = stmt
             .query_map(params![key.repo.to_string(), key.number], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let reviews: Vec<ReviewFact<'_>> = reviews
             .iter()
-            .map(|(author, state)| ReviewFact { author, state })
+            .map(|(author, state, submitted_at)| ReviewFact {
+                author,
+                state,
+                submitted_at,
+            })
             .collect();
         Ok(PrState::new(&StateFacts {
             review_decision: decision.as_deref(),
@@ -538,6 +568,9 @@ impl Store {
             reviews: &reviews,
             me,
             mine,
+            author: &author,
+            last_push: last_push.as_deref(),
+            ignore,
         }))
     }
 
@@ -688,10 +721,10 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
                               review_requested, reviewer, profile, body, open,
                               github_updated_at, review_decision, merge_state, checks,
                               asked_at, head_ref, base_ref, commits,
-                              stack_number, stack_position, stack_size,
+                              stack_number, stack_position, stack_size, last_push,
                               first_seen_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, {NOW}, {NOW})
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, {NOW}, {NOW})
              ON CONFLICT (repo, number) DO UPDATE SET
                  title = excluded.title, body = excluded.body, url = excluded.url,
                  author = excluded.author,
@@ -705,7 +738,8 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
                  base_ref = excluded.base_ref, commits = excluded.commits,
                  stack_number = excluded.stack_number,
                  stack_position = excluded.stack_position,
-                 stack_size = excluded.stack_size, uncovered_at = NULL,
+                 stack_size = excluded.stack_size, last_push = excluded.last_push,
+                 uncovered_at = NULL,
                  partial = 0, updated_at = excluded.updated_at"
         ),
         params![
@@ -731,7 +765,8 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
             snap.commits,
             snap.stack.as_ref().map(|s| s.place.number),
             snap.stack.as_ref().map(|s| s.place.position),
-            snap.stack.as_ref().map(|s| s.place.size)
+            snap.stack.as_ref().map(|s| s.place.size),
+            snap.last_push
         ],
     )?;
     tx.execute(
@@ -919,6 +954,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         }
     }
 

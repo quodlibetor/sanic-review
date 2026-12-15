@@ -1,5 +1,6 @@
 ---
 source: crates/cli/src/tui/config/tests.rs
+assertion_line: 1314
 expression: terminal.backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────────────────────────┐"
@@ -10,6 +11,8 @@ expression: terminal.backend()
 "│ # api_url = "https://api.github.com"                                                   (default) │"
 "│ # where repo mirrors fetch from                                                                  │"
 "│ # git_url = "https://github.com"                                                       (default) │"
+"│ # logins whose reviews and comments on your PRs aren't feedback                                  │"
+"│ # ignore_authors = []                                                                  (default) │"
 "│                                                                                                  │"
 "│ [poll]                                                                                           │"
 "│ # seconds between the GraphQL searches that catch what notifications miss                        │"
@@ -32,8 +35,6 @@ expression: terminal.backend()
 "│ # never review PRs with these titles automatically                                               │"
 "│ skip_titles = ["build(deps)*"]  # dependabot                                                     │"
 "│ # never review draft PRs automatically                                                           │"
-"│ # skip_drafts = true                                                                   (default) │"
-"│                                                                                                  │"
 "│ What this config does ───────────────────────────────────────────────────────────────────────────│"
 "│ · Watches 1,059 repos (1,057 in 2 orgs, 2 named directly)                                        │"
 "│ · Matches up to 15 reviews in 1 repo (search can't apply your path globs or team filter)         │"

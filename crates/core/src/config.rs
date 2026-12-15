@@ -143,6 +143,10 @@ pub struct GithubSettings {
     pub api_url: String,
     /// Base URL that repo mirrors fetch from, as `<git_url>/<owner>/<name>.git`.
     pub git_url: String,
+    /// Logins whose reviews and comments on your own PRs aren't feedback,
+    /// such as automation that comments on every PR; see
+    /// [`crate::state::Feedback`]. Compared ignoring case.
+    pub ignore_authors: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -252,7 +256,8 @@ pub struct DashboardSettings {
 
 /// The Slack shortcode Copy for Slack writes for each state of a group's PR;
 /// see `dashboard.slack_emoji`. A group of your own PRs uses `waiting`,
-/// `changes_requested`, `approved`, `draft`, `merged` and `closed`.
+/// `commented_on`, `needs_rereview`, `changes_requested`, `approved`,
+/// `draft`, `merged` and `closed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackEmoji {
     /// Posted, and your stance is approved; or, your own PR, approved.
@@ -267,6 +272,11 @@ pub struct SlackEmoji {
     pub closed: String,
     /// Your own PR, open and waiting for review.
     pub waiting: String,
+    /// Your own PR, with feedback you haven't pushed since and no decision
+    /// standing. Not `commented`, which is your own stance on others' PRs.
+    pub commented_on: String,
+    /// Your own PR, pushed since its latest feedback.
+    pub needs_rereview: String,
     /// Your own PR, with changes requested.
     pub changes_requested: String,
     /// Your own PR, a draft.
@@ -284,6 +294,8 @@ impl Default for SlackEmoji {
             merged: ":merged:".into(),
             closed: ":no_entry_sign:".into(),
             waiting: ":hourglass_flowing_sand:".into(),
+            commented_on: ":speech_balloon:".into(),
+            needs_rereview: ":large_blue_circle:".into(),
             changes_requested: ":warning:".into(),
             draft: ":construction:".into(),
         }
@@ -303,6 +315,12 @@ impl SlackEmoji {
             ("merged", raw.merged, &mut emoji.merged),
             ("closed", raw.closed, &mut emoji.closed),
             ("waiting", raw.waiting, &mut emoji.waiting),
+            ("commented_on", raw.commented_on, &mut emoji.commented_on),
+            (
+                "needs_rereview",
+                raw.needs_rereview,
+                &mut emoji.needs_rereview,
+            ),
             (
                 "changes_requested",
                 raw.changes_requested,
@@ -757,6 +775,7 @@ impl Config {
             .collect::<Result<_>>()?;
         Ok(Self {
             github: GithubSettings {
+                ignore_authors: raw.github.ignore_authors,
                 api_url: raw.github.api_url.unwrap_or_else(|| DEFAULT_API_URL.into()),
                 git_url: raw.github.git_url.unwrap_or_else(|| DEFAULT_GIT_URL.into()),
             },
@@ -1115,6 +1134,8 @@ struct RawConfig {
 struct RawGithub {
     api_url: Option<String>,
     git_url: Option<String>,
+    #[serde(default)]
+    ignore_authors: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1158,6 +1179,8 @@ struct RawSlackEmoji {
     merged: Option<String>,
     closed: Option<String>,
     waiting: Option<String>,
+    commented_on: Option<String>,
+    needs_rereview: Option<String>,
     changes_requested: Option<String>,
     draft: Option<String>,
 }
@@ -1327,6 +1350,16 @@ mod tests {
                 .map(|m| m.profile.name.clone()),
             None
         );
+    }
+
+    #[test]
+    fn github_ignore_authors_is_a_list_empty_unless_set() {
+        assert!(parse(EXAMPLE).unwrap().github.ignore_authors.is_empty());
+        let set = format!("[github]\nignore_authors = [\"deploy-robot\"]\n{EXAMPLE}");
+        assert_eq!(parse(&set).unwrap().github.ignore_authors, ["deploy-robot"]);
+        let bad = format!("[github]\nignore_authors = \"deploy-robot\"\n{EXAMPLE}");
+        let err = format!("{:#}", parse(&bad).unwrap_err());
+        assert!(err.contains("ignore_authors"), "{err}");
     }
 
     #[test]
@@ -1512,19 +1545,32 @@ mod tests {
 
     #[test]
     fn dashboard_slack_emoji_has_keys_for_your_prs_review_states() {
+        let defaults = SlackEmoji::default();
+        assert_eq!(
+            (
+                defaults.commented_on.as_str(),
+                defaults.needs_rereview.as_str()
+            ),
+            (":speech_balloon:", ":large_blue_circle:")
+        );
         let text = format!(
             "[dashboard.slack_emoji]\nwaiting = \":ring:\"\nchanges_requested = \":x:\"\n\
-             draft = \":pencil2:\"\n{EXAMPLE}"
+             draft = \":pencil2:\"\ncommented_on = \":mega:\"\n\
+             needs_rereview = \":repeat:\"\n{EXAMPLE}"
         );
         let emoji = parse(&text).unwrap().dashboard.slack_emoji;
         assert_eq!(
             (
                 emoji.waiting.as_str(),
                 emoji.changes_requested.as_str(),
-                emoji.draft.as_str()
+                emoji.draft.as_str(),
+                emoji.commented_on.as_str(),
+                emoji.needs_rereview.as_str(),
             ),
-            (":ring:", ":x:", ":pencil2:")
+            (":ring:", ":x:", ":pencil2:", ":mega:", ":repeat:")
         );
+        // Your PR's own key, apart from your stance on others'.
+        assert_eq!(emoji.commented, defaults.commented);
         let bad = format!("[dashboard.slack_emoji]\nwaiting = \"<!here>\"\n{EXAMPLE}");
         let err = format!("{:#}", parse(&bad).unwrap_err());
         assert!(

@@ -86,7 +86,7 @@ impl Overview {
             sort_owed(app, store.owed_reviews(&app.me, since.as_deref())?);
         Ok(Self {
             skipped,
-            mine: store.my_prs(&app.me, since.as_deref())?,
+            mine: store.my_prs(&app.me, &app.ignore_authors(), since.as_deref())?,
             unseen: store.unseen()?,
             owed,
             unlisted,
@@ -545,13 +545,14 @@ pub(crate) fn request_cleared(pr: &OwedReview) -> bool {
 /// Where one of your PRs sits in the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MyGroup {
-    /// Comments to answer, changes requested, drafts to decide on or
-    /// post, or an approval held up by failing CI or conflicts.
+    /// Comments to answer, changes requested or feedback you haven't
+    /// pushed since, drafts to decide on or post, or an approval held up
+    /// by failing CI or conflicts.
     NeedsYou,
     /// Mergeable, or approved and waiting only on CI or its base.
     Ready,
-    /// Not approved, or approved but blocked by something else GitHub
-    /// requires, such as another review.
+    /// Not approved, needing re-review, or approved but blocked by
+    /// something else GitHub requires, such as another review.
     WaitingOnReviewers,
 }
 
@@ -616,6 +617,10 @@ enum LeadKind {
     Drafts,
     Answer,
     ChangesRequested,
+    /// Feedback on your PR you haven't pushed since.
+    Commented,
+    /// Your PR, pushed since its latest feedback.
+    Rereview,
     ToPost,
     SubmitReview,
     RequestCleared,
@@ -643,6 +648,13 @@ fn capitalised(word: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
+}
+
+/// Whether [`pressing`] has something to lead with: comments to answer,
+/// or changes requested that ask you to act.
+fn is_pressing(state: PrState) -> bool {
+    state.unanswered > 0
+        || (state.approval == Approval::ChangesRequested && state.urgency() == Urgency::Act)
 }
 
 /// What your own PR's state asks of you, as a lead: comments to answer,
@@ -793,9 +805,18 @@ fn my_lead(pr: &MyPr, overview: &Overview) -> Lead {
     }
     let to_post_n = overview.to_post(&pr.key);
     match pr.state.urgency() {
-        Urgency::Act => pressing(pr.state),
+        _ if is_pressing(pr.state) => pressing(pr.state),
         _ if pr.pending_drafts > 0 => drafts_lead(pr.pending_drafts),
         _ if to_post_n > 0 => to_post(to_post_n),
+        // Neither is ever approved, so neither meets the approved arms.
+        _ if pr.state.commented() => Lead::new(
+            LeadKind::Commented,
+            Tag::new("Commented", Tone::Answer, Shape::Ring),
+        ),
+        _ if pr.state.needs_rereview() => Lead::new(
+            LeadKind::Rereview,
+            Tag::new("Needs re-review", Tone::Quiet, Shape::Ring),
+        ),
         Urgency::Good => {
             let block = approved_block(pr.state, overview.merge(&pr.key));
             let blocked = |word: &str, block| {
@@ -814,11 +835,12 @@ fn my_lead(pr: &MyPr, overview: &Overview) -> Lead {
                 _ => approved("Approved"),
             }
         }
-        Urgency::Quiet if pr.is_draft => Lead::new(
+        // What asks you to act has led by now.
+        _ if pr.is_draft => Lead::new(
             LeadKind::DraftPr,
             Tag::new("Draft PR", Tone::Quiet, Shape::Dash),
         ),
-        Urgency::Quiet => Lead::run(Tag::new("Waiting", Tone::Quiet, Shape::Ring)),
+        _ => Lead::run(Tag::new("Waiting", Tone::Quiet, Shape::Ring)),
     }
 }
 
@@ -1674,6 +1696,12 @@ impl Row<'_> {
         };
         if let Some(word) = approval.filter(|_| lead != shown) {
             out.push(html! { span.(approval_class(self.state)) { (word) } });
+        }
+        if self.state.commented() && lead != LeadKind::Commented {
+            out.push(html! { span."u-act" { "commented" } });
+        }
+        if self.state.needs_rereview() && lead != LeadKind::Rereview {
+            out.push(html! { span."u-quiet" { "needs re-review" } });
         }
         let merge = self.merge();
         let block = approved_block(self.state, merge);

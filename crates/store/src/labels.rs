@@ -1482,15 +1482,21 @@ impl Store {
     }
 
     /// `label`'s members as the dashboard shows them, in paste order, with
-    /// everything their rows on the index show.
-    pub fn label_members(&self, label: LabelId, me: &str) -> Result<Vec<MemberRow>> {
+    /// everything their rows on the index show. `ignore` is as
+    /// [`Store::my_prs`] takes it.
+    pub fn label_members(
+        &self,
+        label: LabelId,
+        me: &str,
+        ignore: &[String],
+    ) -> Result<Vec<MemberRow>> {
         let mut owed: HashMap<PrKey, OwedReview> = self
             .owed(me, Scope::Label(label))?
             .into_iter()
             .map(|pr| (pr.key.clone(), pr))
             .collect();
         let mut mine: HashMap<PrKey, MyPr> = self
-            .mine(me, Scope::Label(label))?
+            .mine(me, ignore, Scope::Label(label))?
             .into_iter()
             .map(|pr| (pr.key.clone(), pr))
             .collect();
@@ -1591,6 +1597,23 @@ impl Store {
     pub fn viewer(&self) -> Result<Option<String>> {
         self.poll_state(VIEWER_KEY)
     }
+
+    /// Records `github.ignore_authors` as `serve` last loaded it, for the commands
+    /// that read your PRs' states without the config.
+    pub fn set_ignore_authors(&self, logins: &[String]) -> Result<()> {
+        self.set_poll_state(IGNORE_AUTHORS_KEY, &serde_json::to_string(logins)?)
+    }
+
+    /// What `serve` last recorded with [`Store::set_ignore_authors`];
+    /// empty if it never has.
+    pub fn ignore_authors(&self) -> Result<Vec<String>> {
+        match self.poll_state(IGNORE_AUTHORS_KEY)? {
+            Some(text) => {
+                serde_json::from_str(&text).wrap_err("reading the recorded ignore_authors")
+            }
+            None => Ok(Vec::new()),
+        }
+    }
 }
 
 /// [`Store::stack_siblings`], on the connection or in a transaction.
@@ -1628,6 +1651,7 @@ fn stack_siblings(
 }
 
 const VIEWER_KEY: &str = "viewer_login";
+const IGNORE_AUTHORS_KEY: &str = "ignore_authors";
 
 /// Opens `label` again and takes back the members it released, but for
 /// those in another open label now, whose rows it drops; then pins them.
@@ -1806,8 +1830,14 @@ pub fn progress(row: &MemberRow, manual: &ManualReviews, waiting: bool) -> Progr
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MineState {
     Draft,
-    /// Open, with no approval or request for changes standing.
+    /// Open, with no approval, request for changes or feedback standing.
     Waiting,
+    /// Open, with no approval or request for changes standing, and
+    /// someone's feedback you haven't pushed since.
+    Commented,
+    /// Open and not approved, and you've pushed since the latest
+    /// feedback, changes requested or not: the reviewers' turn.
+    NeedsRereview,
     ChangesRequested,
     Approved,
     Merged,
@@ -1822,6 +1852,8 @@ impl MineState {
         match self {
             Self::Draft => "draft",
             Self::Waiting => "waiting for review",
+            Self::Commented => "commented",
+            Self::NeedsRereview => "needs re-review",
             Self::ChangesRequested => "changes requested",
             Self::Approved => "approved",
             Self::Merged => "merged",
@@ -1831,7 +1863,9 @@ impl MineState {
 }
 
 /// `row`'s [`MineState`], if it's your PR: how it closed, else whether
-/// it's a draft, else its reviews' decision.
+/// it's a draft, else its reviews' decision, where a push since the latest
+/// feedback makes it needing re-review, and feedback you haven't pushed
+/// since with no decision makes it commented.
 #[must_use]
 pub fn mine_state(row: &MemberRow) -> Option<MineState> {
     let Member::Mine(pr) = &row.member else {
@@ -1843,7 +1877,9 @@ pub fn mine_state(row: &MemberRow) -> Option<MineState> {
         None if pr.is_draft => MineState::Draft,
         None => match pr.state.approval {
             Approval::Mergeable | Approval::Approved(_) => MineState::Approved,
+            _ if pr.state.needs_rereview() => MineState::NeedsRereview,
             Approval::ChangesRequested => MineState::ChangesRequested,
+            Approval::None if pr.state.commented() => MineState::Commented,
             Approval::None => MineState::Waiting,
         },
     })
@@ -1901,6 +1937,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         }
     }
 
@@ -2080,7 +2117,7 @@ mod tests {
 
     fn row(store: &Store, label: LabelId, number: u32) -> MemberRow {
         store
-            .label_members(label, ME)
+            .label_members(label, ME, &[])
             .unwrap()
             .into_iter()
             .find(|row| row.member.key() == &key(number))
@@ -2457,7 +2494,7 @@ mod tests {
         assert_eq!(pin_count(&store), cap as usize);
         // Over the cap is labelled and stored, just not polled.
         assert_eq!(
-            store.label_members(label, ME).unwrap().len(),
+            store.label_members(label, ME, &[]).unwrap().len(),
             cap as usize + 2
         );
         assert!(!label_pinned(&store, cap + 1));
@@ -3414,7 +3451,7 @@ mod tests {
         );
         assert!(label_pinned(&store, 2));
         let order: Vec<u32> = store
-            .label_members(label, ME)
+            .label_members(label, ME, &[])
             .unwrap()
             .iter()
             .map(|row| row.member.key().number)
@@ -3561,7 +3598,7 @@ mod tests {
         assert!(store.is_pinned(&key(1)).unwrap());
         assert_eq!(store.pinned_prs().unwrap(), [key(1)]);
         // Quiet since before the window, and listed anyway.
-        let listed = store.my_prs(ME, Some(WINDOW)).unwrap();
+        let listed = store.my_prs(ME, &[], Some(WINDOW)).unwrap();
         assert_eq!(
             listed.iter().map(|pr| pr.key.number).collect::<Vec<_>>(),
             [1]

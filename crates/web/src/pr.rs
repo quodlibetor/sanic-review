@@ -214,7 +214,7 @@ fn load(
         Some(state) => Some(state),
         None => {
             let mine = is_login(&pr.author, &app.me);
-            Some(store.pr_state(key, &app.me, mine)?)
+            Some(store.pr_state(key, &app.me, mine, &app.ignore_authors())?)
         }
     };
     let runs = store.review_runs(key)?;

@@ -202,6 +202,9 @@ pub struct Shared {
     pub manual_reviews: watch::Receiver<ManualReviews>,
     /// `tui.keys`, as the config last loaded, for the ignore editor.
     pub keys: watch::Receiver<Option<Keys>>,
+    /// `github.ignore_authors`, as the config last loaded: whose reviews and
+    /// comments on your PRs aren't feedback.
+    pub ignore_authors: watch::Receiver<Vec<String>>,
     /// The keys text fields take where the config doesn't say, guessed
     /// once as `serve` starts.
     pub guessed_keys: Keys,
@@ -688,7 +691,11 @@ impl Overview {
             owed,
             skipped,
             profiles,
-            mine: store.my_prs(&shared.me, since.as_deref())?,
+            mine: store.my_prs(
+                &shared.me,
+                &shared.ignore_authors.borrow().clone(),
+                since.as_deref(),
+            )?,
             activity: store.recent_activity(ACTIVITY_ROWS)?,
             counts: store.run_counts()?,
             refreshing: *shared.progress.borrow(),
@@ -2008,7 +2015,7 @@ fn render_popup(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>) {
 #[cfg(test)]
 mod tests {
     use ratatui::{Terminal, backend::TestBackend};
-    use sanic_core::state::{Approval, Checks};
+    use sanic_core::state::{Approval, Checks, Feedback};
     use sanic_core::{
         hold::{ClaudeFinding, ClaudeHold, Finding, HeadCheck},
         pr::PrKey,
@@ -2114,6 +2121,7 @@ mod tests {
                         approval: Approval::ChangesRequested,
                         unanswered: 1,
                         mine: true,
+                        feedback: Feedback::Commented,
                     },
                     ..my("org/api", 470, "Speed up search")
                 },
@@ -2123,6 +2131,7 @@ mod tests {
                         approval: Approval::Mergeable,
                         unanswered: 0,
                         mine: true,
+                        feedback: Feedback::None,
                     },
                     ..my("org/web", 80, "New settings page")
                 },
@@ -2437,6 +2446,7 @@ mod tests {
             me: "me".into(),
             manual_reviews: watch::channel(ManualReviews::default()).1,
             keys: watch::channel(None).1,
+            ignore_authors: watch::channel(Vec::new()).1,
             guessed_keys: Keys::Emacs,
             logs: LogLines::default(),
             due: watch::channel(DueTimes::new()).1,
@@ -2500,6 +2510,7 @@ mod tests {
                 merge_state: None,
                 checks: None,
                 in_progress: None,
+                last_push: None,
             };
             store.record(&snapshot, "me", "p", &[]).unwrap();
             store
@@ -2563,6 +2574,7 @@ mod tests {
                 merge_state: None,
                 checks: None,
                 in_progress: None,
+                last_push: None,
             };
             store.record(&snapshot, "me", "p", &[]).unwrap();
             store

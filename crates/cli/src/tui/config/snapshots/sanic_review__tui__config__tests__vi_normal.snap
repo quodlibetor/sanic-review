@@ -1,5 +1,6 @@
 ---
 source: crates/cli/src/tui/config/tests.rs
+assertion_line: 151
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────┐"
@@ -8,6 +9,8 @@ expression: draw(&editor).backend()
 "│ # api_url = "https://api.github.com"                               (default) │"
 "│ # where repo mirrors fetch from                                              │"
 "│ # git_url = "https://github.com"                                   (default) │"
+"│ # logins whose reviews and comments on your PRs aren't feedback              │"
+"│ # ignore_authors = []                                              (default) │"
 "│                                                                              │"
 "│ # Mine.                                                                      │"
 "│ [poll]                                                                       │"
@@ -18,8 +21,6 @@ expression: draw(&editor).backend()
 "│ # seconds a PR must go quiet before its review starts                        │"
 "│ quiet_secs = 0                                                               │"
 "│ # ignore PRs quiet for longer; 0 is no limit                                 │"
-"│ # updated_within_days = 14                                         (default) │"
-"│                                                                              │"
 "│ poll.quiet_secs ─────────────────────────────────────────────────────────────│"
 "│ Seconds a PR must go quiet before its review starts.                         │"
 "│ Type a whole number; a blank unsets it.                                      │"

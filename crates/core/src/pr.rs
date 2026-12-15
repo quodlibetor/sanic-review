@@ -204,6 +204,10 @@ pub struct PrSnapshot {
     pub updated_at: Option<String>,
     /// Your own review, pending on GitHub, if you have one.
     pub in_progress: Option<InProgressReview>,
+    /// When the head branch last changed, in UTC as [`crate::clock::rfc3339`]
+    /// writes it: its head commit's date, or a later force push. `None` if
+    /// GitHub didn't say.
+    pub last_push: Option<String>,
 }
 
 /// Your review of a PR that's pending on GitHub: begun there and not yet
@@ -593,6 +597,7 @@ mod tests {
             checks: None,
             updated_at: None,
             in_progress: None,
+            last_push: None,
         }
     }
 

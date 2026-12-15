@@ -1006,6 +1006,7 @@ fn snapshot((name, number): (&str, u32), author: &str, title: &str, hours: u32) 
         merge_state: None,
         checks: None,
         in_progress: None,
+        last_push: None,
         key,
     }
 }

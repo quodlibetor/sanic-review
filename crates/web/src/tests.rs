@@ -78,6 +78,8 @@ struct FakeServe {
     confirm_local_actions: Mutex<Option<watch::Sender<bool>>>,
     /// `dashboard.slack_emoji`, likewise.
     slack_emoji: Mutex<Option<watch::Sender<SlackEmoji>>>,
+    /// `ignore_authors`, likewise.
+    ignore_authors: Mutex<Option<watch::Sender<Vec<String>>>>,
     /// Each switch of it the dashboard asked for, in order.
     confirm_switched: Mutex<Vec<bool>>,
     /// Why the config file doesn't load, if it doesn't.
@@ -376,6 +378,7 @@ fn snapshot(number: u32, author: &str, title: &str) -> PrSnapshot {
         merge_state: None,
         checks: None,
         in_progress: None,
+        last_push: None,
     }
 }
 
@@ -481,6 +484,14 @@ impl FakeServe {
         *self.slack_emoji.lock().unwrap() = Some(sender);
         receiver
     }
+
+    /// `ignore_authors` as `serve` publishes it, with the sender kept for
+    /// [`Fixture::ignore_authors`].
+    fn watch_ignore_authors(&self) -> watch::Receiver<Vec<String>> {
+        let (sender, receiver) = watch::channel(Vec::new());
+        *self.ignore_authors.lock().unwrap() = Some(sender);
+        receiver
+    }
 }
 
 /// A store with [`fixture_prs`], a finished review of 7 and a failed one
@@ -567,6 +578,7 @@ async fn fixture(manual_reviews: bool) -> Fixture {
         manual_reviews: manual_rx,
         confirm_local_actions: confirm_rx,
         slack_emoji: serve.watch_slack_emoji(),
+        ignore_authors: serve.watch_ignore_authors(),
         data_dir: data.path().to_owned(),
         config_path: "/config/sanic review.toml".into(),
         store,
@@ -645,6 +657,14 @@ impl Fixture {
     fn slack_emoji(&self, emoji: SlackEmoji) {
         let sender = self.serve.slack_emoji.lock().unwrap();
         sender.as_ref().unwrap().send_replace(emoji);
+    }
+
+    /// What `serve` does on reloading a config with `ignore_authors` set to
+    /// `logins`.
+    fn ignore_authors(&self, logins: &[&str]) {
+        let sender = self.serve.ignore_authors.lock().unwrap();
+        let logins = logins.iter().map(|&l| l.to_owned()).collect();
+        sender.as_ref().unwrap().send_replace(logins);
     }
 
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -11635,6 +11655,107 @@ async fn status_tag_says_where_your_prs_stand() {
     ] {
         assert_eq!(tag(title), expected, "{title}");
     }
+}
+
+#[tokio::test]
+async fn status_tag_says_whose_turn_feedback_on_your_prs_says_it_is() {
+    let f = fixture(false).await;
+    // Someone else's review at `at` on a PR of yours last pushed at 10:00.
+    let fed = |number, title, decision: Option<&str>, by: &str, state, at: &str| PrSnapshot {
+        review_decision: decision.map(Into::into),
+        reviews: vec![Review {
+            id: format!("review-{number}"),
+            author: by.into(),
+            state,
+            body: "Gotta go faster.".into(),
+            submitted_at: at.into(),
+            commit: None,
+            by_bot: false,
+        }],
+        last_push: Some("2026-01-01T10:00:00Z".into()),
+        ..snapshot(number, "me", title)
+    };
+    {
+        let mut store = f.store();
+        for snap in [
+            fed(
+                31,
+                "Mine, commented",
+                None,
+                "tails",
+                ReviewState::Commented,
+                "2026-01-01T11:00:00Z",
+            ),
+            fed(
+                32,
+                "Mine, pushed since",
+                None,
+                "tails",
+                ReviewState::Commented,
+                "2026-01-01T09:00:00Z",
+            ),
+            fed(
+                33,
+                "Mine, changes, pushed since",
+                Some("CHANGES_REQUESTED"),
+                "tails",
+                ReviewState::ChangesRequested,
+                "2026-01-01T09:00:00Z",
+            ),
+            fed(
+                34,
+                "Mine, by a robot",
+                None,
+                "deploy-robot",
+                ReviewState::Commented,
+                "2026-01-01T11:00:00Z",
+            ),
+        ] {
+            store.record(&snap, "me", "default", &[]).unwrap();
+        }
+    }
+    let index = f.get("/").await.body;
+    for (title, lead, group) in [
+        (
+            "Mine, commented",
+            owned("t-answer s-ring", "Commented"),
+            "NEEDS YOU",
+        ),
+        (
+            "Mine, pushed since",
+            owned("t-quiet s-ring", "Needs re-review"),
+            "WAITING ON REVIEWERS",
+        ),
+        (
+            "Mine, changes, pushed since",
+            owned("t-quiet s-ring", "Needs re-review"),
+            "WAITING ON REVIEWERS",
+        ),
+        (
+            "Mine, by a robot",
+            owned("t-answer s-ring", "Commented"),
+            "NEEDS YOU",
+        ),
+    ] {
+        assert_eq!(lead_of(&index, title), lead, "{title}");
+        assert_eq!(group_of(&index, title), group, "{title}");
+    }
+    // The change request still stands, so the row says so under the lead.
+    let row = lead_row(&index, "Mine, changes, pushed since");
+    assert!(row.contains(">changes requested</span>"), "{row}");
+    assert!(!lead_row(&index, "Mine, pushed since").contains("changes requested"));
+
+    // An author `ignore_authors` names gives no feedback, from the reload on.
+    f.ignore_authors(&["Deploy-Robot"]);
+    let index = f.get("/").await.body;
+    assert_eq!(
+        lead_of(&index, "Mine, by a robot"),
+        owned("t-quiet s-ring", "Waiting")
+    );
+    assert_eq!(
+        lead_of(&index, "Mine, commented"),
+        owned("t-answer s-ring", "Commented")
+    );
 }
 
 #[tokio::test]

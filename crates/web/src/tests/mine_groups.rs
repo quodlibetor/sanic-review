@@ -103,6 +103,84 @@ async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() 
 }
 
 #[tokio::test]
+async fn a_group_of_your_prs_counts_feedback_by_whose_turn_it_is() {
+    let f = fixture(false).await;
+    let name = sanic_core::label::LabelName::parse("ring race").unwrap();
+    let label = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
+        .unwrap()
+        .0;
+    // Someone else's review at `at` on a PR of yours last pushed at 10:00.
+    let fed = |number, title, decision: Option<&str>, state, at: &str| PrSnapshot {
+        review_decision: decision.map(Into::into),
+        reviews: vec![Review {
+            id: format!("review-{number}"),
+            author: "knuckles".into(),
+            state,
+            body: "Not so fast.".into(),
+            submitted_at: at.into(),
+            commit: None,
+            by_bot: false,
+        }],
+        last_push: Some("2026-01-01T10:00:00Z".into()),
+        ..yours(number, title)
+    };
+    for snap in [
+        fed(
+            1,
+            "Feedback to answer",
+            None,
+            ReviewState::Commented,
+            "2026-01-01T11:00:00Z",
+        ),
+        fed(
+            2,
+            "Pushed since a comment",
+            None,
+            ReviewState::Commented,
+            "2026-01-01T09:00:00Z",
+        ),
+        fed(
+            3,
+            "Pushed since a change request",
+            Some("CHANGES_REQUESTED"),
+            ReviewState::ChangesRequested,
+            "2026-01-01T09:00:00Z",
+        ),
+        yours(4, "Nobody's looked"),
+    ] {
+        f.store()
+            .record_labelled(&snap, None, "me", "default", &[], Some(label))
+            .unwrap();
+    }
+
+    let body = f.get(&format!("/labels/{label}")).await.body;
+    for words in [
+        "<b>1</b> waiting for review",
+        "<b>2</b> needs re-review",
+        "<b>1</b> commented",
+        "0 of 4 open PRs approved",
+    ] {
+        assert!(body.contains(words), "{words}: {body}");
+    }
+    assert!(!body.contains("</b> changes requested</td>"), "{body}");
+    let panel = slack_panel(&body);
+    assert!(
+        panel.contains(">ring race: 1 waiting, 2 needs re-review, 1 commented\n"),
+        "{panel}"
+    );
+    for line in [
+        ":speech_balloon: Feedback to answer",
+        ":large_blue_circle: Pushed since a comment",
+        ":large_blue_circle: Pushed since a change request",
+        ":hourglass_flowing_sand: Nobody's looked",
+    ] {
+        assert!(panel.contains(line), "{line}: {panel}");
+    }
+}
+
+#[tokio::test]
 async fn clear_merged_and_closed_takes_them_out_and_undo_puts_them_back() {
     let f = fixture(false).await;
     let label = f.mine_group();
@@ -170,7 +248,7 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
     assert!(!row.contains(r#"class="lb-kind""#), "{row}");
     assert!(row.contains(" data-mine "), "{row}");
     assert!(
-        row.contains(r#"aria-label="1 waiting for review, 1 changes requested, 1 approved, 1 draft, 2 merged or closed""#),
+        row.contains(r#"aria-label="1 waiting for review, 0 needs re-review, 0 commented, 1 changes requested, 1 approved, 1 draft, 2 merged or closed""#),
         "{row}"
     );
     // X clears; there's no Review all left.

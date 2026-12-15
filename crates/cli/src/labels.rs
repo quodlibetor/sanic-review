@@ -150,6 +150,7 @@ fn kind_words(kind: LabelKind) -> &'static str {
 /// Each group and its PRs, as last polled.
 fn list(store: &Store, closed: bool) -> Result<String> {
     let me = store.viewer()?.unwrap_or_default();
+    let ignore = store.ignore_authors()?;
     let labels = store.labels(closed)?;
     let mut out = String::new();
     if labels.is_empty() {
@@ -168,7 +169,7 @@ fn list(store: &Store, closed: bool) -> Result<String> {
             kind_words(label.kind),
             label.members
         );
-        for row in store.label_members(label.id, &me)? {
+        for row in store.label_members(label.id, &me, &ignore)? {
             let key = row.member.key();
             let state = match (mine_state(&row), row.closed_as) {
                 (Some(state), _) => state.words(),
@@ -422,6 +423,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         }
     }
 
@@ -500,6 +502,42 @@ mod tests {
             "spin dash  (your PRs, 2 PRs)\n  \
              https://github.com/sanic/zone/pull/1  waiting for review  Spin dash 1\n  \
              https://github.com/sanic/zone/pull/3  waiting for review  Spin dash 3\n"
+        );
+    }
+
+    #[test]
+    fn list_words_feedback_without_what_serve_recorded_ignore_authors_names() {
+        let mut store = store();
+        let reviewed = |number, by: &str| PrSnapshot {
+            reviews: vec![sanic_core::pr::Review {
+                id: format!("review-{number}"),
+                author: by.into(),
+                state: sanic_core::pr::ReviewState::Commented,
+                body: "Faster.".into(),
+                submitted_at: "2026-01-01T11:00:00Z".into(),
+                commit: None,
+                by_bot: false,
+            }],
+            last_push: Some("2026-01-01T10:00:00Z".into()),
+            ..snap(number, ME)
+        };
+        for snap in [reviewed(1, "tails"), reviewed(2, "deploy-robot")] {
+            store.record(&snap, ME, "default", &[]).unwrap();
+            cmd(&mut store, &add_cmd(&snap.url, "spin dash")).unwrap();
+        }
+        let listed =
+            |store: &mut Store| cmd(store, &LabelsCommand::List { closed: false }).unwrap();
+        let both = listed(&mut store);
+        assert_eq!(both.matches("  commented  ").count(), 2, "{both}");
+
+        store
+            .set_ignore_authors(&["deploy-robot".to_owned()])
+            .unwrap();
+        assert_eq!(
+            listed(&mut store),
+            "spin dash  (your PRs, 2 PRs)\n  \
+             https://github.com/sanic/zone/pull/1  commented  Spin dash 1\n  \
+             https://github.com/sanic/zone/pull/2  waiting for review  Spin dash 2\n"
         );
     }
 

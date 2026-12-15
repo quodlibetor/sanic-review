@@ -393,6 +393,8 @@ Each profile lists the targets it applies to in `repos`. An entry is one of:
 # Token comes from `gh auth token` unless GITHUB_TOKEN is set.
 # api_url = "https://api.github.com"   # override for tests or a proxy
 # git_url = "https://github.com"       # where repo mirrors fetch from
+# ignore_authors = ["deploy-robot"]    # their reviews and comments on your PRs
+#                                      # aren't feedback; see PR state
 
 [poll]
 # reconcile_secs = ...                 # GraphQL reconcile interval
@@ -437,7 +439,9 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # merged = ":merged:"                  # a custom emoji a workspace may not have
 # closed = ":no_entry_sign:"
 # A group of your own PRs uses approved, merged and closed above, and:
-# waiting = ":hourglass_flowing_sand:"  # open, no approval or change request standing
+# waiting = ":hourglass_flowing_sand:"  # open, no approval, change request or feedback standing
+# commented_on = ":speech_balloon:"     # feedback you haven't pushed since
+# needs_rereview = ":large_blue_circle:"  # pushed since the latest feedback
 # changes_requested = ":warning:"
 # draft = ":construction:"
 
@@ -517,6 +521,12 @@ polls:
   `is:open is:pr review-requested:@me` and `is:open is:pr involves:@me`. For
   each hit it fetches head SHA, review threads and comments. This catches
   whatever notifications miss, for example ones read in the browser.
+  A snapshot also records when the head branch last changed: the later of
+  the head commit's `committedDate` and the newest force push
+  (`HeadRefForcePushedEvent`), since a force push can put an older commit
+  at the head. A git timestamp carries its committer's zone, so it's
+  stored in UTC, to compare with GitHub's own times. A PR's brief doesn't
+  fetch it.
 
 Both loops write normalized rows. Triggers are computed by diffing GitHub state
 against stored state, never from notification payloads.
@@ -1485,7 +1495,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next full snapshot), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next full snapshot), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
 | `comments` | GitHub comment id, thread, author, body, link, created_at |
@@ -1501,7 +1511,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `group_requests` | PRs `sanic-review labels add` asked the running `serve` to add to a group by name: when `serve` took each, and its answer (whether the PR joined, in words), which the command reads and deletes |
 | `views` | last time you looked at each PR in the dashboard. Drives "unseen" |
 | `reactions` | everyone's latest reaction to each comment, as last polled |
-| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, each list's hidden count, and your login as `serve` resolved it, for the commands that write the store without asking GitHub |
+| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, each list's hidden count, and your login as `serve` resolved it, for the commands that write the store without asking GitHub, and `github.ignore_authors` as `serve` last loaded it, for `sanic-review labels list` |
 
 A run's summary is stored as a `summary` draft, so it can be edited like any
 other draft. When `serve` exits (Ctrl-C, or quitting the TUI), running
@@ -1668,12 +1678,12 @@ fonttools (run through `uv`, which only this task needs) to
     other Needs-you signal. It reads only stored state, so it survives
     restarts; a PR stored before asked-at existed shows it from its next
     refresh, which `serve`'s first reconcile makes;
-  - your PRs: **Needs you** (comments to answer, changes requested,
-    drafts to decide on or post, or an approval held up by failing CI or
-    conflicts), **Ready** (mergeable, or approved and waiting only on CI
-    or its base), **Waiting on reviewers** (not approved, or approved but
-    blocked by something else GitHub requires), and, when shown,
-    **Archived**.
+  - your PRs: **Needs you** (comments to answer, changes requested or
+    feedback you haven't pushed since, drafts to decide on or post, or an
+    approval held up by failing CI or conflicts), **Ready** (mergeable, or
+    approved and waiting only on CI or its base), **Waiting on reviewers**
+    (not approved, needing re-review, or approved but blocked by something
+    else GitHub requires), and, when shown, **Archived**.
 
   Within a group, PRs with a review you haven't looked at come first, marked
   with a dot. Each row has three cells, and says each fact once:
@@ -1713,10 +1723,19 @@ fonttools (run through `uv`, which only this task needs) to
       `Running`; `No update`; `Reviewed`; `Cancelled`; `Superseded`; any
       other run status, capitalised.
 
-    On your PRs: `Archived`; `N to answer`; `Changes requested`; `N
-    drafts`; `N to post`; `Conflicts`; `CI failing`; `Mergeable`;
-    `Approved` (CI pending, behind its base, blocked, or waiting to
-    merge); `Draft PR`; `Waiting` (on reviewers). These words are the
+    On your PRs: `Archived`; `N to answer`; `Changes requested` (not
+    pushed since); `N drafts`; `N to post`; `Conflicts`; `Commented`
+    (feedback you haven't pushed since, with no decision standing; the
+    answer tone, a ring); `Needs re-review` (pushed since the latest
+    feedback, changes requested or not; quiet, a ring, under Waiting on
+    reviewers, with `changes requested` in the PR's dim line when one
+    stands); `CI failing`; `Mergeable`; `Approved` (CI pending, behind its
+    base, blocked, or waiting to merge); `Draft PR`; `Waiting` (on
+    reviewers). Both outrank `CI failing`: some repos have jobs that
+    always fail, and failing CI shows under the status cell anyway.
+    Commented and Needs re-review are never on an approved PR (see PR
+    state under Terminal UI), so today the approved leads around them
+    never compete with them. These words are the
     dashboard's own; the TUI keeps its
     status words. The cells under the lead leave out what it already says
     (a `3 drafts` lead means no `3 drafts` under reviewed by), by what
@@ -1753,6 +1772,7 @@ fonttools (run through `uv`, which only this task needs) to
     approval.
   - **The PR**: the title, and under it a dim line with the PR as
     `owner/name#N ↗`, linking to GitHub, its author, its approval, on
+    your PRs `commented` or `needs re-review` when the lead doesn't say it, on
     reviews you owe its CI and what holds up an approval (`conflicts`,
     `behind`, `blocked`, `ci failing`, `ci pending`), and `draft PR`.
 
@@ -3267,16 +3287,22 @@ fonttools (run through `uv`, which only this task needs) to
     here with an Undo, which puts back what that clear took out, each at
     its place (`Store::restore_members`); the dashboard remembers each
     group's last clear until its Undo or a restart, as it does Remove from
-    group's. The counts are waiting for review, changes requested,
-    approved, draft, and merged or closed (`sanic_store::mine_state`:
-    GitHub's review decision, with a draft and a settled PR their own
-    states), then "X of Y open PRs approved". The rows' cells are those
+    group's. The counts are waiting for review, needs re-review,
+    commented, changes requested, approved, draft, and merged or closed
+    (`sanic_store::mine_state`: GitHub's review decision, with a draft and
+    a settled PR their own states; a push since the latest feedback makes
+    an unapproved PR need re-review, changes requested or not, and
+    feedback you haven't pushed since with no decision makes it
+    commented; see PR state under Terminal UI), then "X of Y open PRs
+    approved". The rows' cells are those
     of the index's Your PRs, with no chips yet; "not polled" names the cap
     of groups of your PRs. Copy for Slack lists every member, by the same
-    states: the heading counts "2 waiting, 1 changes requested, 1
-    approved, 1 draft", and each line's emoji is
-    `dashboard.slack_emoji`'s `waiting`, `changes_requested`, `approved`,
-    `draft`, `merged` or `closed`. The help's actions have `X` for `R`.
+    states: the heading counts "2 waiting, 1 needs re-review, 1
+    commented, 1 changes requested, 1 approved, 1 draft", and each line's
+    emoji is `dashboard.slack_emoji`'s `waiting`, `needs_rereview`,
+    `commented_on`, `changes_requested`, `approved`, `draft`, `merged` or
+    `closed`. Your own PR's commented is `commented_on`, apart from
+    `commented`, your stance on someone else's. The help's actions have `X` for `R`.
 - **Keys.** The TUI's, where they make sense in a browser: `?` help, `Tab`
   and Shift-Tab switch tab, `j`/`k` or the arrows move, `g`/`G` jump, `r`
   opens the review-now confirm, `x` archives or unarchives, `X` shows
@@ -3436,6 +3462,17 @@ fonttools (run through `uv`, which only this task needs) to
   - `approved`, when approved but not mergeable yet, with `ci failing` or
     `ci pending` when that's why;
   - `changes requested`;
+  - on your own PR that isn't approved, whose turn others' feedback says
+    it is. Feedback is a submitted review that wasn't dismissed and isn't
+    an approval (one that doesn't settle the PR, as the first of two
+    required, asks nothing of you), or a comment in the PR's conversation, by someone who isn't a bot, the
+    PR's author, you (who may have taken the PR over) or in
+    `github.ignore_authors`. `commented` is feedback newer than the head branch's
+    last change (see GitHub ingestion), with no approval or change
+    request standing; `needs re-review` is a change since the latest
+    feedback, shown with `changes requested` when one stands. Neither
+    shows while the branch's last change isn't known, as for a PR stored
+    before it was recorded, until its next refresh;
   - `N unanswered`: threads, the conversation counting as one, that aren't
     resolved and have someone's comment newer than your latest answer.
     Your own comment answers, and so does your emoji reaction to any comment
@@ -3446,9 +3483,10 @@ fonttools (run through `uv`, which only this task needs) to
 
   e.g. `approved · 2 unanswered`, or `—` when there's nothing to say.
   Unanswered comments are highlighted: you need to act. So are changes
-  requested on your own PRs; on a review you owe, the author has the
-  changes to make, even ones you asked for, so it isn't. Narrow columns
-  shorten it (`approved · 2 new`, `2 new`).
+  requested on your own PRs, until you've pushed since, and `commented`;
+  on a review you owe, the author has the changes to make, even ones you
+  asked for, so it isn't. Narrow columns shorten it (`approved · 2 new`,
+  `2 new`, `changes · re-review`).
   `sanic_core::state::PrState` works it out and words it (`status()` in
   full, `fitted(width)` to fit), for the TUI and the dashboard; the store's
   `pr_state` fills it in for each listed PR.

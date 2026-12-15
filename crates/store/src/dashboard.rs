@@ -895,6 +895,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         }
     }
 

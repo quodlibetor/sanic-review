@@ -2,6 +2,7 @@
 
 use color_eyre::eyre::{WrapErr, eyre};
 use sanic_core::{
+    clock::{parse_rfc3339, rfc3339},
     pr::{
         CONVERSATION_THREAD, Comment, InProgressComment, InProgressReview, Placement, PrKey,
         PrSnapshot, Reaction, RequestEvent, RequestedReviewer, Review, ReviewState, TeamRef,
@@ -32,7 +33,12 @@ query($owner: String!, $name: String!, $number: Int!) {
       headRefName baseRefName
       stackEntry { position stack { number entries(first: 20) { totalCount nodes { position pullRequest { number } } } } }
       reviewDecision mergeStateStatus
-      commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { totalCount nodes { commit { committedDate statusCheckRollup { state } } } }
+      # A force push can put an older commit at the head, so the last push
+      # is the later of the head's date and this.
+      forcePushes: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+        nodes { ... on HeadRefForcePushedEvent { createdAt } }
+      }
       author { login }
       reviewRequests(first: 100) {
         nodes {
@@ -1017,6 +1023,9 @@ struct RawPr {
     merge_state_status: Option<String>,
     #[serde(default)]
     commits: Option<RawCommits>,
+    // Not in a brief.
+    #[serde(default)]
+    force_pushes: Option<Connection<RawForcePush>>,
     author: Option<Login>,
     review_requests: Connection<RawReviewRequest>,
     // Always asked for; hand-written mocks may omit it.
@@ -1222,7 +1231,17 @@ struct RawCommitNode {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawHeadCommit {
+    /// A git timestamp, in the committer's own time zone. Always asked
+    /// for; hand-written mocks may omit it.
+    #[serde(default)]
+    committed_date: Option<String>,
     status_check_rollup: Option<RawRollup>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawForcePush {
+    created_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1342,7 +1361,28 @@ fn request_events(raw: Option<Connection<RawRequestEvent>>, key: &PrKey) -> Vec<
 }
 
 impl RawPr {
+    /// When the head branch last changed, in UTC: its head commit's date,
+    /// or a later force push. A time that doesn't parse is left out.
+    fn last_push(&self) -> Option<String> {
+        let committed = self
+            .commits
+            .iter()
+            .flat_map(|c| &c.nodes)
+            .filter_map(|n| n.commit.committed_date.as_deref());
+        let forced = self
+            .force_pushes
+            .iter()
+            .flat_map(|c| &c.nodes)
+            .filter_map(|p| p.created_at.as_deref());
+        committed
+            .chain(forced)
+            .filter_map(parse_rfc3339)
+            .max()
+            .map(rfc3339)
+    }
+
     fn into_snapshot(self, key: PrKey, me: &str, files: Option<Vec<String>>) -> PrSnapshot {
+        let last_push = self.last_push();
         let requested_teams = team_requests(&self.review_requests);
         let review_requested = self.review_requests.nodes.iter().any(|r| {
             r.requested_reviewer
@@ -1410,6 +1450,7 @@ impl RawPr {
             });
         }
         PrSnapshot {
+            last_push,
             stack: self.stack_entry.and_then(RawStackEntry::into_stack),
             title: self.title,
             body: self.body,
@@ -1550,6 +1591,54 @@ mod tests {
         );
         let nodes_only = pr(json!({ "commits": { "nodes": [] } }));
         assert_eq!(nodes_only.commits, None);
+    }
+
+    #[test]
+    fn the_last_push_is_the_later_of_the_head_commit_and_a_force_push_in_utc() {
+        let pr = |extra: serde_json::Value| {
+            let mut raw = json!({
+                "title": "t", "url": "u", "isDraft": false,
+                "headRefOid": "h", "baseRefOid": "b",
+                "reviewRequests": { "nodes": [] },
+                "reviews": { "nodes": [] },
+            });
+            raw.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let raw: RawPr = serde_json::from_value(raw).unwrap();
+            let key = PrKey {
+                repo: RepoName::parse("o/r").unwrap(),
+                number: 7,
+            };
+            raw.into_snapshot(key, "me", None).last_push
+        };
+        let commit = |at: &str| json!({ "nodes": [{ "commit": { "committedDate": at } }] });
+        let forced = |at: &str| json!({ "nodes": [{}, { "createdAt": at }] });
+
+        // A committer's own zone, five hours west: 12:30 in UTC.
+        assert_eq!(
+            pr(json!({ "commits": commit("2026-01-01T07:30:00-05:00") })).as_deref(),
+            Some("2026-01-01T12:30:00Z")
+        );
+        // A force push of an older commit is the later change.
+        assert_eq!(
+            pr(json!({
+                "commits": commit("2026-01-01T10:00:00Z"),
+                "forcePushes": forced("2026-01-02T09:00:00Z"),
+            }))
+            .as_deref(),
+            Some("2026-01-02T09:00:00Z")
+        );
+        assert_eq!(
+            pr(json!({
+                "commits": commit("2026-01-03T10:00:00Z"),
+                "forcePushes": forced("2026-01-02T09:00:00Z"),
+            }))
+            .as_deref(),
+            Some("2026-01-03T10:00:00Z")
+        );
+        assert_eq!(pr(json!({})), None);
+        assert_eq!(pr(json!({ "commits": commit("yesterday") })), None);
     }
 
     #[test]

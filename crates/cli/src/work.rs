@@ -1220,6 +1220,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         };
         store.record(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -1447,6 +1448,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         };
         snapshot.head_sha = first.clone();
         store.record(&snapshot, "me", "p", &[]).unwrap();
@@ -1568,6 +1570,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         };
         store.record(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -1753,6 +1756,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         };
         store.record(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -2042,6 +2046,7 @@ mod tests {
         };
         let mut store = Store::open_in_memory().unwrap();
         let snapshot = sanic_core::pr::PrSnapshot {
+            last_push: None,
             stack: None,
             key: key.clone(),
             title: "t".into(),

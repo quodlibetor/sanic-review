@@ -1,10 +1,15 @@
 //! Where a PR stands, for the TUI and the dashboard: mergeable, approved,
 //! changes requested, and how many threads wait on your answer. They
-//! combine: approved with unanswered comments still needs you.
+//! combine: approved with unanswered comments still needs you. On your own
+//! PR with no approval standing, it's also whose turn others' feedback
+//! says it is: commented, or needs re-review once you've pushed since.
 
 use std::fmt;
 
-use crate::pr::{Comment, Thread, is_login};
+use crate::{
+    clock::parse_rfc3339,
+    pr::{CONVERSATION_THREAD, Comment, Thread, is_login},
+};
 
 /// What a PR's state is worked out from, as last polled.
 #[derive(Debug, Clone, Copy)]
@@ -25,6 +30,14 @@ pub struct StateFacts<'a> {
     /// Your own PR: every thread can need your answer. On someone else's,
     /// only threads you've commented in can.
     pub mine: bool,
+    /// The PR's author, whose own reviews and comments aren't feedback.
+    pub author: &'a str,
+    /// When its head branch last changed, as
+    /// [`crate::pr::PrSnapshot::last_push`] says; `None` if not known.
+    pub last_push: Option<&'a str>,
+    /// Logins whose reviews and comments aren't feedback either: the
+    /// config's `github.ignore_authors`.
+    pub ignore: &'a [String],
 }
 
 /// One submitted review, for [`StateFacts::reviews`].
@@ -33,6 +46,26 @@ pub struct ReviewFact<'a> {
     pub author: &'a str,
     /// GitHub's name for its state, e.g. `APPROVED`.
     pub state: &'a str,
+    /// When, as GitHub writes timestamps; empty if it didn't say.
+    pub submitted_at: &'a str,
+}
+
+/// On your own PR with no approval standing, whose turn others' feedback
+/// says it is. Feedback is a submitted review that wasn't dismissed and
+/// isn't an approval, or a comment in the PR's conversation, by someone who
+/// isn't a bot, the PR's author, you, or in [`StateFacts::ignore`]. An
+/// approval that doesn't settle the PR, as the first of two required, asks
+/// nothing of you.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Feedback {
+    /// No feedback, or not your PR, or approved, or when you last pushed
+    /// isn't known.
+    #[default]
+    None,
+    /// Someone's feedback is newer than your last push: yours to answer.
+    Commented,
+    /// You've pushed since the latest feedback: the reviewers' turn.
+    Rereview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -122,6 +155,9 @@ pub struct PrState {
     pub unanswered: u32,
     /// Your own PR, where changes requested are yours to make.
     pub mine: bool,
+    /// Whose turn others' feedback says it is, on your own PR that isn't
+    /// approved.
+    pub feedback: Feedback,
 }
 
 /// How much a state asks of you, for colour.
@@ -130,18 +166,24 @@ pub enum Urgency {
     Quiet,
     /// Good news: approved or mergeable.
     Good,
-    /// You need to act: unanswered comments, or changes requested on your
-    /// own PR.
+    /// You need to act: unanswered comments, or on your own PR, changes
+    /// requested or feedback you haven't pushed since.
     Act,
 }
 
 impl PrState {
     #[must_use]
     pub fn new(facts: &StateFacts<'_>) -> Self {
+        let approval = approval(facts);
+        let feedback = match approval {
+            Approval::None | Approval::ChangesRequested if facts.mine => feedback(facts),
+            _ => Feedback::None,
+        };
         Self {
-            approval: approval(facts),
+            approval,
             unanswered: unanswered(facts),
             mine: facts.mine,
+            feedback,
         }
     }
 
@@ -150,17 +192,35 @@ impl PrState {
         match self.approval {
             _ if self.unanswered > 0 => Urgency::Act,
             // On a review you owe, the author has the changes to make,
-            // whoever asked for them.
-            Approval::ChangesRequested if self.mine => Urgency::Act,
+            // whoever asked for them. Once you've pushed since, it's the
+            // reviewers' turn.
+            Approval::ChangesRequested if self.mine && self.feedback != Feedback::Rereview => {
+                Urgency::Act
+            }
+            Approval::None if self.feedback == Feedback::Commented => Urgency::Act,
             Approval::Mergeable | Approval::Approved(_) => Urgency::Good,
             Approval::ChangesRequested | Approval::None => Urgency::Quiet,
         }
     }
 
+    /// Your own PR waits on its reviewers to look again: you've pushed
+    /// since their latest feedback, changes requested or not.
+    #[must_use]
+    pub fn needs_rereview(&self) -> bool {
+        self.feedback == Feedback::Rereview
+    }
+
+    /// Your own PR has feedback you haven't pushed since, and no approval
+    /// or change request standing.
+    #[must_use]
+    pub fn commented(&self) -> bool {
+        self.approval == Approval::None && self.feedback == Feedback::Commented
+    }
+
     /// Nothing to say, on anyone's PR: shown as `—`.
     #[must_use]
     pub fn is_blank(&self) -> bool {
-        self.approval == Approval::None && self.unanswered == 0
+        self.approval == Approval::None && self.unanswered == 0 && self.feedback == Feedback::None
     }
 
     /// In full, e.g. `approved · ci failing · 2 unanswered`, or `—` when
@@ -195,6 +255,12 @@ impl PrState {
             Approval::ChangesRequested => words.push("changes".into()),
             Approval::None => {}
         }
+        if self.commented() {
+            words.push("commented".into());
+        }
+        if self.needs_rereview() {
+            words.push("re-review".into());
+        }
         if self.unanswered > 0 {
             words.push(format!("{} new", self.unanswered));
         }
@@ -220,6 +286,12 @@ impl fmt::Display for PrState {
             }
             Approval::ChangesRequested => parts.push("changes requested".into()),
             Approval::None => {}
+        }
+        if self.commented() {
+            parts.push("commented".into());
+        }
+        if self.needs_rereview() {
+            parts.push("needs re-review".into());
         }
         if self.unanswered > 0 {
             parts.push(format!("{} unanswered", self.unanswered));
@@ -279,6 +351,40 @@ fn decision_from<'a>(reviews: &[ReviewFact<'a>]) -> Option<&'static str> {
         Some("APPROVED")
     } else {
         None
+    }
+}
+
+/// Whose turn others' feedback says it is: see [`Feedback`]. Its latest
+/// is compared with the last push, as UTC times; one that doesn't parse
+/// is left out.
+fn feedback(facts: &StateFacts<'_>) -> Feedback {
+    let Some(pushed) = facts.last_push.and_then(parse_rfc3339) else {
+        return Feedback::None;
+    };
+    let giver = |login: &str| {
+        !is_login(login, facts.author)
+            && !is_login(login, facts.me)
+            && !facts.ignore.iter().any(|ignored| is_login(ignored, login))
+    };
+    // A dismissed review was taken back, often by a push that made an
+    // approval stale; a pending one isn't submitted; an approval asks
+    // nothing of you.
+    let reviews = facts
+        .reviews
+        .iter()
+        .filter(|r| !matches!(r.state, "DISMISSED" | "PENDING" | "APPROVED") && giver(r.author))
+        .map(|r| r.submitted_at);
+    let comments = facts
+        .threads
+        .iter()
+        .filter(|t| t.id == CONVERSATION_THREAD)
+        .flat_map(|t| &t.comments)
+        .filter(|c| !c.by_bot && giver(&c.author))
+        .map(|c| c.created_at.as_str());
+    match reviews.chain(comments).filter_map(parse_rfc3339).max() {
+        None => Feedback::None,
+        Some(latest) if pushed > latest => Feedback::Rereview,
+        Some(_) => Feedback::Commented,
     }
 }
 
@@ -452,6 +558,9 @@ mod tests {
             reviews: &[],
             me: "me",
             mine: true,
+            author: "author",
+            last_push: None,
+            ignore: &[],
         })
     }
 
@@ -464,6 +573,9 @@ mod tests {
             reviews: &[],
             me: "Me",
             mine,
+            author: "author",
+            last_push: None,
+            ignore: &[],
         })
         .unanswered
     }
@@ -475,7 +587,11 @@ mod tests {
     ) -> String {
         let reviews: Vec<ReviewFact<'_>> = reviews
             .iter()
-            .map(|&(author, state)| ReviewFact { author, state })
+            .map(|&(author, state)| ReviewFact {
+                author,
+                state,
+                submitted_at: "",
+            })
             .collect();
         PrState::new(&StateFacts {
             review_decision: decision,
@@ -485,6 +601,9 @@ mod tests {
             reviews: &reviews,
             me: "me",
             mine: true,
+            author: "author",
+            last_push: None,
+            ignore: &[],
         })
         .status()
     }
@@ -630,6 +749,7 @@ mod tests {
             approval: Approval::Approved(Checks::Failing),
             unanswered: 2,
             mine: false,
+            feedback: Feedback::None,
         };
         assert_eq!(both.status(), "approved · ci failing · 2 unanswered");
         assert_eq!(both.urgency(), Urgency::Act);
@@ -640,6 +760,7 @@ mod tests {
             approval: Approval::ChangesRequested,
             unanswered: 1,
             mine: false,
+            feedback: Feedback::None,
         };
         assert_eq!(changes.status(), "changes requested · 1 unanswered");
         assert_eq!(changes.fitted(15), "changes · 1 new");
@@ -647,6 +768,7 @@ mod tests {
             approval: Approval::None,
             unanswered: 0,
             mine: false,
+            feedback: Feedback::None,
         };
         assert_eq!(quiet.fitted(10), "—");
         assert!(quiet.is_blank());
@@ -663,6 +785,7 @@ mod tests {
                 approval: Approval::Mergeable,
                 unanswered: 0,
                 mine: false,
+                feedback: Feedback::None,
             }
             .urgency(),
             Urgency::Good
@@ -792,6 +915,7 @@ mod tests {
             approval: Approval::ChangesRequested,
             unanswered,
             mine,
+            feedback: Feedback::None,
         };
         assert_eq!(changes(true, 0).urgency(), Urgency::Act);
         assert_eq!(changes(false, 0).urgency(), Urgency::Quiet);
@@ -802,6 +926,7 @@ mod tests {
             let reviews = [ReviewFact {
                 author: "me",
                 state: "CHANGES_REQUESTED",
+                submitted_at: "",
             }];
             let owed = PrState::new(&StateFacts {
                 review_decision: decision,
@@ -811,9 +936,197 @@ mod tests {
                 reviews: &reviews,
                 me: "me",
                 mine: false,
+                author: "author",
+                last_push: None,
+                ignore: &[],
             });
             assert_eq!(owed.status(), "changes requested");
             assert_eq!(owed.urgency(), Urgency::Quiet, "{decision:?}");
         }
+    }
+
+    /// Your PR's state as `facts` give it, with the conversation's
+    /// `comments` as `(author, at)`, a bot's when its login ends `[bot]`.
+    struct Fed<'a> {
+        decision: Option<&'a str>,
+        author: &'a str,
+        reviews: Vec<(&'a str, &'a str, &'a str)>,
+        comments: Vec<(&'a str, &'a str)>,
+        last_push: Option<&'a str>,
+        ignore: Vec<String>,
+        mine: bool,
+    }
+
+    impl<'a> Fed<'a> {
+        fn new(decision: Option<&'a str>) -> Self {
+            Self {
+                decision,
+                author: "me",
+                reviews: vec![],
+                comments: vec![],
+                last_push: Some("2026-01-01T10:00:00Z"),
+                ignore: vec![],
+                mine: true,
+            }
+        }
+
+        fn review(mut self, author: &'a str, state: &'a str, at: &'a str) -> Self {
+            self.reviews.push((author, state, at));
+            self
+        }
+
+        fn comment(mut self, author: &'a str, at: &'a str) -> Self {
+            self.comments.push((author, at));
+            self
+        }
+
+        fn state(&self) -> PrState {
+            let reviews: Vec<ReviewFact<'_>> = self
+                .reviews
+                .iter()
+                .map(|&(author, state, submitted_at)| ReviewFact {
+                    author,
+                    state,
+                    submitted_at,
+                })
+                .collect();
+            let conversation = Thread {
+                id: CONVERSATION_THREAD.into(),
+                comments: self
+                    .comments
+                    .iter()
+                    .map(|&(author, at)| Comment {
+                        created_at: at.into(),
+                        by_bot: author.ends_with("[bot]"),
+                        ..comment(author, "00")
+                    })
+                    .collect(),
+                ..thread(vec![])
+            };
+            PrState::new(&StateFacts {
+                review_decision: self.decision,
+                merge_state: None,
+                checks: None,
+                threads: &[conversation],
+                reviews: &reviews,
+                me: "me",
+                mine: self.mine,
+                author: self.author,
+                last_push: self.last_push,
+                ignore: &self.ignore,
+            })
+        }
+    }
+
+    #[test]
+    fn only_someone_elses_feedback_counts_as_commented() {
+        let quiet = Fed::new(Some("REVIEW_REQUIRED"))
+            .review("me", "COMMENTED", "2026-01-01T11:00:00Z")
+            .comment("ci[bot]", "2026-01-01T11:00:00Z")
+            .review("them", "DISMISSED", "2026-01-01T11:00:00Z")
+            .review("them", "PENDING", "");
+        assert_eq!(quiet.state().feedback, Feedback::None);
+        assert_eq!(quiet.state().status(), "—");
+        assert_eq!(quiet.state().urgency(), Urgency::Quiet);
+
+        let reviewed = quiet.review("them", "COMMENTED", "2026-01-01T11:00:00Z");
+        let commented = reviewed.state();
+        assert_eq!(commented.feedback, Feedback::Commented);
+        assert!(commented.commented());
+        assert_eq!(commented.status(), "commented");
+        assert_eq!(commented.urgency(), Urgency::Act);
+        // A comment in the conversation is feedback too, and a thread to
+        // answer.
+        let said = Fed::new(None).comment("them", "2026-01-01T11:00:00Z");
+        assert_eq!(said.state().status(), "commented · 1 unanswered");
+    }
+
+    #[test]
+    fn ignored_authors_are_not_feedback() {
+        let mut fed = Fed::new(None).comment("Deploy-Robot", "2026-01-01T11:00:00Z");
+        assert_eq!(fed.state().feedback, Feedback::Commented);
+        fed.ignore = vec!["deploy-robot".into()];
+        assert_eq!(fed.state().feedback, Feedback::None);
+    }
+
+    #[test]
+    fn your_replies_on_a_pr_you_took_over_are_not_feedback() {
+        // You pushed, then answered the reviewer on a PR "original" opened.
+        let mut fed = Fed::new(None)
+            .review("them", "COMMENTED", "2026-01-01T09:00:00Z")
+            .review("me", "COMMENTED", "2026-01-01T11:00:00Z");
+        fed.author = "original";
+        let state = fed.state();
+        assert!(state.needs_rereview());
+        assert_eq!(state.status(), "needs re-review");
+        assert_eq!(state.urgency(), Urgency::Quiet);
+    }
+
+    #[test]
+    fn a_push_after_feedback_needs_rereview_instead() {
+        let mut fed = Fed::new(None).review("them", "COMMENTED", "2026-01-01T11:00:00Z");
+        // 12:30 in UTC: later than the review, though its clock reads 07:30.
+        fed.last_push = Some("2026-01-01T07:30:00-05:00");
+        assert_eq!(fed.state().feedback, Feedback::Rereview);
+        // Pushed in the same second isn't after it.
+        fed.last_push = Some("2026-01-01T11:00:00Z");
+        assert_eq!(fed.state().feedback, Feedback::Commented);
+        // Not knowing when you last pushed says nothing.
+        fed.last_push = None;
+        assert_eq!(fed.state().feedback, Feedback::None);
+        assert_eq!(fed.state().status(), "—");
+    }
+
+    #[test]
+    fn changes_requested_then_pushed_needs_rereview_too() {
+        let fed = Fed::new(Some("CHANGES_REQUESTED")).review(
+            "them",
+            "CHANGES_REQUESTED",
+            "2026-01-01T09:00:00Z",
+        );
+        let pushed = fed.state();
+        assert_eq!(pushed.approval, Approval::ChangesRequested);
+        assert!(pushed.needs_rereview());
+        assert_eq!(pushed.status(), "changes requested · needs re-review");
+        assert_eq!(pushed.fitted(19), "changes · re-review");
+        assert_eq!(pushed.fitted(18), "re-review");
+        assert_eq!(pushed.urgency(), Urgency::Quiet);
+
+        // Their review after the push hands it back to you.
+        let answered = fed
+            .review("them", "COMMENTED", "2026-01-01T12:00:00Z")
+            .state();
+        assert_eq!(answered.feedback, Feedback::Commented);
+        assert!(!answered.commented());
+        assert_eq!(answered.status(), "changes requested");
+        assert_eq!(answered.urgency(), Urgency::Act);
+    }
+
+    #[test]
+    fn an_approval_that_doesnt_settle_the_pr_is_not_feedback() {
+        // The first of two required approvals, after your last push.
+        let state = Fed::new(Some("REVIEW_REQUIRED"))
+            .review("them", "APPROVED", "2026-01-01T11:00:00Z")
+            .state();
+        assert_eq!(state.feedback, Feedback::None);
+        assert_eq!(state.status(), "—");
+        assert_eq!(state.urgency(), Urgency::Quiet);
+    }
+
+    #[test]
+    fn an_approval_is_not_reopened_by_a_push() {
+        let state = Fed::new(Some("APPROVED"))
+            .review("them", "APPROVED", "2026-01-01T09:00:00Z")
+            .state();
+        assert_eq!(state.feedback, Feedback::None);
+        assert_eq!(state.status(), "approved");
+    }
+
+    #[test]
+    fn feedback_is_only_worked_out_on_your_own_prs() {
+        let mut fed = Fed::new(None).comment("them", "2026-01-01T11:00:00Z");
+        fed.mine = false;
+        assert_eq!(fed.state().feedback, Feedback::None);
+        assert_eq!(fed.state().urgency(), Urgency::Quiet);
     }
 }

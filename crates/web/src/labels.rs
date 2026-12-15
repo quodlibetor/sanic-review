@@ -116,7 +116,9 @@ impl Group {
                 .label(id)
                 .map_err(Error::internal)?
                 .ok_or_else(|| Error::NotFound(format!("there's no group {id}")))?;
-            let members = store.label_members(id, &app.me).map_err(Error::internal)?;
+            let members = store
+                .label_members(id, &app.me, &app.ignore_authors())
+                .map_err(Error::internal)?;
             (label, members)
         };
         let overview = Overview::load_label(app, &members).map_err(Error::internal)?;
@@ -427,6 +429,8 @@ pub(crate) struct Counts {
     /// A group of your PRs: each by its reviewers' decision, merged and
     /// closed together.
     waiting: u32,
+    rereview: u32,
+    commented: u32,
     changes: u32,
     approved: u32,
     draft: u32,
@@ -440,7 +444,12 @@ impl Counts {
     pub(crate) fn sentence(&self, kind: LabelKind) -> String {
         match kind {
             LabelKind::Mine => {
-                let open = self.waiting + self.changes + self.approved + self.draft;
+                let open = self.waiting
+                    + self.rereview
+                    + self.commented
+                    + self.changes
+                    + self.approved
+                    + self.draft;
                 format!("{} of {open} open PRs approved", self.approved)
             }
             LabelKind::Review => format!(
@@ -453,11 +462,21 @@ impl Counts {
 
 /// A group of your PRs' states, as [`SEGMENTS`] are a review group's,
 /// coloured as the review states that read alike.
-pub(crate) const MINE_SEGMENTS: [Segment; 5] = [
+pub(crate) const MINE_SEGMENTS: [Segment; 7] = [
     Segment {
         class: "left",
         word: "waiting for review",
         count: |c| c.waiting,
+    },
+    Segment {
+        class: "rereview",
+        word: "needs re-review",
+        count: |c| c.rereview,
+    },
+    Segment {
+        class: "active",
+        word: "commented",
+        count: |c| c.commented,
     },
     Segment {
         class: "held",
@@ -549,6 +568,8 @@ pub(crate) fn counts(group: &Group) -> Counts {
         on_way: 0,
         not_polled: 0,
         waiting: 0,
+        rereview: 0,
+        commented: 0,
         changes: 0,
         approved: 0,
         draft: 0,
@@ -557,6 +578,8 @@ pub(crate) fn counts(group: &Group) -> Counts {
         for member in &group.members {
             match mine_state(member) {
                 Some(MineState::Waiting) => c.waiting += 1,
+                Some(MineState::NeedsRereview) => c.rereview += 1,
+                Some(MineState::Commented) => c.commented += 1,
                 Some(MineState::ChangesRequested) => c.changes += 1,
                 Some(MineState::Approved) => c.approved += 1,
                 Some(MineState::Draft) => c.draft += 1,

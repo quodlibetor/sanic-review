@@ -560,7 +560,7 @@ impl Store {
     ) -> Result<OwedReview> {
         pr.claude_hold = self.claude_hold(&pr.key)?;
         pr.head_reviewers = self.head_reviewers(&pr.key, &pr.head_sha)?;
-        pr.state = self.pr_state(&pr.key, me, false)?;
+        pr.state = self.pr_state(&pr.key, me, false, &[])?;
         if asked_at.is_none() && !has_approval {
             return Ok(pr);
         }
@@ -580,14 +580,16 @@ impl Store {
     }
 
     /// Open PRs you authored, by repo and number, limited by `since` as
-    /// [`Store::owed_reviews`] is.
-    pub fn my_prs(&self, me: &str, since: Option<&str>) -> Result<Vec<MyPr>> {
-        self.mine(me, Scope::Listed { since })
+    /// [`Store::owed_reviews`] is. `ignore` is the logins whose reviews
+    /// and comments aren't feedback (`github.ignore_authors`); see
+    /// [`Store::pr_state`].
+    pub fn my_prs(&self, me: &str, ignore: &[String], since: Option<&str>) -> Result<Vec<MyPr>> {
+        self.mine(me, ignore, Scope::Listed { since })
     }
 
     /// Your PRs in `scope`: [`Store::my_prs`], and a label's members that
     /// you wrote.
-    pub(crate) fn mine(&self, me: &str, scope: Scope<'_>) -> Result<Vec<MyPr>> {
+    pub(crate) fn mine(&self, me: &str, ignore: &[String], scope: Scope<'_>) -> Result<Vec<MyPr>> {
         let (filter, params) = scope.filter(&mine_terms(), "=");
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT p.repo, p.number, p.title, p.is_draft, p.archived, {pending}
@@ -617,7 +619,7 @@ impl Store {
                     let key = key(&repo, number)?;
                     Ok(MyPr {
                         chat_run: self.latest_session_run(&key)?.map(|s| s.run.id),
-                        state: self.pr_state(&key, me, true)?,
+                        state: self.pr_state(&key, me, true, ignore)?,
                         key,
                         title,
                         is_draft,
@@ -941,6 +943,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         }
     }
 
@@ -1156,7 +1159,7 @@ mod tests {
         store.record(&mine, "me", "default", &[]).unwrap();
         let counts = |store: &Store| {
             let owed = store.owed_reviews("me", None).unwrap()[0].pending_drafts;
-            let mine = store.my_prs("me", None).unwrap()[0].pending_drafts;
+            let mine = store.my_prs("me", &[], None).unwrap()[0].pending_drafts;
             let total = store
                 .listed_pending_drafts("me", None, false, &SkipRules::default())
                 .unwrap();
@@ -1476,7 +1479,7 @@ mod tests {
             .unwrap();
 
         let states: Vec<_> = store
-            .my_prs("me", None)
+            .my_prs("me", &[], None)
             .unwrap()
             .into_iter()
             .map(|pr| (pr.key.number, pr.is_draft, pr.state.status()))
@@ -1519,15 +1522,15 @@ mod tests {
             .collect();
         assert_eq!(owed, [2, 3]);
         assert_eq!(store.owed_reviews("me", None).unwrap().len(), 3);
-        assert!(store.my_prs("me", since).unwrap().is_empty());
-        assert_eq!(store.my_prs("me", None).unwrap().len(), 1);
+        assert!(store.my_prs("me", &[], since).unwrap().is_empty());
+        assert_eq!(store.my_prs("me", &[], None).unwrap().len(), 1);
     }
 
     #[test]
     fn prs_carry_their_state() {
         use sanic_core::{
             pr::{CONVERSATION_THREAD, Comment, Thread},
-            state::{Approval, PrState, Urgency},
+            state::{Approval, Feedback, PrState, Urgency},
         };
         let comment = |author: &str, at: &str| Comment {
             id: format!("{author}{at}"),
@@ -1560,11 +1563,12 @@ mod tests {
         store.record(&owed, "me", "default", &[]).unwrap();
 
         assert_eq!(
-            store.my_prs("me", None).unwrap()[0].state,
+            store.my_prs("me", &[], None).unwrap()[0].state,
             PrState {
                 approval: Approval::Mergeable,
                 unanswered: 1,
                 mine: true,
+                feedback: Feedback::None,
             }
         );
         assert_eq!(

@@ -87,6 +87,12 @@ pub const GITHUB: &[Field] = &[
         Fallback::Value(|| DEFAULT_GIT_URL.into()),
         "where repo mirrors fetch from",
     ),
+    Field::new(
+        "ignore_authors",
+        Kind::List,
+        Fallback::Nothing,
+        "logins whose reviews and comments on your PRs aren't feedback",
+    ),
 ];
 
 pub const POLL: &[Field] = &[

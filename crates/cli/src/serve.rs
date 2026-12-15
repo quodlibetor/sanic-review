@@ -185,6 +185,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         .wrap_err("identifying the GitHub user")?;
     info!(user = %me, config = %config_path.display(), "watching GitHub");
     store.set_viewer(&me)?;
+    store.set_ignore_authors(&config.github.ignore_authors)?;
 
     let mut watcher = ConfigWatcher::new(&config_path)?;
     let (updates, updates_rx) = mpsc::unbounded_channel();
@@ -249,6 +250,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
                 me: me.clone(),
                 manual_reviews: live.manual_reviews.subscribe(),
                 keys: live.keys.subscribe(),
+                ignore_authors: live.ignore_authors.subscribe(),
                 guessed_keys: crate::tui::guessed_keys(),
                 logs,
                 due,
@@ -427,6 +429,9 @@ struct Live {
     /// `dashboard.slack_emoji`, which the dashboard reads on each request.
     /// Sent only when it changes.
     slack_emoji: watch::Sender<SlackEmoji>,
+    /// `github.ignore_authors`, which the dashboard and the TUI read as they list
+    /// your PRs. Sent only when it changes.
+    ignore_authors: watch::Sender<Vec<String>>,
     /// The recency window in force, in days, for the TUI.
     window: watch::Sender<Option<u32>>,
     /// The same, with where it comes from, for the dashboard.
@@ -455,6 +460,7 @@ impl Live {
             keys: watch::Sender::new(config.tui.keys),
             confirm_local_actions: watch::Sender::new(config.dashboard.confirm_local_actions),
             slack_emoji: watch::Sender::new(config.dashboard.slack_emoji.clone()),
+            ignore_authors: watch::Sender::new(config.github.ignore_authors.clone()),
             window: watch::Sender::new(recency.days()),
             recency: watch::Sender::new(recency),
             progress: watch::Sender::new(None),
@@ -513,6 +519,13 @@ impl Live {
             }
             changed
         });
+        self.ignore_authors.send_if_modified(|was| {
+            let changed = *was != config.github.ignore_authors;
+            if changed {
+                was.clone_from(&config.github.ignore_authors);
+            }
+            changed
+        });
         self.set_recency(|w| w.configured = config.poll.updated_within_days);
     }
 
@@ -557,6 +570,7 @@ impl Live {
             manual_reviews: self.manual_reviews.subscribe(),
             confirm_local_actions: self.confirm_local_actions.subscribe(),
             slack_emoji: self.slack_emoji.subscribe(),
+            ignore_authors: self.ignore_authors.subscribe(),
             data_dir: data_dir.to_owned(),
             config_path: control.config_path.clone(),
             store: Store::open(&data_dir.join("state.db"))?,
@@ -1996,6 +2010,14 @@ fn reload<G: GithubApi>(poller: &mut Poller<G>, path: &Path, worker: &Worker, li
             live.config.send_replace(Arc::clone(&config));
             // After publishing, so a review queued under the old rules is caught.
             worker.supersede_newly_unlisted(&was, &config.skip_rules());
+            if let Err(err) = poller
+                .store()
+                .set_ignore_authors(&config.github.ignore_authors)
+            {
+                warn!(
+                    "recording `github.ignore_authors` for `sanic-review labels` failed: {err:?}"
+                );
+            }
             poller.set_config(config);
             info!(config = %path.display(), "config reloaded");
             true
@@ -2210,6 +2232,7 @@ mod tests {
             merge_state: None,
             checks: None,
             in_progress: None,
+            last_push: None,
         }
     }
 

@@ -43,10 +43,37 @@ pub fn window_start(now: SystemTime, days: Option<u32>) -> Option<String> {
 }
 
 /// Parses a time as [`rfc3339`] writes it, or as the store does, with
-/// fractional seconds. `None` for anything else.
+/// fractional seconds, or with a `±HH:MM` offset in place of `Z`, as git
+/// timestamps have. `None` for anything else.
 #[must_use]
 pub fn parse_rfc3339(text: &str) -> Option<SystemTime> {
-    let text = text.strip_suffix('Z')?;
+    if let Some(utc) = text.strip_suffix('Z') {
+        return parse_utc(utc);
+    }
+    let cut = text.len().checked_sub(6)?;
+    let (local, offset) = (text.get(..cut)?, text.get(cut..)?);
+    let (sign, offset) = (offset.get(..1)?, offset.get(1..)?);
+    let (h, m) = offset.split_once(':')?;
+    let digits = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
+    if !digits(h) || !digits(m) {
+        return None;
+    }
+    let (h, m) = (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?);
+    if h > 23 || m > 59 {
+        return None;
+    }
+    let offset = Duration::from_secs(h * 3600 + m * 60);
+    let local = parse_utc(local)?;
+    // East of UTC is ahead of it, so UTC is earlier.
+    match sign {
+        "+" => local.checked_sub(offset),
+        "-" => local.checked_add(offset),
+        _ => None,
+    }
+}
+
+/// [`parse_rfc3339`]'s text without its zone, read as UTC.
+fn parse_utc(text: &str) -> Option<SystemTime> {
     let (date, time) = text.split_once('T')?;
     let mut date = date.splitn(3, '-').map(str::parse::<u64>);
     let (y, m, d) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
@@ -189,6 +216,25 @@ mod tests {
             "2026-09-23",
             "2026-13-01T00:00:00Z",
             "1969-12-31T00:00:00Z",
+        ] {
+            assert_eq!(parse_rfc3339(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_offset_is_read_as_the_utc_time_it_names() {
+        // 12:30 UTC, as a committer five hours west and one east wrote it.
+        let utc = parse_rfc3339("2026-01-01T12:30:00Z");
+        assert!(utc.is_some());
+        assert_eq!(parse_rfc3339("2026-01-01T07:30:00-05:00"), utc);
+        assert_eq!(parse_rfc3339("2026-01-01T13:30:00+01:00"), utc);
+        assert_eq!(parse_rfc3339("2026-01-01T12:30:00+00:00"), utc);
+        for bad in [
+            "2026-01-01T12:30:00*05:00",
+            "2026-01-01T12:30:00+5:00",
+            "2026-01-01T12:30:00+24:00",
+            "+05:00",
+            "2026-01-01T12:30:00é:00",
         ] {
             assert_eq!(parse_rfc3339(bad), None, "{bad}");
         }

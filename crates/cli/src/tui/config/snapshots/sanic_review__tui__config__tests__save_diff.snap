@@ -1,5 +1,6 @@
 ---
 source: crates/cli/src/tui/config/tests.rs
+assertion_line: 216
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic. 2 unsaved ┐"
@@ -8,19 +9,19 @@ expression: draw(&editor).backend()
 "│ #│ --- /home/u/.config/sanic-review/config.toml                           │) │"
 "│ #│ +++ /home/u/.config/sanic-review/config.toml                           │  │"
 "│ #│ @@ -1,6 +1,7 @@                                                        │) │"
-"│  │  # Mine.                                                               │  │"
-"│ #│  [poll]                                                                │  │"
-"│ [│  quiet_secs = 30 # short                                               │  │"
+"│ #│  # Mine.                                                               │  │"
+"│ #│  [poll]                                                                │) │"
+"│  │  quiet_secs = 30 # short                                               │  │"
 "│ #│ +reconcile_secs = 600                                                  │  │"
-"│ r│                                                                        │  │"
+"│ [│                                                                        │  │"
 "│ #│  [runner]                                                              │  │"
-"│ #│  manual_reviews = true                                                 │) │"
+"│ r│  manual_reviews = true                                                 │  │"
+"│ #│                                                                        │  │"
+"│ #│                                                                        │) │"
 "│ #│                                                                        │  │"
 "│ q│                                                                        │  │"
 "│ #│                                                                        │  │"
 "│ #│                                                                        │) │"
-"│  │                                                                        │  │"
-"│ [│                                                                        │  │"
 "│ W│                                                                        │──│"
 "│ C│ y write it · j/k scroll · any other key keeps editing                  │  │"
 "│──└────────────────────────────────────────────────────────────────────────┘──│"

@@ -23,8 +23,13 @@ pub(crate) enum CopyState {
     /// Your own PR in a review group: the copy is a report on others', so
     /// it's left out.
     Yours,
-    /// Your own PR, in a group of yours, open with no decision standing.
+    /// Your own PR, in a group of yours, open with no decision or
+    /// feedback standing.
     Waiting,
+    /// Your own PR, with feedback you haven't pushed since and no decision.
+    CommentedOn,
+    /// Your own PR, pushed since its latest feedback.
+    NeedsRereview,
     /// Your own PR, with changes requested.
     ChangesRequested,
     /// Your own PR, a draft.
@@ -36,6 +41,8 @@ impl From<MineState> for CopyState {
         match state {
             MineState::Draft => Self::Draft,
             MineState::Waiting => Self::Waiting,
+            MineState::Commented => Self::CommentedOn,
+            MineState::NeedsRereview => Self::NeedsRereview,
             MineState::ChangesRequested => Self::ChangesRequested,
             MineState::Approved => Self::Approved,
             MineState::Merged => Self::Merged,
@@ -56,6 +63,8 @@ impl CopyState {
             Self::Closed => &emoji.closed,
             Self::Yours => "",
             Self::Waiting => &emoji.waiting,
+            Self::CommentedOn => &emoji.commented_on,
+            Self::NeedsRereview => &emoji.needs_rereview,
             Self::ChangesRequested => &emoji.changes_requested,
             Self::Draft => &emoji.draft,
         }
@@ -192,13 +201,14 @@ pub(crate) fn render(
 }
 
 /// "3 posted, 1 drafted, 3 in review, 2 left" over every line, leaving out
-/// zero counts; `None` when all four are zero. A group of your PRs says
-/// "2 waiting, 1 changes requested, 1 approved, 1 draft" instead.
+/// zero counts; `None` when all are zero. A group of your PRs says
+/// "2 waiting, 1 needs re-review, 1 commented, 1 changes requested,
+/// 1 approved, 1 draft" instead.
 fn heading(blocks: &[Shown], kind: LabelKind) -> Option<String> {
     let lines = || blocks.iter().flat_map(|b| &b.stacks).flatten();
     let count = |want: &[CopyState]| lines().filter(|l| want.contains(&l.state)).count();
-    let counts = match kind {
-        LabelKind::Review => [
+    let counts: &[(usize, &str)] = match kind {
+        LabelKind::Review => &[
             (
                 count(&[CopyState::Approved, CopyState::Commented]),
                 "posted",
@@ -207,15 +217,17 @@ fn heading(blocks: &[Shown], kind: LabelKind) -> Option<String> {
             (count(&[CopyState::InReview]), "in review"),
             (count(&[CopyState::Left]), "left"),
         ],
-        LabelKind::Mine => [
+        LabelKind::Mine => &[
             (count(&[CopyState::Waiting]), "waiting"),
+            (count(&[CopyState::NeedsRereview]), "needs re-review"),
+            (count(&[CopyState::CommentedOn]), "commented"),
             (count(&[CopyState::ChangesRequested]), "changes requested"),
             (count(&[CopyState::Approved]), "approved"),
             (count(&[CopyState::Draft]), "draft"),
         ],
     };
     let parts: Vec<String> = counts
-        .into_iter()
+        .iter()
         .filter(|(n, _)| *n > 0)
         .map(|(n, word)| format!("{n} {word}"))
         .collect();

@@ -5377,6 +5377,13 @@ details.more > .menu .linkbtn {
   color: var(--fg-2);
 }
 
+/* Needs re-review waits on reviewers, in the quiet tag's colours. */
+.lb-rereview {
+  background: var(--tag-quiet-bg);
+  border-color: var(--tag-quiet-line);
+  color: var(--tag-quiet-fg);
+}
+
 .lb-repo > h2 {
   margin-top: var(--space-11);
 }
@@ -5676,6 +5683,11 @@ details.more > .menu .linkbtn {
   fill: var(--card);
   stroke: var(--fg-2);
   stroke-dasharray: 3 2;
+}
+
+.lb-bar .lb-rereview {
+  fill: var(--tag-quiet-bg);
+  stroke: var(--tag-quiet-line);
 }
 
 .groups-past {
