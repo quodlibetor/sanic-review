@@ -1239,6 +1239,54 @@
     { passive: true }
   );
 
+  // A row or popover opener the mouse rests on as a refresh swaps it out
+  // comes back marked `.hov`, which the stylesheet treats as hover: the
+  // browser calls the new one hovered only at its next hover update, a
+  // paint later, so without the mark the row's hover look and the
+  // popover blink out on every refresh. The marks go at the mouse's next
+  // event, by when :hover has caught up.
+  const HOVERABLE = ".ib:hover, .ib > .t a:hover, " + HOVERED;
+  let hovMarks = [];
+  function markOf(el) {
+    if (popover(el)) {
+      const id = el.getAttribute("aria-describedby") || el.dataset.pop;
+      return id ? '[aria-describedby="' + CSS.escape(id) + '"], [data-pop="' + CSS.escape(id) + '"]' : null;
+    }
+    // A row's title link, by its row.
+    const row = el.matches("a") ? el.closest(".ib") : el;
+    const at = row.dataset.key
+      ? '.ib[data-key="' + CSS.escape(row.dataset.key) + '"]'
+      : row.id
+        ? "#" + CSS.escape(row.id)
+        : null;
+    return at && row !== el ? at + " > .t a" : at;
+  }
+  // Before a swap; a later swap of the same refresh, with the hovered
+  // ones already gone, keeps what the first found.
+  function noteHovered() {
+    const found = Array.from(document.querySelectorAll(HOVERABLE)).map(markOf).filter(Boolean);
+    if (found.length) hovMarks = found;
+  }
+  function applyHovered() {
+    hovMarks.forEach(function (mark) {
+      document.querySelectorAll(mark).forEach(function (el) {
+        el.classList.add("hov");
+        if (popover(el)) place(el);
+      });
+    });
+  }
+  function clearHovered() {
+    if (!hovMarks.length) return;
+    hovMarks = [];
+    document.querySelectorAll(".hov").forEach(function (el) {
+      el.classList.remove("hov");
+      if (popover(el) && !el.matches(":hover") && document.activeElement !== el) unplace(el);
+    });
+  }
+  ["mousemove", "mouseover", "mouseout"].forEach(function (type) {
+    document.addEventListener(type, clearHovered, true);
+  });
+
   document.addEventListener("keydown", onKey);
   // A link to a confirm page opens its card over this page instead; a
   // click with a modifier, or a middle click, still opens the page.
@@ -1986,6 +2034,7 @@
     return '[data-group="' + menu.closest("[data-group]").dataset.group + '"]';
   }
   document.body.addEventListener("htmx:beforeSwap", function (e) {
+    noteHovered();
     const active = document.activeElement;
     // The bar's popover is hidden from screen readers, so its opener names
     // it by data-pop rather than aria-describedby.
@@ -2074,6 +2123,7 @@
     refocus = null;
     // One shown by hover came back unpinned, so the row would clip it.
     document.querySelectorAll(HOVERED).forEach(place);
+    applyHovered();
     // The lists reread every few seconds; mark the selection now, before
     // the browser paints the new rows, or it blinks out until they settle.
     if (before) keepNearest(before);
@@ -2083,11 +2133,17 @@
   // Settling hands a row with an id its served class back, without the
   // selection, so mark it again; this runs before the next paint too.
   // A group (`.lgroup`, with an id) likewise comes back unfolded, so its
-  // fold is put back.
+  // fold is put back, and a popover (with an id) comes back unplaced, so
+  // the focused or hovered one is placed again, and the `.hov` marks put
+  // back on rows with an id.
   // A PR page's draft card comes back alone, so its tally is recounted.
   document.body.addEventListener("htmx:afterSettle", function () {
     applyGroups();
     draw(false);
+    applyHovered();
+    const focused = popover(document.activeElement);
+    if (focused) place(focused);
+    document.querySelectorAll(HOVERED).forEach(place);
     retally();
   });
 

@@ -13751,6 +13751,39 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
     assert!(!script.contains("#groups"));
 }
 
+/// A refresh swaps the rows out from under a resting mouse; the browser
+/// calls the new ones hovered only a paint later, and htmx's settle hands
+/// an element with an id its served class back, so the script marks what
+/// was hovered and puts things back after the settle.
+#[tokio::test]
+async fn the_refresh_keeps_a_hovered_row_and_popover_steady() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    for needle in [
+        r#"const HOVERABLE = ".ib:hover, .ib > .t a:hover, " + HOVERED;"#,
+        "    noteHovered();\n    const active = document.activeElement;",
+        "document.querySelectorAll(HOVERED).forEach(place);\n    applyHovered();",
+        r#"["mousemove", "mouseover", "mouseout"].forEach(function (type) {"#,
+        "    applyHovered();\n    const focused = popover(document.activeElement);\n    if (focused) place(focused);",
+    ] {
+        assert!(script.contains(needle), "{needle}");
+    }
+    let style = f.get("/assets/style.css").await.body;
+    for needle in [
+        ".ib:hover,\n.ib.hov {",
+        ".ib.hov > .a,\n.ib.selected > .a,",
+        ".ib.held-row:not(:hover, .hov, .selected, :focus-within) > .a {",
+        ".rb.hov > .pop,",
+        ".pp.hov > .pop,",
+        ".lbi.hov > .pop,",
+        ".lbb.hov .pop,",
+        ".ib > .t a.hov {",
+        ".lgroup:is(:hover, :has(.hov)) {",
+    ] {
+        assert!(style.contains(needle), "{needle}");
+    }
+}
+
 #[tokio::test]
 async fn past_groups_list_is_history_only() {
     let f = fixture(false).await;

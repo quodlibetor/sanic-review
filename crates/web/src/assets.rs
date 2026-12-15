@@ -293,10 +293,10 @@ mod tests {
         assert!(STYLE.contains(".lgroup:has(.ib.selected) > .ib.grow {\n  background: var(--select);\n  box-shadow: var(--lift);\n}"));
         // Hover does it in grey, and hover with selection mixes the two.
         assert!(STYLE.contains(
-            ".lgroup:hover > .ib.grow {\n  background: var(--raise);\n  box-shadow: var(--lift);\n}"
+            ".lgroup:is(:hover, :has(.hov)) > .ib.grow {\n  background: var(--raise);\n  box-shadow: var(--lift);\n}"
         ));
-        assert!(STYLE.contains(".lgroup:has(.ib.selected):hover {\n  background: color-mix(in srgb, var(--select) 60%, var(--raise));\n}"));
-        assert!(STYLE.contains(".lgroup:has(.ib.selected):hover > .ib.grow {\n  background: color-mix(in srgb, var(--sel) 30%, var(--raise));\n}"));
+        assert!(STYLE.contains(".lgroup:has(.ib.selected):is(:hover, :has(.hov)) {\n  background: color-mix(in srgb, var(--select) 60%, var(--raise));\n}"));
+        assert!(STYLE.contains(".lgroup:has(.ib.selected):is(:hover, :has(.hov)) > .ib.grow {\n  background: color-mix(in srgb, var(--sel) 30%, var(--raise));\n}"));
         let first_dark = STYLE.find("@media (prefers-color-scheme: dark)").unwrap();
         assert!(declared(&STYLE[..first_dark], "--lift").is_some());
         assert!(

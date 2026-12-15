@@ -1364,7 +1364,11 @@ details.grp[open] > summary .group-h::before {
   align-items: baseline;
 }
 
-.ib:hover {
+/* `.hov`: a row the refresh swapped in under the resting mouse, which
+   the browser doesn't call hovered until the mouse next moves; the script
+   marks it so it keeps its hover look. */
+.ib:hover,
+.ib.hov {
   background: var(--raise);
 }
 
@@ -1426,7 +1430,8 @@ details.grp[open] > summary .group-h::before {
   font-weight: 600;
 }
 
-.ib > .t a:hover {
+.ib > .t a:hover,
+.ib > .t a.hov {
   color: var(--accent);
   text-decoration: underline;
 }
@@ -1460,7 +1465,8 @@ details.grp[open] > summary .group-h::before {
   background: var(--bg);
 }
 
-.ib:hover > .a {
+.ib:hover > .a,
+.ib.hov > .a {
   background: var(--raise);
 }
 
@@ -1469,6 +1475,7 @@ details.grp[open] > summary .group-h::before {
 }
 
 .ib:hover > .a,
+.ib.hov > .a,
 .ib.selected > .a,
 .ib:focus-within > .a {
   visibility: visible;
@@ -1483,16 +1490,16 @@ details.grp[open] > summary .group-h::before {
 
 /* Hidden, it takes no taps either: a touch screen has no hover to show
    it first, so a tap there opens the row, as on any other. */
-.ib.held-row:not(:hover, .selected, :focus-within) > .a {
+.ib.held-row:not(:hover, .hov, .selected, :focus-within) > .a {
   background: none;
   pointer-events: none;
 }
 
-.ib.held-row:not(:hover, .selected, :focus-within) > .a > .start {
+.ib.held-row:not(:hover, .hov, .selected, :focus-within) > .a > .start {
   opacity: 0;
 }
 
-.ib.held-row:not(:hover, .selected, :focus-within) > .a > :not(.start) {
+.ib.held-row:not(:hover, .hov, .selected, :focus-within) > .a > :not(.start) {
   display: none;
 }
 
@@ -1857,16 +1864,20 @@ form.gadd .pb-menu {
 }
 
 .rb:hover > .pop,
+.rb.hov > .pop,
 .rb:focus > .pop,
 .pp:hover > .pop,
+.pp.hov > .pop,
 .pp:focus > .pop {
   display: block;
 }
 
 /* A group's counts: its "(i)" and its bar open them. */
 .lbi:hover > .pop,
+.lbi.hov > .pop,
 .lbi:focus > .pop,
 .lbb:hover .pop,
+.lbb.hov .pop,
 .lbb:focus .pop {
   display: block;
 }
@@ -5567,12 +5578,13 @@ details.more > .menu .linkbtn {
   border-radius: calc(var(--radius-lg) - 1px);
 }
 
-.lgroup:hover {
+/* `.hov`: the refresh's stand-in for hover; see the rows'. */
+.lgroup:is(:hover, :has(.hov)) {
   border-color: var(--line-strong);
   background: color-mix(in srgb, var(--raise) 55%, transparent);
 }
 
-.lgroup:hover > .ib.grow {
+.lgroup:is(:hover, :has(.hov)) > .ib.grow {
   background: var(--raise);
   box-shadow: var(--lift);
 }
@@ -5587,11 +5599,11 @@ details.more > .menu .linkbtn {
   box-shadow: var(--lift);
 }
 
-.lgroup:has(.ib.selected):hover {
+.lgroup:has(.ib.selected):is(:hover, :has(.hov)) {
   background: color-mix(in srgb, var(--select) 60%, var(--raise));
 }
 
-.lgroup:has(.ib.selected):hover > .ib.grow {
+.lgroup:has(.ib.selected):is(:hover, :has(.hov)) > .ib.grow {
   background: color-mix(in srgb, var(--sel) 30%, var(--raise));
 }
 

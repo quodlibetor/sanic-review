@@ -1764,7 +1764,16 @@ fonttools (run through `uv`, which only this task needs) to
   It rereads the lists, and the counts in the top bar, every few seconds;
   selection follows the PR, so a refresh that reorders rows keeps it, as
   does a popover opened by key. The swapped-in rows are marked before the
-  browser paints them, so the selection never blinks. A refresh leaves the lists alone while a
+  browser paints them, so the selection never blinks. Nor does hover: a
+  browser calls a row swapped in under a resting mouse hovered only at
+  its next hover update, a paint later, so the row (and its title link,
+  and a popover open by hover) the mouse was on comes back marked `.hov`,
+  which the stylesheet treats as hover (its group's box included), until
+  the mouse's next event.
+  htmx's settle, a moment after the swap, hands an element with an id its
+  served `class` and `style` back, so the selection, a group's fold, the
+  `.hov` marks and a focused or hovered popover's placement are put back
+  then too. A refresh leaves the lists alone while a
   row's "+ group" box (below) has focus, open or typed in; the next one
   after it comes back to them. When the PR leaves the list, the
   selection passes to the next row left in it, else the one before, else
