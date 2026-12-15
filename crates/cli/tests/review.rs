@@ -156,8 +156,8 @@ async fn mock_github(head: &str, base: &str) -> MockServer {
     .await;
     search("involves:@me", &json!([])).mount(&server).await;
     graphql(
-        json!({ "variables": { "owner": "org", "name": "repo", "number": 7 } }),
-        json!({ "data": { "repository": { "pullRequest": {
+        json!({ "variables": { "o0": "org", "n0": "repo", "k0": 7 } }),
+        json!({ "data": { "p0": { "pullRequest": {
             "number": 7, "title": "Rename a line", "url": "https://github.com/org/repo/pull/7",
             "isDraft": false, "headRefOid": head, "baseRefOid": base,
             "author": { "login": "alice" },

@@ -43,6 +43,38 @@ impl fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+impl ApiError {
+    /// The halt this is, if it's one: a rate limit or a rejected token,
+    /// which stop every request after it, not only this one.
+    #[must_use]
+    pub fn halt(&self) -> Option<Halt> {
+        match self {
+            Self::RateLimited { retry_after } => Some(Halt::RateLimited {
+                retry_after: *retry_after,
+            }),
+            Self::Unauthorized => Some(Halt::Unauthorized),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+/// An [`ApiError`] that stops polling, which every request it stops
+/// fails with too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Halt {
+    RateLimited { retry_after: Duration },
+    Unauthorized,
+}
+
+impl From<Halt> for ApiError {
+    fn from(halt: Halt) -> Self {
+        match halt {
+            Halt::RateLimited { retry_after } => Self::RateLimited { retry_after },
+            Halt::Unauthorized => Self::Unauthorized,
+        }
+    }
+}
+
 impl From<eyre::Report> for ApiError {
     fn from(report: eyre::Report) -> Self {
         Self::Other(report)

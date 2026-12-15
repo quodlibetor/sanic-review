@@ -37,7 +37,7 @@ use sanic_core::{
     skip::SkipRules,
     trigger::Trigger,
 };
-use sanic_github::{ApiError, Client, Token};
+use sanic_github::{ApiError, Client, MAX_PRS, Token};
 use sanic_runner::{mirror::Mirrors, review::RunSettings, vcs::VcsResolver};
 use sanic_store::{
     Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, Store,
@@ -1848,9 +1848,10 @@ async fn serve_intake<G: GithubApi>(
 /// rate limit says to wait, or a recency window is picked (`window`
 /// changes), which leaves the rest queued for after its reconcile. Returns
 /// the triggers found and the wait.
-/// Refreshes the dashboard asks for during a long batch join the queue
-/// before each pop, so they go next rather than after the batch; PRs it
-/// asks to add by URL are fetched before it.
+/// The queue is read [`MAX_PRS`] PRs to a request. Refreshes the
+/// dashboard asks for during a long batch join the queue before each
+/// request, so they go next rather than after the batch; PRs it asks to
+/// add by URL are fetched before it.
 async fn refresh_queued<G: GithubApi>(
     poller: &mut Poller<G>,
     pending: &mut RefreshQueue,
@@ -1893,43 +1894,61 @@ async fn refresh_queued<G: GithubApi>(
             break;
         }
         take_asked(asked.refreshes, pending);
-        let Some((key, priority)) = pending.pop() else {
+        let batch: Vec<(PrKey, Priority)> =
+            std::iter::from_fn(|| pending.pop()).take(MAX_PRS).collect();
+        if batch.is_empty() {
             break;
-        };
-        let step = progress.step(pending.len(), Instant::now());
-        live.progress.send_replace(Some(step.progress));
-        if step.log {
-            info!("refreshed {}/{}", step.progress.done, step.progress.total);
         }
-        match poller
-            .refresh(&key)
-            .instrument(info_span!("refresh", url = %key.url()))
-            .await
-        {
-            Ok(Some(refreshed)) => {
-                triggered += refreshed.triggers.len();
-                log_triggers(&refreshed);
-                let quiet = poller.config().poll.quiet_period;
-                let mut update = Update::new(&refreshed, quiet);
-                if seen.insert(key.clone())
-                    && let Some(standing) = standing_request(&refreshed, poller.me())
-                {
-                    update.triggers.push(standing);
+        let keys: Vec<PrKey> = batch.iter().map(|(key, _)| key.clone()).collect();
+        let results = poller
+            .refresh_batch(&keys)
+            .instrument(info_span!("refresh_batch", prs = keys.len()))
+            .await;
+        let mut left = batch.len();
+        for ((key, priority), result) in batch.into_iter().zip(results) {
+            left -= 1;
+            // A rate limit or rejected token fails the PRs after it that
+            // still needed GitHub too; they go back in the queue,
+            // unrefreshed, and the first says how long to wait.
+            let result = match result {
+                Err(err @ (ApiError::RateLimited { .. } | ApiError::Unauthorized)) => {
+                    pending.push(key, priority);
+                    if backoff.is_none() {
+                        backoff = handle(err)?;
+                    }
+                    continue;
                 }
-                if !update.triggers.is_empty() {
-                    // Only fails once the scheduler has stopped, which
-                    // ends `serve` anyway.
-                    let _ = updates.send(update);
+                other => other,
+            };
+            let step = progress.step(pending.len() + left, Instant::now());
+            live.progress.send_replace(Some(step.progress));
+            if step.log {
+                info!("refreshed {}/{}", step.progress.done, step.progress.total);
+            }
+            // As the refresh itself was; nothing here awaits.
+            let _span = info_span!("refresh", url = %key.url()).entered();
+            match result {
+                Ok(Some(refreshed)) => {
+                    triggered += refreshed.triggers.len();
+                    log_triggers(&refreshed);
+                    let quiet = poller.config().poll.quiet_period;
+                    let mut update = Update::new(&refreshed, quiet);
+                    if seen.insert(key.clone())
+                        && let Some(standing) = standing_request(&refreshed, poller.me())
+                    {
+                        update.triggers.push(standing);
+                    }
+                    if !update.triggers.is_empty() {
+                        // Only fails once the scheduler has stopped, which
+                        // ends `serve` anyway.
+                        let _ = updates.send(update);
+                    }
+                    supersede_stale(poller, &key);
                 }
-                supersede_stale(poller, &key);
-            }
-            Ok(None) => supersede_stale(poller, &key),
-            Err(err @ (ApiError::RateLimited { .. } | ApiError::Unauthorized)) => {
-                pending.push(key, priority);
-                backoff = handle(err)?;
-            }
-            Err(err) => {
-                warn!(url = %key.url(), "refresh failed: {err}");
+                Ok(None) => supersede_stale(poller, &key),
+                Err(err) => {
+                    warn!(url = %key.url(), "refresh failed: {err}");
+                }
             }
         }
     }
@@ -2953,7 +2972,9 @@ mod tests {
     async fn a_window_picked_mid_batch_is_reconciled_before_the_rest() {
         use crate::poll::tests::{FakeGithub, Req, key, poller, snapshot};
 
-        let prs: Vec<PrKey> = (1..=10).map(|n| key("org/repo", n)).collect();
+        // Four requests' worth, each taking a second.
+        let count = u32::try_from(4 * MAX_PRS).unwrap();
+        let prs: Vec<PrKey> = (1..=count).map(|n| key("org/repo", n)).collect();
         let github = FakeGithub::default();
         github.pr_delay.set(Some(Duration::from_secs(1)));
         for pr in &prs {
@@ -3000,7 +3021,7 @@ mod tests {
         let (stopped, ()) = tokio::join!(polling_forever, pick);
         assert!(stopped.is_err(), "poll_forever never returns");
         // What GitHub was asked, in order: a reconcile's searches, then a
-        // PR fetched, as `S` and `P`.
+        // request for a batch of PRs, as `S` and `P`.
         let asked: String = poller
             .github()
             .requests
@@ -3008,14 +3029,14 @@ mod tests {
             .iter()
             .map(|req| match req {
                 Req::Search | Req::Count => 'S',
-                Req::Pr(_) => 'P',
+                Req::Prs(_) => 'P',
                 _ => '?',
             })
             .collect();
         // The startup reconcile (two searches and the two lists' counts),
-        // the PRs fetched before the picks, one reconcile for both picks,
-        // then the rest of the batch.
-        assert_eq!(asked, "SSSSPPPSSSSPPPPPPP", "{asked}");
+        // the requests sent before the picks, one reconcile for both
+        // picks, then the rest of the queue.
+        assert_eq!(asked, "SSSSPPPSSSSP", "{asked}");
         let mut fetched = poller.github().fetched.borrow().clone();
         fetched.sort();
         assert_eq!(fetched, prs);
@@ -3212,6 +3233,69 @@ mod tests {
         review_now(&checked, None, false, &store, &starter);
         assert_eq!(begun.try_recv().unwrap().request.key, checked);
         assert!(checking.try_recv().is_err());
+    }
+
+    /// A rate limit part way through a request's PRs keeps the PRs it
+    /// stopped queued, at their priority, and sends nothing more. A merged
+    /// PR past it needed nothing more from GitHub, so it isn't.
+    #[tokio::test]
+    async fn a_rate_limit_mid_request_keeps_the_rest_queued() {
+        use crate::poll::tests::{FakeGithub, Req, key, poller, snapshot};
+
+        let count = u32::try_from(MAX_PRS + 5).unwrap();
+        let prs: Vec<PrKey> = (1..=count).map(|n| key("org/repo", n)).collect();
+        let github = FakeGithub::default();
+        for pr in &prs {
+            github
+                .prs
+                .borrow_mut()
+                .insert(pr.clone(), snapshot(pr, "alice", &[]));
+        }
+        github.pr_rate_limit.set(Some((3, Duration::from_secs(30))));
+        let merged = prs[5].clone();
+        github.closed.borrow_mut().insert(merged.clone(), true);
+        let mut poller = poller(github);
+        let mut pending = RefreshQueue::default();
+        pending.extend(prs[..2].to_vec(), Priority::Requested);
+        pending.extend(prs[2..].to_vec(), Priority::Involved);
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let live = Live::new(&poller.config_arc(), None);
+        let (_, backoff) = refresh_queued(
+            &mut poller,
+            &mut pending,
+            &mut Asks {
+                refreshes: &mut asked,
+                tracks: &mut tracked,
+                intakes: &mut intakes,
+                previews: &mut limits,
+            },
+            &mut HashSet::new(),
+            &updates,
+            &live,
+            &live.recency.subscribe(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(backoff, Some(Duration::from_secs(30)));
+        assert_eq!(
+            *poller.github().requests.borrow(),
+            [Req::Prs(prs[..MAX_PRS].to_vec())]
+        );
+        let mut left: Vec<(PrKey, Priority)> = std::iter::from_fn(|| pending.pop()).collect();
+        left.sort();
+        let mut want: Vec<(PrKey, Priority)> = prs[3..]
+            .iter()
+            .filter(|pr| **pr != merged)
+            .map(|pr| (pr.clone(), Priority::Involved))
+            .collect();
+        want.sort();
+        assert_eq!(left, want);
+        // Remembered as found closed, as it would be alone.
+        assert!(poller.store().closed_at(&merged).unwrap().is_some());
     }
 
     /// A refresh asked for while a batch is queued goes next, not after it.

@@ -2134,8 +2134,8 @@ pub(crate) mod tests {
             *rig.github().requests.borrow(),
             [
                 Req::Briefs(pasted.clone()),
-                Req::Pr(open[0].clone()),
-                Req::Pr(open[1].clone()),
+                Req::Prs(vec![open[0].clone()]),
+                Req::Prs(vec![open[1].clone()]),
             ]
         );
         assert_eq!((done.added, done.queued), (8, 2));

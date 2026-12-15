@@ -519,8 +519,9 @@ polls:
   poller never marks them read.
 - **GraphQL reconcile.** A slower loop that searches
   `is:open is:pr review-requested:@me` and `is:open is:pr involves:@me`. For
-  each hit it fetches head SHA, review threads and comments. This catches
-  whatever notifications miss, for example ones read in the browser.
+  each hit it fetches head SHA, review threads and comments, several PRs
+  to a request (see Batched refreshes). This catches whatever
+  notifications miss, for example ones read in the browser.
   A snapshot also records when the head branch last changed: the later of
   the head commit's `committedDate` and the newest force push
   (`HeadRefForcePushedEvent`), since a force push can put an older commit
@@ -709,16 +710,33 @@ against stored state, never from notification payloads.
   error on a PR's `stackEntry` is ignored, logged with the PR's URL, and
   the PR polls without its stack, so a token or server that can't read the
   newer field doesn't stop the PR from polling. Errors on any other field
-  fail the fetch as before.
-- **Sequential refreshes.** Both loops queue PR keys, and one task refreshes
+  fail that PR's fetch as before.
+- **Batched refreshes.** Both loops queue PR keys, and one task refreshes
   the queue in turn, most urgent first: PRs the reconcile found requesting
   your review, then the rest it found involving you, then PRs only a
   notification pointed at. A PR is queued once, at its most urgent
-  priority. A rate limit pauses everything and keeps the queue, priorities
-  included.
+  priority. The task takes the queue's next `MAX_PRS` PRs at a time and
+  reads their snapshots in one GraphQL request, each PR under an alias of
+  its own built from the same fragment a single PR's query uses
+  (`pr_batch_query`); a PR fetched alone, by URL or by Add, is a batch
+  of one. The follow-ups (changed files, reactions)
+  are still per PR, after the batch. Each PR stands or fails alone: an
+  error GitHub puts on one PR's alias fails that PR, logged with its URL
+  as before, and the rest are refreshed; not found is gone, and a
+  stack error leaves it without its stack, as below. An answer that
+  can't be told apart PR by PR (an error naming no PR, such as GitHub's
+  timeout) is read again one PR at a time, so a batch fails no PR that
+  would have been read alone. The batch size is bounded by GitHub's
+  timeout on one request rather than by its node limit or rate-limit
+  cost: a batch's cost is about what its PRs cost one at a time. A rate
+  limit or rejected token, on the batch or on a PR's follow-ups, stops
+  the PR it met and the ones after it that still need GitHub, which send
+  nothing (a merged, closed or gone one the same answer settled is
+  recorded as usual); a rate limit pauses everything and keeps the
+  queue, those PRs and priorities included.
 - **A picked window first.** Picking a recency window (the dashboard's
   window chip or tab-line menu) reconciles under it next: a batch under
-  way stops before its next PR, keeping the rest queued, and the
+  way stops before its next request, keeping the rest queued, and the
   reconcile runs ahead of a notification poll that is also due; then the
   batch goes on. Picks made before that reconcile starts are one
   reconcile, under the latest. A rate limit's pause still holds it.
@@ -726,8 +744,9 @@ against stored state, never from notification payloads.
   posts (a review, its replies, a 👍, or a review an earlier submit left
   that GitHub submitted after all), the dashboard asks `serve`, through
   `sanic_web::Control::refresh`, to refresh that PR. It goes ahead of
-  everything queued, a batch already under way included, and is refreshed at once, without waiting for the next
-  reconcile or notification poll, unless a rate limit pauses polling; then
+  everything queued, a batch already under way included, and is refreshed
+  in the next request, once the one under way returns, without waiting
+  for the next reconcile or notification poll, unless a rate limit pauses polling; then
   it waits in the queue for the pause to end. What you posted raises no
   trigger, since triggers ignore your own reviews, comments and
   reactions, so the refresh starts no run. The index shows the result at

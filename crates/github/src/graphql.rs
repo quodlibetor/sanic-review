@@ -19,76 +19,74 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
 use crate::{
-    client::{ApiError, Client, next_link},
+    client::{ApiError, Client, Halt, next_link},
     review,
 };
 
-/// Connections fetch the newest items (`last:`), since new comments are what
-/// triggers care about.
-const PR_QUERY: &str = r"
-query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      number title body url isDraft state headRefOid baseRefOid updatedAt
-      headRefName baseRefName
-      stackEntry { position stack { number entries(first: 20) { totalCount nodes { position pullRequest { number } } } } }
-      reviewDecision mergeStateStatus
-      commits(last: 1) { totalCount nodes { commit { committedDate statusCheckRollup { state } } } }
-      # A force push can put an older commit at the head, so the last push
-      # is the later of the head's date and this.
-      forcePushes: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
-        nodes { ... on HeadRefForcePushedEvent { createdAt } }
+/// What a full PR snapshot asks for. Connections fetch the newest items
+/// (`last:`), since new comments are what triggers care about.
+macro_rules! pr_fragment {
+    () => {
+        r"
+fragment pr on PullRequest {
+  number title body url isDraft state headRefOid baseRefOid updatedAt
+  headRefName baseRefName
+  stackEntry { position stack { number entries(first: 20) { totalCount nodes { position pullRequest { number } } } } }
+  reviewDecision mergeStateStatus
+  commits(last: 1) { totalCount nodes { commit { committedDate statusCheckRollup { state } } } }
+  # A force push can put an older commit at the head, so the last push
+  # is the later of the head's date and this.
+  forcePushes: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+    nodes { ... on HeadRefForcePushedEvent { createdAt } }
+  }
+  author { login }
+  reviewRequests(first: 100) {
+    nodes {
+      requestedReviewer {
+        __typename
+        ... on User { login }
+        ... on Team { slug organization { login } }
       }
-      author { login }
-      reviewRequests(first: 100) {
-        nodes {
-          requestedReviewer {
-            __typename
-            ... on User { login }
-            ... on Team { slug organization { login } }
-          }
-        }
-      }
-      # GitHub drops a request your review satisfied without an event, so
-      # a request that has no removal after it was cleared by a review.
-      requestEvents: timelineItems(
-        last: 50
-        itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]
-      ) {
-        pageInfo { hasPreviousPage }
-        nodes {
-          __typename
-          ... on ReviewRequestedEvent { createdAt requestedReviewer { ...requestee } }
-          ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ...requestee } }
-        }
-      }
-      reviews(last: 100) {
-        pageInfo { hasPreviousPage }
-        nodes { id author { __typename login } state body submittedAt commit { oid } }
-      }
-      # Only your own pending review is visible to you.
-      pending: reviews(states: [PENDING], first: 1) {
-        nodes {
-          id author { login }
-          comments(last: 100) {
-            pageInfo { hasPreviousPage }
-            nodes { id path line startLine originalLine originalStartLine outdated body }
-          }
-        }
-      }
+    }
+  }
+  # GitHub drops a request your review satisfied without an event, so
+  # a request that has no removal after it was cleared by a review.
+  requestEvents: timelineItems(
+    last: 50
+    itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]
+  ) {
+    pageInfo { hasPreviousPage }
+    nodes {
+      __typename
+      ... on ReviewRequestedEvent { createdAt requestedReviewer { ...requestee } }
+      ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ...requestee } }
+    }
+  }
+  reviews(last: 100) {
+    pageInfo { hasPreviousPage }
+    nodes { id author { __typename login } state body submittedAt commit { oid } }
+  }
+  # Only your own pending review is visible to you.
+  pending: reviews(states: [PENDING], first: 1) {
+    nodes {
+      id author { login }
       comments(last: 100) {
         pageInfo { hasPreviousPage }
-        nodes { ...comment reactions(last: 20) { nodes { createdAt user { login } } } }
+        nodes { id path line startLine originalLine originalStartLine outdated body }
       }
-      reviewThreads(last: 100) {
+    }
+  }
+  comments(last: 100) {
+    pageInfo { hasPreviousPage }
+    nodes { ...comment reactions(last: 20) { nodes { createdAt user { login } } } }
+  }
+  reviewThreads(last: 100) {
+    pageInfo { hasPreviousPage }
+    nodes {
+      id path line startLine diffSide isResolved isOutdated originalLine originalStartLine
+      comments(last: 100) {
         pageInfo { hasPreviousPage }
-        nodes {
-          id path line startLine diffSide isResolved isOutdated originalLine originalStartLine
-          comments(last: 100) {
-            pageInfo { hasPreviousPage }
-            nodes { ...comment ... on PullRequestReviewComment { originalCommit { oid } } }
-          }
-        }
+        nodes { ...comment ... on PullRequestReviewComment { originalCommit { oid } } }
       }
     }
   }
@@ -112,7 +110,34 @@ fragment comment on Comment {
   ... on IssueComment { url }
   ... on PullRequestReviewComment { url diffHunk }
   ... on Reactable { reactionGroups { viewerHasReacted } }
-}";
+}"
+    };
+}
+
+/// [`pr_batch_query`] for one PR, as the schema check reads it.
+#[cfg(test)]
+const PR_QUERY: &str = concat!(
+    r"
+query($o0: String!, $n0: String!, $k0: Int!) {
+  p0: repository(owner: $o0, name: $n0) { pullRequest(number: $k0) { ...pr } }
+}
+",
+    pr_fragment!()
+);
+
+/// The most PRs one full snapshot request reads. A snapshot's connections
+/// are what GitHub counts against its node limit and rate-limit cost, and
+/// a batch costs about what its PRs would one at a time, so neither binds
+/// here; GitHub's timeout on a single request does, since each PR adds
+/// its comments and threads to the time it takes. A batch GitHub can't
+/// answer is read again one PR at a time (see `sanic_cli::poll`).
+pub const MAX_PRS: usize = 10;
+
+/// A document reading the full snapshots of `count` PRs, as
+/// [`brief_batch_query`] reads their briefs.
+pub(crate) fn pr_batch_query(count: usize) -> String {
+    batch_query(count, "pr", pr_fragment!())
+}
 
 const VIEWER_QUERY: &str = "query { viewer { login } }";
 
@@ -164,6 +189,13 @@ pub const MAX_BRIEFS: usize = 25;
 /// owner, name and number are the variables `$o{i}`, `$n{i}` and `$k{i}`.
 /// Only indexes reach the text, never anything pasted.
 pub(crate) fn brief_batch_query(count: usize) -> String {
+    batch_query(count, "brief", brief_fragment!())
+}
+
+/// A document reading `count` PRs, each through the fragment `name`
+/// defined in `fragments`, aliased and named by index as
+/// [`brief_batch_query`] says.
+fn batch_query(count: usize, name: &str, fragments: &str) -> String {
     let variables = (0..count)
         .map(|i| format!("$o{i}: String!, $n{i}: String!, $k{i}: Int!"))
         .collect::<Vec<_>>()
@@ -171,12 +203,12 @@ pub(crate) fn brief_batch_query(count: usize) -> String {
     let reads = (0..count)
         .map(|i| {
             format!(
-                "  p{i}: repository(owner: $o{i}, name: $n{i}) {{ pullRequest(number: $k{i}) {{ ...brief }} }}\n"
+                "  p{i}: repository(owner: $o{i}, name: $n{i}) {{ pullRequest(number: $k{i}) {{ ...{name} }} }}\n"
             )
         })
         .collect::<Vec<_>>()
         .concat();
-    format!("\nquery({variables}) {{\n{reads}}}\n{}", brief_fragment!())
+    format!("\nquery({variables}) {{\n{reads}}}\n{fragments}")
 }
 
 /// Every GraphQL document sent, for the schema check in the tests. A new
@@ -247,6 +279,14 @@ pub enum PrFetch {
     },
     /// The repository or PR doesn't exist, or your token can't see it.
     NotVisible,
+}
+
+/// A PR [`Client::pull_requests`] is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrAsk {
+    pub key: PrKey,
+    /// Whether to read the paths it changes too.
+    pub with_files: bool,
 }
 
 /// What [`Client::search_prs_pages`] found.
@@ -538,67 +578,100 @@ impl Client {
         me: &str,
         with_files: bool,
     ) -> Result<PrFetch, ApiError> {
-        #[derive(Deserialize)]
-        struct Data {
-            repository: Option<Repository>,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Repository {
-            pull_request: Option<RawPr>,
-        }
-
-        let what = format!("PR {}", key.url());
-        let resp: Response<Data> = self
-            .graphql_raw(
-                PR_QUERY,
-                json!({ "owner": key.repo.owner, "name": key.repo.name, "number": key.number }),
-                &what,
-            )
-            .await?;
-        // A token or server that can't read the newer stack fields gets
-        // an error there and a null field; the PR still polls without it.
-        let (stack_errors, errors): (Vec<GqlError>, Vec<GqlError>) = resp
-            .errors
-            .into_iter()
-            .partition(|e| e.is_under("stackEntry"));
-        if !stack_errors.is_empty() {
-            tracing::warn!(
-                url = %key.url(),
-                "polling without the PR's stack: {}",
-                messages(&stack_errors)
-            );
-        }
-        let not_found = errors
-            .iter()
-            .all(|e| e.kind.as_deref() == Some("NOT_FOUND"));
-        if !errors.is_empty() && !not_found {
-            return Err(eyre!("GraphQL errors for {what}: {}", messages(&errors)).into());
-        }
-        let Some(raw) = resp
-            .data
-            .and_then(|d| d.repository)
-            .and_then(|r| r.pull_request)
-        else {
-            return Ok(PrFetch::NotVisible);
+        let ask = PrAsk {
+            key: key.clone(),
+            with_files,
         };
-        // An unknown state is closed, not merged: only `OPEN` is polled.
-        match raw.state.as_deref() {
-            None | Some("OPEN") => {}
-            Some(state) => {
-                let merged = state == "MERGED";
-                let snapshot = Box::new(raw.into_snapshot(key.clone(), me, None));
-                return Ok(PrFetch::Closed { merged, snapshot });
-            }
+        let mut fetched = self.pull_requests(std::slice::from_ref(&ask), me).await?;
+        fetched
+            .pop()
+            .ok_or_else(|| eyre!("GraphQL left PR {} out of its answer", key.url()))?
+    }
+
+    /// [`Client::pull_request`] for each of `asks` (at most [`MAX_PRS`]),
+    /// in one request, in order. Each PR stands or fails by itself: one
+    /// GitHub answers with an error, other than not found or on its stack,
+    /// fails alone, as does one whose files or reactions can't be read
+    /// afterwards. A rate limit or a rejected token met reading one PR's
+    /// files or reactions fails it and every PR after it, which then send
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// More than [`MAX_PRS`] asks, a request that fails (a rate limit
+    /// included), or an answer that can't be told apart PR by PR: an error
+    /// naming none of them, or an alias that wasn't asked for.
+    pub async fn pull_requests(
+        &self,
+        asks: &[PrAsk],
+        me: &str,
+    ) -> Result<Vec<Result<PrFetch, ApiError>>, ApiError> {
+        if asks.len() > MAX_PRS {
+            return Err(eyre!(
+                "{} PRs asked for at once; at most {MAX_PRS} are read in a request",
+                asks.len()
+            )
+            .into());
         }
-        let files = if with_files {
-            Some(self.pr_files(key).await?)
+        let keys: Vec<PrKey> = asks.iter().map(|a| a.key.clone()).collect();
+        let what = match keys.as_slice() {
+            [key] => format!("PR {}", key.url()),
+            _ => format!("{} PRs", keys.len()),
+        };
+        let raws = self
+            .read_batch(&pr_batch_query(keys.len()), &keys, &what, "polling the PR")
+            .await?;
+        let mut fetched = Vec::with_capacity(asks.len());
+        // Once a follow-up is rate limited or the token rejected, the PRs
+        // after it send nothing.
+        let mut halted: Option<Halt> = None;
+        for (ask, raw) in asks.iter().zip(raws) {
+            let key = &ask.key;
+            let raw = match raw {
+                Ok(Some(raw)) => raw,
+                Ok(None) => {
+                    fetched.push(Ok(PrFetch::NotVisible));
+                    continue;
+                }
+                Err(err) => {
+                    fetched.push(Err(err));
+                    continue;
+                }
+            };
+            // An unknown state is closed, not merged: only `OPEN` is polled.
+            match raw.state.as_deref() {
+                None | Some("OPEN") => {}
+                Some(state) => {
+                    let merged = state == "MERGED";
+                    let snapshot = Box::new(raw.into_snapshot(key.clone(), me, None));
+                    fetched.push(Ok(PrFetch::Closed { merged, snapshot }));
+                    continue;
+                }
+            }
+            if let Some(halt) = halted {
+                fetched.push(Err(halt.into()));
+                continue;
+            }
+            let open = self.follow_up(raw, ask, me).await;
+            if let Err(err) = &open {
+                halted = err.halt();
+            }
+            fetched.push(open.map(|snapshot| PrFetch::Open(Box::new(snapshot))));
+        }
+        Ok(fetched)
+    }
+
+    /// An open PR's snapshot, with what the PR query leaves out: its files,
+    /// when asked for, and the reactions it needs.
+    async fn follow_up(&self, raw: RawPr, ask: &PrAsk, me: &str) -> Result<PrSnapshot, ApiError> {
+        let files = if ask.with_files {
+            Some(self.pr_files(&ask.key).await?)
         } else {
             None
         };
-        let mut snapshot = raw.into_snapshot(key.clone(), me, files);
+        let mut snapshot = raw.into_snapshot(ask.key.clone(), me, files);
         self.add_reactions(&mut snapshot, me).await?;
-        Ok(PrFetch::Open(Box::new(snapshot)))
+        Ok(snapshot)
     }
 
     /// The brief of each of `keys` (at most [`MAX_BRIEFS`]) from `me`'s
@@ -613,12 +686,6 @@ impl Client {
     /// answers with an error other than not found (or, for its stack, one
     /// that leaves the PR without a stack). A rate limit stops the batch.
     pub async fn pr_briefs(&self, keys: &[PrKey], me: &str) -> Result<Vec<PrFetch>, ApiError> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Repository {
-            pull_request: Option<RawPr>,
-        }
-
         if keys.len() > MAX_BRIEFS {
             return Err(eyre!(
                 "{} PRs asked for at once; at most {MAX_BRIEFS} are read in a request",
@@ -626,74 +693,18 @@ impl Client {
             )
             .into());
         }
-        if keys.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut variables = serde_json::Map::new();
-        for (i, key) in keys.iter().enumerate() {
-            variables.insert(format!("o{i}"), json!(key.repo.owner));
-            variables.insert(format!("n{i}"), json!(key.repo.name));
-            variables.insert(format!("k{i}"), json!(key.number));
-        }
         let what = format!("{} PRs' briefs", keys.len());
-        let resp: Response<HashMap<String, Option<Repository>>> = self
-            .graphql_raw(&brief_batch_query(keys.len()), variables, &what)
+        let raws = self
+            .read_batch(
+                &brief_batch_query(keys.len()),
+                keys,
+                &what,
+                "reading the PR",
+            )
             .await?;
-        let Response { data, errors } = resp;
-        let alias = |error: &GqlError| -> Option<usize> {
-            let at = error
-                .path
-                .first()?
-                .as_str()?
-                .strip_prefix('p')?
-                .parse()
-                .ok()?;
-            (at < keys.len()).then_some(at)
-        };
-        // An error that names no PR of this batch can't be told apart from
-        // one on all of them.
-        if let Some(stray) = errors.iter().find(|e| alias(e).is_none()) {
-            return Err(eyre!("GraphQL errors for {what}: {}", messages(&[stray])).into());
-        }
-        let mut data = match data {
-            Some(data) => data,
-            None if !errors.is_empty() => HashMap::new(),
-            None => return Err(eyre!("GraphQL returned no data for {what}").into()),
-        };
-        if let Some(extra) = data
-            .keys()
-            .find(|name| !(0..keys.len()).any(|i| **name == format!("p{i}")))
-        {
-            return Err(
-                eyre!("GraphQL answered for {extra:?}, which {what} didn't ask for").into(),
-            );
-        }
         let mut fetched = Vec::with_capacity(keys.len());
-        for (i, key) in keys.iter().enumerate() {
-            let (stack_errors, errors): (Vec<&GqlError>, Vec<&GqlError>) = errors
-                .iter()
-                .filter(|e| alias(e) == Some(i))
-                .partition(|e| e.is_under("stackEntry"));
-            if !stack_errors.is_empty() {
-                tracing::warn!(
-                    url = %key.url(),
-                    "reading the PR without its stack: {}",
-                    messages(&stack_errors)
-                );
-            }
-            let not_found = errors
-                .iter()
-                .all(|e| e.kind.as_deref() == Some("NOT_FOUND"));
-            if !errors.is_empty() && !not_found {
-                return Err(
-                    eyre!("GraphQL errors for PR {}: {}", key.url(), messages(&errors)).into(),
-                );
-            }
-            let present = data.remove(&format!("p{i}"));
-            if present.is_none() && errors.is_empty() {
-                return Err(eyre!("GraphQL left PR {} out of its answer", key.url()).into());
-            }
-            let Some(raw) = present.flatten().and_then(|r| r.pull_request) else {
+        for (key, raw) in keys.iter().zip(raws) {
+            let Some(raw) = raw? else {
                 fetched.push(PrFetch::NotVisible);
                 continue;
             };
@@ -708,6 +719,112 @@ impl Client {
             });
         }
         Ok(fetched)
+    }
+
+    /// Sends `query`, a [`batch_query`] for `keys`, and reads each PR out
+    /// of the answer, in order: `None` for one that doesn't exist or that
+    /// the token can't see, an error for one GitHub answered with any
+    /// other error, except on its stack, which is logged as `doing`
+    /// without its stack and leaves it without one. Nothing is sent for no
+    /// keys.
+    async fn read_batch(
+        &self,
+        query: &str,
+        keys: &[PrKey],
+        what: &str,
+        doing: &str,
+    ) -> Result<Vec<Result<Option<RawPr>, ApiError>>, ApiError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Repository {
+            pull_request: Option<RawPr>,
+        }
+
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut variables = serde_json::Map::new();
+        for (i, key) in keys.iter().enumerate() {
+            variables.insert(format!("o{i}"), json!(key.repo.owner));
+            variables.insert(format!("n{i}"), json!(key.repo.name));
+            variables.insert(format!("k{i}"), json!(key.number));
+        }
+        let resp: Response<HashMap<String, Option<Repository>>> =
+            self.graphql_raw(query, variables, what).await?;
+        let Response { data, errors } = resp;
+        let alias = |error: &GqlError| -> Option<usize> {
+            let at = error
+                .path
+                .first()?
+                .as_str()?
+                .strip_prefix('p')?
+                .parse()
+                .ok()?;
+            (at < keys.len()).then_some(at)
+        };
+        // Alone, a PR owns every error and a missing answer, as when it had
+        // a query of its own: errors naming nothing, if all are not found,
+        // and no data at all, are a PR that isn't there. In a batch, an
+        // error that names no PR can't be told apart from one on all of
+        // them, and fails the request.
+        let alone = keys.len() == 1;
+        let alias = |error: &GqlError| alias(error).or(alone.then_some(0));
+        if let Some(stray) = errors.iter().find(|e| alias(e).is_none()) {
+            return Err(eyre!("GraphQL errors for {what}: {}", messages(&[stray])).into());
+        }
+        let mut data = match data {
+            Some(data) => data,
+            None if !errors.is_empty() => HashMap::new(),
+            None if alone => return Ok(vec![Ok(None)]),
+            None => return Err(eyre!("GraphQL returned no data for {what}").into()),
+        };
+        if let Some(extra) = data
+            .keys()
+            .find(|name| !(0..keys.len()).any(|i| **name == format!("p{i}")))
+        {
+            return Err(
+                eyre!("GraphQL answered for {extra:?}, which {what} didn't ask for").into(),
+            );
+        }
+        let mut read = Vec::with_capacity(keys.len());
+        for (i, key) in keys.iter().enumerate() {
+            // A token or server that can't read the newer stack fields gets
+            // an error there and a null field; the PR still reads without it.
+            let (stack_errors, errors): (Vec<&GqlError>, Vec<&GqlError>) = errors
+                .iter()
+                .filter(|e| alias(e) == Some(i))
+                .partition(|e| e.is_under("stackEntry"));
+            if !stack_errors.is_empty() {
+                tracing::warn!(
+                    url = %key.url(),
+                    "{doing} without its stack: {}",
+                    messages(&stack_errors)
+                );
+            }
+            let not_found = errors
+                .iter()
+                .all(|e| e.kind.as_deref() == Some("NOT_FOUND"));
+            if !errors.is_empty() && !not_found {
+                read.push(Err(eyre!(
+                    "GraphQL errors for PR {}: {}",
+                    key.url(),
+                    messages(&errors)
+                )
+                .into()));
+                continue;
+            }
+            let present = data.remove(&format!("p{i}"));
+            if present.is_none() && errors.is_empty() {
+                read.push(Err(eyre!(
+                    "GraphQL left PR {} out of its answer",
+                    key.url()
+                )
+                .into()));
+                continue;
+            }
+            read.push(Ok(present.flatten().and_then(|r| r.pull_request)));
+        }
+        Ok(read)
     }
 
     /// Fetches the reactions to your review-thread comments that wait on
@@ -1509,6 +1626,22 @@ mod tests {
     #[test]
     fn the_brief_batch_of_one_is_the_brief_query() {
         assert_eq!(brief_batch_query(1), PR_BRIEF_QUERY);
+    }
+
+    #[test]
+    fn the_pr_batch_of_one_is_the_pr_query() {
+        assert_eq!(pr_batch_query(1), PR_QUERY);
+    }
+
+    #[test]
+    fn a_pr_batch_names_each_pr_by_index_only() {
+        let query = pr_batch_query(3);
+        for i in 0..3 {
+            assert!(query.contains(&format!(
+                "p{i}: repository(owner: $o{i}, name: $n{i}) {{ pullRequest(number: $k{i}) {{ ...pr }} }}"
+            )));
+        }
+        assert!(!query.contains("p3:"));
     }
 
     #[test]

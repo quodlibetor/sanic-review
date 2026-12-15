@@ -9,6 +9,7 @@ use std::{
 
 use sanic_core::pr::TeamRef;
 
+use color_eyre::eyre::eyre;
 use sanic_core::{
     clock::{Clock, SystemClock, rfc3339, window_start},
     config::Config,
@@ -16,7 +17,7 @@ use sanic_core::{
     pr::{ClosedAs, PrKey, PrSnapshot},
     trigger::{Trigger, detect},
 };
-use sanic_github::{ApiError, Client, MAX_BRIEFS, NotificationPoll, PrFetch};
+use sanic_github::{ApiError, Client, Halt, MAX_BRIEFS, MAX_PRS, NotificationPoll, PrAsk, PrFetch};
 use sanic_store::{List, Pinned, Store};
 
 const LAST_MODIFIED_KEY: &str = "notifications.last_modified";
@@ -82,12 +83,15 @@ pub trait GithubApi {
         &self,
         team: &TeamRef,
     ) -> impl Future<Output = Result<Option<Vec<String>>, ApiError>>;
-    fn pull_request(
+    /// Each of `asks`' full snapshots (at most [`MAX_PRS`]) in one
+    /// request, in order, each PR standing or failing by itself. An error
+    /// for the whole request is one GitHub's answer can't be told apart PR
+    /// by PR in.
+    fn pull_requests(
         &self,
-        key: &PrKey,
+        asks: &[PrAsk],
         me: &str,
-        with_files: bool,
-    ) -> impl Future<Output = Result<PrFetch, ApiError>>;
+    ) -> impl Future<Output = Result<Vec<Result<PrFetch, ApiError>>, ApiError>>;
     /// Each of `keys`' briefs (at most [`MAX_BRIEFS`]) in one request, in
     /// order: how it stands, without files, comments or reactions.
     fn pr_briefs(
@@ -126,13 +130,12 @@ impl GithubApi for Client {
         Client::team_members(self, team)
     }
 
-    fn pull_request(
+    fn pull_requests(
         &self,
-        key: &PrKey,
+        asks: &[PrAsk],
         me: &str,
-        with_files: bool,
-    ) -> impl Future<Output = Result<PrFetch, ApiError>> {
-        Client::pull_request(self, key, me, with_files)
+    ) -> impl Future<Output = Result<Vec<Result<PrFetch, ApiError>>, ApiError>> {
+        Client::pull_requests(self, asks, me)
     }
 
     fn pr_briefs(
@@ -283,6 +286,18 @@ pub(crate) fn profile_for(config: &Config, snapshot: &PrSnapshot, closed: bool) 
         config.match_pr(&snapshot.key.repo, files)
     };
     matched.map(|m| m.profile.name.clone())
+}
+
+/// Adds `one` to `fetched`, noting in `halted` the first halt it meets.
+fn answer(
+    fetched: &mut Vec<Result<PrFetch, ApiError>>,
+    halted: &mut Option<Halt>,
+    one: Result<PrFetch, ApiError>,
+) {
+    if let Err(err) = &one {
+        *halted = halted.or(err.halt());
+    }
+    fetched.push(one);
 }
 
 /// `keys`' briefs from `github`, [`MAX_BRIEFS`] to a request, in order.
@@ -582,8 +597,99 @@ impl<G: GithubApi> Poller<G> {
     /// The bookkeeping is the same: a PR found open is no longer closed, and
     /// one that isn't is marked so.
     pub(crate) async fn peek(&mut self, key: &PrKey) -> Result<Peeked, ApiError> {
-        let with_files = self.config.needs_files(&key.repo);
-        let (how, closed) = match self.github.pull_request(key, &self.me, with_files).await? {
+        let asked_at = rfc3339(self.clock.now());
+        let fetched = self
+            .pull_requests(std::slice::from_ref(key))
+            .await
+            .pop()
+            .ok_or_else(|| eyre!("GitHub left PR {} out of its answer", key.url()))?;
+        self.settle(key, fetched?, &asked_at)
+    }
+
+    /// GitHub's full snapshot of each of `keys`, in order, [`MAX_PRS`] to
+    /// a request. A request whose answer can't be told apart PR by PR (an
+    /// error naming none of them, such as GitHub's timeout) is asked again
+    /// one PR at a time, so it costs no PR more than its own failure would
+    /// alone. Once a rate limit or a rejected token stops one PR, every
+    /// later PR that still needed GitHub fails with it and nothing more is
+    /// sent; a merged, closed or gone one the same answer already settled
+    /// stands.
+    async fn pull_requests(&self, keys: &[PrKey]) -> Vec<Result<PrFetch, ApiError>> {
+        let asks: Vec<PrAsk> = keys
+            .iter()
+            .map(|key| PrAsk {
+                key: key.clone(),
+                with_files: self.config.needs_files(&key.repo),
+            })
+            .collect();
+        let mut fetched: Vec<Result<PrFetch, ApiError>> = Vec::with_capacity(keys.len());
+        let mut halted: Option<Halt> = None;
+        for chunk in asks.chunks(MAX_PRS) {
+            match self.github.pull_requests(chunk, &self.me).await {
+                // Answers can only be matched to PRs one for one; any
+                // other count fails every PR asked, so none is credited
+                // with another's answer.
+                Ok(answers) if answers.len() != chunk.len() => {
+                    for ask in chunk {
+                        let wrong = eyre!(
+                            "GitHub answered {} PRs for the {} asked for with PR {}",
+                            answers.len(),
+                            chunk.len(),
+                            ask.key.url()
+                        );
+                        answer(&mut fetched, &mut halted, Err(wrong.into()));
+                    }
+                }
+                Ok(answers) => {
+                    for one in answers {
+                        answer(&mut fetched, &mut halted, one);
+                    }
+                }
+                Err(err) if err.halt().is_none() && chunk.len() > 1 => {
+                    tracing::info!(
+                        "reading {} PRs at once failed, reading them one at a time: {err}",
+                        chunk.len()
+                    );
+                    for ask in chunk {
+                        let one = match halted {
+                            Some(halt) => Err(halt.into()),
+                            None => self.read_one(ask).await,
+                        };
+                        answer(&mut fetched, &mut halted, one);
+                    }
+                }
+                Err(err) => answer(&mut fetched, &mut halted, Err(err)),
+            }
+            // A halt stops the rest of its chunk, and every chunk after it.
+            if let Some(halt) = halted {
+                fetched.resize_with(fetched.len().max(keys.len()), || Err(halt.into()));
+                break;
+            }
+        }
+        fetched
+    }
+
+    /// [`Poller::pull_requests`] for `ask` alone.
+    async fn read_one(&self, ask: &PrAsk) -> Result<PrFetch, ApiError> {
+        self.github
+            .pull_requests(std::slice::from_ref(ask), &self.me)
+            .await?
+            .pop()
+            .ok_or_else(|| eyre!("GitHub left PR {} out of its answer", ask.key.url()))?
+    }
+
+    /// Records how `fetched`, GitHub's answer for `key`, stands, as
+    /// [`Poller::peek`] says. A PR not open is marked checked at
+    /// `asked_at`, when its request was sent, not now: the rest of its
+    /// batch's follow-ups may have taken a while since, and a notification
+    /// from then must not be taken as seen.
+    fn settle(
+        &mut self,
+        key: &PrKey,
+        fetched: PrFetch,
+        asked_at: &str,
+    ) -> Result<Peeked, ApiError> {
+        let (how, closed) = match fetched {
             PrFetch::Open(snapshot) => {
                 // Open, whether or not the checks after this skip it.
                 self.store.forget_closed(key)?;
@@ -603,7 +709,7 @@ impl<G: GithubApi> Poller<G> {
             closed_as = how.as_str(),
             "not open or not visible; skipping"
         );
-        self.note_closed(key, how)?;
+        self.note_closed_at(key, how, asked_at)?;
         Ok(match closed {
             Some(snapshot) => Peeked::Closed { how, snapshot },
             None => Peeked::Gone,
@@ -613,9 +719,19 @@ impl<G: GithubApi> Poller<G> {
     /// Records that `key` was found not open or not visible, `how`, as
     /// [`Poller::peek`] does.
     pub(crate) fn note_closed(&mut self, key: &PrKey, how: ClosedAs) -> Result<(), ApiError> {
+        let now = rfc3339(self.clock.now());
+        self.note_closed_at(key, how, &now)
+    }
+
+    /// [`Poller::note_closed`], checked at `checked_at`.
+    fn note_closed_at(
+        &mut self,
+        key: &PrKey,
+        how: ClosedAs,
+        checked_at: &str,
+    ) -> Result<(), ApiError> {
         self.store.mark_closed(key, how, &self.me)?;
-        self.store
-            .remember_closed(key, &rfc3339(self.clock.now()))?;
+        self.store.remember_closed(key, checked_at)?;
         Ok(())
     }
 
@@ -651,9 +767,44 @@ impl<G: GithubApi> Poller<G> {
     /// matches no profile; a gone or closed PR is marked no longer open,
     /// and one no profile covers any more is unpinned.
     pub async fn refresh(&mut self, key: &PrKey) -> Result<Option<Refreshed>, ApiError> {
-        let Some(mut snapshot) = self.fetch(key).await? else {
+        self.refresh_batch(std::slice::from_ref(key))
+            .await
+            .pop()
+            .ok_or_else(|| eyre!("GitHub left PR {} out of its answer", key.url()))?
+    }
+
+    /// [`Poller::refresh`] for each of `keys`, in order, fetched
+    /// [`MAX_PRS`] to a request: each PR's result is what refreshing it
+    /// alone would have been. A rate limit or a rejected token fails the
+    /// PR it met and every later one that still needed GitHub, which are
+    /// left as they were; a merged, closed or gone one GitHub had already
+    /// answered is recorded as alone.
+    pub async fn refresh_batch(
+        &mut self,
+        keys: &[PrKey],
+    ) -> Vec<Result<Option<Refreshed>, ApiError>> {
+        let asked_at = rfc3339(self.clock.now());
+        let fetched = self.pull_requests(keys).await;
+        keys.iter()
+            .zip(fetched)
+            .map(|(key, fetched)| {
+                let _span = tracing::info_span!("refresh", url = %key.url()).entered();
+                let peeked = self.settle(key, fetched?, &asked_at)?;
+                self.refresh_peeked(key, peeked)
+            })
+            .collect()
+    }
+
+    /// The rest of [`Poller::refresh`], once `peeked` is settled.
+    fn refresh_peeked(
+        &mut self,
+        key: &PrKey,
+        peeked: Peeked,
+    ) -> Result<Option<Refreshed>, ApiError> {
+        let Peeked::Open(snapshot) = peeked else {
             return Ok(None);
         };
+        let mut snapshot = *snapshot;
         if let (Some(start), Some(updated)) = (self.window_start()?, &snapshot.updated_at)
             && updated.as_str() < start.as_str()
             && !self.store.is_pinned(key)?
@@ -741,8 +892,8 @@ pub(crate) mod tests {
         /// One request for these PRs' briefs.
         Briefs(Vec<PrKey>),
         Files(PrKey),
-        /// A full fetch of the PR.
-        Pr(PrKey),
+        /// One request for these PRs' full snapshots.
+        Prs(Vec<PrKey>),
         Search,
         Count,
     }
@@ -770,7 +921,7 @@ pub(crate) mod tests {
         pub(crate) closed: RefCell<HashMap<PrKey, bool>>,
         notifications: Vec<Notification>,
         seen_since: RefCell<Vec<Option<String>>>,
-        /// Every PR `pull_request` was asked for, in order, and when.
+        /// Every PR `pull_requests` was asked for, in order, and when.
         pub(crate) fetched: RefCell<Vec<PrKey>>,
         pub(crate) fetched_at: RefCell<Vec<tokio::time::Instant>>,
         teams: Vec<TeamRef>,
@@ -778,11 +929,24 @@ pub(crate) mod tests {
         pub(crate) members: RefCell<HashMap<TeamRef, Vec<String>>>,
         /// The next search is rate limited for this long.
         pub(crate) rate_limit: Cell<Option<Duration>>,
-        /// `pull_request` is rate limited for this long once it has been
-        /// asked for this many PRs (`.0`).
+        /// `pull_requests` is rate limited for this long once it has been
+        /// asked for this many PRs (`.0`): a request sent after that fails
+        /// whole, and the open PRs past it in a request that crosses it
+        /// fail, as a rate limit on a PR's follow-ups does; merged and
+        /// closed ones, which have none, are answered.
         pub(crate) pr_rate_limit: Cell<Option<(usize, Duration)>>,
-        /// How long each `pull_request` takes, on the (paused) test clock.
+        /// How long each `pull_requests` request takes, on the (paused)
+        /// test clock.
         pub(crate) pr_delay: Cell<Option<Duration>>,
+        /// PRs GitHub answers with an error of their own, which fails them
+        /// alone.
+        pub(crate) pr_errors: RefCell<HashMap<PrKey, String>>,
+        /// A request for more than one PR fails whole, as GitHub's timeout
+        /// fails a request too slow to answer.
+        pub(crate) batches_fail: Cell<bool>,
+        /// A request's answer leaves its last PR out, against the
+        /// contract.
+        pub(crate) answers_short: Cell<bool>,
     }
 
     impl<G> Poller<G> {
@@ -831,13 +995,16 @@ pub(crate) mod tests {
             Ok(self.members.borrow().get(team).cloned())
         }
 
-        async fn pull_request(
+        async fn pull_requests(
             &self,
-            key: &PrKey,
+            asks: &[PrAsk],
             _me: &str,
-            with_files: bool,
-        ) -> Result<PrFetch, ApiError> {
-            if let Some((after, retry_after)) = self.pr_rate_limit.get()
+        ) -> Result<Vec<Result<PrFetch, ApiError>>, ApiError> {
+            if asks.len() > MAX_PRS {
+                return Err(eyre!("{} PRs in one request", asks.len()).into());
+            }
+            let limit = self.pr_rate_limit.get();
+            if let Some((after, retry_after)) = limit
                 && self.fetched.borrow().len() >= after
             {
                 return Err(ApiError::RateLimited { retry_after });
@@ -845,26 +1012,30 @@ pub(crate) mod tests {
             if let Some(delay) = self.pr_delay.get() {
                 tokio::time::sleep(delay).await;
             }
-            self.fetched.borrow_mut().push(key.clone());
-            self.requests.borrow_mut().push(Req::Pr(key.clone()));
-            self.fetched_at
-                .borrow_mut()
-                .push(tokio::time::Instant::now());
-            let found = self.prs.borrow().get(key).cloned();
-            if let Some(merged) = self.closed.borrow().get(key).copied() {
-                let mut snapshot = found.unwrap_or_else(|| snapshot(key, "alice", &[]));
-                snapshot.files = None;
-                return Ok(PrFetch::Closed {
-                    merged,
-                    snapshot: Box::new(snapshot),
-                });
+            let keys: Vec<PrKey> = asks.iter().map(|a| a.key.clone()).collect();
+            self.requests.borrow_mut().push(Req::Prs(keys.clone()));
+            if self.batches_fail.get() && asks.len() > 1 {
+                return Err(eyre!("Something went wrong while executing your query").into());
             }
-            Ok(found.map_or(PrFetch::NotVisible, |mut s| {
-                if !with_files {
-                    s.files = None;
+            let mut answers = Vec::with_capacity(asks.len());
+            for ask in asks {
+                if let Some((after, retry_after)) = limit
+                    && self.fetched.borrow().len() >= after
+                    && !self.closed.borrow().contains_key(&ask.key)
+                {
+                    answers.push(Err(ApiError::RateLimited { retry_after }));
+                    continue;
                 }
-                PrFetch::Open(Box::new(s))
-            }))
+                self.fetched.borrow_mut().push(ask.key.clone());
+                self.fetched_at
+                    .borrow_mut()
+                    .push(tokio::time::Instant::now());
+                answers.push(self.full_of(ask));
+            }
+            if self.answers_short.get() {
+                answers.pop();
+            }
+            Ok(answers)
         }
 
         async fn pr_briefs(&self, keys: &[PrKey], _me: &str) -> Result<Vec<PrFetch>, ApiError> {
@@ -904,6 +1075,29 @@ pub(crate) mod tests {
     }
 
     impl FakeGithub {
+        /// `ask` as a full snapshot has it.
+        fn full_of(&self, ask: &PrAsk) -> Result<PrFetch, ApiError> {
+            let key = &ask.key;
+            if let Some(message) = self.pr_errors.borrow().get(key) {
+                return Err(eyre!("GraphQL errors for PR {}: {message}", key.url()).into());
+            }
+            let found = self.prs.borrow().get(key).cloned();
+            if let Some(merged) = self.closed.borrow().get(key).copied() {
+                let mut snapshot = found.unwrap_or_else(|| snapshot(key, "alice", &[]));
+                snapshot.files = None;
+                return Ok(PrFetch::Closed {
+                    merged,
+                    snapshot: Box::new(snapshot),
+                });
+            }
+            Ok(found.map_or(PrFetch::NotVisible, |mut s| {
+                if !ask.with_files {
+                    s.files = None;
+                }
+                PrFetch::Open(Box::new(s))
+            }))
+        }
+
         /// `key` as a brief has it: without files or any conversation.
         pub(crate) fn brief_of(&self, key: &PrKey) -> PrFetch {
             let found = self.prs.borrow().get(key).cloned().map(|mut s| {
@@ -1853,5 +2047,205 @@ pub(crate) mod tests {
             *poller.github.seen_since.borrow(),
             [None, Some("lm-1".into())]
         );
+    }
+
+    /// A fake answering for a mix of PRs: open ones (one with the files a
+    /// path-scoped profile reads, one requesting your review), merged,
+    /// closed and gone ones.
+    fn mixed_github() -> (FakeGithub, Vec<PrKey>) {
+        let github = FakeGithub::default();
+        let mut keys = Vec::new();
+        for n in 1..=4 {
+            let pr = key("org/other", n);
+            let mut snap = snapshot(&pr, "alice", &[]);
+            snap.review_requested = n % 2 == 0;
+            github.prs.borrow_mut().insert(pr.clone(), snap);
+            keys.push(pr);
+        }
+        let ring = key("org/repo", 5);
+        github
+            .prs
+            .borrow_mut()
+            .insert(ring.clone(), snapshot(&ring, "alice", &["ring/a.rs"]));
+        keys.push(ring);
+        let (merged, closed, gone) = (
+            key("org/other", 6),
+            key("org/other", 7),
+            key("org/other", 8),
+        );
+        github.closed.borrow_mut().insert(merged.clone(), true);
+        github.closed.borrow_mut().insert(closed.clone(), false);
+        keys.extend([merged, closed, gone]);
+        (github, keys)
+    }
+
+    /// What a refresh left: its result, and what the store has of the PR.
+    fn outcome(
+        poller: &Poller<FakeGithub>,
+        key: &PrKey,
+        refreshed: Result<Option<Refreshed>, ApiError>,
+    ) -> String {
+        let refreshed = refreshed
+            .unwrap()
+            .map(|r| (r.snapshot, r.profile, r.triggers));
+        let store = poller.store();
+        format!(
+            "{refreshed:?} {:?} {:?} {:?}",
+            store.known(key).unwrap(),
+            store.closed_as(key).unwrap(),
+            store.closed_at(key).unwrap()
+        )
+    }
+
+    #[tokio::test]
+    async fn a_batch_refresh_is_each_pr_refreshed_alone() {
+        let (github, keys) = mixed_github();
+        let mut batched = poller(github);
+        let results = batched.refresh_batch(&keys).await;
+        assert_eq!(*batched.github.requests.borrow(), [Req::Prs(keys.clone())]);
+        let batched: Vec<String> = keys
+            .iter()
+            .zip(results)
+            .map(|(key, result)| outcome(&batched, key, result))
+            .collect();
+
+        let (github, _) = mixed_github();
+        let mut alone = poller(github);
+        for (key, batched) in keys.iter().zip(&batched) {
+            let result = alone.refresh(key).await;
+            assert_eq!(&outcome(&alone, key, result), batched, "{}", key.url());
+        }
+        // Each refreshed alone is a request of its own.
+        assert_eq!(alone.github.requests.borrow().len(), keys.len());
+    }
+
+    #[tokio::test]
+    async fn one_pr_failing_in_a_batch_fails_alone() {
+        let (github, keys) = mixed_github();
+        github
+            .pr_errors
+            .borrow_mut()
+            .insert(keys[1].clone(), "Resource not accessible".into());
+        let mut poller = poller(github);
+        let results = poller.refresh_batch(&keys).await;
+        assert_eq!(results.len(), keys.len());
+        for (i, result) in results.into_iter().enumerate() {
+            match result {
+                Err(err) if i == 1 => {
+                    assert!(err.to_string().contains("not accessible"), "{err}");
+                }
+                Err(err) => panic!("{}: {err}", keys[i].url()),
+                Ok(refreshed) => assert_eq!(refreshed.is_some(), i < 5, "{}", keys[i].url()),
+            }
+        }
+        assert_eq!(poller.github.requests.borrow().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_batch_is_read_max_prs_to_a_request() {
+        let github = FakeGithub::default();
+        let count = u32::try_from(2 * MAX_PRS + 1).unwrap();
+        let keys: Vec<PrKey> = (1..=count).map(|n| key("org/other", n)).collect();
+        for pr in &keys {
+            github
+                .prs
+                .borrow_mut()
+                .insert(pr.clone(), snapshot(pr, "alice", &[]));
+        }
+        let mut poller = poller(github);
+        let results = poller.refresh_batch(&keys).await;
+        assert!(results.iter().all(|r| matches!(r, Ok(Some(_)))));
+        let sent: Vec<Vec<PrKey>> = poller
+            .github
+            .requests
+            .borrow()
+            .iter()
+            .filter_map(|r| match r {
+                Req::Prs(keys) => Some(keys.clone()),
+                _ => None,
+            })
+            .collect();
+        let want: Vec<Vec<PrKey>> = keys.chunks(MAX_PRS).map(<[PrKey]>::to_vec).collect();
+        assert_eq!(sent, want);
+        assert_eq!(sent.last().map(Vec::len), Some(1));
+
+        // Exactly a request's worth is one request, and none is none.
+        poller.github.requests.borrow_mut().clear();
+        poller.refresh_batch(&keys[..MAX_PRS]).await;
+        assert_eq!(poller.github.requests.borrow().len(), 1);
+        assert!(poller.refresh_batch(&[]).await.is_empty());
+        assert_eq!(poller.github.requests.borrow().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_batch_github_cant_answer_is_read_one_pr_at_a_time() {
+        let (github, keys) = mixed_github();
+        github.batches_fail.set(true);
+        github
+            .pr_errors
+            .borrow_mut()
+            .insert(keys[0].clone(), "Resource not accessible".into());
+        let mut poller = poller(github);
+        let results = poller.refresh_batch(&keys).await;
+        assert!(results[0].is_err());
+        assert!(results[1..].iter().all(Result::is_ok));
+        let mut want = vec![Req::Prs(keys.clone())];
+        want.extend(keys.iter().map(|k| Req::Prs(vec![k.clone()])));
+        let sent: Vec<Req> = poller
+            .github
+            .requests
+            .borrow()
+            .iter()
+            .filter(|r| matches!(r, Req::Prs(_)))
+            .cloned()
+            .collect();
+        assert_eq!(sent, want);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_in_a_batch_fails_the_rest_and_sends_nothing_more() {
+        let github = FakeGithub::default();
+        let count = u32::try_from(2 * MAX_PRS).unwrap();
+        let keys: Vec<PrKey> = (1..=count).map(|n| key("org/other", n)).collect();
+        for pr in &keys {
+            github
+                .prs
+                .borrow_mut()
+                .insert(pr.clone(), snapshot(pr, "alice", &[]));
+        }
+        github.pr_rate_limit.set(Some((3, Duration::from_secs(30))));
+        let mut poller = poller(github);
+        let results = poller.refresh_batch(&keys).await;
+        assert_eq!(results.len(), keys.len());
+        assert!(results[..3].iter().all(|r| matches!(r, Ok(Some(_)))));
+        assert!(results[3..].iter().all(|r| matches!(
+            r,
+            Err(ApiError::RateLimited { retry_after }) if retry_after.as_secs() == 30
+        )));
+        // The second chunk was never asked for, and nothing after the
+        // limit was stored.
+        assert_eq!(poller.github.requests.borrow().len(), 1);
+        assert!(poller.store().known(&keys[3]).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_short_answer_fails_the_prs_asked_with_it() {
+        let (github, keys) = mixed_github();
+        github.answers_short.set(true);
+        let mut poller = poller(github);
+        let count = u32::try_from(MAX_PRS + 2).unwrap();
+        let mut keys = keys;
+        keys.extend((10..=count).map(|n| key("org/other", n)));
+        let results = poller.refresh_batch(&keys).await;
+        assert_eq!(results.len(), keys.len());
+        // Every request's answer is short, so every PR fails, by name.
+        for (key, result) in keys.iter().zip(&results) {
+            let Err(err) = result else {
+                panic!("{} wasn't failed", key.url());
+            };
+            assert!(err.to_string().contains(&key.url()), "{err}");
+        }
+        // Nothing was recorded from a misaligned answer.
+        assert!(poller.store().known(&keys[0]).unwrap().is_none());
     }
 }

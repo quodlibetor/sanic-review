@@ -16,7 +16,7 @@ use sanic_core::{
 };
 use sanic_github::{
     ApiError, Client, NewComment, NewReaction, NewReply, NewReview, NotificationPoll,
-    PostedComment, PrFetch, ReviewEvent, ReviewStatus, Token,
+    PostedComment, PrAsk, PrFetch, ReviewEvent, ReviewStatus, Token,
 };
 
 use serde_json::{Value, json};
@@ -281,17 +281,39 @@ async fn pr_server() -> MockServer {
     pr_server_answering(fixture("pr.json")).await
 }
 
-/// [`pr_server`], answering the PR query with `pr`.
+/// `pr`, an answer for one PR in the shape of `pr.json`, as the PR query
+/// is answered: the PR under the alias `p0`, as are its errors' paths.
+fn as_batch(mut pr: Value) -> Value {
+    let repository = pr["data"]["repository"].take();
+    pr["data"] = json!({ "p0": repository });
+    if let Some(errors) = pr.get_mut("errors").and_then(Value::as_array_mut) {
+        for error in errors {
+            if let Some(first) = error["path"].get_mut(0) {
+                *first = json!("p0");
+            }
+        }
+    }
+    pr
+}
+
+/// [`pr_server`], answering the PR query with `pr`, in `pr.json`'s shape.
 async fn pr_server_answering(pr: Value) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/graphql"))
         .and(body_partial_json(json!({
-            "variables": { "owner": "org", "name": "repo", "number": 7 }
+            "variables": { "o0": "org", "n0": "repo", "k0": 7 }
         })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(pr))
+        .respond_with(ResponseTemplate::new(200).set_body_json(as_batch(pr)))
         .mount(&server)
         .await;
+    mount_follow_ups(&server).await;
+    server
+}
+
+/// What `pr.json`'s PR is asked for after the PR query, once each: its
+/// reactions and its files.
+async fn mount_follow_ups(server: &MockServer) {
     // Only your comment still waiting on Alice wants its reactions: in the
     // other thread she replied, and the conversation's came with the PR. A
     // comment deleted since comes back `null`, and doesn't fail the rest.
@@ -315,7 +337,7 @@ async fn pr_server_answering(pr: Value) -> MockServer {
             }]
         })))
         .expect(1)
-        .mount(&server)
+        .mount(server)
         .await;
     Mock::given(method("GET"))
         .and(path("/repos/org/repo/pulls/7/files"))
@@ -323,9 +345,8 @@ async fn pr_server_answering(pr: Value) -> MockServer {
             { "filename": "src/retry.rs" },
             { "filename": "src/new.rs", "previous_filename": "src/old.rs" }
         ])))
-        .mount(&server)
+        .mount(server)
         .await;
-    server
 }
 
 #[tokio::test]
@@ -635,7 +656,7 @@ async fn an_error_elsewhere_still_fails_the_pull_request() {
     }]);
     let server = MockServer::start().await;
     Mock::given(path("/graphql"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(pr))
+        .respond_with(ResponseTemplate::new(200).set_body_json(as_batch(pr)))
         .mount(&server)
         .await;
     let err = client(&server)
@@ -806,6 +827,140 @@ async fn pr_briefs_refuses_more_than_max() {
     assert_eq!(sanic_github::MAX_BRIEFS, 25);
 }
 
+fn ask(number: u32, with_files: bool) -> PrAsk {
+    PrAsk {
+        key: key("org/repo", number),
+        with_files,
+    }
+}
+
+#[tokio::test]
+async fn pull_requests_read_a_mixed_batch_each_as_alone() {
+    // `pr.json`'s PR alone, with its files and reactions.
+    let alone = client(&pr_server().await)
+        .pull_request(&key("org/repo", 7), "me", true)
+        .await
+        .unwrap();
+
+    let server = MockServer::start().await;
+    let full = fixture("pr.json")["data"]["repository"].clone();
+    let answer = json!({
+        "data": {
+            "p0": full,
+            "p1": brief(8, "MERGED"),
+            "p2": null,
+            "p3": { "pullRequest": null },
+            "p4": brief(11, "OPEN"),
+        },
+        "errors": [
+            { "type": "NOT_FOUND", "message": "Could not resolve to a Repository",
+              "path": ["p2"] },
+            { "type": "FORBIDDEN", "message": "Resource not accessible",
+              "path": ["p3", "pullRequest", "reviews"] },
+        ]
+    });
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "k0": 7, "k4": 11 } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Only `pr.json`'s PR has a comment waiting on a reaction, and the
+    // merged one asks for files but, closed, gets none.
+    mount_follow_ups(&server).await;
+
+    let asks = [
+        ask(7, true),
+        ask(8, true),
+        ask(9, false),
+        ask(10, false),
+        ask(11, false),
+    ];
+    let mut fetched = client(&server).pull_requests(&asks, "me").await.unwrap();
+    assert_eq!(fetched.len(), 5);
+    let last = fetched.pop().unwrap().unwrap();
+    let forbidden = fetched.pop().unwrap().unwrap_err();
+    let fetched: Vec<PrFetch> = fetched.into_iter().map(Result::unwrap).collect();
+    assert_eq!(fetched[0], alone);
+    assert!(matches!(&fetched[1], PrFetch::Closed { merged: true, .. }));
+    assert_eq!(fetched[2], PrFetch::NotVisible);
+    // One PR's error is its own, and names it.
+    let text = forbidden.to_string();
+    assert!(
+        text.contains("https://github.com/org/repo/pull/10") && text.contains("not accessible"),
+        "{text}"
+    );
+    assert_eq!(open(last).title, "PR 11");
+}
+
+#[tokio::test]
+async fn a_rate_limited_follow_up_stops_the_prs_after_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "p0": brief(1, "OPEN"),
+                "p1": brief(2, "OPEN"),
+                "p2": brief(3, "CLOSED"),
+                "p3": brief(4, "OPEN"),
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/org/repo/pulls/2/files"))
+        .respond_with(ResponseTemplate::new(403).insert_header("retry-after", "30"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let asks = [ask(1, false), ask(2, true), ask(3, true), ask(4, true)];
+    let fetched = client(&server).pull_requests(&asks, "me").await.unwrap();
+    assert_eq!(open(fetched[0].as_ref().unwrap().clone()).title, "PR 1");
+    let limited = |r: &Result<PrFetch, ApiError>| matches!(r, Err(ApiError::RateLimited { retry_after }) if retry_after.as_secs() == 30);
+    assert!(limited(&fetched[1]), "{:?}", fetched[1]);
+    // A closed PR needs nothing more, and the one after asks for nothing.
+    assert!(matches!(
+        &fetched[2],
+        Ok(PrFetch::Closed { merged: false, .. })
+    ));
+    assert!(limited(&fetched[3]), "{:?}", fetched[3]);
+}
+
+#[tokio::test]
+async fn a_pr_batch_fails_whole_when_its_answer_cant_be_told_apart() {
+    let server = MockServer::start().await;
+    let c = client(&server);
+    // Too many to ask for, and none, send nothing.
+    let asks: Vec<PrAsk> = (1..=11).map(|n| ask(n, false)).collect();
+    assert!(matches!(
+        c.pull_requests(&asks, "me").await,
+        Err(ApiError::Other(_))
+    ));
+    assert!(c.pull_requests(&[], "me").await.unwrap().is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert_eq!(sanic_github::MAX_PRS, 10);
+
+    // An error on no PR in particular, a timeout say, fails them all.
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": null,
+            "errors": [{ "message": "Something went wrong while executing your query. This may be the result of a timeout" }]
+        })))
+        .mount(&server)
+        .await;
+    let err = c
+        .pull_requests(&[ask(1, false), ask(2, false)], "me")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("timeout"), "{err}");
+}
+
 fn open(fetched: PrFetch) -> PrSnapshot {
     let PrFetch::Open(snapshot) = fetched else {
         panic!("not open: {fetched:?}");
@@ -819,7 +974,7 @@ async fn closed_pr_fetch(state: &str) -> PrFetch {
     pr["data"]["repository"]["pullRequest"]["state"] = json!(state);
     // Only the GraphQL query is mounted, so a files request would fail.
     Mock::given(path("/graphql"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(pr))
+        .respond_with(ResponseTemplate::new(200).set_body_json(as_batch(pr)))
         .mount(&server)
         .await;
     client(&server)
@@ -855,8 +1010,9 @@ async fn missing_pull_request_is_not_visible() {
     let server = MockServer::start().await;
     Mock::given(path("/graphql"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": { "repository": null },
-            "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository" }]
+            "data": { "p0": null },
+            "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository",
+                         "path": ["p0"] }]
         })))
         .mount(&server)
         .await;
@@ -865,6 +1021,51 @@ async fn missing_pull_request_is_not_visible() {
         .await
         .unwrap();
     assert_eq!(fetched, PrFetch::NotVisible);
+}
+
+/// A PR fetched alone owns every error and a missing answer, as when it
+/// had a query of its own; in a batch they fail the request.
+#[tokio::test]
+async fn alone_a_pathless_not_found_or_no_data_is_not_visible() {
+    for answer in [
+        json!({ "data": null, "errors": [
+            { "type": "NOT_FOUND", "message": "Could not resolve to a Repository" }
+        ] }),
+        json!({ "data": null }),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path("/graphql"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer.clone()))
+            .mount(&server)
+            .await;
+        let c = client(&server);
+        assert_eq!(
+            c.pull_request(&key("org/gone", 1), "me", false)
+                .await
+                .unwrap(),
+            PrFetch::NotVisible,
+            "{answer}"
+        );
+        assert!(matches!(
+            c.pull_requests(&[ask(1, false), ask(2, false)], "me").await,
+            Err(ApiError::Other(_))
+        ));
+    }
+
+    // Alone, any other error naming nothing is the PR's own.
+    let server = MockServer::start().await;
+    Mock::given(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": null,
+            "errors": [{ "type": "FORBIDDEN", "message": "Resource not accessible" }]
+        })))
+        .mount(&server)
+        .await;
+    let err = client(&server)
+        .pull_request(&key("org/repo", 7), "me", false)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Resource not accessible"), "{err}");
 }
 
 fn new_review() -> NewReview {
