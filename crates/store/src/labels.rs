@@ -1938,6 +1938,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         }
     }
 
@@ -1996,6 +1997,8 @@ mod tests {
                 reacted_at: None,
                 reactions: vec![],
             }],
+            first_id: None,
+            complete: false,
         }];
         store.record(&full, ME, "default", &[]).unwrap();
 

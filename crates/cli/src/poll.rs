@@ -1104,8 +1104,12 @@ pub(crate) mod tests {
                 s.files = None;
                 s.request_events.clear();
                 s.in_progress = None;
+                // A brief has no comment connections, so nothing in it is
+                // complete.
+                s.threads_complete = false;
                 for thread in &mut s.threads {
                     thread.comments.clear();
+                    thread.complete = false;
                 }
                 s
             });
@@ -1184,6 +1188,8 @@ pub(crate) mod tests {
                 diff_hunk: None,
                 place: Placement::default(),
                 comments: vec![],
+                first_id: None,
+                complete: false,
             }],
             files: Some(files.iter().map(|f| (*f).into()).collect()),
             updated_at: None,
@@ -1192,6 +1198,7 @@ pub(crate) mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         }
     }
 
@@ -1658,6 +1665,8 @@ pub(crate) mod tests {
             diff_hunk: None,
             place: Placement::default(),
             comments: vec![comment("c1", "bob")],
+            first_id: None,
+            complete: false,
         });
         let mine = key("org/mine", 4);
         let mut own = snapshot(&mine, "me", &[]);
@@ -1695,6 +1704,8 @@ pub(crate) mod tests {
             diff_hunk: None,
             place: Placement::default(),
             comments: vec![comment("c4", "me")],
+            first_id: None,
+            complete: false,
         });
         // On your own PR, a reply to alice and a 👍 on her comment.
         own.threads[0].comments[0].reacted_at = Some("2026-01-02T00:00:00Z".into());

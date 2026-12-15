@@ -569,8 +569,8 @@ impl Store {
 
     /// Accepts comment draft `id` to post as `choice` in an existing thread
     /// of its PR. `false` if the draft doesn't exist, isn't a comment,
-    /// can't be decided, or `choice` names a thread of another PR or a
-    /// comment of another thread.
+    /// can't be decided, or `choice` names a thread of another PR, a
+    /// comment of another thread, or one deleted on GitHub.
     pub fn choose_thread(&self, id: i64, choice: &ThreadChoice) -> Result<bool> {
         let (kind, thread, comment) = choice.columns();
         let changed = self.conn.execute(
@@ -581,11 +581,13 @@ impl Store {
                    AND EXISTS (
                        SELECT 1 FROM threads t JOIN runs r
                            ON r.repo = t.repo AND r.number = t.number
-                       WHERE r.id = drafts.run_id AND t.thread_id = ?3)
+                       WHERE r.id = drafts.run_id AND t.thread_id = ?3
+                         AND t.deleted_at IS NULL)
                    AND (?4 IS NULL OR EXISTS (
                        SELECT 1 FROM comments c JOIN runs r
                            ON r.repo = c.repo AND r.number = c.number
-                       WHERE r.id = drafts.run_id AND c.thread_id = ?3 AND c.id = ?4))"
+                       WHERE r.id = drafts.run_id AND c.thread_id = ?3 AND c.id = ?4
+                         AND c.deleted_at IS NULL))"
             ),
             params![id, kind, thread, comment],
         )?;
@@ -896,6 +898,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         }
     }
 
@@ -1039,6 +1042,8 @@ mod tests {
                 reacted_at: None,
                 reactions: vec![],
             }],
+            first_id: None,
+            complete: false,
         }];
         store.record(&snap, "me", "default", &[]).unwrap();
         let id = store.draft_rows(run).unwrap()[1].id;
@@ -1102,6 +1107,8 @@ mod tests {
             diff_hunk: None,
             place: Placement::default(),
             comments,
+            first_id: None,
+            complete: false,
         };
         let mut snap = snapshot();
         snap.threads = vec![
@@ -1118,7 +1125,7 @@ mod tests {
         };
         assert!(store.choose_thread(id, &react).unwrap());
         assert_eq!(store.draft_row(id).unwrap().unwrap().status, "accepted");
-        assert_eq!(choice(id), Some(react));
+        assert_eq!(choice(id), Some(react.clone()));
         let reply = ThreadChoice::Reply {
             thread: "t2".into(),
         };
@@ -1147,8 +1154,24 @@ mod tests {
         assert!(store.set_draft_status(id, DraftStatus::Pending).unwrap());
         assert_eq!(choice(id), None);
 
-        // Posted, it's final.
+        // Deleted on GitHub since the page was drawn: t2, and c2 of t1.
+        snap.threads = vec![thread("t1", vec![comment("c1")])];
+        snap.threads[0].complete = true;
+        snap.threads_complete = true;
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(!store.choose_thread(id, &reply).unwrap());
+        assert!(!store.choose_thread(id, &react).unwrap());
+        let still = ThreadChoice::React {
+            thread: "t1".into(),
+            comment: "c1".into(),
+        };
+        assert!(store.choose_thread(id, &still).unwrap());
+        let reply = ThreadChoice::Reply {
+            thread: "t1".into(),
+        };
         assert!(store.choose_thread(id, &reply).unwrap());
+
+        // Posted, it's final.
         store.mark_posted(&[id]).unwrap();
         assert!(!store.choose_thread(id, &reply).unwrap());
     }
@@ -1239,6 +1262,8 @@ mod tests {
             diff_hunk: None,
             place: Placement::default(),
             comments: vec![],
+            first_id: None,
+            complete: false,
         }];
         store.record(&snap, "me", "default", &[]).unwrap();
         assert!(store.choose_thread(comment, &reply).unwrap());

@@ -725,8 +725,9 @@ impl Client {
     /// of the answer, in order: `None` for one that doesn't exist or that
     /// the token can't see, an error for one GitHub answered with any
     /// other error, except on its stack, which is logged as `doing`
-    /// without its stack and leaves it without one. Nothing is sent for no
-    /// keys.
+    /// without its stack and leaves it without one. A PR read with an
+    /// error of either kind has no complete connections. Nothing is sent
+    /// for no keys.
     async fn read_batch(
         &self,
         query: &str,
@@ -822,7 +823,15 @@ impl Client {
                 .into()));
                 continue;
             }
-            read.push(Ok(present.flatten().and_then(|r| r.pull_request)));
+            let mut raw = present.flatten().and_then(|r| r.pull_request);
+            if let Some(raw) = &mut raw {
+                // Not found and stack errors count too.
+                raw.answered_whole = errors.is_empty() && stack_errors.is_empty();
+                if !raw.answered_whole {
+                    tracing::debug!(url = %key.url(), "not looking for deleted comments: GitHub answered with an error");
+                }
+            }
+            read.push(Ok(raw));
         }
         Ok(read)
     }
@@ -1034,6 +1043,15 @@ impl<T> Default for Connection<T> {
 }
 
 impl<T> Connection<T> {
+    /// GitHub said it sent every node: its `pageInfo` came back and has
+    /// no earlier page. One without a `pageInfo`, such as a connection
+    /// left out of the query or a hand-written mock's, isn't.
+    fn is_complete(&self) -> bool {
+        self.page_info
+            .as_ref()
+            .is_some_and(|p| !p.has_previous_page)
+    }
+
     /// The nodes, warning if older ones were cut off.
     fn into_nodes(self, what: &str, key: &PrKey) -> Vec<T> {
         if self.page_info.is_some_and(|p| p.has_previous_page) {
@@ -1157,6 +1175,11 @@ struct RawPr {
     comments: Connection<RawComment>,
     #[serde(default)]
     review_threads: Connection<RawThread>,
+    /// GitHub answered the PR with no error of any kind, which
+    /// [`Client::read_batch`] sets. Until it does, no connection of the
+    /// PR counts as complete.
+    #[serde(skip)]
+    answered_whole: bool,
 }
 
 /// A review pending on GitHub, which is only ever your own.
@@ -1387,6 +1410,41 @@ struct RawThread {
     comments: Connection<RawComment>,
 }
 
+impl RawThread {
+    /// The thread, on `head`, complete if its comments are and the PR was
+    /// `whole`, as [`RawPr::answered_whole`].
+    fn into_thread(self, head: &str, whole: bool, me: &str, key: &PrKey) -> Thread {
+        let complete = whole && self.comments.is_complete();
+        let comments = self.comments.into_nodes("thread comments", key);
+        // The thread's first comment is where it was left, and
+        // carries the lines GitHub shows it against.
+        let original_commit = comments
+            .first()
+            .and_then(|c| c.original_commit.as_ref())
+            .map(|c| c.oid.clone());
+        let diff_hunk = comments.first().and_then(|c| c.diff_hunk.clone());
+        Thread {
+            comments: comments.into_iter().map(|c| c.into_comment(me)).collect(),
+            id: self.id,
+            path: self.path,
+            line: self.line,
+            resolved: self.is_resolved,
+            diff_hunk,
+            place: Placement {
+                start_line: self.start_line,
+                side: self.diff_side,
+                head: Some(head.to_owned()),
+                outdated: self.is_outdated,
+                original_start_line: self.original_start_line,
+                original_line: self.original_line,
+                original_commit,
+            },
+            first_id: None,
+            complete,
+        }
+    }
+}
+
 /// GitHub Apps are `Bot`s; `[bot]` also catches accounts whose type isn't
 /// sent, as in hand-written mocks.
 fn is_bot(author: Option<&RawAuthor>) -> bool {
@@ -1525,7 +1583,10 @@ impl RawPr {
                 }
             })
             .collect();
+        let whole = self.answered_whole;
+        let threads_complete = whole && self.review_threads.is_complete();
         let mut threads: Vec<Thread> = vec![Thread {
+            complete: whole && self.comments.is_complete(),
             id: CONVERSATION_THREAD.into(),
             path: None,
             line: None,
@@ -1538,33 +1599,10 @@ impl RawPr {
                 .into_iter()
                 .map(|c| c.into_comment(me))
                 .collect(),
+            first_id: None,
         }];
         for t in self.review_threads.into_nodes("review threads", &key) {
-            let comments = t.comments.into_nodes("thread comments", &key);
-            // The thread's first comment is where it was left, and
-            // carries the lines GitHub shows it against.
-            let original_commit = comments
-                .first()
-                .and_then(|c| c.original_commit.as_ref())
-                .map(|c| c.oid.clone());
-            let diff_hunk = comments.first().and_then(|c| c.diff_hunk.clone());
-            threads.push(Thread {
-                comments: comments.into_iter().map(|c| c.into_comment(me)).collect(),
-                id: t.id,
-                path: t.path,
-                line: t.line,
-                resolved: t.is_resolved,
-                diff_hunk,
-                place: Placement {
-                    start_line: t.start_line,
-                    side: t.diff_side,
-                    head: Some(self.head_ref_oid.clone()),
-                    outdated: t.is_outdated,
-                    original_start_line: t.original_start_line,
-                    original_line: t.original_line,
-                    original_commit,
-                },
-            });
+            threads.push(t.into_thread(&self.head_ref_oid, whole, me, &key));
         }
         PrSnapshot {
             last_push,
@@ -1596,6 +1634,7 @@ impl RawPr {
                 .map(|r| r.state),
             in_progress: RawPending::yours(self.pending, me, &key),
             key,
+            threads_complete,
         }
     }
 }
@@ -1683,6 +1722,85 @@ mod tests {
         let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
         assert!(logs.contains("reviews truncated to the newest 1"), "{logs}");
         assert!(logs.contains("url=https://github.com/o/r/pull/7"), "{logs}");
+    }
+
+    #[test]
+    fn a_connection_is_complete_only_when_whole_and_answered_without_error() {
+        type Page<'a> = Option<&'a serde_json::Value>;
+        let comment = json!({
+            "id": "c", "author": { "login": "bob" }, "body": "hm",
+            "createdAt": "2026-01-01T00:00:00Z"
+        });
+        let whole = json!({ "hasPreviousPage": false });
+        let cut = json!({ "hasPreviousPage": true });
+        let connection = |page: Option<&serde_json::Value>, nodes: serde_json::Value| match page {
+            Some(page) => json!({ "pageInfo": page, "nodes": nodes }),
+            None => json!({ "nodes": nodes }),
+        };
+        // Each connection's `pageInfo` (the conversation's, the review
+        // threads', the thread's comments') in, and whether each is
+        // complete out, in the same order.
+        let read = |pages: [Page<'_>; 3], answered_whole: bool| {
+            let [conversation, threads, comments] = pages;
+            let thread = json!({
+                "id": "t", "path": "a.rs", "line": 1, "isResolved": false,
+                "comments": connection(comments, json!([comment])),
+            });
+            let mut raw: RawPr = serde_json::from_value(json!({
+                "title": "t", "url": "u", "isDraft": false,
+                "headRefOid": "h", "baseRefOid": "b",
+                "reviewRequests": { "nodes": [] },
+                "reviews": { "nodes": [] },
+                "comments": connection(conversation, json!([comment])),
+                "reviewThreads": connection(threads, json!([thread])),
+            }))
+            .unwrap();
+            raw.answered_whole = answered_whole;
+            let key = PrKey {
+                repo: RepoName::parse("o/r").unwrap(),
+                number: 7,
+            };
+            let snap = raw.into_snapshot(key, "me", None);
+            [
+                snap.threads[0].complete,
+                snap.threads_complete,
+                snap.threads[1].complete,
+            ]
+        };
+        let all = Some(&whole);
+        assert_eq!(read([all; 3], true), [true; 3]);
+        // Each connection stands alone: cut short, or without a `pageInfo`
+        // (a hand-written mock), only it isn't complete.
+        for odd in [Some(&cut), None] {
+            for at in 0..3 {
+                let mut pages = [all; 3];
+                pages[at] = odd;
+                let mut expected = [true; 3];
+                expected[at] = false;
+                assert_eq!(read(pages, true), expected, "{odd:?} at {at}");
+            }
+        }
+        // An error under the PR's alias: nothing is known whole.
+        assert_eq!(read([all; 3], false), [false; 3]);
+    }
+
+    #[test]
+    fn a_brief_has_no_complete_connection() {
+        let mut raw: RawPr = serde_json::from_value(json!({
+            "title": "t", "url": "u", "isDraft": false,
+            "headRefOid": "h", "baseRefOid": "b",
+            "reviewRequests": { "nodes": [] },
+            "reviews": { "pageInfo": { "hasPreviousPage": false }, "nodes": [] },
+        }))
+        .unwrap();
+        raw.answered_whole = true;
+        let key = PrKey {
+            repo: RepoName::parse("o/r").unwrap(),
+            number: 7,
+        };
+        let snap = raw.into_snapshot(key, "me", None);
+        assert!(!snap.threads_complete);
+        assert!(snap.threads.iter().all(|t| !t.complete));
     }
 
     #[test]

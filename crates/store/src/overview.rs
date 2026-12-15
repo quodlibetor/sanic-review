@@ -944,6 +944,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         }
     }
 
@@ -1554,6 +1555,8 @@ mod tests {
             diff_hunk: None,
             place: Placement::default(),
             comments: vec![comment("bob", "2026-01-02T00:00:00Z")],
+            first_id: None,
+            complete: false,
         }];
         let mut owed = snapshot(2, "alice");
         owed.review_requested = true;
@@ -1686,6 +1689,8 @@ mod tests {
             diff_hunk: None,
             place: Placement::default(),
             comments: vec![asked],
+            first_id: None,
+            complete: false,
         }];
         store.record(&snap, "me", "default", &[]).unwrap();
         assert!(

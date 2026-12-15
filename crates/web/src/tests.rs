@@ -379,6 +379,7 @@ fn snapshot(number: u32, author: &str, title: &str) -> PrSnapshot {
         checks: None,
         in_progress: None,
         last_push: None,
+        threads_complete: false,
     }
 }
 
@@ -457,6 +458,8 @@ fn fixture_prs() -> Vec<PrSnapshot> {
                     said("c1", "me", "2026-09-20T00:00:00Z"),
                     said("c2", "alice", "2026-09-21T00:00:00Z"),
                 ],
+                first_id: None,
+                complete: false,
             }],
             ..snapshot(7, "alice", "Add the thing")
         },
@@ -3458,6 +3461,8 @@ async fn rows_say_what_waits_on_the_author_or_the_reviewer() {
         diff_hunk: None,
         place: Placement::default(),
         comments,
+        first_id: None,
+        complete: false,
     };
     let mut reacted = said("wc3", "me", "2026-09-20T00:00:00Z");
     reacted.reactions = vec![Reaction {
@@ -4612,6 +4617,8 @@ fn review_thread(id: &str, path: &str, line: Option<u32>, author: &str, body: &s
             reacted_at: None,
             reactions: vec![],
         }],
+        first_id: None,
+        complete: false,
     }
 }
 
@@ -7155,6 +7162,8 @@ async fn the_conversation_is_in_the_section_the_status_line_counts() {
                     "2026-09-21T00:00:00Z",
                 ),
             ],
+            first_id: None,
+            complete: false,
         }],
         review_decision: Some("APPROVED".into()),
         merge_state: Some("CLEAN".into()),
@@ -11451,6 +11460,8 @@ async fn status_tag_says_what_waits_on_you() {
                 said("c61a", "me", "2026-09-20T00:00:00Z"),
                 said("c61b", "dave", "2026-09-21T00:00:00Z"),
             ],
+            first_id: None,
+            complete: false,
         }],
         ..snapshot(61, "dave", "Replied to")
     };

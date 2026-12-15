@@ -546,6 +546,8 @@ mod tests {
             diff_hunk: None,
             place: Placement::default(),
             comments,
+            first_id: None,
+            complete: false,
         }
     }
 

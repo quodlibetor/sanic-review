@@ -2511,6 +2511,7 @@ mod tests {
                 checks: None,
                 in_progress: None,
                 last_push: None,
+                threads_complete: false,
             };
             store.record(&snapshot, "me", "p", &[]).unwrap();
             store
@@ -2575,6 +2576,7 @@ mod tests {
                 checks: None,
                 in_progress: None,
                 last_push: None,
+                threads_complete: false,
             };
             store.record(&snapshot, "me", "p", &[]).unwrap();
             store

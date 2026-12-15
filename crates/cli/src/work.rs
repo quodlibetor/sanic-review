@@ -1221,6 +1221,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         };
         store.record(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -1449,6 +1450,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         };
         snapshot.head_sha = first.clone();
         store.record(&snapshot, "me", "p", &[]).unwrap();
@@ -1571,6 +1573,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         };
         store.record(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -1757,6 +1760,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         };
         store.record(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -2081,6 +2085,7 @@ mod tests {
                     body: "My own pending comment.".into(),
                 }],
             }),
+            threads_complete: false,
         };
         // Its runs start by hand, so it needs no `.claude` check.
         store.record(&snapshot, "me", "p", &[]).unwrap();

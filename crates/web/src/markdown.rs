@@ -840,6 +840,8 @@ mod tests {
             diff_hunk: None,
             place,
             comments: Vec::new(),
+            first_id: None,
+            complete: false,
         };
         let head = |head: &str| Placement {
             side: Some(Side::Right),

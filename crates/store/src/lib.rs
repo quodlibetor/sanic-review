@@ -19,7 +19,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use sanic_core::{
     clock::WindowChoice,
     config::Effort,
-    pr::{ClosedAs, PrKey, PrSnapshot, is_login},
+    pr::{CONVERSATION_THREAD, ClosedAs, PrKey, PrSnapshot, is_login},
     run::Side,
     stack::StackPlace,
     state::{PrState, ReviewFact, StateFacts},
@@ -73,6 +73,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0042_group_requests.sql"),
     include_str!("migrations/0043_one_group_per_pr.sql"),
     include_str!("migrations/0044_pr_last_push.sql"),
+    include_str!("migrations/0045_deleted_comments.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -798,7 +799,9 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
     Ok(())
 }
 
-/// `snap`'s threads, their comments and its reviews.
+/// `snap`'s threads, their comments and its reviews. A thread or comment
+/// it lists is no longer deleted; see [`mark_deleted`] for one it
+/// doesn't.
 fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
     let repo = snap.key.repo.to_string();
     let number = snap.key.number;
@@ -816,7 +819,7 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
                  original_start_line = excluded.original_start_line,
                  original_line = excluded.original_line,
                  original_commit = excluded.original_commit,
-                 diff_hunk = excluded.diff_hunk",
+                 diff_hunk = excluded.diff_hunk, deleted_at = NULL",
             params![
                 repo,
                 number,
@@ -841,7 +844,7 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (id) DO UPDATE SET body = excluded.body,
                      by_bot = excluded.by_bot, reacted_at = excluded.reacted_at,
-                     url = excluded.url",
+                     url = excluded.url, deleted_at = NULL",
                 params![
                     c.id,
                     repo,
@@ -867,6 +870,7 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
             }
         }
     }
+    mark_deleted(tx, snap)?;
     for r in &snap.reviews {
         tx.execute(
             "INSERT INTO reviews (id, repo, number, author, state, body, submitted_at,
@@ -890,10 +894,59 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
     Ok(())
 }
 
+/// Marks deleted what a complete connection of `snap` no longer lists: a
+/// thread's comments, and the review threads, with their comments. An
+/// incomplete connection marks nothing.
+fn mark_deleted(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
+    let repo = snap.key.repo.to_string();
+    let number = snap.key.number;
+    for thread in &snap.threads {
+        if thread.complete {
+            let listed: Vec<&str> = thread.comments.iter().map(|c| c.id.as_str()).collect();
+            tx.execute(
+                &format!(
+                    "UPDATE comments SET deleted_at = {NOW}
+                     WHERE repo = ?1 AND number = ?2 AND thread_id = ?3 AND deleted_at IS NULL
+                       AND id NOT IN (SELECT value FROM json_each(?4))"
+                ),
+                params![repo, number, thread.id, serde_json::to_string(&listed)?],
+            )?;
+        }
+    }
+    if snap.threads_complete {
+        let listed: Vec<&str> = snap
+            .threads
+            .iter()
+            .filter(|t| t.id != CONVERSATION_THREAD)
+            .map(|t| t.id.as_str())
+            .collect();
+        let listed = serde_json::to_string(&listed)?;
+        tx.execute(
+            &format!(
+                "UPDATE comments SET deleted_at = {NOW}
+                 WHERE repo = ?1 AND number = ?2 AND deleted_at IS NULL
+                   AND thread_id != ?3
+                   AND thread_id NOT IN (SELECT value FROM json_each(?4))"
+            ),
+            params![repo, number, CONVERSATION_THREAD, listed],
+        )?;
+        tx.execute(
+            &format!(
+                "UPDATE threads SET deleted_at = {NOW}
+                 WHERE repo = ?1 AND number = ?2 AND deleted_at IS NULL
+                   AND thread_id != ?3
+                   AND thread_id NOT IN (SELECT value FROM json_each(?4))"
+            ),
+            params![repo, number, CONVERSATION_THREAD, listed],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use sanic_core::{
-        pr::{Comment, Placement, Review, ReviewState, Thread},
+        pr::{CONVERSATION_THREAD, Comment, Placement, Review, ReviewState, Thread},
         repo::RepoName,
         stack::GitHubStack,
     };
@@ -947,6 +1000,8 @@ mod tests {
                     reacted_at: None,
                     reactions: vec![],
                 }],
+                first_id: None,
+                complete: false,
             }],
             files: None,
             updated_at: None,
@@ -955,6 +1010,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         }
     }
 
@@ -1377,5 +1433,274 @@ mod tests {
         store.set_poll_state("k", "a").unwrap();
         store.set_poll_state("k", "b").unwrap();
         assert_eq!(store.poll_state("k").unwrap().as_deref(), Some("b"));
+    }
+
+    /// A comment of `author` at second `at` of 2026-01-01.
+    fn said(id: &str, author: &str, at: u32) -> Comment {
+        Comment {
+            id: id.into(),
+            author: author.into(),
+            body: format!("{id} by {author}"),
+            created_at: format!("2026-01-01T00:00:{at:02}Z"),
+            url: None,
+            by_bot: false,
+            reacted_at: None,
+            reactions: vec![],
+        }
+    }
+
+    /// Review thread `id` on `src/lib.rs`, GitHub having listed every
+    /// comment it has if `complete`.
+    fn inline(id: &str, comments: Vec<Comment>, complete: bool) -> Thread {
+        Thread {
+            id: id.into(),
+            path: Some("src/lib.rs".into()),
+            line: Some(3),
+            resolved: false,
+            diff_hunk: None,
+            place: Placement::default(),
+            comments,
+            first_id: None,
+            complete,
+        }
+    }
+
+    fn conversation(comments: Vec<Comment>, complete: bool) -> Thread {
+        Thread {
+            id: CONVERSATION_THREAD.into(),
+            path: None,
+            ..inline("", comments, complete)
+        }
+    }
+
+    /// The PR's comment ids as `threads()` has them, by thread.
+    fn listed(store: &Store, key: &PrKey) -> Vec<(String, Vec<String>)> {
+        store
+            .threads(key)
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.id, t.comments.into_iter().map(|c| c.id).collect()))
+            .collect()
+    }
+
+    fn ids(thread: &str, comments: &[&str]) -> (String, Vec<String>) {
+        (
+            thread.into(),
+            comments.iter().map(|&c| c.to_owned()).collect(),
+        )
+    }
+
+    /// Alice's PR, with the conversation and review threads `t1` and
+    /// `t2`, as a complete answer lists them.
+    fn with_threads() -> PrSnapshot {
+        PrSnapshot {
+            threads: vec![
+                conversation(vec![said("k1", "bob", 1), said("k2", "me", 2)], true),
+                inline("t1", vec![said("c1", "bob", 1), said("c2", "me", 2)], true),
+                inline("t2", vec![said("d1", "me", 3), said("d2", "bob", 4)], true),
+            ],
+            threads_complete: true,
+            ..snapshot()
+        }
+    }
+
+    #[test]
+    fn a_complete_answer_marks_what_it_no_longer_lists_deleted_until_it_does() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = with_threads();
+        let key = snap.key.clone();
+        store.record(&snap, "me", "default", &[]).unwrap();
+        let all = listed(&store, &key);
+
+        snap.threads[0].comments.remove(0);
+        snap.threads[1].comments.remove(1);
+        snap.threads.remove(2);
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert_eq!(
+            listed(&store, &key),
+            [ids(CONVERSATION_THREAD, &["k2"]), ids("t1", &["c1"])]
+        );
+        // Still seen, so nothing it said triggers again.
+        let known = store.known(&key).unwrap().unwrap();
+        assert!(
+            ["k1", "c2", "d1", "d2"]
+                .iter()
+                .all(|id| known.comment_ids.contains(*id))
+        );
+
+        // Listed again: back.
+        store.record(&with_threads(), "me", "default", &[]).unwrap();
+        assert_eq!(listed(&store, &key), all);
+    }
+
+    #[test]
+    fn an_answer_not_known_whole_marks_nothing_deleted() {
+        let mut store = Store::open_in_memory().unwrap();
+        let key = with_threads().key;
+        store.record(&with_threads(), "me", "default", &[]).unwrap();
+        let all = listed(&store, &key);
+
+        // Cut short, without `pageInfo`, or answered with an error under
+        // the PR: each reads as not complete, listing only some.
+        let mut partial = with_threads();
+        partial.threads_complete = false;
+        partial.threads.remove(2);
+        for t in &mut partial.threads {
+            t.complete = false;
+            t.comments.remove(0);
+        }
+        store.record(&partial, "me", "default", &[]).unwrap();
+        assert_eq!(listed(&store, &key), all);
+
+        // A brief: the conversation empty and nothing complete.
+        let brief = PrSnapshot {
+            threads: vec![conversation(vec![], false)],
+            ..snapshot()
+        };
+        store.record(&brief, "me", "default", &[]).unwrap();
+        assert_eq!(listed(&store, &key), all);
+
+        // The fixtures, demo seed and mocks build snapshots this way.
+        let mut built = snapshot();
+        built.threads.clear();
+        store.record(&built, "me", "default", &[]).unwrap();
+        assert_eq!(listed(&store, &key), all);
+    }
+
+    #[test]
+    fn a_complete_thread_under_cut_review_threads_marks_only_its_own() {
+        let mut store = Store::open_in_memory().unwrap();
+        let key = with_threads().key;
+        store.record(&with_threads(), "me", "default", &[]).unwrap();
+
+        // Older threads cut off, so t2 isn't listed; t1 came whole
+        // without c2.
+        let mut cut = with_threads();
+        cut.threads_complete = false;
+        cut.threads.remove(2);
+        cut.threads[1].comments.remove(1);
+        store.record(&cut, "me", "default", &[]).unwrap();
+        assert_eq!(
+            listed(&store, &key),
+            [
+                ids(CONVERSATION_THREAD, &["k1", "k2"]),
+                ids("t1", &["c1"]),
+                ids("t2", &["d1", "d2"])
+            ]
+        );
+    }
+
+    #[test]
+    fn a_thread_whose_comments_were_all_deleted_is_gone() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = with_threads();
+        let key = snap.key.clone();
+        store.record(&snap, "me", "default", &[]).unwrap();
+        snap.threads[2].comments.clear();
+        snap.threads[0].comments.clear();
+        store.record(&snap, "me", "default", &[]).unwrap();
+        // The conversation stays, as it does with no comments.
+        assert_eq!(
+            listed(&store, &key),
+            [ids(CONVERSATION_THREAD, &[]), ids("t1", &["c1", "c2"])]
+        );
+    }
+
+    #[test]
+    fn a_thread_keeps_its_first_comments_id_once_that_is_deleted() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = with_threads();
+        let key = snap.key.clone();
+        store.record(&snap, "me", "default", &[]).unwrap();
+        let first = |store: &Store| -> Vec<(Option<String>, Option<String>)> {
+            store
+                .threads(&key)
+                .unwrap()
+                .into_iter()
+                .map(|t| (t.first_id.clone(), t.first_comment_id().map(str::to_owned)))
+                .collect()
+        };
+        assert!(first(&store).iter().all(|(deleted, _)| deleted.is_none()));
+        snap.threads[2].comments.remove(0);
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert_eq!(
+            first(&store)[2],
+            (Some("d1".to_owned()), Some("d1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn deleted_comments_neither_wait_on_you_nor_on_anyone() {
+        use sanic_core::state::{awaiting, is_unanswered};
+
+        let mut store = Store::open_in_memory().unwrap();
+        // Alice's PR. In t1 you answered Bob; in t2 Bob answered you; in
+        // t3 you answered Alice. Each waits on her answer to you.
+        let mut snap = PrSnapshot {
+            threads: vec![
+                conversation(vec![], true),
+                inline("t1", vec![said("c1", "bob", 1), said("c2", "me", 2)], true),
+                inline("t2", vec![said("d1", "me", 3), said("d2", "bob", 4)], true),
+                inline(
+                    "t3",
+                    vec![said("e1", "alice", 5), said("e2", "me", 6)],
+                    true,
+                ),
+            ],
+            threads_complete: true,
+            ..snapshot()
+        };
+        let key = snap.key.clone();
+        store.record(&snap, "me", "default", &[]).unwrap();
+        let stands = |store: &Store| {
+            let threads = store.threads(&key).unwrap();
+            let unanswered: Vec<String> = threads
+                .iter()
+                .filter(|t| is_unanswered(t, "me", false))
+                .map(|t| t.id.clone())
+                .collect();
+            let awaiting: Vec<(String, u32)> = awaiting(&threads, "me", Some("alice"))
+                .into_iter()
+                .map(|a| (a.login, a.threads))
+                .collect();
+            (unanswered, awaiting)
+        };
+        assert_eq!(
+            stands(&store),
+            (vec!["t2".into()], vec![("alice".into(), 3)])
+        );
+
+        // Bob's answer in t2 deleted, and your answer to Alice in t3.
+        snap.threads[2].comments.remove(1);
+        snap.threads[3].comments.remove(1);
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert_eq!(stands(&store), (vec![], vec![("alice".into(), 2)]));
+    }
+
+    #[test]
+    fn your_reaction_goes_with_the_comment_it_was_on() {
+        use sanic_core::state::is_unanswered;
+
+        let mut store = Store::open_in_memory().unwrap();
+        // On your PR, you reacted at 0:05 to Bob's comment of 0:01, which
+        // answers Carol's of 0:02 too.
+        let mut reacted = said("k1", "bob", 1);
+        reacted.reacted_at = Some("2026-01-01T00:00:05Z".into());
+        let mut snap = PrSnapshot {
+            author: "me".into(),
+            threads: vec![conversation(vec![reacted, said("k2", "carol", 2)], true)],
+            threads_complete: true,
+            ..snapshot()
+        };
+        let key = snap.key.clone();
+        store.record(&snap, "me", "default", &[]).unwrap();
+        let unanswered =
+            |store: &Store| is_unanswered(&store.threads(&key).unwrap()[0], "me", true);
+        assert!(!unanswered(&store));
+
+        // Bob's comment deleted: Carol's waits on you again.
+        snap.threads[0].comments.remove(0);
+        store.record(&snap, "me", "default", &[]).unwrap();
+        assert!(unanswered(&store));
     }
 }

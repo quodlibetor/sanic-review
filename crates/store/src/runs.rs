@@ -6,7 +6,10 @@ use color_eyre::eyre::{Result, WrapErr, bail};
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use sanic_core::{
     config::Effort,
-    pr::{Comment, InProgressReview, Placement, PrKey, Reaction, Thread, is_login},
+    pr::{
+        CONVERSATION_THREAD, Comment, InProgressReview, Placement, PrKey, Reaction, Thread,
+        is_login,
+    },
     repo::RepoName,
     run::{
         BaselineDraft, Basis, Carried, Dismissal, DraftRevision, InlineComment, PrContext,
@@ -1753,8 +1756,8 @@ impl Store {
         let mut ids: HashSet<String> = threads
             .iter()
             .filter(|t| posted.draft_of(t).is_some())
-            .filter_map(|t| t.comments.first())
-            .map(|c| c.id.clone())
+            .filter_map(Thread::first_comment_id)
+            .map(str::to_owned)
             .collect();
         let mut stmt = self.conn.prepare_cached(
             "SELECT d.thread_id, coalesce(d.edited_body, d.original_body)
@@ -1830,16 +1833,22 @@ impl Store {
         Ok(())
     }
 
-    /// `key`'s threads as last polled, each's comments oldest first.
+    /// `key`'s threads as last polled, each's comments oldest first,
+    /// without those deleted on GitHub: a deleted comment, a deleted
+    /// thread, and a review thread whose every comment was deleted. Your
+    /// reaction to a deleted comment goes with it.
     pub fn threads(&self, key: &PrKey) -> Result<Vec<Thread>> {
         let repo = key.repo.to_string();
         let mut threads_stmt = self.conn.prepare_cached(
             "SELECT thread_id, path, line, resolved, start_line, side, head_sha, outdated,
                     original_start_line, original_line, original_commit, diff_hunk
-             FROM threads WHERE repo = ?1 AND number = ?2 ORDER BY rowid",
+             FROM threads WHERE repo = ?1 AND number = ?2 AND deleted_at IS NULL
+             ORDER BY rowid",
         )?;
         let mut comments_stmt = self.conn.prepare_cached(
-            "SELECT id, author, body, created_at, by_bot, reacted_at, url FROM comments
+            "SELECT id, author, body, created_at, by_bot, reacted_at, url,
+                    deleted_at IS NOT NULL
+             FROM comments
              WHERE repo = ?1 AND number = ?2 AND thread_id = ?3 ORDER BY created_at, rowid",
         )?;
         // All the PR's reactions at once, rather than a query per comment.
@@ -1890,28 +1899,47 @@ impl Store {
                         original_commit: row.get(10)?,
                     },
                     comments: Vec::new(),
+                    first_id: None,
+                    complete: false,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
         for thread in &mut threads {
-            thread.comments = comments_stmt
+            let comments = comments_stmt
                 .query_map(params![repo, key.number, thread.id], |row| {
-                    Ok(Comment {
-                        id: row.get(0)?,
-                        author: row.get(1)?,
-                        body: row.get(2)?,
-                        created_at: row.get(3)?,
-                        by_bot: row.get(4)?,
-                        reacted_at: row.get(5)?,
-                        url: row.get(6)?,
-                        reactions: Vec::new(),
-                    })
+                    Ok((
+                        Comment {
+                            id: row.get(0)?,
+                            author: row.get(1)?,
+                            body: row.get(2)?,
+                            created_at: row.get(3)?,
+                            by_bot: row.get(4)?,
+                            reacted_at: row.get(5)?,
+                            url: row.get(6)?,
+                            reactions: Vec::new(),
+                        },
+                        row.get::<_, bool>(7)?,
+                    ))
                 })?
-                .collect::<rusqlite::Result<Vec<Comment>>>()?;
-            for comment in &mut thread.comments {
-                comment.reactions = reactions.remove(&comment.id).unwrap_or_default();
-            }
+                .collect::<rusqlite::Result<Vec<(Comment, bool)>>>()?;
+            thread.first_id = comments
+                .first()
+                .filter(|(_, deleted)| *deleted)
+                .map(|(c, _)| c.id.clone());
+            thread.comments = comments
+                .into_iter()
+                .filter(|(_, deleted)| !deleted)
+                .map(|(mut comment, _)| {
+                    comment.reactions = reactions.remove(&comment.id).unwrap_or_default();
+                    comment
+                })
+                .collect();
         }
+        // A review thread with no comment left is gone, as on GitHub; the
+        // conversation stays, as it does with none.
+        threads.retain(|t| {
+            t.id == CONVERSATION_THREAD || !t.comments.is_empty() || t.first_id.is_none()
+        });
         Ok(threads)
     }
 }
@@ -2531,6 +2559,8 @@ mod tests {
                         reactions: vec![],
                     },
                 ],
+                first_id: None,
+                complete: false,
             }],
             files: None,
             updated_at: None,
@@ -2539,6 +2569,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         }
     }
 
@@ -4663,6 +4694,8 @@ mod tests {
                 ..Placement::default()
             },
             comments,
+            first_id: None,
+            complete: false,
         };
         let mut snap = snapshot();
         snap.threads = vec![

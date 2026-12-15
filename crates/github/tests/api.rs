@@ -469,6 +469,53 @@ async fn pull_request_snapshot_includes_threads_reviews_and_files() {
     );
 }
 
+/// Which of `pr`'s connections, answered as `pr.json`'s PR is, are
+/// complete: the conversation's, the review threads', each thread's.
+async fn completeness(pr: Value) -> (bool, bool, Vec<bool>) {
+    let server = pr_server_answering(pr).await;
+    let snap = open(
+        client(&server)
+            .pull_request(&key("org/repo", 7), "me", false)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(snap.threads[0].id, CONVERSATION_THREAD);
+    (
+        snap.threads[0].complete,
+        snap.threads_complete,
+        snap.threads[1..].iter().map(|t| t.complete).collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_connection_answered_whole_and_without_error_is_complete() {
+    // `pr.json`'s review threads have older ones cut off; the rest came
+    // whole.
+    assert_eq!(
+        completeness(fixture("pr.json")).await,
+        (true, false, vec![true, true])
+    );
+}
+
+#[tokio::test]
+async fn an_answer_with_an_error_under_the_pr_has_nothing_complete() {
+    // Not found, as a comment deleted mid-query, or on the stack: the PR
+    // reads, but what it lists can't show what's gone.
+    for (kind, at) in [("NOT_FOUND", "comments"), ("FORBIDDEN", "stackEntry")] {
+        let mut pr = fixture("pr.json");
+        pr["errors"] = json!([{
+            "type": kind,
+            "message": "no",
+            "path": ["repository", "pullRequest", at]
+        }]);
+        assert_eq!(
+            completeness(pr).await,
+            (false, false, vec![false, false]),
+            "{kind}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn pull_request_snapshot_has_your_pending_review_with_its_comments() {
     let mut pr = fixture("pr.json");

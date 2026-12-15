@@ -181,6 +181,10 @@ pub struct PrSnapshot {
     /// Inline review threads, plus the PR conversation as a thread with id
     /// [`CONVERSATION_THREAD`].
     pub threads: Vec<Thread>,
+    /// GitHub listed every review thread the PR has, so a stored one that
+    /// `threads` doesn't list was deleted. False unless that's known, as
+    /// [`Thread::complete`].
+    pub threads_complete: bool,
     /// Changed file paths; only fetched when path-scoped config needs them.
     pub files: Option<Vec<String>>,
     /// GitHub's `reviewDecision`: `APPROVED`, `CHANGES_REQUESTED` or
@@ -358,8 +362,17 @@ pub struct Thread {
     pub diff_hunk: Option<String>,
     /// Where on the diff it sits beyond `line`. The conversation's is empty.
     pub place: Placement,
-    /// Oldest first.
+    /// Oldest first, without those deleted on GitHub.
     pub comments: Vec<Comment>,
+    /// Its first comment's id when that was deleted on GitHub, so
+    /// `comments` leaves it out; `None` when `comments`' first is its
+    /// first. See [`Thread::first_comment_id`].
+    pub first_id: Option<String>,
+    /// GitHub listed every comment it has, so a stored comment of it
+    /// that `comments` doesn't list was deleted. False unless that's
+    /// known: an answer cut short or that came with an error, or one
+    /// that didn't say, proves nothing.
+    pub complete: bool,
 }
 
 /// Where an inline review thread sits, as GitHub placed it.
@@ -380,6 +393,14 @@ pub struct Placement {
 }
 
 impl Thread {
+    /// The id of the comment that started it, deleted or not.
+    #[must_use]
+    pub fn first_comment_id(&self) -> Option<&str> {
+        self.first_id
+            .as_deref()
+            .or_else(|| self.comments.first().map(|c| c.id.as_str()))
+    }
+
     /// Whether this thread already speaks to `lines` of `path` on `side`,
     /// all lines of `head`: it's on at least one of them, and still open.
     /// Resolved threads don't count, nor do ones whose lines on `head`
@@ -598,6 +619,7 @@ mod tests {
             updated_at: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         }
     }
 
@@ -664,6 +686,8 @@ mod tests {
                 reacted_at: None,
                 reactions: vec![],
             }],
+            first_id: None,
+            complete: false,
         }
     }
 

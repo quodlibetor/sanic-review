@@ -11,11 +11,20 @@ use sanic_core::{
 
 use crate::PostedDraft;
 
-/// The first comment of `thread`, if it's an inline thread.
+/// The first comment of `thread`, if it's an inline thread and that
+/// comment wasn't deleted.
 fn first(thread: &Thread) -> Option<&Comment> {
     thread
         .comments
         .first()
+        .filter(|_| thread.id != CONVERSATION_THREAD && thread.first_id.is_none())
+}
+
+/// The id of the comment that started `thread`, deleted or not, if it's
+/// an inline thread.
+fn first_id(thread: &Thread) -> Option<&str> {
+    thread
+        .first_comment_id()
         .filter(|_| thread.id != CONVERSATION_THREAD)
 }
 
@@ -53,7 +62,8 @@ pub struct Posted {
 
 impl Posted {
     /// Which of `threads` each of `drafts` started: the thread whose first
-    /// comment is the one recorded for it, or, for a draft posted before
+    /// comment, deleted or not, is the one recorded for it, or, for a
+    /// draft posted before
     /// that was recorded, the one whose first comment is `me`'s, word for
     /// word the draft, on its lines of its run's head. A thread goes to one
     /// draft at most; a draft left without one that's word for word one
@@ -68,7 +78,7 @@ impl Posted {
             };
             if let Some(thread) = threads
                 .iter()
-                .find(|t| first(t).is_some_and(|c| c.id == *comment))
+                .find(|t| first_id(t) == Some(comment.as_str()))
             {
                 posted.insert(thread, draft);
             }
@@ -174,6 +184,8 @@ mod tests {
                 reacted_at: None,
                 reactions: vec![],
             }],
+            first_id: None,
+            complete: false,
         }
     }
 
@@ -221,6 +233,29 @@ mod tests {
         assert!(
             Posted::of(&threads, &moved, "me")
                 .draft_of(&threads[0])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_thread_whose_first_comment_was_deleted_is_still_its_drafts() {
+        // The draft's comment was deleted; Bob's reply stands in first.
+        let mut started = thread("a", None, 5, "bob", "Because.");
+        started.comments[0].id = "a-c2".into();
+        started.first_id = Some("a-c1".into());
+        let threads = [started];
+        let recorded = [posted(1, None, 5, Some("a-c1"))];
+        let found = Posted::of(&threads, &recorded, "me");
+        assert_eq!(found.draft_of(&threads[0]).map(|d| d.id), Some(1));
+        // Nothing recorded: the reply isn't taken for the draft's text,
+        // whoever wrote it.
+        let mut mine = threads.clone();
+        mine[0].comments[0].author = "me".into();
+        mine[0].comments[0].body = "Why?".into();
+        let unrecorded = [posted(2, None, 5, None)];
+        assert!(
+            Posted::of(&mine, &unrecorded, "me")
+                .draft_of(&mine[0])
                 .is_none()
         );
     }

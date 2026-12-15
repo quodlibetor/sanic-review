@@ -1008,6 +1008,7 @@ fn snapshot((name, number): (&str, u32), author: &str, title: &str, hours: u32) 
         in_progress: None,
         last_push: None,
         key,
+        threads_complete: false,
     }
 }
 
@@ -1102,6 +1103,8 @@ fn thread(
                 reactions: vec![],
             })
             .collect(),
+        first_id: None,
+        complete: false,
     }
 }
 

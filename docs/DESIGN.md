@@ -703,6 +703,22 @@ against stored state, never from notification payloads.
   missed until pagination lands; the warning is the signal. Changed files
   are paginated in full, and only fetched when a path-scoped entry covers
   the repo.
+- **Deleted comments.** A comment or review thread deleted on GitHub is
+  marked deleted (`deleted_at`) by the snapshot that no longer lists it,
+  and counts nowhere from then on: not in `N to answer`, `N unanswered`
+  or `N awaiting @x`, not on the PR page or the submit page, and not in
+  an agent's brief. Your reaction to a deleted comment goes with it, as
+  on GitHub, so a comment it answered waits on you again. Its id stays
+  seen, so nothing triggers again. Leaving an item out proves it deleted
+  only when the answer is known whole: the connection's `pageInfo` came
+  back and has no earlier page, and GitHub answered the PR with no error
+  of any kind (not found and stack errors included). Anything else, a
+  truncated connection, a brief, a hand-made snapshot, marks nothing.
+  A thread whose comments are all deleted is gone; one whose first
+  comment is deleted keeps that comment's id, so it still matches the
+  draft that started it. A deleted item listed again is no longer
+  deleted. A closed PR isn't fetched again, so a comment deleted after
+  its last fetch stays unmarked; a closed PR counts nowhere anyway.
 - **Stacks.** The PR query also asks which of GitHub's stacks the PR is
   in: the stack's number, the PR's position (1 nearest the base) and the
   stack's size, and the first 20 members it lists. A stack's members the
@@ -1516,8 +1532,8 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `repos` | owner, name, mirror path |
 | `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next full snapshot), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
-| `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, and its lines in the commit it was left on |
-| `comments` | GitHub comment id, thread, author, body, link, created_at |
+| `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, its lines in the commit it was left on, and when it was found deleted on GitHub (`deleted_at`; see Deleted comments) |
+| `comments` | GitHub comment id, thread, author, body, link, created_at, and when it was found deleted on GitHub (`deleted_at`) |
 | `events` | raw normalized events from both poll loops |
 | `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON |
 | `drafts` | run, kind (comment/reply/summary), anchor, original body, edited body, status (`pending/accepted/rejected/stale/posted/dismissed`), unanchored flag, the agent's private note, why the agent dropped it when asked to revise it, why a push review dismissed it as obsolete, for a comment posted in an existing thread, the thread and whether it's a reply or a 👍 (and on which comment), and for one posted inline, the comment GitHub made of it |
@@ -2700,7 +2716,8 @@ fonttools (run through `uv`, which only this task needs) to
   about lines. A thread already shown beside a draft is a line each
   here, so none is shown twice. Waiting on your answer is the same rule
   the status line's `N unanswered` counts, so the heading and the count
-  agree.
+  agree. Comments and threads deleted on GitHub aren't listed (see
+  Deleted comments).
   Each thread shows the code it's on, between its heading and its
   comments as GitHub lays it out: the run's diff where it has those
   lines, else the thread's own `diffHunk`, which GitHub gives with every
@@ -3498,7 +3515,8 @@ fonttools (run through `uv`, which only this task needs) to
     in the thread, as of the reaction's time; review threads only say
     whether you reacted, not when, so the comment's time stands in. Bots'
     comments never need an answer. On your own PRs every thread counts; on
-    reviews you owe, only threads you've commented in.
+    reviews you owe, only threads you've commented in. Comments deleted on
+    GitHub count nowhere (see Deleted comments).
 
   e.g. `approved · 2 unanswered`, or `—` when there's nothing to say.
   Unanswered comments are highlighted: you need to act. So are changes

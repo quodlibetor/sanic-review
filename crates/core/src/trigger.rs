@@ -213,6 +213,7 @@ mod tests {
             checks: None,
             in_progress: None,
             last_push: None,
+            threads_complete: false,
         }
     }
 
@@ -238,6 +239,8 @@ mod tests {
             diff_hunk: None,
             place: Placement::default(),
             comments,
+            first_id: None,
+            complete: false,
         }
     }
 

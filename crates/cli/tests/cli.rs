@@ -189,5 +189,6 @@ fn snapshot(key: &PrKey) -> PrSnapshot {
         checks: None,
         in_progress: None,
         last_push: None,
+        threads_complete: false,
     }
 }
