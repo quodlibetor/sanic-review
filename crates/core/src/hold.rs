@@ -127,8 +127,13 @@ pub enum HeadCheck {
 pub struct ClaudeHold {
     /// In the order they were first seen.
     pub findings: Vec<ClaudeFinding>,
-    /// The PR's current head's check.
+    /// The check of its queued review's head, or with no review queued,
+    /// of its current head.
     pub head: HeadCheck,
+    /// Whether `head` is a queued review's, which waits on it; else it's
+    /// the current head's, which nothing waits on until a review of it is
+    /// queued.
+    pub queued: bool,
 }
 
 impl ClaudeHold {
@@ -137,6 +142,14 @@ impl ClaudeHold {
     #[must_use]
     pub fn warns(&self) -> bool {
         !self.findings.is_empty() || matches!(self.head, HeadCheck::Failed(_))
+    }
+
+    /// Whether, short of a warning, a queued review waits for its head's
+    /// check. A PR with nothing queued doesn't wait, though its current
+    /// head isn't checked yet.
+    #[must_use]
+    pub fn waits(&self) -> bool {
+        !self.warns() && self.queued && self.head == HeadCheck::Pending
     }
 
     /// The paths it names, for a line that lists them.

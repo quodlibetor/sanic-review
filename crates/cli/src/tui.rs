@@ -1609,7 +1609,9 @@ fn owed_row<'a>(pr: &'a OwedReview, overview: &Overview) -> ListItem<'a> {
         Span::raw(pr.title.as_str()),
         Span::raw(format!(" ({})", pr.author)).dim(),
     ])];
-    if let Some(hold) = &pr.claude_hold {
+    // A hold with no review queued, whose head isn't checked yet, has
+    // nothing waiting on it to say.
+    if let Some(hold) = pr.claude_hold.as_ref().filter(|h| h.warns() || h.waits()) {
         let (text, style) = if hold.warns() {
             (
                 format!(
@@ -2939,6 +2941,32 @@ mod tests {
     }
 
     #[test]
+    fn an_unchecked_head_says_it_waits_only_while_a_review_waits() {
+        let mut app = App::new();
+        let overview = |latest_run, queued| Overview {
+            owed: vec![OwedReview {
+                latest_run,
+                claude_hold: Some(ClaudeHold {
+                    findings: Vec::new(),
+                    head: HeadCheck::Pending,
+                    queued,
+                }),
+                ..owed("org/web", 92, "Unchecked", "erin")
+            }],
+            ..Overview::default()
+        };
+        let waits = "checking this head for .claude changes";
+        // Nothing queued: nothing checks the head, and nothing waits.
+        app.set_overview(overview(None, false));
+        let screen = draw(&mut app, 160, 16).backend().to_string();
+        assert!(screen.contains("Unchecked"), "{screen}");
+        assert!(!screen.contains(waits), "{screen}");
+        app.set_overview(overview(Some(latest("queued", None)), true));
+        let screen = draw(&mut app, 160, 16).backend().to_string();
+        assert!(screen.contains(waits), "{screen}");
+    }
+
+    #[test]
     fn a_claude_hold_shows_on_its_row_and_holds_its_queued_review() {
         let held = pr("org/web", 91);
         let mut app = App::new();
@@ -2952,6 +2980,7 @@ mod tests {
                         head_sha: "h1".into(),
                     }],
                     head: HeadCheck::Done,
+                    queued: true,
                 }),
                 ..owed("org/web", 91, "Agents", "erin")
             }],
@@ -2986,6 +3015,7 @@ mod tests {
         overview.owed[0].claude_hold = Some(ClaudeHold {
             findings: Vec::new(),
             head: HeadCheck::Pending,
+            queued: true,
         });
         app.set_overview(overview);
         press(&mut app, KeyCode::Char('r'));

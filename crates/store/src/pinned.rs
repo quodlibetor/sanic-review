@@ -430,6 +430,8 @@ mod tests {
         let hold = store.claude_hold(&pinned.key).unwrap().unwrap();
         assert_eq!(hold.head, HeadCheck::Pending);
         assert!(hold.findings.is_empty() && !hold.warns());
+        // Nothing queued waits on it.
+        assert!(!hold.queued && !hold.waits());
         // An unpinned PR with nothing queued has nothing to wait on, as before.
         assert_eq!(store.claude_hold(&tracked.key).unwrap(), None);
 

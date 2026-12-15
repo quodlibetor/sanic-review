@@ -202,7 +202,7 @@ impl OwedReview {
             _ if !self.held(manual) => Holding::Nothing,
             Some(run)
                 if !manual.holds(&run.profile, &self.author)
-                    && self.claude_hold.as_ref().is_some_and(|h| !h.warns()) =>
+                    && self.claude_hold.as_ref().is_some_and(ClaudeHold::waits) =>
             {
                 Holding::Check
             }

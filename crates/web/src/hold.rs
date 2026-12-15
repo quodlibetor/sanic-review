@@ -12,8 +12,9 @@ use crate::pr::short;
 
 /// The warning for `key`'s `hold`: each finding, the head that first
 /// showed it and the PR whose changes it's in when that's another, and a
-/// check of the current head that failed. A hold that only waits for its
-/// head's check gets a quiet note instead.
+/// check of the current head that failed. A hold whose queued review only
+/// waits for its head's check gets a quiet note instead, and one with no
+/// review queued, whose head isn't checked yet, gets nothing.
 pub fn warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
     warning_box(key, hold, false)
 }
@@ -36,10 +37,14 @@ pub fn folded_warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
 
 fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
     if !hold.warns() {
+        // Only a queued review waits for the check: with nothing queued,
+        // nothing checks the head yet, and there's nothing to say.
         return html! {
-            p.claudewait.dim {
-                "Checking this head's changes for " code { ".claude" }
-                "; its review waits until that's done."
+            @if hold.waits() {
+                p.claudewait.dim {
+                    "Checking this head's changes for " code { ".claude" }
+                    "; its review waits until that's done."
+                }
             }
         };
     }

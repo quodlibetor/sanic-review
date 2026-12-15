@@ -9736,13 +9736,11 @@ async fn review_by_url_without_a_check_fails_closed() {
     let reply = f.review_any("org/repo#30").await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let card = f.get(location(&reply)).await.body;
-    assert!(card.contains("claudewait"), "{card}");
+    // Nothing is queued to wait for the check, so the card says nothing of
+    // one.
+    assert!(!card.contains("claudewait"), "{card}");
     assert!(
-        card.contains("its review waits until that's done"),
-        "{card}"
-    );
-    assert!(
-        card.contains("waiting until its head is checked for <code>.claude</code>"),
+        !card.contains("waiting until its head is checked"),
         "{card}"
     );
     // Not a pass: no start without the card, and nothing started.
@@ -13167,6 +13165,82 @@ async fn a_flagged_run_waiting_for_its_check_says_so_wherever_it_shows() {
             "{uri}"
         );
     }
+}
+
+/// A head nothing has checked for `.claude` yet, of a PR with no review
+/// queued, says nothing of a check on any page: nothing checks it, and no
+/// review waits for it. Once a review of a head is queued, it waits for the
+/// check, and every page says so.
+#[tokio::test]
+async fn an_unchecked_head_says_it_waits_only_once_a_review_waits_for_it() {
+    let f = fixture(false).await;
+    let label = f.new_label("SANIC-3400", None);
+    // Skipped, as a draft, so nothing queues its review.
+    let skipped = PrSnapshot {
+        is_draft: true,
+        ..snapshot_in("org/repo", 40, "alice", "Skipped draft")
+    };
+    let idle = snapshot_in("org/repo", 41, "alice", "Nothing queued");
+    for snap in [&skipped, &idle] {
+        f.label_unchecked(label, snap);
+        let hold = f.store().claude_hold(&snap.key).unwrap().unwrap();
+        assert!(!hold.warns() && !hold.waits(), "{hold:?}");
+    }
+    let quiet = |page: &str, uri: &str| {
+        assert!(!page.contains("claudewait"), "{uri}: {page}");
+        assert!(!page.contains("checked for"), "{uri}: {page}");
+        assert!(
+            !page.contains("Checking for claude changes"),
+            "{uri}: {page}"
+        );
+    };
+    let index = f.get("/").await.body;
+    assert!(index.contains("Skipped draft"), "{index}");
+    assert!(index.contains("Nothing queued"), "{index}");
+    quiet(&index, "/");
+    for n in [40, 41] {
+        for uri in [
+            format!("/pr/org/repo/{n}"),
+            format!("/pr/org/repo/{n}/review-now"),
+        ] {
+            let page = f.get(&uri).await;
+            assert_eq!(page.status, StatusCode::OK, "{uri}: {}", page.body);
+            quiet(&page.body, &uri);
+        }
+    }
+    // Still not a pass: the card asks before it starts anything.
+    let card = f.get("/pr/org/repo/41/review-now").await.body;
+    assert!(!confirm_tag(&card).contains("data-direct"), "{card}");
+
+    f.store()
+        .queue_review(&ReviewRequest {
+            key: idle.key.clone(),
+            author: "alice".into(),
+            profile: "default".into(),
+            head_sha: idle.head_sha.clone(),
+            base_sha: idle.base_sha.clone(),
+            trigger: ReviewTrigger::Requested,
+        })
+        .unwrap()
+        .unwrap();
+    let waits = "its review waits until that's done";
+    let page = f.get("/pr/org/repo/41").await.body;
+    assert!(
+        page.contains("claudewait") && page.contains(waits),
+        "{page}"
+    );
+    let index = f.get("/").await.body;
+    assert!(
+        index.contains("claudewait") && index.contains(waits),
+        "{index}"
+    );
+    assert!(
+        index.contains(&stag("t-quiet s-diamond", "Checking for claude changes")),
+        "{index}"
+    );
+    // The skipped one still says nothing.
+    let page = f.get("/pr/org/repo/40").await.body;
+    quiet(&page, "/pr/org/repo/40");
 }
 
 /// Every post the group page makes, for an existing group.

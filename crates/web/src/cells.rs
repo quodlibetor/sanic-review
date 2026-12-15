@@ -107,7 +107,7 @@ impl LeadPop<'_> {
                             "; held until you start it (r), since the PR changes .claude"
                         } @else if self.claude_hold.is_some_and(ClaudeHold::warns) {
                             "; held until you start it (r), since checking it for .claude changes failed"
-                        } @else if self.claude_hold.is_some() {
+                        } @else if self.claude_hold.is_some_and(ClaudeHold::waits) {
                             "; waits until its head is checked for .claude changes"
                         } @else if self.manual_reviews {
                             "; manual reviews hold it until you start it (r)"

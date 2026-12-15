@@ -113,8 +113,9 @@ impl Store {
     /// changes reach, and the check of its queued review's head, if it
     /// has one queued, or else of its current head if it's pinned: a
     /// PR added by URL has no run to ask, and a missing check there is a
-    /// wait, never a pass. `None` with nothing found and no check to
-    /// wait on.
+    /// wait, never a pass. Only a queued review's check is one it waits
+    /// on ([`ClaudeHold::waits`]). `None` with nothing found and no check
+    /// to report.
     pub fn claude_hold(&self, key: &PrKey) -> Result<Option<ClaudeHold>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT source_repo, source_number, reason, path, link, target, head_sha
@@ -141,12 +142,19 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let head = match (self.queued_review(key)?, self.pinned_heads(key)?) {
-            (Some(run), _) => self.head_check(key, &run.request.base_sha, &run.request.head_sha)?,
-            (None, Some((base, head))) => self.head_check(key, &base, &head)?,
-            (None, None) => HeadCheck::Done,
+        let (head, queued) = match (self.queued_review(key)?, self.pinned_heads(key)?) {
+            (Some(run), _) => (
+                self.head_check(key, &run.request.base_sha, &run.request.head_sha)?,
+                true,
+            ),
+            (None, Some((base, head))) => (self.head_check(key, &base, &head)?, false),
+            (None, None) => (HeadCheck::Done, false),
         };
-        let hold = ClaudeHold { findings, head };
+        let hold = ClaudeHold {
+            findings,
+            head,
+            queued,
+        };
         Ok((!hold.findings.is_empty() || hold.head != HeadCheck::Done).then_some(hold))
     }
 }
@@ -344,7 +352,7 @@ mod tests {
             .unwrap();
         let waiting = store.claude_hold(&key).unwrap().expect("waits");
         assert_eq!(waiting.head, HeadCheck::Pending);
-        assert!(!waiting.warns());
+        assert!(!waiting.warns() && waiting.waits());
         store.record_check(&key, "b1", "h1", Err("boom")).unwrap();
         assert!(store.claude_hold(&key).unwrap().unwrap().warns());
     }

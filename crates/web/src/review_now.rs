@@ -63,7 +63,10 @@ pub async fn confirm(State(app): State<Shared>, Path(path): Path<PrPath>) -> Res
         (pr_ref(key)) " · " (pr.author) " · head " code { (short(&pr.head_sha)) }
         // Held for whatever reason it's offered, a skipped PR's included,
         // or with nothing queued, a PR added by URL that its check holds.
-        @if now.starts() && owed.is_some_and(|o| o.held(&overview.manual) || o.claude_hold.is_some()) {
+        // With nothing queued and its head not checked yet, nothing waits,
+        // so it says nothing, though the card still asks.
+        @if now.starts() && owed.is_some_and(|o| o.held(&overview.manual)
+            || o.claude_hold.as_ref().is_some_and(|h| h.warns() || h.waits())) {
             (held_by(hold))
         }
     };
@@ -145,7 +148,7 @@ fn held_by(claude: Option<&ClaudeHold>) -> Markup {
             " · held for its " code { ".claude" } " changes"
         } @else if claude.is_some_and(ClaudeHold::warns) {
             " · held: checking it for " code { ".claude" } " changes failed"
-        } @else if claude.is_some() {
+        } @else if claude.is_some_and(ClaudeHold::waits) {
             " · waiting until its head is checked for " code { ".claude" }
             " changes, which it must be before it can start"
         } @else {

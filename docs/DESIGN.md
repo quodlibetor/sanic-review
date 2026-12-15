@@ -241,9 +241,12 @@ reviews of other people's PRs: your own are never checked or held.
   The TUI adds a red line under the PR's row, and one on its `r` card,
   saying the same, and `sanic-review chat` prints the warning before it
   starts. While a queued
-  review only waits for its head's check, they say so quietly instead; a
-  PR with no review queued shows no check at all, unless it was added by
-  URL, which shows its current head's.
+  review only waits for its head's check, they say so quietly instead.
+  A PR with no review queued says nothing of a check that hasn't run,
+  since nothing checks its head and nothing waits for it; one added by
+  URL or pinned by a label reports its current head's check, so a failed
+  check warns and an unchecked head still keeps its Review now card from
+  starting without asking.
 
 `sanic-review chat <PR url | run id> [--allow-edits] [--print-command]`
 resumes the agent session of a PR's latest run that has one (or of that

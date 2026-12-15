@@ -86,7 +86,7 @@ impl<'a> Next<'a> {
             Some((run, "queued")) if manual.holds(&run.profile, author) => {
                 Self::Held(HeldBy::Manual)
             }
-            Some((_, "queued")) if claude.is_some() => Self::Checking,
+            Some((_, "queued")) if claude.is_some_and(ClaudeHold::waits) => Self::Checking,
             Some((run, "queued")) => Self::Queued(run),
             _ if let Some(left) = waiting => Self::Waiting(left),
             Some((run, "succeeded")) => Self::Ready(run),

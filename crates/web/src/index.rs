@@ -15,6 +15,7 @@ use color_eyre::eyre::Result;
 use maud::{Markup, html};
 use sanic_core::{
     clock::{WindowChoice, window_start},
+    hold::ClaudeHold,
     manual::ManualReviews,
     pr::PrKey,
     run::RunKind,
@@ -737,10 +738,7 @@ fn checking(pr: &OwedReview) -> bool {
     pr.latest_run
         .as_ref()
         .is_some_and(|run| run.kind == RunKind::Review)
-        && pr
-            .claude_hold
-            .as_ref()
-            .is_some_and(|hold| hold.findings.is_empty() && !hold.warns())
+        && pr.claude_hold.as_ref().is_some_and(ClaudeHold::waits)
 }
 
 /// An owed review's tag when nothing of yours is pending: the arms follow
