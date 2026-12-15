@@ -9,7 +9,12 @@
 mod seed;
 
 use std::{
-    collections::HashMap, future::Future, path::Path, pin::Pin, sync::Arc, time::SystemTime,
+    collections::HashMap,
+    future::Future,
+    path::Path,
+    pin::Pin,
+    sync::Arc,
+    time::{Duration, SystemTime},
 };
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -22,7 +27,9 @@ use sanic_core::{
 use sanic_github::{Client, Token};
 use sanic_runner::review::{AgentProfile, RunSettings};
 use sanic_store::{Cancelled, Refusal, Store};
-use sanic_web::{Bound, Context, Control, Dashboard, RunWait, Sources, Tracked};
+use sanic_web::{
+    Bound, Context, Control, Dashboard, RunWait, Sources, SyncAsk, SyncStatus, Tracked,
+};
 use tempfile::TempDir;
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -112,6 +119,16 @@ impl Control for DemoServe {
     fn review_when_checked(&self, _: PrKey) {}
 
     fn refresh(&self, _: PrKey) {}
+
+    fn sync(&self, _: bool) -> SyncAsk {
+        SyncAsk::Started
+    }
+
+    fn sync_status(&self) -> SyncStatus {
+        SyncStatus::Synced(Duration::from_mins(2))
+    }
+
+    fn presence(&self, _: &str, _: bool, _: Duration) {}
 
     fn details(&self, _: PrKey) {}
 

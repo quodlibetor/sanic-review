@@ -711,6 +711,13 @@
       case "?":
         openHelp();
         break;
+      case "F": {
+        // Refresh now, from the top bar's button.
+        const form = document.getElementById("refresh-now");
+        if (!form) return;
+        form.requestSubmit();
+        break;
+      }
       case "h":
       case "l":
       case "ArrowLeft":
@@ -1202,6 +1209,11 @@
     });
   }
   localTimes(document);
+  // The lists' reread swaps the top bar's counts in out of band, the
+  // sync status's time with them.
+  document.body.addEventListener("htmx:oobAfterSwap", function (e) {
+    if (e.detail.target && e.detail.target.isConnected) localTimes(e.detail.target);
+  });
 
   // The index's popovers: who reviewed a PR (.rb), what's behind its
   // lead (.pp), and a group's counts, from its "(i)" (.lbi) or its bar
@@ -2021,6 +2033,99 @@
   // In-place forms are sent once by `sendInPlace`, which htmx swaps can't
   // unhook as they would a listener on the form.
   document.addEventListener("submit", sendInPlace);
+
+  // Refresh now: sent in place, and the server's answer said.
+  document.addEventListener("submit", function (e) {
+    const form = e.target;
+    if (e.defaultPrevented || form.id !== "refresh-now") return;
+    e.preventDefault();
+    const data = new FormData(form);
+    data.delete("back");
+    send(
+      form,
+      data,
+      function (resp, answer) {
+        say(resp.ok ? answer.body.textContent : trouble(resp, answer));
+      },
+      failed
+    );
+  });
+
+  // Whether this tab is in view, and how long ago it was last used, which
+  // tell the server how often to sync with GitHub: a visible tab counts
+  // only while it's used now and then, so one left in a covered window
+  // doesn't. A report goes as visibility changes, again every BEAT_MS
+  // while it's visible, since a tab that stops reporting counts as gone
+  // (the server's timeout is a few beats), and at the first input after a
+  // quiet beat, so coming back to it counts at once. Input itself only
+  // notes the time: no report per mouse move. Times are the page's own
+  // monotonic clock, so setting the wall clock can't skew them.
+  (function () {
+    const BEAT_MS = 30000;
+    // Scrolling counts by the wheel, keys and touch that do it: a scroll
+    // event also fires for the page's own scrolling, a run log following
+    // its output among them.
+    const INPUT = ["mousemove", "pointerdown", "keydown", "wheel", "touchstart"];
+    const headers = JSON.parse(document.body.getAttribute("hx-headers") || "{}");
+    const tab =
+      window.crypto && crypto.randomUUID
+        ? crypto.randomUUID()
+        : String(Date.now()) + "-" + String(Math.random()).slice(2);
+    let beat = null;
+    // Opening the page, or bringing it into view, is using it.
+    let usedAt = performance.now();
+    // Where the pointer was: a browser sends a mousemove to a resting
+    // pointer when what's under it scrolls or moves, as a run log following
+    // its output does, which isn't anyone using the page.
+    let pointerX = null;
+    let pointerY = null;
+    function visible() {
+      return document.visibilityState === "visible";
+    }
+    function report(shown) {
+      const idle = Math.round(Math.max(0, performance.now() - usedAt));
+      fetch("/presence", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: headers,
+        body: new URLSearchParams({ tab: tab, visible: shown ? "1" : "0", idle_ms: String(idle) }),
+        keepalive: true,
+      }).catch(function () {});
+    }
+    function update() {
+      const shown = visible();
+      if (shown) usedAt = performance.now();
+      clearInterval(beat);
+      beat = shown ? setInterval(report, BEAT_MS, true) : null;
+      report(shown);
+    }
+    function used(e) {
+      if (e.type === "mousemove") {
+        const moved =
+          e.movementX || e.movementY || e.screenX !== pointerX || e.screenY !== pointerY;
+        pointerX = e.screenX;
+        pointerY = e.screenY;
+        if (!moved) return;
+      }
+      const now = performance.now();
+      const quiet = now - usedAt >= BEAT_MS;
+      usedAt = now;
+      if (quiet && visible()) report(true);
+    }
+    INPUT.forEach(function (type) {
+      window.addEventListener(type, used, { capture: true, passive: true });
+    });
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("pagehide", function () {
+      clearInterval(beat);
+      beat = null;
+      report(false);
+    });
+    window.addEventListener("pageshow", function (e) {
+      if (e.persisted) update();
+    });
+    update();
+  })();
   const confirmForm = page === "confirm" && document.getElementById("confirm");
   if (confirmForm && !("inPlace" in confirmForm.dataset)) sendOnce(confirmForm);
   // A form marked data-resend is safe to send again, so coming back to it

@@ -101,7 +101,7 @@ pub const POLL: &[Field] = &[
         "reconcile_secs",
         Kind::Number,
         Fallback::Value(|| DEFAULT_RECONCILE.as_secs().to_string()),
-        "seconds between the GraphQL searches that catch what notifications miss",
+        "seconds between syncs while no dashboard tab or TUI is in front",
     ),
     Field::new(
         "min_notification_secs",
@@ -125,7 +125,7 @@ pub const POLL: &[Field] = &[
         "min_refresh_secs",
         Kind::Number,
         Fallback::Value(|| DEFAULT_MIN_REFRESH.as_secs().to_string()),
-        "fewest seconds between the refreshes of a PR its pages ask for",
+        "seconds between syncs in front, and fewest between a PR's refreshes",
     ),
 ];
 

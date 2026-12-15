@@ -426,6 +426,29 @@ header.top a:hover {
   border-color: var(--top-field-line);
 }
 
+/* The top bar's Refresh now, styled as Paste a batch is. */
+.topbar #refresh-now {
+  display: flex;
+}
+
+.topbar #refresh-now .btn {
+  height: 36px;
+  box-sizing: border-box;
+  align-items: center;
+  background: var(--top-field);
+  border-color: var(--top-field-line);
+  color: var(--top-fg);
+}
+
+.topbar #refresh-now .btn:hover {
+  background: var(--top-field-line);
+}
+
+.topbar #refresh-now .btn .k {
+  color: var(--top-dim);
+  border-color: var(--top-field-line);
+}
+
 .vh {
   position: absolute;
   width: 1px;

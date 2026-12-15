@@ -43,8 +43,8 @@ use sanic_store::{
     Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, Store,
 };
 use sanic_web::{
-    Dashboard, INTAKE_LIMIT, Intake, IntakeRefusal, MAX_INTAKE_PRS, Previewed, RunWait, Tracked,
-    added_words, other_kind_words,
+    Dashboard, INTAKE_LIMIT, Intake, IntakeRefusal, MAX_INTAKE_PRS, Previewed, RunWait, SyncAsk,
+    SyncStatus, Tracked, added_words, other_kind_words,
 };
 use tokio::{
     sync::{Semaphore, mpsc, oneshot, watch},
@@ -60,6 +60,7 @@ use crate::{
     logging,
     poll::{Fetched, GithubApi, Poller, Priority, Progress, RefreshQueue, Refreshed},
     schedule::{DueTimes, Update, schedule, standing_request},
+    sync::{Cause, Syncs},
     tui::standalone::{self, Edited, Until},
     tui::{self, Request, Shared, Sizes, SystemBrowser, Tui},
     watch::ConfigWatcher,
@@ -219,7 +220,10 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let chatting = Arc::new(AtomicBool::new(false));
     let (due_tx, due) = watch::channel(DueTimes::new());
     let config = Arc::new(config);
-    let live = Arc::new(Live::new(&config, store.window_choice()?));
+    let mut live = Live::new(&config, store.window_choice()?);
+    // Clones of the client share its record of the rate limits.
+    live.syncs = Syncs::new(&config, github.budget().clone(), Arc::new(SystemClock));
+    let live = Arc::new(live);
     worker.set_gate(Gate {
         summaries,
         details: details.clone(),
@@ -284,6 +288,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
                 chatting: Arc::clone(&chatting),
                 dashboard: web.url(),
                 opener: Arc::new(SystemBrowser),
+                syncs: live.syncs.clone(),
             },
         )?),
         None => None,
@@ -474,6 +479,8 @@ struct Live {
     written: watch::Sender<u64>,
     /// What each run the gate holds waits for, by run id.
     run_waits: Arc<watch::Sender<HashMap<i64, RunWait>>>,
+    /// Who's looking, and when the poller syncs.
+    syncs: Syncs,
 }
 
 impl Live {
@@ -499,6 +506,7 @@ impl Live {
             detailing: watch::Sender::new(HashSet::new()),
             written: watch::Sender::new(0),
             run_waits: Arc::new(watch::Sender::new(HashMap::new())),
+            syncs: Syncs::detached(config),
         }
     }
 
@@ -534,6 +542,7 @@ impl Live {
     }
 
     fn publish(&self, config: &Config) {
+        self.syncs.set_intervals(config);
         self.skips.send_replace(config.skip_rules());
         let members = Arc::clone(&self.manual_reviews.borrow().members);
         let manual = config.manual_reviews().with_members(members);
@@ -724,6 +733,18 @@ impl sanic_web::Control for DashboardControl {
 
     fn run_settings(&self, profile: &str) -> Result<RunSettings> {
         self.worker.run_settings(profile)
+    }
+
+    fn sync(&self, force: bool) -> SyncAsk {
+        self.live.syncs.ask(force)
+    }
+
+    fn sync_status(&self) -> SyncStatus {
+        self.live.syncs.status()
+    }
+
+    fn presence(&self, tab: &str, visible: bool, idle: Duration) {
+        self.live.syncs.tab(tab, visible, idle);
     }
 
     fn set_window(&self, choice: Option<WindowChoice>) -> Result<()> {
@@ -1824,7 +1845,10 @@ async fn poll_forever<G: GithubApi>(
     worker: &Worker,
     live: &Live,
 ) -> Result<()> {
-    let mut next_reconcile = Instant::now();
+    let syncs = &live.syncs;
+    // Your teams, team members and the hidden counts: on a deadline of
+    // their own, which syncs don't restart.
+    let mut next_extras = Instant::now();
     let mut next_notifications = Instant::now();
     // Survives across cycles so a rate limit doesn't drop queued PRs.
     let mut pending = RefreshQueue::default();
@@ -1844,18 +1868,25 @@ async fn poll_forever<G: GithubApi>(
             .gating
             .details
             .next_due()
-            .map_or(next_reconcile, |due| due.max(paused_until));
+            .map_or(next_extras, |due| due.max(paused_until));
         let drain_due = if drain_more {
             Instant::now().max(paused_until)
         } else {
-            next_reconcile
+            next_extras
         };
-        let wake = next_reconcile
+        let sync_due = syncs
+            .next(Instant::now())
+            .map_or(next_extras, |due| due.max(paused_until));
+        let wake = next_extras
+            .min(sync_due)
             .min(next_notifications)
             .min(details_due)
             .min(drain_due);
         tokio::select! {
             () = sleep_until(wake) => {}
+            // Asked for, or something gained focus: the wake is worked out
+            // again.
+            () = syncs.changed() => continue,
             Some(ask) = asks.summaries.recv() => {
                 // As an asked refresh, with someone waiting for it.
                 let paused = Instant::now() < paused_until;
@@ -1881,14 +1912,17 @@ async fn poll_forever<G: GithubApi>(
             }
             Ok(()) = window.changed() => {
                 // A wider window takes in PRs nothing has fetched yet,
-                // once any pause is over.
-                next_reconcile = Instant::now().max(paused_until);
+                // once any pause is over, and needs its hidden counts.
+                syncs.due_now();
+                next_extras = Instant::now().max(paused_until);
                 continue;
             }
             () = watcher.changed() => {
                 if reload(poller, config_path, worker, live) {
-                    // New entries may cover PRs nothing has fetched yet.
-                    next_reconcile = Instant::now().max(paused_until);
+                    // New entries may cover PRs nothing has fetched yet,
+                    // and name a team whose members nobody has listed.
+                    syncs.due_now();
+                    next_extras = Instant::now().max(paused_until);
                 }
                 continue;
             }
@@ -1917,14 +1951,14 @@ async fn poll_forever<G: GithubApi>(
                 };
                 asks.gating.publish(live);
                 if let Some(wait) = wait {
-                    pause(wait, &mut paused_until, [&mut next_reconcile, &mut next_notifications], live);
+                    pause(wait, &mut paused_until, [&mut next_extras, &mut next_notifications], live);
                 }
                 continue;
             }
             Some(err) = asks.previews.recv() => {
                 // The dashboard's preview hit it, and has paused itself.
                 if let Some(wait) = handle(err)? {
-                    pause(wait, &mut paused_until, [&mut next_reconcile, &mut next_notifications], live);
+                    pause(wait, &mut paused_until, [&mut next_extras, &mut next_notifications], live);
                 }
                 continue;
             }
@@ -1939,7 +1973,7 @@ async fn poll_forever<G: GithubApi>(
                 };
                 asks.gating.publish(live);
                 if let Some(wait) = wait {
-                    pause(wait, &mut paused_until, [&mut next_reconcile, &mut next_notifications], live);
+                    pause(wait, &mut paused_until, [&mut next_extras, &mut next_notifications], live);
                 }
                 continue;
             }
@@ -1949,19 +1983,20 @@ async fn poll_forever<G: GithubApi>(
         let now = Instant::now();
         let mut backoff = None;
         // A window picked while the last cycle ran, which stopped its
-        // refreshes for it, is reconciled first, unless a pause holds it.
+        // refreshes for it, is synced first, unless a pause holds it.
         // The channel keeps only the latest pick, so several are one.
         if window.has_changed().unwrap_or(false) {
             window.mark_unchanged();
-            next_reconcile = now.max(paused_until);
+            syncs.due_now();
+            next_extras = now.max(paused_until);
         }
 
-        if now >= next_reconcile {
-            next_reconcile = now + reconcile_every;
-            let reconciled = poller.reconcile().instrument(info_span!("reconcile")).await;
-            live.set_teams(poller.teams());
-            match reconciled {
-                Ok(found) => {
+        let sync = (now >= paused_until).then(|| syncs.take(now)).flatten();
+        if now >= next_extras || sync.is_some_and(Cause::forced) {
+            next_extras = now + reconcile_every;
+            match poller.extras().instrument(info_span!("extras")).await {
+                Ok(()) => {
+                    live.set_teams(poller.teams());
                     let members = poller.members();
                     if live.manual_reviews.borrow().members != members {
                         // The worker first, so it never holds a run `hold()`
@@ -1969,6 +2004,17 @@ async fn poll_forever<G: GithubApi>(
                         worker.set_members(Arc::clone(&members));
                         live.set_members(&members);
                     }
+                }
+                Err(err) => backoff = handle(err)?,
+            }
+        }
+        // Whether a sync's summaries are being fetched, and so measured.
+        let mut syncing = false;
+        if let Some(cause) = sync.filter(|_| backoff.is_none()) {
+            syncs.start(now, cause);
+            match poller.sync().instrument(info_span!("sync")).await {
+                Ok(found) => {
+                    syncing = true;
                     let (requested, involved) = (found.requested.len(), found.involved.len());
                     pending.extend(found.requested, Priority::Requested);
                     pending.extend(found.involved, Priority::Involved);
@@ -1983,13 +2029,20 @@ async fn poll_forever<G: GithubApi>(
                     let pinned_count = pinned.len();
                     pending.extend(pinned, Priority::Involved);
                     info!(
-                        "reconcile: {requested} review requests, {involved} involving you, \
-                         {pinned_count} pinned, {} queued",
+                        "sync ({cause:?}): {requested} review requests, {involved} involving \
+                         you, {pinned_count} pinned, {} queued",
                         pending.len()
                     );
                 }
-                Err(err) => backoff = handle(err)?,
+                Err(err) => {
+                    syncs.finish(Instant::now(), false);
+                    backoff = handle(err)?;
+                }
             }
+        } else if let Some(cause) = sync {
+            // The extras hit a rate limit first; it runs after the pause.
+            debug!("sync ({cause:?}) put off by the rate limit");
+            syncs.due_now();
         }
         if backoff.is_none() && now >= next_notifications {
             match poller
@@ -2030,11 +2083,16 @@ async fn poll_forever<G: GithubApi>(
             drain_more = false;
             0
         };
+        if syncing {
+            // Whole only if nothing stopped the summaries it queued.
+            let stopped = backoff.is_some() || window.has_changed().unwrap_or(false);
+            syncs.finish(Instant::now(), !stopped && pending.is_empty());
+        }
         if let Some(wait) = backoff {
             pause(
                 wait,
                 &mut paused_until,
-                [&mut next_reconcile, &mut next_notifications],
+                [&mut next_extras, &mut next_notifications],
                 live,
             );
         }
@@ -2055,6 +2113,7 @@ fn pause(wait: Duration, paused_until: &mut Instant, next: [&mut Instant; 2], li
     let resume = (Instant::now() + wait).max(*paused_until);
     *paused_until = resume;
     live.paused.send_replace(Some(resume));
+    live.syncs.set_paused(resume);
     for next in next {
         *next = (*next).max(resume);
     }
@@ -5716,5 +5775,170 @@ mod tests {
         let labels = rig.view().labels(false).unwrap();
         assert_eq!(labels.len(), 1);
         assert_eq!(labels[0].source.as_deref(), Some("a post"));
+    }
+
+    /// The seconds after the start at which `poll_forever` synced and ran
+    /// the extras, over `secs` of the paused clock, beside `driver`, which
+    /// reports presence through the poller's `Syncs`.
+    async fn syncs_over<F: Future<Output = ()>>(
+        secs: u64,
+        driver: impl FnOnce(Syncs) -> F,
+    ) -> (Vec<u64>, Vec<u64>) {
+        use crate::poll::tests::{FakeGithub, poller};
+
+        let mut poller = poller(FakeGithub::default());
+        let mut polling = Polling::new(&poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let syncs = polling.live.syncs.clone();
+        let start = Instant::now();
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(secs),
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes,
+                    previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let (stopped, ()) = tokio::join!(polling_forever, driver(syncs));
+        assert!(stopped.is_err(), "poll_forever never returns");
+        let (searched, counted) = &*poller.github().searched_at.borrow();
+        // Two searches to a sync, two counts to the extras.
+        let at = |times: &Vec<Instant>| -> Vec<u64> {
+            times
+                .iter()
+                .step_by(2)
+                .map(|at| (*at - start).as_secs())
+                .collect()
+        };
+        (at(searched), at(counted))
+    }
+
+    /// With nothing in front, a sync runs every `poll.reconcile_secs`, and
+    /// the extras with it.
+    #[tokio::test(start_paused = true)]
+    async fn unfocused_syncs_run_on_the_reconcile_interval() {
+        let (syncs, extras) = syncs_over(1500, |_| async {}).await;
+        assert_eq!(syncs, [0, 600, 1200]);
+        assert_eq!(extras, [0, 600, 1200]);
+    }
+
+    /// While a tab is in view, a sync runs every `poll.min_refresh_secs`:
+    /// from when it says so, until it says it's hidden or stops saying
+    /// it's in view for longer than the timeout. Then the timed sync is
+    /// due `poll.reconcile_secs` after the last sync. The extras keep
+    /// their own interval throughout.
+    #[tokio::test(start_paused = true)]
+    async fn the_focused_cadence_follows_presence() {
+        // In view from 100 s, reporting every 30 s, then hidden at 250 s:
+        // syncs once on focus, then every minute while it's in view.
+        let (syncs, extras) = syncs_over(1000, |syncs| async move {
+            tokio::time::sleep(Duration::from_secs(100)).await;
+            for _ in 0..5 {
+                syncs.tab("a", true, Duration::ZERO);
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+            syncs.tab("a", false, Duration::ZERO);
+        })
+        .await;
+        assert_eq!(syncs, [0, 100, 160, 220, 820]);
+        assert_eq!(extras, [0, 600]);
+
+        // Reporting every 30 s up to 300 s, then silent: it counts as
+        // gone once its last report is older than the timeout, at 375 s.
+        let (syncs, _) = syncs_over(1000, |syncs| async move {
+            for _ in 0..=10 {
+                syncs.tab("a", true, Duration::ZERO);
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        })
+        .await;
+        assert_eq!(crate::sync::TAB_EXPIRY, Duration::from_secs(75));
+        assert_eq!(syncs, [0, 60, 120, 180, 240, 300, 360, 960]);
+    }
+
+    /// Coming to the front within `poll.min_refresh_secs` of the last
+    /// sync waits out the rest of it rather than syncing at once.
+    #[tokio::test(start_paused = true)]
+    async fn focus_soon_after_a_sync_waits_out_the_interval() {
+        // In view from 30 s, reporting every 25 s, then hidden at 105 s.
+        let (syncs, _) = syncs_over(1000, |syncs| async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            for _ in 0..3 {
+                syncs.tab("a", true, Duration::ZERO);
+                tokio::time::sleep(Duration::from_secs(25)).await;
+            }
+            syncs.tab("a", false, Duration::ZERO);
+        })
+        .await;
+        assert_eq!(syncs, [0, 60, 660]);
+    }
+
+    /// A visible tab nobody uses leaves the focused cadence once its last
+    /// input is older than the idle window, though it still reports, and
+    /// comes back at its next input.
+    #[tokio::test(start_paused = true)]
+    async fn a_visible_tab_left_alone_drops_to_the_timed_sync() {
+        let idle_secs = crate::sync::TAB_IDLE.as_secs();
+        let (syncs, _) = syncs_over(idle_secs + 670, |syncs| async move {
+            let mut at = 0;
+            while at < idle_secs + 600 {
+                syncs.tab("a", true, Duration::from_secs(at));
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                at += 30;
+            }
+            // Used again.
+            syncs.tab("a", true, Duration::ZERO);
+        })
+        .await;
+        // Every minute while it was used lately; then the timed sync, a
+        // whole interval after the last; then every minute again.
+        let last_focused = (idle_secs - 1) / 60 * 60;
+        let mut expected: Vec<u64> = (0..=last_focused).step_by(60).collect();
+        let timed = last_focused + 600;
+        expected.extend([timed, idle_secs + 600, idle_secs + 660]);
+        assert_eq!(syncs, expected);
+    }
+
+    /// Syncs every minute while something is in front never put the
+    /// extras off.
+    #[tokio::test(start_paused = true)]
+    async fn focus_syncs_never_postpone_the_extras() {
+        let (syncs, extras) = syncs_over(1300, |syncs| async move {
+            syncs.tui_report(true);
+        })
+        .await;
+        assert_eq!(syncs.len(), 22, "{syncs:?}");
+        assert_eq!(extras, [0, 600, 1200]);
+    }
+
+    /// Refresh now syncs at once, past the interval, and runs the extras
+    /// too.
+    #[tokio::test(start_paused = true)]
+    async fn refresh_now_syncs_and_runs_the_extras_at_once() {
+        let (syncs, extras) = syncs_over(400, |syncs| async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            assert_eq!(syncs.ask(false), SyncAsk::Recent(Duration::from_secs(10)));
+            assert_eq!(syncs.ask(true), SyncAsk::Started);
+        })
+        .await;
+        assert_eq!(syncs, [0, 10]);
+        assert_eq!(extras, [0, 10]);
     }
 }

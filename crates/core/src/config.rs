@@ -29,7 +29,7 @@ use crate::{
 // What each key means when the config leaves it unset, for the loader and
 // for showing in its place.
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
-pub const DEFAULT_RECONCILE: Duration = Duration::from_mins(5);
+pub const DEFAULT_RECONCILE: Duration = Duration::from_mins(10);
 pub const DEFAULT_MIN_NOTIFICATION_POLL: Duration = Duration::from_secs(60);
 pub const DEFAULT_MIN_REFRESH: Duration = Duration::from_secs(60);
 pub const DEFAULT_QUIET: Duration = Duration::from_mins(2);
@@ -152,12 +152,17 @@ pub struct GithubSettings {
 
 #[derive(Debug)]
 pub struct PollSettings {
+    /// How often to sync with GitHub while no dashboard tab is in view
+    /// and the TUI doesn't have the terminal's focus; also how often your
+    /// teams, team members and the hidden counts are refreshed.
     pub reconcile_interval: Duration,
     /// Lower bound on the notifications poll interval; GitHub's
     /// `X-Poll-Interval` can only raise it.
     pub min_notification_interval: Duration,
     /// Fewest seconds between the summaries of one PR that opening its
-    /// page, submit page or revise card asks for.
+    /// page, submit page or revise card asks for; also how often to sync
+    /// while something is in front, and the fewest between a sync and a
+    /// focus's.
     pub min_refresh_interval: Duration,
     /// How long a PR must go without new triggers before its run starts.
     pub quiet_period: Duration,

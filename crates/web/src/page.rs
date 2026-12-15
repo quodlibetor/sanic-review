@@ -72,6 +72,7 @@ const EVERYWHERE: Group = Group {
             "review any PR: a URL or owner/repo#N, from the top bar",
         ),
         ("b", "paste a batch of PRs from Slack"),
+        ("F", "refresh now: sync with GitHub"),
     ],
 };
 
@@ -329,6 +330,7 @@ pub fn layout_in(
                     @for crumb in crumbs { span.crumb { "/ " (crumb) } }
                     (review_any(app))
                     (paste_button())
+                    (crate::sync::refresh_now(app))
                     @if let Kind::Index { archived, pending } = kind {
                         (counts(app, archived, pending))
                     } @else {
@@ -409,6 +411,7 @@ pub fn counts(app: &App, with_archived: bool, filtered: Option<u32>) -> Markup {
     .ok();
     html! {
         span.counts #counts {
+            (crate::sync::status(app)) " · "
             @if let Some(badge) = app.manual_reviews().badge() {
                 a.held href="/settings" { (badge) } " · "
             }

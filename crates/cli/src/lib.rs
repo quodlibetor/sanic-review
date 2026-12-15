@@ -14,6 +14,7 @@ pub mod schedule;
 mod serve;
 mod setup;
 mod skill;
+mod sync;
 mod tui;
 mod version;
 mod watch;

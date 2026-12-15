@@ -1,6 +1,5 @@
 ---
 source: crates/cli/src/tui/config/tests.rs
-assertion_line: 88
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────┐"
@@ -14,8 +13,8 @@ expression: draw(&editor).backend()
 "│                                                                              │"
 "│ # Mine.                                                                      │"
 "│ [poll]                                                                       │"
-"│ # seconds between the GraphQL searches that catch what notifications miss    │"
-"│ # reconcile_secs = 300                                             (default) │"
+"│ # seconds between syncs while no dashboard tab or TUI is in front            │"
+"│ # reconcile_secs = 600                                             (default) │"
 "│ # fewest seconds between notification polls; GitHub can ask for more         │"
 "│ # min_notification_secs = 60                                       (default) │"
 "│ # seconds a PR must go quiet before its review starts                        │"

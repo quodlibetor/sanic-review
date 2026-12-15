@@ -44,7 +44,7 @@ use wiremock::{
     matchers::{any, body_json, body_partial_json, body_string_contains, method, path},
 };
 
-use crate::{App, Context, Control, Dashboard, RunWait, Sources, Tracked};
+use crate::{App, Context, Control, Dashboard, RunWait, Sources, SyncAsk, Tracked};
 
 mod home_sections;
 mod mine_groups;
@@ -111,6 +111,12 @@ struct FakeServe {
     pub(crate) detailing: Mutex<HashSet<PrKey>>,
     /// What each running review waits for, as the worker publishes it.
     pub(crate) run_waits: Mutex<HashMap<i64, RunWait>>,
+    /// Each sync asked for, whether forced, in order.
+    pub(crate) syncs: Mutex<Vec<bool>>,
+    /// What `sync` answers; `Started` without one.
+    pub(crate) sync_answer: Mutex<Option<crate::SyncAsk>>,
+    /// Each tab's presence report, in order.
+    pub(crate) presences: Mutex<Vec<(String, bool, Duration)>>,
 }
 
 type IntakeCall = (Vec<PrKey>, sanic_core::label::LabelName, Option<String>);
@@ -126,6 +132,25 @@ impl Control for FakeServe {
 
     fn refresh(&self, key: PrKey) {
         self.refreshed.lock().unwrap().push(key);
+    }
+
+    fn sync(&self, force: bool) -> crate::SyncAsk {
+        self.syncs.lock().unwrap().push(force);
+        self.sync_answer
+            .lock()
+            .unwrap()
+            .unwrap_or(crate::SyncAsk::Started)
+    }
+
+    fn sync_status(&self) -> crate::SyncStatus {
+        crate::SyncStatus::Synced(Duration::from_mins(3))
+    }
+
+    fn presence(&self, tab: &str, visible: bool, idle: Duration) {
+        self.presences
+            .lock()
+            .unwrap()
+            .push((tab.into(), visible, idle));
     }
 
     fn details(&self, key: PrKey) {
@@ -15169,4 +15194,72 @@ async fn intake_preview_says_which_prs_move_from_their_group() {
     f.store().close_label(speed).unwrap();
     let dialog = f.get(&format!("/intake?group={speed}")).await.body;
     assert!(!dialog.contains(r#"name="group""#), "{dialog}");
+}
+
+/// Refresh now and a tab's presence reports go through the guard: a post
+/// without the token, or from another origin, never reaches `serve`.
+#[tokio::test]
+async fn sync_and_presence_posts_need_the_token_and_the_own_origin() {
+    let f = fixture(false).await;
+    let token = f.token();
+    for uri in ["/sync?force=1", "/presence"] {
+        let fields = [("tab", "a-1"), ("visible", "1")];
+        let tokenless = f.send(form(uri).body(encode(&fields)).unwrap()).await;
+        assert_eq!(tokenless.status, StatusCode::FORBIDDEN, "{uri}");
+        let mut with_token = fields.to_vec();
+        with_token.push(("csrf", &token));
+        let foreign = Request::post(uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "https://evil.example")
+            .header("sec-fetch-site", "cross-site")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(encode(&with_token))
+            .unwrap();
+        assert_eq!(f.send(foreign).await.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    assert!(f.serve.syncs.lock().unwrap().is_empty());
+    assert!(f.serve.presences.lock().unwrap().is_empty());
+
+    // The page's script sends the token as a header, and takes the answer
+    // as text.
+    let scripted = |uri: &str, fields: &[(&str, &str)]| {
+        form(uri)
+            .header("x-csrf-token", token.as_str())
+            .body(encode(fields))
+            .unwrap()
+    };
+    *f.serve.sync_answer.lock().unwrap() = Some(SyncAsk::Budget(Duration::from_mins(40)));
+    let reply = f.send(scripted("/sync?force=1", &[])).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body, SyncAsk::Budget(Duration::from_mins(40)).words());
+    let reply = f.send(scripted("/sync", &[])).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(*f.serve.syncs.lock().unwrap(), [true, false]);
+    // A plain form goes back to the index.
+    let reply = f.post("/sync?force=1", &[("back", "/")]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+
+    let reply = f
+        .send(scripted(
+            "/presence",
+            &[("tab", "a-1"), ("visible", "1"), ("idle_ms", "90000")],
+        ))
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    let reply = f
+        .send(scripted("/presence", &[("tab", "a-1"), ("visible", "0")]))
+        .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    let odd = f
+        .send(scripted("/presence", &[("tab", "<a>"), ("visible", "1")]))
+        .await;
+    assert_eq!(odd.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        *f.serve.presences.lock().unwrap(),
+        [
+            ("a-1".to_owned(), true, Duration::from_secs(90)),
+            // A page that doesn't say when it was used isn't used.
+            ("a-1".to_owned(), false, Duration::MAX)
+        ]
+    );
 }

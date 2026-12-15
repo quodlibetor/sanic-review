@@ -22,7 +22,7 @@ It runs these tasks in one process:
 
 | Task      | Job |
 |-----------|-----|
-| poller    | Reads the GitHub notifications API and a periodic GraphQL reconcile, and writes `events` |
+| poller    | Reads the GitHub notifications API and syncs by GraphQL search, and writes `events` |
 | scheduler | Turns events into triggers, debounces them, and queues `runs` |
 | runner    | Prepares a checkout, invokes `claude -p`, parses structured output into `drafts` |
 | web       | axum + server-rendered HTML + htmx. Serves the dashboard and handles edits and submits |
@@ -69,7 +69,7 @@ whole org) or an app written with `[bot]` (GitHub gives PR authors
 without it) is refused when the config loads, since a `*` would quietly
 turn manual reviews off and each review spends tokens. Logins match
 ignoring case. A team counts its members as GitHub lists them, child
-teams' included, fetched on each reconcile while anything is held
+teams' included, fetched with the extras (see Syncs) while anything is held
 (`read:org`), and forgotten while nothing is, so turning holding back on
 starts from a fresh lookup. Until a team's members are first fetched, it lets nobody
 through; a team that's gone or that the token can't see lets nobody
@@ -344,7 +344,7 @@ dotfiles repo, the file it points to as well. Edits from the config
 editor (`setup` or the TUI's `e`), the TUI and the dashboard replace that
 file, so the link stays a link. A valid
 edit applies between poll cycles and
-starts a reconcile right away. An invalid one is logged and the previous
+starts a sync and the extras right away. An invalid one is logged and the previous
 config stays in force. `github.api_url` is only read at startup.
 Profiles, `[runner]` (including `read_paths`), `github.git_url` and the
 set of reference checkouts apply to runs that start after the reload. Lowering `runner.max_concurrent` takes effect as running runs
@@ -397,11 +397,13 @@ Each profile lists the targets it applies to in `repos`. An entry is one of:
 #                                      # aren't feedback; see PR state
 
 [poll]
-# reconcile_secs = ...                 # GraphQL reconcile interval
+# reconcile_secs = ...                 # seconds between syncs while no dashboard
+#                                      # tab or TUI is in front; also the extras'
 # min_notification_secs = ...          # floor under GitHub's X-Poll-Interval
 # quiet_secs = ...                     # debounce: how long a PR must go quiet
 # updated_within_days = 14             # ignore PRs quiet for longer; 0 = no limit
-# min_refresh_secs = 60                # fewest seconds between a PR's refreshes
+# min_refresh_secs = 60                # seconds between syncs while one is in
+#                                      # front; fewest between a PR's refreshes
 #                                      # that its pages ask for
 
 [review_requests]
@@ -519,9 +521,10 @@ polls:
   honours `X-Poll-Interval`. Reasons used: `review_requested`, `author`,
   `comment`, `mention`, `state_change`. Notifications are hints only; the
   poller never marks them read.
-- **GraphQL reconcile.** A slower loop that searches
-  `is:open is:pr review-requested:@me` and `is:open is:pr involves:@me`. For
-  each hit it fetches a summary: head SHA, reviews, review threads and
+- **Syncs.** A slower loop that searches
+  `is:open is:pr review-requested:@me` and `is:open is:pr involves:@me`,
+  then queues the PRs found and the pinned ones (see Sync cadence below
+  for when). For each it fetches a summary: head SHA, reviews, review threads and
   comments, but not the comments' bodies (see Summaries), several PRs to
   a request (see Batched refreshes). This catches whatever
   notifications miss, for example ones read in the browser.
@@ -535,21 +538,87 @@ polls:
 Both loops write normalized rows. Triggers are computed by diffing GitHub state
 against stored state, never from notification payloads.
 
+- **Sync cadence.** With no dashboard tab in view and the TUI without the
+  terminal's focus, a sync runs every `poll.reconcile_secs`. While
+  something is in front, one runs every `poll.min_refresh_secs` instead, counted from the last
+  sync of any cause, so coming to the front syncs at once unless one
+  started within that. A dashboard tab counts as in front while it's
+  visible (`visibilityState`), not by keyboard focus, and has had input
+  (mouse movement, a pointer press, a key, the wheel or a touch) within
+  an idle window (`TAB_IDLE`), so a dashboard left visible in a covered
+  window drops to the timed sync. Its page reports to `serve`
+  (`POST /presence`, through the guard as every post is) whether it's
+  visible and how long ago its last input was: as visibility changes,
+  again every so often while it's visible, at the first input after a
+  quiet spell, and as it's closed. Input in between only notes the time
+  in the page. `serve` judges both limits as time goes on: one that
+  stops reporting counts as gone after a timeout a few reports long, and
+  one whose last input passes the idle window leaves the front between
+  reports. Input in a visible tab brings it back at once, its sync due
+  as the cadence says. The page's own scrolling doesn't count as input,
+  nor does a mouse move the browser sends a resting pointer as what's
+  under it scrolls or moves: only one where the pointer moved counts. So
+  a run log following its output doesn't keep a tab in front. A report
+  that doesn't say when the tab was used (a page loaded before an
+  upgrade) counts it idle. The TUI is in front as it starts, as a chat hands the
+  terminal back, and at each key pressed in it, since a terminal says
+  nothing of its focus until it changes. It turns on the terminal's
+  focus reports as it takes the terminal and off as it gives it back, a
+  panic included: a report that focus left takes it out of the front
+  until focus or a key comes back. A terminal that has sent no report
+  can't say focus left, so there the TUI leaves the front after a spell
+  with no key. Coming to the front is noticed at once; the sync it makes
+  due runs as the cadence says. Any sync restarts the timed one's interval. A sync is done
+  once the summaries it queued are fetched; none starts while one runs.
+- **Extras.** Your teams, the members of the teams `auto_review_authors`
+  names, and the hidden counts run every `poll.reconcile_secs` on a
+  deadline of their own, which syncs don't restart, so syncs in front
+  never put them off. A picked window and a config reload make both a
+  sync and the extras due at once, and Refresh now runs both.
+- **Budget back-off.** The client records the rate-limit headers of every
+  answer (one record per token, which the dashboard's requests feed too).
+  A sync's cost, per resource (`graphql`, `core`), is the `used` it moved
+  from start to finish, kept only for a sync that fetched everything it
+  queued within one rate-limit window; the largest of the last few is
+  the one used. A sync because something is in front runs only while,
+  for both resources, what's left covers it, the timed syncs left before
+  the reset (cost × time to reset / `poll.reconcile_secs`) and a reserve
+  of a tenth of the hourly limit for what that leaves out (notification
+  summaries, runs' summaries, details, intake, posting); otherwise it
+  waits another `poll.min_refresh_secs` and the top bar says "budget
+  low". A resource not yet heard from, or a cost not yet measured, holds
+  back only the reserve. The timed sync always runs; only a rate limit's
+  pause holds it. No PR's summary is ever skipped to save points: a sync
+  is whole or doesn't run.
+- **Refresh now.** The dashboard's top bar button and `F`, there and in
+  the TUI, ask `serve` for a sync now (`sanic_web::Control::sync`,
+  `POST /sync?force=1`), answered at once: started; already syncing,
+  when one is under way, with one more to follow it, since what you just
+  did may have landed after its searches (one asked but not yet started
+  is only made forced, and nothing more follows); a rate limit's pause,
+  with how long is left; or budget low, when what's left wouldn't cover
+  the sync itself. It skips `poll.min_refresh_secs` and runs the extras
+  too. Coming to the front asks nothing: the cadence above covers it.
+  `POST /sync` without `force` is an unforced ask, which nothing in the
+  dashboard or the TUI sends; it keeps the focus sync's limits, answering
+  "synced N ago" within `poll.min_refresh_secs` of the last sync, and
+  budget low under the back-off.
+
 - **Recent PRs only.** Only PRs GitHub saw activity on within
   `poll.updated_within_days` (default 14, 0 for no limit), or the window
   picked on the dashboard in its place, are looked at.
-  The reconcile searches add `updated:>=<date>`, which also keeps the
-  first reconcile short, and a refresh skips a PR whose `updatedAt` is
+  The sync searches add `updated:>=<date>`, which also keeps the
+  first sync short, and a refresh skips a PR whose `updatedAt` is
   older, so a notification about it changes nothing. The TUI leaves such
   PRs out. They aren't forgotten: an old PR comes back as soon as it's
-  updated again. PRs a reconcile no longer returns are marked no longer
+  updated again. PRs a sync no longer returns are marked no longer
   open, as below, until then. A notification whose own `updated_at` is
   older than the window is dropped before its PR is fetched at all; a
   first poll can return a great many of those.
   A PR you add by URL (see Review now) is pinned, which exempts it: it's
-  refreshed on every reconcile, at the priority of one that involves you,
+  refreshed on every sync, at the priority of one that involves you,
   whatever the window; a notification about it isn't dropped for its age;
-  and a reconcile that doesn't return it doesn't mark it closed, since no
+  and a sync that doesn't return it doesn't mark it closed, since no
   search was meant to. At most 20 are pinned at once, which bounds that
   cost. A pin ends, in the transaction that causes it, when a refresh
   sees a review of yours submitted since the pin (approved, changes
@@ -561,7 +630,7 @@ against stored state, never from notification payloads.
   A PR can instead be pinned by a label (`prs.label_pinned_at`): a local
   group of PRs, as the paste intake and group page build them. The two
   pins are one predicate, so a PR pinned either way is polled and listed
-  whatever the window, is refreshed on each reconcile, is kept by
+  whatever the window, is refreshed on each sync, is kept by
   `keep_open`, and has its current head's `.claude` check reported. At
   most `MAX_LABEL_PINNED` (60) PRs are label-pinned at once, a count of
   their own beside the 20 URL pins, and every write that sets a label
@@ -618,11 +687,11 @@ against stored state, never from notification payloads.
   someone else's PR before asking `serve`. Labels from before
   kinds are review groups, and keep any of your PRs they hold, settled
   as before. A group of your PRs pins its members (`prs.mine_pinned_at`)
-  as a review group pins its own, so they're refreshed on each reconcile
+  as a review group pins its own, so they're refreshed on each sync
   and listed whatever the window, under `MAX_MINE_PINNED`, a cap of their
   own beside the review groups'. That cap is a backstop against a runaway
   script calling `labels add`, not a budget: a pin of your PR costs a
-  fetch per reconcile only while it's open and quiet, since the
+  fetch per sync only while it's open and quiet, since the
   `author:@me` search fetches the active ones anyway and merged or closed
   ones aren't polled, so a low cap would only leave members "not polled".
   The pin ends as a label pin does: when a refresh finds the PR merged,
@@ -635,7 +704,7 @@ against stored state, never from notification payloads.
   which still lists its pending review requests. Refreshes skip those PRs,
   so they don't look like new requests.
   A tracked PR is marked no longer open when a refresh finds it closed or
-  gone, or when a successful reconcile doesn't return it: merged PRs drop
+  gone, or when a successful sync doesn't return it: merged PRs drop
   out of the `is:open` searches and would otherwise never be refreshed
   again. The same happens to a PR that stops involving you or whose repo
   stops being watched. The next refresh that finds it marks it open
@@ -649,7 +718,7 @@ against stored state, never from notification payloads.
   (`Poller::note_closed`) without fetching its summary. The preview does none of
   this bookkeeping: it writes nothing. See Intake under Triggers.
   A refresh that finds a PR not open records how, as `closed_as`:
-  `merged`, `closed` or `gone` (not visible with your token). A reconcile
+  `merged`, `closed` or `gone` (not visible with your token). A sync
   that doesn't return it marks it not open without setting `closed_as`,
   since that PR wasn't found closed. Finding it open again clears
   `closed_as`. Closed PRs are still never stored from a refresh.
@@ -660,7 +729,7 @@ against stored state, never from notification payloads.
   reopened. Finding it open again forgets it.
 - **Team review requests.** A review requested from a team counts as a
   request to you if you're a member of that team (from `GET /user/teams`,
-  refreshed on each reconcile; needs `read:org`) and `review_requests.teams`
+  refreshed with the extras; needs `read:org`) and `review_requests.teams`
   allows it. The filter is an ordered list of globs where the last match
   wins and `!` excludes. A glob with a `/` matches `org/slug`, otherwise it
   matches the slug. The default is `["*"]`. If the team lookup fails, the
@@ -703,7 +772,7 @@ against stored state, never from notification payloads.
   a submit here left pending isn't yours: it's the submit's to settle, and
   settling it forgets the poll's copy too. It's never changed or submitted
   from here.
-- **Hidden counts.** Each reconcile under a recency window also counts,
+- **Hidden counts.** Each run of the extras under a recency window counts,
   without fetching them, the open PRs each list would have outside it:
   review requests for reviews you owe, and your own PRs, kept to watched
   orgs and repos. The watched orgs and repos are split across as many
@@ -742,7 +811,7 @@ against stored state, never from notification payloads.
   newer field doesn't stop the PR from polling. Errors on any other field
   fail that PR's fetch as before.
 - **Batched refreshes.** Both loops queue PR keys, and one task refreshes
-  the queue in turn, most urgent first: PRs the reconcile found requesting
+  the queue in turn, most urgent first: PRs the sync found requesting
   your review, then the rest it found involving you, then PRs only a
   notification pointed at. A PR is queued once, at its most urgent
   priority. The task takes the queue's next `MAX_SUMMARIES` PRs at a
@@ -767,18 +836,18 @@ against stored state, never from notification payloads.
   recorded as usual); a rate limit pauses everything and keeps the
   queue, those PRs and priorities included.
 - **A picked window first.** Picking a recency window (the dashboard's
-  window chip or tab-line menu) reconciles under it next: a batch under
-  way stops before its next request, keeping the rest queued, and the
-  reconcile runs ahead of a notification poll that is also due; then the
-  batch goes on. Picks made before that reconcile starts are one
-  reconcile, under the latest. A rate limit's pause still holds it.
+  window chip or tab-line menu) syncs under it next, with the extras: a
+  batch under way stops before its next request, keeping the rest queued,
+  and the sync runs ahead of a notification poll that is also due; then
+  the batch goes on. Picks made before that sync starts are one sync,
+  under the latest. A rate limit's pause still holds it.
 - **Refresh after a post.** Once GitHub takes anything the dashboard
   posts (a review, its replies, a 👍, or a review an earlier submit left
   that GitHub submitted after all), the dashboard asks `serve`, through
   `sanic_web::Control::refresh`, to refresh that PR. It goes ahead of
   everything queued, a batch already under way included, and is refreshed
   in the next request, once the one under way returns, without waiting
-  for the next reconcile or notification poll, unless a rate limit pauses polling; then
+  for the next sync or notification poll, unless a rate limit pauses polling; then
   it waits in the queue for the pause to end. What you posted raises no
   trigger, since triggers ignore your own reviews, comments and
   reactions, so the refresh starts no run. Once its summary is in, the
@@ -786,7 +855,7 @@ against stored state, never from notification payloads.
   background drain, so the replies the post answered read whole. The
   index shows the result at its next reread, and a PR page when it's
   next opened.
-- **Summaries.** A refresh, whatever asked for it (a reconcile, a
+- **Summaries.** A refresh, whatever asked for it (a sync, a
   notification, a post, a run, a PR added by URL or by Add), reads the
   PR's summary: everything polling reads of a PR but the comments'
   bodies, the review threads' hunks and everyone's reactions, which are most of an
@@ -809,7 +878,7 @@ against stored state, never from notification payloads.
   `MAX_BODIES` of each to a request, through the same fetch asked details
   use (below). It sends one request a pass of the poll loop, which then
   wakes again at once while the drain has more: anything asked meanwhile
-  goes first, and a reconcile or notification poll that falls due, or a
+  goes first, and a sync or notification poll that falls due, or a
   config change, goes between two requests rather than after the lot. A body that fails, or comes back older than its
   latest, is tried again after a backoff that starts at a minute and
   doubles up to `poll.reconcile_secs`; after as many tries at one
@@ -848,8 +917,8 @@ against stored state, never from notification payloads.
   whoever waits on the PR that something was written, and
   `sanic_web::Control::detailing` says a PR is in the queue, or waits for
   a summary asked for it.
-- **Progress.** Each reconcile logs what it found ("reconcile: 21 review
-  requests, 29 involving you, 50 queued"), and a notification poll that
+- **Progress.** Each sync logs why it ran and what it found ("sync
+  (Timed): 21 review requests, 29 involving you, 4 pinned, 50 queued"), and a notification poll that
   queues PRs logs how many. A big refresh batch logs "refreshed 37/264"
   every so often, and the TUI's status bar shows "refreshing 37/264" until
   the queue is empty; otherwise, while a page or a run waits on a PR's
@@ -889,7 +958,7 @@ Rules:
   since changed. (A later alternative is to hand the running agent the new
   diff and let it carry on, keeping the work it has done.) Reviews still waiting out the quiet interval are held in memory
   only. To cover a restart during that window, the first time `serve`
-  refreshes each PR after starting (the first reconcile covers every open
+  refreshes each PR after starting (the first sync covers every open
   one), a standing review request on someone else's PR that matches a
   profile goes to the scheduler like a new one. The idempotency rule then
   skips any head that already has a queued, running or succeeded run.
@@ -925,7 +994,7 @@ Rules:
     else reviewed its head. It
     holds for every automatic start, a draft turning ready included, and
     Review now still starts a review by hand. It's decided from the stored
-    reviews, like the others, so a restart or the first reconcile, which
+    reviews, like the others, so a restart or the first sync, which
     replays the push, queues nothing for it. The trade-off: in a repo that
     doesn't dismiss stale approvals, pushes after your approval aren't
     reviewed automatically; the reviewed-by cell's "N pushes since your
@@ -1035,7 +1104,7 @@ Rules:
   can't match it and the PR is matched by repo alone
   (`Config::match_repo`).
   - **Preview**, which writes nothing, runs in the dashboard's request,
-    not on the poller task, so it never waits behind a reconcile or a
+    not on the poller task, so it never waits behind a sync or a
     refresh batch. It reads the store for reads only, on the dashboard's
     own connection and never across an await (so a poll landing between
     two reads can mix old and new, which an advisory preview accepts: Add
@@ -1881,7 +1950,7 @@ fonttools (run through `uv`, which only this task needs) to
     archiving, the recency window and list-only PRs apply as they do to any
     other Needs-you signal. It reads only stored state, so it survives
     restarts; a PR stored before asked-at existed shows it from its next
-    refresh, which `serve`'s first reconcile makes;
+    refresh, which `serve`'s first sync makes;
   - your PRs: **Needs you** (comments to answer, changes requested or
     feedback you haven't pushed since, drafts to decide on or post, or an
     approval held up by failing CI or conflicts), **Ready** (mergeable, or
@@ -2102,12 +2171,12 @@ fonttools (run through `uv`, which only this task needs) to
   with no live-region role, so the refresh doesn't announce it again.
 
   The recency window's part is a small note at the right end of the tab
-  line: `N older PRs are hidden`, from a count-only search per list on
-  each reconcile, or else the window (`Last 180 days`, `All time`) while
+  line: `N older PRs are hidden`, from a count-only search per list each
+  time the extras run, or else the window (`Last 180 days`, `All time`) while
   one is picked in place of the configured one or the window's count
   isn't known yet. Each window keeps its own last count, so going back to
   one shows its count at once; one never counted, as just after picking
-  it, is named until the reconcile the pick prompts has counted it,
+  it, is named until the extras the pick prompts have counted it,
   which runs before the rest of a refresh batch under way (see A picked
   window first).
   The note, with a ☰ after it to show it opens, is the button of a
@@ -2119,7 +2188,7 @@ fonttools (run through `uv`, which only this task needs) to
   behind the token and origin checks, has `serve` keep it in
   `poll_state`, never the config file, in place of
   `poll.updated_within_days` for the lists, the TUI and the poller, and
-  reconcile with it as soon as no rate limit pauses polling. Like the
+  sync with it as soon as no rate limit pauses polling. Like the
   toolbar, the note follows the open tab: each list has its own count,
   and the page carries a note per list and one for both, the style
   showing the open tab's. Without the script, where both lists show and
@@ -2333,7 +2402,13 @@ fonttools (run through `uv`, which only this task needs) to
   PRs the lists show: open, within the recency window, archived only
   while archived PRs are shown, and on a filtered index only those the
   filter leaves, as `N of M pending drafts`. The queued and running counts
-  link to the queue.
+  link to the queue. Its Refresh now button (`F`) asks for a sync now and
+  says the answer as a notice (see Refresh now under GitHub ingestion);
+  ahead of the counts, where syncing stands: "syncing…", "paused for
+  12m", "budget low until 14:00" (the reset as a time of day in your own
+  zone, so it stays true on a page that isn't reread) or "synced 3m
+  ago", which the index's reread keeps current. Each page also reports whether its tab is visible and when it was
+  last used, which sets how often `serve` syncs (see Sync cadence).
 
   After the home link and the page's crumbs, on every page that has the
   bar, sits the Review any PR box (placeholder "Review any PR: URL or
@@ -3547,7 +3622,8 @@ fonttools (run through `uv`, which only this task needs) to
   archived PRs, `i` opens the ignore editor, `c` the chat commands, `/`
   focuses the top bar's Review any PR box on every page that has the bar,
   `b` opens Paste a batch from every page that has the bar (it opens the
-  page itself from a confirm page, so two asks never stack),
+  page itself from a confirm page, so two asks never stack), `F` is
+  Refresh now (not on a confirm page),
   `f` switches a PR page between its drafts and the files changed (on the
   index it focuses the filter's text box), `s` the
   files changed between unified and split, `a` opens the selected draft's
@@ -3748,6 +3824,10 @@ fonttools (run through `uv`, which only this task needs) to
   or the arrows move, `g`/`G` jump to the first or last row, `?` shows help.
   `w`, `p`, `a` and `l` jump to Reviews you owe, Your PRs, Activity and
   the Log; each pane's title and tab highlights its letter.
+  `F` asks for Refresh now and says the answer (see Refresh now under
+  GitHub ingestion); whether the UI is in front, by its start, keys and
+  the terminal's focus reports, sets how often `serve` syncs (see Sync
+  cadence).
   `x` archives or unarchives the selected PR in either PR pane. Archived
   PRs are hidden, and each pane's title counts them; `X` shows them,
   dimmed and marked `archived`.

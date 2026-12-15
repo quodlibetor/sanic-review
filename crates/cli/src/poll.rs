@@ -490,12 +490,12 @@ impl<G: GithubApi> Poller<G> {
         Ok(())
     }
 
-    /// Open PRs that request your review or involve you, in watched repos.
-    /// Also refreshes your team memberships, and marks tracked PRs missing
-    /// from the result as no longer open.
-    pub async fn reconcile(&mut self) -> Result<Reconciled, ApiError> {
+    /// The extras a sync leaves out, on their own deadline: your teams,
+    /// the members of the teams `auto_review_authors` names, and each
+    /// list's count of PRs the recency window leaves out.
+    pub async fn extras(&mut self) -> Result<(), ApiError> {
         // Without teams, team requests just stop counting; discovery still
-        // works, so a lookup failure shouldn't stop the reconcile.
+        // works, so a lookup failure shouldn't stop the rest.
         match self.github.my_teams().await {
             Ok(teams) => self.teams = teams.into_iter().collect(),
             Err(ApiError::Other(report)) => tracing::warn!(
@@ -507,6 +507,16 @@ impl<G: GithubApi> Poller<G> {
         self.refresh_members().await?;
         let window = self.window()?;
         let since = window_start(self.clock.now(), window);
+        if let (Some(days), Some(day)) = (window, since.as_deref().and_then(|s| s.get(..10))) {
+            self.count_hidden(days, day).await?;
+        }
+        Ok(())
+    }
+
+    /// Open PRs that request your review or involve you, in watched repos,
+    /// marking tracked PRs missing from the result as no longer open.
+    pub async fn sync(&mut self) -> Result<Reconciled, ApiError> {
+        let since = self.window_start()?;
         let requested = self
             .github
             .search_prs(&recent(REVIEW_REQUESTED, since.as_deref()))
@@ -524,13 +534,18 @@ impl<G: GithubApi> Poller<G> {
         let involved: BTreeSet<PrKey> = &watched(involved) - &requested;
         let found: Vec<PrKey> = requested.union(&involved).cloned().collect();
         self.store.keep_open(&found)?;
-        if let (Some(days), Some(day)) = (window, since.as_deref().and_then(|s| s.get(..10))) {
-            self.count_hidden(days, day).await?;
-        }
         Ok(Reconciled {
             requested: requested.into_iter().collect(),
             involved: involved.into_iter().collect(),
         })
+    }
+
+    /// A sync and the extras, as the poller's first cycle runs both.
+    #[cfg(test)]
+    pub async fn reconcile(&mut self) -> Result<Reconciled, ApiError> {
+        let found = self.sync().await?;
+        self.extras().await?;
+        Ok(found)
     }
 
     /// Counts each list's open PRs quiet since before `day`, which the
@@ -1142,6 +1157,9 @@ pub(crate) mod tests {
         counts: HashMap<String, u32>,
         /// Every search and count, in order.
         searched: RefCell<Vec<String>>,
+        /// When each search and each count was made, as `.0` and `.1`:
+        /// a sync searches twice, the extras count twice.
+        pub(crate) searched_at: RefCell<(Vec<tokio::time::Instant>, Vec<tokio::time::Instant>)>,
         pub(crate) prs: RefCell<HashMap<PrKey, PrSnapshot>>,
         /// PRs answered as merged (`true`) or closed (`false`), ahead of
         /// `prs`; a key in neither map is not visible.
@@ -1218,12 +1236,20 @@ pub(crate) mod tests {
                 return Err(ApiError::RateLimited { retry_after });
             }
             self.searched.borrow_mut().push(qualifiers.to_owned());
+            self.searched_at
+                .borrow_mut()
+                .0
+                .push(tokio::time::Instant::now());
             self.requests.borrow_mut().push(Req::Search);
             Ok(self.searches.get(qualifiers).cloned().unwrap_or_default())
         }
 
         async fn count_prs(&self, qualifiers: &str) -> Result<u32, ApiError> {
             self.searched.borrow_mut().push(qualifiers.to_owned());
+            self.searched_at
+                .borrow_mut()
+                .1
+                .push(tokio::time::Instant::now());
             self.requests.borrow_mut().push(Req::Count);
             Ok(self.counts.get(qualifiers).copied().unwrap_or_default())
         }

@@ -32,11 +32,15 @@ impl Budget {
     /// Records what `headers` report, if they name a resource and carry
     /// every number. Others are ignored.
     pub(crate) fn record(&self, headers: &HeaderMap) {
-        let Some((resource, quota)) = read(headers) else {
-            return;
-        };
+        if let Some((resource, quota)) = read(headers) {
+            self.note(&resource, quota);
+        }
+    }
+
+    /// Records `quota` for `resource`, as an answer reporting it would.
+    pub fn note(&self, resource: &str, quota: Quota) {
         let mut quotas = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let merged = match quotas.get(&resource) {
+        let merged = match quotas.get(resource) {
             Some(held) if held.reset > quota.reset => return,
             Some(held) if held.reset == quota.reset => Quota {
                 remaining: held.remaining.min(quota.remaining),
@@ -45,7 +49,7 @@ impl Budget {
             },
             _ => quota,
         };
-        quotas.insert(resource, merged);
+        quotas.insert(resource.to_owned(), merged);
     }
 
     /// `resource`'s rate limit as reported, if one has been. `None` means

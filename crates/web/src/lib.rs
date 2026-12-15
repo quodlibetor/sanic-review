@@ -42,6 +42,7 @@ mod slack;
 mod status;
 mod strip;
 mod submit;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod threads;
@@ -54,7 +55,7 @@ use std::{
     path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use axum::{
@@ -123,6 +124,69 @@ pub enum Tracked {
     Full,
     /// GitHub rate limits the token for this long.
     RateLimited(Duration),
+}
+
+/// What asking for a sync came to; see [`Control::sync`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncAsk {
+    /// One starts now.
+    Started,
+    /// Not forced, and a sync started this long ago, within
+    /// `poll.min_refresh_secs`.
+    Recent(Duration),
+    /// One is under way or about to start. `again`: a forced ask has
+    /// another run right after the one under way, since what you just did
+    /// may have landed after its searches. A forced ask of one not yet
+    /// started only makes that one forced.
+    Running { again: bool },
+    /// What's left of the token's rate limit is kept for the timed syncs
+    /// until it resets, this long from now.
+    Budget(Duration),
+    /// A rate limit pauses polling for this long; nothing is queued.
+    Paused(Duration),
+}
+
+impl SyncAsk {
+    /// What it says, as a notice.
+    #[must_use]
+    pub fn words(self) -> String {
+        match self {
+            Self::Started => "syncing with GitHub…".into(),
+            Self::Recent(age) => format!("synced {} ago", span(age)),
+            Self::Running { again: true } => "already syncing; another sync follows it".into(),
+            Self::Running { again: false } => "already syncing".into(),
+            Self::Budget(left) => format!(
+                "the rate limit is kept for the timed syncs; budget low for {}",
+                span(left)
+            ),
+            Self::Paused(left) => format!("GitHub rate limit; paused for {}", span(left)),
+        }
+    }
+}
+
+/// Where syncing stands, for the top bar's Refresh now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncStatus {
+    /// None has finished since `serve` started.
+    Never,
+    Syncing,
+    /// A rate limit pauses polling for this long.
+    Paused(Duration),
+    /// Syncs because something is in front wait for the rate limit to
+    /// reset then.
+    BudgetLow(SystemTime),
+    /// The last one finished this long ago.
+    Synced(Duration),
+}
+
+/// `d` in its largest unit, e.g. `40s`, `12m` or `2h`.
+pub(crate) fn span(d: Duration) -> String {
+    let secs = d.as_secs().max(1);
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        _ => format!("{}h", secs / 3600),
+    }
 }
 
 /// What `serve` does on the dashboard's behalf, as it does for the TUI.
@@ -210,6 +274,25 @@ pub trait Control: Send + Sync {
     /// [`Control::details`] does; a rate limit's pause still holds it back.
     /// Asked after a post, so the dashboard shows what GitHub has.
     fn refresh(&self, key: PrKey);
+
+    /// Asks for a sync now: the searches that find the PRs to refresh,
+    /// then their summaries. Unless `force`d (Refresh now), one started
+    /// within `poll.min_refresh_secs` answers [`SyncAsk::Recent`], and the
+    /// rate limit's back-off can answer [`SyncAsk::Budget`]. A forced one
+    /// also lists your teams and recounts what the window leaves out.
+    /// Answered at once.
+    fn sync(&self, force: bool) -> SyncAsk;
+
+    /// Where syncing stands, for the top bar.
+    fn sync_status(&self) -> SyncStatus;
+
+    /// A dashboard tab, by the id its page picked, is `visible` or not,
+    /// and its last input (mouse movement, pointer press, key, wheel,
+    /// touch) was `idle` ago, [`Duration::MAX`] if its page didn't say.
+    /// While any is visible and lately used (and reports again within a
+    /// timeout), syncs run every `poll.min_refresh_secs` rather than every
+    /// `poll.reconcile_secs`.
+    fn presence(&self, tab: &str, visible: bool, idle: Duration);
 
     /// Adds `pattern` to `skip_titles` in the config file, in
     /// `[review_requests]` for `None` or else that profile's table, as the
@@ -594,6 +677,7 @@ impl Dashboard {
             .merge(labels::routes())
             .merge(groups::routes())
             .merge(row_groups::routes())
+            .merge(sync::routes())
             .route("/window", post(index::set_window))
             .route("/settings", get(settings::page))
             .route(

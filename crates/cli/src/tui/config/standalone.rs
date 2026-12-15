@@ -95,7 +95,7 @@ pub fn edit(
                     Outcome::Find(find) => host.find(find),
                 }
             })();
-            ratatui::restore();
+            crate::tui::restore();
             result
         })
         .wrap_err("starting the config editor")?;

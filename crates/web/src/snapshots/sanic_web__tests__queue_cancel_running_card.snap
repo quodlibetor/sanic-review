@@ -43,8 +43,14 @@ expression: "readable(&f, &started.body)"
 </form>
 <a class="btn paste" id="paste-batch" href="/intake" data-dialog>Paste a batch<span class="k">b</span>
 </a>
+<form id="refresh-now" method="post" action="/sync?force=1">
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="back" value="/">
+<button class="btn" type="submit" title="sync with GitHub now">Refresh now<span class="k">F</span>
+</button>
+</form>
 <span class="counts" id="counts">
-<a class="qlink" href="/queue" title="the run queue">
+<span class="sync" id="sync-status">synced 3m ago</span> · <a class="qlink" href="/queue" title="the run queue">
 <b>1</b> queued · <b>1</b> running</a> · <b class="cnt">3</b> pending drafts <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
 </header>
 <main>

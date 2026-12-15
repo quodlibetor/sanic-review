@@ -3,8 +3,8 @@
 //!
 //! It runs on its own thread with its own read-only store connection, and
 //! rereads the store on an interval. Its only actions are asking `serve`
-//! to rerun a review, to archive or unarchive a PR and to save the panes'
-//! layout, editing the config (its `skip_titles` and manual reviews, or
+//! to rerun a review, to archive or unarchive a PR, to sync with GitHub
+//! now and to save the panes' layout, editing the config (its `skip_titles` and manual reviews, or
 //! anything in it with the config editor), and opening the dashboard in a
 //! browser; nothing in it edits drafts.
 
@@ -25,7 +25,10 @@ use ratatui::{
     DefaultTerminal, Frame, Terminal,
     backend::CrosstermBackend,
     crossterm::{
-        event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+        event::{
+            self, DisableFocusChange, EnableFocusChange, Event, KeyCode, KeyEvent, KeyEventKind,
+            KeyModifiers,
+        },
         execute,
         terminal::{EnterAlternateScreen, enable_raw_mode},
     },
@@ -57,7 +60,9 @@ use self::{
     ignore::{IgnoreEditor, Outcome},
     layout::Size,
 };
-use crate::{chat, config_edit, logging::LogLines, poll::Progress, schedule::DueTimes};
+use crate::{
+    chat, config_edit, logging::LogLines, poll::Progress, schedule::DueTimes, sync::Syncs,
+};
 
 mod config;
 mod ignore;
@@ -89,8 +94,12 @@ impl Tui {
             move || {
                 let mut app = App::new();
                 app.set_sizes(load_layout(&store));
+                // In front as it starts: a terminal says nothing of its
+                // focus until it changes.
+                shared.syncs.tui_active();
                 let result = run(&mut terminal, &mut app, &store, &shared, &stop);
-                ratatui::restore();
+                shared.syncs.tui_gone();
+                restore();
                 let _ = tx.send(result);
             }
         });
@@ -101,7 +110,7 @@ impl Tui {
                 thread: Some(thread),
             }),
             Err(err) => {
-                ratatui::restore();
+                restore();
                 Err(err).wrap_err("starting the terminal UI thread")
             }
         }
@@ -126,7 +135,7 @@ pub(crate) fn init_terminal() -> std::io::Result<DefaultTerminal> {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if matches!(std::thread::current().name(), Some("main" | "tui")) {
-                ratatui::restore();
+                restore();
                 previous(info);
             } else {
                 // Printing it would corrupt the screen; the log pane shows
@@ -136,12 +145,56 @@ pub(crate) fn init_terminal() -> std::io::Result<DefaultTerminal> {
         }));
     });
     let started = enable_raw_mode()
-        .and_then(|()| execute!(std::io::stdout(), EnterAlternateScreen))
+        .and_then(|()| execute!(std::io::stdout(), EnterAlternateScreen, EnableFocusChange))
         .and_then(|()| Terminal::new(CrosstermBackend::new(std::io::stdout())));
     if started.is_err() {
-        ratatui::restore();
+        restore();
     }
     started
+}
+
+/// Gives the terminal back as [`init_terminal`] found it: no focus
+/// reports, as [`ratatui::restore`] leaves them.
+pub(crate) fn restore() {
+    // A terminal that never reported focus ignores this too.
+    let _ = execute!(std::io::stdout(), DisableFocusChange);
+    ratatui::restore();
+}
+
+/// The key pressed within a tick, if any, telling `syncs` what it says of
+/// the UI being in front.
+fn next_key(syncs: &Syncs) -> Result<Option<KeyEvent>> {
+    if !event::poll(TICK).wrap_err("reading terminal input")? {
+        return Ok(None);
+    }
+    let event = event::read().wrap_err("reading terminal input")?;
+    Ok(presence_of(syncs, &event))
+}
+
+/// Tells `syncs` what `event` says of the UI being in front: a focus
+/// report says so, and a key says it is. Returns the key, if it's one.
+fn presence_of(syncs: &Syncs, event: &Event) -> Option<KeyEvent> {
+    if let Some(focused) = focus_of(event) {
+        syncs.tui_report(focused);
+    }
+    match event {
+        Event::Key(key) => {
+            syncs.tui_active();
+            Some(*key)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `event` says the terminal gained focus (`true`) or lost it.
+/// A terminal that doesn't report focus never says, and the UI counts as
+/// unfocused.
+fn focus_of(event: &Event) -> Option<bool> {
+    match event {
+        Event::FocusGained => Some(true),
+        Event::FocusLost => Some(false),
+        _ => None,
+    }
 }
 
 /// Hands the terminal to a chat with `key`'s latest session, and takes it
@@ -153,16 +206,20 @@ fn chat(terminal: &mut DefaultTerminal, shared: &Shared, key: &PrKey) -> Result<
         data_dir: shared.data_dir.clone(),
     };
     shared.chatting.store(true, Ordering::SeqCst);
-    ratatui::restore();
+    // The chat, not the UI, is in front until it ends.
+    shared.syncs.tui_gone();
+    restore();
     let outcome = shared.runtime.block_on(async {
         let chat = chat::Chat::prepare(&paths, &chat::Target::Pr(key.clone()), false).await?;
         chat.run().await
     });
     shared.chatting.store(false, Ordering::SeqCst);
     enable_raw_mode()
-        .and_then(|()| execute!(std::io::stdout(), EnterAlternateScreen))
+        .and_then(|()| execute!(std::io::stdout(), EnterAlternateScreen, EnableFocusChange))
         .and_then(|()| terminal.clear())
         .wrap_err("taking the terminal back after the chat")?;
+    // Back in front, as the key that ended the chat was pressed there.
+    shared.syncs.tui_active();
     Ok(match outcome {
         Ok(()) => format!("chat about {} ended", key.url()),
         Err(err) => {
@@ -243,6 +300,9 @@ pub struct Shared {
     pub dashboard: String,
     /// What `o` opens them with.
     pub opener: Arc<dyn Opener>,
+    /// Told when the terminal gains or loses focus, and asked by `F` for
+    /// Refresh now.
+    pub syncs: Syncs,
 }
 
 /// A dashboard page `o` opens.
@@ -399,9 +459,7 @@ fn run(
         terminal
             .draw(|frame| render(frame, app))
             .wrap_err("drawing the terminal UI")?;
-        if event::poll(TICK).wrap_err("reading terminal input")?
-            && let Event::Key(key) = event::read().wrap_err("reading terminal input")?
-        {
+        if let Some(key) = next_key(&shared.syncs)? {
             match app.handle_key(key) {
                 Flow::Continue => {}
                 Flow::Quit => break,
@@ -414,6 +472,7 @@ fn run(
                     app.set_notice(notice);
                 }
                 Flow::Open(page) => app.set_notice(launcher.open(&page, &shared.dashboard)),
+                Flow::RefreshNow => app.set_notice(shared.syncs.ask(true).words()),
                 Flow::AddSkipTitle { pattern, profile } => {
                     app.set_notice(add_skip_title(
                         &shared.config_path,
@@ -849,6 +908,8 @@ pub enum Flow {
     Chat(PrKey),
     /// Open this dashboard page in a browser.
     Open(Page),
+    /// Sync with GitHub now: `F`.
+    RefreshNow,
     /// Add a `skip_titles` glob to the config file, globally for `None`.
     AddSkipTitle {
         pattern: String,
@@ -1061,6 +1122,7 @@ impl App {
             KeyCode::Char('e') => return Flow::EditConfig,
             KeyCode::Char('c') => return self.open_chat(),
             KeyCode::Char('o') => return Flow::Open(self.selected_page()),
+            KeyCode::Char('F') => return Flow::RefreshNow,
             KeyCode::Char('Q') => self.open_queue(),
             KeyCode::Char(c) if let Some(pane) = Pane::with_key(c) => return self.jump(pane),
             KeyCode::Char('z') => return self.resize(Sizes::cycle),
@@ -1806,6 +1868,7 @@ const HELP: &[(&str, &str)] = &[
     ("e", "edit the config"),
     ("c", "chat with the agent that reviewed it"),
     ("o", "open it in the dashboard, or the index"),
+    ("F", "refresh now: sync with GitHub"),
     ("Q", "the queue: K/J reorder, c cancel, S stale"),
     ("?, Esc", "close this help"),
 ];
@@ -2479,6 +2542,7 @@ mod tests {
             chatting: Arc::default(),
             dashboard: String::new(),
             opener: Arc::new(Opened::default()),
+            syncs: Syncs::default_for_tests(),
         }
     }
 
@@ -3769,6 +3833,30 @@ mod tests {
         assert_eq!(resize(&mut app, KeyCode::Char('Z')), Sizes::default());
         // Nothing to reset, nothing to save.
         press(&mut app, KeyCode::Char('Z'));
+    }
+
+    /// The terminal's focus reports and keys say whether the UI is in
+    /// front, which sets how often `serve` syncs; `F` asks for Refresh
+    /// now.
+    #[tokio::test(start_paused = true)]
+    async fn terminal_focus_reports_and_keys_set_presence_and_f_refreshes() {
+        let syncs = Syncs::default_for_tests();
+        let j = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+        assert!(!syncs.focused());
+        assert_eq!(presence_of(&syncs, &Event::Key(j)), Some(j));
+        assert!(syncs.focused());
+        assert_eq!(presence_of(&syncs, &Event::FocusLost), None);
+        assert!(!syncs.focused());
+        assert_eq!(presence_of(&syncs, &Event::FocusGained), None);
+        assert!(syncs.focused());
+        presence_of(&syncs, &Event::FocusLost);
+        // A key after a missed report: it's in front after all.
+        presence_of(&syncs, &Event::Key(j));
+        assert!(syncs.focused());
+
+        let mut app = App::new();
+        let f = KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT);
+        assert_eq!(app.handle_key(f), Flow::RefreshNow);
     }
 
     #[test]

@@ -1,0 +1,133 @@
+//! Syncing with GitHub on the dashboard's behalf: Refresh now (`F`), and
+//! each tab reporting whether it's in view, which sets how often `serve`
+//! syncs. Both go through [`crate::guard`], as every post does.
+
+use axum::{
+    Form, Router,
+    extract::{Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
+    routing::post,
+};
+use maud::{Markup, html};
+use serde::Deserialize;
+use tracing::info;
+
+use std::time::Duration;
+
+use sanic_core::clock::rfc3339;
+
+use crate::{
+    App, Shared, SyncStatus,
+    page::{csrf_field, keycap},
+    pr::when,
+    span,
+};
+
+/// The longest tab id a page may pick; its script picks a UUID.
+const MAX_TAB_ID: usize = 64;
+
+pub fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/sync", post(sync))
+        .route("/presence", post(presence))
+}
+
+#[derive(Deserialize)]
+pub struct SyncQuery {
+    /// `1` for Refresh now, which skips the limits a focus sync keeps.
+    #[serde(default)]
+    force: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SyncForm {
+    /// Where a plain form goes back to; the page's script sends none and
+    /// takes the answer as text.
+    #[serde(default)]
+    back: Option<String>,
+}
+
+/// Asks `serve` for a sync, answering what came of it as text, or for a
+/// plain form, going back to the index.
+pub async fn sync(
+    State(app): State<Shared>,
+    Query(query): Query<SyncQuery>,
+    Form(form): Form<SyncForm>,
+) -> Response {
+    let force = query.force.as_deref() == Some("1");
+    let asked = app.control.sync(force);
+    if force {
+        info!(answer = ?asked, "refresh now asked from the dashboard");
+    }
+    if form.back.is_some() {
+        return Redirect::to("/").into_response();
+    }
+    asked.words().into_response()
+}
+
+#[derive(Deserialize)]
+pub struct PresenceForm {
+    tab: String,
+    visible: String,
+    /// How long ago the tab's last input was, in milliseconds. A page
+    /// that doesn't say (one loaded before `serve` asked) counts as idle,
+    /// since nothing says it's used.
+    #[serde(default)]
+    idle_ms: Option<u64>,
+}
+
+/// A tab says whether it's in view.
+pub async fn presence(State(app): State<Shared>, Form(form): Form<PresenceForm>) -> Response {
+    let fits = !form.tab.is_empty()
+        && form.tab.len() <= MAX_TAB_ID
+        && form
+            .tab
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !fits {
+        return (
+            StatusCode::BAD_REQUEST,
+            "a tab id is letters, digits and dashes",
+        )
+            .into_response();
+    }
+    let idle = form.idle_ms.map_or(Duration::MAX, Duration::from_millis);
+    app.control.presence(&form.tab, form.visible == "1", idle);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// The top bar's Refresh now: a post to `/sync?force=1`, which the page's
+/// script sends in place and says the answer of.
+pub fn refresh_now(app: &App) -> Markup {
+    html! {
+        form #refresh-now method="post" action="/sync?force=1" {
+            (csrf_field(app))
+            input type="hidden" name="back" value="/";
+            button.btn type="submit" title="sync with GitHub now" {
+                "Refresh now" (keycap("F"))
+            }
+        }
+    }
+}
+
+/// Where syncing stands, for the top bar's counts, which the index
+/// rereads. When the budget recovers is a time of day, which the page's
+/// script shows in your own zone, so it stays true on a page that isn't
+/// reread.
+pub fn status(app: &App) -> Markup {
+    html! {
+        span.sync #sync-status {
+            @match app.control.sync_status() {
+                SyncStatus::Never => "not synced yet",
+                SyncStatus::Syncing => "syncing…",
+                SyncStatus::Paused(left) => { "paused for " (span(left)) }
+                SyncStatus::BudgetLow(until) => {
+                    "budget low until " (when(&rfc3339(until)))
+                }
+                SyncStatus::Synced(ago) if ago < Duration::from_mins(1) => "synced just now",
+                SyncStatus::Synced(ago) => { "synced " (span(ago)) " ago" }
+            }
+        }
+    }
+}
