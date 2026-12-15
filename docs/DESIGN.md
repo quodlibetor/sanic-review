@@ -301,7 +301,7 @@ login; a running `serve`'s pages read the change when they're next
 loaded. `add` of your own PR, one the store tracks, creates or reuses a
 group of your PRs and adds it with the rest of its GitHub stack the store
 tracks that's yours and open, as pr-roundup's `set` does, in one
-transaction (`Store::add_mine`, which the index's "+ group" on Your PRs
+transaction (`Store::add_mine`, which the index's "group" on Your PRs
 calls too).
 
 `add` of anyone else's PR, or of one the store doesn't track, asks the
@@ -311,7 +311,7 @@ queues the review through the scheduler, and holds it under manual reviews
 and the `.claude` hold. The command writes a row to `group_requests`, as
 `review` writes `start_requests`, and waits. `serve` checks the table as
 often as `start_requests`, marks each row taken (in the same transaction
-that reads it), and hands it to `Control::intake` as the index's "+ group"
+that reads it), and hands it to `Control::intake` as the index's "group"
 does: the kind check against an existing group of that name, the PR's
 tracked stack of its own kind, one batch under that one name. It writes
 back whether the PR joined the group and what came of it in the index
@@ -573,7 +573,7 @@ against stored state, never from notification payloads.
 - **One group per PR.** A PR is in at most one open group, which the
   schema holds to (a unique index on the PR over `pr_labels` rows not
   `released`). Adding a PR that's in another group moves it, wherever PRs
-  join a group: a paste, the index's "+ group", `labels add` (and the
+  join a group: a paste, the index's "group", `labels add` (and the
   `serve` request it makes for someone else's PR) and a merge. The kind
   check comes first, so a PR never moves into a group of the other kind.
   The move, the pins and their cap happen in one transaction; the group
@@ -597,7 +597,7 @@ against stored state, never from notification payloads.
   your own. A PR of the other kind is refused wherever PRs join a group:
   intake leaves it out (`Outcome::OtherKind`, not stored), and
   `Store::add_mine`, which adds your PRs for `labels add` and the index's
-  "+ group", refuses a review group's name, as the index does for
+  "group", refuses a review group's name, as the index does for
   someone else's PR before asking `serve`. Labels from before
   kinds are review groups, and keep any of your PRs they hold, settled
   as before. A group of your PRs pins its members (`prs.mine_pinned_at`)
@@ -864,7 +864,7 @@ Rules:
   reviews on a config change all take membership as a reason, so a pasted
   PR is queued and held under manual reviews.
 - **Intake.** Pasting a batch of PRs (`Control::intake`, which the dashboard's
-  paste dialog calls, as does a review you owe's "+ group" with the PR and
+  paste dialog calls, as does a review you owe's "group" with the PR and
   its tracked stack; see Groups on rows) is a source of queued reviews that
   isn't a trigger: nothing was polled, so nothing is debounced. `serve`
   decides each PR from the preview table's rows, in order, the first that
@@ -1774,27 +1774,39 @@ fonttools (run through `uv`, which only this task needs) to
   served `class` and `style` back, so the selection, a group's fold, the
   `.hov` marks and a focused or hovered popover's placement are put back
   then too. A refresh leaves the lists alone while a
-  row's "+ group" box (below) has focus, open or typed in; the next one
-  after it comes back to them. When the PR leaves the list, the
+  row's "group" menu (below) is open, its box perhaps typed in; the next
+  one after it comes back to them, and adding or removing loads the page
+  anew. When the PR leaves the list, the
   selection passes to the next row left in it, else the one before, else
   its first. PR state is the TUI's: urgent words
   highlighted, approved and mergeable ones green, the rest muted. The PR
   page's header shows it too, for an open PR whether or not either list
   has it, and leaves out `—`.
 
-  **Groups on rows.** A row of either list in an open group (label) has,
-  among its actions shown on hover and selection, "remove from <group>"
-  after archive (its label `Remove from <group>`, a long name cut short);
-  there's no chip, since the row sits under its group's row. Its actions
-  end with "+ group", a box for a group's name, as pr-roundup's tag field
-  is. With the script it's the Paste a batch label picker, the same code:
+  **Groups on rows.** Every row of either list, grouped or not, ends its
+  actions shown on hover and selection with "group", one menu for its
+  group, after archive; `+`, its key, shows as a keycap after it on the
+  selected row, as the other actions' keys do. The button doesn't name
+  the group, and there's no chip, since the row sits under its group's
+  row. A click on it or `+` opens the menu: when the PR is in an open
+  group (label), "Remove from <group>" first (a long name cut short),
+  then a box for a group's name, whose list of names opens under it as
+  it takes the focus. Opening focuses the first: Remove on a grouped
+  row, else the box, its list showing. The arrows and Tab move between
+  them, the arrows through the list too, and past either end of it to
+  Remove. In the box `Esc` closes the list, then the menu; on Remove
+  it closes the menu. Either keeps the row selected, and a further `Esc`
+  clears the selection. A click outside it or the focus leaving it (not
+  the window losing focus) closes it too. One is open at a time.
+  Typing a name in the box moves a grouped PR. With the script the box
+  is the Paste a batch label picker, the same code:
   focus lists the open groups of the row's kind (see Group kinds) it
   isn't in, groups of reviews on Reviews you owe and groups of your PRs on
   Your PRs, typing filters them, and Enter or a click on one adds the PR
   to it at once, as Enter on typed text adds it to the group of that name
-  (see Add). `Esc` closes the list, then leaves the box. Without the
-  script it's a plain form with the open groups of the row's kind as a
-  datalist and an add button. Neither asks first:
+  (see Add). Without the script the menu is a plain disclosure, its box
+  a form with the open groups of the row's kind as a datalist and an add
+  button. Neither asks first:
   - **Add** posts the name to `/pr/<owner>/<name>/<number>/groups`. The
     name goes through `LabelName::parse` and the path through the PR key's
     checks, and a PR the store doesn't track is a 404, so a made-up key is
@@ -2004,8 +2016,8 @@ fonttools (run through `uv`, which only this task needs) to
     paste order, stacks top first, then loose PRs); those PRs show only
     there, not in a status section too, and the PRs in no group of the
     tab's kind follow in the status sections as before. A PR of yours in a
-    review group stays in Your PRs, ungrouped there, with "remove from"
-    its group among its actions. A
+    review group stays in Your PRs, ungrouped there, with "Remove from"
+    its group in its "group" menu. A
     group is one outlined box with rounded corners: its row is the title
     bar, its members sit under it, indented, and the outline closes round
     the bottom (round the row alone when folded). The box answers hover
@@ -2941,9 +2953,9 @@ fonttools (run through `uv`, which only this task needs) to
     preview, the paste's own suggestion then offered with the rest). A
     datalist of the open groups and the paste's other suggestions
     completes names without the script; with it the field is the picker
-    the index's "+ group" uses: focus lists them, typing filters them,
-    Enter or a click puts the highlighted one in the box, Tab copies it in
-    to edit, and `Esc` closes the list. A row whose PR is in an open group
+    the index's "group" menu's box uses: focus lists them, typing filters
+    them, Enter or a click puts the highlighted one in the box, Tab copies
+    it in to edit, and `Esc` closes the list. A row whose PR is in an open group
     now says "moves from <group>", hidden while the box names that group
     (by the server for the prefill, then by the script as you type). The
     paste's sender, as "<sender>'s Slack post", goes with the confirm as
@@ -3275,8 +3287,8 @@ fonttools (run through `uv`, which only this task needs) to
   Revise box, and
   on the index `v` and `d` open the selected row's reviewers and lead
   popovers, which `Esc` closes (with `d` on a `.claude` hold's chip,
-  `Enter` opens or folds its warning; see The `.claude` hold), `+` focuses the selected row's "+ group"
-  box (see Groups on rows), and on a group row (see Group rows) `h`/`l`
+  `Enter` opens or folds its warning; see The `.claude` hold), `+` opens the selected row's "group"
+  menu (see Groups on rows), and on a group row (see Group rows) `h`/`l`
   and Left/Right fold and unfold it, `d` focuses its "(i)", which shows
   its counts, `C` copies it for Slack, `R` opens its
   Review all left card, `X` clears a group of your PRs of its merged and

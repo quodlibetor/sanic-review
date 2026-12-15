@@ -1,4 +1,4 @@
-//! Groups from the index's rows: "remove from", "+ group", and the Undo in
+//! Groups from the index's rows: the "group" menu's add and remove, and the Undo in
 //! the note each leaves.
 
 use sanic_core::stack::{GitHubStack, StackPlace};
@@ -82,7 +82,7 @@ fn note_of(page: &str) -> Option<&str> {
 }
 
 #[tokio::test]
-async fn index_rows_show_their_open_groups_and_a_plus_group_box() {
+async fn index_rows_have_one_group_menu_to_add_or_remove() {
     let f = fixture(false).await;
     let open = f.new_label("sanic-speed", None);
     let shut = f.new_label("gotta-go-fast", None);
@@ -93,29 +93,57 @@ async fn index_rows_show_their_open_groups_and_a_plus_group_box() {
     let page = f.get("/").await.body;
     let row = &page[position(&page, r#"data-key="org/repo#7""#)..];
     let row = &row[..row.find("data-row").unwrap_or(row.len())];
-    // No chip: among its actions, next to archive, "remove from" the open
-    // group, which posts.
+    // No chip: its last action, after archive, is one "group" menu, `+`
+    // its key, a hint the selected row shows.
     assert!(!row.contains("gchip"), "{row}");
     let actions = &row[position(row, r#"<span class="a">"#)..];
     assert!(
-        actions.contains(&format!(
+        actions.contains(
+            r#"<details class="more gmenu"><summary class="linkbtn">group<span class="rk"> <span class="k">+</span></span></summary>"#
+        ),
+        "{actions}"
+    );
+    assert!(
+        position(actions, "archive") < position(actions, r#"class="more gmenu""#),
+        "{actions}"
+    );
+    let menu = &actions[position(actions, r#"class="more gmenu""#)..];
+    // In it, "Remove from" the open group, which posts, then a box that
+    // adds to a group by name, from the open groups' list.
+    assert!(
+        menu.contains(
+            r#"<form class="gadd" method="post" action="/pr/org/repo/7/groups" data-in-place>"#
+        ),
+        "{menu}"
+    );
+    assert!(menu.contains(r#"placeholder="Group name""#), "{menu}");
+    assert!(
+        menu.contains(&format!(
             r#"<form class="gremove" method="post" action="/pr/org/repo/7/groups/{open}/remove" data-in-place data-group-name="sanic-speed">"#
         )),
-        "{actions}"
+        "{menu}"
     );
     assert!(
-        actions.contains(r#"aria-label="Remove from sanic-speed" title="Remove from sanic-speed">remove from <span class="gname">sanic-speed</span></button>"#),
-        "{actions}"
+        menu.contains(r#"title="Remove from sanic-speed">Remove from <span class="gname">sanic-speed</span></button>"#),
+        "{menu}"
     );
     assert!(
-        position(actions, "archive") < position(actions, r#"class="gremove""#),
+        position(menu, r#"class="gremove""#) < position(menu, r#"class="gadd""#),
+        "{menu}"
+    );
+    // No separate "remove from" among the actions.
+    assert_eq!(
+        actions.matches(r#"class="gremove""#).count(),
+        1,
         "{actions}"
     );
     // None for the closed one.
     assert!(!row.contains("gotta-go-fast"), "{row}");
-    // "+ group" adds to a group by name, from the open groups' list.
-    assert!(row.contains(r#"action="/pr/org/repo/7/groups""#), "{row}");
-    assert!(row.contains(r#"placeholder="+ group""#), "{row}");
+    // A row in no group has the menu without "Remove from".
+    let free = &page[position(&page, r#"data-key="org/repo#9""#)..];
+    let free = &free[..free.find("data-row").unwrap_or(free.len())];
+    assert!(free.contains(r#"class="more gmenu""#), "{free}");
+    assert!(!free.contains("gremove"), "{free}");
     assert!(
         page.contains(r#"<datalist id="open-groups"><option value="sanic-speed">"#),
         "{page}"
@@ -139,12 +167,11 @@ async fn index_rows_show_their_open_groups_and_a_plus_group_box() {
         "{row}"
     );
 
-    // Your own PR's row has its "remove from" and a "+ group" of its own
-    // kind.
+    // Your own PR's row has its "Remove from" and a box of its own kind.
     let row = &page[position(&page, r#"data-key="org/repo#9""#)..];
     let row = &row[..row.find("data-row").unwrap_or(row.len())];
     assert!(
-        row.contains(r#"remove from <span class="gname">rings</span>"#),
+        row.contains(r#"Remove from <span class="gname">rings</span>"#),
         "{row}"
     );
     assert!(
@@ -435,7 +462,7 @@ async fn plus_group_adds_your_own_pr_and_your_stack_without_intake() {
     assert!(f.serve.intakes.lock().unwrap().is_empty());
 }
 
-/// "+ group" on your PR in a group of yours moves it, and its stack, to
+/// "group" on your PR in a group of yours moves it, and its stack, to
 /// the group named, and Undo puts them back where they were. A closed
 /// group's name makes a fresh group.
 #[tokio::test]
@@ -564,4 +591,64 @@ async fn a_chips_x_on_your_pr_removes_it_and_undo_puts_it_back() {
     f.post(&undo_uri, &[]).await;
     assert_eq!(f.store().member_seq(label, &key(34)).unwrap(), Some(1));
     assert!(f.serve.intakes.lock().unwrap().is_empty());
+}
+
+/// The script's side of a row's "group" menu: `+` opens it, focusing its
+/// first item, Esc in its box closes the box's list, then the menu, before
+/// Esc can reach the selection, a click outside or the focus leaving
+/// closes it, and the index's refresh waits while it's open.
+#[tokio::test]
+async fn the_group_menu_opens_by_plus_and_closes_by_esc_before_the_selection() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let plus = &script[position(&script, r#"case "+": {"#)..];
+    let plus = &plus[..position(plus, "break;")];
+    assert!(plus.contains("row.querySelector(GROUP_MENU)"), "{plus}");
+    assert!(plus.contains("openGroupMenu(menu)"), "{plus}");
+    // The box's Esc runs in the capture phase and stops there, so the
+    // keys' handler, whose Esc clears the selection, never sees it.
+    let picker = &script[position(&script, "const menu = input.closest(GROUP_MENU);")..];
+    let esc = &picker[position(picker, r#"case "Escape":"#)..];
+    let esc = &esc[..position(esc, "break;")];
+    let list = position(esc, "if (combo.menu) {");
+    let menu = position(esc, "} else if (menu) {");
+    assert!(list < menu, "{esc}");
+    assert!(esc[menu..].contains("e.stopPropagation();"), "{esc}");
+    assert!(esc[menu..].contains("closeGroupMenu(menu, true);"), "{esc}");
+    // Opening it focuses its first item: Remove on a grouped row, else
+    // the box, whose focus lists the open groups.
+    assert!(
+        script.contains("const first = groupMenuItems(menu)[0];"),
+        "focuses the first item"
+    );
+    // Its other items' Esc is the More menus', which comes before the
+    // selection's.
+    let keys = &script[position(
+        &script,
+        r#"    switch (e.key) {
+      case "?":"#,
+    )..];
+    let keys = &keys[position(keys, r#"case "Escape": {"#)..];
+    assert!(
+        position(keys, r#"document.querySelectorAll("details.more[open]")"#)
+            < position(keys, "selected[focus] = undefined;"),
+        "{keys}"
+    );
+    for closes in [
+        "if (!menu.contains(e.target) && !menu.contains(pressedAt)) menu.open = false;",
+        "if (menu.open && document.hasFocus() && !menu.contains(document.activeElement)) menu.open = false;",
+    ] {
+        assert!(script.contains(closes), "{closes}");
+    }
+    let swap = &script[position(
+        &script,
+        r#"document.body.addEventListener("htmx:beforeSwap""#,
+    )..];
+    assert!(
+        swap.contains(
+            r#"if (panes && e.detail.target.querySelector(GROUP_MENU + "[open]")) {
+      e.detail.shouldSwap = false;"#
+        ),
+        "the refresh waits while a row's menu is open"
+    );
 }

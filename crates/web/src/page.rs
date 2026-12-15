@@ -166,7 +166,7 @@ const SELECTED: Group = Group {
         ),
         (
             "+",
-            "add it, and its stack, to a group of its kind; Enter adds, Esc leaves",
+            "its group menu: add it, and its stack, to a group of its kind, or remove it from its own; Enter adds, Esc closes",
         ),
     ],
 };

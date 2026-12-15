@@ -431,12 +431,19 @@ expression: "readable(&f, &page.body)"
 </span>
 </button>
 </form>
+<details class="more gmenu">
+<summary class="linkbtn">group<span class="rk"> <span class="k">+</span>
+</span>
+</summary>
+<div class="menu" tabindex="-1">
 <form class="gadd" method="post" action="/pr/org/repo/7/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="Group name" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
+</div>
+</details>
 </span>
 </div>
 <div class="ib" data-row data-key="org/repo#8" data-href="/pr/org/repo/8" data-review-now="/pr/org/repo/8/review-now" data-ignore="/pr/org/repo/8/ignore">
@@ -485,12 +492,19 @@ and more detail</pre>
 </span>
 </button>
 </form>
+<details class="more gmenu">
+<summary class="linkbtn">group<span class="rk"> <span class="k">+</span>
+</span>
+</summary>
+<div class="menu" tabindex="-1">
 <form class="gadd" method="post" action="/pr/org/repo/8/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="Group name" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
+</div>
+</details>
 </span>
 </div>
 </details>
@@ -545,12 +559,19 @@ and more detail</pre>
 </span>
 </button>
 </form>
+<details class="more gmenu">
+<summary class="linkbtn">group<span class="rk"> <span class="k">+</span>
+</span>
+</summary>
+<div class="menu" tabindex="-1">
 <form class="gadd" method="post" action="/pr/org/repo/10/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="Group name" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
+</div>
+</details>
 </span>
 </div>
 </details>
@@ -611,12 +632,19 @@ and more detail</pre>
 </span>
 </button>
 </form>
+<details class="more gmenu">
+<summary class="linkbtn">group<span class="rk"> <span class="k">+</span>
+</span>
+</summary>
+<div class="menu" tabindex="-1">
 <form class="gadd" method="post" action="/pr/org/repo/9/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-mine-groups" data-names="open-mine-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-mine-groups" data-names="open-mine-groups" placeholder="Group name" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
+</div>
+</details>
 </span>
 </div>
 </details>
@@ -775,7 +803,7 @@ and more detail</pre>
 <th>
 <kbd>+</kbd>
 </th>
-<td>add it, and its stack, to a group of its kind; Enter adds, Esc leaves</td>
+<td>its group menu: add it, and its stack, to a group of its kind, or remove it from its own; Enter adds, Esc closes</td>
 </tr>
 </table>
 </section>

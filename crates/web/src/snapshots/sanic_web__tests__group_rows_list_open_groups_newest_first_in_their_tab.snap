@@ -121,18 +121,25 @@ org/repo
 </span>
 </button>
 </form>
+<details class="more gmenu">
+<summary class="linkbtn">group<span class="rk"> <span class="k">+</span>
+</span>
+</summary>
+<div class="menu" tabindex="-1">
 <form class="gremove" method="post" action="/pr/org/repo/52/groups/2/remove" data-in-place data-group-name="Newer">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<button class="linkbtn" type="submit" aria-label="Remove from Newer" title="Remove from Newer">remove from <span class="gname">Newer</span>
+<button class="linkbtn" type="submit" title="Remove from Newer">Remove from <span class="gname">Newer</span>
 </button>
 </form>
 <form class="gadd" method="post" action="/pr/org/repo/52/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="Group name" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
+</div>
+</details>
 </span>
 </div>
 <div class="ib" data-row data-key="org/repo#53" data-href="/pr/org/repo/53" data-review-now="/pr/org/repo/53/review-now" data-ignore="/pr/org/repo/53/ignore">
@@ -177,18 +184,25 @@ org/repo
 </span>
 </button>
 </form>
+<details class="more gmenu">
+<summary class="linkbtn">group<span class="rk"> <span class="k">+</span>
+</span>
+</summary>
+<div class="menu" tabindex="-1">
 <form class="gremove" method="post" action="/pr/org/repo/53/groups/2/remove" data-in-place data-group-name="Newer">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<button class="linkbtn" type="submit" aria-label="Remove from Newer" title="Remove from Newer">remove from <span class="gname">Newer</span>
+<button class="linkbtn" type="submit" title="Remove from Newer">Remove from <span class="gname">Newer</span>
 </button>
 </form>
 <form class="gadd" method="post" action="/pr/org/repo/53/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="Group name" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
+</div>
+</details>
 </span>
 </div>
 </div>
@@ -310,18 +324,25 @@ org/repo
 </span>
 </button>
 </form>
+<details class="more gmenu">
+<summary class="linkbtn">group<span class="rk"> <span class="k">+</span>
+</span>
+</summary>
+<div class="menu" tabindex="-1">
 <form class="gremove" method="post" action="/pr/org/repo/51/groups/1/remove" data-in-place data-group-name="Older">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<button class="linkbtn" type="submit" aria-label="Remove from Older" title="Remove from Older">remove from <span class="gname">Older</span>
+<button class="linkbtn" type="submit" title="Remove from Older">Remove from <span class="gname">Older</span>
 </button>
 </form>
 <form class="gadd" method="post" action="/pr/org/repo/51/groups" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
-<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="+ group" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
+<input type="text" name="name" list="open-groups" data-names="open-groups" placeholder="Group name" aria-label="Add to a group: its name, new or open" autocomplete="off" maxlength="80" required>
 <button class="linkbtn gadd-go" type="submit">add</button>
 </form>
+</div>
+</details>
 </span>
 </div>
 </div>

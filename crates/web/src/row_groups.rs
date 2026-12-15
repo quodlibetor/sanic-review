@@ -1,7 +1,7 @@
-//! Groups from the index's rows: each row's open group as a chip, whose ×
-//! takes the PR out of it, and "+ group", which adds the PR, and the rest
-//! of its GitHub stack the store tracks, to a group by name, moving those
-//! in another group. Someone else's PR goes through
+//! Groups from the index's rows: each row's "group" menu, whose box adds
+//! the PR, and the rest of its GitHub stack the store tracks, to a group
+//! by name, moving those in another group, and whose "Remove from" takes
+//! the PR out of its open group. Someone else's PR goes through
 //! [`Control::intake`](crate::Control::intake), as a pasted batch does, so
 //! the group cap, auto-close, and review queueing under the manual reviews
 //! and `.claude` holds are decided in one place. Your own goes to a group of your PRs through
@@ -33,7 +33,7 @@ use crate::{
     App, Error, Intake, Intaken, MAX_INTAKE_PRS, Outcome, PrPath, Shared,
     filter::IndexQuery,
     labels, other_kind_words,
-    page::csrf_field,
+    page::{csrf_field, row_key},
     paste::{moved_lines, notice_lines, seconds},
     pr_href,
 };
@@ -41,7 +41,7 @@ use crate::{
 /// The most notes kept for their Undo; past it the oldest are forgotten.
 const MOST_NOTES: usize = 200;
 
-/// The id of the list of open group names a "+ group" box of `kind`'s
+/// The id of the list of open group names a "group" menu's box of `kind`'s
 /// rows completes from: groups of reviews for reviews you owe, groups of
 /// your PRs for yours.
 fn names_list(kind: LabelKind) -> &'static str {
@@ -113,28 +113,34 @@ impl RowGroups {
         })
     }
 
-    /// `key`'s group, for a row of either list: one of the row's actions,
-    /// shown on hover and selection, that takes the PR out of it and comes
-    /// back to the index at `back`. The row sits under its group's row, so
-    /// it needs no chip to say which group it's in.
-    pub(crate) fn remove_action(&self, app: &App, key: &PrKey, back: &str) -> Markup {
-        let Some((id, name)) = self.by_pr.get(key) else {
-            return html! {};
-        };
+    /// `key`'s "group" menu, one of a row's actions, shown on hover and
+    /// selection, `+` its key: "Remove from" the PR's open group, when it's
+    /// in one, then a box that adds the PR to a group of `kind`'s, the
+    /// row's. Either comes back to the index at `back`. The row sits
+    /// under its group's row, so the button doesn't name the group.
+    pub(crate) fn group_menu(&self, app: &App, key: &PrKey, kind: LabelKind, back: &str) -> Markup {
         html! {
-            form.gremove method="post" action={ (pr_href(key)) "/groups/" (id) "/remove" }
-                data-in-place data-group-name=(name) {
-                (csrf_field(app))
-                input type="hidden" name="back" value=(back);
-                @let what = format!("Remove from {name}");
-                button.linkbtn type="submit" aria-label=(what) title=(what) {
-                    "remove from " span.gname { (name) }
+            details.more.gmenu {
+                summary.linkbtn { "group" (row_key("+")) }
+                // Focusable, so a click between its items keeps it open.
+                div.menu tabindex="-1" {
+                    @if let Some((id, name)) = self.by_pr.get(key) {
+                        form.gremove method="post" action={ (pr_href(key)) "/groups/" (id) "/remove" }
+                            data-in-place data-group-name=(name) {
+                            (csrf_field(app))
+                            input type="hidden" name="back" value=(back);
+                            button.linkbtn type="submit" title={ "Remove from " (name) } {
+                                "Remove from " span.gname { (name) }
+                            }
+                        }
+                    }
+                    (add_form(app, key, kind, back))
                 }
             }
         }
     }
 
-    /// The datalists the "+ group" boxes complete from without the
+    /// The datalists the "group" menus' boxes complete from without the
     /// script, and the script's picker lists: one per kind, so a row is
     /// offered only the groups its PR can join.
     pub(crate) fn names(&self) -> Markup {
@@ -148,17 +154,17 @@ impl RowGroups {
     }
 }
 
-/// A row's "+ group": a box for a group's name that adds the PR to it when
-/// sent, coming back to the index at `back`. Without the script it's a
-/// plain form with the browser's completion; with it, the picker. Either
+/// A row's "group" menu's box for a group's name, which adds the PR to it
+/// when sent, coming back to the index at `back`. Without the script it's
+/// a plain form with the browser's completion; with it, the picker. Either
 /// offers the open groups of `kind`, the row's.
-pub(crate) fn add_form(app: &App, key: &PrKey, kind: LabelKind, back: &str) -> Markup {
+fn add_form(app: &App, key: &PrKey, kind: LabelKind, back: &str) -> Markup {
     let list = names_list(kind);
     html! {
         form.gadd method="post" action={ (pr_href(key)) "/groups" } data-in-place {
             (csrf_field(app))
             input type="hidden" name="back" value=(back);
-            input type="text" name="name" list=(list) data-names=(list) placeholder="+ group"
+            input type="text" name="name" list=(list) data-names=(list) placeholder="Group name"
                 aria-label="Add to a group: its name, new or open" autocomplete="off"
                 maxlength=(MAX_NAME_CHARS) required;
             button.linkbtn.gadd-go type="submit" { "add" }

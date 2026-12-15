@@ -1438,8 +1438,7 @@ fn owed_row(
             a.linkbtn href={ (href) "#chat" } { "chat" (row_key("c")) }
         }
         (archive_form(app, &pr.key, pr.archived, Some(back)))
-        (rows.remove_action(app, &pr.key, back))
-        (row_groups::add_form(app, &pr.key, LabelKind::Review, back))
+        (rows.group_menu(app, &pr.key, LabelKind::Review, back))
     };
     html! {
         // Selection follows the PR across refreshes, not the row's place.
@@ -1560,8 +1559,7 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, rows: &RowGroups, back: &st
                     a.linkbtn href={ (href) "#chat" } { "chat" (row_key("c")) }
                 }
                 (archive_form(app, &pr.key, pr.archived, Some(back)))
-                (rows.remove_action(app, &pr.key, back))
-                (row_groups::add_form(app, &pr.key, LabelKind::Mine, back))
+                (rows.group_menu(app, &pr.key, LabelKind::Mine, back))
             }
         }
     }

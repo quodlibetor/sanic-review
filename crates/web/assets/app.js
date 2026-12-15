@@ -990,11 +990,11 @@
         break;
       }
       case "+": {
-        // The selected row's "+ group" box.
+        // The selected row's "group" menu, its box focused.
         if (page !== "index") return;
         const row = currentRow();
-        const box = row && row.querySelector(ROW_BOX);
-        if (box) box.focus();
+        const menu = row && row.querySelector(GROUP_MENU);
+        if (menu) openGroupMenu(menu);
         else say("+ adds the selected row's PR to a group");
         break;
       }
@@ -1564,7 +1564,7 @@
   // The group suggestions. Focusing the box lists the open groups and the
   // paste's suggestions; typing filters them. Enter on a highlighted one,
   // or a click, puts it in the box; Tab copies it in to edit; Esc closes
-  // the list. An index row's "+ group" box is the same picker, where
+  // the list. An index row's "group" menu's box is the same picker, where
   // picking or Enter adds the PR to the group at once.
   const ROW_BOX = "form.gadd input[name=name]";
   function isLabelBox(el) {
@@ -1730,19 +1730,39 @@
         if (count) combo.index = move(combo.index, count);
         renderMenu();
       };
+      // In a row's "group" menu the picker's list sits under the box, and
+      // Remove above it: the arrows go on to Remove past either end of the
+      // list, and Tab, with nothing highlighted, goes to it.
+      const menu = input.closest(GROUP_MENU);
+      const other = Boolean(menu) && groupMenuItems(menu).length > 1;
+      const listed = combo.menu ? combo.items.length : 0;
+      const leave = function (by) {
+        e.preventDefault();
+        e.stopPropagation();
+        moveInGroupMenu(menu, input, by);
+      };
       switch (e.key) {
         case "ArrowDown":
-          step(function (i, count) {
-            return (i + 1) % count;
-          });
+          if (other && (listed === 0 || combo.index === listed - 1)) leave(1);
+          else
+            step(function (i, count) {
+              return (i + 1) % count;
+            });
           break;
         case "ArrowUp":
-          step(function (i, count) {
-            return i <= 0 ? count - 1 : i - 1;
-          });
+          if (other && (listed === 0 || combo.index === -1)) leave(-1);
+          else if (other && combo.index === 0) {
+            e.preventDefault();
+            combo.index = -1;
+            renderMenu();
+          } else
+            step(function (i, count) {
+              return i <= 0 ? count - 1 : i - 1;
+            });
           break;
         case "Tab":
-          if (highlighted !== null && !e.shiftKey) {
+          if (other && (highlighted === null || e.shiftKey)) leave(e.shiftKey ? -1 : 1);
+          else if (highlighted !== null && !e.shiftKey) {
             e.preventDefault();
             input.value = highlighted;
             combo.typed = true;
@@ -1759,19 +1779,102 @@
           break;
         case "Escape":
           // The first closes the list; a second reaches the card's, or
-          // leaves a row's box.
+          // closes a row's menu, before Esc can reach the selection.
           if (combo.menu) {
             e.preventDefault();
             e.stopPropagation();
             closeMenu();
-          } else if (isRowBox(input)) {
+          } else if (menu) {
             e.preventDefault();
             e.stopPropagation();
             input.value = "";
-            input.blur();
+            closeGroupMenu(menu, true);
           }
           break;
       }
+    },
+    true
+  );
+  // A row's "group" menu: "Remove from" on a grouped row, then its box,
+  // whose focus lists the open groups. Opening it, by a click or `+`,
+  // focuses the first. The arrows and Tab move between them, Esc closes
+  // it, keeping the row selected (in the box, once its list is closed),
+  // and so do a click outside it and the focus leaving it. One is open at
+  // a time.
+  const GROUP_MENU = "details.gmenu";
+  function groupMenuItems(menu) {
+    return Array.from(menu.querySelectorAll(".menu input[name=name], .menu form.gremove button"));
+  }
+  function openGroupMenu(menu) {
+    if (menu.open) focusGroupFirst(menu);
+    else menu.open = true;
+  }
+  function focusGroupFirst(menu) {
+    const first = groupMenuItems(menu)[0];
+    if (first && !first.contains(document.activeElement)) first.focus({ preventScroll: true });
+  }
+  function closeGroupMenu(menu, refocus) {
+    menu.open = false;
+    if (refocus) menu.querySelector("summary").focus({ preventScroll: true });
+  }
+  // From `from`, the summary or one of its items, to the item `by` on,
+  // around the ends.
+  function moveInGroupMenu(menu, from, by) {
+    const items = groupMenuItems(menu);
+    if (!items.length) return;
+    const at = items.indexOf(from);
+    const to = at < 0 ? (by > 0 ? 0 : items.length - 1) : (at + by + items.length) % items.length;
+    items[to].focus({ preventScroll: true });
+  }
+  document.addEventListener(
+    "toggle",
+    function (e) {
+      const menu = e.target;
+      if (!(menu instanceof HTMLDetailsElement) || !menu.matches(GROUP_MENU) || !menu.open) return;
+      document.querySelectorAll(GROUP_MENU + "[open]").forEach(function (other) {
+        if (other !== menu) other.open = false;
+      });
+      focusGroupFirst(menu);
+    },
+    true
+  );
+  // A click is outside by where it was pressed, too: the box's list folds
+  // as the focus leaves the box, so a press in the menu may let go outside.
+  let pressedAt = null;
+  document.addEventListener(
+    "mousedown",
+    function (e) {
+      pressedAt = e.target;
+    },
+    true
+  );
+  document.addEventListener("click", function (e) {
+    document.querySelectorAll(GROUP_MENU + "[open]").forEach(function (menu) {
+      if (!menu.contains(e.target) && !menu.contains(pressedAt)) menu.open = false;
+    });
+  });
+  // Not when the window loses the focus: it's still open coming back.
+  document.addEventListener("focusout", function (e) {
+    const menu = e.target.closest && e.target.closest(GROUP_MENU + "[open]");
+    if (!menu) return;
+    setTimeout(function () {
+      if (menu.open && document.hasFocus() && !menu.contains(document.activeElement)) menu.open = false;
+    }, 0);
+  });
+  // The summary's and Remove's keys; the box's are the picker's, above.
+  document.addEventListener(
+    "keydown",
+    function (e) {
+      if (e.ctrlKey || e.metaKey || e.altKey || isLabelBox(e.target)) return;
+      const menu = e.target.closest && e.target.closest(GROUP_MENU + "[open]");
+      if (!menu) return;
+      let by = 0;
+      if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) by = 1;
+      else if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)) by = -1;
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      moveInGroupMenu(menu, e.target, by);
     },
     true
   );
@@ -2080,10 +2183,11 @@
         e.detail.shouldSwap = false;
       }
     }
-    // And the index's rows while a row's "+ group" box is in use: open, or
-    // typed in. The next tick comes back to them.
+    // And the index's rows while a row's "group" menu is open, its box
+    // perhaps typed in. The next tick comes back to them; adding or
+    // removing loads the page anew.
     const panes = page === "index" && e.detail.target && e.detail.target.id === "panes";
-    if (panes && active && active.matches && active.matches(ROW_BOX) && e.detail.target.contains(active)) {
+    if (panes && e.detail.target.querySelector(GROUP_MENU + "[open]")) {
       e.detail.shouldSwap = false;
     }
     if (panes && e.detail.shouldSwap) {

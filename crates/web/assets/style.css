@@ -1532,11 +1532,58 @@ details.grp[open] > summary .group-h::before {
   color: var(--dim);
 }
 
-/* An index row's group: "remove from <group>", one of its actions, next
-   to archive, a long name cut short. "+ group" is another. */
-form.gremove {
-  display: inline-flex;
+/* An index row's "group" menu, its last action: on a grouped row,
+   "Remove from <group>", a long name cut short, then a box for a group's
+   name. The menu keeps the row's actions showing while it's open. */
+.ib:has(> .a > details.gmenu[open]) > .a {
+  visibility: visible;
+}
+
+details.gmenu > .menu {
+  min-width: 14rem;
+}
+
+details.gmenu > .menu:focus {
+  outline: none;
+}
+
+details.gmenu > .menu form.gadd {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+form.gadd input[type="text"] {
+  flex: 1;
   min-width: 0;
+  font: inherit;
+  font-size: var(--text-md);
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-4);
+}
+
+form.gadd input[type="text"]::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+
+form.gadd input[type="text"]:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.js form.gadd .gadd-go {
+  display: none;
+}
+
+/* The picker's list sits in the menu, under the box, growing it. */
+form.gadd .pb-menu {
+  position: static;
+  margin: 0;
+  text-align: left;
 }
 
 form.gremove .gname {
@@ -1546,54 +1593,6 @@ form.gremove .gname {
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
-}
-
-/* "+ group": a box that reads as a link until it's used. Its picker's list
-   opens under it. Without the script it has an add button. */
-form.gadd {
-  position: relative;
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-3);
-}
-
-form.gadd input[type="text"] {
-  width: 6.5rem;
-  font: inherit;
-  font-size: var(--text-md);
-  color: var(--fg);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  padding: 0 var(--space-3);
-}
-
-form.gadd input[type="text"]::placeholder {
-  color: var(--accent);
-  opacity: 1;
-}
-
-form.gadd input[type="text"]:focus {
-  width: 12rem;
-  outline: none;
-  border-color: var(--accent);
-  background: var(--card);
-}
-
-form.gadd input[type="text"]:focus::placeholder {
-  color: var(--dim);
-}
-
-.js form.gadd .gadd-go {
-  display: none;
-}
-
-form.gadd .pb-menu {
-  top: 100%;
-  left: 0;
-  right: auto;
-  min-width: 12rem;
-  text-align: left;
 }
 
 .gnote form {
