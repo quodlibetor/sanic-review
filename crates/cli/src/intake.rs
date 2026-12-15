@@ -1207,6 +1207,7 @@ pub(crate) fn dedupe<T, K: std::hash::Hash + Eq>(items: Vec<T>, id: impl Fn(&T) 
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use sanic_core::pr::BodyState;
     use std::sync::Arc;
 
     use sanic_core::{
@@ -1978,6 +1979,8 @@ pub(crate) mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         };
         let variants: Vec<(&str, Edit)> = vec![
             ("plain", Box::new(|_| {})),

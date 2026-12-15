@@ -176,6 +176,7 @@ fn approvals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pr::BodyState;
     use crate::{
         pr::{CONVERSATION_THREAD, Comment, Placement, PrKey, Review, Thread},
         repo::RepoName,
@@ -227,6 +228,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         }
     }
 

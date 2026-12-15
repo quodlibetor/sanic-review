@@ -4,8 +4,8 @@ use color_eyre::eyre::{WrapErr, eyre};
 use sanic_core::{
     clock::{parse_rfc3339, rfc3339},
     pr::{
-        CONVERSATION_THREAD, Comment, InProgressComment, InProgressReview, Placement, PrKey,
-        PrSnapshot, Reaction, RequestEvent, RequestedReviewer, Review, ReviewState, TeamRef,
+        BodyState, CONVERSATION_THREAD, Comment, InProgressComment, InProgressReview, Placement,
+        PrKey, PrSnapshot, Reaction, RequestEvent, RequestedReviewer, Review, ReviewState, TeamRef,
         Thread, is_login,
     },
     repo::RepoName,
@@ -106,7 +106,7 @@ fragment requestee on RequestedReviewer {
 }
 
 fragment comment on Comment {
-  id author { __typename login } body createdAt
+  id author { __typename login } body createdAt lastEditedAt
   ... on IssueComment { url }
   ... on PullRequestReviewComment { url diffHunk }
   ... on Reactable { reactionGroups { viewerHasReacted } }
@@ -1326,6 +1326,9 @@ struct RawComment {
     created_at: String,
     // Always asked for; hand-written mocks may omit it.
     #[serde(default)]
+    last_edited_at: Option<String>,
+    // Always asked for; hand-written mocks may omit it.
+    #[serde(default)]
     url: Option<String>,
     /// Only asked for on thread comments.
     #[serde(default)]
@@ -1477,6 +1480,8 @@ impl RawComment {
             by_bot,
             reacted_at,
             reactions,
+            edited_at: self.last_edited_at,
+            body_state: BodyState::Current,
         }
     }
 }
@@ -1782,6 +1787,38 @@ mod tests {
         }
         // An error under the PR's alias: nothing is known whole.
         assert_eq!(read([all; 3], false), [false; 3]);
+    }
+
+    #[test]
+    fn a_comments_last_edit_is_read_when_sent() {
+        let comment = |id: &str, edited: serde_json::Value| {
+            json!({
+                "id": id, "author": { "login": "bob" }, "body": "hm",
+                "createdAt": "2026-01-01T00:00:00Z", "lastEditedAt": edited
+            })
+        };
+        let raw: RawPr = serde_json::from_value(json!({
+            "title": "t", "url": "u", "isDraft": false,
+            "headRefOid": "h", "baseRefOid": "b",
+            "reviewRequests": { "nodes": [] },
+            "reviews": { "nodes": [] },
+            "comments": { "nodes": [
+                comment("edited", json!("2026-01-02T00:00:00Z")),
+                comment("never", serde_json::Value::Null),
+            ] },
+        }))
+        .unwrap();
+        let key = PrKey {
+            repo: RepoName::parse("o/r").unwrap(),
+            number: 7,
+        };
+        let snap = raw.into_snapshot(key, "me", None);
+        let edited: Vec<Option<&str>> = snap.threads[0]
+            .comments
+            .iter()
+            .map(|c| c.edited_at.as_deref())
+            .collect();
+        assert_eq!(edited, [Some("2026-01-02T00:00:00Z"), None]);
     }
 
     #[test]

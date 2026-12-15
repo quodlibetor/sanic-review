@@ -899,6 +899,7 @@ fn latest_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<LatestRun>> {
 
 #[cfg(test)]
 mod tests {
+    use sanic_core::pr::BodyState;
     use sanic_core::{
         pr::{
             Placement, PrSnapshot, RequestEvent, RequestedReviewer, Review,
@@ -1542,6 +1543,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         };
         let mut store = Store::open_in_memory().unwrap();
         let mut mine = snapshot(1, "me");
@@ -1657,6 +1660,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         };
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = snapshot(2, "alice");

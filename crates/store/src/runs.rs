@@ -18,7 +18,13 @@ use sanic_core::{
     },
 };
 
-use crate::{NOW, Posted, Store, hold::claude_held, labels::in_open_label, posted::same_body};
+use crate::{
+    NOW, Posted, Store,
+    bodies::{BODY_STATE, body_state},
+    hold::claude_held,
+    labels::in_open_label,
+    posted::same_body,
+};
 
 const REVIEW: &str = RunKind::Review.as_str();
 
@@ -1714,6 +1720,9 @@ impl Store {
     /// The PR's title, description, author and threads as last polled, for a
     /// brief drafted for `viewer`.
     pub fn pr_context(&self, key: &PrKey, viewer: &str) -> Result<Option<PrContext>> {
+        // One read transaction, so every read below sees the same commit
+        // (the store is in WAL mode); dropped, it ends without writing.
+        let _read = self.conn.unchecked_transaction()?;
         let repo = key.repo.to_string();
         let Some((title, body, url, author)) = self
             .conn
@@ -1845,12 +1854,12 @@ impl Store {
              FROM threads WHERE repo = ?1 AND number = ?2 AND deleted_at IS NULL
              ORDER BY rowid",
         )?;
-        let mut comments_stmt = self.conn.prepare_cached(
+        let mut comments_stmt = self.conn.prepare_cached(&format!(
             "SELECT id, author, body, created_at, by_bot, reacted_at, url,
-                    deleted_at IS NOT NULL
-             FROM comments
-             WHERE repo = ?1 AND number = ?2 AND thread_id = ?3 ORDER BY created_at, rowid",
-        )?;
+                    deleted_at IS NOT NULL, edited_at, {BODY_STATE}
+             FROM comments c
+             WHERE repo = ?1 AND number = ?2 AND thread_id = ?3 ORDER BY created_at, rowid"
+        ))?;
         // All the PR's reactions at once, rather than a query per comment.
         let mut reactions: HashMap<String, Vec<Reaction>> = HashMap::new();
         for row in self
@@ -1906,21 +1915,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         for thread in &mut threads {
             let comments = comments_stmt
-                .query_map(params![repo, key.number, thread.id], |row| {
-                    Ok((
-                        Comment {
-                            id: row.get(0)?,
-                            author: row.get(1)?,
-                            body: row.get(2)?,
-                            created_at: row.get(3)?,
-                            by_bot: row.get(4)?,
-                            reacted_at: row.get(5)?,
-                            url: row.get(6)?,
-                            reactions: Vec::new(),
-                        },
-                        row.get::<_, bool>(7)?,
-                    ))
-                })?
+                .query_map(params![repo, key.number, thread.id], comment_row)?
                 .collect::<rusqlite::Result<Vec<(Comment, bool)>>>()?;
             thread.first_id = comments
                 .first()
@@ -1942,6 +1937,25 @@ impl Store {
         });
         Ok(threads)
     }
+}
+
+/// A comment as [`Store::threads`] selects it, and whether it's deleted.
+fn comment_row(row: &Row<'_>) -> rusqlite::Result<(Comment, bool)> {
+    Ok((
+        Comment {
+            id: row.get(0)?,
+            author: row.get(1)?,
+            body: row.get(2)?,
+            created_at: row.get(3)?,
+            by_bot: row.get(4)?,
+            reacted_at: row.get(5)?,
+            url: row.get(6)?,
+            reactions: Vec::new(),
+            edited_at: row.get(8)?,
+            body_state: body_state(row.get(9)?),
+        },
+        row.get::<_, bool>(7)?,
+    ))
 }
 
 /// What a regeneration of run `source` takes from it: its PR, profile,
@@ -2493,7 +2507,7 @@ fn queued_row(row: &Row<'_>) -> rusqlite::Result<QueuedRow> {
 #[cfg(test)]
 mod tests {
     use sanic_core::{
-        pr::{PrSnapshot, Review, ReviewState},
+        pr::{BodyState, PrSnapshot, Review, ReviewState},
         run::{Confidence, DraftComment, InlineComment, Severity, Side, Verdict},
         skip::SkipRules,
     };
@@ -2547,6 +2561,8 @@ mod tests {
                         by_bot: false,
                         reacted_at: None,
                         reactions: vec![],
+                        edited_at: None,
+                        body_state: BodyState::Current,
                     },
                     Comment {
                         id: "c1".into(),
@@ -2557,6 +2573,8 @@ mod tests {
                         by_bot: false,
                         reacted_at: None,
                         reactions: vec![],
+                        edited_at: None,
+                        body_state: BodyState::Current,
                     },
                 ],
                 first_id: None,
@@ -4680,6 +4698,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         };
         let thread = |id: &str, start: u32, comments: Vec<Comment>| Thread {
             id: id.into(),

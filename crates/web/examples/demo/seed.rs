@@ -15,7 +15,7 @@ use sanic_core::{
     clock::rfc3339,
     hold::Finding,
     label::LabelName,
-    pr::{ClosedAs, Comment, Placement, PrKey, PrSnapshot, Review, ReviewState, Thread},
+    pr::{BodyState, ClosedAs, Comment, Placement, PrKey, PrSnapshot, Review, ReviewState, Thread},
     repo::RepoName,
     run::{
         Confidence, DraftComment, InlineComment, ReviewRequest, ReviewResult, ReviewTrigger,
@@ -1101,6 +1101,8 @@ fn thread(
                 by_bot: false,
                 reacted_at: None,
                 reactions: vec![],
+                edited_at: None,
+                body_state: BodyState::Current,
             })
             .collect(),
         first_id: None,

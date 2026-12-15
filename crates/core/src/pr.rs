@@ -457,6 +457,25 @@ pub struct Comment {
     /// GitHub returned. The PR author's reaction to your comment answers
     /// it, as yours answers theirs.
     pub reactions: Vec<Reaction>,
+    /// When it was last edited, as GitHub's `lastEditedAt` last said;
+    /// `None` if never.
+    pub edited_at: Option<String>,
+    /// Whether `body` is its latest version, as the store has it. A
+    /// snapshot's are current.
+    pub body_state: BodyState,
+}
+
+/// How a stored comment's body stands against its latest version, its
+/// last edit or else its creation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BodyState {
+    /// The latest version.
+    #[default]
+    Current,
+    /// An earlier version: it was edited since.
+    Old,
+    /// None was fetched; `body` is empty.
+    Missing,
 }
 
 /// Someone's emoji reaction to a comment.
@@ -685,6 +704,8 @@ mod tests {
                 by_bot: false,
                 reacted_at: None,
                 reactions: vec![],
+                edited_at: None,
+                body_state: BodyState::Current,
             }],
             first_id: None,
             complete: false,

@@ -730,6 +730,7 @@ fn fenced(text: &str, info: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use sanic_core::pr::BodyState;
     use std::collections::HashSet;
 
     use sanic_core::{
@@ -763,6 +764,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         };
         PrContext {
             in_progress: None,
@@ -860,6 +863,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         };
         ctx.threads = vec![Thread {
             id: "t3".into(),
@@ -998,6 +1003,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         });
         ctx.in_progress = Some(InProgressReview {
             id: "PRR_1".into(),
@@ -1181,6 +1188,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         });
         ctx.in_progress = Some(InProgressReview {
             id: "PRR_1".into(),

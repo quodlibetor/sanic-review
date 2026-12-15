@@ -522,6 +522,7 @@ fn waiting_on<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pr::BodyState;
     use crate::pr::{CONVERSATION_THREAD, Comment, Placement, Reaction};
 
     fn comment(author: &str, at: &str) -> Comment {
@@ -534,6 +535,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         }
     }
 

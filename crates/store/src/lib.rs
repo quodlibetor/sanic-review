@@ -1,5 +1,6 @@
 //! SQLite schema, migrations and queries.
 
+mod bodies;
 mod dashboard;
 mod group_requests;
 mod hold;
@@ -19,7 +20,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use sanic_core::{
     clock::WindowChoice,
     config::Effort,
-    pr::{CONVERSATION_THREAD, ClosedAs, PrKey, PrSnapshot, is_login},
+    pr::{CONVERSATION_THREAD, ClosedAs, Comment, PrKey, PrSnapshot, is_login},
     run::Side,
     stack::StackPlace,
     state::{PrState, ReviewFact, StateFacts},
@@ -74,6 +75,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0043_one_group_per_pr.sql"),
     include_str!("migrations/0044_pr_last_push.sql"),
     include_str!("migrations/0045_deleted_comments.sql"),
+    include_str!("migrations/0046_comment_bodies.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -81,6 +83,10 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
+pub use bodies::{
+    BodyAnswer, BodyFetch, HunkAnswer, HunkFetch, MAX_BODY_TRIES, RetryAfter, WantedBody,
+    WantedHunk,
+};
 pub use dashboard::{
     DraftRow, DraftStatus, EndCursor, Ended, EndedRun, OnGithub, PendingReview, PostedDraft,
     PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,
@@ -245,7 +251,7 @@ impl Store {
         if pin_at.is_some() && pinned::is_full(&tx, &snapshot.key)? {
             return Ok(Pinned::Full);
         }
-        write_snapshot(&tx, snapshot, me, profile)?;
+        write_snapshot(&tx, snapshot, me, profile, Fetched::Full)?;
         hold::skip_own(&tx, snapshot, me)?;
         log_triggers(&tx, snapshot, triggers)?;
         if let Some(at) = pin_at {
@@ -695,7 +701,11 @@ fn migrate(conn: &mut Connection) -> Result<()> {
 }
 
 /// Logs `triggers` as events of `snapshot`'s PR.
-fn log_triggers(tx: &Transaction<'_>, snapshot: &PrSnapshot, triggers: &[Trigger]) -> Result<()> {
+pub(crate) fn log_triggers(
+    tx: &Transaction<'_>,
+    snapshot: &PrSnapshot,
+    triggers: &[Trigger],
+) -> Result<()> {
     let repo = snapshot.key.repo.to_string();
     for trigger in triggers {
         tx.execute(
@@ -713,7 +723,24 @@ fn log_triggers(tx: &Transaction<'_>, snapshot: &PrSnapshot, triggers: &[Trigger
     Ok(())
 }
 
-fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &str) -> Result<()> {
+/// How a snapshot written to the store was fetched, which says what of
+/// its comments it carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fetched {
+    /// In full: every comment's body, and each thread's hunk.
+    Full,
+    /// Without comment bodies or hunks, which the store keeps as they
+    /// were; see [`Store::record_summary`].
+    Summary,
+}
+
+fn write_snapshot(
+    tx: &Transaction<'_>,
+    snap: &PrSnapshot,
+    me: &str,
+    profile: &str,
+    fetched: Fetched,
+) -> Result<()> {
     let repo = snap.key.repo.to_string();
     let number = snap.key.number;
     tx.execute(
@@ -741,7 +768,8 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
                  stack_position = excluded.stack_position,
                  stack_size = excluded.stack_size, last_push = excluded.last_push,
                  uncovered_at = NULL,
-                 partial = 0, updated_at = excluded.updated_at"
+                 partial = 0, updated_at = excluded.updated_at,
+                 edits_known = CASE WHEN ?25 THEN 1 ELSE edits_known END"
         ),
         params![
             repo,
@@ -767,7 +795,8 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
             snap.stack.as_ref().map(|s| s.place.number),
             snap.stack.as_ref().map(|s| s.place.position),
             snap.stack.as_ref().map(|s| s.place.size),
-            snap.last_push
+            snap.last_push,
+            fetched == Fetched::Full
         ],
     )?;
     tx.execute(
@@ -777,7 +806,7 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
         ),
         params![repo, number, snap.head_sha, snap.base_sha],
     )?;
-    write_threads(tx, snap)?;
+    write_threads(tx, snap, fetched)?;
     pinned::unpin_if_reviewed(tx, &snap.key, me)?;
     // As last polled: submitted or discarded, it's gone.
     tx.execute(
@@ -801,8 +830,8 @@ fn write_snapshot(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str, profile: &s
 
 /// `snap`'s threads, their comments and its reviews. A thread or comment
 /// it lists is no longer deleted; see [`mark_deleted`] for one it
-/// doesn't.
-fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
+/// doesn't. A summary keeps each thread's stored hunk.
+fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot, fetched: Fetched) -> Result<()> {
     let repo = snap.key.repo.to_string();
     let number = snap.key.number;
     for thread in &snap.threads {
@@ -819,7 +848,8 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
                  original_start_line = excluded.original_start_line,
                  original_line = excluded.original_line,
                  original_commit = excluded.original_commit,
-                 diff_hunk = excluded.diff_hunk, deleted_at = NULL",
+                 diff_hunk = CASE WHEN ?15 THEN excluded.diff_hunk ELSE diff_hunk END,
+                 deleted_at = NULL",
             params![
                 repo,
                 number,
@@ -834,30 +864,12 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
                 place.original_start_line,
                 place.original_line,
                 place.original_commit,
-                thread.diff_hunk
+                thread.diff_hunk,
+                fetched == Fetched::Full
             ],
         )?;
         for c in &thread.comments {
-            tx.execute(
-                "INSERT INTO comments (id, repo, number, thread_id, author, body, created_at,
-                                       by_bot, reacted_at, url)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT (id) DO UPDATE SET body = excluded.body,
-                     by_bot = excluded.by_bot, reacted_at = excluded.reacted_at,
-                     url = excluded.url, deleted_at = NULL",
-                params![
-                    c.id,
-                    repo,
-                    number,
-                    thread.id,
-                    c.author,
-                    c.body,
-                    c.created_at,
-                    c.by_bot,
-                    c.reacted_at,
-                    c.url
-                ],
-            )?;
+            write_comment(tx, (&repo, number, &thread.id), c, fetched)?;
             // As last polled: a reaction taken back is gone.
             tx.execute("DELETE FROM reactions WHERE comment_id = ?1", [&c.id])?;
             for r in &c.reactions {
@@ -890,6 +902,63 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
                 r.by_bot
             ],
         )?;
+    }
+    Ok(())
+}
+
+/// Upserts comment `c` of the thread its repo, number and thread id name.
+/// In full it's stored as the version it is, current; a summary inserts a
+/// new one with no body and never touches a stored body. A summary leaves
+/// a stored comment's edit time alone until its PR has had a full
+/// snapshot since edit times were recorded (`prs.edits_known`), so a
+/// comment edited before then doesn't read as old.
+fn write_comment(
+    tx: &Transaction<'_>,
+    (repo, number, thread): (&str, u32, &str),
+    c: &Comment,
+    fetched: Fetched,
+) -> Result<()> {
+    let sql = match fetched {
+        Fetched::Full => {
+            "INSERT INTO comments (id, repo, number, thread_id, author, body, created_at,
+                                   by_bot, reacted_at, url, edited_at, body_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, coalesce(?11, ?7))
+             ON CONFLICT (id) DO UPDATE SET body = excluded.body,
+                 by_bot = excluded.by_bot, reacted_at = excluded.reacted_at,
+                 url = excluded.url, edited_at = excluded.edited_at,
+                 body_at = excluded.body_at, deleted_at = NULL"
+        }
+        Fetched::Summary => {
+            "INSERT INTO comments (id, repo, number, thread_id, author, body, created_at,
+                                   by_bot, reacted_at, url, edited_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, '', ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT (id) DO UPDATE SET
+                 by_bot = excluded.by_bot, reacted_at = excluded.reacted_at,
+                 url = excluded.url, deleted_at = NULL,
+                 edited_at = CASE
+                     WHEN (SELECT edits_known FROM prs WHERE repo = ?2 AND number = ?3)
+                     THEN excluded.edited_at ELSE comments.edited_at END"
+        }
+    };
+    tx.execute(
+        sql,
+        params![
+            c.id,
+            repo,
+            number,
+            thread,
+            c.author,
+            c.body,
+            c.created_at,
+            c.by_bot,
+            c.reacted_at,
+            c.url,
+            c.edited_at
+        ],
+    )?;
+    if fetched == Fetched::Full {
+        // Current now, so earlier attempts at it no longer count.
+        tx.execute("DELETE FROM body_attempts WHERE comment_id = ?1", [&c.id])?;
     }
     Ok(())
 }
@@ -945,6 +1014,7 @@ fn mark_deleted(tx: &Transaction<'_>, snap: &PrSnapshot) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use sanic_core::pr::BodyState;
     use sanic_core::{
         pr::{CONVERSATION_THREAD, Comment, Placement, Review, ReviewState, Thread},
         repo::RepoName,
@@ -953,7 +1023,7 @@ mod tests {
 
     use super::*;
 
-    fn snapshot() -> PrSnapshot {
+    pub(crate) fn snapshot() -> PrSnapshot {
         PrSnapshot {
             stack: None,
             key: PrKey {
@@ -999,6 +1069,8 @@ mod tests {
                     by_bot: false,
                     reacted_at: None,
                     reactions: vec![],
+                    edited_at: None,
+                    body_state: BodyState::Current,
                 }],
                 first_id: None,
                 complete: false,
@@ -1446,6 +1518,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         }
     }
 

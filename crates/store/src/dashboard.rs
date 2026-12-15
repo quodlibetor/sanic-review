@@ -853,6 +853,7 @@ fn sent_review(json: &str) -> Result<SentReview> {
 
 #[cfg(test)]
 mod tests {
+    use sanic_core::pr::BodyState;
     use sanic_core::{
         pr::{Comment, Placement, PrSnapshot, Thread},
         repo::RepoName,
@@ -1041,6 +1042,8 @@ mod tests {
                 by_bot: false,
                 reacted_at: None,
                 reactions: vec![],
+                edited_at: None,
+                body_state: BodyState::Current,
             }],
             first_id: None,
             complete: false,
@@ -1098,6 +1101,8 @@ mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         };
         let thread = |id: &str, comments| Thread {
             id: id.into(),

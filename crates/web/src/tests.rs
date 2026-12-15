@@ -21,8 +21,8 @@ use sanic_core::{
     config::{CheckoutResolver, Config, Effort, SlackEmoji, Unloadable, Vcs},
     manual::{ManualReviews, OtherAuthors},
     pr::{
-        Comment, Placement, PrKey, PrSnapshot, Reaction, RequestEvent, RequestedReviewer, Review,
-        ReviewState, TeamRef, Thread,
+        BodyState, Comment, Placement, PrKey, PrSnapshot, Reaction, RequestEvent,
+        RequestedReviewer, Review, ReviewState, TeamRef, Thread,
     },
     repo::RepoName,
     reviewers::REQUEST_CLEARED_NOTE,
@@ -443,6 +443,8 @@ fn fixture_prs() -> Vec<PrSnapshot> {
         by_bot: false,
         reacted_at: None,
         reactions: vec![],
+        edited_at: None,
+        body_state: BodyState::Current,
     };
     vec![
         // alice answered you in a thread, and you haven't replied.
@@ -3452,6 +3454,8 @@ async fn rows_say_what_waits_on_the_author_or_the_reviewer() {
         by_bot: false,
         reacted_at: None,
         reactions: vec![],
+        edited_at: None,
+        body_state: BodyState::Current,
     };
     let thread = |id: &str, comments| Thread {
         id: id.into(),
@@ -4616,6 +4620,8 @@ fn review_thread(id: &str, path: &str, line: Option<u32>, author: &str, body: &s
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         }],
         first_id: None,
         complete: false,
@@ -7080,6 +7086,8 @@ async fn a_pr_with_no_reviews_still_shows_its_threads() {
         by_bot: false,
         reacted_at: None,
         reactions: vec![],
+        edited_at: None,
+        body_state: BodyState::Current,
     });
     let snap = PrSnapshot {
         threads: vec![waiting],
@@ -7144,6 +7152,8 @@ async fn the_conversation_is_in_the_section_the_status_line_counts() {
         by_bot: false,
         reacted_at: None,
         reactions: vec![],
+        edited_at: None,
+        body_state: BodyState::Current,
     };
     let snap = PrSnapshot {
         threads: vec![Thread {
@@ -11447,6 +11457,8 @@ async fn status_tag_says_what_waits_on_you() {
         by_bot: false,
         reacted_at: None,
         reactions: vec![],
+        edited_at: None,
+        body_state: BodyState::Current,
     };
     let asked = PrSnapshot {
         threads: vec![Thread {

@@ -150,6 +150,7 @@ impl Posted {
 
 #[cfg(test)]
 mod tests {
+    use sanic_core::pr::BodyState;
     use sanic_core::pr::Placement;
 
     use super::*;
@@ -183,6 +184,8 @@ mod tests {
                 by_bot: false,
                 reacted_at: None,
                 reactions: vec![],
+                edited_at: None,
+                body_state: BodyState::Current,
             }],
             first_id: None,
             complete: false,

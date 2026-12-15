@@ -865,6 +865,7 @@ impl<G: GithubApi> Poller<G> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use sanic_core::pr::BodyState;
     use std::{
         cell::{Cell, RefCell},
         collections::HashMap,
@@ -1615,6 +1616,8 @@ pub(crate) mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         });
         let github = FakeGithub::default();
         github.prs.borrow_mut().insert(pr.clone(), snap.clone());
@@ -1630,6 +1633,8 @@ pub(crate) mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         });
         poller.github.prs.borrow_mut().insert(pr.clone(), snap);
         let triggers = poller.refresh(&pr).await.unwrap().unwrap().triggers;
@@ -1647,6 +1652,8 @@ pub(crate) mod tests {
             by_bot: false,
             reacted_at: None,
             reactions: vec![],
+            edited_at: None,
+            body_state: BodyState::Current,
         }
     }
 

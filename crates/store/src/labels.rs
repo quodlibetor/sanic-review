@@ -1121,7 +1121,7 @@ impl Store {
         label: Option<LabelId>,
     ) -> Result<LabelPin> {
         let tx = self.conn.transaction()?;
-        crate::write_snapshot(&tx, snapshot, me, profile)?;
+        crate::write_snapshot(&tx, snapshot, me, profile, crate::Fetched::Full)?;
         crate::hold::skip_own(&tx, snapshot, me)?;
         crate::log_triggers(&tx, snapshot, triggers)?;
         if let Some(how) = closed {
@@ -1167,7 +1167,7 @@ impl Store {
             |row| row.get(0),
         )?;
         if !tracked {
-            crate::write_snapshot(&tx, brief, me, profile)?;
+            crate::write_snapshot(&tx, brief, me, profile, crate::Fetched::Full)?;
             crate::hold::skip_own(&tx, brief, me)?;
             tx.execute(
                 "UPDATE prs SET partial = 1 WHERE repo = ?1 AND number = ?2",
@@ -1887,6 +1887,7 @@ pub fn mine_state(row: &MemberRow) -> Option<MineState> {
 
 #[cfg(test)]
 mod tests {
+    use sanic_core::pr::BodyState;
     use sanic_core::{
         hold::{Finding, HeadCheck},
         manual::OtherAuthors,
@@ -1996,6 +1997,8 @@ mod tests {
                 by_bot: false,
                 reacted_at: None,
                 reactions: vec![],
+                edited_at: None,
+                body_state: BodyState::Current,
             }],
             first_id: None,
             complete: false,
