@@ -1070,8 +1070,9 @@ impl<G: GithubApi> Poller<G> {
 
     /// Fetches a PR the user added by URL, as [`Poller::refresh`] does but
     /// whatever its age, and stores its summary pinned. Its triggers are recorded
-    /// as the baseline and returned, but nothing queues a review from
-    /// them: adding a PR never starts one.
+    /// and returned, measured against what was known of it as a refresh's
+    /// are; for a PR first seen they're the baseline, and the scheduler
+    /// decides whether the added PR gets a review.
     pub async fn fetch_pinned(&mut self, key: &PrKey) -> Result<Fetched, ApiError> {
         let Some(mut snapshot) = self.fetch(key).await? else {
             return Ok(Fetched::NotOpen);

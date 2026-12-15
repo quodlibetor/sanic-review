@@ -352,7 +352,14 @@ pub fn layout_in(
 /// The top bar's Review any PR form: a plain POST to `/review-any`, which
 /// parses and checks the text; the page's script only sends it in place.
 /// It sits outside `#counts`, so the index's refresh can't wipe what's typed.
+/// Adding a PR queues its review, as a request would. While manual reviews
+/// hold any profile's reviews it has two buttons: Add, first so Enter in
+/// the field presses it, and Add and review now, which also starts the
+/// review by hand. Add's title says the config's rules decide whether its
+/// review starts: the PR's profile and author may not be held. Otherwise one, Review now: nothing holds the review it
+/// queues, which runs once its head's `.claude` check passes.
 fn review_any(app: &App) -> Markup {
+    let held = app.manual_reviews().holds_any();
     html! {
         form #review-any method="post" action="/review-any" data-in-place
             data-working="Looking up the PR…" {
@@ -371,7 +378,17 @@ fn review_any(app: &App) -> Markup {
                     placeholder="Review any PR: URL or owner/repo#123";
                 span aria-hidden="true" { (keycap("/")) }
             }
-            button.btn.primary type="submit" { "Review now" }
+            @if held {
+                button.btn type="submit"
+                    title="Adds the PR; your review rules decide whether a review starts" {
+                    "Add"
+                }
+                button.btn.primary type="submit" name="start" value="true" {
+                    "Add and review now"
+                }
+            } @else {
+                button.btn.primary type="submit" { "Review now" }
+            }
         }
     }
 }

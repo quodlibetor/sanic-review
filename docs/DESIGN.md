@@ -126,11 +126,12 @@ count ("dropped N held reviews: other_authors = "list""). `serve`'s startup
 does the same in `resume_queued`, so a config edited while it was down
 applies; a team's members aren't known yet then, so a run that depends on a
 team stays held until the first fetch, which is itself such a change.
-Switching back to `"hold"`, or turning manual reviews off, queues nothing by
-itself: dropped runs stay `superseded`, and a list-only PR stays without a
-run until its next review trigger, or the first refresh after the next
-`serve` restart, which queues it (held, or running if manual reviews are
-off). Review now starts one at any time. Releasing held reviews on a switch
+Switching back to `"hold"`, or turning manual reviews off, queues nothing at
+that moment: a dropped run of a PR you still owe is queued again at the PR's
+next refresh (see Dropped reviews under Triggers), held, or running if
+manual reviews are off, and a list-only PR that never had a run waits for
+its next review trigger, or the first refresh after the next `serve`
+restart. Review now starts one at any time. Releasing held reviews on a switch
 is unchanged: it starts only runs that exist and are held.
 
 With `runner.manual_reviews` off and
@@ -191,10 +192,11 @@ reviews of other people's PRs: your own are never checked or held.
   from GitHub's API. When a check is done, it hands the PR's queued
   review back to be held or started. A head is also checked when a PR
   is added by URL (see Review now under Dashboard), before its card
-  shows, with the dashboard's request waiting up to 90 seconds for it;
+  shows, with the dashboard's request waiting a bounded time for it;
   past that the check carries on and the card says it waits. Such a PR
-  has no queued review to ask, so its card reports the check of its
-  current head, and a missing check is a wait, never a pass.
+  may have no queued review to ask (one turned away by a skip or
+  list-only), so its card reports the check of its current head, and a
+  missing check is a wait, never a pass.
 - **Until its head is checked**, a review is held, on any trigger, and
   starting it by hand is refused, since nothing could have warned you
   yet; the refusal asks for the check. If the fetch or `git` fails, the
@@ -1158,9 +1160,10 @@ Rules:
   - a refresh found it closed or merged. Falling out of the recency window
     doesn't count: that's a view of the PR, not a fact about it;
   - you wrote it;
-  - your request was withdrawn and you never reviewed it, and it's in no
-    open label: membership counts as being asked to review, so a pasted PR
-    that never requested you isn't dropped for it. Ungrouping the group, or
+  - your request was withdrawn and you never reviewed it, it's in no
+    open label, and you haven't added it by URL: membership, and a pin by
+    URL while it lasts, count as being asked to review, so a pasted PR, or
+    one you added by URL, that never requested you isn't dropped for it. Ungrouping the group, or
     removing the PR from it, ends that, and the next sweep drops its
     queued, unstarted automatic review unless a request to you or another
     open label still covers it;
@@ -1175,16 +1178,45 @@ Rules:
   are, and a review you started by hand (Review now, `r`, or
   `sanic-review review`) is never dropped as stale while it waits for a
   slot: the run records that you started it. Dropping is logged on the PR
-  with why, and a new push or request reviews it again. `S` on the queue,
+  with why, and a new push or request reviews it again, as does the PR
+  being owed again (see Dropped reviews). `S` on the queue,
   in the TUI or the dashboard, does the same for every PR on demand.
 - **Archive.** Archiving a PR is yours alone to set and clear: new pushes
   and comments don't clear it. An archived PR is silent: it gets no
   automatic runs of any kind, and archiving supersedes every run of it
-  that's queued but not started; a running one finishes. Use `x` in the TUI
+  that's queued but not started; a running one finishes. Unarchiving
+  queues nothing at that moment; a dropped review of a PR you still owe is
+  queued again at its next refresh (see Dropped reviews). Use `x` in the TUI
   or the dashboard, or `sanic-review archive <PR url>` and `sanic-review unarchive <PR url>`,
   which write the store directly and work while `serve` runs. Archiving
   also removes the diff the dashboard read for the PR from its mirror and
   kept (see Files changed); opening its page reads it again.
+- **Dropped reviews.** A review you owe whose latest review (or
+  regeneration; a `reply` run doesn't count) was queued and
+  dropped (`superseded`) before it ran, with no run of it queued or
+  running and none waiting out the quiet period, is queued again: after
+  every refresh of a PR, triggers or not, `serve`'s scheduler checks it
+  (`Store::unqueued_review`), and so it heals when the PR is owed again,
+  pinned by URL (see Review any PR by URL) or put back on a review list,
+  and after a replacement the run gate lost to a shutdown. A PR you've
+  just added by URL that has never had a run is queued the same way; a
+  refresh doesn't do that for a PR that never had one, so first sight
+  stays a baseline. A PR added by URL is one you review, as a requested
+  one is: only the config's rules (the skips, list-only, manual reviews,
+  the `.claude` hold) decide whether its review is held or runs. The
+  review goes to `queue_request` as intake's do, with no quiet period,
+  built as a review started by hand is (a push from the last succeeded
+  head, if any, passing over dropped runs): the skips and the stale
+  check, then list-only, idempotency, then manual reviews and the `.claude` hold, in
+  the hold task. A PR a skip, the stale check or list-only turns away, or
+  may turn away once a team's members are known (`ManualReviews::may_list`),
+  or whose head already has a review, is left as it is, logged only at
+  debug, since every refresh asks again. A PR just added is only left for
+  list-only once the answer is known: no refresh asks again for one that
+  never had a run, so while a team's members are unknown its review is
+  queued and held, as a request's is. A latest run that failed,
+  crashed or was cancelled isn't queued again: Review now asks about
+  those.
 - **Idempotency.** A `review` is keyed by `(pr, head_sha)`. A key that
   already has a queued, running or succeeded run is skipped; one whose run
   failed, crashed, was cancelled or was superseded is queued again. A reply
@@ -2439,20 +2471,38 @@ fonttools (run through `uv`, which only this task needs) to
 
   After the home link and the page's crumbs, on every page that has the
   bar, sits the Review any PR box (placeholder "Review any PR: URL or
-  owner/repo#123") with a Review now button. It's a plain form posting
-  `pr` and the CSRF token to `/review-any` (see Review any PR by URL), so
-  it works without the script: success is the redirect to the PR's Review
-  now card as a page of its own, and an error is the endpoint's error page.
+  owner/repo#123") with a Review now button, which adds the PR and so
+  queues its review, as a request would (see Review any PR by URL); with
+  manual reviews off nothing holds it, so it runs once its head's
+  `.claude` check passes. While manual reviews hold reviews, the runner's or any profile's (the top bar's "manual reviews"
+  badge), it has two instead: Add, first in the form so Enter in the box
+  presses it, which adds the PR and queues its review as the config's
+  rules decide, and Add and review now, which also posts `start` to start
+  it. The PR's profile isn't known until it's fetched, so any profile
+  holding shows both, and Add's review isn't always held: where manual
+  reviews don't hold the PR's profile, or its author is one of
+  `auto_review_authors`, it runs once its head's `.claude` check passes.
+  Add's title says so ("Adds the PR; your review rules decide whether a
+  review starts"). It's a plain form posting `pr` and the CSRF token to `/review-any`
+  (see Review any PR by URL), so it works without the script: success is
+  the redirect to the PR's Review now card as a page of its own (or, from
+  Add and review now with the review started, its page), and an error is
+  the endpoint's error page.
   With the script it's sent in place: the button is disabled and a "Looking
-  up the PR…" notice stays up while the lookup runs (it may take up to 90
-  seconds), the card then replaces the page, and an error shows as the
+  up the PR…" notice stays up while the lookup runs (it may take a while,
+  as it waits for the head's check), the card then replaces the page, and an error shows as the
   notice, which stays until a key or click, with what was typed kept and
   the box focused to fix it. Leading and trailing whitespace is trimmed
   before sending; everything else is the server's to read. The box sits
   outside the counts, so the index's refresh never replaces what's typed in
-  it. It only reaches a card: it never starts or queues a review, and the
-  card is always opened as a page, never as a dialog, so
-  `dashboard.confirm_local_actions` can't let it start one. The error and
+  it. Review now and Add start nothing by hand: the review `serve` queues
+  for the added PR is decided by the config's rules, and goes through the
+  `.claude` hold. The card is always opened as a page, never as a dialog,
+  so `dashboard.confirm_local_actions` can't let it start one. Add and review
+  now starts a review by hand, past manual reviews, only where Review
+  now's post would, and never for a PR with a `.claude` hold of any kind
+  (findings, a failed check, or a head not checked yet): that lands on the
+  card, with its warning or wait, and starts nothing. The error and
   "Another site sent you here" pages have no bar to hold it.
 
   After the Review any PR box, on the same pages, sits a Paste a batch
@@ -3240,9 +3290,14 @@ fonttools (run through `uv`, which only this task needs) to
   - a review you owe whose latest run failed or crashed, was cancelled,
     is held, or that's skipped or archived, or that has moved past its
     latest review, or that nothing has reviewed, or that's list-only
-    and has no run, or only a superseded one: asks to start a review
+    and has no run, or only a superseded one, or whose latest run was
+    dropped before it ran with nothing queued since (which `serve` heals
+    at the PR's next refresh, see Dropped reviews; the card says "No
+    review of it is queued or on its way."): asks to start a review
     ("Rerun this review?", "Review the new head?", "Review this PR
-    now?" and so on), saying what it costs. Held covers both manual
+    now?" and so on), saying what it costs. Every state of a review you
+    owe has an answer here: "Nothing to start" is only for your own PR
+    and for PRs that aren't reviews you owe. Held covers both manual
     reviews and the `.claude` hold, whose card says which, a skipped
     PR's included. A list-only PR's card says "Nothing is queued: <author>
     isn't in `auto_review_authors`. Review now starts a review.", and the
@@ -3258,14 +3313,15 @@ fonttools (run through `uv`, which only this task needs) to
     here as held;
   - a review you owe whose head's review succeeded, so nothing has
     changed since, skipped or not, including one whose latest run is a
-    revision of that review that failed, crashed or was cancelled
-    (`serve` won't review a head again once a review of it succeeded):
+    revision of that review that failed, crashed, was cancelled or was
+    dropped before it ran, as archiving drops a queued one (`serve` won't
+    review a head again once a review of it succeeded):
     "Review <owner/name#N> again? It hasn't changed since the review at
     <head>." Another run is only worth it for something looked at
     differently, so it takes an instruction, required, in a box, and its
     button revises that review as Agent… does (see Agent), whose post
-    refuses an empty one. After a failed or cancelled revision it says
-    so, and the box starts with that revision's instruction when it
+    refuses an empty one. After a failed, cancelled or dropped revision
+    it says so, and the box starts with that revision's instruction when it
     revised the whole review rather than one draft. Without an
     agent session to resume it says so, with nothing to start. The TUI
     has no box for text, so its card points to Agent… on the dashboard,
@@ -3297,19 +3353,33 @@ fonttools (run through `uv`, which only this task needs) to
   (the owner letters, digits and `-`, up to 39; the repository those and
   `_` and `.`, up to 100, never `.` or `..`), and the number is a
   positive decimal that fits GraphQL's `Int`.
-  - A PR that's tracked and still polled (open, and pinned or inside the
-    window) goes straight to its card, with nothing fetched or pinned:
-    it behaves as before.
+  - A PR that's tracked, still polled (open, and pinned or inside the
+    window), and a review you owe, your own or archived goes straight to
+    its card, with nothing fetched or pinned: it behaves as before. A
+    polled PR you no longer owe, such as one whose request was withdrawn,
+    is fetched and pinned as below, so it's owed again; when the pins are
+    all taken, a rate limit refuses the fetch, or `serve` can't be asked,
+    its card opens anyway, as before.
   - Any other PR is fetched by `serve`'s poller as a refresh would, past
     the recency window, and stored and pinned in one transaction, then
     its head is checked for `.claude` changes (Process model), and only
     then does the dashboard redirect to the card, so the card already
-    knows what the PR holds for. The check waits at most 90 seconds,
+    knows what the PR holds for. The check is waited for a bounded time,
     after which it carries on in the background and the card says it's
-    waiting. The triggers the fetch finds are recorded as the baseline
-    but queue nothing; from the next refresh on, the pinned PR follows
-    the usual trigger rules, held as any request is, and always through
-    the `.claude` hold.
+    waiting. For a PR first seen, the triggers the fetch finds are
+    recorded as the baseline and queue nothing themselves; for one
+    already tracked they're what changed since its last refresh, which
+    no later refresh sees again, so they go to the scheduler as a
+    refresh's do. Before the dashboard is answered, the
+    PR goes to the scheduler as added, which queues a review when nothing
+    is on its way and its latest run was dropped or it has none (see
+    Dropped reviews): a PR added by URL is one you review, as a requested
+    one is. The config's rules decide what happens to that review: the
+    skips and list-only queue nothing, manual reviews hold it, and the
+    `.claude` hold holds it until its head is checked and clean; with
+    none of those it runs, unasked. From the next refresh on, the pinned
+    PR follows the usual trigger rules, and a push to it is reviewed as
+    for any PR you review.
   - It's refused, with nothing pinned, when the PR is closed, merged or
     not visible with your token (it's then remembered as closed); when
     no profile in the config covers its repository, since there's no
@@ -3322,9 +3392,17 @@ fonttools (run through `uv`, which only this task needs) to
     ingestion). `sanic-review review <PR url>` and the TUI's `r` still
     only work on tracked PRs.
 
-  The endpoint never starts or queues a review: the only way on is the
-  card's own Review now post, which decides again and goes through manual
-  reviews and the `.claude` hold. A PR with a check that found something
+  The endpoint never starts a review by hand for plain Add or Review now:
+  `serve` queues one only as above, and starting a held one is the card's
+  own Review now post, which decides again and goes through manual reviews
+  and the `.claude` hold. With `start` (Add and review now), once the PR
+  is added (or, if it's already a review you owe, at once) it starts the
+  review through serve's start by hand, as that post does, when Review
+  now would start one and the PR has no `.claude` hold of any kind, and
+  goes to the PR's page; otherwise it lands on the card as plain Add
+  does. A head not checked yet counts as a hold, so the add's wait for
+  the check comes first, and a check still running when that wait ends
+  lands on the card. A PR with a check that found something
   shows the red warning and is held for its `.claude` changes; one with no
   check for its current head, as while the check runs or after it failed,
   shows the quiet wait or the failure, and starting it waits for the
@@ -4302,9 +4380,10 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   Parsing fails closed: anything that doesn't read as exactly one of
   those is refused, with nothing fetched or stored. The post is behind
   the token and origin checks like any other, so a page on another site
-  can't make the dashboard fetch anything. Nothing starts from it: it
-  stores the PR and lands on the Review now card, whose own post decides
-  again and goes through the `.claude` hold. The PR's head is checked
+  can't make the dashboard fetch anything. It stores the PR and lands on
+  the Review now card; the review `serve` queues for it is decided by the
+  config's rules, as a requested PR's is, and never starts past the
+  `.claude` hold, nor does Add and review now or the card's own post. The PR's head is checked
   for `.claude` changes before that card shows, and a head with no check
   holds: the card waits for it rather than offering a start that looks
   clean. At most 20 PRs are pinned by URL, which bounds what polling them

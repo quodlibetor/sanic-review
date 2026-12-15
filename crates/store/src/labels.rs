@@ -1403,8 +1403,9 @@ impl Store {
     }
 
     /// How many queued, unstarted automatic reviews closing or deleting
-    /// `label` drops: those of its members that aren't asking for you and
-    /// are in no other open label, so nothing but the label made them stale.
+    /// `label` drops: those of its members that aren't asking for you, that
+    /// you haven't added by URL, and that are in no other open label, so
+    /// nothing but the label made them stale.
     pub fn label_close_drops(&self, label: LabelId, me: &str) -> Result<u32> {
         Ok(self.conn.query_row(
             &format!(
@@ -1412,7 +1413,7 @@ impl Store {
                  JOIN pr_labels m ON m.repo = r.repo AND m.number = r.number AND m.label_id = ?2
                  JOIN prs p ON p.repo = r.repo AND p.number = r.number
                  WHERE r.status = 'queued' AND r.kind = ?3 AND NOT r.by_hand
-                       AND NOT p.reviewer
+                       AND NOT p.reviewer AND p.pinned_at IS NULL
                        AND ({stale}) IS NULL
                        AND NOT EXISTS (
                            SELECT 1 FROM pr_labels o JOIN labels b ON b.id = o.label_id
@@ -3147,9 +3148,20 @@ mod tests {
         // A request and a hand start each keep theirs.
         assert_eq!(store.label_close_drops(group, ME).unwrap(), 2);
         assert_eq!(store.label_close_drops(other, ME).unwrap(), 1);
+        // So does a pin by URL.
+        store
+            .record_whole_pinned(
+                &snap(5, "alice"),
+                ME,
+                "default",
+                &[],
+                "2026-09-01T00:00:00Z",
+            )
+            .unwrap();
+        assert_eq!(store.label_close_drops(group, ME).unwrap(), 1);
         // The count is what the next sweep supersedes once it closes.
         store.close_label(group).unwrap();
-        assert_eq!(store.supersede_stale_reviews(ME, None).unwrap().len(), 2);
+        assert_eq!(store.supersede_stale_reviews(ME, None).unwrap().len(), 1);
         assert_eq!(store.label_close_drops(group, ME).unwrap(), 0);
     }
 

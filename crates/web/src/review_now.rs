@@ -10,7 +10,7 @@ use axum::{
 use maud::{Markup, html};
 use sanic_core::{
     hold::ClaudeHold,
-    pr::is_login,
+    pr::{PrKey, is_login},
     skip::Skip,
     start::{ReviewNow, Why},
 };
@@ -38,7 +38,12 @@ pub(crate) const RESUME: &str = "Spends tokens: a review of the head as last pol
 
 /// The PR at `path`, if it's tracked, and what `r` offers for it.
 fn load(app: &App, path: &PrPath) -> Result<(PrPage, ReviewNow, Overview), Error> {
-    let key = path.key()?;
+    load_key(app, &path.key()?)
+}
+
+/// [`load`], for `key`.
+fn load_key(app: &App, key: &PrKey) -> Result<(PrPage, ReviewNow, Overview), Error> {
+    let key = key.clone();
     // This PR alone, whatever the recency window: pressing `r` on it is
     // asking.
     let overview = Overview::load_pr(app, &key).map_err(Error::pr(&key))?;
@@ -107,7 +112,7 @@ pub async fn confirm(State(app): State<Shared>, Path(path): Path<PrPath>) -> Res
         ReviewNow::Nothing => (
             html! { "Nothing to start" },
             note(if owed.is_some() {
-                "Its latest run was replaced, and no review of it is on its way."
+                "Nothing here can start a review of it."
             } else {
                 "It isn't a review you owe, so there's no review of it to start."
             }),
@@ -190,6 +195,16 @@ fn started(pr: &PrPage, why: &Why, latest: Option<&LatestRun>) -> String {
         ),
         Why::Held => format!("Started the held review of {key}."),
         _ => format!("Started a review of {key}."),
+    }
+}
+
+/// Why a PR with no review on its way may be started: nothing has
+/// reviewed it, or its queued review was dropped before it ran.
+fn nothing_on_its_way(why: &Why) -> &'static str {
+    if *why == Why::Dropped {
+        "No review of it is queued or on its way."
+    } else {
+        "Nothing has reviewed it yet, and no review of it is on its way."
     }
 }
 
@@ -282,9 +297,9 @@ fn start(app: &App, pr: &PrPage, why: &Why, owed: Option<&OwedReview>, claude_he
             Some(html! { (cost) }),
             go("Review the new head"),
         ),
-        Why::Unreviewed => (
+        Why::Unreviewed | Why::Dropped => (
             html! { "Review this PR now?" },
-            note("Nothing has reviewed it yet, and no review of it is on its way."),
+            note(nothing_on_its_way(why)),
             Some(html! { (cost) }),
             go("Review it"),
         ),
@@ -349,7 +364,9 @@ fn revise(
                 "Its last revision"
                 @if last.draft_id.is_some() { ", of one draft," }
                 " "
-                @if last.status == "cancelled" { "was cancelled" } @else { (last.status) }
+                @if last.status == "cancelled" { "was cancelled" }
+                @else if last.status == "superseded" { "was dropped before it ran" }
+                @else { (last.status) }
                 @if let Some(error) = &last.error { ": " span.error { (first_line(error)) } }
                 "."
                 @if instruction.is_some() { " Its instruction is below, to start from." }
@@ -373,6 +390,33 @@ fn revise(
         Some(html! { (regenerate::COST) }),
         regenerate::go(app, &pr.key, run.id),
     ))
+}
+
+/// Starts a review of `key` with no card shown, as the top bar's Add and
+/// review now asks: only where the card's post would start one, past
+/// manual reviews as any start by hand is, and never when the PR has a
+/// `.claude` hold of any kind (findings, a failed check, or a head not
+/// checked yet), whose card must be seen first. `true` if it started one;
+/// otherwise the card says why, or asks.
+pub(crate) fn start_unseen(app: &App, key: &PrKey) -> Result<bool, Error> {
+    let (pr, now, overview) = load_key(app, key)?;
+    let claude_held = overview
+        .owed_review(&pr.key)
+        .is_none_or(|o| o.claude_hold.is_some());
+    // Its current head's own check too: `claude_hold` reports a check only
+    // for a queued review or a pin, so a PR owed by a request with neither
+    // shows none for a head that failed its check or was never checked.
+    // Fails closed.
+    let head_held = !app
+        .store()
+        .claude_holds_run(&pr.key, &pr.base_sha, &pr.head_sha)
+        .is_ok_and(|why| why.is_none());
+    if !now.starts() || claude_held || head_held {
+        return Ok(false);
+    }
+    info!(url = %pr.key.url(), "review requested from the top bar on adding it");
+    app.control.review_now(pr.key);
+    Ok(true)
 }
 
 #[derive(Debug, Deserialize)]

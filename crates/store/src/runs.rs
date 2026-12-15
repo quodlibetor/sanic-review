@@ -210,7 +210,8 @@ pub enum Stale {
     Closed,
     /// You wrote it.
     Mine,
-    /// Your review request was withdrawn and you never reviewed it.
+    /// Your review request was withdrawn and you never reviewed it, and
+    /// you haven't added it by URL or put it in an open label.
     NotReviewer,
     /// Someone other than its author or a bot reviewed its current head.
     Reviewed,
@@ -240,7 +241,8 @@ impl std::fmt::Display for Stale {
 }
 
 /// [`Stale`]'s code for the `prs` row `p` when the user is `?1`, or NULL.
-/// A member of an open label counts as asked to review. An empty COMMENTED
+/// A member of an open label, or a PR you added by URL while it's pinned,
+/// counts as asked to review. An empty COMMENTED
 /// review is how a thread reply is stored, so it doesn't count as reviewing.
 pub(crate) fn stale() -> String {
     format!(
@@ -248,7 +250,7 @@ pub(crate) fn stale() -> String {
     WHEN EXISTS (SELECT 1 FROM closed_prs c WHERE c.repo = p.repo AND c.number = p.number)
         THEN 'closed'
     WHEN lower(p.author) = lower(?1) THEN 'mine'
-    WHEN NOT (p.reviewer OR {member}) THEN 'not_reviewer'
+    WHEN NOT (p.reviewer OR p.pinned_at IS NOT NULL OR {member}) THEN 'not_reviewer'
     WHEN EXISTS (
         SELECT 1 FROM reviews v
         WHERE v.repo = p.repo AND v.number = p.number AND v.commit_sha = p.head_sha

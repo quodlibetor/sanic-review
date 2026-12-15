@@ -1475,10 +1475,15 @@ fn replace_moved(replace: Replace, store: &Mutex<Store>, starter: &Starter, me: 
 
 /// `req`, a full review of the PR's head, or when the PR's latest run
 /// succeeded on an older head a push from that head instead, so it resumes
-/// that review's session if it can, as a push's review does. A review
-/// started by hand and one intake queues are built this way.
+/// that review's session if it can, as a push's review does. A run dropped
+/// (`superseded`) never finished, so it says nothing of what to resume and
+/// is passed over. A review started by hand, one intake queues and one the
+/// scheduler queues again after a drop are built this way.
 pub(crate) fn resumed_request(store: &Store, req: ReviewRequest) -> Result<ReviewRequest> {
-    let latest = store.review_runs(&req.key)?.into_iter().next();
+    let latest = store
+        .review_runs(&req.key)?
+        .into_iter()
+        .find(|run| run.status != "superseded");
     Ok(match latest {
         Some(run) if run.status == "succeeded" && run.head_sha != req.head_sha => ReviewRequest {
             trigger: ReviewTrigger::Push {
@@ -1955,7 +1960,7 @@ async fn poll_forever<G: GithubApi>(
                     let _ = track.1.send(Ok(Fetched::RateLimited(left)));
                     None
                 } else {
-                    serve_track(poller, track, &mut asks.gating).await?
+                    serve_track(poller, track, &mut asks.gating, updates).await?
                 };
                 asks.gating.publish(live);
                 if let Some(wait) = wait {
@@ -2127,16 +2132,27 @@ fn pause(wait: Duration, paused_until: &mut Instant, next: [&mut Instant; 2], li
     }
 }
 
-/// Fetches and pins the PR of `track` and sends the answer, which is
-/// all a PR added by URL gets from the poller: nothing queues a review.
-/// A PR stored has its details asked for. Returns how long a rate limit
+/// Fetches and pins the PR of `track` and sends the answer. A PR stored
+/// has its details asked for, and is sent to the scheduler, first, as
+/// `added`, with its triggers left as the baseline when it's first seen,
+/// and handed over as a refresh's are when it was tracked: when nothing is on its
+/// way for it, the scheduler queues a review as a request would, held as
+/// one is, and through the `.claude` hold. Returns how long a rate limit
 /// pauses polling for, if one hit.
 async fn serve_track<G: GithubApi>(
     poller: &mut Poller<G>,
     (key, reply): Track,
     gating: &mut Gating,
+    updates: &mpsc::UnboundedSender<Update>,
 ) -> Result<Option<Duration>> {
     let url = key.url();
+    // A PR already tracked has its triggers measured against its last
+    // refresh, so they're real changes no later refresh sees again; only a
+    // first sight's are the baseline.
+    let tracked = poller
+        .store()
+        .known(&key)
+        .is_ok_and(|known| known.is_some());
     let fetched = poller
         .fetch_pinned(&key)
         .instrument(info_span!("track", url = %url))
@@ -2148,6 +2164,15 @@ async fn serve_track<G: GithubApi>(
                     log_triggers(stored);
                     info!(url = %url, "added by URL");
                     gating.fetched(poller, key.clone());
+                    let quiet = poller.config().poll.quiet_period;
+                    let mut update = Update {
+                        added: true,
+                        ..Update::new(stored, quiet)
+                    };
+                    if !tracked {
+                        update.triggers.clear();
+                    }
+                    let _ = updates.send(update);
                 }
                 other => info!(url = %url, "not added by URL: {other:?}"),
             }
@@ -2230,7 +2255,7 @@ async fn refresh_queued<G: GithubApi>(
             break;
         }
         while let Ok(track) = asked.tracks.try_recv() {
-            backoff = serve_track(poller, track, &mut asked.gating).await?;
+            backoff = serve_track(poller, track, &mut asked.gating, updates).await?;
             if backoff.is_some() {
                 break;
             }
@@ -2342,11 +2367,10 @@ async fn refresh_queued<G: GithubApi>(
                     {
                         update.triggers.push(standing);
                     }
-                    if !update.triggers.is_empty() {
-                        // Only fails once the scheduler has stopped, which
-                        // ends `serve` anyway.
-                        let _ = updates.send(update);
-                    }
+                    // Sent with no triggers too, so the scheduler can queue
+                    // a review whose queued one was dropped. Only fails once
+                    // the scheduler has stopped, which ends `serve` anyway.
+                    let _ = updates.send(update);
                     supersede_stale(poller, &key);
                 }
                 Ok(None) => supersede_stale(poller, &key),
@@ -3603,10 +3627,10 @@ mod tests {
     }
 
     /// A PR added by URL is fetched and stored pinned, and its triggers
-    /// are recorded as the baseline, but nothing reaches the scheduler and
-    /// no review is queued.
+    /// are recorded as the baseline: the scheduler is told it was added,
+    /// with none of them, and the poller queues nothing itself.
     #[tokio::test(start_paused = true)]
-    async fn by_url_fetch_queues_nothing() {
+    async fn by_url_fetch_hands_the_scheduler_no_triggers() {
         use crate::poll::tests::{FakeGithub, key, poller, snapshot};
 
         let pr = key("org/other", 7);
@@ -3657,10 +3681,52 @@ mod tests {
         // It does request a review, which is on record as the baseline.
         assert!(!stored.triggers.is_empty());
         assert!(!poller.store().events().unwrap().is_empty());
-        assert!(updates_rx.try_recv().is_err(), "nothing for the scheduler");
+        let added = updates_rx.try_recv().unwrap();
+        assert_eq!(added.key, pr);
+        assert!(added.added && added.triggers.is_empty(), "{added:?}");
         assert!(poller.store().review_runs(&pr).unwrap().is_empty());
         assert!(poller.store().queued_reviews().unwrap().is_empty());
         assert_eq!(poller.store().pinned_prs().unwrap(), [pr]);
+    }
+
+    /// A PR already tracked hands the scheduler what changed since its
+    /// last refresh, as a refresh would: the fetch records it as known, so
+    /// no later refresh sees it again.
+    #[tokio::test(start_paused = true)]
+    async fn by_url_fetch_of_a_tracked_pr_hands_over_its_triggers() {
+        use crate::poll::tests::{FakeGithub, key, poller, snapshot};
+
+        let pr = key("org/other", 7);
+        let github = FakeGithub::default();
+        github.prs.borrow_mut().insert(
+            pr.clone(),
+            PrSnapshot {
+                review_requested: true,
+                head_sha: "h2".into(),
+                ..snapshot(&pr, "alice", &[])
+            },
+        );
+        let mut poller = poller(github);
+        poller
+            .store_mut()
+            .record_whole(&snapshot(&pr, "alice", &[]), "me", "default", &[])
+            .unwrap();
+        let mut gating = Gating::default();
+        let (reply, answer) = oneshot::channel();
+        let (updates, mut updates_rx) = mpsc::unbounded_channel();
+        serve_track(&mut poller, (pr.clone(), reply), &mut gating, &updates)
+            .await
+            .unwrap();
+        assert!(matches!(answer.await.unwrap(), Ok(Fetched::Stored(_))));
+        let added = updates_rx.try_recv().unwrap();
+        assert!(added.added, "{added:?}");
+        assert!(
+            added
+                .triggers
+                .iter()
+                .any(|t| matches!(t, Trigger::ReviewRequested { .. })),
+            "{added:?}"
+        );
     }
 
     /// While a rate limit pauses polling, adding a PR is refused at once,
@@ -4323,6 +4389,7 @@ mod tests {
                     base_sha: "b1".into(),
                     triggers: vec![trigger],
                     quiet: Duration::from_secs(120),
+                    added: false,
                 })
                 .unwrap();
         }
@@ -5470,9 +5537,12 @@ mod tests {
         assert_eq!(asked(&gating), std::slice::from_ref(&refreshed));
 
         let (reply, answer) = oneshot::channel();
-        let wait = serve_track(&mut poller, (tracked.clone(), reply), &mut gating)
+        let (updates, mut updates_rx) = mpsc::unbounded_channel();
+        let wait = serve_track(&mut poller, (tracked.clone(), reply), &mut gating, &updates)
             .await
             .unwrap();
+        let added = updates_rx.try_recv().unwrap();
+        assert!(added.added && added.triggers.is_empty(), "{added:?}");
         assert_eq!(wait, None);
         assert!(matches!(answer.await.unwrap(), Ok(Fetched::Stored(_))));
         let mut asked = asked(&gating);

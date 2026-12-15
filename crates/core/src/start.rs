@@ -17,7 +17,8 @@ pub enum ReviewNow {
     /// Your own PR: nothing reviews it, and drafting replies to its
     /// feedback (`respond` runs) isn't built yet.
     Yours,
-    /// Nothing can be started, e.g. its latest run was superseded.
+    /// Nothing can be started: it isn't a review you owe. For one you owe,
+    /// every status of its latest run maps to another answer.
     Nothing,
 }
 
@@ -44,6 +45,11 @@ pub enum Why {
     /// Its author isn't in `auto_review_authors` and `other_authors` is
     /// `list`, so nothing is queued for it: it's only listed.
     NotQueued,
+    /// Its latest run was queued and dropped (`superseded`) before it ran,
+    /// and nothing is queued or on its way now. `serve` queues one again
+    /// on the PR's next refresh when nothing turns it away, so this is
+    /// usually brief.
+    Dropped,
 }
 
 /// Where a review that's on its way is.
@@ -103,8 +109,9 @@ pub struct Owed<'a> {
     /// A review of it is waiting out the quiet period.
     pub waiting: bool,
     /// Its latest run is a revision of its head's review that failed,
-    /// crashed or was cancelled: `serve` won't queue a head that has a
-    /// succeeded review, so another run is a revision again.
+    /// crashed, was cancelled or was dropped before it ran: `serve` won't
+    /// queue a head that has a succeeded review, so another run is a
+    /// revision again.
     pub revision_failed: bool,
     /// It's list-only now ([`ManualReviews::lists`](crate::manual::ManualReviews::lists),
     /// and no review of it started by hand): nothing is queued for it.
@@ -127,7 +134,9 @@ impl ReviewNow {
             (_, Some("queued")) if pr.holding == Holding::Check => Self::Coming(Coming::Checking),
             (_, Some("queued")) if pr.holding == Holding::Nothing => Self::Coming(Coming::Queued),
             (Some(_), Some("succeeded")) if !pr.behind => Self::Revise,
-            (_, Some("failed" | "crashed" | "cancelled")) if pr.revision_failed => Self::Revise,
+            (_, Some("failed" | "crashed" | "cancelled" | "superseded")) if pr.revision_failed => {
+                Self::Revise
+            }
             (Some(skip), _) => Self::Start(Why::Skipped(skip.clone())),
             // Queued, and not caught above: held.
             (None, Some("queued")) => Self::Start(Why::Held),
@@ -139,6 +148,8 @@ impl ReviewNow {
             (None, Some("succeeded")) if pr.behind => Self::Start(Why::MovedOn),
             (None, Some("succeeded")) => Self::Revise,
             (None, None) => Self::Start(Why::Unreviewed),
+            (None, Some("superseded")) => Self::Start(Why::Dropped),
+            // A status this doesn't know.
             _ => Self::Nothing,
         }
     }
@@ -157,7 +168,7 @@ mod tests {
 
     #[test]
     fn a_failed_revision_of_an_unchanged_review_is_revised_again() {
-        for status in ["failed", "crashed", "cancelled"] {
+        for status in ["failed", "crashed", "cancelled", "superseded"] {
             let failed = Owed {
                 latest_run: Some(status),
                 revision_failed: true,
@@ -242,7 +253,11 @@ mod tests {
             ReviewNow::owed(Owed::default()),
             ReviewNow::Start(Why::Unreviewed)
         );
-        assert_eq!(ReviewNow::owed(latest("superseded")), ReviewNow::Nothing);
+        // A dropped run leaves a review to start, never nothing.
+        assert_eq!(
+            ReviewNow::owed(latest("superseded")),
+            ReviewNow::Start(Why::Dropped)
+        );
     }
 
     #[test]
@@ -302,6 +317,47 @@ mod tests {
             ReviewNow::owed(Owed::default()),
             ReviewNow::Start(Why::Unreviewed)
         );
-        assert_eq!(ReviewNow::owed(latest("superseded")), ReviewNow::Nothing);
+        assert_eq!(
+            ReviewNow::owed(latest("superseded")),
+            ReviewNow::Start(Why::Dropped)
+        );
+    }
+
+    /// A PR you owe always has something to say: a review to start or
+    /// revise, or one on its way, whatever its latest run, held or not,
+    /// waiting or not.
+    #[test]
+    fn a_review_you_owe_never_has_nothing_to_start() {
+        let statuses = [
+            None,
+            Some("queued"),
+            Some("running"),
+            Some("succeeded"),
+            Some("failed"),
+            Some("crashed"),
+            Some("superseded"),
+            Some("cancelled"),
+        ];
+        let holdings = [Holding::Nothing, Holding::Check, Holding::Held];
+        for latest_run in statuses {
+            for holding in holdings {
+                for (behind, waiting, listed) in [
+                    (false, false, false),
+                    (true, false, false),
+                    (false, true, false),
+                    (false, false, true),
+                ] {
+                    let pr = Owed {
+                        latest_run,
+                        holding,
+                        behind,
+                        waiting,
+                        listed,
+                        ..Owed::default()
+                    };
+                    assert_ne!(ReviewNow::owed(pr), ReviewNow::Nothing, "{pr:?}");
+                }
+            }
+        }
     }
 }

@@ -6,6 +6,10 @@
 //! When the timer runs out, the store queues the run, which is idempotent
 //! per head SHA and supersedes the PR's run that hasn't started yet. A
 //! review a hold will catch skips the timer: it's queued, held, at once.
+//!
+//! Every refresh sends an update, triggers or not, so a review you owe
+//! with nothing on its way, because its queued review was dropped, is
+//! queued again as intake queues one ([`heal`]).
 
 use std::{
     collections::HashMap,
@@ -25,7 +29,7 @@ use sanic_core::{
     skip::{PrFacts, Skip, SkipRules},
     trigger::Trigger,
 };
-use sanic_store::Store;
+use sanic_store::{Store, Unqueued};
 use tokio::{
     sync::{mpsc, watch},
     time::{Instant, sleep_until},
@@ -46,6 +50,10 @@ pub struct Update {
     /// The quiet period configured when the update was sent, so a config
     /// reload applies to the next update without restarting the scheduler.
     pub quiet: Duration,
+    /// You just added the PR by URL, so a review you owe that has never
+    /// had a run is queued too, not only one whose queued review was
+    /// dropped; see [`heal`].
+    pub added: bool,
 }
 
 impl Update {
@@ -60,6 +68,7 @@ impl Update {
             base_sha: snap.base_sha.clone(),
             triggers: refreshed.triggers.clone(),
             quiet,
+            added: false,
         }
     }
 
@@ -192,7 +201,8 @@ impl Debouncer {
 /// when its review comes due is logged and not queued. What `runs`
 /// receives of profiles `manual` holds is held, and it says so itself;
 /// one `manual` lists only isn't queued. A review a hold will catch is
-/// queued without the quiet period.
+/// queued without the quiet period. After each update, a PR with nothing
+/// pending here is [`heal`]ed.
 /// Returns when `updates` closes.
 pub async fn schedule(
     mut updates: mpsc::UnboundedReceiver<Update>,
@@ -233,6 +243,13 @@ pub async fn schedule(
                             return Ok(());
                         }
                     }
+                    // A review waiting out the quiet period is on its way.
+                    if debouncer.pending(&update.key).is_none()
+                        && heal(&update, &store, &runs, &skips, &manual, &me)
+                            == Some(Queued::Stopped)
+                    {
+                        return Ok(());
+                    }
                 }
                 None => return Ok(()),
             },
@@ -253,20 +270,26 @@ pub async fn schedule(
 /// haven't started a review of it by hand or put it in an open label. Not
 /// if the store can't say, so it's queued and held.
 fn list_only(manual: &ManualReviews, store: &Store, request: &ReviewRequest) -> bool {
-    manual.lists(&request.profile, &request.author)
-        && match (
-            store.started_by_hand(&request.key),
-            store.in_open_label(&request.key),
-        ) {
-            (Ok(started), Ok(member)) => !started && !member,
-            (Err(err), _) | (_, Err(err)) => {
-                warn!(
-                    url = %request.key.url(),
-                    "checking for a review started by hand or a label failed, so queueing it: {err:?}"
-                );
-                false
-            }
+    manual.lists(&request.profile, &request.author) && nothing_exempts(store, request)
+}
+
+/// Whether nothing of yours takes `request`'s PR off a list-only rule: you
+/// haven't started a review of it by hand or put it in an open label. Not
+/// if the store can't say.
+fn nothing_exempts(store: &Store, request: &ReviewRequest) -> bool {
+    match (
+        store.started_by_hand(&request.key),
+        store.in_open_label(&request.key),
+    ) {
+        (Ok(started), Ok(member)) => !started && !member,
+        (Err(err), _) | (_, Err(err)) => {
+            warn!(
+                url = %request.key.url(),
+                "checking for a review started by hand or a label failed, so queueing it: {err:?}"
+            );
+            false
         }
+    }
 }
 
 /// Whether a review of `request` would be held once queued, or isn't
@@ -288,6 +311,88 @@ fn will_hold(manual: &ManualReviews, store: &Store, request: &ReviewRequest) -> 
             true
         }
     }
+}
+
+/// Queues a review of `update`'s PR as intake does, through
+/// [`queue_request`] with no quiet period, when it's a review you owe with
+/// nothing on its way ([`Store::unqueued_review`]): its latest review was
+/// queued and dropped before it ran, or, for a PR you just `added` by URL,
+/// it has never had one. That's how a PR that's owed again, re-pinned or
+/// re-requested after its queued review was dropped, gets one, held as any
+/// request is, and through the `.claude` hold. A PR added by URL is one
+/// you review, as a requested one is: the config's rules alone decide
+/// whether its review is held or runs. A PR a skip, the stale
+/// check or list-only turns away is left as it is, quietly, since every
+/// refresh asks again; so is one whose head already has a review. `None`
+/// if nothing was queued.
+fn heal(
+    update: &Update,
+    store: &Mutex<Store>,
+    runs: &mpsc::UnboundedSender<QueuedRun>,
+    skips: &watch::Receiver<SkipRules>,
+    manual: &watch::Receiver<ManualReviews>,
+    me: &str,
+) -> Option<Queued> {
+    let key = &update.key;
+    let request = {
+        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        let unqueued = store.unqueued_review(key, me).unwrap_or_else(|err| {
+            warn!(url = %key.url(), "checking for a dropped review failed: {err:?}");
+            None
+        });
+        match unqueued {
+            Some(Unqueued::Dropped) => {}
+            Some(Unqueued::Never) if update.added => {}
+            _ => return None,
+        }
+        match skip(&store, &skips.borrow(), key, me) {
+            Ok(None) => {}
+            Ok(Some(skip)) => {
+                debug!(url = %key.url(), "nothing queued for it, and it's skipped: {skip}");
+                return None;
+            }
+            Err(err) => {
+                warn!(url = %key.url(), "checking whether to skip it failed: {err:?}");
+                return None;
+            }
+        }
+        let request = store
+            .review_request(key)
+            .and_then(|req| {
+                req.map(|req| crate::serve::resumed_request(&store, req))
+                    .transpose()
+            })
+            .unwrap_or_else(|err| {
+                warn!(url = %key.url(), "reading its review request failed: {err:?}");
+                None
+            })?;
+        // Nor one that may be, while a team's members are unknown: it would
+        // be queued and held, then dropped once they arrive. Except one just
+        // added, which no later refresh asks for again: it's queued and held
+        // as a request is until they're known.
+        let manual_now = manual.borrow();
+        let may_list = if update.added {
+            manual_now.lists(&request.profile, &request.author)
+        } else {
+            manual_now.may_list(&request.profile, &request.author)
+        };
+        drop(manual_now);
+        if may_list && nothing_exempts(&store, &request) {
+            debug!(url = %key.url(), "nothing queued for it, and it's only listed");
+            return None;
+        }
+        match store.has_review(&request) {
+            Ok(false) => {}
+            Ok(true) => return None,
+            Err(err) => {
+                warn!(url = %key.url(), "checking for an existing review failed: {err:?}");
+                return None;
+            }
+        }
+        request
+    };
+    info!(url = %key.url(), "no review of it is on its way: queueing one");
+    Some(queue_request(request, store, runs, skips, manual, me))
 }
 
 /// What [`queue_request`] did with a request.
@@ -485,6 +590,7 @@ mod tests {
             base_sha: "b".into(),
             triggers,
             quiet: QUIET,
+            added: false,
         }
     }
 
@@ -953,6 +1059,403 @@ mod tests {
         drop(tx);
         task.await.unwrap().unwrap();
         assert!(runs.try_recv().is_err());
+    }
+
+    /// A request withdrawn while its review was held drops the review; the
+    /// PR added back by URL is owed again, and its review is queued again,
+    /// held under manual reviews, as soon as `serve` hands it over, whether
+    /// from the add or from a refresh. Nothing is queued while a skip or
+    /// list-only turns it away, nor for a PR never queued unless it was
+    /// just added.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_review_is_queued_again_once_the_pr_is_owed_again() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(SkipRules::default());
+        let manual = ManualReviews::runner(true);
+        let store = store();
+        let held = {
+            let mut store = store.lock().unwrap();
+            let request = store.review_request(&key(1)).unwrap().unwrap();
+            let held = store.queue_review(&request).unwrap().unwrap();
+            // A teammate's approval clears the team's request.
+            store
+                .record_whole(&snapshot("alice", false), "me", "default", &[])
+                .unwrap();
+            let dropped = store.supersede_stale_reviews("me", None).unwrap();
+            assert_eq!(dropped, [(key(1), sanic_store::Stale::NotReviewer)]);
+            assert_eq!(store.owed_review(&key(1), "me").unwrap(), None);
+            held
+        };
+        let task = tokio::spawn(schedule(
+            rx,
+            Arc::clone(&store),
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(manual.clone()).1,
+            "me".into(),
+        ));
+        // Not owed: a refresh queues nothing.
+        tx.send(update(1, "h1", vec![])).unwrap();
+        tokio::task::yield_now().await;
+        assert!(runs.try_recv().is_err());
+
+        // Added back by URL: pinned, so owed, and no longer stale.
+        store
+            .lock()
+            .unwrap()
+            .record_whole_pinned(
+                &snapshot("alice", false),
+                "me",
+                "default",
+                &[],
+                "2026-09-01T00:00:00Z",
+            )
+            .unwrap();
+        tx.send(Update {
+            added: true,
+            ..update(1, "h1", vec![])
+        })
+        .unwrap();
+        tokio::task::yield_now().await;
+        // The dropped run of the head, queued again.
+        let run = runs.try_recv().unwrap();
+        assert_eq!(run.id, held.id);
+        assert_eq!(run.request.head_sha, "h1");
+        assert_eq!(
+            store.lock().unwrap().run(run.id).unwrap().unwrap().status,
+            "queued"
+        );
+        assert!(due.borrow().is_empty(), "never shown as waiting");
+        {
+            let store = store.lock().unwrap();
+            assert_eq!(
+                crate::serve::held_why(&manual, &store, &run),
+                Some("manual reviews are on")
+            );
+            let owed = store.owed_review(&key(1), "me").unwrap().unwrap();
+            assert_eq!(
+                owed.review_now(None, &manual, false),
+                sanic_core::start::ReviewNow::Start(sanic_core::start::Why::Held)
+            );
+        }
+        // A refresh's stale sweep leaves it: you asked for it by URL.
+        let dropped = store.lock().unwrap().supersede_stale_reviews("me", None);
+        assert_eq!(dropped.unwrap(), []);
+        // Queued now, so the next refresh queues nothing more.
+        tx.send(update(1, "h1", vec![])).unwrap();
+        tokio::task::yield_now().await;
+        assert!(runs.try_recv().is_err());
+
+        // Dropped again, by archiving: a skip keeps it from coming back.
+        store
+            .lock()
+            .unwrap()
+            .set_archived(&key(1), true, "me")
+            .unwrap();
+        store
+            .lock()
+            .unwrap()
+            .supersede_queued_reviews(|_, _| true)
+            .unwrap();
+        tx.send(update(1, "h1", vec![])).unwrap();
+        tokio::task::yield_now().await;
+        assert!(runs.try_recv().is_err(), "archived");
+        drop(tx);
+        task.await.unwrap().unwrap();
+    }
+
+    /// A refresh never queues a review of a PR you owe that nothing has
+    /// ever queued, such as one you reviewed before `serve` first saw it:
+    /// first sight is a baseline. Adding it by URL does.
+    #[tokio::test(start_paused = true)]
+    async fn only_an_added_pr_with_no_runs_is_queued_without_a_trigger() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(SkipRules::default());
+        let task = tokio::spawn(schedule(
+            rx,
+            store(),
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(ManualReviews::runner(true)).1,
+            "me".into(),
+        ));
+        tx.send(update(1, "h1", vec![])).unwrap();
+        tokio::task::yield_now().await;
+        assert!(runs.try_recv().is_err());
+        tx.send(Update {
+            added: true,
+            ..update(1, "h1", vec![])
+        })
+        .unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(runs.try_recv().unwrap().request.head_sha, "h1");
+        drop(tx);
+        task.await.unwrap().unwrap();
+    }
+
+    /// A scheduler running over a PR you only added by URL.
+    struct Added {
+        tx: mpsc::UnboundedSender<Update>,
+        runs: mpsc::UnboundedReceiver<QueuedRun>,
+        store: Arc<Mutex<Store>>,
+        task: tokio::task::JoinHandle<Result<()>>,
+    }
+
+    /// The schedule for a PR you only added by URL (pinned, never asked
+    /// to review it), `draft` or not, its head checked with `found`, under
+    /// `manual`.
+    fn added_by_url(manual: ManualReviews, draft: bool, found: bool) -> Added {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        {
+            let mut store = store.lock().unwrap();
+            let snap = PrSnapshot {
+                is_draft: draft,
+                ..snapshot("alice", false)
+            };
+            store
+                .record_whole_pinned(&snap, "me", "default", &[], "2026-09-01T00:00:00Z")
+                .unwrap();
+            let findings = [Finding::Path(".claude/settings.json".into())];
+            let findings: &[Finding] = if found { &findings } else { &[] };
+            store
+                .record_check(&key(1), "b", "h1", Ok(findings))
+                .unwrap();
+        }
+        let task = tokio::spawn(schedule(
+            rx,
+            Arc::clone(&store),
+            runs_tx,
+            due_tx,
+            watch::channel(SkipRules::default()).1,
+            watch::channel(manual).1,
+            "me".into(),
+        ));
+        Added {
+            tx,
+            runs,
+            store,
+            task,
+        }
+    }
+
+    /// A PR added by URL is one you review, as a requested one is: adding
+    /// it queues a review the config's rules decide. With manual reviews
+    /// off it isn't held, so it runs once its head's check passes; with
+    /// them on, or a head reaching `.claude`, it's held; a skip still
+    /// skips it.
+    #[tokio::test(start_paused = true)]
+    async fn adding_by_url_queues_a_review_as_the_config_decides() {
+        let off = ManualReviews::default();
+        let on = ManualReviews::runner(true);
+        // (manual, draft, `.claude` findings, queued, held)
+        let cases = [
+            (&off, false, false, true, false),
+            (&on, false, false, true, true),
+            (&off, false, true, true, true),
+            (&off, true, false, false, false),
+        ];
+        for &(manual, draft, found, queued, held) in &cases {
+            let Added {
+                tx,
+                mut runs,
+                store,
+                task,
+            } = added_by_url(manual.clone(), draft, found);
+            tx.send(Update {
+                added: true,
+                ..update(1, "h1", vec![])
+            })
+            .unwrap();
+            tokio::task::yield_now().await;
+            let run = runs.try_recv().ok();
+            let case = format!("manual {}, draft {draft}, found {found}", manual.runner);
+            assert_eq!(run.is_some(), queued, "{case}");
+            if let Some(run) = run {
+                let store = store.lock().unwrap();
+                let why = crate::serve::held_why(manual, &store, &run);
+                assert_eq!(why.is_some(), held, "{case}: {why:?}");
+            }
+            assert!(runs.try_recv().is_err(), "{case}");
+            drop(tx);
+            task.await.unwrap().unwrap();
+        }
+    }
+
+    /// A push to a PR you only added by URL queues its review as for any PR
+    /// you review: unheld with manual reviews off, once the PR goes quiet.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_to_a_pr_added_by_url_queues_as_the_config_decides() {
+        let Added {
+            tx,
+            mut runs,
+            store,
+            task,
+        } = added_by_url(ManualReviews::default(), false, false);
+        tx.send(update(
+            1,
+            "h1",
+            vec![Trigger::Push {
+                from_sha: "h0".into(),
+                to_sha: "h1".into(),
+            }],
+        ))
+        .unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        let run = runs.try_recv().unwrap();
+        assert_eq!(run.request.head_sha, "h1");
+        assert_eq!(
+            crate::serve::held_why(&ManualReviews::default(), &store.lock().unwrap(), &run),
+            None
+        );
+        // The stale sweep leaves it: your pin asks for its review.
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .supersede_stale_reviews("me", None)
+                .unwrap(),
+            []
+        );
+        drop(tx);
+        task.await.unwrap().unwrap();
+    }
+
+    /// A dropped review of a PR manual reviews list only stays dropped,
+    /// with nothing logged per refresh: list-only queues nothing. So does
+    /// one they may list once a team's members are fetched, which would
+    /// only be dropped again then.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_review_of_a_list_only_pr_isnt_queued_again() {
+        for auto in [&[][..], &["org/backend"][..]] {
+            dropped_and_listed(list_only_manual(auto)).await;
+        }
+    }
+
+    /// A dropped push review is queued again as the push it was, from the
+    /// last succeeded head, not as a full review: the dropped run itself
+    /// says nothing of what to resume.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_push_review_is_queued_again_as_a_push() {
+        use sanic_core::run::{ReviewResult, ReviewTrigger, Verdict};
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        {
+            let mut store = store.lock().unwrap();
+            let first = PrSnapshot {
+                head_sha: "h0".into(),
+                ..snapshot("alice", true)
+            };
+            store.record_whole(&first, "me", "default", &[]).unwrap();
+            let request = store.review_request(&key(1)).unwrap().unwrap();
+            let run = store.queue_review(&request).unwrap().unwrap();
+            assert!(store.claim_run(run.id).unwrap());
+            let result = ReviewResult {
+                summary: "Fine.".into(),
+                summary_note: None,
+                verdict: Verdict::Comment,
+                comments: vec![],
+                session_id: None,
+                transcript_path: "t".into(),
+                resumed_from: None,
+            };
+            store.finish_review(run.id, &result).unwrap();
+            store
+                .record_whole(&snapshot("alice", true), "me", "default", &[])
+                .unwrap();
+            let push = ReviewRequest {
+                trigger: ReviewTrigger::Push {
+                    from_sha: "h0".into(),
+                },
+                ..store.review_request(&key(1)).unwrap().unwrap()
+            };
+            store.queue_review(&push).unwrap().unwrap();
+            store.supersede_queued_reviews(|_, _| true).unwrap();
+            store.record_check(&key(1), "b", "h1", Ok(&[])).unwrap();
+        }
+        let task = tokio::spawn(schedule(
+            rx,
+            Arc::clone(&store),
+            runs_tx,
+            due_tx,
+            watch::channel(SkipRules::default()).1,
+            watch::channel(ManualReviews::runner(true)).1,
+            "me".into(),
+        ));
+        tx.send(update(1, "h1", vec![])).unwrap();
+        tokio::task::yield_now().await;
+        let run = runs.try_recv().unwrap();
+        assert_eq!(run.request.head_sha, "h1");
+        assert_eq!(
+            run.request.trigger,
+            ReviewTrigger::Push {
+                from_sha: "h0".into()
+            }
+        );
+        drop(tx);
+        task.await.unwrap().unwrap();
+    }
+
+    /// A PR added by URL whose author a team not fetched yet may let
+    /// through is queued, held, as a request is: no later refresh asks
+    /// for a review of a PR that never had one.
+    #[tokio::test(start_paused = true)]
+    async fn an_added_pr_is_queued_while_a_team_is_unknown() {
+        let Added {
+            tx,
+            mut runs,
+            store,
+            task,
+        } = added_by_url(list_only_manual(&["org/backend"]), false, false);
+        tx.send(Update {
+            added: true,
+            ..update(1, "h1", vec![])
+        })
+        .unwrap();
+        tokio::task::yield_now().await;
+        let run = runs.try_recv().unwrap();
+        let manual = list_only_manual(&["org/backend"]);
+        assert!(crate::serve::held_why(&manual, &store.lock().unwrap(), &run).is_some());
+        drop(tx);
+        task.await.unwrap().unwrap();
+    }
+
+    async fn dropped_and_listed(manual: ManualReviews) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(SkipRules::default());
+        let store = store();
+        {
+            let mut store = store.lock().unwrap();
+            let request = store.review_request(&key(1)).unwrap().unwrap();
+            store.queue_review(&request).unwrap().unwrap();
+            store.supersede_queued_reviews(|_, _| true).unwrap();
+        }
+        let task = tokio::spawn(schedule(
+            rx,
+            store,
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(manual).1,
+            "me".into(),
+        ));
+        tx.send(update(1, "h1", vec![])).unwrap();
+        tokio::task::yield_now().await;
+        assert!(runs.try_recv().is_err());
+        drop(tx);
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test(start_paused = true)]

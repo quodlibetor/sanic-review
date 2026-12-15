@@ -223,13 +223,17 @@ impl OwedReview {
     }
 
     /// Whether its latest run is a revision of the review of its current
-    /// head that failed, crashed or was cancelled.
+    /// head that failed, crashed, was cancelled, or was dropped
+    /// (`superseded`, as archiving does to a queued one) before it ran.
     #[must_use]
     pub fn revision_failed(&self) -> bool {
         self.latest_run.as_ref().is_some_and(|run| {
             run.kind == RunKind::Regenerate
                 && run.head_sha == self.head_sha
-                && matches!(run.status.as_str(), "failed" | "crashed" | "cancelled")
+                && matches!(
+                    run.status.as_str(),
+                    "failed" | "crashed" | "cancelled" | "superseded"
+                )
         })
     }
 
@@ -253,6 +257,16 @@ impl OwedReview {
             listed: self.listed(manual),
         })
     }
+}
+
+/// Why a review you owe has no review on its way; see
+/// [`Store::unqueued_review`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unqueued {
+    /// Nothing has ever run or been queued for it.
+    Never,
+    /// Its latest run was queued and dropped (`superseded`) before it ran.
+    Dropped,
 }
 
 /// What an owed review's current head has had run.
@@ -434,6 +448,41 @@ impl Store {
     /// you act on is one you're looking at.
     pub fn owed_review(&self, key: &PrKey, me: &str) -> Result<Option<OwedReview>> {
         Ok(self.owed(me, Scope::One(key))?.pop())
+    }
+
+    /// Whether `key` is a review you owe, not archived, that has no review
+    /// on its way: no run of it is queued or running, and its latest review
+    /// or regeneration either doesn't exist or is `superseded`, so it was
+    /// dropped before it ran. A dropped `reply` run doesn't count: under it
+    /// may be a review that failed, which only Review now starts again.
+    /// `None` otherwise.
+    pub fn unqueued_review(&self, key: &PrKey, me: &str) -> Result<Option<Unqueued>> {
+        let (filter, params) = Scope::One(key).filter(&owed_terms(), "!=");
+        let latest: Option<Option<String>> = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT (SELECT r.status FROM runs r
+                             WHERE r.repo = p.repo AND r.number = p.number
+                                   AND r.kind IN ('{review}', '{regenerate}')
+                             ORDER BY r.queued_at DESC, r.id DESC LIMIT 1)
+                     FROM prs p
+                     WHERE {filter} AND NOT p.archived
+                           AND NOT EXISTS (SELECT 1 FROM runs q
+                                           WHERE q.repo = p.repo AND q.number = p.number
+                                             AND q.status IN ('queued', 'running'))",
+                    review = RunKind::Review.as_str(),
+                    regenerate = RunKind::Regenerate.as_str(),
+                ),
+                params_from_iter(std::iter::once(Value::Text(me.to_owned())).chain(params)),
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(match latest {
+            Some(None) => Some(Unqueued::Never),
+            Some(Some(status)) if status == "superseded" => Some(Unqueued::Dropped),
+            _ => None,
+        })
     }
 
     /// Whether `me`'s approval of `key` stands, as the stored reviews say;

@@ -392,6 +392,21 @@ header.top a:hover {
   opacity: 1;
 }
 
+/* Add, beside Add and review now while manual reviews hold reviews,
+   styled as Paste a batch is. */
+.topbar #review-any .btn:not(.primary) {
+  height: 36px;
+  box-sizing: border-box;
+  align-items: center;
+  background: var(--top-field);
+  border-color: var(--top-field-line);
+  color: var(--top-fg);
+}
+
+.topbar #review-any .btn:not(.primary):hover {
+  background: var(--top-field-line);
+}
+
 /* The accent here is the bar's light one; white on it is too faint. */
 .topbar #review-any .btn.primary {
   height: 36px;

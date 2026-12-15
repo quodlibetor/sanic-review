@@ -161,6 +161,22 @@ impl ManualReviews {
     /// store's to say.
     #[must_use]
     pub fn lists(&self, profile: &str, author: &str) -> bool {
+        self.listing(profile, author, true)
+    }
+
+    /// Whether a review of a PR by `author`, matched to `profile`, may
+    /// queue nothing: [`ManualReviews::lists`], or would be once a team
+    /// it names that isn't fetched yet turns out not to let `author`
+    /// through. For what shouldn't queue a review only to see it dropped
+    /// when the team's members arrive.
+    #[must_use]
+    pub fn may_list(&self, profile: &str, author: &str) -> bool {
+        self.listing(profile, author, false)
+    }
+
+    /// [`ManualReviews::lists`], with `known` asking that every team it
+    /// names has members.
+    fn listing(&self, profile: &str, author: &str, known: bool) -> bool {
         if !self.holds_profile(profile) || self.other_authors_of(profile) != OtherAuthors::List {
             return false;
         }
@@ -171,7 +187,7 @@ impl ManualReviews {
             .find(|(name, _)| name == profile)
             .map(|(_, auto)| auto);
         let lists = || std::iter::once(&self.auto).chain(own);
-        lists().all(|auto| auto.teams_known(&self.members))
+        (!known || lists().all(|auto| auto.teams_known(&self.members)))
             && !lists().any(|auto| auto.lets_through(&author, &self.members))
     }
 
@@ -373,6 +389,9 @@ mod tests {
         // The team isn't fetched: whether bob's on it is unknown.
         assert!(!m.lists("p", "bob"));
         assert!(!m.lists("p", "alice"));
+        // He may be listed, though; alice, named, never is.
+        assert!(m.may_list("p", "bob"));
+        assert!(!m.may_list("p", "alice"));
         let members = |logins: &[&str]| {
             Arc::new(HashMap::from([(
                 team.clone(),

@@ -10161,7 +10161,8 @@ async fn review_by_url_fetches_an_untracked_pr_and_shows_the_confirm_card() {
     // It's on the lists now, though quiet since before the window.
     let index = f.get("/").await.body;
     assert!(index.contains("/pr/org/repo/30"), "{index}");
-    // Nothing was started or queued by asking.
+    // The dashboard starts and queues nothing itself: what serve queues for
+    // an added PR is its scheduler's to decide.
     assert!(f.serve.started.lock().unwrap().is_empty());
     assert!(f.store().queued_reviews().unwrap().is_empty());
 }
@@ -10189,6 +10190,73 @@ async fn review_by_url_holds_a_pr_whose_commits_touch_claude() {
     );
     assert!(!confirm_tag(&card).contains("data-direct"), "{card}");
     assert!(f.serve.started.lock().unwrap().is_empty());
+}
+
+/// A PR the lists still poll, whose request was withdrawn after its queued
+/// review was held, isn't a review you owe: adding it by URL pins it, so
+/// it is again, and its card offers to start a review rather than saying
+/// there's nothing to start.
+#[tokio::test]
+async fn review_by_url_pins_a_polled_pr_you_no_longer_owe() {
+    let f = fixture(false).await;
+    let requested = snapshot(30, "dave", "Withdrawn");
+    let withdrawn = PrSnapshot {
+        review_requested: false,
+        ..requested.clone()
+    };
+    {
+        let mut store = f.store();
+        store
+            .record_whole(&requested, "me", "default", &[])
+            .unwrap();
+        let request = store.review_request(&key(30)).unwrap().unwrap();
+        store.queue_review(&request).unwrap().unwrap();
+        store
+            .record_whole(&withdrawn, "me", "default", &[])
+            .unwrap();
+        assert_eq!(store.supersede_stale_reviews("me", None).unwrap().len(), 1);
+        assert!(store.owed_review(&key(30), "me").unwrap().is_none());
+    }
+    f.fetchable(withdrawn, Some(vec![]));
+    let reply = f.review_any("org/repo#30").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(f.tracked(), [key(30)]);
+    let card = f.get(location(&reply)).await.body;
+    assert!(card.contains("<h1>Review this PR now?</h1>"), "{card}");
+    assert!(
+        card.contains("No review of it is queued or on its way."),
+        "{card}"
+    );
+    assert!(!card.contains("replaced"), "{card}");
+    // Owed and polled now, it goes straight to its card.
+    assert_eq!(
+        location(&f.review_any("org/repo#30").await),
+        "/pr/org/repo/30/review-now"
+    );
+    assert_eq!(f.tracked(), [key(30)]);
+
+    // With every pin taken, a polled PR you don't owe still opens its card.
+    let other = PrSnapshot {
+        review_requested: false,
+        ..snapshot(31, "dave", "Not requested")
+    };
+    f.store()
+        .record_whole(&other, "me", "default", &[])
+        .unwrap();
+    *f.serve.track_answer.lock().unwrap() = Some(Tracked::Full);
+    let reply = f.review_any("org/repo#31").await;
+    assert_eq!(location(&reply), "/pr/org/repo/31/review-now");
+    assert_eq!(f.tracked(), [key(30), key(31)]);
+    // So it does under a rate limit, as before the pin was asked for.
+    *f.serve.track_answer.lock().unwrap() = Some(Tracked::RateLimited(Duration::from_secs(5)));
+    let reply = f.review_any("org/repo#31").await;
+    assert_eq!(location(&reply), "/pr/org/repo/31/review-now");
+    assert_eq!(f.tracked(), [key(30), key(31), key(31)]);
+    // An archived one can't be pinned, so it isn't fetched at all.
+    f.store().set_archived(&key(31), true, "me").unwrap();
+    let reply = f.review_any("org/repo#31").await;
+    assert_eq!(location(&reply), "/pr/org/repo/31/review-now");
+    assert_eq!(f.tracked(), [key(30), key(31), key(31)]);
 }
 
 #[tokio::test]
@@ -11780,6 +11848,113 @@ async fn top_bar_review_any_form_is_on_every_page_that_has_the_bar() {
         assert!(page.body.find("review-any").unwrap() < counts, "{uri}");
         assert!(!page.body[counts..].contains(r#"id="review-any""#), "{uri}");
     }
+}
+
+/// While manual reviews hold reviews, the runner's or only a profile's,
+/// the box has Add, first, so Enter presses it, and Add and review now;
+/// otherwise just Review now.
+#[tokio::test]
+async fn top_bar_review_any_form_offers_add_and_review_now_while_reviews_are_held() {
+    let add = r#"<button class="btn" type="submit" title="Adds the PR; your review rules decide whether a review starts">Add</button>"#;
+    let start = r#"<button class="btn primary" type="submit" name="start" value="true">Add and review now</button>"#;
+    let f = fixture(true).await;
+    let form = review_any_form(&f.get("/").await.body).to_owned();
+    let (at_add, at_start) = (form.find(add), form.find(start));
+    assert!(at_add.is_some() && at_start.is_some(), "{form}");
+    assert!(at_add < at_start, "Add comes first: {form}");
+    assert!(!form.contains(">Review now<"), "{form}");
+
+    let profile = ManualReviews {
+        runner: false,
+        overrides: vec![("default".into(), true)],
+        ..ManualReviews::default()
+    };
+    f.serve
+        .manual
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .send_replace(profile);
+    let form = review_any_form(&f.get("/").await.body).to_owned();
+    assert!(form.contains(add) && form.contains(start), "{form}");
+
+    let f = fixture(false).await;
+    let form = review_any_form(&f.get("/").await.body).to_owned();
+    assert!(!form.contains(r#"name="start""#), "{form}");
+    assert!(!form.contains(">Add<"), "{form}");
+}
+
+/// Add and review now adds the PR and starts its review by hand, landing
+/// on its page; plain Add only lands on its card, starting nothing.
+#[tokio::test]
+async fn add_and_review_now_starts_the_review_and_add_does_not() {
+    let f = fixture(true).await;
+    f.fetchable(untracked(30), Some(vec![]));
+    f.fetchable(untracked(31), Some(vec![]));
+    let reply = f
+        .post("/review-any", &[("pr", "org/repo#30"), ("start", "true")])
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(location(&reply), "/pr/org/repo/30");
+    assert_eq!(*f.serve.started.lock().unwrap(), [key(30)]);
+
+    let reply = f.review_any("org/repo#31").await;
+    assert_eq!(location(&reply), "/pr/org/repo/31/review-now");
+    assert_eq!(*f.serve.started.lock().unwrap(), [key(30)]);
+    assert_eq!(f.tracked(), [key(30), key(31)]);
+}
+
+/// Add and review now never starts a review past the `.claude` hold: a
+/// head that reaches `.claude`, or one not checked yet, lands on the card,
+/// which shows the warning or the wait, with nothing started.
+#[tokio::test]
+async fn add_and_review_now_stops_at_the_claude_hold() {
+    let f = fixture(true).await;
+    f.fetchable(
+        untracked(30),
+        Some(vec![Finding::Path(".claude/skills/x/SKILL.md".into())]),
+    );
+    f.fetchable(untracked(31), None);
+    for number in [30, 31] {
+        let pr = format!("org/repo#{number}");
+        let reply = f
+            .post("/review-any", &[("pr", pr.as_str()), ("start", "true")])
+            .await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+        assert_eq!(
+            location(&reply),
+            format!("/pr/org/repo/{number}/review-now")
+        );
+    }
+    let card = f.get("/pr/org/repo/30/review-now").await.body;
+    assert!(card.contains(r#"class="claudehold""#), "{card}");
+    assert!(f.serve.started.lock().unwrap().is_empty());
+
+    // Nor for a PR already owed by a request, with no pin and nothing
+    // queued, whose head failed its check or was never checked.
+    for (number, check) in [(32, Some("git fetch failed")), (33, None)] {
+        {
+            let mut store = f.store();
+            store
+                .record_whole(&snapshot(number, "dave", "Requested"), "me", "default", &[])
+                .unwrap();
+            if let Some(why) = check {
+                store
+                    .record_check(&key(number), "base", &format!("head{number}"), Err(why))
+                    .unwrap();
+            }
+        }
+        let pr = format!("org/repo#{number}");
+        let reply = f
+            .post("/review-any", &[("pr", pr.as_str()), ("start", "true")])
+            .await;
+        assert_eq!(
+            location(&reply),
+            format!("/pr/org/repo/{number}/review-now")
+        );
+    }
+    assert!(f.serve.started.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

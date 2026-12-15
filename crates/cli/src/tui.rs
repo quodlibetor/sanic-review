@@ -1959,6 +1959,13 @@ fn start_words(why: &Why, author: &str) -> (String, Vec<String>) {
             " Review".into(),
             vec![" now, at its current head? This spends tokens.".into()],
         ),
+        Why::Dropped => (
+            " Review".into(),
+            vec![
+                " now, at its current head? No review of it is queued.".into(),
+                " This spends tokens.".into(),
+            ],
+        ),
         Why::NotQueued => (
             " Nothing is queued for".into(),
             vec![
@@ -3194,6 +3201,33 @@ mod tests {
         app.set_overview(overview);
         let screen = draw(&mut app, 80, 24).backend().to_string();
         assert!(!screen.contains("not queued"), "{screen}");
+    }
+
+    /// A PR you owe whose queued review was dropped before it ran has a
+    /// review to start on `r`, not nothing.
+    #[test]
+    fn r_on_a_dropped_review_offers_to_start_one() {
+        let mut app = App::new();
+        app.set_overview(Overview {
+            owed: vec![OwedReview {
+                latest_run: Some(latest("superseded", None)),
+                ..owed("org/web", 91, "Dropped", "erin")
+            }],
+            ..Overview::default()
+        });
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(
+            app.overlay,
+            Some(Overlay::ConfirmRerun {
+                key: pr("org/web", 91),
+                now: ReviewNow::Start(Why::Dropped),
+            })
+        );
+        let screen = draw(&mut app, 80, 24).backend().to_string();
+        assert!(screen.contains("No review of it is queued."), "{screen}");
+        assert!(screen.contains("This spends tokens."), "{screen}");
+        assert!(!screen.contains("Nothing to start"), "{screen}");
     }
 
     #[test]
