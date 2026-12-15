@@ -4,6 +4,7 @@
 //! replying in, submitting and deleting a review, and reacting), which only
 //! `sanic-web` may call.
 
+mod budget;
 mod client;
 mod graphql;
 mod notifications;
@@ -12,8 +13,9 @@ mod review;
 mod schema_check;
 mod token;
 
+pub use budget::{Budget, Quota};
 pub use client::{ApiError, Client, Halt};
-pub use graphql::{MAX_BRIEFS, MAX_PRS, PrAsk, PrFetch, Searched};
+pub use graphql::{CommentBodies, MAX_BODIES, MAX_BRIEFS, MAX_PRS, PrAsk, PrFetch, Searched};
 pub use notifications::{Notification, NotificationPoll};
 pub use review::{
     CreatedReview, NewComment, NewReaction, NewReply, NewReview, PENDING_REVIEW, PostError,

@@ -3,7 +3,7 @@
 //! than every poll. The schema is vendored in `schema/`; its README says
 //! how to refresh it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use apollo_compiler::{ExecutableDocument, Schema, validation::Valid};
 
@@ -60,13 +60,12 @@ fn the_pr_batches_match_githubs_schema() {
 /// is listed in `QUERIES`; no document is written inline at a call site.
 #[test]
 fn every_query_is_listed() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in std::fs::read_dir(&src).unwrap() {
-        let path = entry.unwrap().path();
+    for path in sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src")) {
         let text = std::fs::read_to_string(&path).unwrap();
         for line in text.lines() {
             let line = line.trim();
             let line = line.strip_prefix("pub(crate) ").unwrap_or(line);
+            let line = line.strip_prefix("pub(super) ").unwrap_or(line);
             let line = line.strip_prefix("pub ").unwrap_or(line);
             if let Some(rest) = line.strip_prefix("const ")
                 && let Some((name, _)) = rest.split_once(':')
@@ -96,4 +95,18 @@ fn every_query_is_listed() {
             }
         }
     }
+}
+
+/// Every file under `dir`, its subdirectories' included.
+fn sources(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(sources(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
 }

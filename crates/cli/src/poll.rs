@@ -17,7 +17,9 @@ use sanic_core::{
     pr::{ClosedAs, PrKey, PrSnapshot},
     trigger::{Trigger, detect},
 };
-use sanic_github::{ApiError, Client, Halt, MAX_BRIEFS, MAX_PRS, NotificationPoll, PrAsk, PrFetch};
+use sanic_github::{
+    ApiError, Client, CommentBodies, Halt, MAX_BRIEFS, MAX_PRS, NotificationPoll, PrAsk, PrFetch,
+};
 use sanic_store::{List, Pinned, Store};
 
 const LAST_MODIFIED_KEY: &str = "notifications.last_modified";
@@ -101,6 +103,14 @@ pub trait GithubApi {
     ) -> impl Future<Output = Result<Vec<PrFetch>, ApiError>>;
     /// The paths `key` changes.
     fn pr_files(&self, key: &PrKey) -> impl Future<Output = Result<Vec<String>, ApiError>>;
+    /// The bodies of comments `ids` and the hunks of the threads of
+    /// comments `starts` (at most [`sanic_github::MAX_BODIES`] of each),
+    /// from any PRs, in one request, each id answered by itself.
+    fn comment_bodies(
+        &self,
+        ids: &[String],
+        starts: &[String],
+    ) -> impl Future<Output = Result<CommentBodies, ApiError>>;
 }
 
 impl GithubApi for Client {
@@ -148,6 +158,14 @@ impl GithubApi for Client {
 
     fn pr_files(&self, key: &PrKey) -> impl Future<Output = Result<Vec<String>, ApiError>> {
         Client::pr_files(self, key)
+    }
+
+    fn comment_bodies(
+        &self,
+        ids: &[String],
+        starts: &[String],
+    ) -> impl Future<Output = Result<CommentBodies, ApiError>> {
+        Client::comment_bodies(self, ids, starts)
     }
 }
 
@@ -865,7 +883,7 @@ impl<G: GithubApi> Poller<G> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use sanic_core::pr::BodyState;
+    use sanic_core::pr::{BodyFetch, BodyState, HunkFetch};
     use std::{
         cell::{Cell, RefCell},
         collections::HashMap,
@@ -895,6 +913,9 @@ pub(crate) mod tests {
         Files(PrKey),
         /// One request for these PRs' full snapshots.
         Prs(Vec<PrKey>),
+        /// One request for these comments' bodies (`.0`) and the hunks of
+        /// these comments' threads (`.1`).
+        Bodies(Vec<String>, Vec<String>),
         Search,
         Count,
     }
@@ -948,6 +969,14 @@ pub(crate) mod tests {
         /// A request's answer leaves its last PR out, against the
         /// contract.
         pub(crate) answers_short: Cell<bool>,
+        /// Comment ids GitHub answers with an error of their own, which
+        /// fails them alone, by body or hunk.
+        pub(crate) body_errors: RefCell<HashMap<String, String>>,
+        /// A bodies request carrying more than one id fails whole,
+        /// answering none, as an error naming no id does.
+        pub(crate) bodies_fail_whole: Cell<bool>,
+        /// `comment_bodies` is rate limited for this long.
+        pub(crate) bodies_rate_limit: Cell<Option<Duration>>,
     }
 
     impl<G> Poller<G> {
@@ -1072,6 +1101,71 @@ pub(crate) mod tests {
                 .get(key)
                 .and_then(|s| s.files.clone())
                 .unwrap_or_default())
+        }
+
+        /// Each id's body, or its thread's hunk, from the comments of
+        /// `prs`; an id in none of them is not found, and one of a
+        /// thread without a hunk isn't a review comment.
+        async fn comment_bodies(
+            &self,
+            ids: &[String],
+            starts: &[String],
+        ) -> Result<CommentBodies, ApiError> {
+            if let Some(retry_after) = self.bodies_rate_limit.get() {
+                return Err(ApiError::RateLimited { retry_after });
+            }
+            self.requests
+                .borrow_mut()
+                .push(Req::Bodies(ids.to_vec(), starts.to_vec()));
+            if self.bodies_fail_whole.get() && ids.len() + starts.len() > 1 {
+                return Ok(CommentBodies {
+                    bodies: Vec::new(),
+                    hunks: Vec::new(),
+                    failed_whole: Some("something went wrong".into()),
+                });
+            }
+            let prs = self.prs.borrow();
+            let threads = || prs.values().flat_map(|pr| &pr.threads);
+            let errors = self.body_errors.borrow();
+            let failed = |id: &String| errors.get(id).cloned();
+            let bodies = ids
+                .iter()
+                .map(|id| {
+                    let fetch = if let Some(message) = failed(id) {
+                        BodyFetch::Failed(message)
+                    } else {
+                        threads()
+                            .flat_map(|t| &t.comments)
+                            .find(|c| &c.id == id)
+                            .map_or(BodyFetch::NotFound, |c| BodyFetch::Body {
+                                body: c.body.clone(),
+                                edited_at: c.edited_at.clone(),
+                            })
+                    };
+                    (id.clone(), fetch)
+                })
+                .collect();
+            let hunks = starts
+                .iter()
+                .map(|id| {
+                    let fetch = if let Some(message) = failed(id) {
+                        HunkFetch::Failed(message)
+                    } else {
+                        threads()
+                            .find(|t| t.comments.iter().any(|c| &c.id == id))
+                            .map_or(HunkFetch::NotFound, |t| match &t.diff_hunk {
+                                Some(hunk) => HunkFetch::Hunk(hunk.clone()),
+                                None => HunkFetch::Failed("not a review comment".into()),
+                            })
+                    };
+                    (id.clone(), fetch)
+                })
+                .collect();
+            Ok(CommentBodies {
+                bodies,
+                hunks,
+                failed_whole: None,
+            })
         }
     }
 
@@ -2265,5 +2359,84 @@ pub(crate) mod tests {
         }
         // Nothing was recorded from a misaligned answer.
         assert!(poller.store().known(&keys[0]).unwrap().is_none());
+    }
+
+    /// The fake answers bodies and hunks from its PRs, and its knobs fail
+    /// an id alone, a request whole, or rate limit it.
+    #[tokio::test]
+    async fn the_fake_answers_comment_bodies_by_id() {
+        let github = FakeGithub::default();
+        let key = key("org/repo", 1);
+        let mut pr = snapshot(&key, "alice", &[]);
+        pr.threads[0].comments.push(comment("c1", "bob"));
+        pr.threads.push(Thread {
+            id: "t1".into(),
+            path: Some("src/lib.rs".into()),
+            diff_hunk: Some("@@ h".into()),
+            comments: vec![comment("c2", "bob")],
+            ..pr.threads[0].clone()
+        });
+        github.prs.borrow_mut().insert(key, pr);
+        github
+            .body_errors
+            .borrow_mut()
+            .insert("c2".into(), "FORBIDDEN".into());
+        let ids = |list: &[&str]| -> Vec<String> { list.iter().map(|&id| id.into()).collect() };
+        let answer = github
+            .comment_bodies(&ids(&["c1", "c2", "gone"]), &ids(&["c1"]))
+            .await
+            .unwrap();
+        let body = BodyFetch::Body {
+            body: "b".into(),
+            edited_at: None,
+        };
+        assert_eq!(
+            answer.bodies,
+            [
+                ("c1".into(), body),
+                ("c2".into(), BodyFetch::Failed("FORBIDDEN".into())),
+                ("gone".into(), BodyFetch::NotFound),
+            ]
+        );
+        assert_eq!(
+            answer.hunks,
+            [(
+                "c1".into(),
+                HunkFetch::Failed("not a review comment".into())
+            )]
+        );
+        github.body_errors.borrow_mut().clear();
+        assert_eq!(
+            github
+                .comment_bodies(&[], &ids(&["c2"]))
+                .await
+                .unwrap()
+                .hunks,
+            [("c2".into(), HunkFetch::Hunk("@@ h".into()))]
+        );
+
+        github.bodies_fail_whole.set(true);
+        let whole = github
+            .comment_bodies(&ids(&["c1", "c2"]), &[])
+            .await
+            .unwrap();
+        assert!(whole.bodies.is_empty() && whole.failed_whole.is_some());
+        let alone = github.comment_bodies(&ids(&["c1"]), &[]).await.unwrap();
+        assert_eq!(alone.failed_whole, None);
+
+        github.bodies_rate_limit.set(Some(Duration::from_secs(30)));
+        assert!(matches!(
+            github.comment_bodies(&ids(&["c1"]), &[]).await,
+            Err(ApiError::RateLimited { .. })
+        ));
+        assert_eq!(
+            github
+                .requests
+                .borrow()
+                .iter()
+                .filter(|r| matches!(r, Req::Bodies(..)))
+                .count(),
+            4
+        );
     }
 }

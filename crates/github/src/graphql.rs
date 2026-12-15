@@ -23,6 +23,10 @@ use crate::{
     review,
 };
 
+mod bodies;
+
+pub use bodies::{CommentBodies, MAX_BODIES};
+
 /// What a full PR snapshot asks for. Connections fetch the newest items
 /// (`last:`), since new comments are what triggers care about.
 macro_rules! pr_fragment {
@@ -220,6 +224,7 @@ pub(crate) const QUERIES: &[(&str, &str)] = &[
     ("PR_QUERY", PR_QUERY),
     ("PR_BRIEF_QUERY", PR_BRIEF_QUERY),
     ("REACTIONS_QUERY", REACTIONS_QUERY),
+    ("COMMENT_BODIES_QUERY", bodies::COMMENT_BODIES_QUERY),
     ("SEARCH_QUERY", SEARCH_QUERY),
     ("VIEWER_QUERY", VIEWER_QUERY),
     ("REPLY_MUTATION", review::REPLY_MUTATION),

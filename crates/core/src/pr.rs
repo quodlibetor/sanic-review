@@ -465,6 +465,33 @@ pub struct Comment {
     pub body_state: BodyState,
 }
 
+/// What GitHub answered for one comment's body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyFetch {
+    /// Its body, as of its `lastEditedAt` (`None` if never edited).
+    Body {
+        body: String,
+        edited_at: Option<String>,
+    },
+    /// No such comment: deleted, or in a repo the token can't see.
+    NotFound,
+    /// Any other error, with GitHub's message.
+    Failed(String),
+}
+
+/// What GitHub answered for a review thread's hunk, asked of one of its
+/// comments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HunkFetch {
+    /// Its `diffHunk`.
+    Hunk(String),
+    /// No such comment.
+    NotFound,
+    /// Any other error, with GitHub's message; also a comment that isn't
+    /// a review comment, which has no hunk.
+    Failed(String),
+}
+
 /// How a stored comment's body stands against its latest version, its
 /// last edit or else its creation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

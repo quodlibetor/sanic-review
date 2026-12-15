@@ -1534,7 +1534,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, its lines in the commit it was left on, its diff hunk, when a fetch of the hunk alone was last answered (`hunk_at`) and how many such fetches have failed since and when the next may go (`hunk_tries`, `hunk_retry_at`), and when it was found deleted on GitHub (`deleted_at`; see Deleted comments) |
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
-| `body_attempts` | each answered attempt to fetch a comment's body alone since it was last current: the version asked for and GitHub's error if it failed, in order of arrival |
+| `body_attempts` | each answered attempt to fetch a comment's body alone since it was last current: the version asked for, GitHub's error if it failed, and whether it was a not found that settles the version (`not_found`), in order of arrival |
 | `events` | raw normalized events from both poll loops |
 | `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON |
 | `drafts` | run, kind (comment/reply/summary), anchor, original body, edited body, status (`pending/accepted/rejected/stale/posted/dismissed`), unanchored flag, the agent's private note, why the agent dropped it when asked to revise it, why a push review dismissed it as obsolete, for a comment posted in an existing thread, the thread and whether it's a reply or a 👍 (and on which comment), and for one posted inline, the comment GitHub made of it |
@@ -1558,7 +1558,12 @@ stored body and hunk, and the bodies and hunks a fetch of them alone
 answered, stored only forward; it can say which bodies and hunks such a
 fetch wants, and whether a wait for some has settled, counting only
 attempts after the last one stored when the wait began. A failed hunk
-fetch backs off on the thread alone, never counting against a body. A
+fetch backs off on the thread alone, never counting against a body.
+Such a fetch answered not found marks the comment deleted only when
+another of the PR's comments was answered in the same fetch, since
+GitHub also answers not found for a repo the token can no longer see;
+otherwise a body not found settles the version asked for and a hunk not
+found settles the thread's hunk, marking nothing. A
 time SQLite can't read leaves a body current, so nothing waits on it.
 Comments stored before edit times were kept have none, so a PR stored
 then has `edits_known` cleared until its next full snapshot, and until

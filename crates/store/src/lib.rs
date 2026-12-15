@@ -76,6 +76,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0044_pr_last_push.sql"),
     include_str!("migrations/0045_deleted_comments.sql"),
     include_str!("migrations/0046_comment_bodies.sql"),
+    include_str!("migrations/0047_body_not_found.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -83,10 +84,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
-pub use bodies::{
-    BodyAnswer, BodyFetch, HunkAnswer, HunkFetch, MAX_BODY_TRIES, RetryAfter, WantedBody,
-    WantedHunk,
-};
+pub use bodies::{BodyAnswer, HunkAnswer, MAX_BODY_TRIES, RetryAfter, WantedBody, WantedHunk};
 pub use dashboard::{
     DraftRow, DraftStatus, EndCursor, Ended, EndedRun, OnGithub, PendingReview, PostedDraft,
     PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,

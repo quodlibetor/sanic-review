@@ -9,7 +9,7 @@ use reqwest::{
     header::{self, HeaderMap},
 };
 
-use crate::token::Token;
+use crate::{budget::Budget, token::Token};
 
 const USER_AGENT: &str = concat!("sanic-review/", env!("CARGO_PKG_VERSION"));
 /// Used when GitHub rate-limits without saying for how long.
@@ -92,6 +92,9 @@ pub struct Client {
     http: reqwest::Client,
     api_url: String,
     token: Token,
+    /// What GitHub reports is left of the token's rate limits, shared by
+    /// every clone.
+    budget: Budget,
 }
 
 impl Client {
@@ -104,7 +107,15 @@ impl Client {
             http,
             api_url: api_url.trim_end_matches('/').to_owned(),
             token,
+            budget: Budget::default(),
         })
+    }
+
+    /// What GitHub's answers to this client and its clones last reported
+    /// of the token's rate limits.
+    #[must_use]
+    pub fn budget(&self) -> &Budget {
+        &self.budget
     }
 
     pub(crate) fn url(&self, path: &str) -> String {
@@ -173,6 +184,7 @@ impl Client {
             .await
             .wrap_err_with(|| format!("requesting {what}"))
             .map_err(|err| unanswered(err.into()))?;
+        self.budget.record(resp.headers());
         let status = resp.status();
         if status.is_success() || status == StatusCode::NOT_MODIFIED {
             return Ok(Some(resp));

@@ -9,7 +9,7 @@ use std::time::Duration;
 use color_eyre::eyre::Result;
 use rusqlite::{OptionalExtension, Transaction, params};
 use sanic_core::{
-    pr::{BodyState, PrKey, PrSnapshot},
+    pr::{BodyFetch, BodyState, HunkFetch, PrKey, PrSnapshot},
     trigger::Trigger,
 };
 
@@ -52,36 +52,12 @@ pub(crate) fn body_state(code: i64) -> BodyState {
     }
 }
 
-/// What GitHub answered for one comment's body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BodyFetch {
-    /// Its body, as of its `lastEditedAt` (`None` if never edited).
-    Body {
-        body: String,
-        edited_at: Option<String>,
-    },
-    /// No such comment: it was deleted.
-    NotFound,
-    /// Any other error, with GitHub's message.
-    Failed(String),
-}
-
 /// The answer for comment `id`, asked for at version `want`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyAnswer {
     pub id: String,
     pub want: String,
     pub fetch: BodyFetch,
-}
-
-/// What GitHub answered for a review thread's hunk, asked of one of its
-/// comments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HunkFetch {
-    /// Its `diffHunk`, which may be null.
-    Hunk(Option<String>),
-    NotFound,
-    Failed(String),
 }
 
 /// The answer for the hunk of the thread of comment `id`, which
@@ -191,10 +167,17 @@ impl Store {
     /// inserting one or touching what a summary writes. Each body answer
     /// but not found is an attempt at its `want`; a body is stored only
     /// if it's no older than the one held, as the version GitHub sent, so
-    /// one older than `want` is held as [`BodyState::Old`]. Not found
-    /// marks the comment deleted. A hunk answer, null or not found
-    /// included, is the thread's answered hunk fetch; a failed one counts
-    /// toward the thread's own hunk backoff, never toward a body's.
+    /// one older than `want` is held as [`BodyState::Old`]. A hunk
+    /// answer, not found included, is the thread's answered hunk fetch; a
+    /// failed one counts toward the thread's own hunk backoff, never
+    /// toward a body's.
+    ///
+    /// Not found marks the comment deleted only when another id of the
+    /// same PR, body or hunk, was answered in the same call: GitHub also
+    /// answers not found for a repo the token can no longer see, and an
+    /// answer from the PR shows it still can. Otherwise a body not found
+    /// settles the version asked for, without marking anything, and
+    /// deletion is left to a snapshot.
     pub fn record_bodies(
         &mut self,
         bodies: &[BodyAnswer],
@@ -202,16 +185,28 @@ impl Store {
         retry: RetryAfter,
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
+        let answered: Vec<&str> = bodies
+            .iter()
+            .filter(|a| matches!(a.fetch, BodyFetch::Body { .. }))
+            .map(|a| a.id.as_str())
+            .chain(
+                hunks
+                    .iter()
+                    .filter(|a| matches!(a.fetch, HunkFetch::Hunk(_)))
+                    .map(|a| a.id.as_str()),
+            )
+            .collect();
         for answer in bodies {
-            let error = match &answer.fetch {
-                BodyFetch::NotFound => {
+            let outcome = match &answer.fetch {
+                BodyFetch::NotFound if seen(&tx, &answer.id, &answered)? => {
                     mark_deleted(&tx, &answer.id)?;
                     continue;
                 }
-                BodyFetch::Failed(error) => Some(error.as_str()),
-                BodyFetch::Body { .. } => None,
+                BodyFetch::NotFound => Outcome::NotFound,
+                BodyFetch::Failed(error) => Outcome::Failed(error),
+                BodyFetch::Body { .. } => Outcome::Body,
             };
-            if !attempt(&tx, &answer.id, &answer.want, error, retry)? {
+            if !attempt(&tx, &answer.id, &answer.want, outcome, retry)? {
                 continue;
             }
             if let BodyFetch::Body { body, edited_at } = &answer.fetch {
@@ -233,9 +228,11 @@ impl Store {
         }
         for answer in hunks {
             let hunk = match &answer.fetch {
-                HunkFetch::Hunk(hunk) => hunk.as_deref(),
+                HunkFetch::Hunk(hunk) => Some(hunk.as_str()),
                 HunkFetch::NotFound => {
-                    mark_deleted(&tx, &answer.id)?;
+                    if seen(&tx, &answer.id, &answered)? {
+                        mark_deleted(&tx, &answer.id)?;
+                    }
                     None
                 }
                 HunkFetch::Failed(_) => {
@@ -363,15 +360,16 @@ impl Store {
 
     /// Whether each of `ids` is settled for something that began waiting
     /// at `cursor`, from [`Store::attempt_cursor`]: deleted, current,
-    /// answered with a body since (an older version included), or failed
-    /// [`MAX_BODY_TRIES`] times since. An id the store doesn't have is
-    /// settled, since nothing can fetch it. Attempts before `cursor`, the
-    /// background's included, don't count.
+    /// answered with a body (an older version included) or not found
+    /// since, or failed [`MAX_BODY_TRIES`] times since. An id the store
+    /// doesn't have is settled, since nothing can fetch it. Attempts
+    /// before `cursor`, the background's included, don't count.
     pub fn detail_settled(&self, ids: &[String], cursor: i64) -> Result<bool> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT c.deleted_at IS NOT NULL OR {CURRENT}
                  OR EXISTS (SELECT 1 FROM body_attempts a
-                            WHERE a.comment_id = c.id AND a.error IS NULL AND a.id > ?2)
+                            WHERE a.comment_id = c.id AND a.id > ?2
+                              AND (a.error IS NULL OR a.not_found))
                  OR (SELECT count(*) FROM body_attempts a
                      WHERE a.comment_id = c.id AND a.error IS NOT NULL AND a.id > ?2)
                     >= {MAX_BODY_TRIES}
@@ -398,14 +396,41 @@ fn mark_deleted(tx: &Transaction<'_>, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether a comment of the PR comment `id` is in, other than `id`, is
+/// among `answered`: proof the token can still see the PR.
+fn seen(tx: &Transaction<'_>, id: &str, answered: &[&str]) -> Result<bool> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM comments c JOIN comments o
+                        ON (o.repo, o.number) = (c.repo, c.number)
+                        WHERE c.id = ?1 AND o.id = ?2)",
+    )?;
+    for other in answered.iter().filter(|&&other| other != id) {
+        if stmt.query_row(params![id, other], |row| row.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How an answered attempt at a body went.
+#[derive(Clone, Copy)]
+enum Outcome<'a> {
+    Body,
+    /// Not found, with nothing to show the comment is deleted rather than
+    /// out of the token's sight: it settles the version.
+    NotFound,
+    Failed(&'a str),
+}
+
 /// Records an answered attempt at comment `id`'s body at version `want`,
-/// `error` if it failed, and when it may be tried again. `false`, writing
+/// and when it may be tried again. A not found uses up the version's
+/// tries, so the background stops asking for it. `false`, writing
 /// nothing, if the store doesn't have the comment.
 fn attempt(
     tx: &Transaction<'_>,
     id: &str,
     want: &str,
-    error: Option<&str>,
+    outcome: Outcome<'_>,
     retry: RetryAfter,
 ) -> Result<bool> {
     let row: Option<(Option<String>, u32)> = tx
@@ -418,10 +443,15 @@ fn attempt(
     let Some((last_want, so_far)) = row else {
         return Ok(false);
     };
-    let tries = if last_want.as_deref() == Some(want) {
-        so_far.saturating_add(1)
-    } else {
-        1
+    let tries = match outcome {
+        Outcome::NotFound => MAX_BODY_TRIES,
+        _ if last_want.as_deref() == Some(want) => so_far.saturating_add(1),
+        _ => 1,
+    };
+    let (error, not_found) = match outcome {
+        Outcome::Body => (None, false),
+        Outcome::NotFound => (Some("not found"), true),
+        Outcome::Failed(error) => (Some(error), false),
     };
     let delay = format!("+{} seconds", retry.after(tries).as_secs());
     tx.execute(
@@ -431,8 +461,9 @@ fn attempt(
         params![id, want, tries, delay],
     )?;
     tx.execute(
-        "INSERT INTO body_attempts (comment_id, want, error) VALUES (?1, ?2, ?3)",
-        params![id, want, error],
+        "INSERT INTO body_attempts (comment_id, want, error, not_found)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![id, want, error, not_found],
     )?;
     Ok(true)
 }
@@ -593,18 +624,23 @@ mod tests {
         );
     }
 
+    /// How many migrations come before the one that tracks bodies.
+    fn before_bodies() -> usize {
+        MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE TABLE body_attempts"))
+            .unwrap()
+    }
+
     #[test]
     fn the_migration_leaves_every_body_current() {
         let conn = Connection::open_in_memory().unwrap();
-        for sql in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+        let before = before_bodies();
+        for sql in &MIGRATIONS[..before] {
             conn.execute_batch(sql).unwrap();
         }
-        conn.pragma_update(
-            None,
-            "user_version",
-            u32::try_from(MIGRATIONS.len() - 1).unwrap(),
-        )
-        .unwrap();
+        conn.pragma_update(None, "user_version", u32::try_from(before).unwrap())
+            .unwrap();
         conn.execute_batch(
             "INSERT INTO prs (repo, number, title, url, author, head_sha, base_sha, is_draft,
                               review_requested, profile, first_seen_at, updated_at)
@@ -802,12 +838,24 @@ mod tests {
         );
     }
 
+    fn not_found(id: &str, want: &str) -> BodyAnswer {
+        BodyAnswer {
+            id: id.into(),
+            want: want.into(),
+            fetch: BodyFetch::NotFound,
+        }
+    }
+
     #[test]
-    fn a_failed_id_backs_off_and_not_found_marks_it_deleted() {
+    fn a_failed_id_backs_off_and_not_found_beside_an_answer_marks_it_deleted() {
         let mut store = Store::open_in_memory().unwrap();
         store
             .record_summary(
-                &summary(vec![comment("c1", "", None), comment("c2", "", None)]),
+                &summary(vec![
+                    comment("c1", "", None),
+                    comment("c2", "", None),
+                    comment("c3", "", None),
+                ]),
                 "me",
                 "default",
                 &[],
@@ -817,11 +865,8 @@ mod tests {
             .record_bodies(
                 &[
                     failed("c1", T0),
-                    BodyAnswer {
-                        id: "c2".into(),
-                        want: T0.into(),
-                        fetch: BodyFetch::NotFound,
-                    },
+                    not_found("c2", T0),
+                    body("c3", T0, "hi", None),
                 ],
                 &[],
                 RetryAfter::Asked,
@@ -830,11 +875,81 @@ mod tests {
         assert!(wanted(&store).is_empty());
         backoff_passes(&store);
         assert_eq!(wanted(&store), [("c1".into(), T0.into())]);
-        assert_eq!(bodies(&store), [state("c1", "", BodyState::Missing)]);
+        assert_eq!(
+            bodies(&store),
+            [
+                state("c1", "", BodyState::Missing),
+                state("c3", "hi", BodyState::Current)
+            ]
+        );
         assert_eq!(
             store.stale_bodies(&snapshot().key).unwrap(),
             [("c1".into(), T0.into())]
         );
+    }
+
+    #[test]
+    fn not_found_with_nothing_else_answered_settles_without_deleting() {
+        let mut store = Store::open_in_memory().unwrap();
+        let key = snapshot().key;
+        store
+            .record_summary(
+                &summary(vec![comment("c1", "", None), comment("c2", "", None)]),
+                "me",
+                "default",
+                &[],
+            )
+            .unwrap();
+        // An answer from another PR proves nothing about this one.
+        let other = PrKey {
+            number: 8,
+            ..key.clone()
+        };
+        let mut elsewhere = summary(vec![comment("x1", "", None)]);
+        elsewhere.key = other;
+        store
+            .record_summary(&elsewhere, "me", "default", &[])
+            .unwrap();
+        let cursor = store.attempt_cursor().unwrap();
+        store
+            .record_bodies(
+                &[
+                    not_found("c1", T0),
+                    failed("c2", T0),
+                    body("x1", T0, "elsewhere", None),
+                ],
+                &[HunkAnswer {
+                    id: "c1".into(),
+                    fetch: HunkFetch::NotFound,
+                }],
+                RetryAfter::Asked,
+            )
+            .unwrap();
+        assert_eq!(
+            bodies(&store),
+            [
+                state("c1", "", BodyState::Missing),
+                state("c2", "", BodyState::Missing)
+            ]
+        );
+        // c1's version is settled: neither drained nor waited on.
+        backoff_passes(&store);
+        assert_eq!(wanted(&store), [("c2".into(), T0.into())]);
+        assert!(store.detail_settled(&["c1".to_owned()], cursor).unwrap());
+        assert!(!store.detail_settled(&["c2".to_owned()], cursor).unwrap());
+        // The hunk is answered, its thread kept.
+        assert!(store.missing_hunks(&key).unwrap().is_empty());
+        // An edit is a new version, asked for again.
+        store
+            .record_summary(
+                &summary(vec![comment("c1", "", Some(T1)), comment("c2", "", None)]),
+                "me",
+                "default",
+                &[],
+            )
+            .unwrap();
+        backoff_passes(&store);
+        assert!(wanted(&store).contains(&("c1".into(), T1.into())));
     }
 
     #[test]
@@ -911,12 +1026,12 @@ mod tests {
         assert_eq!(wanted(&store).len(), 2);
         // Something that asks still gets it.
         assert_eq!(store.missing_hunks(&key).unwrap().len(), 1);
-        let null = HunkAnswer {
+        let not_found = HunkAnswer {
             id: "c1".into(),
-            fetch: HunkFetch::Hunk(None),
+            fetch: HunkFetch::NotFound,
         };
         store
-            .record_bodies(&[], &[null], RetryAfter::Asked)
+            .record_bodies(&[], &[not_found], RetryAfter::Asked)
             .unwrap();
         assert!(hunks(&store).is_empty());
         assert!(store.missing_hunks(&key).unwrap().is_empty());
@@ -1024,13 +1139,8 @@ mod tests {
         let cursor = store.attempt_cursor().unwrap();
         let ids = ["c1".to_owned(), "gone".to_owned()];
         assert!(!store.detail_settled(&ids, cursor).unwrap());
-        let not_found = BodyAnswer {
-            id: "c1".into(),
-            want: T0.into(),
-            fetch: BodyFetch::NotFound,
-        };
         store
-            .record_bodies(&[not_found], &[], RetryAfter::Asked)
+            .record_bodies(&[not_found("c1", T0)], &[], RetryAfter::Asked)
             .unwrap();
         assert!(store.detail_settled(&ids, cursor).unwrap());
     }
@@ -1098,13 +1208,12 @@ mod tests {
                 &[],
             )
             .unwrap();
-        let not_found = BodyAnswer {
-            id: "c1".into(),
-            want: T0.into(),
-            fetch: BodyFetch::NotFound,
-        };
         store
-            .record_bodies(&[not_found], &[], RetryAfter::Asked)
+            .record_bodies(
+                &[not_found("c1", T0), body("c2", T1, "", None)],
+                &[],
+                RetryAfter::Asked,
+            )
             .unwrap();
         assert_eq!(
             store.missing_hunks(&key).unwrap(),
@@ -1139,15 +1248,12 @@ mod tests {
     #[test]
     fn a_summary_leaves_edit_times_alone_until_a_full_snapshot_since_they_were_kept() {
         let conn = Connection::open_in_memory().unwrap();
-        for sql in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+        let before = before_bodies();
+        for sql in &MIGRATIONS[..before] {
             conn.execute_batch(sql).unwrap();
         }
-        conn.pragma_update(
-            None,
-            "user_version",
-            u32::try_from(MIGRATIONS.len() - 1).unwrap(),
-        )
-        .unwrap();
+        conn.pragma_update(None, "user_version", u32::try_from(before).unwrap())
+            .unwrap();
         conn.execute_batch(
             "INSERT INTO prs (repo, number, title, url, author, head_sha, base_sha, is_draft,
                               review_requested, profile, first_seen_at, updated_at)

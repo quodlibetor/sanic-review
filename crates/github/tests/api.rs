@@ -9,14 +9,14 @@ use std::{num::NonZeroUsize, time::Duration};
 use sanic_core::run::Side;
 use sanic_core::{
     pr::{
-        CONVERSATION_THREAD, InProgressComment, InProgressReview, Placement, PrKey, PrSnapshot,
-        Reaction, ReviewState, TeamRef,
+        BodyFetch, CONVERSATION_THREAD, HunkFetch, InProgressComment, InProgressReview, Placement,
+        PrKey, PrSnapshot, Reaction, ReviewState, TeamRef,
     },
     repo::RepoName,
 };
 use sanic_github::{
-    ApiError, Client, NewComment, NewReaction, NewReply, NewReview, NotificationPoll,
-    PostedComment, PrAsk, PrFetch, ReviewEvent, ReviewStatus, Token,
+    ApiError, Client, MAX_BODIES, NewComment, NewReaction, NewReply, NewReview, NotificationPoll,
+    PostedComment, PrAsk, PrFetch, Quota, ReviewEvent, ReviewStatus, Token,
 };
 
 use serde_json::{Value, json};
@@ -1412,4 +1412,249 @@ async fn a_posted_reviews_comments_leave_out_its_replies() {
             body: "Why `m`?".into(),
         }]
     );
+}
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|&id| id.to_owned()).collect()
+}
+
+/// A server answering a bodies query for exactly `ids` and `starts` with
+/// `answer`; any other request goes unanswered.
+async fn bodies_server(ids: &[&str], starts: &[&str], answer: Value) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("bodies: nodes(ids: $ids)"))
+        .and(body_partial_json(
+            json!({ "variables": { "ids": ids, "starts": starts } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .mount(&server)
+        .await;
+    server
+}
+
+const NOT_FOUND: &str = "Could not resolve to a node";
+const SAML: &str = "Resource protected by organization SAML enforcement.";
+
+#[tokio::test]
+async fn comment_bodies_answer_each_id_by_itself() {
+    let bodies = ["C1", "C2", "C3", "C4", "C5", "C6", "C7"];
+    let starts = ["C1", "C2", "C9"];
+    let server = bodies_server(
+        &bodies,
+        &starts,
+        json!({
+            "data": {
+                "bodies": [
+                    { "id": "C1", "body": "first", "lastEditedAt": null },
+                    null,
+                    null,
+                    { "id": "C4", "body": "fixed", "lastEditedAt": "2026-03-02T00:00:00Z" },
+                    null,
+                    { "id": "C6", "body": null, "lastEditedAt": null },
+                    { "id": "C7" },
+                ],
+                "hunks": [
+                    { "id": "C1", "diffHunk": "@@ -1 +1 @@" },
+                    null,
+                    { "id": "C9" },
+                ],
+            },
+            "errors": [
+                { "type": "NOT_FOUND", "path": ["bodies", 1], "message": NOT_FOUND },
+                { "type": "FORBIDDEN", "path": ["bodies", 2], "message": SAML },
+                { "type": "NOT_FOUND", "path": ["bodies", 4], "message": NOT_FOUND },
+                { "type": "FORBIDDEN", "path": ["bodies", 4], "message": SAML },
+                { "path": ["bodies", 5, "body"], "message": "body timed out" },
+                { "type": "NOT_FOUND", "path": ["hunks", 1], "message": NOT_FOUND },
+            ],
+        }),
+    )
+    .await;
+    let answer = client(&server)
+        .comment_bodies(&ids(&bodies), &ids(&starts))
+        .await
+        .unwrap();
+    assert_eq!(answer.failed_whole, None);
+    let failed = |message: &str| BodyFetch::Failed(message.into());
+    assert_eq!(
+        answer.bodies,
+        vec![
+            (
+                "C1".into(),
+                BodyFetch::Body {
+                    body: "first".into(),
+                    edited_at: None
+                }
+            ),
+            ("C2".into(), BodyFetch::NotFound),
+            ("C3".into(), failed(SAML)),
+            (
+                "C4".into(),
+                BodyFetch::Body {
+                    body: "fixed".into(),
+                    edited_at: Some("2026-03-02T00:00:00Z".into())
+                }
+            ),
+            // Not found beside another error isn't only not found.
+            ("C5".into(), failed(&format!("{NOT_FOUND}; {SAML}"))),
+            // An error beneath an entry fails it, whatever data came.
+            ("C6".into(), failed("body timed out")),
+            ("C7".into(), failed("not a comment")),
+        ]
+    );
+    assert_eq!(
+        answer.hunks,
+        vec![
+            ("C1".into(), HunkFetch::Hunk("@@ -1 +1 @@".into())),
+            ("C2".into(), HunkFetch::NotFound),
+            (
+                "C9".into(),
+                HunkFetch::Failed("not a review comment".into())
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn no_data_answers_the_ids_with_errors_and_fails_the_rest() {
+    let server = bodies_server(
+        &["C1", "C2"],
+        &[],
+        json!({
+            "data": null,
+            "errors": [{ "type": "NOT_FOUND", "path": ["bodies", 0], "message": NOT_FOUND }],
+        }),
+    )
+    .await;
+    let answer = client(&server)
+        .comment_bodies(&ids(&["C1", "C2"]), &[])
+        .await
+        .unwrap();
+    assert_eq!(answer.failed_whole, None);
+    assert_eq!(
+        answer.bodies,
+        vec![
+            ("C1".into(), BodyFetch::NotFound),
+            (
+                "C2".into(),
+                BodyFetch::Failed("GitHub left it out of its answer".into())
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_error_naming_no_id_answers_none() {
+    let message = "Something went wrong while executing your query.";
+    let answer = json!({
+        "data": {
+            "bodies": [{ "id": "C1", "body": "first", "lastEditedAt": null }, null],
+            "hunks": [{ "id": "C1", "diffHunk": "@@ -1 +1 @@" }],
+        },
+        "errors": [{ "message": message }],
+    });
+    let server = bodies_server(&["C1", "C2"], &["C1"], answer).await;
+    let whole = client(&server)
+        .comment_bodies(&ids(&["C1", "C2"]), &ids(&["C1"]))
+        .await
+        .unwrap();
+    assert_eq!(whole.failed_whole.as_deref(), Some(message));
+    assert!(whole.bodies.is_empty() && whole.hunks.is_empty());
+
+    // A path past the end of its list names no id either.
+    let server = bodies_server(
+        &["C1", "C2"],
+        &[],
+        json!({
+            "data": { "bodies": [null, null], "hunks": [] },
+            "errors": [{ "type": "NOT_FOUND", "path": ["bodies", 9], "message": NOT_FOUND }],
+        }),
+    )
+    .await;
+    let past = client(&server)
+        .comment_bodies(&ids(&["C1", "C2"]), &[])
+        .await
+        .unwrap();
+    assert_eq!(past.failed_whole.as_deref(), Some(NOT_FOUND));
+    assert!(past.bodies.is_empty());
+
+    // A request for one id answers it failed, which counts.
+    let server = bodies_server(
+        &[],
+        &["C1"],
+        json!({ "data": null, "errors": [{ "message": message }] }),
+    )
+    .await;
+    let alone = client(&server)
+        .comment_bodies(&[], &ids(&["C1"]))
+        .await
+        .unwrap();
+    assert_eq!(alone.failed_whole.as_deref(), Some(message));
+    assert_eq!(
+        alone.hunks,
+        vec![("C1".into(), HunkFetch::Failed(message.into()))]
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limited_bodies_query_fails_nothing() {
+    let server = bodies_server(
+        &["C1"],
+        &[],
+        json!({
+            "data": null,
+            "errors": [{ "type": "RATE_LIMITED", "message": "API rate limit exceeded" }],
+        }),
+    )
+    .await;
+    let err = client(&server)
+        .comment_bodies(&ids(&["C1"]), &[])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ApiError::RateLimited { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn comment_bodies_refuse_too_many_ids_and_skip_none() {
+    let server = MockServer::start().await;
+    let client = client(&server);
+    let many: Vec<String> = (0..=MAX_BODIES).map(|i| format!("C{i}")).collect();
+    assert!(client.comment_bodies(&many, &[]).await.is_err());
+    assert!(client.comment_bodies(&[], &many).await.is_err());
+    let none = client.comment_bodies(&[], &[]).await.unwrap();
+    assert!(none.bodies.is_empty() && none.hunks.is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn every_answer_records_the_budget_for_every_clone() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-ratelimit-resource", "graphql")
+                .insert_header("x-ratelimit-limit", "5000")
+                .insert_header("x-ratelimit-remaining", "4990")
+                .insert_header("x-ratelimit-used", "10")
+                .insert_header("x-ratelimit-reset", "1800000000")
+                .set_body_json(json!({ "data": { "viewer": { "login": "me" } } })),
+        )
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    assert_eq!(client.budget().quota("graphql"), None);
+    client.clone().viewer_login().await.unwrap();
+    assert_eq!(
+        client.budget().quota("graphql"),
+        Some(Quota {
+            limit: 5000,
+            remaining: 4990,
+            used: 10,
+            reset: 1_800_000_000,
+        })
+    );
+    assert_eq!(client.budget().quota("core"), None);
 }
