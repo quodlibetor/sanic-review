@@ -4,6 +4,7 @@ expression: "readable(&f, &format!(\"{before}\\n\\n{line}\"))"
 ---
 <form id="accept-all-form" method="post" action="/pr/org/repo/7/runs/1/accept-all" hidden hx-post="/pr/org/repo/7/runs/1/accept-all" hx-target="main" hx-select="main" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 </form>
 
 <form class="yourreview" id="review-bar" method="post" action="/pr/org/repo/7/runs/1/preview">
@@ -63,6 +64,7 @@ expression: "readable(&f, &format!(\"{before}\\n\\n{line}\"))"
 
 <div class="note" id="accept-note" role="status">Accepted 3 drafts. <form method="post" action="/pr/org/repo/7/runs/1/accept-all/undo" hx-post="/pr/org/repo/7/runs/1/accept-all/undo" hx-target="main" hx-select="main" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 <input type="hidden" name="ids" value="1,2,3">
 <button class="btn" type="submit">Undo</button>
 </form>

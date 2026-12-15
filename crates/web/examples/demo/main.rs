@@ -22,7 +22,7 @@ use sanic_core::{
 use sanic_github::{Client, Token};
 use sanic_runner::review::{AgentProfile, RunSettings};
 use sanic_store::{Cancelled, Refusal, Store};
-use sanic_web::{Bound, Context, Control, Dashboard, Sources, Tracked};
+use sanic_web::{Bound, Context, Control, Dashboard, RunWait, Sources, Tracked};
 use tempfile::TempDir;
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -117,6 +117,10 @@ impl Control for DemoServe {
 
     fn detailing(&self, _: &PrKey) -> bool {
         false
+    }
+
+    fn run_wait(&self, _: i64) -> Option<RunWait> {
+        None
     }
 
     fn track(&self, _: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>> {

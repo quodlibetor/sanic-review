@@ -3,8 +3,6 @@ source: crates/cli/src/tui/config/tests.rs
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic. 2 unsaved ┐"
-"│                                                                              │"
-"│ # Mine.                                                                      │"
 "│ [poll]                                                                       │"
 "│ # seconds between the GraphQL searches that catch what notifications miss    │"
 "│ # reconcile_secs = 300                                             (default) │"
@@ -14,6 +12,8 @@ expression: draw(&editor).backend()
 "│ quiet_secs = 30  # short                                                     │"
 "│ # ignore PRs quiet for longer; 0 is no limit                                 │"
 "│ # updated_within_days = 14                                         (default) │"
+"│ # fewest seconds between the refreshes of a PR its pages ask for             │"
+"│ # min_refresh_secs = 60                                            (default) │"
 "│                                                                              │"
 "│ [review_requests]                                                            │"
 "│ # which of your teams' requests count: the last glob that matches wins, `!`  │"

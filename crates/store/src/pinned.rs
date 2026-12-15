@@ -7,7 +7,7 @@ use color_eyre::eyre::Result;
 use rusqlite::{OptionalExtension, Transaction, params};
 use sanic_core::pr::{PrKey, PrSnapshot};
 
-use crate::{NOW, Store, labels::PINNED};
+use crate::{Fetched, NOW, Store, labels::PINNED};
 
 /// How many PRs can be pinned at once, which bounds what the poller
 /// fetches for them on each reconcile.
@@ -99,7 +99,20 @@ impl Store {
         triggers: &[sanic_core::trigger::Trigger],
         now: &str,
     ) -> Result<Pinned> {
-        self.record_with(snapshot, me, profile, triggers, Some(now))
+        self.record_with(snapshot, me, profile, triggers, Some(now), Fetched::Full)
+    }
+
+    /// [`Store::record_pinned`] for a summary, which keeps the comment
+    /// bodies and hunks stored as [`Store::record_summary`] does.
+    pub fn record_pinned_summary(
+        &mut self,
+        snapshot: &PrSnapshot,
+        me: &str,
+        profile: &str,
+        triggers: &[sanic_core::trigger::Trigger],
+        now: &str,
+    ) -> Result<Pinned> {
+        self.record_with(snapshot, me, profile, triggers, Some(now), Fetched::Summary)
     }
 
     /// Ends every pin of `key`: a refresh found that no profile covers it,

@@ -2,7 +2,10 @@
 //! PR from the poller, its details, word of each detail write, and a way
 //! to queue a review of a head the PR moved to.
 
+use std::{collections::HashMap, sync::Arc};
+
 use sanic_core::{config::Effort, pr::PrKey};
+use sanic_web::RunWait;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// What the poller did with an asked summary.
@@ -41,4 +44,44 @@ pub(crate) struct Gate {
     /// Moves after each detail write.
     pub(crate) written: watch::Receiver<u64>,
     pub(crate) replace: mpsc::UnboundedSender<Replace>,
+    /// What each run in the gate waits for, by run id, which its strip
+    /// shows.
+    pub(crate) waits: Arc<watch::Sender<HashMap<i64, RunWait>>>,
+}
+
+impl Gate {
+    /// Says run `run` waits for `wait` until the returned guard drops.
+    pub(crate) fn waiting(&self, run: i64, wait: RunWait) -> Waiting {
+        self.waits.send_modify(|waits| {
+            waits.insert(run, wait);
+        });
+        Waiting {
+            waits: Arc::clone(&self.waits),
+            run,
+        }
+    }
+}
+
+/// A run's entry in [`Gate::waits`], taken out when this drops.
+#[must_use = "the wait ends when this drops"]
+pub(crate) struct Waiting {
+    waits: Arc<watch::Sender<HashMap<i64, RunWait>>>,
+    run: i64,
+}
+
+impl Waiting {
+    /// Now waits for `wait`.
+    pub(crate) fn now(&self, wait: RunWait) {
+        self.waits.send_modify(|waits| {
+            waits.insert(self.run, wait);
+        });
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.waits.send_modify(|waits| {
+            waits.remove(&self.run);
+        });
+    }
 }

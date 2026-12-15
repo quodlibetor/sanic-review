@@ -31,6 +31,7 @@ use crate::{
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
 pub const DEFAULT_RECONCILE: Duration = Duration::from_mins(5);
 pub const DEFAULT_MIN_NOTIFICATION_POLL: Duration = Duration::from_secs(60);
+pub const DEFAULT_MIN_REFRESH: Duration = Duration::from_secs(60);
 pub const DEFAULT_QUIET: Duration = Duration::from_mins(2);
 pub const DEFAULT_UPDATED_WITHIN_DAYS: u32 = 14;
 pub const DEFAULT_TEAMS: &[&str] = &["*"];
@@ -155,6 +156,9 @@ pub struct PollSettings {
     /// Lower bound on the notifications poll interval; GitHub's
     /// `X-Poll-Interval` can only raise it.
     pub min_notification_interval: Duration,
+    /// Fewest seconds between the summaries of one PR that opening its
+    /// page, submit page or revise card asks for.
+    pub min_refresh_interval: Duration,
     /// How long a PR must go without new triggers before its run starts.
     pub quiet_period: Duration,
     /// Only PRs GitHub saw activity on within this many days are looked
@@ -788,6 +792,10 @@ impl Config {
                     .poll
                     .min_notification_secs
                     .map_or(DEFAULT_MIN_NOTIFICATION_POLL, Duration::from_secs),
+                min_refresh_interval: raw
+                    .poll
+                    .min_refresh_secs
+                    .map_or(DEFAULT_MIN_REFRESH, Duration::from_secs),
                 quiet_period: raw
                     .poll
                     .quiet_secs
@@ -1191,6 +1199,7 @@ struct RawSlackEmoji {
 struct RawPoll {
     reconcile_secs: Option<u64>,
     min_notification_secs: Option<u64>,
+    min_refresh_secs: Option<u64>,
     quiet_secs: Option<u64>,
     updated_within_days: Option<u32>,
 }
@@ -1798,6 +1807,14 @@ mod tests {
         };
         assert_eq!(with(3), Some(3));
         assert_eq!(with(0), None);
+    }
+
+    #[test]
+    fn pages_refresh_a_pr_at_most_once_a_minute_unless_set() {
+        let interval = |text: &str| parse(text).unwrap().poll.min_refresh_interval;
+        assert_eq!(interval(EXAMPLE), Duration::from_mins(1));
+        let set = "[poll]\nmin_refresh_secs = 0\n[profile.a]\nrepos = [{ github = \"org\" }]\n";
+        assert_eq!(interval(set), Duration::ZERO);
     }
 
     #[test]

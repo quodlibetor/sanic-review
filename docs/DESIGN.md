@@ -401,6 +401,8 @@ Each profile lists the targets it applies to in `repos`. An entry is one of:
 # min_notification_secs = ...          # floor under GitHub's X-Poll-Interval
 # quiet_secs = ...                     # debounce: how long a PR must go quiet
 # updated_within_days = 14             # ignore PRs quiet for longer; 0 = no limit
+# min_refresh_secs = 60                # fewest seconds between a PR's refreshes
+#                                      # that its pages ask for
 
 [review_requests]
 teams = ["*", "!sanic-speedsters"]     # which of your teams' requests count
@@ -519,8 +521,9 @@ polls:
   poller never marks them read.
 - **GraphQL reconcile.** A slower loop that searches
   `is:open is:pr review-requested:@me` and `is:open is:pr involves:@me`. For
-  each hit it fetches head SHA, review threads and comments, several PRs
-  to a request (see Batched refreshes). This catches whatever
+  each hit it fetches a summary: head SHA, reviews, review threads and
+  comments, but not the comments' bodies (see Summaries), several PRs to
+  a request (see Batched refreshes). This catches whatever
   notifications miss, for example ones read in the browser.
   A snapshot also records when the head branch last changed: the later of
   the head commit's `committedDate` and the newest force push
@@ -675,12 +678,23 @@ against stored state, never from notification payloads.
   the PR, and is empty when there's none, so it follows a membership or
   filter change at the PR's next refresh.
 - **Reactions.** A reaction answers a comment: yours answer others', and
-  the PR author's answer yours. The conversation's comments come with
-  their newest reactions and who left them. Review-thread comments only
-  say whether you reacted, since their reactions would double the PR
-  query's cost; the reactions to your review-thread comments still
-  waiting on an answer are fetched afterwards by node id, in follow-up
-  requests of as many ids as GitHub takes at once.
+  the PR author's answer yours. A summary's comments only say whether you
+  reacted, since everyone's reactions would double its cost. Before an
+  open PR's summary is answered, follow-up requests by node id, of as
+  many ids as GitHub takes at once, fetch the reactions that count: those
+  to your comments still waiting on an answer, the conversation's
+  included, and those to each conversation comment you reacted to that
+  someone else (not a bot) commented after, whose time of your reaction
+  is then known exactly. Elsewhere the comment's own time stands in for
+  yours, which tells whether a thread waits on you just the same: only a
+  comment by someone else after the reacted one could fall between the
+  two times. Carrying a stored exact time forward wouldn't be the same,
+  since a summary can't tell a reaction you removed and added again. A
+  review-thread comment you reacted to takes its own time for yours, as
+  before. A PR whose
+  follow-ups fail is written not at all, so its stored reactions stand;
+  it's tried again. A full snapshot (Add) still carries the
+  conversation's reactions inline and fetches only the review threads'.
 - **Your pending review.** A review you've begun on GitHub and not
   submitted is visible only to you, and GitHub takes one per person per
   PR. The PR snapshot fetches yours, if any, with its newest comments
@@ -697,8 +711,8 @@ against stored state, never from notification payloads.
   added up. A count can't apply the team filter, path globs or
   `authors`, and it leaves out PRs you've reviewed whose request has
   cleared. It's kept with the window it was counted under.
-- **Newest items only.** PR snapshots fetch the newest reviews, threads and
-  comments per connection, and log a warning when older ones were cut off.
+- **Newest items only.** Summaries and full snapshots fetch the newest
+  reviews, threads and comments per connection, and log a warning when older ones were cut off.
   A new reply in an old thread that falls outside the newest threads is
   missed until pagination lands; the warning is the signal. Changed files
   are paginated in full, and only fetched when a path-scoped entry covers
@@ -731,11 +745,14 @@ against stored state, never from notification payloads.
   the queue in turn, most urgent first: PRs the reconcile found requesting
   your review, then the rest it found involving you, then PRs only a
   notification pointed at. A PR is queued once, at its most urgent
-  priority. The task takes the queue's next `MAX_PRS` PRs at a time and
-  reads their snapshots in one GraphQL request, each PR under an alias of
-  its own built from the same fragment a single PR's query uses
-  (`pr_batch_query`); a PR fetched alone, by URL or by Add, is a batch
-  of one. The follow-ups (changed files, reactions)
+  priority. The task takes the queue's next `MAX_SUMMARIES` PRs at a
+  time and reads their summaries in one GraphQL request, each PR under an
+  alias of its own built from the same fragment a single PR's query uses
+  (`summary_batch_query`); a PR fetched alone, by URL, is a batch of one.
+  Add reads full snapshots the same way (`pr_batch_query`, `MAX_PRS` to a
+  request). A test bounds a full batch of either under GitHub's node
+  limit, counting each connection's `first` or `last` times those it's
+  under. The follow-ups (changed files, reactions)
   are still per PR, after the batch. Each PR stands or fails alone: an
   error GitHub puts on one PR's alias fails that PR, logged with its URL
   as before, and the rest are refreshed; not found is gone, and a
@@ -767,35 +784,71 @@ against stored state, never from notification payloads.
   trigger, since triggers ignore your own reviews, comments and
   reactions, so the refresh starts no run. The index shows the result at
   its next reread, and a PR page when it's next opened.
+- **Summaries.** A refresh, whatever asked for it (a reconcile, a
+  notification, a post, a run, a PR added by URL), reads the PR's
+  summary: everything a full snapshot has but the comments' bodies, the
+  review threads' hunks and everyone's reactions, which are most of an
+  answer's size and the slowest part of it to read. Each comment comes
+  with GitHub's `lastEditedAt` instead, so the store knows whether the
+  body it holds is the latest (see Comment bodies under Storage). Every
+  body change moves `lastEditedAt`, the second and later edits and edits
+  by apps through the API included, which was checked against GitHub's
+  edit histories before summaries replaced full snapshots. A summary of
+  a PR is never skipped for an unchanged `updatedAt` or head: reactions,
+  checks and merge state change without moving them. Only Add, which
+  stores a PR nothing has fetched before, still reads a full snapshot.
+- **The background drain.** Once the refresh queue is empty and nothing
+  asked is due, the poll task fills in what summaries left stale: the
+  bodies that aren't current and the hunks review threads lack, of open,
+  unarchived PRs, those with the newest activity first, up to
+  `MAX_BODIES` of each to a request, through the same fetch asked details
+  use (below). It sends one request a pass of the poll loop, which then
+  wakes again at once while the drain has more: anything asked meanwhile
+  goes first, and a reconcile or notification poll that falls due, or a
+  config change, goes between two requests rather than after the lot. A body that fails, or comes back older than its
+  latest, is tried again after a backoff that starts at a minute and
+  doubles up to `poll.reconcile_secs`; after as many tries at one
+  version as a body is allowed, it leaves the drain until it's edited
+  again or something asks for its PR. A hunk that fails backs off the
+  same way on its thread. Backed-off ones are tried again when the poll
+  task next wakes, for a notification poll or anything else. An id GitHub
+  leaves out of its answer counts as failed, so nothing is asked for
+  again and again. Closed PRs are never drained: their comments are
+  fetched only when a page or run asks for them.
 - **Asked details.** A page that shows comments (a PR page, a submit
   preview, the Agent card asked about a thread) asks `serve`, through
   `sanic_web::Control::details`, for the PR's comments; so does a run
   about to start, whose bodies aren't current (see Run gate under
-  Runner). That only puts the PR at the front of a detail queue, which
-  asks GitHub nothing itself: the poll task takes the PRs whose round is
-  due before each refresh batch, and fetches each one's bodies that
-  aren't current, by id, through the same fetch a body alone takes (see
-  Comment bodies under Storage), up to `MAX_BODIES` to a request. Hunks a
-  thread lacks aren't asked for: nothing waits on them. A request GitHub
-  answers but fails whole, naming no id, is split in halves until the
-  failure is down to the one id it can be put down to, which records it,
-  as a PR batch is read one PR at a time. A request that fails outright
-  (a connection error, a timeout, a 5xx) singles no id out, so it isn't
-  split: each of its ids counts one failed try. A PR with anything left
-  is asked again after a backoff that grows each round, until each body
-  has an answer, or as many failures as a body is allowed since the PR
-  was asked for; asking again puts it at the front, its round and count
-  starting over. A rate limit or rejected token stops the round as it
-  stops a batch, keeping the PR first and not counting the round. Each
-  round tells whoever waits on the PR that something was written, and
+  Runner). That first asks for a summary of the PR, ahead of everything
+  queued, so an edit or a comment since is fetched too, unless GitHub
+  answered for a summary of it within `poll.min_refresh_secs` (default
+  60), whatever asked for that one, or one is already asked for. Once it's in, or
+  failed other than by a rate limit, the PR goes to the front of a
+  detail queue: the poll task takes the PRs whose round is due before
+  each refresh batch, and fetches each one's bodies that aren't current,
+  by id, through the same fetch a body alone takes (see Comment bodies
+  under Storage), up to `MAX_BODIES` to a request, with the hunks its
+  threads lack. Only bodies are waited for: a hunk is asked for once a
+  round, and nothing waits on it. A request GitHub answers but fails
+  whole, naming no id, is split in halves until the failure is down to
+  the one id it can be put down to, which records it, as a PR batch is
+  read one PR at a time. A request that fails outright (a connection
+  error, a timeout, a 5xx) singles no id out, so it isn't split: each of
+  its ids counts one failed try. A PR with a body left is asked again
+  after a backoff that grows each round, until each body has an answer,
+  or as many failures as a body is allowed since the PR was asked for;
+  asking again puts it at the front, its round and count starting over.
+  A rate limit or rejected token stops the round as it stops a batch,
+  keeping the PR first and not counting the round. Each round tells
+  whoever waits on the PR that something was written, and
   `sanic_web::Control::detailing` says a PR is in the queue, or waits for
-  a summary the run gate asked for. Nothing polls with summaries yet,
-  so the queue fetches only what an earlier fetch of bodies left behind.
+  a summary asked for it.
 - **Progress.** Each reconcile logs what it found ("reconcile: 21 review
   requests, 29 involving you, 50 queued"), and a notification poll that
   queues PRs logs how many. A big refresh batch logs "refreshed 37/264"
   every so often, and the TUI's status bar shows "refreshing 37/264" until
-  the queue is empty.
+  the queue is empty; otherwise, while a page or a run waits on a PR's
+  comments, it says "fetching comments". Detail fetches log at debug.
 
 ## Triggers
 
@@ -1078,11 +1131,13 @@ already existed: a shutdown queues the run again, and a newer head marks
 it `superseded`.
 
 **Run gate.** A review, before it reads its PR for the brief, asks the
-poll task for a summary of it now, ahead of everything queued (for now a
-full refresh, as the dashboard's refresh is), and waits for it, as it
-waits for anything else, only until the run is stopped. A rate limit
-holds the answer until the pause is over rather than failing it, and
-logs that the review waits, since it holds its slot meanwhile. What the
+poll task for a summary of it now, ahead of everything queued, and
+waits for it, as it waits for anything else, only until the run is
+stopped. A rate limit holds the answer until the pause is over rather
+than failing it, and logs that the review waits, since it holds its slot
+meanwhile. The run shows as running all along; its strip on the PR page
+and its banner say "waiting for GitHub" until the summary is in, then
+"waiting for comments" while it waits for bodies, below. What the
 refresh found decides:
 
 - A refresh that recorded nothing (the fetch failed, or the PR is
@@ -1116,6 +1171,9 @@ lacked has settled for this wait: current, deleted, answered since it
 began, or failed as many times as a body is allowed since then, earlier
 failures not counting. A body whose fetches gave up starts the run with
 what's stored, marked in the brief, and a warning says how many.
+Summaries leave new and edited comments' bodies to be fetched, so this
+wait is common for a PR with fresh activity, and usually a request or
+two long.
 
 1. **Checkout.** There's one bare mirror per repo. Checkouts into a mirror
    (its fetch and `worktree add`) take turns: a lock per mirror within the
@@ -1594,7 +1652,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether its comments' edit times are known (`edits_known`; see Comment bodies), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next full snapshot), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next full snapshot), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, its lines in the commit it was left on, its diff hunk, when a fetch of the hunk alone was last answered (`hunk_at`) and how many such fetches have failed since and when the next may go (`hunk_tries`, `hunk_retry_at`), and when it was found deleted on GitHub (`deleted_at`; see Deleted comments) |
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
@@ -1616,10 +1674,13 @@ skill's findings can be seen in the transcript: for one that runs inline,
 **Comment bodies.** A comment's body is current when the version held
 (`body_at`, GitHub's `lastEditedAt` for it, else its `created_at`) is at
 least its latest (`edited_at`, else `created_at`); old when it's earlier;
-missing when none is held. A full snapshot stores every body current. The
-store can also take a snapshot without bodies or hunks, which keeps each
-stored body and hunk, and the bodies and hunks a fetch of them alone
-answered, stored only forward; it can say which bodies and hunks such a
+missing when none is held. A refresh stores a summary, which keeps each
+stored body and hunk and records each comment's latest edit time, so a
+new comment's body is missing and an edited one's old until a fetch of
+it alone answers (see Summaries, The background drain and Asked details
+under GitHub ingestion). A full snapshot (Add) stores every body
+current. The store takes the bodies and hunks such a fetch answered,
+stored only forward; it can say which bodies and hunks such a
 fetch wants, and whether a wait for some has settled, counting only
 attempts after the last one stored when the wait began. A failed hunk
 fetch backs off on the thread alone, never counting against a body.
@@ -1629,12 +1690,9 @@ GitHub also answers not found for a repo the token can no longer see;
 otherwise a body not found settles the version asked for and a hunk not
 found settles the thread's hunk, marking nothing. A
 time SQLite can't read leaves a body current, so nothing waits on it.
-Comments stored before edit times were kept have none, so a PR stored
-then has `edits_known` cleared until its next full snapshot, and until
-then a snapshot without bodies leaves its comments' edit times alone,
-rather than marking a comment edited before then as old. Polls still
-store full snapshots, so a body is old or missing only while a fetch of
-it alone hasn't answered (see Asked details under GitHub ingestion).
+Comments stored before edit times were kept have none; whether the body
+held is the latest isn't known, so a comment already edited then reads
+as old at its PR's first summary and is fetched again once.
 An agent's brief (`pr_context`) reads the PR in one read transaction, so
 its reads see one commit; the run gate's read checks, in the same
 transaction, that the bodies it waited for have settled.
@@ -2747,7 +2805,9 @@ fonttools (run through `uv`, which only this task needs) to
     held: checking it for .claude changes failed · Start it` or `<new>
     held by manual reviews · Start it`, whose Start it opens the
     review-now confirm when one may be started by hand;
-  - running: `⟳ <new> running <how long>`, since it started;
+  - running: `⟳ <new> running <how long>`, since it started, with
+    `, waiting for GitHub` or `, waiting for comments` while the run gate
+    holds it (see Run gate under Runner);
   - succeeded: `✓ <new> ready → view it`, linking that run;
   - failed or crashed: `✗ <new> failed → see why`, linking that run;
   - nothing (none, or cancelled or superseded): `<new> not reviewed`.
@@ -3309,15 +3369,19 @@ fonttools (run through `uv`, which only this task needs) to
   nothing. Only `http(s)` images off this machine get one. Each text's
   rendering is kept, since pages redraw the same ones often.
 - Opening a PR page updates `views`, and asks `serve` for its comments
-  (see Asked details under GitHub ingestion), counting their fetches
-  from then, as the submit preview and the Agent card do. While any body
+  (see Asked details under GitHub ingestion), which refreshes the PR
+  first unless it was refreshed within `poll.min_refresh_secs`, counting
+  their fetches from then, as the submit preview and the Agent card do. While any body
   that isn't current is still loading by that count, or `serve` says it
   is fetching the PR, the header says "refreshing…" and the threads
   section rereads itself every few seconds, taking the header's word
   with it; the drafts and the run strip are outside it, so a reread
   never takes a box you're typing in. A reread carries the count and
   doesn't ask again, which would start the backoff over, so once the
-  fetches give up the page stops rereading.
+  fetches give up the page stops rereading. So do the page's own links
+  (its tabs, the files view's layouts and rereads) and the redirects back
+  to it after Accept all, its Undo and Ask the agent to revise: only
+  opening the page asks.
 - **Group page.** `/labels/<id>` shows one label (the UI says group), and
   is where Enter on its index row goes and where a past group is read: a
   crumb (`Home / Groups / <name>`), the name with "(i)" ("mine" too for a
@@ -3705,7 +3769,9 @@ fonttools (run through `uv`, which only this task needs) to
   off the UI thread with its output discarded, so it can't stall or draw
   over the TUI; a text browser named by `$BROWSER` still runs in the
   terminal. A failure to launch is logged and shown in the status bar.
-  The status bar's key hint includes `o` where it fits.
+  The status bar's key hint includes `o` where it fits, and gives way to
+  "refreshing 37/264" while a refresh batch runs, or "fetching comments"
+  while a page or a run waits on a PR's comments.
   `i` on a review you owe opens an ignore editor: the PR's title and
   description, read-only, over a pattern prefilled with the title (glob
   syntax escaped) to edit down, e.g. to `build(deps)*`. The pattern is

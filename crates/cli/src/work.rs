@@ -36,6 +36,7 @@ use tokio::{
 use tracing::{Instrument, Span, debug, error, info, info_span, warn};
 
 use crate::gate::{Gate, Replace};
+use sanic_web::RunWait;
 
 pub struct Worker {
     runner: ReviewRunner,
@@ -843,7 +844,8 @@ impl Worker {
     /// `Push` that the scheduler reviews it for. Then it asks for the
     /// details of the comments not current after the summary, and waits
     /// until each is settled ([`Store::detail_settled`]), reading the
-    /// context in the same transaction as the last check.
+    /// context in the same transaction as the last check. Meanwhile the
+    /// run's strip says which it waits for ([`Gate::waits`]).
     async fn gated_context(&self, run: &QueuedRun, stop: &Stopper) -> Result<Option<PrContext>> {
         let key = &run.request.key;
         let missing = || eyre!("{} is not in the database", key.url());
@@ -855,6 +857,7 @@ impl Worker {
                 .map(Some);
         };
         let stopping = || eyre!("serve is stopping");
+        let waiting = gate.waiting(run.id, RunWait::Pr);
         let (reply, summarized) = oneshot::channel();
         gate.summaries
             .send((key.clone(), reply))
@@ -880,17 +883,18 @@ impl Worker {
             }
             return Ok(None);
         }
-        let (cursor, waiting) = {
+        let (cursor, stale) = {
             let store = self.store();
-            let waiting: Vec<String> = store
+            let stale: Vec<String> = store
                 .stale_bodies(key)?
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect();
-            (store.attempt_cursor()?, waiting)
+            (store.attempt_cursor()?, stale)
         };
-        if !waiting.is_empty() {
-            info!(comments = waiting.len(), "waiting for comments");
+        if !stale.is_empty() {
+            info!(comments = stale.len(), "waiting for comments");
+            waiting.now(RunWait::Comments);
             gate.details.send(key.clone()).map_err(|_| stopping())?;
         }
         let mut written = gate.written.clone();
@@ -898,9 +902,9 @@ impl Worker {
             written.mark_unchanged();
             let settled = self
                 .store()
-                .settled_context(key, &self.me, &waiting, cursor)?;
+                .settled_context(key, &self.me, &stale, cursor)?;
             if let Some(ctx) = settled {
-                self.warn_unfetched(key, &waiting)?;
+                self.warn_unfetched(key, &stale)?;
                 return ctx.ok_or_else(missing).map(Some);
             }
             tokio::select! {
@@ -2367,6 +2371,7 @@ mod tests {
         details: mpsc::UnboundedReceiver<PrKey>,
         written: tokio::sync::watch::Sender<u64>,
         replaced: mpsc::UnboundedReceiver<Replace>,
+        waits: Arc<tokio::sync::watch::Sender<HashMap<i64, RunWait>>>,
     }
 
     /// A worker on a store holding the fixture PR at `h1`, its comments
@@ -2397,11 +2402,13 @@ mod tests {
         let (details, details_rx) = mpsc::unbounded_channel();
         let (written, written_rx) = tokio::sync::watch::channel(0);
         let (replace, replaced) = mpsc::unbounded_channel();
+        let waits = Arc::new(tokio::sync::watch::Sender::new(HashMap::new()));
         worker.set_gate(Gate {
             summaries,
             details,
             written: written_rx,
             replace,
+            waits: Arc::clone(&waits),
         });
         let run = QueuedRun {
             id: run.id,
@@ -2412,6 +2419,7 @@ mod tests {
             details: details_rx,
             written,
             replaced,
+            waits,
         };
         (worker, store, run, poller)
     }
@@ -2620,10 +2628,17 @@ mod tests {
         let failed = || answer("c2", BodyFetch::Failed("FORBIDDEN".into()));
         let gate = worker.gated_context(&run, &stop);
         tokio::pin!(gate);
+        let waits = Arc::clone(&poller.waits);
         let first = async {
-            summarize(&mut poller, || {}, FETCHED).await;
+            let fetching = || assert_eq!(waits.borrow().get(&run.id), Some(&RunWait::Pr));
+            summarize(&mut poller, fetching, FETCHED).await;
             let asked = poller.details.recv().await.unwrap();
             assert_eq!(asked, run.request.key);
+            assert_eq!(
+                poller.waits.borrow().get(&run.id),
+                Some(&RunWait::Comments),
+                "its strip says what it waits for"
+            );
             let body = BodyFetch::Body {
                 body: "hi".into(),
                 edited_at: None,
@@ -2652,6 +2667,7 @@ mod tests {
         poller.written.send_modify(|n| *n += 1);
         let ctx = gate.await;
         let ctx = ctx.unwrap().unwrap();
+        assert!(poller.waits.borrow().is_empty(), "done waiting");
         let states: Vec<_> = ctx.threads[0]
             .comments
             .iter()

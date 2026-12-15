@@ -17,11 +17,11 @@ use sanic_core::{
 use sanic_store::ReviewRun;
 
 use crate::{
-    App, Error, Shared,
+    App, Error, RunWait, Shared,
     index::{Overview, owed_now},
     output,
     page::countdown,
-    pr::short,
+    pr::{run_wait, short},
     pr_href,
     submit::RunPath,
 };
@@ -120,6 +120,9 @@ pub struct Drift<'a> {
     now: SystemTime,
     /// A review of the PR may be started by hand; see [`owed_now`].
     startable: bool,
+    /// What the review of its head, if running, waits for before its
+    /// agent starts.
+    wait: Option<RunWait>,
 }
 
 impl<'a> Drift<'a> {
@@ -152,18 +155,24 @@ impl<'a> Drift<'a> {
                 String::new()
             }
         };
+        let next = Next::of(
+            runs,
+            pr_head,
+            waiting,
+            &overview.manual,
+            &author,
+            claude.as_ref(),
+        );
+        let running = match next {
+            Next::Running(run) => Some(run),
+            _ => None,
+        };
         Some(Self {
             key,
             shown,
             pr_head,
-            next: Next::of(
-                runs,
-                pr_head,
-                waiting,
-                &overview.manual,
-                &author,
-                claude.as_ref(),
-            ),
+            next,
+            wait: run_wait(app, running),
             now: app.clock.now(),
             startable: owed.is_some_and(|o| owed_now(o, overview).starts()),
         })
@@ -211,7 +220,10 @@ impl<'a> Drift<'a> {
                         (watch(self.key, run))
                     }
                     Next::Running(run) => {
-                        span.running { "⟳ " (new) " running" (self.since(run.started_at.as_deref())) }
+                        span.running {
+                            "⟳ " (new) " running" (self.since(run.started_at.as_deref()))
+                            @if let Some(wait) = self.wait { ", " (wait.words()) }
+                        }
                         (watch(self.key, run))
                     }
                     Next::Checking => {

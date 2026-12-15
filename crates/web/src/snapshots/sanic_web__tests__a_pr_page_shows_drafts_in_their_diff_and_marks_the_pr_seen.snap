@@ -100,9 +100,9 @@ expression: "readable(&f, &page.body)"
 </div>
 </div>
 <nav class="views" id="views" role="tablist" data-remember>
-<a class="cur" href="/pr/org/repo/7?view=drafts" data-view="drafts" role="tab" aria-selected="true">Review <span class="cnt">3</span>
+<a class="cur" href="/pr/org/repo/7?view=drafts&amp;since=0" data-view="drafts" role="tab" aria-selected="true">Review <span class="cnt">3</span>
 </a>
-<a href="/pr/org/repo/7?view=files" data-view="files" role="tab" aria-selected="false">Files changed <span class="cnt">1</span>
+<a href="/pr/org/repo/7?view=files&amp;since=0" data-view="files" role="tab" aria-selected="false">Files changed <span class="cnt">1</span>
 </a>
 <span aria-hidden="true">
 <span class="k">f</span>
@@ -112,6 +112,7 @@ expression: "readable(&f, &page.body)"
 <div class="prmain">
 <form id="accept-all-form" method="post" action="/pr/org/repo/7/runs/1/accept-all" hidden hx-post="/pr/org/repo/7/runs/1/accept-all" hx-target="main" hx-select="main" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 </form>
 <div class="strip" id="strip">
 <span class="threads" id="existing">
@@ -165,6 +166,7 @@ expression: "readable(&f, &page.body)"
 </summary>
 <form method="post" action="/drafts/1/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
 <div class="go">
@@ -271,6 +273,7 @@ expression: "readable(&f, &page.body)"
 </summary>
 <form method="post" action="/drafts/2/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
 <div class="go">
@@ -328,6 +331,7 @@ expression: "readable(&f, &page.body)"
 </summary>
 <form method="post" action="/drafts/3/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
 <div class="go">

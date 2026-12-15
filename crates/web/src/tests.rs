@@ -44,7 +44,7 @@ use wiremock::{
     matchers::{any, body_json, body_partial_json, body_string_contains, method, path},
 };
 
-use crate::{App, Context, Control, Dashboard, Sources, Tracked};
+use crate::{App, Context, Control, Dashboard, RunWait, Sources, Tracked};
 
 mod home_sections;
 mod mine_groups;
@@ -109,6 +109,8 @@ struct FakeServe {
     pub(crate) detailed: Mutex<Vec<PrKey>>,
     /// The PRs `detailing` says are being fetched.
     pub(crate) detailing: Mutex<HashSet<PrKey>>,
+    /// What each running review waits for, as the worker publishes it.
+    pub(crate) run_waits: Mutex<HashMap<i64, RunWait>>,
 }
 
 type IntakeCall = (Vec<PrKey>, sanic_core::label::LabelName, Option<String>);
@@ -132,6 +134,10 @@ impl Control for FakeServe {
 
     fn detailing(&self, key: &PrKey) -> bool {
         self.detailing.lock().unwrap().contains(key)
+    }
+
+    fn run_wait(&self, run: i64) -> Option<RunWait> {
+        self.run_waits.lock().unwrap().get(&run).copied()
     }
 
     fn track(
@@ -4394,9 +4400,13 @@ async fn revise_asks_serve_to_regenerate_just_that_draft() {
     // Each draft of a run with a session offers it.
     let page = f.get("/pr/org/repo/7").await.body;
     for id in f.drafts {
+        let card = card_of_draft(&page, id);
+        assert!(card.contains(&format!("/drafts/{id}/revise")), "{id}");
+        // Carrying when the page asked for the PR's comments, for the way
+        // back.
         assert!(
-            card_of_draft(&page, id).contains(&format!("/drafts/{id}/revise")),
-            "{id}"
+            card.contains(r#"<input type="hidden" name="since" value="0">"#),
+            "{card}"
         );
     }
     // Not without the token, nor with an empty note.
@@ -4441,6 +4451,13 @@ async fn revise_asks_serve_to_regenerate_just_that_draft() {
             Some(draft),
             "not true because\nit's checked".to_owned()
         )
+    );
+    let reply = f
+        .post(&uri, &[("instruction", "reword"), ("since", "5")])
+        .await;
+    assert_eq!(
+        reply.headers[header::LOCATION],
+        format!("/pr/org/repo/7?run={}&since=5#draft-{draft}", f.run).as_str()
     );
     assert_eq!(
         f.post("/drafts/999/revise", &[("instruction", "x")])
@@ -6379,15 +6396,19 @@ async fn the_pr_page_links_each_view_keeping_the_run() {
     let tabs = &tabs[..tabs.find("</nav>").unwrap()];
     assert!(
         tabs.contains(
-            r#"<a class="cur" href="/pr/org/repo/7?view=drafts" data-view="drafts" role="tab" aria-selected="true">"#
+            r#"<a class="cur" href="/pr/org/repo/7?view=drafts&amp;since=0" data-view="drafts" role="tab" aria-selected="true">"#
         ),
         "{tabs}"
     );
     assert!(
-        tabs.contains(r#"href="/pr/org/repo/7?view=files" data-view="files""#),
+        tabs.contains(r#"href="/pr/org/repo/7?view=files&amp;since=0" data-view="files""#),
         "{tabs}"
     );
     assert!(page.body.contains(r#"<section id="drafts">"#));
+    // Following one, the page doesn't ask for the PR's comments again.
+    assert_eq!(f.serve.detailed.lock().unwrap().len(), 1);
+    f.get("/pr/org/repo/7?view=files&since=0").await;
+    assert_eq!(f.serve.detailed.lock().unwrap().len(), 1);
 
     let page = f
         .get(&format!("/pr/org/repo/7?run={}&view=files", f.run))
@@ -6396,7 +6417,7 @@ async fn the_pr_page_links_each_view_keeping_the_run() {
     let tabs = &tabs[..tabs.find("</nav>").unwrap()];
     assert!(
         tabs.contains(&format!(
-            r#"<a class="cur" href="/pr/org/repo/7?run={}&amp;view=files" data-view="files" role="tab" aria-selected="true">"#,
+            r#"<a class="cur" href="/pr/org/repo/7?run={}&amp;view=files&amp;since=0" data-view="files" role="tab" aria-selected="true">"#,
             f.run
         )),
         "{tabs}"
@@ -6470,11 +6491,11 @@ async fn the_split_layout_puts_the_old_lines_beside_the_new() {
     let head = &head[..head.find("</span>").unwrap()];
     assert!(
         head.contains(
-            r#"<a href="/pr/org/repo/7?view=files&amp;layout=unified" data-layout="unified">"#
+            r#"<a href="/pr/org/repo/7?view=files&amp;layout=unified&amp;since=0" data-layout="unified">"#
         ),
         "{head}"
     );
-    assert!(body.contains(r#"href="/pr/org/repo/7?view=drafts" data-view="drafts""#));
+    assert!(body.contains(r#"href="/pr/org/repo/7?view=drafts&amp;since=0" data-view="drafts""#));
     // A file loaded on its own is laid out the same.
     let file = f
         .get(&format!(
@@ -7730,6 +7751,18 @@ async fn the_strip_follows_a_review_of_the_new_head_until_its_drafts_are_ready()
         segment.contains(r#"<span class="running">⟳ <code>newer</code> running 4m</span>"#),
         "{segment}"
     );
+    // Its strip says what it waits for before its agent starts.
+    f.serve
+        .run_waits
+        .lock()
+        .unwrap()
+        .insert(run, RunWait::Comments);
+    let segment = f.get(&poll).await.body;
+    assert!(
+        segment.contains("⟳ <code>newer</code> running 4m, waiting for comments</span>"),
+        "{segment}"
+    );
+    f.serve.run_waits.lock().unwrap().clear();
     refused().await;
 
     // Done: the poll's answer stops polling and links the new drafts.
@@ -11181,6 +11214,13 @@ async fn the_banner_says_where_the_latest_run_stands() {
     f.store().claim_run(run).unwrap();
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(page.contains("<b>Review running</b> since <time"), "{page}");
+    assert!(!page.contains("waiting for"), "{page}");
+    f.serve.run_waits.lock().unwrap().insert(run, RunWait::Pr);
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains("</time>, waiting for GitHub. Its drafts"),
+        "{page}"
+    );
 
     // Ready on an older head says the PR has moved on.
     f.store().fail_run(run, "boom").unwrap();
@@ -11402,6 +11442,20 @@ async fn accept_all_review_bar_and_result_line() {
     let end = start + page[start..].find("</form></div>").unwrap() + "</form></div>".len();
     let line = &page[start..end];
     insta::assert_snapshot!(readable(&f, &format!("{before}\n\n{line}")));
+}
+
+/// Accept all goes back to the page as it was, carrying when it asked
+/// for the PR's comments, so landing there doesn't ask again.
+#[tokio::test]
+async fn accept_all_goes_back_without_asking_for_the_comments_again() {
+    let f = fixture(false).await;
+    let reply = f
+        .post(&accept_all_uri(f.run), &[("view", "files"), ("since", "5")])
+        .await;
+    let back = location(&reply).to_owned();
+    assert!(back.contains("&view=files&since=5&"), "{back}");
+    f.get(&back).await;
+    assert!(f.serve.detailed.lock().unwrap().is_empty());
 }
 
 /// `/runs/ended`'s answer, as JSON.
@@ -14789,7 +14843,7 @@ async fn a_head_the_mirror_lacks_is_fetched_once_while_the_page_polls() {
     let page = f.get("/pr/org/repo/10?view=files").await.body;
     assert!(
         page.contains(
-            r##"<div id="prdiff" hx-get="/pr/org/repo/10?view=files" hx-trigger="every 3s" hx-select="#prdiff" hx-swap="outerHTML">"##
+            r##"<div id="prdiff" hx-get="/pr/org/repo/10?view=files&amp;since=0" hx-trigger="every 3s" hx-select="#prdiff" hx-swap="outerHTML">"##
         ),
         "{page}"
     );

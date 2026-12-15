@@ -1,21 +1,20 @@
 ---
 source: crates/cli/src/tui/config/tests.rs
-assertion_line: 915
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────┐"
-"│ # git_url = "https://github.com"                                   (default) │"
-"│ #┌ Count review requests to these teams ──────────────────────────────────┐  │"
-"│ #│ [x] org/storage                                                        │) │"
-"│  │ [x] org/zone                                                           │  │"
-"│ #│                                                                        │  │"
-"│ [│                                                                        │  │"
+"│ # ignore_authors = []                                              (default) │"
+"│  ┌ Count review requests to these teams ──────────────────────────────────┐  │"
+"│ #│ [x] org/storage                                                        │  │"
+"│ [│ [x] org/zone                                                           │  │"
 "│ #│                                                                        │  │"
 "│ #│                                                                        │) │"
 "│ #│                                                                        │  │"
 "│ #│                                                                        │) │"
 "│ #│                                                                        │  │"
 "│ q│                                                                        │  │"
+"│ #│                                                                        │  │"
+"│ #│                                                                        │) │"
 "│ #│                                                                        │  │"
 "│ #│                                                                        │) │"
 "│  │                                                                        │  │"

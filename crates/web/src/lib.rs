@@ -87,6 +87,28 @@ pub use crate::batch::{
 use crate::guard::Csrf;
 pub use crate::row_groups::added_words;
 
+/// What a running review waits for before its agent starts, as its PR
+/// is fetched first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunWait {
+    /// The PR from GitHub, to see whether it moved; a rate limit's pause
+    /// holds this.
+    Pr,
+    /// The latest text of the PR's comments.
+    Comments,
+}
+
+impl RunWait {
+    /// What a running review's strip says while it waits.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Pr => "waiting for GitHub",
+            Self::Comments => "waiting for comments",
+        }
+    }
+}
+
 /// What adding a PR by URL came to; see [`Control::track`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tracked {
@@ -167,16 +189,21 @@ pub trait Control: Send + Sync {
         source: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<Intake>> + Send + '_>>;
 
-    /// Puts `key`'s comment bodies and hunks at the front of the detail
-    /// queue: the poller asks GitHub for those that aren't current, ahead
-    /// of its summaries, and again on a short backoff until each is
-    /// current or has failed enough times. It asks for nothing else, and
-    /// nothing at all if every body is current.
+    /// Asks for `key`'s comment bodies and hunks: first a summary of the
+    /// PR, ahead of the poller's queue, unless one was fetched within
+    /// `poll.min_refresh_secs`, so an edit or a comment since is caught
+    /// too; then, at the front of the detail queue, the bodies that aren't
+    /// current and the hunks it lacks, again on a short backoff until each
+    /// body is current or has failed enough times.
     fn details(&self, key: PrKey);
 
     /// Whether an asked summary or detail fetch of `key` is queued or
     /// under way, which its page says as "refreshing…".
     fn detailing(&self, key: &PrKey) -> bool;
+
+    /// What running review `run` waits for before its agent starts, if
+    /// anything; see [`RunWait`].
+    fn run_wait(&self, run: i64) -> Option<RunWait>;
 
     /// Refreshes `key` from GitHub now, ahead of anything else queued,
     /// rather than at the next reconcile; a rate limit's pause still holds

@@ -26,7 +26,7 @@ use serde::Deserialize;
 use tracing::{info, warn};
 
 use crate::{
-    App, Error, PrPath, Shared, chat, diff,
+    App, Error, PrPath, RunWait, Shared, chat, diff,
     files::{self, Layout, View},
     filter::IndexQuery,
     head_diff::{self, HeadDiff},
@@ -80,17 +80,17 @@ pub async fn page(
     };
     let chat = chat::section(&app, &key, shown.as_ref().map(|run| run.id));
     let revisable = revisable(&app, &key, succeeded)?;
-    let revise = match &shown {
-        Some(run) => Revise::new(run, &runs, revisable),
-        None => Revise::default(),
-    };
+    let since = threads::asked_since(&app, &key, query.since)?;
+    let revise = shown
+        .as_ref()
+        .map_or_default(|r| Revise::new(r, &runs, revisable, Some(since)));
     let files_head = match (succeeded, &other, &at_head) {
         (Some(run), ..) => diff.as_ref().map(|_| run.head_sha.as_str()),
         (None, Some(other), _) => Some(other.run.head_sha.as_str()),
         (None, None, Some(HeadDiff::Ready(_))) => Some(pr.head_sha.as_str()),
         _ => None,
     };
-    let views = Views::new(&app, &key, &query, files_head).await;
+    let views = Views::new(&app, &key, &query, files_head, since).await;
     let refresh = refresh(&app, &key, &query, &views)?;
     let drift_run = succeeded.or(other.as_ref().map(|other| &other.run));
     let (drift, starts) = offers(&app, &pr, &runs, drift_run)?;
@@ -273,17 +273,17 @@ pub fn read_diff(app: &App, run: i64) -> Option<DiffIndex> {
         .map(|text| DiffIndex::parse(&text))
 }
 
-/// Asks `serve` for the PR's comments on the page's first load, and says
-/// where its threads reread themselves from while any body that isn't
-/// current is still being fetched, as the submit preview and the Agent
-/// card decide it, or `None` once each has settled.
+/// Where the page's threads reread themselves from while any body that
+/// isn't current is still being fetched since the page asked for them
+/// (`views.since`), as the submit preview and the Agent card decide it,
+/// or `None` once each has settled.
 fn refresh(
     app: &App,
     key: &PrKey,
     query: &PageQuery,
     views: &Views,
 ) -> Result<Option<String>, Error> {
-    let since = threads::asked_since(app, key, query.since)?;
+    let since = views.since;
     let loading = {
         let store = app.store();
         let stale: Vec<String> = store
@@ -296,10 +296,7 @@ fn refresh(
         waits.values().any(|wait| *wait == BodyWait::Loading)
     };
     let refreshing = loading || app.control.detailing(key);
-    Ok(refreshing.then(|| {
-        let view = views.href(key, View::parse(query.view.as_deref()));
-        format!("{view}&since={since}")
-    }))
+    Ok(refreshing.then(|| views.href(key, View::parse(query.view.as_deref()))))
 }
 
 /// What the PR page's header shows.
@@ -443,7 +440,7 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
             @if h.owed.is_some_and(index::request_cleared) {
                 p.note.dim { (REQUEST_CLEARED_NOTE) }
             }
-            (run_banner(h))
+            (run_banner(h, run_wait(app, h.runs.first())))
             @if let Some(hold) = &hold { (hold::warning(&pr.key, hold)) }
             div.subnav {
                 @if !pr.body.trim().is_empty() {
@@ -482,8 +479,9 @@ fn ready_words(h: &Header<'_>, run: &ReviewRun, why: &Markup) -> Markup {
 }
 
 /// Where the PR's latest run stands, and what the page offers to do about
-/// it: chat with the agent, or start a review again.
-fn run_banner(h: &Header<'_>) -> Markup {
+/// it: chat with the agent, or start a review again; `wait` is what it
+/// waits for, if it's running and its agent hasn't started.
+fn run_banner(h: &Header<'_>, wait: Option<RunWait>) -> Markup {
     let pr = h.pr;
     let href = pr_href(&pr.key);
     let status = h.owed.map(|o| owed_status(o, h.overview));
@@ -526,6 +524,7 @@ fn run_banner(h: &Header<'_>) -> Markup {
             html! {
                 b { "Review running" }
                 @if let Some(at) = &run.started_at { " since " (when(at)) }
+                @if let Some(wait) = wait { ", " (wait.words()) }
                 ". Its drafts show here once it finishes; reload to see them. "
                 (output(run, "Watch the output"))
             },
@@ -702,6 +701,11 @@ pub fn short(sha: &str) -> &str {
 struct Views {
     shown: View,
     run: Option<i64>,
+    /// The attempt cursor when the page first asked for the PR's comments
+    /// ([`threads::asked_since`]), which its links and the redirects
+    /// back to it carry, so switching tabs doesn't ask again: that would
+    /// start the fetches' rounds and backoff over.
+    since: i64,
     layout: Layout,
     /// The files view can show the lines its diff leaves out.
     expandable: bool,
@@ -711,8 +715,15 @@ struct Views {
 
 impl Views {
     /// As `query` asks, with the files view's diff at `files_head`, if
-    /// the page has one.
-    async fn new(app: &Shared, key: &PrKey, query: &PageQuery, files_head: Option<&str>) -> Self {
+    /// the page has one, for a page that asked for the PR's comments at
+    /// `since`.
+    async fn new(
+        app: &Shared,
+        key: &PrKey,
+        query: &PageQuery,
+        files_head: Option<&str>,
+        since: i64,
+    ) -> Self {
         let view = View::parse(query.view.as_deref());
         let expandable = match files_head {
             Some(head) if view == View::Files => files::expandable(app, key, head).await,
@@ -721,6 +732,7 @@ impl Views {
         Self {
             shown: view,
             run: query.run,
+            since,
             layout: Layout::parse(query.layout.as_deref()),
             expandable,
             accept: AcceptNote::new(query),
@@ -740,7 +752,12 @@ impl Views {
             (View::Files, Layout::Unified) if self.layout == Layout::Split => "&layout=unified",
             _ => "",
         };
-        format!("{}?{run}view={}{layout}", pr_href(key), view.as_str())
+        format!(
+            "{}?{run}view={}{layout}&since={}",
+            pr_href(key),
+            view.as_str(),
+            self.since
+        )
     }
 
     /// The two views, as tabs, with how many drafts the run has, if it
@@ -777,12 +794,16 @@ pub struct Revise {
     open: bool,
     /// The latest regeneration of each draft on its own, by draft.
     runs: HashMap<i64, ReviewRun>,
+    /// When the page asked for the PR's comments, which a revision's
+    /// redirect back to it carries, if the page says; see [`Views`].
+    since: Option<i64>,
 }
 
 impl Revise {
     /// For `run`'s drafts, from its PR's `runs`; `revisable` if it has a
-    /// session to resume.
-    pub fn new(run: &ReviewRun, runs: &[ReviewRun], revisable: bool) -> Self {
+    /// session to resume, on a page that asked for the PR's comments at
+    /// `since`, if it says.
+    pub fn new(run: &ReviewRun, runs: &[ReviewRun], revisable: bool, since: Option<i64>) -> Self {
         let mut latest = HashMap::new();
         // Newest first, so the first of each draft's is its latest.
         for other in runs {
@@ -793,6 +814,7 @@ impl Revise {
         Self {
             open: revisable && run.status == "succeeded",
             runs: latest,
+            since,
         }
     }
 
@@ -803,7 +825,7 @@ impl Revise {
         run: &ReviewRun,
     ) -> color_eyre::Result<Self> {
         let revisable = store.session_run(run.id)?.is_some();
-        Ok(Self::new(run, &store.review_runs(key)?, revisable))
+        Ok(Self::new(run, &store.review_runs(key)?, revisable, None))
     }
 }
 
@@ -1088,7 +1110,7 @@ fn unfinished(u: &Unfinished<'_>, side: &Side<'_>, after: &Markup) -> Markup {
                 div.prcols {
                     div.prmain {
                         @if let Some(run) = u.shown {
-                            (run_pending(key, run, u.runs))
+                            (run_pending(key, run, u.runs, run_wait(u.app, Some(run))))
                         } @else if u.runs.is_empty() {
                             p.dim { "No reviews yet." }
                         } @else {
@@ -1103,10 +1125,16 @@ fn unfinished(u: &Unfinished<'_>, side: &Side<'_>, after: &Markup) -> Markup {
     }
 }
 
+/// What `run`, if it's running, waits for before its agent starts.
+pub(crate) fn run_wait(app: &App, run: Option<&ReviewRun>) -> Option<RunWait> {
+    run.filter(|run| run.status == "running")
+        .and_then(|run| app.control.run_wait(run.id))
+}
+
 /// Where the drafts would be, for a run that hasn't succeeded and so has
 /// none: its status, a way to its output, and the way to the drafts of the
 /// latest run that did succeed.
-fn run_pending(key: &PrKey, run: &ReviewRun, runs: &[ReviewRun]) -> Markup {
+fn run_pending(key: &PrKey, run: &ReviewRun, runs: &[ReviewRun], wait: Option<RunWait>) -> Markup {
     let n = run_number(runs, run.id);
     let output = |words: &'static str| html! { a href=(output::href(key, run.id)) { (words) } };
     let (icon, body) = match run.status.as_str() {
@@ -1122,6 +1150,7 @@ fn run_pending(key: &PrKey, run: &ReviewRun, runs: &[ReviewRun]) -> Markup {
             html! {
                 b { "Run " (n) " is " span.(run_class(&run.status)) { "running" } }
                 @if let Some(at) = &run.started_at { " since " (when(at)) }
+                @if let Some(wait) = wait { ", " (wait.words()) }
                 ". Its drafts show here once it finishes. "
                 (output("Watch the output"))
             },
@@ -1576,9 +1605,11 @@ fn accept_all_after_bar(
     }
 }
 
-/// Which view the page shows, for a form that comes back to it.
+/// Which view the page shows, and when it asked for the PR's comments,
+/// for a form that comes back to it.
 fn view_fields(views: &Views) -> Markup {
     html! {
+        input type="hidden" name="since" value=(views.since);
         @if views.shown == View::Files {
             input type="hidden" name="view" value=(views.shown.as_str());
             input type="hidden" name="layout" value=(views.layout.as_str());
@@ -1878,7 +1909,7 @@ fn card_actions(
         @if decidable {
             div.acts {
                 (decide(app, draft, editable, alone, dropped))
-                @if revisable { (revise_form(app, draft)) }
+                @if revisable { (revise_form(app, draft, revise.since)) }
             }
         }
     }
@@ -1992,7 +2023,7 @@ fn revision_state(key: &PrKey, run: &ReviewRun) -> Markup {
 /// "Ask the agent to revise": a box for your note to the agent about this
 /// draft, e.g. why it's wrong or what to focus on, which starts a
 /// regeneration of just this draft.
-fn revise_form(app: &App, draft: &DraftRow) -> Markup {
+fn revise_form(app: &App, draft: &DraftRow, since: Option<i64>) -> Markup {
     let action = format!("/drafts/{}/revise", draft.id);
     html! {
         details.revise {
@@ -2001,6 +2032,7 @@ fn revise_form(app: &App, draft: &DraftRow) -> Markup {
             }
             form method="post" action=(action) data-in-place {
                 (csrf_field(app))
+                @if let Some(since) = since { input type="hidden" name="since" value=(since); }
                 textarea name="instruction" rows="2" required
                     placeholder="e.g. not true because …; focus on the fix; reword" {}
                 div.go {
@@ -2361,6 +2393,8 @@ pub async fn edit_draft(
 #[derive(Debug, Deserialize)]
 pub struct ReviseForm {
     instruction: String,
+    /// When the page asked for the PR's comments; see [`Views::since`].
+    since: Option<i64>,
 }
 
 /// Revises draft `id` alone with the agent, from your note: `serve`
@@ -2390,7 +2424,8 @@ pub async fn revise_draft(
     match started {
         Ok(run) => {
             info!(url = %key.url(), source_run = draft.run_id, draft = id, run, "draft revision requested from the dashboard");
-            let back = format!("{}?run={}#draft-{id}", pr_href(key), draft.run_id);
+            let since = form.since.map_or_default(|since| format!("&since={since}"));
+            let back = format!("{}?run={}{since}#draft-{id}", pr_href(key), draft.run_id);
             Ok(Redirect::to(&back).into_response())
         }
         Err(why) => Err(Error::Refused(format!("Draft {id} wasn't revised: {why}."))),
@@ -2425,6 +2460,8 @@ pub struct AcceptAllForm {
     /// The view the page was in; see [`View`].
     view: Option<String>,
     layout: Option<String>,
+    /// When the page asked for the PR's comments; see [`Views::since`].
+    since: Option<i64>,
 }
 
 /// Where Accept all and its Undo go back to: the run's page, as the form
@@ -2440,7 +2477,8 @@ fn back_to(key: &PrKey, run: i64, form: &AcceptAllForm, result: &str) -> Respons
         ),
         View::Drafts => String::new(),
     };
-    Redirect::to(&format!("{}?run={run}{view}&{result}", pr_href(key))).into_response()
+    let since = form.since.map_or_default(|since| format!("&since={since}"));
+    Redirect::to(&format!("{}?run={run}{view}{since}&{result}", pr_href(key))).into_response()
 }
 
 /// The PR `path` names, if it has that run.
@@ -2559,7 +2597,7 @@ fn decided(
             let runs = store.review_runs(&key)?;
             let run = runs.iter().find(|run| run.id == draft.run_id).cloned();
             let revise = match &run {
-                Some(run) => Revise::new(run, &runs, store.session_run(run.id)?.is_some()),
+                Some(run) => Revise::new(run, &runs, store.session_run(run.id)?.is_some(), None),
                 None => Revise::default(),
             };
             let head = run.map_or_default(|run| run.head_sha);

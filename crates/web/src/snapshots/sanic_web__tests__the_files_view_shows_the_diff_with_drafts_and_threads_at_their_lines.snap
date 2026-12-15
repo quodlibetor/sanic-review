@@ -3,9 +3,9 @@ source: crates/web/src/tests.rs
 expression: "readable(&f, view)"
 ---
 <nav class="views" id="views" role="tablist" data-remember>
-<a href="/pr/org/repo/7?view=drafts" data-view="drafts" role="tab" aria-selected="false">Review <span class="cnt">3</span>
+<a href="/pr/org/repo/7?view=drafts&amp;since=0" data-view="drafts" role="tab" aria-selected="false">Review <span class="cnt">3</span>
 </a>
-<a class="cur" href="/pr/org/repo/7?view=files" data-view="files" role="tab" aria-selected="true">Files changed <span class="cnt">1</span>
+<a class="cur" href="/pr/org/repo/7?view=files&amp;since=0" data-view="files" role="tab" aria-selected="true">Files changed <span class="cnt">1</span>
 </a>
 <span aria-hidden="true">
 <span class="k">f</span>
@@ -51,6 +51,7 @@ expression: "readable(&f, view)"
 </form>
 <form id="accept-all-form" method="post" action="/pr/org/repo/7/runs/1/accept-all" hidden hx-post="/pr/org/repo/7/runs/1/accept-all" hx-target="main" hx-select="main" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 <input type="hidden" name="view" value="files">
 <input type="hidden" name="layout" value="unified">
 </form>
@@ -67,8 +68,8 @@ expression: "readable(&f, view)"
 <span class="stats">1 file <span class="a">+2</span> <span class="d">−1</span>
 </span>
 <span class="seg layouts" id="layouts">
-<a class="cur" href="/pr/org/repo/7?view=files" data-layout="unified">Unified</a>
-<a href="/pr/org/repo/7?view=files&amp;layout=split" data-layout="split">Split</a>
+<a class="cur" href="/pr/org/repo/7?view=files&amp;since=0" data-layout="unified">Unified</a>
+<a href="/pr/org/repo/7?view=files&amp;layout=split&amp;since=0" data-layout="split">Split</a>
 </span>
 <span class="k">s</span>
 </div>
@@ -114,6 +115,7 @@ expression: "readable(&f, view)"
 </summary>
 <form method="post" action="/drafts/1/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
 <div class="go">
@@ -171,6 +173,7 @@ expression: "readable(&f, view)"
 </summary>
 <form method="post" action="/drafts/3/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
 <div class="go">
@@ -588,6 +591,7 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 </summary>
 <form method="post" action="/drafts/2/revise" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
 <div class="go">

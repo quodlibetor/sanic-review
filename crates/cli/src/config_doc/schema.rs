@@ -4,8 +4,9 @@
 use sanic_core::config::{
     AUTO_MODEL, DEFAULT_API_URL, DEFAULT_AUTHORS, DEFAULT_CLAUDE, DEFAULT_CONFIRM_LOCAL_ACTIONS,
     DEFAULT_GIT_URL, DEFAULT_MANUAL_REVIEWS, DEFAULT_MAX_RUNS, DEFAULT_MIN_NOTIFICATION_POLL,
-    DEFAULT_QUIET, DEFAULT_RECONCILE, DEFAULT_RUN_TIMEOUT, DEFAULT_SKIP_DRAFTS, DEFAULT_TEAMS,
-    DEFAULT_TOOLS, DEFAULT_UPDATED_WITHIN_DAYS, Effort, SAFE_TOOLS,
+    DEFAULT_MIN_REFRESH, DEFAULT_QUIET, DEFAULT_RECONCILE, DEFAULT_RUN_TIMEOUT,
+    DEFAULT_SKIP_DRAFTS, DEFAULT_TEAMS, DEFAULT_TOOLS, DEFAULT_UPDATED_WITHIN_DAYS, Effort,
+    SAFE_TOOLS,
 };
 
 use sanic_core::manual::OtherAuthors;
@@ -119,6 +120,12 @@ pub const POLL: &[Field] = &[
         Kind::Number,
         Fallback::Value(|| DEFAULT_UPDATED_WITHIN_DAYS.to_string()),
         "ignore PRs quiet for longer; 0 is no limit",
+    ),
+    Field::new(
+        "min_refresh_secs",
+        Kind::Number,
+        Fallback::Value(|| DEFAULT_MIN_REFRESH.as_secs().to_string()),
+        "fewest seconds between the refreshes of a PR its pages ask for",
     ),
 ];
 

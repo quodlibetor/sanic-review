@@ -414,9 +414,29 @@ pub fn is_unanswered(thread: &Thread, me: &str, mine: bool) -> bool {
                 .filter_map(|c| c.reacted_at.as_deref()),
         )
         .max();
-    thread.comments.iter().any(|c| {
-        !is_me(&c.author) && !c.by_bot && answered.is_none_or(|at| c.created_at.as_str() > at)
-    })
+    match answered {
+        Some(at) => others_spoke_after(&thread.comments, me, at),
+        None => thread
+            .comments
+            .iter()
+            .any(|c| !is_me(&c.author) && !c.by_bot),
+    }
+}
+
+/// Whether someone else (not a bot) commented in `comments` after `at`:
+/// what [`is_unanswered`] asks of your latest answer. So the exact time
+/// of your reaction to a comment counts only when this holds from that
+/// comment's own time; otherwise any time from the comment's on gives
+/// [`is_unanswered`] the same answer.
+#[must_use]
+pub fn others_spoke_after<'a>(
+    comments: impl IntoIterator<Item = &'a Comment>,
+    me: &str,
+    at: &str,
+) -> bool {
+    comments
+        .into_iter()
+        .any(|c| !is_login(&c.author, me) && !c.by_bot && c.created_at.as_str() > at)
 }
 
 /// How many of `facts`' threads wait on your answer.

@@ -1,6 +1,5 @@
 ---
 source: crates/cli/src/tui/config/tests.rs
-assertion_line: 1314
 expression: terminal.backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────────────────────────┐"
@@ -23,6 +22,8 @@ expression: terminal.backend()
 "│ # quiet_secs = 120                                                                     (default) │"
 "│ # ignore PRs quiet for longer; 0 is no limit                                                     │"
 "│ # updated_within_days = 14                                                             (default) │"
+"│ # fewest seconds between the refreshes of a PR its pages ask for                                 │"
+"│ # min_refresh_secs = 60                                                                (default) │"
 "│                                                                                                  │"
 "│ [review_requests]                                                                                │"
 "│ # which of your teams' requests count: the last glob that matches wins, `!` excludes             │"
@@ -33,8 +34,6 @@ expression: terminal.backend()
 "│ # whose PRs count: the last glob that matches wins, `!` excludes                                 │"
 "│ # authors = ["*"]                                                                      (default) │"
 "│ # never review PRs with these titles automatically                                               │"
-"│ skip_titles = ["build(deps)*"]  # dependabot                                                     │"
-"│ # never review draft PRs automatically                                                           │"
 "│ What this config does ───────────────────────────────────────────────────────────────────────────│"
 "│ · Watches 1,059 repos (1,057 in 2 orgs, 2 named directly)                                        │"
 "│ · Matches up to 15 reviews in 1 repo (search can't apply your path globs or team filter)         │"

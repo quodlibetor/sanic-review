@@ -1392,7 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_leaves_edit_times_alone_until_a_full_snapshot_since_they_were_kept() {
+    fn a_comment_edited_before_edit_times_were_kept_reads_as_old_once_summarized() {
         let conn = Connection::open_in_memory().unwrap();
         let before = before_bodies();
         for sql in &MIGRATIONS[..before] {
@@ -1411,7 +1411,9 @@ mod tests {
         )
         .unwrap();
         let mut store = Store::init(conn).unwrap();
-        // c1 was edited before the upgrade, and fetched since in full.
+        assert_eq!(bodies(&store), [state("c1", "edited", BodyState::Current)]);
+        // Whether the body held is c1's latest isn't known, so it's
+        // fetched again rather than taken for it.
         store
             .record_summary(
                 &summary(vec![comment("c1", "", Some(T1))]),
@@ -1420,25 +1422,7 @@ mod tests {
                 &[],
             )
             .unwrap();
-        assert_eq!(bodies(&store), [state("c1", "edited", BodyState::Current)]);
-        // A full snapshot records its edit time; summaries track edits from
-        // then on.
-        store
-            .record(
-                &with(vec![comment("c1", "edited", Some(T1))], None),
-                "me",
-                "default",
-                &[],
-            )
-            .unwrap();
-        store
-            .record_summary(
-                &summary(vec![comment("c1", "", Some(T2))]),
-                "me",
-                "default",
-                &[],
-            )
-            .unwrap();
         assert_eq!(bodies(&store), [state("c1", "edited", BodyState::Old)]);
+        assert_eq!(wanted(&store).len(), 1);
     }
 }

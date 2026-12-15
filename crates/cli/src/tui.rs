@@ -9,7 +9,7 @@
 //! browser; nothing in it edits drafts.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -217,6 +217,9 @@ pub struct Shared {
     pub window: watch::Receiver<Option<u32>>,
     /// The poller's refresh batch under way, if any.
     pub progress: watch::Receiver<Option<Progress>>,
+    /// The PRs whose comments a page or a run asked for and still waits
+    /// on.
+    pub detailing: watch::Receiver<HashSet<PrKey>>,
     /// Until when a rate limit pauses polling; the config editor's counts
     /// wait for it too.
     pub paused: watch::Receiver<Option<tokio::time::Instant>>,
@@ -634,6 +637,8 @@ pub struct Overview {
     pub counts: RunCounts,
     /// The poller's refresh batch under way, if any.
     pub refreshing: Option<Progress>,
+    /// A page or a run waits on a PR's comments from GitHub.
+    pub fetching_comments: bool,
     /// PRs with a review running, which quitting cancels.
     pub running: Vec<PrKey>,
     /// How long until each debounced review is queued.
@@ -699,6 +704,7 @@ impl Overview {
             activity: store.recent_activity(ACTIVITY_ROWS)?,
             counts: store.run_counts()?,
             refreshing: *shared.progress.borrow(),
+            fetching_comments: !shared.detailing.borrow().is_empty(),
             running: store.running_reviews()?,
             queue: store.run_queue()?,
             waiting,
@@ -1763,13 +1769,17 @@ fn render_status(frame: &mut Frame<'_>, area: Rect, overview: &Overview, notice:
         Constraint::Length(u16::try_from(right.chars().count()).unwrap_or(u16::MAX)),
     ])
     .areas(area);
-    // The key hint makes room while the poller works through a batch, and
-    // leaves `o` out where it would be cut off.
+    // The key hint makes room while the poller works through a batch or
+    // fetches comments something waits on, and leaves `o` out where it
+    // would be cut off.
     let left = match overview.refreshing {
         Some(p) => Span::styled(
             format!(" refreshing {}/{}", p.done, p.total),
             Style::new().fg(Color::Cyan),
         ),
+        None if overview.fetching_comments => {
+            Span::styled(" fetching comments", Style::new().fg(Color::Cyan))
+        }
         None => [" ? help · o dashboard · q quit", " ? help · q quit"]
             .into_iter()
             .find(|hint| hint.chars().count() < usize::from(left_area.width))
@@ -2172,19 +2182,16 @@ mod tests {
                 queued: 1,
                 running: 0,
             },
-            refreshing: None,
-            running: Vec::new(),
             waiting: HashMap::from([(pr("org/web", 78), Duration::from_secs(100))]),
             profiles: vec!["default".into(), "ring".into()],
-            manual_reviews: ManualReviews::default(),
             keys: Keys::Emacs,
-            queue: vec![],
             skipped: HashMap::from([(
                 pr("org/api", 490),
                 Skip::Title {
                     pattern: "build(deps)*".into(),
                 },
             )]),
+            ..Overview::default()
         }
     }
 
@@ -2453,6 +2460,7 @@ mod tests {
             skips: watch::channel(SkipRules::default()).1,
             window,
             progress: watch::channel(None).1,
+            detailing: watch::channel(HashSet::new()).1,
             paused: watch::channel(None).1,
             // Nothing here counts, so it's never called.
             github: Arc::new(
@@ -2641,6 +2649,19 @@ mod tests {
             .map(|x| terminal.backend().buffer()[(x, 23)].symbol().to_owned())
             .collect();
         assert!(row.starts_with(" refreshing 37/264 "), "{row}");
+    }
+
+    #[test]
+    fn the_status_bar_says_while_comments_something_waits_on_are_fetched() {
+        let mut app = app(false);
+        let mut overview = overview();
+        overview.fetching_comments = true;
+        app.set_overview(overview);
+        let terminal = draw(&mut app, 80, 24);
+        let row: String = (0..80)
+            .map(|x| terminal.backend().buffer()[(x, 23)].symbol().to_owned())
+            .collect();
+        assert!(row.starts_with(" fetching comments "), "{row}");
     }
 
     #[test]

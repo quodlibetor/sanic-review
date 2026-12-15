@@ -1318,7 +1318,7 @@ repos = [{ github = "sanic-hq" }, { github = "quodlibetor" }]
 fn every_comment_the_file_has_shows_where_it_sits() {
     let text = "# About.\n\n[runner] # the runner\nmodel = \"m\" # for now\n# closing runner\n\n# above poll\n[poll]\nquiet_secs = 1\n\n[profile.p]\nrepos = [ # the repos\n  # about org\n  { github = \"org\" }, # on org\n  { github = \"else\" },\n  # more later\n]\nskip_titles = [\n  # about wip\n  \"wip*\",\n]\n# the end\n";
     let editor = editor(text);
-    let mut terminal = Terminal::new(TestBackend::new(80, 110)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 120)).unwrap();
     terminal.draw(|frame| editor.render(frame)).unwrap();
     let screen = format!("{:?}", terminal.backend());
     for comment in [

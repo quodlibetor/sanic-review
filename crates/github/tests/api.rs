@@ -13,6 +13,7 @@ use sanic_core::{
         PrKey, PrSnapshot, Reaction, ReviewState, TeamRef,
     },
     repo::RepoName,
+    state::{awaiting, is_unanswered},
 };
 use sanic_github::{
     ApiError, Client, MAX_BODIES, NewComment, NewReaction, NewReply, NewReview, NotificationPoll,
@@ -402,6 +403,403 @@ async fn pull_request_snapshot_says_who_reacted_and_when() {
         thread[1].reacted_at.as_deref(),
         Some("2026-09-20T09:30:00Z")
     );
+}
+
+/// `pr.json`'s PR as the summary query answers it: no comment bodies, no
+/// hunks, no conversation reactions; the conversation comments you
+/// reacted to say so, and the second thread's reply was edited.
+/// `pr.json` as a summary, where you reacted to each conversation
+/// comment; `answered`, Dave comments in the conversation after them.
+fn summary_of_pr(answered: bool) -> Value {
+    let mut pr = fixture("pr.json");
+    let found = &mut pr["data"]["repository"]["pullRequest"];
+    let conversation = found["comments"]["nodes"].as_array_mut().unwrap();
+    for c in conversation.iter_mut() {
+        let c = c.as_object_mut().unwrap();
+        c.remove("body");
+        c.remove("reactions");
+        c.insert(
+            "reactionGroups".into(),
+            json!([{ "viewerHasReacted": true }]),
+        );
+    }
+    if answered {
+        conversation.push(json!({
+            "id": "IC_3",
+            "author": { "login": "dave" },
+            "createdAt": "2026-09-20T08:00:00Z",
+            "reactionGroups": [{ "viewerHasReacted": false }],
+        }));
+    }
+    for t in found["reviewThreads"]["nodes"].as_array_mut().unwrap() {
+        for c in t["comments"]["nodes"].as_array_mut().unwrap() {
+            let c = c.as_object_mut().unwrap();
+            c.remove("body");
+            c.remove("diffHunk");
+        }
+    }
+    found["reviewThreads"]["nodes"][0]["comments"]["nodes"][1]["lastEditedAt"] =
+        json!("2026-09-20T09:45:00Z");
+    as_batch(pr)
+}
+
+#[tokio::test]
+async fn a_summary_has_edit_times_and_the_reactions_that_count_but_no_bodies() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("fragment summary on PullRequest"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(summary_of_pr(true)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Your comment still waiting on Alice, then each conversation comment
+    // you reacted to that someone answered after, whose reactions didn't
+    // come with the summary.
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "ids": ["RC_3", "IC_1", "IC_2"] } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "nodes": [
+                { "id": "RC_3", "reactions": { "nodes": [
+                    { "createdAt": "2026-09-20T10:06:00Z", "user": { "login": "alice" } }
+                ] } },
+                { "id": "IC_1", "reactions": { "nodes": [
+                    { "createdAt": "2026-09-20T07:05:00Z", "user": { "login": "dave" } },
+                    { "createdAt": "2026-09-20T07:10:00Z", "user": { "login": "ME" } }
+                ] } },
+                { "id": "IC_2", "reactions": { "nodes": [
+                    { "createdAt": null, "user": { "login": "me" } }
+                ] } }
+            ] }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let asks = [PrAsk {
+        key: key("org/repo", 7),
+        with_files: false,
+    }];
+    let mut fetched = client(&server).summaries(&asks, "me").await.unwrap();
+    let snap = open(fetched.pop().unwrap().unwrap());
+    let comments = snap.threads.iter().flat_map(|t| &t.comments);
+    assert!(comments.clone().all(|c| c.body.is_empty()), "{snap:#?}");
+    assert!(snap.threads.iter().all(|t| t.diff_hunk.is_none()));
+    let edited: Vec<_> = comments
+        .filter_map(|c| Some((c.id.as_str(), c.edited_at.as_deref()?)))
+        .collect();
+    assert_eq!(edited, [("RC_2", "2026-09-20T09:45:00Z")]);
+    // Your reactions in the conversation by their own time, or the
+    // comment's where GitHub sent none; everyone's kept, as in full.
+    let conversation = &snap.threads[0].comments;
+    assert_eq!(
+        conversation[0].reacted_at.as_deref(),
+        Some("2026-09-20T07:10:00Z")
+    );
+    assert_eq!(conversation[0].reactions.len(), 2);
+    assert_eq!(
+        conversation[1].reacted_at.as_deref(),
+        Some("2026-09-20T07:30:00Z")
+    );
+    assert_eq!(
+        snap.threads[2].comments[0].reactions,
+        [Reaction {
+            login: "alice".into(),
+            at: "2026-09-20T10:06:00Z".into(),
+        }]
+    );
+}
+
+/// A conversation comment you reacted to that nobody but you or a bot
+/// answered after needs no reactions fetched: the time of your reaction
+/// can't change what waits on you, so the comment's own stands in.
+#[tokio::test]
+async fn a_summary_fetches_no_reactions_whose_time_cant_matter() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("fragment summary on PullRequest"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(summary_of_pr(false)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "ids": ["RC_3"] } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "nodes": [{ "id": "RC_3", "reactions": { "nodes": [] } }] }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let asks = [PrAsk {
+        key: key("org/repo", 7),
+        with_files: false,
+    }];
+    let mut fetched = client(&server).summaries(&asks, "me").await.unwrap();
+    let snap = open(fetched.pop().unwrap().unwrap());
+    let reacted: Vec<_> = snap.threads[0]
+        .comments
+        .iter()
+        .map(|c| c.reacted_at.as_deref())
+        .collect();
+    assert_eq!(
+        reacted,
+        [Some("2026-09-20T07:00:00Z"), Some("2026-09-20T07:30:00Z")]
+    );
+}
+
+/// A comment in [`full_and_summary`]'s PR: its id, author, time and
+/// every reaction to it, oldest first, as (login, time).
+struct Said {
+    id: &'static str,
+    by: &'static str,
+    at: &'static str,
+    reactions: Vec<(String, String)>,
+}
+
+fn said(id: &'static str, by: &'static str, at: &'static str) -> Said {
+    Said {
+        id,
+        by,
+        at,
+        reactions: Vec::new(),
+    }
+}
+
+impl Said {
+    fn reacted(mut self, by: &str, at: &str) -> Self {
+        self.reactions.push((by.into(), at.into()));
+        self
+    }
+
+    /// The last 20 reactions, as `reactions(last: 20)` answers.
+    fn last_reactions(&self) -> Value {
+        let skip = self.reactions.len().saturating_sub(20);
+        let nodes: Vec<Value> = self.reactions[skip..]
+            .iter()
+            .map(|(by, at)| json!({ "createdAt": at, "user": { "login": by } }))
+            .collect();
+        json!({ "nodes": nodes })
+    }
+
+    /// As the PR query answers it: in full with the conversation's
+    /// reactions inline (`inline`), else without them or a body.
+    fn as_json(&self, full: bool, inline: bool) -> Value {
+        let mine = self.reactions.iter().any(|(by, _)| by == "me");
+        let mut c = json!({
+            "id": self.id,
+            "author": { "__typename": "User", "login": self.by },
+            "createdAt": self.at,
+            "reactionGroups": [{ "viewerHasReacted": mine }],
+        });
+        if full {
+            c["body"] = json!("words");
+            if inline {
+                c["reactions"] = self.last_reactions();
+            }
+        }
+        c
+    }
+}
+
+/// Answers `REACTIONS_QUERY` for whichever ids it's asked, from `.0`.
+struct Reactions(Vec<(&'static str, Value)>);
+
+impl wiremock::Respond for Reactions {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let nodes: Vec<Value> = body["variables"]["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| {
+                let (_, reactions) = self.0.iter().find(|(c, _)| id == c).unwrap();
+                json!({ "id": id, "reactions": reactions })
+            })
+            .collect();
+        ResponseTemplate::new(200).set_body_json(json!({ "data": { "nodes": nodes } }))
+    }
+}
+
+/// `pr.json`'s PR by `author`, with `conversation` and one review thread
+/// of `thread`, fetched in full and as a summary.
+async fn full_and_summary(
+    author: &str,
+    conversation: &[Said],
+    thread: &[Said],
+) -> (PrSnapshot, PrSnapshot) {
+    let pr = |full: bool| {
+        let mut pr = fixture("pr.json");
+        let found = &mut pr["data"]["repository"]["pullRequest"];
+        found["author"] = json!({ "login": author });
+        found["comments"] = json!({
+            "pageInfo": { "hasPreviousPage": false },
+            "nodes": conversation.iter().map(|c| c.as_json(full, true)).collect::<Vec<_>>(),
+        });
+        let mut review = found["reviewThreads"]["nodes"][1].clone();
+        review["comments"] = json!({
+            "pageInfo": { "hasPreviousPage": false },
+            "nodes": thread.iter().map(|c| c.as_json(full, false)).collect::<Vec<_>>(),
+        });
+        found["reviewThreads"] = json!({
+            "pageInfo": { "hasPreviousPage": false },
+            "nodes": [review],
+        });
+        as_batch(pr)
+    };
+    let server = MockServer::start().await;
+    for (fragment, full) in [("fragment pr on", true), ("fragment summary on", false)] {
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .and(body_string_contains(fragment))
+            .respond_with(ResponseTemplate::new(200).set_body_json(pr(full)))
+            .mount(&server)
+            .await;
+    }
+    let reactions = conversation
+        .iter()
+        .chain(thread)
+        .map(|c| (c.id, c.last_reactions()))
+        .collect();
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("nodes(ids:"))
+        .respond_with(Reactions(reactions))
+        .mount(&server)
+        .await;
+    let asks = [PrAsk {
+        key: key("org/repo", 7),
+        with_files: false,
+    }];
+    let client = client(&server);
+    let full = open(
+        client
+            .pull_requests(&asks, "me")
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .unwrap(),
+    );
+    let summary = open(
+        client
+            .summaries(&asks, "me")
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .unwrap(),
+    );
+    (full, summary)
+}
+
+/// What waits on whom: [`awaiting`]'s logins, and which threads wait on
+/// you ([`is_unanswered`]), conversation first.
+fn waits(pr: &PrSnapshot) -> (Vec<String>, Vec<bool>) {
+    let mine = pr.is_authored_by("me");
+    let author = (!mine).then_some(pr.author.as_str());
+    let awaiting = awaiting(&pr.threads, "me", author)
+        .into_iter()
+        .map(|a| a.login)
+        .collect();
+    let unanswered = pr
+        .threads
+        .iter()
+        .map(|t| is_unanswered(t, "me", mine))
+        .collect();
+    (awaiting, unanswered)
+}
+
+/// A summary, with the reactions it fetches after, says the same of who
+/// waits on whom as the PR in full, on your PR and on someone else's: a
+/// reaction to your comment that answers it and one that doesn't, your
+/// reaction to a comment answered after, whose time decides, and your
+/// reaction outside the last 20, which neither path sees.
+#[tokio::test]
+async fn a_summary_says_who_waits_on_whom_as_the_pr_in_full_does() {
+    // Waits on Alice on her PR, and on Bob, who spoke last, on yours.
+    for (author, awaited) in [("alice", "alice"), ("me", "bob")] {
+        // Your comments, then a reaction to each from `by`.
+        let reacted_to = |by: &str| {
+            (
+                vec![
+                    said("IC_0", "bob", "2026-01-01T00:30:00Z"),
+                    said("IC_1", "me", "2026-01-01T01:00:00Z").reacted(by, "2026-01-01T02:00:00Z"),
+                ],
+                vec![
+                    said("RC_1", "me", "2026-01-01T03:00:00Z").reacted(by, "2026-01-01T04:00:00Z"),
+                ],
+            )
+        };
+        // Bob, then Carol; your reaction to Bob's comes at `at`, with
+        // `others` more reactions after it.
+        let react_to_bob = |at: &str, others: usize| {
+            let mut bob = said("IC_1", "bob", "2026-01-01T00:30:00Z").reacted("me", at);
+            for n in 0..others {
+                bob = bob.reacted(&format!("fan{n}"), "2026-01-01T05:00:00Z");
+            }
+            (
+                vec![
+                    said("IC_0", "me", "2026-01-01T00:10:00Z"),
+                    bob,
+                    said("IC_2", "carol", "2026-01-01T01:00:00Z"),
+                ],
+                vec![said("RC_1", "me", "2026-01-01T03:00:00Z")],
+            )
+        };
+        // Each case, with whether anyone is awaited, where it says, and
+        // whether the conversation waits on you.
+        let cases = [
+            (
+                "a reaction that answers",
+                reacted_to(awaited),
+                Some(false),
+                false,
+            ),
+            (
+                "a reaction that doesn't",
+                reacted_to("carol"),
+                Some(true),
+                false,
+            ),
+            (
+                "yours after Carol's",
+                react_to_bob("2026-01-01T02:00:00Z", 0),
+                None,
+                false,
+            ),
+            (
+                "yours before Carol's",
+                react_to_bob("2026-01-01T00:40:00Z", 0),
+                None,
+                true,
+            ),
+            (
+                "yours outside the last 20",
+                react_to_bob("2026-01-01T02:00:00Z", 20),
+                None,
+                true,
+            ),
+        ];
+        for (case, (conversation, thread), awaits, unanswered) in cases {
+            let (full, summary) = full_and_summary(author, &conversation, &thread).await;
+            let (full, summary) = (waits(&full), waits(&summary));
+            assert_eq!(summary, full, "{author}'s PR, {case}");
+            if let Some(awaits) = awaits {
+                assert_eq!(
+                    !full.0.is_empty(),
+                    awaits,
+                    "{author}'s PR, {case}: {full:?}"
+                );
+            }
+            assert_eq!(full.1[0], unanswered, "{author}'s PR, {case}");
+        }
+    }
 }
 
 #[tokio::test]

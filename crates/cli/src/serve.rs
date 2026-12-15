@@ -37,13 +37,13 @@ use sanic_core::{
     skip::SkipRules,
     trigger::Trigger,
 };
-use sanic_github::{ApiError, Client, MAX_PRS, Token};
+use sanic_github::{ApiError, Client, MAX_SUMMARIES, Token};
 use sanic_runner::{mirror::Mirrors, review::RunSettings, vcs::VcsResolver};
 use sanic_store::{
     Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, Store,
 };
 use sanic_web::{
-    Dashboard, INTAKE_LIMIT, Intake, IntakeRefusal, MAX_INTAKE_PRS, Previewed, Tracked,
+    Dashboard, INTAKE_LIMIT, Intake, IntakeRefusal, MAX_INTAKE_PRS, Previewed, RunWait, Tracked,
     added_words, other_kind_words,
 };
 use tokio::{
@@ -225,6 +225,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         details: details.clone(),
         written: live.written.subscribe(),
         replace: replaces,
+        waits: Arc::clone(&live.run_waits),
     });
     let control = Arc::new(DashboardControl {
         requests: requests.clone(),
@@ -271,6 +272,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
                 skips: live.skips.subscribe(),
                 window: live.window.subscribe(),
                 progress: live.progress.subscribe(),
+                detailing: live.detailing.subscribe(),
                 paused: live.paused.subscribe(),
                 github: Arc::new(github.clone()),
                 clock: Arc::new(SystemClock),
@@ -467,9 +469,11 @@ struct Live {
     /// The PRs an asked summary or detail fetch is queued or under way
     /// for, which their pages say are refreshing.
     detailing: watch::Sender<HashSet<PrKey>>,
-    /// Moves after each round of asked detail fetches, so what waits on
-    /// one rereads the store.
+    /// Moves after each round of asked detail fetches and each request
+    /// of the background drain, so what waits on one rereads the store.
     written: watch::Sender<u64>,
+    /// What each run the gate holds waits for, by run id.
+    run_waits: Arc<watch::Sender<HashMap<i64, RunWait>>>,
 }
 
 impl Live {
@@ -494,6 +498,7 @@ impl Live {
             teams: watch::Sender::new(Arc::default()),
             detailing: watch::Sender::new(HashSet::new()),
             written: watch::Sender::new(0),
+            run_waits: Arc::new(watch::Sender::new(HashMap::new())),
         }
     }
 
@@ -679,6 +684,10 @@ impl sanic_web::Control for DashboardControl {
 
     fn detailing(&self, key: &PrKey) -> bool {
         self.live.detailing.borrow().contains(key)
+    }
+
+    fn run_wait(&self, run: i64) -> Option<RunWait> {
+        self.live.run_waits.borrow().get(&run).copied()
     }
 
     fn track(&self, key: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>> {
@@ -1686,6 +1695,12 @@ struct Asks<'a> {
 struct Gating {
     waiting: HashMap<PrKey, Vec<oneshot::Sender<Summarized>>>,
     details: DetailQueue,
+    /// Asked details waiting for the summary asked first, each with the
+    /// attempt cursor of its ask.
+    after_summary: HashMap<PrKey, i64>,
+    /// When GitHub last answered for each PR's summary, within
+    /// `poll.min_refresh_secs`.
+    summarized_at: HashMap<PrKey, Instant>,
 }
 
 impl Gating {
@@ -1695,6 +1710,7 @@ impl Gating {
             .waiting
             .keys()
             .chain(self.details.keys())
+            .chain(self.after_summary.keys())
             .cloned()
             .collect();
         live.detailing.send_if_modified(|held| {
@@ -1712,20 +1728,48 @@ impl Gating {
         self.waiting.entry(key).or_default().push(reply);
     }
 
-    /// Puts `key`'s details at the front of the detail queue, counting
-    /// attempts from now.
-    fn detail<G: GithubApi>(&mut self, poller: &Poller<G>, key: PrKey) {
+    /// Asks for `key`'s details, counting attempts from now: first a
+    /// summary of it, unless GitHub answered one within
+    /// `poll.min_refresh_secs` or one is already asked for, so an edit or a
+    /// comment since is fetched too, then its details at the front of the
+    /// detail queue.
+    fn detail<G: GithubApi>(&mut self, poller: &Poller<G>, key: PrKey, pending: &mut RefreshQueue) {
         let cursor = poller.store().attempt_cursor().unwrap_or_else(|err| {
             warn!(url = %key.url(), "reading the attempt cursor failed: {err:?}");
             0
         });
-        self.details.ask(key, cursor, Instant::now());
+        let now = Instant::now();
+        let fresh = poller.config().poll.min_refresh_interval;
+        let recent = self
+            .summarized_at
+            .get(&key)
+            .is_some_and(|at| now.saturating_duration_since(*at) < fresh);
+        if recent {
+            self.details.ask(key, cursor, now);
+        } else if let Some(asked) = self.after_summary.get_mut(&key) {
+            *asked = cursor;
+        } else {
+            pending.push(key.clone(), Priority::Asked);
+            self.after_summary.insert(key, cursor);
+        }
     }
 
-    /// Tells who waits on `key`'s asked summary what came of it.
-    fn summarized(&mut self, key: &PrKey, summarized: Summarized) {
+    /// Tells who waits on `key`'s asked summary what came of it, and
+    /// queues the details asked for after it. A summary GitHub `answered`,
+    /// recorded or not, starts `key`'s `fresh` interval,
+    /// `poll.min_refresh_secs`.
+    fn summarized(&mut self, key: &PrKey, fresh: Duration, answered: bool, summarized: Summarized) {
+        let now = Instant::now();
+        if answered {
+            self.summarized_at
+                .retain(|_, at| now.saturating_duration_since(*at) < fresh);
+            self.summarized_at.insert(key.clone(), now);
+        }
         for reply in self.waiting.remove(key).unwrap_or_default() {
             let _ = reply.send(summarized);
+        }
+        if let Some(cursor) = self.after_summary.remove(key) {
+            self.details.ask(key.clone(), cursor, now);
         }
     }
 }
@@ -1753,6 +1797,9 @@ async fn poll_forever<G: GithubApi>(
     let mut window = live.recency.subscribe();
     // Until when a rate limit pauses polling.
     let mut paused_until = Instant::now();
+    // The background drain has more to send, so the loop wakes again at
+    // once; it sends one request a cycle.
+    let mut drain_more = false;
 
     loop {
         // An asked detail's retry wakes the loop, but not during a pause.
@@ -1761,8 +1808,17 @@ async fn poll_forever<G: GithubApi>(
             .details
             .next_due()
             .map_or(next_reconcile, |due| due.max(paused_until));
+        let drain_due = if drain_more {
+            Instant::now().max(paused_until)
+        } else {
+            next_reconcile
+        };
+        let wake = next_reconcile
+            .min(next_notifications)
+            .min(details_due)
+            .min(drain_due);
         tokio::select! {
-            () = sleep_until(next_reconcile.min(next_notifications).min(details_due)) => {}
+            () = sleep_until(wake) => {}
             Some(ask) = asks.summaries.recv() => {
                 // As an asked refresh, with someone waiting for it.
                 let paused = Instant::now() < paused_until;
@@ -1780,7 +1836,7 @@ async fn poll_forever<G: GithubApi>(
                 }
             }
             Some(key) = asks.details.recv() => {
-                asks.gating.detail(poller, key);
+                asks.gating.detail(poller, key, &mut pending);
                 asks.gating.publish(live);
                 if Instant::now() < paused_until {
                     continue;
@@ -1916,7 +1972,7 @@ async fn poll_forever<G: GithubApi>(
         }
 
         let triggered = if backoff.is_none() {
-            let (triggered, wait) = refresh_queued(
+            let queued = refresh_queued(
                 poller,
                 &mut pending,
                 &mut asks,
@@ -1926,9 +1982,11 @@ async fn poll_forever<G: GithubApi>(
                 &window,
             )
             .await?;
-            backoff = wait;
-            triggered
+            backoff = queued.backoff;
+            drain_more = queued.drain_more;
+            queued.triggered
         } else {
+            drain_more = false;
             0
         };
         if let Some(wait) = backoff {
@@ -2015,9 +2073,9 @@ async fn serve_intake<G: GithubApi>(
 
 /// Refreshes queued PRs, most urgent first, until the queue is empty, a
 /// rate limit says to wait, or a recency window is picked (`window`
-/// changes), which leaves the rest queued for after its reconcile. Returns
-/// the triggers found and the wait.
-/// The queue is read [`MAX_PRS`] PRs to a request. Refreshes the
+/// changes), which leaves the rest queued for after its reconcile. With
+/// the queue empty, sends one request of the background drain.
+/// The queue is read [`MAX_SUMMARIES`] PRs to a request. Refreshes the
 /// dashboard asks for during a long batch join the queue before each
 /// request, so they go next rather than after the batch; PRs it asks to
 /// add by URL are fetched before it, and asked details whose round is due
@@ -2035,9 +2093,10 @@ async fn refresh_queued<G: GithubApi>(
     updates: &mpsc::UnboundedSender<Update>,
     live: &Live,
     window: &watch::Receiver<RecencyWindow>,
-) -> Result<(usize, Option<Duration>)> {
+) -> Result<Queued> {
     let mut triggered = 0;
     let mut backoff = None;
+    let mut drain_more = false;
     let mut progress = ProgressLog::new(Instant::now());
     while backoff.is_none() {
         // A window picked on the dashboard stops the batch, its PRs kept
@@ -2073,15 +2132,31 @@ async fn refresh_queued<G: GithubApi>(
             asked.gating.summary(ask, pending);
         }
         while let Ok(key) = asked.details.try_recv() {
-            asked.gating.detail(poller, key);
+            asked.gating.detail(poller, key, pending);
         }
         backoff = serve_details(poller, &mut asked.gating, live).await?;
         if backoff.is_some() {
             break;
         }
-        let batch: Vec<(PrKey, Priority)> =
-            std::iter::from_fn(|| pending.pop()).take(MAX_PRS).collect();
+        let batch: Vec<(PrKey, Priority)> = std::iter::from_fn(|| pending.pop())
+            .take(MAX_SUMMARIES)
+            .collect();
         if batch.is_empty() {
+            // With nothing else to do, one request's worth of the comments
+            // summaries left stale. The poll loop is woken again at once for
+            // the next, so its reconcile, notifications and config reloads
+            // go between them rather than after the lot.
+            match poller.drain().instrument(info_span!("drain")).await {
+                Ok(true) => {
+                    live.written.send_modify(|n| *n = n.wrapping_add(1));
+                    drain_more = true;
+                }
+                Ok(false) => {}
+                Err(err @ (ApiError::RateLimited { .. } | ApiError::Unauthorized)) => {
+                    backoff = handle(err)?;
+                }
+                Err(err) => warn!("fetching comments in the background failed: {err}"),
+            }
             break;
         }
         let keys: Vec<PrKey> = batch.iter().map(|(key, _)| key.clone()).collect();
@@ -2117,6 +2192,8 @@ async fn refresh_queued<G: GithubApi>(
             };
             asked.gating.summarized(
                 &key,
+                poller.config().poll.min_refresh_interval,
+                result.is_ok(),
                 Summarized {
                     fetched: recorded,
                     pushed: result.as_ref().is_ok_and(|refreshed| {
@@ -2163,7 +2240,22 @@ async fn refresh_queued<G: GithubApi>(
     }
     live.progress.send_replace(None);
     asked.gating.publish(live);
-    Ok((triggered, backoff))
+    Ok(Queued {
+        triggered,
+        backoff,
+        drain_more,
+    })
+}
+
+/// What [`refresh_queued`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Queued {
+    /// The triggers found.
+    triggered: usize,
+    /// How long a rate limit pauses polling for, if one hit.
+    backoff: Option<Duration>,
+    /// The background drain sent a request, and may have more to send.
+    drain_more: bool,
 }
 
 /// Fetches each asked detail whose round is due, as
@@ -3229,7 +3321,7 @@ mod tests {
         use crate::poll::tests::{FakeGithub, Req, key, poller, snapshot};
 
         // Four requests' worth, each taking a second.
-        let count = u32::try_from(4 * MAX_PRS).unwrap();
+        let count = u32::try_from(4 * MAX_SUMMARIES).unwrap();
         let prs: Vec<PrKey> = (1..=count).map(|n| key("org/repo", n)).collect();
         let github = FakeGithub::default();
         github.pr_delay.set(Some(Duration::from_secs(1)));
@@ -3288,7 +3380,7 @@ mod tests {
             .iter()
             .map(|req| match req {
                 Req::Search | Req::Count => 'S',
-                Req::Prs(_) => 'P',
+                Req::Summaries(_) => 'P',
                 _ => '?',
             })
             .collect();
@@ -3299,6 +3391,96 @@ mod tests {
         let mut fetched = poller.github().fetched.borrow().clone();
         fetched.sort();
         assert_eq!(fetched, prs);
+    }
+
+    /// A long background drain doesn't hold up the reconcile: the poll
+    /// loop runs one of its requests a cycle, so a reconcile that falls
+    /// due goes between two of them.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_drain_leaves_room_for_the_reconcile() {
+        use sanic_core::pr::{BodyState, Comment, Thread};
+
+        use crate::poll::tests::{FakeGithub, Req, key, poller, snapshot};
+
+        let pr = key("org/other", 1);
+        let mut full = snapshot(&pr, "alice", &[]);
+        // Three requests' worth of comments summaries left without bodies.
+        full.threads.push(Thread {
+            id: "t1".into(),
+            comments: (0..3 * sanic_github::MAX_BODIES)
+                .map(|n| Comment {
+                    id: format!("c{n}"),
+                    author: "bob".into(),
+                    body: format!("body {n}"),
+                    created_at: "2026-01-01T00:00:00Z".into(),
+                    url: None,
+                    by_bot: false,
+                    reacted_at: None,
+                    reactions: vec![],
+                    edited_at: None,
+                    body_state: BodyState::Current,
+                })
+                .collect(),
+            ..full.threads[0].clone()
+        });
+        let mut summary = full.clone();
+        for c in summary.threads.iter_mut().flat_map(|t| &mut t.comments) {
+            c.body = String::new();
+        }
+        let github = FakeGithub::default();
+        github.prs.borrow_mut().insert(pr.clone(), full);
+        let mut poller = poller(github);
+        let every = poller.config().poll.reconcile_interval;
+        // Each request takes as long as a reconcile cycle.
+        poller.github().bodies_delay.set(Some(every));
+        // Pinned, so the reconcile keeps it open.
+        poller
+            .store_mut()
+            .record_pinned_summary(&summary, "me", "default", &[], "2026-01-01T00:00:00Z")
+            .unwrap();
+        let mut polling = Polling::new(&poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let stopped = tokio::time::timeout(
+            every * 7 / 2,
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes,
+                    previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        )
+        .await;
+        assert!(stopped.is_err(), "poll_forever never returns");
+        // A reconcile's searches as `S`, a bodies request as `B`; the
+        // pinned PR's summaries aside.
+        let asked: String = poller
+            .github()
+            .requests
+            .borrow()
+            .iter()
+            .filter_map(|req| match req {
+                Req::Search | Req::Count => Some('S'),
+                Req::Bodies(..) => Some('B'),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, "SSSSBSSSSBSSSSBSSSS", "{asked}");
     }
 
     /// A PR added by URL is fetched and stored pinned, and its triggers
@@ -3512,7 +3694,7 @@ mod tests {
     async fn a_rate_limit_mid_request_keeps_the_rest_queued() {
         use crate::poll::tests::{FakeGithub, Req, key, poller, snapshot};
 
-        let count = u32::try_from(MAX_PRS + 5).unwrap();
+        let count = u32::try_from(MAX_SUMMARIES + 5).unwrap();
         let prs: Vec<PrKey> = (1..=count).map(|n| key("org/repo", n)).collect();
         let github = FakeGithub::default();
         for pr in &prs {
@@ -3534,7 +3716,7 @@ mod tests {
         let (_limits, mut limits) = mpsc::unbounded_channel();
         let (updates, _updates) = mpsc::unbounded_channel();
         let live = Live::new(&poller.config_arc(), None);
-        let (_, backoff) = refresh_queued(
+        let Queued { backoff, .. } = refresh_queued(
             &mut poller,
             &mut pending,
             &mut Asks {
@@ -3556,7 +3738,7 @@ mod tests {
         assert_eq!(backoff, Some(Duration::from_secs(30)));
         assert_eq!(
             *poller.github().requests.borrow(),
-            [Req::Prs(prs[..MAX_PRS].to_vec())]
+            [Req::Summaries(prs[..MAX_SUMMARIES].to_vec())]
         );
         let mut left: Vec<(PrKey, Priority)> = std::iter::from_fn(|| pending.pop()).collect();
         left.sort();
@@ -4871,7 +5053,9 @@ mod tests {
             .unwrap();
         let (updates, _updates) = mpsc::unbounded_channel();
         let live = Live::new(&poller.config_arc(), None);
-        let (triggered, backoff) = refresh_queued(
+        let Queued {
+            triggered, backoff, ..
+        } = refresh_queued(
             &mut poller,
             &mut pending,
             &mut Asks {
@@ -4989,7 +5173,7 @@ mod tests {
             details: details_rx,
             gating: Gating::default(),
         };
-        let (_, backoff) = refresh_queued(
+        let Queued { backoff, .. } = refresh_queued(
             &mut poller,
             &mut RefreshQueue::default(),
             &mut asks,
@@ -5024,6 +5208,110 @@ mod tests {
             asks.gating.details.next_due().is_none(),
             "nothing left to fetch"
         );
+        assert!(live.detailing.borrow().is_empty());
+    }
+
+    /// A page's ask for a PR's comments refreshes the PR first, so an edit
+    /// since is fetched too, then its details; asked again within
+    /// `poll.min_refresh_secs`, it fetches no summary. With nothing asked,
+    /// the poller drains what summaries left stale elsewhere.
+    #[tokio::test]
+    async fn a_pages_ask_refreshes_its_pr_first_then_the_drain_fills_in_the_rest() {
+        use sanic_core::pr::{BodyState, Comment, Thread};
+
+        use crate::poll::tests::{FakeGithub, Req, key, poller, snapshot};
+
+        let comment = |id: &str, body: &str, edited_at: Option<&str>| Comment {
+            id: id.into(),
+            author: "bob".into(),
+            body: body.into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            url: None,
+            by_bot: false,
+            reacted_at: None,
+            reactions: vec![],
+            edited_at: edited_at.map(Into::into),
+            body_state: BodyState::Current,
+        };
+        let with = |key: &PrKey, c: Comment| {
+            let mut pr = snapshot(key, "alice", &[]);
+            pr.threads.push(Thread {
+                id: format!("t-{}", c.id),
+                comments: vec![c],
+                ..pr.threads[0].clone()
+            });
+            pr
+        };
+        let (asked, stale) = (key("org/a", 1), key("org/b", 2));
+        let github = FakeGithub::default();
+        let edited = comment("c1", "new", Some("2026-01-02T00:00:00Z"));
+        github
+            .prs
+            .borrow_mut()
+            .insert(asked.clone(), with(&asked, edited));
+        github
+            .prs
+            .borrow_mut()
+            .insert(stale.clone(), with(&stale, comment("s1", "hi", None)));
+        let mut poller = poller(github);
+        let store = poller.store_mut();
+        store
+            .record(
+                &with(&asked, comment("c1", "old", None)),
+                "me",
+                "default",
+                &[],
+            )
+            .unwrap();
+        store
+            .record_summary(&with(&stale, comment("s1", "", None)), "me", "default", &[])
+            .unwrap();
+
+        let (details, details_rx) = mpsc::unbounded_channel();
+        let (_refreshes, mut refreshes) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let live = Live::new(&poller.config_arc(), None);
+        let mut asks = Asks {
+            refreshes: &mut refreshes,
+            tracks: &mut tracked,
+            intakes: &mut intakes,
+            previews: &mut limits,
+            summaries: mpsc::unbounded_channel().1,
+            details: details_rx,
+            gating: Gating::default(),
+        };
+        let mut pending = RefreshQueue::default();
+        for _ in 0..2 {
+            details.send(asked.clone()).unwrap();
+            let Queued { backoff, .. } = refresh_queued(
+                &mut poller,
+                &mut pending,
+                &mut asks,
+                &mut HashSet::new(),
+                &updates,
+                &live,
+                &live.recency.subscribe(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(backoff, None);
+        }
+        let ids = |list: &[&str]| -> Vec<String> { list.iter().map(|&id| id.into()).collect() };
+        assert_eq!(
+            *poller.github().requests.borrow(),
+            [
+                Req::Summaries(vec![asked.clone()]),
+                Req::Bodies(ids(&["c1"]), vec![]),
+                Req::Bodies(ids(&["s1"]), vec![]),
+            ]
+        );
+        for (key, body) in [(&asked, "new"), (&stale, "hi")] {
+            let c = &poller.store().threads(key).unwrap()[1].comments[0];
+            assert_eq!((c.body.as_str(), c.body_state), (body, BodyState::Current));
+        }
         assert!(live.detailing.borrow().is_empty());
     }
 

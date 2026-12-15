@@ -77,6 +77,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0045_deleted_comments.sql"),
     include_str!("migrations/0046_comment_bodies.sql"),
     include_str!("migrations/0047_body_not_found.sql"),
+    include_str!("migrations/0048_edit_times_always_kept.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -231,13 +232,14 @@ impl Store {
         profile: &str,
         triggers: &[Trigger],
     ) -> Result<()> {
-        self.record_with(snapshot, me, profile, triggers, None)
+        self.record_with(snapshot, me, profile, triggers, None, Fetched::Full)
             .map(|_| ())
     }
 
-    /// [`Store::record`], and with `pin_at` also pins the PR from then on
-    /// unless it's `me`'s own; see [`Store::record_pinned`]. Nothing is
-    /// written if a pin would pass [`MAX_PINNED`].
+    /// [`Store::record`] of a snapshot `fetched` as it says, and with
+    /// `pin_at` also pins the PR from then on unless it's `me`'s own; see
+    /// [`Store::record_pinned`]. Nothing is written if a pin would pass
+    /// [`MAX_PINNED`].
     fn record_with(
         &mut self,
         snapshot: &PrSnapshot,
@@ -245,13 +247,14 @@ impl Store {
         profile: &str,
         triggers: &[Trigger],
         pin_at: Option<&str>,
+        fetched: Fetched,
     ) -> Result<Pinned> {
         let pin_at = pin_at.filter(|_| !is_login(&snapshot.author, me));
         let tx = self.conn.transaction()?;
         if pin_at.is_some() && pinned::is_full(&tx, &snapshot.key)? {
             return Ok(Pinned::Full);
         }
-        write_snapshot(&tx, snapshot, me, profile, Fetched::Full)?;
+        write_snapshot(&tx, snapshot, me, profile, fetched)?;
         hold::skip_own(&tx, snapshot, me)?;
         log_triggers(&tx, snapshot, triggers)?;
         if let Some(at) = pin_at {
@@ -768,8 +771,7 @@ fn write_snapshot(
                  stack_position = excluded.stack_position,
                  stack_size = excluded.stack_size, last_push = excluded.last_push,
                  uncovered_at = NULL,
-                 partial = 0, updated_at = excluded.updated_at,
-                 edits_known = CASE WHEN ?25 THEN 1 ELSE edits_known END"
+                 partial = 0, updated_at = excluded.updated_at"
         ),
         params![
             repo,
@@ -796,7 +798,6 @@ fn write_snapshot(
             snap.stack.as_ref().map(|s| s.place.position),
             snap.stack.as_ref().map(|s| s.place.size),
             snap.last_push,
-            fetched == Fetched::Full
         ],
     )?;
     tx.execute(
@@ -908,10 +909,8 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot, fetched: Fetched) -> R
 
 /// Upserts comment `c` of the thread its repo, number and thread id name.
 /// In full it's stored as the version it is, current; a summary inserts a
-/// new one with no body and never touches a stored body. A summary leaves
-/// a stored comment's edit time alone until its PR has had a full
-/// snapshot since edit times were recorded (`prs.edits_known`), so a
-/// comment edited before then doesn't read as old.
+/// new one with no body and never touches a stored body, only its edit
+/// time, which leaves the body old if it's newer.
 fn write_comment(
     tx: &Transaction<'_>,
     (repo, number, thread): (&str, u32, &str),
@@ -934,10 +933,7 @@ fn write_comment(
              VALUES (?1, ?2, ?3, ?4, ?5, '', ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT (id) DO UPDATE SET
                  by_bot = excluded.by_bot, reacted_at = excluded.reacted_at,
-                 url = excluded.url, deleted_at = NULL,
-                 edited_at = CASE
-                     WHEN (SELECT edits_known FROM prs WHERE repo = ?2 AND number = ?3)
-                     THEN excluded.edited_at ELSE comments.edited_at END"
+                 url = excluded.url, deleted_at = NULL, edited_at = excluded.edited_at"
         }
     };
     tx.execute(
