@@ -4,7 +4,9 @@
 // Integration-test helpers are test code; clippy only exempts `#[test]` fns.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::{num::NonZeroUsize, time::Duration};
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use sanic_core::run::Side;
 use sanic_core::{
@@ -35,6 +37,21 @@ fn fixture(name: &str) -> Value {
 
 fn client(server: &MockServer) -> Client {
     Client::new(&server.uri(), Token::new("t0ken".into())).unwrap()
+}
+
+/// [`Client::summaries`] of one PR.
+trait SummaryOf {
+    async fn summary(&self, key: &PrKey, me: &str, with_files: bool) -> Result<PrFetch, ApiError>;
+}
+
+impl SummaryOf for Client {
+    async fn summary(&self, key: &PrKey, me: &str, with_files: bool) -> Result<PrFetch, ApiError> {
+        let ask = PrAsk {
+            key: key.clone(),
+            with_files,
+        };
+        self.summaries(&[ask], me).await?.pop().unwrap()
+    }
 }
 
 fn key(repo: &str, number: u32) -> PrKey {
@@ -316,8 +333,9 @@ async fn pr_server_answering(pr: Value) -> MockServer {
 /// reactions and its files.
 async fn mount_follow_ups(server: &MockServer) {
     // Only your comment still waiting on Alice wants its reactions: in the
-    // other thread she replied, and the conversation's came with the PR. A
-    // comment deleted since comes back `null`, and doesn't fail the rest.
+    // other thread she replied, and in the conversation only a bot spoke
+    // after the comments you reacted to. A comment deleted since comes
+    // back `null`, and doesn't fail the rest.
     Mock::given(method("POST"))
         .and(path("/graphql"))
         .and(body_partial_json(
@@ -350,42 +368,31 @@ async fn mount_follow_ups(server: &MockServer) {
         .await;
 }
 
+/// A summary says whether you reacted to a comment, timed by the
+/// comment, and fetches the reactions to your comments still waiting on
+/// an answer afterwards, each login's latest once.
 #[tokio::test]
-async fn pull_request_snapshot_says_who_reacted_and_when() {
+async fn a_summary_says_whether_you_reacted_and_who_answered_you() {
     let server = pr_server().await;
     let snap = open(
         client(&server)
-            .pull_request(&key("org/repo", 7), "me", true)
+            .summary(&key("org/repo", 7), "me", true)
             .await
             .unwrap(),
     );
     let conversation = &snap.threads[0].comments;
-    // Your reaction, not someone else's, by its own time.
+    // Nobody but a bot spoke after, so when you reacted can't matter.
     assert_eq!(
         conversation[0].reacted_at.as_deref(),
-        Some("2026-09-20T07:10:00Z")
+        Some("2026-09-20T07:00:00Z")
     );
     assert!(!conversation[0].by_bot);
-    // Without the reaction's time, the comment's stands in.
+    assert!(conversation[0].reactions.is_empty());
     assert_eq!(
         conversation[1].reacted_at.as_deref(),
         Some("2026-09-20T07:30:00Z")
     );
     assert!(conversation[1].by_bot);
-    // Others' reactions are kept, each login's latest once.
-    assert_eq!(
-        conversation[0].reactions,
-        [
-            Reaction {
-                login: "dave".into(),
-                at: "2026-09-20T07:05:00Z".into(),
-            },
-            Reaction {
-                login: "ME".into(),
-                at: "2026-09-20T07:10:00Z".into(),
-            },
-        ]
-    );
     // A review-thread comment of yours awaiting the author gets them
     // afterwards, each login's latest once.
     assert_eq!(
@@ -405,24 +412,13 @@ async fn pull_request_snapshot_says_who_reacted_and_when() {
     );
 }
 
-/// `pr.json`'s PR as the summary query answers it: no comment bodies, no
-/// hunks, no conversation reactions; the conversation comments you
-/// reacted to say so, and the second thread's reply was edited.
-/// `pr.json` as a summary, where you reacted to each conversation
-/// comment; `answered`, Dave comments in the conversation after them.
+/// `pr.json`'s PR, where you reacted to each conversation comment, with
+/// the second thread's reply edited; `answered`, Dave comments in the
+/// conversation after them.
 fn summary_of_pr(answered: bool) -> Value {
     let mut pr = fixture("pr.json");
     let found = &mut pr["data"]["repository"]["pullRequest"];
     let conversation = found["comments"]["nodes"].as_array_mut().unwrap();
-    for c in conversation.iter_mut() {
-        let c = c.as_object_mut().unwrap();
-        c.remove("body");
-        c.remove("reactions");
-        c.insert(
-            "reactionGroups".into(),
-            json!([{ "viewerHasReacted": true }]),
-        );
-    }
     if answered {
         conversation.push(json!({
             "id": "IC_3",
@@ -430,13 +426,6 @@ fn summary_of_pr(answered: bool) -> Value {
             "createdAt": "2026-09-20T08:00:00Z",
             "reactionGroups": [{ "viewerHasReacted": false }],
         }));
-    }
-    for t in found["reviewThreads"]["nodes"].as_array_mut().unwrap() {
-        for c in t["comments"]["nodes"].as_array_mut().unwrap() {
-            let c = c.as_object_mut().unwrap();
-            c.remove("body");
-            c.remove("diffHunk");
-        }
     }
     found["reviewThreads"]["nodes"][0]["comments"]["nodes"][1]["lastEditedAt"] =
         json!("2026-09-20T09:45:00Z");
@@ -492,7 +481,7 @@ async fn a_summary_has_edit_times_and_the_reactions_that_count_but_no_bodies() {
         .collect();
     assert_eq!(edited, [("RC_2", "2026-09-20T09:45:00Z")]);
     // Your reactions in the conversation by their own time, or the
-    // comment's where GitHub sent none; everyone's kept, as in full.
+    // comment's where GitHub sent none; everyone's kept.
     let conversation = &snap.threads[0].comments;
     assert_eq!(
         conversation[0].reacted_at.as_deref(),
@@ -553,8 +542,8 @@ async fn a_summary_fetches_no_reactions_whose_time_cant_matter() {
     );
 }
 
-/// A comment in [`full_and_summary`]'s PR: its id, author, time and
-/// every reaction to it, oldest first, as (login, time).
+/// A comment in [`summary_of`]'s PR: its id, author, time and every
+/// reaction to it, oldest first, as (login, time).
 struct Said {
     id: &'static str,
     by: &'static str,
@@ -587,28 +576,25 @@ impl Said {
         json!({ "nodes": nodes })
     }
 
-    /// As the PR query answers it: in full with the conversation's
-    /// reactions inline (`inline`), else without them or a body.
-    fn as_json(&self, full: bool, inline: bool) -> Value {
+    /// As the summary query answers it: whether you reacted, but not who
+    /// else did or when.
+    fn as_json(&self) -> Value {
         let mine = self.reactions.iter().any(|(by, _)| by == "me");
-        let mut c = json!({
+        json!({
             "id": self.id,
             "author": { "__typename": "User", "login": self.by },
             "createdAt": self.at,
             "reactionGroups": [{ "viewerHasReacted": mine }],
-        });
-        if full {
-            c["body"] = json!("words");
-            if inline {
-                c["reactions"] = self.last_reactions();
-            }
-        }
-        c
+        })
     }
 }
 
-/// Answers `REACTIONS_QUERY` for whichever ids it's asked, from `.0`.
-struct Reactions(Vec<(&'static str, Value)>);
+/// Answers `REACTIONS_QUERY` for whichever ids it's asked, from
+/// `reactions`, and notes each id in `asked`.
+struct Reactions {
+    reactions: Vec<(&'static str, Value)>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
 
 impl wiremock::Respond for Reactions {
     fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
@@ -618,7 +604,9 @@ impl wiremock::Respond for Reactions {
             .unwrap()
             .iter()
             .map(|id| {
-                let (_, reactions) = self.0.iter().find(|(c, _)| id == c).unwrap();
+                let id = id.as_str().unwrap();
+                self.asked.lock().unwrap().push(id.into());
+                let (_, reactions) = self.reactions.iter().find(|(c, _)| id == *c).unwrap();
                 json!({ "id": id, "reactions": reactions })
             })
             .collect();
@@ -626,76 +614,60 @@ impl wiremock::Respond for Reactions {
     }
 }
 
-/// `pr.json`'s PR by `author`, with `conversation` and one review thread
-/// of `thread`, fetched in full and as a summary.
-async fn full_and_summary(
+/// The summary of `pr.json`'s PR by `author`, with `conversation` and one
+/// review thread of `thread`, GitHub answering its reactions follow-up
+/// for whichever comments it asks, with the ids it asked for.
+async fn summary_of(
     author: &str,
     conversation: &[Said],
     thread: &[Said],
-) -> (PrSnapshot, PrSnapshot) {
-    let pr = |full: bool| {
-        let mut pr = fixture("pr.json");
-        let found = &mut pr["data"]["repository"]["pullRequest"];
-        found["author"] = json!({ "login": author });
-        found["comments"] = json!({
-            "pageInfo": { "hasPreviousPage": false },
-            "nodes": conversation.iter().map(|c| c.as_json(full, true)).collect::<Vec<_>>(),
-        });
-        let mut review = found["reviewThreads"]["nodes"][1].clone();
-        review["comments"] = json!({
-            "pageInfo": { "hasPreviousPage": false },
-            "nodes": thread.iter().map(|c| c.as_json(full, false)).collect::<Vec<_>>(),
-        });
-        found["reviewThreads"] = json!({
-            "pageInfo": { "hasPreviousPage": false },
-            "nodes": [review],
-        });
-        as_batch(pr)
-    };
+) -> (PrSnapshot, Vec<String>) {
+    let mut pr = fixture("pr.json");
+    let found = &mut pr["data"]["repository"]["pullRequest"];
+    found["author"] = json!({ "login": author });
+    found["comments"] = json!({
+        "pageInfo": { "hasPreviousPage": false },
+        "nodes": conversation.iter().map(Said::as_json).collect::<Vec<_>>(),
+    });
+    let mut review = found["reviewThreads"]["nodes"][1].clone();
+    review["comments"] = json!({
+        "pageInfo": { "hasPreviousPage": false },
+        "nodes": thread.iter().map(Said::as_json).collect::<Vec<_>>(),
+    });
+    found["reviewThreads"] = json!({
+        "pageInfo": { "hasPreviousPage": false },
+        "nodes": [review],
+    });
     let server = MockServer::start().await;
-    for (fragment, full) in [("fragment pr on", true), ("fragment summary on", false)] {
-        Mock::given(method("POST"))
-            .and(path("/graphql"))
-            .and(body_string_contains(fragment))
-            .respond_with(ResponseTemplate::new(200).set_body_json(pr(full)))
-            .mount(&server)
-            .await;
-    }
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("fragment summary on"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(as_batch(pr)))
+        .mount(&server)
+        .await;
     let reactions = conversation
         .iter()
         .chain(thread)
         .map(|c| (c.id, c.last_reactions()))
         .collect();
+    let asked = Arc::new(Mutex::new(Vec::new()));
     Mock::given(method("POST"))
         .and(path("/graphql"))
         .and(body_string_contains("nodes(ids:"))
-        .respond_with(Reactions(reactions))
+        .respond_with(Reactions {
+            reactions,
+            asked: Arc::clone(&asked),
+        })
         .mount(&server)
         .await;
-    let asks = [PrAsk {
-        key: key("org/repo", 7),
-        with_files: false,
-    }];
-    let client = client(&server);
-    let full = open(
-        client
-            .pull_requests(&asks, "me")
-            .await
-            .unwrap()
-            .pop()
-            .unwrap()
-            .unwrap(),
-    );
     let summary = open(
-        client
-            .summaries(&asks, "me")
+        client(&server)
+            .summary(&key("org/repo", 7), "me", false)
             .await
-            .unwrap()
-            .pop()
-            .unwrap()
             .unwrap(),
     );
-    (full, summary)
+    let asked = asked.lock().unwrap().clone();
+    (summary, asked)
 }
 
 /// What waits on whom: [`awaiting`]'s logins, and which threads wait on
@@ -715,13 +687,14 @@ fn waits(pr: &PrSnapshot) -> (Vec<String>, Vec<bool>) {
     (awaiting, unanswered)
 }
 
-/// A summary, with the reactions it fetches after, says the same of who
-/// waits on whom as the PR in full, on your PR and on someone else's: a
-/// reaction to your comment that answers it and one that doesn't, your
-/// reaction to a comment answered after, whose time decides, and your
-/// reaction outside the last 20, which neither path sees.
+/// A summary, with the reactions it fetches after, says who waits on whom
+/// as GitHub has it, on your PR and on someone else's: a reaction to your
+/// comment that answers it and one that doesn't, your reaction to a
+/// comment answered after, whose time decides, and your reaction outside
+/// the last 20, which GitHub's reactions don't show, so the comment's
+/// time stands in.
 #[tokio::test]
-async fn a_summary_says_who_waits_on_whom_as_the_pr_in_full_does() {
+async fn a_summary_says_who_waits_on_whom() {
     // Waits on Alice on her PR, and on Bob, who spoke last, on yours.
     for (author, awaited) in [("alice", "alice"), ("me", "bob")] {
         // Your comments, then a reaction to each from `by`.
@@ -752,52 +725,79 @@ async fn a_summary_says_who_waits_on_whom_as_the_pr_in_full_does() {
                 vec![said("RC_1", "me", "2026-01-01T03:00:00Z")],
             )
         };
-        // Each case, with whether anyone is awaited, where it says, and
-        // whether the conversation waits on you.
+        // Bob has the last word, and you reacted to it.
+        let bob_last = (
+            vec![
+                said("IC_0", "me", "2026-01-01T00:10:00Z"),
+                said("IC_1", "bob", "2026-01-01T00:30:00Z").reacted("me", "2026-01-01T02:00:00Z"),
+            ],
+            vec![said("RC_1", "me", "2026-01-01T03:00:00Z")],
+        );
+        // Your comment of 00:10 waits on Alice on her PR, who never spoke;
+        // on yours nobody spoke before it.
+        let after_bob: &[&str] = if author == "alice" { &["alice"] } else { &[] };
+        // The ids the reactions follow-up asks for, on Alice's PR and on
+        // yours: your comments that wait on someone, and those you reacted
+        // to that others answered after.
+        let asks = |on_alice: &'static [&'static str], on_mine: &'static [&'static str]| {
+            if author == "alice" { on_alice } else { on_mine }
+        };
+        // Each case, with whom it waits on, whether the conversation and
+        // the thread wait on you, and the ids it asks reactions for.
         let cases = [
             (
                 "a reaction that answers",
                 reacted_to(awaited),
-                Some(false),
+                &[][..],
                 false,
+                asks(&["IC_1", "RC_1"], &["IC_1"]),
             ),
             (
                 "a reaction that doesn't",
                 reacted_to("carol"),
-                Some(true),
+                &[awaited][..],
                 false,
+                asks(&["IC_1", "RC_1"], &["IC_1"]),
             ),
             (
                 "yours after Carol's",
                 react_to_bob("2026-01-01T02:00:00Z", 0),
-                None,
+                after_bob,
                 false,
+                asks(&["IC_0", "IC_1", "RC_1"], &["IC_1"]),
             ),
             (
                 "yours before Carol's",
                 react_to_bob("2026-01-01T00:40:00Z", 0),
-                None,
+                after_bob,
                 true,
+                asks(&["IC_0", "IC_1", "RC_1"], &["IC_1"]),
             ),
             (
                 "yours outside the last 20",
                 react_to_bob("2026-01-01T02:00:00Z", 20),
-                None,
+                after_bob,
                 true,
+                asks(&["IC_0", "IC_1", "RC_1"], &["IC_1"]),
+            ),
+            (
+                "yours to the last word",
+                bob_last,
+                after_bob,
+                false,
+                asks(&["IC_0", "RC_1"], &[]),
             ),
         ];
-        for (case, (conversation, thread), awaits, unanswered) in cases {
-            let (full, summary) = full_and_summary(author, &conversation, &thread).await;
-            let (full, summary) = (waits(&full), waits(&summary));
-            assert_eq!(summary, full, "{author}'s PR, {case}");
-            if let Some(awaits) = awaits {
-                assert_eq!(
-                    !full.0.is_empty(),
-                    awaits,
-                    "{author}'s PR, {case}: {full:?}"
-                );
-            }
-            assert_eq!(full.1[0], unanswered, "{author}'s PR, {case}");
+        for (case, (conversation, thread), awaits, unanswered, asks) in cases {
+            let (summary, mut asked) = summary_of(author, &conversation, &thread).await;
+            let awaits: Vec<String> = awaits.iter().map(|&login| login.into()).collect();
+            assert_eq!(
+                waits(&summary),
+                (awaits, vec![unanswered, false]),
+                "{author}'s PR, {case}"
+            );
+            asked.sort();
+            assert_eq!(asked, asks, "{author}'s PR, {case}: reactions asked");
         }
     }
 }
@@ -807,7 +807,7 @@ async fn pull_request_snapshot_includes_threads_reviews_and_files() {
     let server = pr_server().await;
     let snap = open(
         client(&server)
-            .pull_request(&key("org/repo", 7), "me", true)
+            .summary(&key("org/repo", 7), "me", true)
             .await
             .unwrap(),
     );
@@ -873,7 +873,7 @@ async fn completeness(pr: Value) -> (bool, bool, Vec<bool>) {
     let server = pr_server_answering(pr).await;
     let snap = open(
         client(&server)
-            .pull_request(&key("org/repo", 7), "me", false)
+            .summary(&key("org/repo", 7), "me", false)
             .await
             .unwrap(),
     );
@@ -936,7 +936,7 @@ async fn pull_request_snapshot_has_your_pending_review_with_its_comments() {
     let server = pr_server_answering(pr).await;
     let snap = open(
         client(&server)
-            .pull_request(&key("org/repo", 7), "me", false)
+            .summary(&key("org/repo", 7), "me", false)
             .await
             .unwrap(),
     );
@@ -1059,7 +1059,7 @@ async fn a_stack_is_read_with_the_pull_request() {
     let server = pr_server_answering(pr).await;
     let snap = open(
         client(&server)
-            .pull_request(&key("org/repo", 7), "me", false)
+            .summary(&key("org/repo", 7), "me", false)
             .await
             .unwrap(),
     );
@@ -1083,7 +1083,7 @@ async fn an_error_on_the_stack_leaves_the_pull_request_without_one() {
     let server = pr_server_answering(pr).await;
     let snap = open(
         client(&server)
-            .pull_request(&key("org/repo", 7), "me", false)
+            .summary(&key("org/repo", 7), "me", false)
             .await
             .unwrap(),
     );
@@ -1105,7 +1105,7 @@ async fn an_error_elsewhere_still_fails_the_pull_request() {
         .mount(&server)
         .await;
     let err = client(&server)
-        .pull_request(&key("org/repo", 7), "me", false)
+        .summary(&key("org/repo", 7), "me", false)
         .await
         .unwrap_err();
     assert!(err.to_string().contains("Resource not accessible"), "{err}");
@@ -1280,10 +1280,10 @@ fn ask(number: u32, with_files: bool) -> PrAsk {
 }
 
 #[tokio::test]
-async fn pull_requests_read_a_mixed_batch_each_as_alone() {
+async fn summaries_read_a_mixed_batch_each_as_alone() {
     // `pr.json`'s PR alone, with its files and reactions.
     let alone = client(&pr_server().await)
-        .pull_request(&key("org/repo", 7), "me", true)
+        .summary(&key("org/repo", 7), "me", true)
         .await
         .unwrap();
 
@@ -1324,7 +1324,7 @@ async fn pull_requests_read_a_mixed_batch_each_as_alone() {
         ask(10, false),
         ask(11, false),
     ];
-    let mut fetched = client(&server).pull_requests(&asks, "me").await.unwrap();
+    let mut fetched = client(&server).summaries(&asks, "me").await.unwrap();
     assert_eq!(fetched.len(), 5);
     let last = fetched.pop().unwrap().unwrap();
     let forbidden = fetched.pop().unwrap().unwrap_err();
@@ -1364,7 +1364,7 @@ async fn a_rate_limited_follow_up_stops_the_prs_after_it() {
         .mount(&server)
         .await;
     let asks = [ask(1, false), ask(2, true), ask(3, true), ask(4, true)];
-    let fetched = client(&server).pull_requests(&asks, "me").await.unwrap();
+    let fetched = client(&server).summaries(&asks, "me").await.unwrap();
     assert_eq!(open(fetched[0].as_ref().unwrap().clone()).title, "PR 1");
     let limited = |r: &Result<PrFetch, ApiError>| matches!(r, Err(ApiError::RateLimited { retry_after }) if retry_after.as_secs() == 30);
     assert!(limited(&fetched[1]), "{:?}", fetched[1]);
@@ -1383,12 +1383,12 @@ async fn a_pr_batch_fails_whole_when_its_answer_cant_be_told_apart() {
     // Too many to ask for, and none, send nothing.
     let asks: Vec<PrAsk> = (1..=11).map(|n| ask(n, false)).collect();
     assert!(matches!(
-        c.pull_requests(&asks, "me").await,
+        c.summaries(&asks, "me").await,
         Err(ApiError::Other(_))
     ));
-    assert!(c.pull_requests(&[], "me").await.unwrap().is_empty());
+    assert!(c.summaries(&[], "me").await.unwrap().is_empty());
     assert!(server.received_requests().await.unwrap().is_empty());
-    assert_eq!(sanic_github::MAX_PRS, 10);
+    assert_eq!(sanic_github::MAX_SUMMARIES, 10);
 
     // An error on no PR in particular, a timeout say, fails them all.
     Mock::given(method("POST"))
@@ -1400,7 +1400,7 @@ async fn a_pr_batch_fails_whole_when_its_answer_cant_be_told_apart() {
         .mount(&server)
         .await;
     let err = c
-        .pull_requests(&[ask(1, false), ask(2, false)], "me")
+        .summaries(&[ask(1, false), ask(2, false)], "me")
         .await
         .unwrap_err();
     assert!(err.to_string().contains("timeout"), "{err}");
@@ -1423,7 +1423,7 @@ async fn closed_pr_fetch(state: &str) -> PrFetch {
         .mount(&server)
         .await;
     client(&server)
-        .pull_request(&key("org/repo", 7), "me", true)
+        .summary(&key("org/repo", 7), "me", true)
         .await
         .unwrap()
 }
@@ -1462,7 +1462,7 @@ async fn missing_pull_request_is_not_visible() {
         .mount(&server)
         .await;
     let fetched = client(&server)
-        .pull_request(&key("org/gone", 1), "me", false)
+        .summary(&key("org/gone", 1), "me", false)
         .await
         .unwrap();
     assert_eq!(fetched, PrFetch::NotVisible);
@@ -1485,14 +1485,12 @@ async fn alone_a_pathless_not_found_or_no_data_is_not_visible() {
             .await;
         let c = client(&server);
         assert_eq!(
-            c.pull_request(&key("org/gone", 1), "me", false)
-                .await
-                .unwrap(),
+            c.summary(&key("org/gone", 1), "me", false).await.unwrap(),
             PrFetch::NotVisible,
             "{answer}"
         );
         assert!(matches!(
-            c.pull_requests(&[ask(1, false), ask(2, false)], "me").await,
+            c.summaries(&[ask(1, false), ask(2, false)], "me").await,
             Err(ApiError::Other(_))
         ));
     }
@@ -1507,7 +1505,7 @@ async fn alone_a_pathless_not_found_or_no_data_is_not_visible() {
         .mount(&server)
         .await;
     let err = client(&server)
-        .pull_request(&key("org/repo", 7), "me", false)
+        .summary(&key("org/repo", 7), "me", false)
         .await
         .unwrap_err();
     assert!(err.to_string().contains("Resource not accessible"), "{err}");

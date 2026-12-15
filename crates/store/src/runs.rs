@@ -2629,7 +2629,9 @@ mod tests {
 
     fn store() -> Store {
         let mut store = Store::open_in_memory().unwrap();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         store.check_all_heads();
         store
     }
@@ -2656,7 +2658,7 @@ mod tests {
         snap.key.number = number;
         snap.url = format!("https://github.com/org/repo/pull/{number}");
         snap.threads.clear();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         store.check_all_heads();
         snap.key
     }
@@ -2721,7 +2723,9 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("state.db");
         let mut store = Store::open(&path).unwrap();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let other = rusqlite::Connection::open(&path).unwrap();
         other
             .execute_batch("BEGIN IMMEDIATE; INSERT INTO poll_state VALUES ('k', 'v');")
@@ -2862,7 +2866,9 @@ mod tests {
     #[test]
     fn a_runs_own_effort_is_kept_until_it_runs() {
         let mut store = store();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let run = store
             .queue_review_by_hand(&request("h1"), Some(Effort::Max))
             .unwrap()
@@ -2898,7 +2904,9 @@ mod tests {
     #[test]
     fn requeueing_a_failed_run_replaces_its_effort() {
         let mut store = store();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let req = request("h1");
         let run = store
             .queue_review_by_hand(&req, Some(Effort::Max))
@@ -2922,7 +2930,9 @@ mod tests {
     #[test]
     fn an_unknown_stored_effort_follows_the_profile() {
         let mut store = store();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let run = store.queue_review(&request("h1")).unwrap().unwrap();
         store
             .conn
@@ -2974,7 +2984,9 @@ mod tests {
     #[test]
     fn a_runs_effort_is_read_as_things_stand_when_it_starts() {
         let mut store = store();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let run = store
             .queue_review_by_hand(&request("h1"), None)
             .unwrap()
@@ -3003,7 +3015,9 @@ mod tests {
     #[test]
     fn a_regeneration_without_an_effort_of_its_own_runs_at_its_prs() {
         let mut store = store();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let source = store.queue_review(&request("h1")).unwrap().unwrap();
         store.claim_run(source.id).unwrap();
         store.finish_review(source.id, &result()).unwrap();
@@ -3073,7 +3087,7 @@ mod tests {
         // The PR moved on: regenerate reviews the old head, so it's refused.
         let mut moved = snapshot();
         moved.head_sha = "h2".into();
-        store.record(&moved, "me", "default", &[]).unwrap();
+        store.record_whole(&moved, "me", "default", &[]).unwrap();
         let refused = store.queue_regeneration(source.id, "x", |_| false).unwrap();
         assert_eq!(
             refused,
@@ -3827,7 +3841,7 @@ mod tests {
             snap.key.number = number;
             snap.author = author.into();
             snap.threads.clear();
-            store.record(&snap, "me", profile, &[]).unwrap();
+            store.record_whole(&snap, "me", profile, &[]).unwrap();
             let mut req = request("h1");
             req.key = snap.key;
             store.queue_review(&req).unwrap().unwrap()
@@ -3884,7 +3898,7 @@ mod tests {
             snap.key.number = number;
             snap.threads.clear();
             edit(&mut snap);
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
             let mut req = request("h1");
             req.key = snap.key;
             store.queue_review(&req).unwrap().unwrap()
@@ -3938,10 +3952,10 @@ mod tests {
         snap.key = withdrawn.request.key.clone();
         snap.threads.clear();
         snap.review_requested = false;
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let mut gone = snap.clone();
         gone.key = running.request.key.clone();
-        store.record(&gone, "me", "default", &[]).unwrap();
+        store.record_whole(&gone, "me", "default", &[]).unwrap();
 
         assert_eq!(store.stale_review_count("me").unwrap(), 5);
         assert_eq!(
@@ -3983,7 +3997,7 @@ mod tests {
             let mut snap = snapshot();
             snap.key.number = number;
             snap.author = "me".into();
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
             let mut req = request("h1");
             req.key = snap.key;
             req
@@ -4009,7 +4023,9 @@ mod tests {
     #[test]
     fn start_after_check_is_set_only_on_a_queued_run() {
         let mut store = Store::open_in_memory().unwrap();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let run = store.queue_review(&request("h1")).unwrap().unwrap();
         assert!(!store.starts_after_check(run.id).unwrap());
         assert!(store.mark_start_after_check(run.id).unwrap());
@@ -4036,7 +4052,9 @@ mod tests {
     #[test]
     fn list_only_hand_start_survives_an_automatic_requeue_of_the_same_head() {
         let mut store = Store::open_in_memory().unwrap();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let req = request("h1");
         assert!(!store.started_by_hand(&req.key).unwrap());
         let run = store.queue_review_by_hand(&req, None).unwrap().unwrap();
@@ -4122,7 +4140,7 @@ mod tests {
             in_progress: Some(yours.clone()),
             ..snapshot()
         };
-        store.record(&with, "me", "default", &[]).unwrap();
+        store.record_whole(&with, "me", "default", &[]).unwrap();
         assert_eq!(
             store.pr_context(&key, "me").unwrap().unwrap().in_progress,
             Some(yours)
@@ -4147,7 +4165,9 @@ mod tests {
         assert_eq!(counts, [(regeneration.id, Some(1)), (run.id, Some(1))]);
 
         // Submitted or discarded on GitHub, it's gone at the next poll.
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         assert_eq!(store.in_progress_review(&key).unwrap(), None);
     }
 
@@ -4181,7 +4201,7 @@ mod tests {
             )
             .unwrap();
         store
-            .record(&polled("PRR_ours"), "me", "default", &[])
+            .record_whole(&polled("PRR_ours"), "me", "default", &[])
             .unwrap();
         assert_eq!(store.in_progress_review(&key).unwrap(), None);
         assert_eq!(
@@ -4194,7 +4214,7 @@ mod tests {
 
         // Yours is yours.
         store
-            .record(&polled("PRR_yours"), "me", "default", &[])
+            .record_whole(&polled("PRR_yours"), "me", "default", &[])
             .unwrap();
         assert!(store.in_progress_review(&key).unwrap().is_some());
     }
@@ -4226,7 +4246,7 @@ mod tests {
         // Its regenerations check out there too.
         let mut moved = snapshot();
         moved.head_sha = "h3".into();
-        store.record(&moved, "me", "default", &[]).unwrap();
+        store.record_whole(&moved, "me", "default", &[]).unwrap();
         let mut asked = None;
         let Regeneration::Queued(regen) = store
             .queue_regeneration(last.id, "Terser.", |id| {
@@ -4398,7 +4418,7 @@ mod tests {
         // The PR is at the head the run reviewed, as regenerating needs.
         let mut moved = snapshot();
         moved.head_sha = "h2".into();
-        store.record(&moved, "me", "default", &[]).unwrap();
+        store.record_whole(&moved, "me", "default", &[]).unwrap();
         let Regeneration::Queued(regen) =
             store.queue_regeneration(run, "Terser.", |_| false).unwrap()
         else {
@@ -4787,7 +4807,7 @@ mod tests {
             ),
         ];
         let mut store = Store::open_in_memory().unwrap();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let run = store.queue_review(&request("h1")).unwrap().unwrap();
         store.claim_run(run.id).unwrap();
         let inline = |start: u32, body: &str| DraftComment {

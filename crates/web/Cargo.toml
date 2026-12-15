@@ -28,6 +28,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# The demo seeds whole PRs, as do the tests.
+sanic-store = { workspace = true, features = ["test-support"] }
 insta.workspace = true
 # The demo pins the times the store writes; see examples/demo/seed.rs.
 rusqlite.workspace = true

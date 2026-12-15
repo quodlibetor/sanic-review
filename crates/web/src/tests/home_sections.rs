@@ -40,7 +40,7 @@ async fn busy() -> Fixture {
         let mut store = f.dashboard.app.store();
         for (number, title) in [(20, "Held one"), (21, "Running one")] {
             let snap = snapshot(number, "alice", title);
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
             store
                 .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
                 .unwrap();

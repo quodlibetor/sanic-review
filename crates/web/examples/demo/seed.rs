@@ -135,7 +135,7 @@ fn add(
     label: i64,
     hours: u32,
 ) -> Result<()> {
-    store.record_labelled(pr, closed, ME, profile, &[], Some(label))?;
+    store.record_whole_labelled(pr, closed, ME, profile, &[], Some(label))?;
     s.pins.head(&pr.key, &pr.head_sha, hours);
     store.record_check(&pr.key, &pr.base_sha, &pr.head_sha, Ok(&[]))?;
     Ok(())
@@ -719,7 +719,7 @@ fn held(store: &mut Store, s: &mut Seeded) -> Result<()> {
         "Teach the nursery rhymes to retry",
         2,
     );
-    store.record(&pr, ME, "careful", &[])?;
+    store.record_whole(&pr, ME, "careful", &[])?;
     s.pins.head(&pr.key, &pr.head_sha, 2);
     store.record_check(&pr.key, &pr.base_sha, &pr.head_sha, Ok(&[]))?;
     let request = ReviewRequest {
@@ -1146,7 +1146,7 @@ fn record(store: &mut Store, s: &mut Seeded, pr: &PrSnapshot, heads: &[(&str, u3
             head_sha: head.clone(),
             ..pr.clone()
         };
-        store.record(&snap, ME, "default", &[])?;
+        store.record_whole(&snap, ME, "default", &[])?;
         s.pins.head(&pr.key, &head, *hours);
     }
     Ok(())

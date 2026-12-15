@@ -640,12 +640,13 @@ against stored state, never from notification payloads.
   again. The same happens to a PR that stops involving you or whose repo
   stops being watched. The next refresh that finds it marks it open
   again.
-  Adding a batch (Add) fetches an open PR through `Poller::peek`, which
+  Adding a batch (Add) fetches an open PR's summary through
+  `Poller::peek`, which
   does the same bookkeeping (a PR found open is no longer closed, one
   that isn't is marked and remembered as closed) but returns a merged or
   closed PR's snapshot, which `fetch` drops; a PR its brief shows merged,
   closed or gone is marked and remembered the same way
-  (`Poller::note_closed`) without a full fetch. The preview does none of
+  (`Poller::note_closed`) without fetching its summary. The preview does none of
   this bookkeeping: it writes nothing. See Intake under Triggers.
   A refresh that finds a PR not open records how, as `closed_as`:
   `merged`, `closed` or `gone` (not visible with your token). A reconcile
@@ -693,8 +694,7 @@ against stored state, never from notification payloads.
   review-thread comment you reacted to takes its own time for yours, as
   before. A PR whose
   follow-ups fail is written not at all, so its stored reactions stand;
-  it's tried again. A full snapshot (Add) still carries the
-  conversation's reactions inline and fetches only the review threads'.
+  it's tried again.
 - **Your pending review.** A review you've begun on GitHub and not
   submitted is visible only to you, and GitHub takes one per person per
   PR. The PR snapshot fetches yours, if any, with its newest comments
@@ -711,7 +711,7 @@ against stored state, never from notification payloads.
   added up. A count can't apply the team filter, path globs or
   `authors`, and it leaves out PRs you've reviewed whose request has
   cleared. It's kept with the window it was counted under.
-- **Newest items only.** Summaries and full snapshots fetch the newest
+- **Newest items only.** Summaries fetch the newest
   reviews, threads and comments per connection, and log a warning when older ones were cut off.
   A new reply in an old thread that falls outside the newest threads is
   missed until pagination lands; the warning is the signal. Changed files
@@ -748,11 +748,10 @@ against stored state, never from notification payloads.
   priority. The task takes the queue's next `MAX_SUMMARIES` PRs at a
   time and reads their summaries in one GraphQL request, each PR under an
   alias of its own built from the same fragment a single PR's query uses
-  (`summary_batch_query`); a PR fetched alone, by URL, is a batch of one.
-  Add reads full snapshots the same way (`pr_batch_query`, `MAX_PRS` to a
-  request). A test bounds a full batch of either under GitHub's node
-  limit, counting each connection's `first` or `last` times those it's
-  under. The follow-ups (changed files, reactions)
+  (`summary_batch_query`); a PR fetched alone, by URL or by Add, is a
+  batch of one. A test bounds a full batch of summaries, and of briefs,
+  under GitHub's node limit, counting each connection's `first` or `last`
+  times those it's under. The follow-ups (changed files, reactions)
   are still per PR, after the batch. Each PR stands or fails alone: an
   error GitHub puts on one PR's alias fails that PR, logged with its URL
   as before, and the rest are refreshed; not found is gone, and a
@@ -782,12 +781,15 @@ against stored state, never from notification payloads.
   for the next reconcile or notification poll, unless a rate limit pauses polling; then
   it waits in the queue for the pause to end. What you posted raises no
   trigger, since triggers ignore your own reviews, comments and
-  reactions, so the refresh starts no run. The index shows the result at
-  its next reread, and a PR page when it's next opened.
+  reactions, so the refresh starts no run. Once its summary is in, the
+  PR's comments are fetched as asked details (below), ahead of the
+  background drain, so the replies the post answered read whole. The
+  index shows the result at its next reread, and a PR page when it's
+  next opened.
 - **Summaries.** A refresh, whatever asked for it (a reconcile, a
-  notification, a post, a run, a PR added by URL), reads the PR's
-  summary: everything a full snapshot has but the comments' bodies, the
-  review threads' hunks and everyone's reactions, which are most of an
+  notification, a post, a run, a PR added by URL or by Add), reads the
+  PR's summary: everything polling reads of a PR but the comments'
+  bodies, the review threads' hunks and everyone's reactions, which are most of an
   answer's size and the slowest part of it to read. Each comment comes
   with GitHub's `lastEditedAt` instead, so the store knows whether the
   body it holds is the latest (see Comment bodies under Storage). Every
@@ -795,8 +797,11 @@ against stored state, never from notification payloads.
   by apps through the API included, which was checked against GitHub's
   edit histories before summaries replaced full snapshots. A summary of
   a PR is never skipped for an unchanged `updatedAt` or head: reactions,
-  checks and merge state change without moving them. Only Add, which
-  stores a PR nothing has fetched before, still reads a full snapshot.
+  checks and merge state change without moving them. Nothing reads a PR
+  whole any more. A PR added by URL or by Add, which nothing has fetched
+  before, has its comments fetched as asked details once it's stored,
+  ahead of the background drain, and its summary starts its
+  `poll.min_refresh_secs` as any answered one does.
 - **The background drain.** Once the refresh queue is empty and nothing
   asked is due, the poll task fills in what summaries left stale: the
   bodies that aren't current and the hunks review threads lack, of open,
@@ -1019,7 +1024,7 @@ Rules:
   request carries the briefs of up to 25 PRs (`PR_BRIEF_QUERY`; an
   aliased `pullRequest` for each, the owner, name and number only ever
   GraphQL variables, never in the document's text), so 8 pasted PRs are
-  one request, and 50 at most two, where a full fetch of each was about a
+  one request, and 50 at most two, where fetching each one's summary is about a
   second. A merged, closed or not visible PR needs nothing more; an open
   one costs a request for its files only if its repo has a path-scoped
   entry, and its profile depends on them. A tracked PR the poller still
@@ -1047,16 +1052,19 @@ Rules:
     hits, answering with the wait. A tracked PR the poller still polls is
     read from the store and labelled in place, so a trigger it hasn't seen
     yet isn't swallowed as a baseline. Any other PR is read as a brief; an
-    open one is then fetched in full, since queueing records the snapshot
-    as the trigger baseline, and is stored with its triggers recorded as
-    that baseline, which queue nothing. A merged or closed one is stored
+    open one's summary is then fetched, since queueing records the
+    snapshot as the trigger baseline, and is stored with its triggers
+    recorded as that baseline, which queue nothing
+    (`Store::record_labelled_summary`). Its comments' bodies are fetched
+    as asked details once the batch is stored (see Summaries under GitHub
+    ingestion). A merged or closed one is stored
     from its brief (`Store::record_labelled_closed`): one already tracked
     keeps what it has, only marked not open; one not tracked is written
     from the brief with no conversation and marked `partial`, which
     `Store::known` reads as no baseline, so a closed PR later reopened is
     first seen, as a new one is, rather than having all its old comments
     taken as new. Its page shows its title, author, state, body, reviews
-    and stack but no conversation until something refreshes it in full,
+    and stack but no conversation until something refreshes it,
     which clears `partial`; being merged or closed, nothing will.
   The poller task does the writes and the queueing as one unit, so a
   dashboard that stops waiting can't leave a batch stored and not
@@ -1652,7 +1660,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next full snapshot), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next summary), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, its lines in the commit it was left on, its diff hunk, when a fetch of the hunk alone was last answered (`hunk_at`) and how many such fetches have failed since and when the next may go (`hunk_tries`, `hunk_retry_at`), and when it was found deleted on GitHub (`deleted_at`; see Deleted comments) |
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
@@ -1678,8 +1686,10 @@ missing when none is held. A refresh stores a summary, which keeps each
 stored body and hunk and records each comment's latest edit time, so a
 new comment's body is missing and an edited one's old until a fetch of
 it alone answers (see Summaries, The background drain and Asked details
-under GitHub ingestion). A full snapshot (Add) stores every body
-current. The store takes the bodies and hunks such a fetch answered,
+under GitHub ingestion). Storing a PR with every body current
+(`record_whole`) is for test fixtures and the dashboard demo alone,
+behind the store's `test-support` feature: a summary stored that way
+would hold each missing body as a current empty one. The store takes the bodies and hunks such a fetch answered,
 stored only forward; it can say which bodies and hunks such a
 fetch wants, and whether a wait for some has settled, counting only
 attempts after the last one stored when the wait began. A failed hunk

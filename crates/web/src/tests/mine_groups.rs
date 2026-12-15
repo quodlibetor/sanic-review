@@ -41,7 +41,7 @@ impl Fixture {
         let open = [yours(1, "Spin dash, part 1"), changes, approved, draft];
         for snap in &open {
             self.store()
-                .record_labelled(snap, None, "me", "default", &[], Some(label))
+                .record_whole_labelled(snap, None, "me", "default", &[], Some(label))
                 .unwrap();
         }
         for (snap, how) in [
@@ -49,7 +49,7 @@ impl Fixture {
             (yours(6, "Chili dogs"), ClosedAs::Closed),
         ] {
             self.store()
-                .record_labelled(&snap, Some(how), "me", "default", &[], Some(label))
+                .record_whole_labelled(&snap, Some(how), "me", "default", &[], Some(label))
                 .unwrap();
         }
         label
@@ -151,7 +151,7 @@ async fn a_group_of_your_prs_counts_feedback_by_whose_turn_it_is() {
         yours(4, "Nobody's looked"),
     ] {
         f.store()
-            .record_labelled(&snap, None, "me", "default", &[], Some(label))
+            .record_whole_labelled(&snap, None, "me", "default", &[], Some(label))
             .unwrap();
     }
 
@@ -304,7 +304,7 @@ async fn a_member_over_the_cap_of_your_groups_names_that_cap() {
         let taken = store.mine_pinned_count().unwrap();
         for n in taken..sanic_store::MAX_MINE_PINNED {
             store
-                .record_labelled(
+                .record_whole_labelled(
                     &snapshot_in("sanic/filler", n + 1, "me", "Filler"),
                     None,
                     "me",

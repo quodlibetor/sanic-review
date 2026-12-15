@@ -18,8 +18,8 @@ use sanic_core::{
     trigger::{Trigger, detect},
 };
 use sanic_github::{
-    ApiError, Client, CommentBodies, Halt, MAX_BODIES, MAX_BRIEFS, MAX_PRS, MAX_SUMMARIES,
-    NotificationPoll, PrAsk, PrFetch,
+    ApiError, Client, CommentBodies, Halt, MAX_BODIES, MAX_BRIEFS, MAX_SUMMARIES, NotificationPoll,
+    PrAsk, PrFetch,
 };
 use sanic_store::{BodyAnswer, BodyWait, HunkAnswer, List, Pinned, RetryAfter, Store};
 
@@ -86,18 +86,11 @@ pub trait GithubApi {
         &self,
         team: &TeamRef,
     ) -> impl Future<Output = Result<Option<Vec<String>>, ApiError>>;
-    /// Each of `asks`' full snapshots (at most [`MAX_PRS`]) in one
-    /// request, in order, each PR standing or failing by itself. An error
-    /// for the whole request is one GitHub's answer can't be told apart PR
-    /// by PR in.
-    fn pull_requests(
-        &self,
-        asks: &[PrAsk],
-        me: &str,
-    ) -> impl Future<Output = Result<Vec<Result<PrFetch, ApiError>>, ApiError>>;
-    /// [`GithubApi::pull_requests`] as summaries (at most
-    /// [`MAX_SUMMARIES`]): without comment bodies or hunks, with each
-    /// comment's last edit time.
+    /// Each of `asks`' summaries (at most [`MAX_SUMMARIES`]) in one
+    /// request, in order, each PR standing or failing by itself: without
+    /// comment bodies or hunks, with each comment's last edit time. An
+    /// error for the whole request is one GitHub's answer can't be told
+    /// apart PR by PR in.
     fn summaries(
         &self,
         asks: &[PrAsk],
@@ -147,14 +140,6 @@ impl GithubApi for Client {
         team: &TeamRef,
     ) -> impl Future<Output = Result<Option<Vec<String>>, ApiError>> {
         Client::team_members(self, team)
-    }
-
-    fn pull_requests(
-        &self,
-        asks: &[PrAsk],
-        me: &str,
-    ) -> impl Future<Output = Result<Vec<Result<PrFetch, ApiError>>, ApiError>> {
-        Client::pull_requests(self, asks, me)
     }
 
     fn summaries(
@@ -281,17 +266,6 @@ pub enum Fetched {
     Full,
     /// GitHub rate limits the token for this long.
     RateLimited(Duration),
-}
-
-/// Which snapshot of a PR the poller reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tier {
-    /// In full, comment bodies and hunks included: intake's Add, which
-    /// stores a PR nothing has fetched before.
-    Full,
-    /// Without comment bodies or hunks, which the detail fetches fill in:
-    /// every refresh.
-    Summary,
 }
 
 /// A batch of comment bodies, each with the version asked for, and of
@@ -639,39 +613,34 @@ impl<G: GithubApi> Poller<G> {
     /// `key`'s summary from GitHub, open, or `None`: it's merged, closed,
     /// gone or not visible to the token, which is marked as such.
     async fn fetch(&mut self, key: &PrKey) -> Result<Option<PrSnapshot>, ApiError> {
-        Ok(match self.peek_as(key, Tier::Summary).await? {
+        Ok(match self.peek(key).await? {
             Peeked::Open(snapshot) => Some(*snapshot),
             Peeked::Closed { .. } | Peeked::Gone => None,
         })
     }
 
-    /// `key` from GitHub in full, keeping what GitHub has of a merged or
+    /// `key`'s summary from GitHub, keeping what GitHub has of a merged or
     /// closed PR. The bookkeeping is [`Poller::fetch`]'s: a PR found open
     /// is no longer closed, and one that isn't is marked so.
     pub(crate) async fn peek(&mut self, key: &PrKey) -> Result<Peeked, ApiError> {
-        self.peek_as(key, Tier::Full).await
-    }
-
-    /// [`Poller::peek`], reading `tier`.
-    async fn peek_as(&mut self, key: &PrKey, tier: Tier) -> Result<Peeked, ApiError> {
         let asked_at = rfc3339(self.clock.now());
         let fetched = self
-            .pull_requests(std::slice::from_ref(key), tier)
+            .summaries(std::slice::from_ref(key))
             .await
             .pop()
             .ok_or_else(|| eyre!("GitHub left PR {} out of its answer", key.url()))?;
         self.settle(key, fetched?, &asked_at)
     }
 
-    /// GitHub's `tier` snapshot of each of `keys`, in order, [`MAX_PRS`]
-    /// (or [`MAX_SUMMARIES`]) to a request. A request whose answer can't be
+    /// GitHub's summary of each of `keys`, in order, [`MAX_SUMMARIES`] to
+    /// a request. A request whose answer can't be
     /// told apart PR by PR (an error naming none of them, such as GitHub's
     /// timeout) is asked again one PR at a time, so it costs no PR more
     /// than its own failure would alone. Once a rate limit or a rejected
     /// token stops one PR, every later PR that still needed GitHub fails
     /// with it and nothing more is sent; a merged, closed or gone one the
     /// same answer already settled stands.
-    async fn pull_requests(&self, keys: &[PrKey], tier: Tier) -> Vec<Result<PrFetch, ApiError>> {
+    async fn summaries(&self, keys: &[PrKey]) -> Vec<Result<PrFetch, ApiError>> {
         let asks: Vec<PrAsk> = keys
             .iter()
             .map(|key| PrAsk {
@@ -679,14 +648,10 @@ impl<G: GithubApi> Poller<G> {
                 with_files: self.config.needs_files(&key.repo),
             })
             .collect();
-        let per_request = match tier {
-            Tier::Full => MAX_PRS,
-            Tier::Summary => MAX_SUMMARIES,
-        };
         let mut fetched: Vec<Result<PrFetch, ApiError>> = Vec::with_capacity(keys.len());
         let mut halted: Option<Halt> = None;
-        for chunk in asks.chunks(per_request) {
-            match self.read(chunk, tier).await {
+        for chunk in asks.chunks(MAX_SUMMARIES) {
+            match self.github.summaries(chunk, &self.me).await {
                 // Answers can only be matched to PRs one for one; any
                 // other count fails every PR asked, so none is credited
                 // with another's answer.
@@ -714,7 +679,7 @@ impl<G: GithubApi> Poller<G> {
                     for ask in chunk {
                         let one = match halted {
                             Some(halt) => Err(halt.into()),
-                            None => self.read_one(ask, tier).await,
+                            None => self.read_one(ask).await,
                         };
                         answer(&mut fetched, &mut halted, one);
                     }
@@ -730,21 +695,10 @@ impl<G: GithubApi> Poller<G> {
         fetched
     }
 
-    /// One request for `asks`' `tier` snapshots.
-    async fn read(
-        &self,
-        asks: &[PrAsk],
-        tier: Tier,
-    ) -> Result<Vec<Result<PrFetch, ApiError>>, ApiError> {
-        match tier {
-            Tier::Full => self.github.pull_requests(asks, &self.me).await,
-            Tier::Summary => self.github.summaries(asks, &self.me).await,
-        }
-    }
-
-    /// [`Poller::pull_requests`] for `ask` alone.
-    async fn read_one(&self, ask: &PrAsk, tier: Tier) -> Result<PrFetch, ApiError> {
-        self.read(std::slice::from_ref(ask), tier)
+    /// [`Poller::summaries`] for `ask` alone.
+    async fn read_one(&self, ask: &PrAsk) -> Result<PrFetch, ApiError> {
+        self.github
+            .summaries(std::slice::from_ref(ask), &self.me)
             .await?
             .pop()
             .ok_or_else(|| eyre!("GitHub left PR {} out of its answer", ask.key.url()))?
@@ -1042,7 +996,7 @@ impl<G: GithubApi> Poller<G> {
     }
 
     /// [`Poller::refresh`] for each of `keys`, in order, fetched
-    /// [`MAX_PRS`] to a request: each PR's result is what refreshing it
+    /// [`MAX_SUMMARIES`] to a request: each PR's result is what refreshing it
     /// alone would have been. A rate limit or a rejected token fails the
     /// PR it met and every later one that still needed GitHub, which are
     /// left as they were; a merged, closed or gone one GitHub had already
@@ -1052,7 +1006,7 @@ impl<G: GithubApi> Poller<G> {
         keys: &[PrKey],
     ) -> Vec<Result<Option<Refreshed>, ApiError>> {
         let asked_at = rfc3339(self.clock.now());
-        let fetched = self.pull_requests(keys, Tier::Summary).await;
+        let fetched = self.summaries(keys).await;
         keys.iter()
             .zip(fetched)
             .map(|(key, fetched)| {
@@ -1162,8 +1116,6 @@ pub(crate) mod tests {
         /// One request for these PRs' briefs.
         Briefs(Vec<PrKey>),
         Files(PrKey),
-        /// One request for these PRs' full snapshots.
-        Prs(Vec<PrKey>),
         /// One request for these PRs' summaries.
         Summaries(Vec<PrKey>),
         /// One request for these comments' bodies (`.0`) and the hunks of
@@ -1196,7 +1148,7 @@ pub(crate) mod tests {
         pub(crate) closed: RefCell<HashMap<PrKey, bool>>,
         notifications: Vec<Notification>,
         seen_since: RefCell<Vec<Option<String>>>,
-        /// Every PR `pull_requests` was asked for, in order, and when.
+        /// Every PR `summaries` was asked for, in order, and when.
         pub(crate) fetched: RefCell<Vec<PrKey>>,
         pub(crate) fetched_at: RefCell<Vec<tokio::time::Instant>>,
         teams: Vec<TeamRef>,
@@ -1204,13 +1156,13 @@ pub(crate) mod tests {
         pub(crate) members: RefCell<HashMap<TeamRef, Vec<String>>>,
         /// The next search is rate limited for this long.
         pub(crate) rate_limit: Cell<Option<Duration>>,
-        /// `pull_requests` is rate limited for this long once it has been
+        /// `summaries` is rate limited for this long once it has been
         /// asked for this many PRs (`.0`): a request sent after that fails
         /// whole, and the open PRs past it in a request that crosses it
         /// fail, as a rate limit on a PR's follow-ups does; merged and
         /// closed ones, which have none, are answered.
         pub(crate) pr_rate_limit: Cell<Option<(usize, Duration)>>,
-        /// How long each `pull_requests` request takes, on the (paused)
+        /// How long each `summaries` request takes, on the (paused)
         /// test clock.
         pub(crate) pr_delay: Cell<Option<Duration>>,
         /// PRs GitHub answers with an error of their own, which fails them
@@ -1284,20 +1236,47 @@ pub(crate) mod tests {
             Ok(self.members.borrow().get(team).cloned())
         }
 
-        async fn pull_requests(
-            &self,
-            asks: &[PrAsk],
-            me: &str,
-        ) -> Result<Vec<Result<PrFetch, ApiError>>, ApiError> {
-            self.snapshots(asks, Tier::Full, me).await
-        }
-
         async fn summaries(
             &self,
             asks: &[PrAsk],
             me: &str,
         ) -> Result<Vec<Result<PrFetch, ApiError>>, ApiError> {
-            self.snapshots(asks, Tier::Summary, me).await
+            if asks.len() > MAX_SUMMARIES {
+                return Err(eyre!("{} PRs in one request", asks.len()).into());
+            }
+            let limit = self.pr_rate_limit.get();
+            if let Some((after, retry_after)) = limit
+                && self.fetched.borrow().len() >= after
+            {
+                return Err(ApiError::RateLimited { retry_after });
+            }
+            if let Some(delay) = self.pr_delay.get() {
+                tokio::time::sleep(delay).await;
+            }
+            let keys: Vec<PrKey> = asks.iter().map(|a| a.key.clone()).collect();
+            self.requests.borrow_mut().push(Req::Summaries(keys));
+            if self.batches_fail.get() && asks.len() > 1 {
+                return Err(eyre!("Something went wrong while executing your query").into());
+            }
+            let mut answers = Vec::with_capacity(asks.len());
+            for ask in asks {
+                if let Some((after, retry_after)) = limit
+                    && self.fetched.borrow().len() >= after
+                    && !self.closed.borrow().contains_key(&ask.key)
+                {
+                    answers.push(Err(ApiError::RateLimited { retry_after }));
+                    continue;
+                }
+                self.fetched.borrow_mut().push(ask.key.clone());
+                self.fetched_at
+                    .borrow_mut()
+                    .push(tokio::time::Instant::now());
+                answers.push(self.full_of(ask).map(|fetched| summary_of(fetched, me)));
+            }
+            if self.answers_short.get() {
+                answers.pop();
+            }
+            Ok(answers)
         }
 
         async fn pr_briefs(&self, keys: &[PrKey], _me: &str) -> Result<Vec<PrFetch>, ApiError> {
@@ -1413,61 +1392,8 @@ pub(crate) mod tests {
     }
 
     impl FakeGithub {
-        /// [`GithubApi::pull_requests`] or [`GithubApi::summaries`], by
-        /// `tier`, which share every knob; only the request recorded and
-        /// the comments' bodies, hunks and reactions differ.
-        async fn snapshots(
-            &self,
-            asks: &[PrAsk],
-            tier: Tier,
-            me: &str,
-        ) -> Result<Vec<Result<PrFetch, ApiError>>, ApiError> {
-            if asks.len() > MAX_PRS {
-                return Err(eyre!("{} PRs in one request", asks.len()).into());
-            }
-            let limit = self.pr_rate_limit.get();
-            if let Some((after, retry_after)) = limit
-                && self.fetched.borrow().len() >= after
-            {
-                return Err(ApiError::RateLimited { retry_after });
-            }
-            if let Some(delay) = self.pr_delay.get() {
-                tokio::time::sleep(delay).await;
-            }
-            let keys: Vec<PrKey> = asks.iter().map(|a| a.key.clone()).collect();
-            self.requests.borrow_mut().push(match tier {
-                Tier::Full => Req::Prs(keys.clone()),
-                Tier::Summary => Req::Summaries(keys.clone()),
-            });
-            if self.batches_fail.get() && asks.len() > 1 {
-                return Err(eyre!("Something went wrong while executing your query").into());
-            }
-            let mut answers = Vec::with_capacity(asks.len());
-            for ask in asks {
-                if let Some((after, retry_after)) = limit
-                    && self.fetched.borrow().len() >= after
-                    && !self.closed.borrow().contains_key(&ask.key)
-                {
-                    answers.push(Err(ApiError::RateLimited { retry_after }));
-                    continue;
-                }
-                self.fetched.borrow_mut().push(ask.key.clone());
-                self.fetched_at
-                    .borrow_mut()
-                    .push(tokio::time::Instant::now());
-                let answer = self.full_of(ask);
-                answers.push(match tier {
-                    Tier::Full => answer,
-                    Tier::Summary => answer.map(|fetched| summary_of(fetched, me)),
-                });
-            }
-            if self.answers_short.get() {
-                answers.pop();
-            }
-            Ok(answers)
-        }
-
-        /// `ask` as a full snapshot has it.
+        /// `ask` as GitHub has it, before [`summary_of`] leaves out what a
+        /// summary does.
         fn full_of(&self, ask: &PrAsk) -> Result<PrFetch, ApiError> {
             let key = &ask.key;
             if let Some(message) = self.pr_errors.borrow().get(key) {
@@ -1519,9 +1445,9 @@ pub(crate) mod tests {
 
     /// `fetched` as a summary has it for `me`: no comment's body, no
     /// thread's hunk, and no reactions but those the client fetches after
-    /// it ([`summary_reactions`]); elsewhere your reaction to a
-    /// conversation comment takes the comment's time, as GitHub's
-    /// `viewerHasReacted` does.
+    /// it ([`summary_reactions`]). Your reaction to a comment takes the
+    /// comment's time, as GitHub's `viewerHasReacted` does, unless the
+    /// comment is in the conversation and the client fetches its reactions.
     fn summary_of(fetched: PrFetch, me: &str) -> PrFetch {
         let strip = |mut snapshot: Box<PrSnapshot>| {
             let fetched = summary_reactions(&snapshot, me);
@@ -1530,12 +1456,16 @@ pub(crate) mod tests {
                 let conversation = thread.id == CONVERSATION_THREAD;
                 for comment in &mut thread.comments {
                     comment.body.clear();
-                    if fetched.contains(&comment.id) {
-                        continue;
-                    }
-                    comment.reactions.clear();
-                    if conversation && comment.reacted_at.is_some() {
+                    // The client reads when you reacted only for the
+                    // conversation comments whose reactions it fetches;
+                    // any other comment you reacted to carries its own
+                    // time.
+                    let read = fetched.contains(&comment.id);
+                    if !(conversation && read) && comment.reacted_at.is_some() {
                         comment.reacted_at = Some(comment.created_at.clone());
+                    }
+                    if !read {
+                        comment.reactions.clear();
                     }
                 }
             }
@@ -2253,7 +2183,7 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             store
-                .record_labelled(&quiet_pr(&member), None, "me", "default", &[], Some(label))
+                .record_whole_labelled(&quiet_pr(&member), None, "me", "default", &[], Some(label))
                 .unwrap();
             label
         };
@@ -2590,7 +2520,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_batch_is_read_max_prs_to_a_request() {
         let github = FakeGithub::default();
-        let count = u32::try_from(2 * MAX_PRS + 1).unwrap();
+        let count = u32::try_from(2 * MAX_SUMMARIES + 1).unwrap();
         let keys: Vec<PrKey> = (1..=count).map(|n| key("org/other", n)).collect();
         for pr in &keys {
             github
@@ -2611,13 +2541,13 @@ pub(crate) mod tests {
                 _ => None,
             })
             .collect();
-        let want: Vec<Vec<PrKey>> = keys.chunks(MAX_PRS).map(<[PrKey]>::to_vec).collect();
+        let want: Vec<Vec<PrKey>> = keys.chunks(MAX_SUMMARIES).map(<[PrKey]>::to_vec).collect();
         assert_eq!(sent, want);
         assert_eq!(sent.last().map(Vec::len), Some(1));
 
         // Exactly a request's worth is one request, and none is none.
         poller.github.requests.borrow_mut().clear();
-        poller.refresh_batch(&keys[..MAX_PRS]).await;
+        poller.refresh_batch(&keys[..MAX_SUMMARIES]).await;
         assert_eq!(poller.github.requests.borrow().len(), 1);
         assert!(poller.refresh_batch(&[]).await.is_empty());
         assert_eq!(poller.github.requests.borrow().len(), 1);
@@ -2651,7 +2581,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_rate_limit_in_a_batch_fails_the_rest_and_sends_nothing_more() {
         let github = FakeGithub::default();
-        let count = u32::try_from(2 * MAX_PRS).unwrap();
+        let count = u32::try_from(2 * MAX_SUMMARIES).unwrap();
         let keys: Vec<PrKey> = (1..=count).map(|n| key("org/other", n)).collect();
         for pr in &keys {
             github
@@ -2679,7 +2609,7 @@ pub(crate) mod tests {
         let (github, keys) = mixed_github();
         github.answers_short.set(true);
         let mut poller = poller(github);
-        let count = u32::try_from(MAX_PRS + 2).unwrap();
+        let count = u32::try_from(MAX_SUMMARIES + 2).unwrap();
         let mut keys = keys;
         keys.extend((10..=count).map(|n| key("org/other", n)));
         let results = poller.refresh_batch(&keys).await;
@@ -2870,12 +2800,13 @@ pub(crate) mod tests {
         assert_eq!(missing, ["c2"]);
     }
 
-    /// What consumers read of a PR is the same whether it was stored in
-    /// full or as a summary whose bodies and hunks the drain filled in:
-    /// its state, its index row, its threads and the brief, reactions
-    /// aside, which the two paths store differently by design.
+    /// What consumers read of a PR stored as a summary whose bodies and
+    /// hunks the drain filled in is what they'd read of the PR as GitHub
+    /// has it, written whole: its state, its index row, its threads and
+    /// the brief, reactions aside, which a summary fetches only where they
+    /// count.
     #[tokio::test]
-    async fn a_summary_filled_in_reads_as_a_full_snapshot_does() {
+    async fn a_summary_filled_in_reads_as_the_whole_pr_does() {
         let key = key("org/other", 1);
         let mut pr = snapshot(&key, "alice", &[]);
         pr.threads[0].comments.push(Comment {
@@ -2895,7 +2826,9 @@ pub(crate) mod tests {
                 Comment {
                     body: "Flaky network.".into(),
                     created_at: "2026-01-03T00:00:00Z".into(),
-                    reacted_at: Some("2026-01-04T00:00:00Z".into()),
+                    // GitHub says only that you reacted to a review
+                    // comment, so it carries the comment's own time.
+                    reacted_at: Some("2026-01-03T00:00:00Z".into()),
                     ..comment("c2", "alice")
                 },
             ],
@@ -2906,13 +2839,13 @@ pub(crate) mod tests {
             github.prs.borrow_mut().insert(key.clone(), pr.clone());
             poller(github)
         };
+        // What the store would hold had it every body and hunk: the PR as
+        // GitHub has it, written whole.
         let mut full = over(&pr);
-        let Peeked::Open(mut fetched) = full.peek(&key).await.unwrap() else {
-            panic!("not open");
-        };
-        full.fill_requests(&mut fetched);
+        let mut whole = pr.clone();
+        full.fill_requests(&mut whole);
         full.store_mut()
-            .record(&fetched, "me", "default", &[])
+            .record_whole(&whole, "me", "default", &[])
             .unwrap();
         let mut summarized = over(&pr);
         summarized.refresh(&key).await.unwrap().unwrap();

@@ -636,7 +636,7 @@ mod tests {
     fn store() -> Arc<Mutex<Store>> {
         let mut store = Store::open_in_memory().unwrap();
         store
-            .record(&snapshot("alice", true), "me", "default", &[])
+            .record_whole(&snapshot("alice", true), "me", "default", &[])
             .unwrap();
         Arc::new(Mutex::new(store))
     }
@@ -859,7 +859,7 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .record(&draft, "me", "default", &[])
+            .record_whole(&draft, "me", "default", &[])
             .unwrap();
         let task = tokio::spawn(schedule(
             rx,
@@ -879,7 +879,7 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .record(&draft, "me", "default", &[])
+            .record_whole(&draft, "me", "default", &[])
             .unwrap();
         let ready = Trigger::ReadyForReview {
             head_sha: "h1".into(),
@@ -931,7 +931,9 @@ mod tests {
             let mut withdrawn = snapshot("alice", true);
             withdrawn.key = key(2);
             withdrawn.review_requested = false;
-            store.record(&withdrawn, "me", "default", &[]).unwrap();
+            store
+                .record_whole(&withdrawn, "me", "default", &[])
+                .unwrap();
             store
                 .remember_closed(&key(1), "2026-09-01T00:00:00Z")
                 .unwrap();
@@ -1072,7 +1074,7 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .record(&snap, "me", "default", &[])
+            .record_whole(&snap, "me", "default", &[])
             .unwrap();
         let task = tokio::spawn(schedule(
             rx,
@@ -1093,7 +1095,7 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .record(&snap, "me", "default", &[])
+            .record_whole(&snap, "me", "default", &[])
             .unwrap();
         tx.send(update(1, "h1", vec![requested("h1")])).unwrap();
         tokio::time::sleep(QUIET * 2).await;
@@ -1104,7 +1106,7 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .record(&snap, "me", "default", &[])
+            .record_whole(&snap, "me", "default", &[])
             .unwrap();
         tx.send(update(1, "h2", vec![push("h1", "h2")])).unwrap();
         assert_eq!(runs.recv().await.unwrap().request.head_sha, "h2");
@@ -1136,11 +1138,11 @@ mod tests {
         let mut snap = snapshot("alice", false);
         snap.reviews = reviews;
         let mut guard = store.lock().unwrap();
-        guard.record(&snap, "me", "default", &[]).unwrap();
+        guard.record_whole(&snap, "me", "default", &[]).unwrap();
         snap.head_sha = "h2".into();
         snap.reviews = later;
         snap.review_requested = requested;
-        guard.record(&snap, "me", "default", &[]).unwrap();
+        guard.record_whole(&snap, "me", "default", &[]).unwrap();
         drop(guard);
         store
     }
@@ -1259,13 +1261,13 @@ mod tests {
         snap.reviews = vec![approval("2026-01-01T00:00:00Z")];
         {
             let mut before = Store::open(&path).unwrap();
-            before.record(&snap, "me", "default", &[]).unwrap();
+            before.record_whole(&snap, "me", "default", &[]).unwrap();
         }
         // The head moved while sanic-review was down: the first refresh
         // after the restart records it and raises the push.
         let mut after = Store::open(&path).unwrap();
         snap.head_sha = "h2".into();
-        after.record(&snap, "me", "default", &[]).unwrap();
+        after.record_whole(&snap, "me", "default", &[]).unwrap();
         let refreshed = Refreshed {
             snapshot: snap,
             profile: "default".into(),
@@ -1320,7 +1322,7 @@ mod tests {
                 )
                 .unwrap();
             store
-                .record_labelled(
+                .record_whole_labelled(
                     &snapshot("alice", false),
                     None,
                     "me",

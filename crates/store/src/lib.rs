@@ -223,9 +223,15 @@ impl Store {
         Ok(ids)
     }
 
-    /// Stores `snapshot` as the new baseline for its PR, as the user `me`
-    /// sees it, and logs `triggers`, atomically.
-    pub fn record(
+    /// Stores `snapshot`, a PR whose every comment body and hunk has been
+    /// fetched, as the new baseline for its PR, as the user `me` sees it,
+    /// and logs `triggers`, atomically: each body it carries is stored as
+    /// current, and each hunk replaces the one held. For test fixtures and
+    /// the dashboard demo only: nothing fetches a PR whole, so polling
+    /// stores summaries ([`Store::record_summary`]), and a summary written
+    /// here would store each missing body as a current empty one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_whole(
         &mut self,
         snapshot: &PrSnapshot,
         me: &str,
@@ -236,9 +242,9 @@ impl Store {
             .map(|_| ())
     }
 
-    /// [`Store::record`] of a snapshot `fetched` as it says, and with
-    /// `pin_at` also pins the PR from then on unless it's `me`'s own; see
-    /// [`Store::record_pinned`]. Nothing is written if a pin would pass
+    /// Stores a snapshot `fetched` as it says, and with `pin_at` also pins
+    /// the PR from then on unless it's `me`'s own; see
+    /// [`Store::record_pinned_summary`]. Nothing is written if a pin would pass
     /// [`MAX_PINNED`].
     fn record_with(
         &mut self,
@@ -1092,7 +1098,7 @@ mod tests {
     fn recorded_snapshot_becomes_the_baseline() {
         let mut store = Store::open_in_memory().unwrap();
         let snap = snapshot();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let known = store.known(&snap.key).unwrap().unwrap();
         assert_eq!(known.head_sha, "h1");
         assert!(known.review_requested);
@@ -1104,11 +1110,11 @@ mod tests {
     fn recording_again_updates_in_place() {
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = snapshot();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         snap.head_sha = "h2".into();
         snap.review_requested = false;
         snap.threads[0].comments[0].body = "edited".into();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
 
         let known = store.known(&snap.key).unwrap().unwrap();
         assert_eq!(known.head_sha, "h2");
@@ -1123,7 +1129,9 @@ mod tests {
         let trigger = Trigger::ReviewRequested {
             head_sha: "h1".into(),
         };
-        store.record(&snap, "me", "default", &[trigger]).unwrap();
+        store
+            .record_whole(&snap, "me", "default", &[trigger])
+            .unwrap();
         let events = store.events().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].key, snap.key);
@@ -1137,8 +1145,8 @@ mod tests {
         let snap = snapshot();
         let mut other = snapshot();
         other.key.number = 8;
-        store.record(&snap, "me", "default", &[]).unwrap();
-        store.record(&other, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&other, "me", "default", &[]).unwrap();
         let open = |store: &Store| -> Vec<u32> {
             store
                 .conn
@@ -1158,7 +1166,7 @@ mod tests {
             .unwrap();
         assert_eq!(open(&store), Vec::<u32>::new());
         // Seen open again.
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(open(&store), [7]);
     }
 
@@ -1167,9 +1175,9 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = snapshot();
         assert_eq!(store.pr_summary(&snap.key).unwrap(), None);
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         snap.title = "build(deps): bump".into();
-        store.record(&snap, "me", "other", &[]).unwrap();
+        store.record_whole(&snap, "me", "other", &[]).unwrap();
         assert_eq!(
             store.pr_summary(&snap.key).unwrap(),
             Some(PrSummary {
@@ -1193,7 +1201,7 @@ mod tests {
         let mut other = snapshot();
         other.key.number = 8;
         assert!(!store.set_archived(&snap.key, true, "me").unwrap());
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let run = store
             .queue_review(&store.review_request(&snap.key).unwrap().unwrap())
             .unwrap()
@@ -1201,7 +1209,7 @@ mod tests {
 
         assert!(store.set_archived(&snap.key, true, "me").unwrap());
         assert_eq!(store.run(run.id).unwrap().unwrap().status, "superseded");
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(store.pr_summary(&snap.key).unwrap().unwrap().archived);
         assert!(store.set_archived(&snap.key, false, "me").unwrap());
         assert!(!store.pr_summary(&snap.key).unwrap().unwrap().archived);
@@ -1212,14 +1220,14 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let snap = snapshot();
         assert!(!store.set_pr_effort(&snap.key, Some(Effort::High)).unwrap());
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let req = store.review_request(&snap.key).unwrap().unwrap();
         let run = store.queue_review(&req).unwrap().unwrap();
         assert_eq!(run.effort, None);
 
         // Set after it was queued, it still reaches the queued run.
         assert!(store.set_pr_effort(&snap.key, Some(Effort::High)).unwrap());
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let page = store.pr_page(&snap.key).unwrap().unwrap();
         assert_eq!(page.effort, Some(Effort::High));
         assert_eq!(page.profile, "default");
@@ -1289,12 +1297,12 @@ mod tests {
         };
         assert_eq!(store.closed_as(&snap.key).unwrap(), None);
         store
-            .record_pinned(&snap, "me", "default", &[], "2026-09-01T00:00:00Z")
+            .record_whole_pinned(&snap, "me", "default", &[], "2026-09-01T00:00:00Z")
             .unwrap();
         assert!(store.is_pinned(&snap.key).unwrap());
 
         for how in [ClosedAs::Merged, ClosedAs::Closed, ClosedAs::Gone] {
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
             assert!(is_open(&store));
             assert_eq!(store.closed_as(&snap.key).unwrap(), None);
             store.mark_closed(&snap.key, how, "me").unwrap();
@@ -1308,7 +1316,7 @@ mod tests {
         assert_eq!(store.closed_as(&snap.key).unwrap(), None);
 
         // A reconcile that didn't return it is not "found closed".
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         store.keep_open(&[]).unwrap();
         assert!(!is_open(&store));
         assert_eq!(store.closed_as(&snap.key).unwrap(), None);
@@ -1346,7 +1354,7 @@ mod tests {
             review("r6", "fred", ReviewState::Dismissed, "h1", false),
             review("r7", "renovate[bot]", ReviewState::Approved, "h1", true),
         ];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(
             store.head_reviewers(&snap.key, "h1").unwrap(),
             ["carol", "Bob"]
@@ -1358,7 +1366,7 @@ mod tests {
     fn the_prs_branches_and_commit_count_round_trip_and_clear() {
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = snapshot();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         // Before the PR's next poll after the migration: all unknown.
         let page = store.pr_page(&snap.key).unwrap().unwrap();
         assert_eq!(
@@ -1370,7 +1378,7 @@ mod tests {
         snap.base_ref = Some("main".into());
         snap.commits = Some(3);
         snap.checks = Some("SUCCESS".into());
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let page = store.pr_page(&snap.key).unwrap().unwrap();
         assert_eq!(page.head_ref.as_deref(), Some("count-past-three"));
         assert_eq!(page.base_ref.as_deref(), Some("main"));
@@ -1381,7 +1389,7 @@ mod tests {
         // A poll where GitHub says nothing leaves nothing stale behind.
         snap.head_ref = None;
         snap.commits = None;
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let page = store.pr_page(&snap.key).unwrap().unwrap();
         assert_eq!((page.head_ref, page.commits), (None, None));
     }
@@ -1391,7 +1399,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = snapshot();
         assert_eq!(store.stack_place(&snap.key).unwrap(), None);
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(store.stack_place(&snap.key).unwrap(), None);
 
         let place = StackPlace {
@@ -1403,12 +1411,12 @@ mod tests {
             place,
             members: vec![],
         });
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(store.stack_place(&snap.key).unwrap(), Some(place));
 
         // A poll where GitHub reports no stack leaves nothing stale behind.
         snap.stack = None;
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(store.stack_place(&snap.key).unwrap(), None);
     }
 
@@ -1444,7 +1452,7 @@ mod tests {
                 ..review("r9", "me", ReviewState::Commented, "9", false)
             },
         ];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let reviewers: Vec<_> = store
             .pr_reviewers(&snap.key)
             .unwrap()
@@ -1583,13 +1591,13 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = with_threads();
         let key = snap.key.clone();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let all = listed(&store, &key);
 
         snap.threads[0].comments.remove(0);
         snap.threads[1].comments.remove(1);
         snap.threads.remove(2);
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(
             listed(&store, &key),
             [ids(CONVERSATION_THREAD, &["k2"]), ids("t1", &["c1"])]
@@ -1603,7 +1611,9 @@ mod tests {
         );
 
         // Listed again: back.
-        store.record(&with_threads(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&with_threads(), "me", "default", &[])
+            .unwrap();
         assert_eq!(listed(&store, &key), all);
     }
 
@@ -1611,7 +1621,9 @@ mod tests {
     fn an_answer_not_known_whole_marks_nothing_deleted() {
         let mut store = Store::open_in_memory().unwrap();
         let key = with_threads().key;
-        store.record(&with_threads(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&with_threads(), "me", "default", &[])
+            .unwrap();
         let all = listed(&store, &key);
 
         // Cut short, without `pageInfo`, or answered with an error under
@@ -1623,7 +1635,7 @@ mod tests {
             t.complete = false;
             t.comments.remove(0);
         }
-        store.record(&partial, "me", "default", &[]).unwrap();
+        store.record_whole(&partial, "me", "default", &[]).unwrap();
         assert_eq!(listed(&store, &key), all);
 
         // A brief: the conversation empty and nothing complete.
@@ -1631,13 +1643,13 @@ mod tests {
             threads: vec![conversation(vec![], false)],
             ..snapshot()
         };
-        store.record(&brief, "me", "default", &[]).unwrap();
+        store.record_whole(&brief, "me", "default", &[]).unwrap();
         assert_eq!(listed(&store, &key), all);
 
         // The fixtures, demo seed and mocks build snapshots this way.
         let mut built = snapshot();
         built.threads.clear();
-        store.record(&built, "me", "default", &[]).unwrap();
+        store.record_whole(&built, "me", "default", &[]).unwrap();
         assert_eq!(listed(&store, &key), all);
     }
 
@@ -1645,7 +1657,9 @@ mod tests {
     fn a_complete_thread_under_cut_review_threads_marks_only_its_own() {
         let mut store = Store::open_in_memory().unwrap();
         let key = with_threads().key;
-        store.record(&with_threads(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&with_threads(), "me", "default", &[])
+            .unwrap();
 
         // Older threads cut off, so t2 isn't listed; t1 came whole
         // without c2.
@@ -1653,7 +1667,7 @@ mod tests {
         cut.threads_complete = false;
         cut.threads.remove(2);
         cut.threads[1].comments.remove(1);
-        store.record(&cut, "me", "default", &[]).unwrap();
+        store.record_whole(&cut, "me", "default", &[]).unwrap();
         assert_eq!(
             listed(&store, &key),
             [
@@ -1669,10 +1683,10 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = with_threads();
         let key = snap.key.clone();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         snap.threads[2].comments.clear();
         snap.threads[0].comments.clear();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         // The conversation stays, as it does with no comments.
         assert_eq!(
             listed(&store, &key),
@@ -1685,7 +1699,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = with_threads();
         let key = snap.key.clone();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let first = |store: &Store| -> Vec<(Option<String>, Option<String>)> {
             store
                 .threads(&key)
@@ -1696,7 +1710,7 @@ mod tests {
         };
         assert!(first(&store).iter().all(|(deleted, _)| deleted.is_none()));
         snap.threads[2].comments.remove(0);
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(
             first(&store)[2],
             (Some("d1".to_owned()), Some("d1".to_owned()))
@@ -1725,7 +1739,7 @@ mod tests {
             ..snapshot()
         };
         let key = snap.key.clone();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let stands = |store: &Store| {
             let threads = store.threads(&key).unwrap();
             let unanswered: Vec<String> = threads
@@ -1747,7 +1761,7 @@ mod tests {
         // Bob's answer in t2 deleted, and your answer to Alice in t3.
         snap.threads[2].comments.remove(1);
         snap.threads[3].comments.remove(1);
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(stands(&store), (vec![], vec![("alice".into(), 2)]));
     }
 
@@ -1767,14 +1781,14 @@ mod tests {
             ..snapshot()
         };
         let key = snap.key.clone();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let unanswered =
             |store: &Store| is_unanswered(&store.threads(&key).unwrap()[0], "me", true);
         assert!(!unanswered(&store));
 
         // Bob's comment deleted: Carol's waits on you again.
         snap.threads[0].comments.remove(0);
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(unanswered(&store));
     }
 }

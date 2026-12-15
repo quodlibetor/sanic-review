@@ -400,13 +400,13 @@ enum Source {
         snapshot: Box<PrSnapshot>,
         profile: Option<String>,
     },
-    /// From a full fetch, with the profile that covers it if one does.
+    /// From its summary, with the profile that covers it if one does.
     Fetched(Peeked, Option<String>),
 }
 
 /// Looks at each of `keys` for an Add. The store answers for those it can;
 /// the rest are read as briefs, a request for up to [`MAX_BRIEFS`], and only
-/// the open ones among them are then fetched in full, one at a time, as
+/// the open ones among them then have their summaries fetched, one at a time, as
 /// queueing needs. What's found merged, closed or gone is noted as such.
 /// Stops at the first error.
 async fn gather<G: GithubApi>(
@@ -763,6 +763,9 @@ pub(crate) struct StoredBatch {
     /// The labels those moves closed, every member left being settled.
     pub finished: Vec<LabelId>,
     pub entries: Vec<(PrKey, Written)>,
+    /// The open PRs fetched from GitHub and stored, whose comments' bodies
+    /// the summary left out.
+    pub summarized: Vec<PrKey>,
 }
 
 /// How a batch ended.
@@ -776,17 +779,47 @@ pub(crate) enum Added {
 /// Writes the batch and then queues its reviews, as one unit: once the
 /// writes start nothing stops before the reviews are queued, whether or not
 /// anyone still waits for the answer. `None` if nobody waited from the
-/// start, and nothing was written.
+/// start, and nothing was written. With what was queued come the open PRs
+/// fetched and stored as summaries ([`StoredBatch::summarized`]).
 async fn add_batch<G: GithubApi>(
     poller: &mut Poller<G>,
     request: &StoreRequest,
     abandoned: impl Fn() -> bool,
     decided: impl FnOnce(&Mutex<Store>),
-) -> Result<Option<Intaken>, ApiError> {
-    let Some(batch) = store_batch(poller, request, abandoned).await? else {
+) -> Result<Option<(Intaken, Vec<PrKey>)>, ApiError> {
+    let Some(mut batch) = store_batch(poller, request, abandoned).await? else {
         return Ok(None);
     };
-    Ok(Some(queue_batch(&request.queue, batch, decided)?))
+    let summarized = std::mem::take(&mut batch.summarized);
+    Ok(Some((
+        queue_batch(&request.queue, batch, decided)?,
+        summarized,
+    )))
+}
+
+/// Stores `peeked`, a summary Add fetched, in `label`, for `me`, as
+/// `profile` covers it. Returns whether it's open, its comments' bodies
+/// still to fetch.
+fn record_fetched(
+    store: &mut Store,
+    peeked: Peeked,
+    (me, profile): (&str, &str),
+    label: LabelId,
+) -> Result<bool> {
+    let (snapshot, closed) = match peeked {
+        Peeked::Open(snapshot) => (snapshot, None),
+        Peeked::Closed { how, snapshot } => (snapshot, Some(how)),
+        Peeked::Gone => return Ok(false),
+    };
+    // Triggers become the baseline, as for a PR added by URL; a closed
+    // PR's are history.
+    let triggers = if closed.is_some() {
+        Vec::new()
+    } else {
+        detect(me, store.known(&snapshot.key)?.as_ref(), &snapshot)
+    };
+    store.record_labelled_summary(&snapshot, closed, me, profile, &triggers, Some(label))?;
+    Ok(closed.is_none())
 }
 
 /// The label a batch asked for, as [`open_label`] left it.
@@ -891,6 +924,7 @@ async fn store_batch<G: GithubApi>(
         }
     }
     let mut entries = Vec::with_capacity(request.keys.len());
+    let mut summarized = Vec::new();
     for ((key, source), kind) in request.keys.iter().zip(sources).zip(kinds) {
         // Not visible and no profile come first, as in the table.
         if kind.is_some_and(|kind| kind != label_kind) && source.profiled() {
@@ -919,19 +953,9 @@ async fn store_batch<G: GithubApi>(
                 Written::Stored
             }
             Source::Fetched(peeked, Some(profile)) => {
-                let (snapshot, closed) = match peeked {
-                    Peeked::Open(snapshot) => (snapshot, None),
-                    Peeked::Closed { how, snapshot } => (snapshot, Some(how)),
-                    Peeked::Gone => continue,
-                };
-                // Triggers become the baseline, as for a PR added by URL;
-                // a closed PR's are history.
-                let triggers = if closed.is_some() {
-                    Vec::new()
-                } else {
-                    detect(&me, store.known(key)?.as_ref(), &snapshot)
-                };
-                store.record_labelled(&snapshot, closed, &me, &profile, &triggers, Some(label))?;
+                if record_fetched(store, peeked, (&me, &profile), label)? {
+                    summarized.push(key.clone());
+                }
                 Written::Stored
             }
         };
@@ -968,6 +992,7 @@ async fn store_batch<G: GithubApi>(
         moved,
         finished,
         entries,
+        summarized,
     }))
 }
 
@@ -990,27 +1015,29 @@ impl IntakeAsk {
 }
 
 /// Serves `ask` and sends the answer. Returns how long a rate limit pauses
-/// polling for, if one hit.
+/// polling for, if one hit, and the open PRs it fetched and stored, whose
+/// details are still to fetch.
 pub(crate) async fn serve<G: GithubApi>(
     poller: &mut Poller<G>,
     ask: IntakeAsk,
-) -> Result<Option<Duration>> {
+) -> Result<(Option<Duration>, Vec<PrKey>)> {
     match ask {
         IntakeAsk::Store { request, reply } => {
             match add_batch(poller, &request, || reply.is_closed(), |_| {}).await {
-                Ok(Some(done)) => {
+                Ok(Some((done, summarized))) => {
                     // The reviews are queued whether or not anyone is left
                     // to hear it.
                     let _ = reply.send(Ok(Added::Done(done)));
-                    Ok(None)
+                    Ok((None, summarized))
                 }
                 Ok(None) => {
                     info!("the dashboard stopped waiting for a batch: nothing was written");
-                    Ok(None)
+                    Ok((None, Vec::new()))
                 }
                 Err(err) => fail(err, |answer| {
                     let _ = reply.send(answer.map(Added::RateLimited));
-                }),
+                })
+                .map(|wait| (wait, Vec::new())),
             }
         }
     }
@@ -1074,6 +1101,7 @@ pub(crate) fn queue_batch(
         moved,
         finished,
         entries,
+        summarized: _,
     } = batch;
     // Each decided from what was stored, so the cap split is what the
     // writes made: a PR that wanted a pin and has none is over the cap.
@@ -1371,7 +1399,7 @@ pub(crate) mod tests {
                 Ok(request) => request,
                 Err(refused) => return Intake::Refused(refused),
             };
-            let done = add_batch(&mut self.poller, &request, || false, decided)
+            let (done, _) = add_batch(&mut self.poller, &request, || false, decided)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1459,7 +1487,7 @@ pub(crate) mod tests {
     fn track(rig: &mut Rig, snap: &PrSnapshot, label: Option<LabelId>) {
         rig.poller
             .store_mut()
-            .record_labelled(snap, None, ME, "default", &[], label)
+            .record_whole_labelled(snap, None, ME, "default", &[], label)
             .unwrap();
     }
 
@@ -2071,7 +2099,7 @@ pub(crate) mod tests {
             assert!(!fetched.reviewed_by_me, "{author}");
             assert_eq!(fetched.skip, None, "{author}");
             let mut stored = rig.view();
-            stored.record(&snap, ME, "default", &[]).unwrap();
+            stored.record_whole(&snap, ME, "default", &[]).unwrap();
             let stored = facts_from_store(&stored, &key, ME, &env).unwrap().unwrap();
             assert!(!stored.reviewed_by_me, "{author}");
             // Your own PR is skipped as yours from the store, never as reviewed.
@@ -2115,7 +2143,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn add_fetches_only_open_prs_in_full() {
+    async fn add_fetches_summaries_of_open_prs_only() {
         let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
         let open: Vec<PrKey> = (1..=2).map(|n| rig.pr("org/other", n, "alice")).collect();
         let merged: Vec<PrKey> = (3..=8)
@@ -2137,8 +2165,8 @@ pub(crate) mod tests {
             *rig.github().requests.borrow(),
             [
                 Req::Briefs(pasted.clone()),
-                Req::Prs(vec![open[0].clone()]),
-                Req::Prs(vec![open[1].clone()]),
+                Req::Summaries(vec![open[0].clone()]),
+                Req::Summaries(vec![open[1].clone()]),
             ]
         );
         assert_eq!((done.added, done.queued), (8, 2));
@@ -2156,7 +2184,7 @@ pub(crate) mod tests {
             .set(Some((1, Duration::from_secs(90))));
         let refused = rig.intake(&pasted, "Batch").await;
         assert_eq!(refused, Intake::RateLimited(Duration::from_secs(90)));
-        // And again, in the first full fetch of an open PR.
+        // And again, in the first summary of an open PR.
         rig.github().brief_rate_limit.set(None);
         rig.github()
             .pr_rate_limit
@@ -2473,7 +2501,7 @@ pub(crate) mod tests {
         let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
         let pasted: Vec<PrKey> = (1..=3).map(|n| rig.pr("org/other", n, "alice")).collect();
         // The preview's brief request is rate limited, and so is the
-        // second full fetch of an Add.
+        // second summary of an Add.
         rig.github()
             .brief_rate_limit
             .set(Some((0, Duration::from_secs(90))));
@@ -2609,6 +2637,54 @@ pub(crate) mod tests {
         assert!(store.is_label_pinned(&open).unwrap());
     }
 
+    /// Add stores a PR it fetches as a summary, its comments' bodies left
+    /// for the details it hands back to ask for; a PR the store already
+    /// tracked isn't fetched, and isn't handed back.
+    #[tokio::test]
+    async fn intake_stores_summaries_and_hands_back_whose_details_to_fetch() {
+        use sanic_core::pr::{BodyState, Comment};
+
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let fetched = rig.pr("org/other", 1, "alice");
+        rig.edit(&fetched, |pr| {
+            pr.threads[0].comments.push(Comment {
+                body: "Looks close.".into(),
+                created_at: "2026-01-02T00:00:00Z".into(),
+                url: None,
+                by_bot: false,
+                reacted_at: None,
+                reactions: vec![],
+                edited_at: None,
+                body_state: BodyState::Current,
+                id: "c1".into(),
+                author: "bob".into(),
+            });
+        });
+        let (reply, answer) = oneshot::channel();
+        let request = rig
+            .request(std::slice::from_ref(&fetched), "Batch")
+            .unwrap();
+        let ask = IntakeAsk::Store { request, reply };
+        let (paused, summarized) = serve(&mut rig.poller, ask).await.unwrap();
+        assert_eq!(paused, None);
+        assert_eq!(summarized, std::slice::from_ref(&fetched));
+        assert!(matches!(answer.await.unwrap().unwrap(), Added::Done(_)));
+        let comment = &rig.view().threads(&fetched).unwrap()[0].comments[0];
+        assert_eq!(
+            (comment.body.as_str(), comment.body_state),
+            ("", BodyState::Missing)
+        );
+
+        // Added again, the store answers for it.
+        let (reply, _answer) = oneshot::channel();
+        let request = rig
+            .request(std::slice::from_ref(&fetched), "Again")
+            .unwrap();
+        let ask = IntakeAsk::Store { request, reply };
+        let (_, summarized) = serve(&mut rig.poller, ask).await.unwrap();
+        assert!(summarized.is_empty());
+    }
+
     #[tokio::test]
     async fn intake_never_writes_after_the_dashboard_gave_up() {
         let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
@@ -2623,7 +2699,7 @@ pub(crate) mod tests {
         };
         let ask = IntakeAsk::Store { request, reply };
         let paused = serve(&mut rig.poller, ask).await.unwrap();
-        assert_eq!(paused, None);
+        assert_eq!(paused, (None, Vec::new()));
         let store = rig.view();
         assert_eq!(store.tracked_prs().unwrap(), 0);
         assert!(store.labels(false).unwrap().is_empty());
@@ -2641,7 +2717,7 @@ pub(crate) mod tests {
         let mut answer = Some(answer);
         // The reply goes away once the batch is written, as when the
         // dashboard's future is dropped or `INTAKE_LIMIT` fires.
-        let done = add_batch(
+        let (done, _) = add_batch(
             &mut rig.poller,
             &request,
             || reply.is_closed(),

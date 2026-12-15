@@ -991,14 +991,16 @@ mod tests {
         requested.review_requested = true;
         let mut mine = snapshot(3, "Me");
         mine.review_requested = true;
-        store.record(&requested, "me", "default", &[]).unwrap();
-        store.record(&mine, "me", "default", &[]).unwrap();
         store
-            .record(&snapshot(1, "bob"), "me", "default", &[])
+            .record_whole(&requested, "me", "default", &[])
+            .unwrap();
+        store.record_whole(&mine, "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(1, "bob"), "me", "default", &[])
             .unwrap();
         let mut merged = snapshot(4, "alice");
         merged.review_requested = true;
-        store.record(&merged, "me", "default", &[]).unwrap();
+        store.record_whole(&merged, "me", "default", &[]).unwrap();
         store
             .mark_closed(&merged.key, sanic_core::pr::ClosedAs::Merged, "me")
             .unwrap();
@@ -1074,7 +1076,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let mut pr = snapshot(2, "alice");
         pr.review_requested = true;
-        store.record(&pr, "me", "default", &[]).unwrap();
+        store.record_whole(&pr, "me", "default", &[]).unwrap();
         let first = store.queue_review(&request(&pr)).unwrap().unwrap();
         store.claim_run(first.id).unwrap();
         store.finish_review(first.id, &result()).unwrap();
@@ -1082,7 +1084,7 @@ mod tests {
         assert!(!owed(&store).behind());
 
         pr.head_sha = "h2".into();
-        store.record(&pr, "me", "default", &[]).unwrap();
+        store.record_whole(&pr, "me", "default", &[]).unwrap();
         assert!(owed(&store).behind());
         let second = store.queue_review(&request(&pr)).unwrap().unwrap();
         assert!(!owed(&store).behind(), "a review of h2 is queued");
@@ -1109,7 +1111,7 @@ mod tests {
         let mut pr = snapshot(2, "alice");
         pr.review_requested = true;
         pr.updated_at = Some("2020-01-01T00:00:00Z".into());
-        store.record(&pr, "me", "default", &[]).unwrap();
+        store.record_whole(&pr, "me", "default", &[]).unwrap();
         assert!(
             store
                 .owed_reviews("me", Some("2026-01-01T00:00:00Z"))
@@ -1122,7 +1124,7 @@ mod tests {
         );
         // Not yours to review: none.
         let theirs = snapshot(3, "bob");
-        store.record(&theirs, "me", "default", &[]).unwrap();
+        store.record_whole(&theirs, "me", "default", &[]).unwrap();
         assert!(store.owed_review(&theirs.key, "me").unwrap().is_none());
     }
 
@@ -1157,8 +1159,8 @@ mod tests {
         let mut owed = snapshot(2, "alice");
         owed.review_requested = true;
         let mine = snapshot(3, "me");
-        store.record(&owed, "me", "default", &[]).unwrap();
-        store.record(&mine, "me", "default", &[]).unwrap();
+        store.record_whole(&owed, "me", "default", &[]).unwrap();
+        store.record_whole(&mine, "me", "default", &[]).unwrap();
         let counts = |store: &Store| {
             let owed = store.owed_reviews("me", None).unwrap()[0].pending_drafts;
             let mine = store.my_prs("me", &[], None).unwrap()[0].pending_drafts;
@@ -1266,7 +1268,7 @@ mod tests {
         // Neither yours nor one you review: never listed.
         let other = snapshot(4, "bob");
         for snap in [&owed, &mine, &other] {
-            store.record(snap, "me", "default", &[]).unwrap();
+            store.record_whole(snap, "me", "default", &[]).unwrap();
             let run = store.queue_review(&request(snap)).unwrap().unwrap();
             store.claim_run(run.id).unwrap();
             store.finish_review(run.id, &commented(&["A"])).unwrap();
@@ -1316,7 +1318,7 @@ mod tests {
         for (number, author, profile) in prs {
             let mut snap = snapshot(number, author);
             snap.review_requested = true;
-            store.record(&snap, "me", profile, &[]).unwrap();
+            store.record_whole(&snap, "me", profile, &[]).unwrap();
             let run = store.queue_review(&request(&snap)).unwrap().unwrap();
             store.claim_run(run.id).unwrap();
             store.finish_review(run.id, &commented(&["A"])).unwrap();
@@ -1360,7 +1362,7 @@ mod tests {
         let mut approved = review("r1", "Me", GithubState::Approved, "2026-01-01T00:00:00Z");
         approved.commit = Some("h1".into());
         snap.reviews = vec![approved.clone()];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         snap.head_sha = "h2".into();
         let key = snap.key.clone();
         let stands = |store: &Store| {
@@ -1376,11 +1378,11 @@ mod tests {
 
         // A request to you is pending, and then it isn't.
         snap.review_requested = true;
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(stands(&store));
         assert!(store.pr_summary(&key).unwrap().unwrap().review_requested);
         snap.review_requested = false;
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(!store.pr_summary(&key).unwrap().unwrap().review_requested);
 
         // GitHub's stale-approval dismissal replaces the stored state.
@@ -1388,14 +1390,14 @@ mod tests {
             state: GithubState::Dismissed,
             ..approved.clone()
         }];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(!stands(&store));
 
         // A comment after the approval keeps it; a change request ends it.
         let mut comment = review("r2", "me", GithubState::Commented, "2026-01-02T00:00:00Z");
         comment.commit = Some("h2".into());
         snap.reviews = vec![approved.clone(), comment];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(stands(&store));
         let mut changes = review(
             "r3",
@@ -1405,7 +1407,7 @@ mod tests {
         );
         changes.commit = Some("h2".into());
         snap.reviews.push(changes);
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(!stands(&store));
 
         // Someone else's approval, or an unknown PR, isn't yours.
@@ -1414,7 +1416,7 @@ mod tests {
             author: "bob".into(),
             ..approved
         }];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(!stands(&store));
         assert!(
             !store
@@ -1469,13 +1471,13 @@ mod tests {
             review("r8", "bob", GithubState::Dismissed, "2026-01-02T00:00:00Z"),
         ];
         for snap in [&waiting, &approved, &blocked, &dismissed] {
-            store.record(snap, "me", "default", &[]).unwrap();
+            store.record_whole(snap, "me", "default", &[]).unwrap();
         }
         store
-            .record(&snapshot(5, "alice"), "me", "default", &[])
+            .record_whole(&snapshot(5, "alice"), "me", "default", &[])
             .unwrap();
         let merged = snapshot(6, "me");
-        store.record(&merged, "me", "default", &[]).unwrap();
+        store.record_whole(&merged, "me", "default", &[]).unwrap();
         store
             .mark_closed(&merged.key, sanic_core::pr::ClosedAs::Merged, "me")
             .unwrap();
@@ -1513,7 +1515,7 @@ mod tests {
         let mut mine = snapshot(4, "me");
         mine.updated_at = Some("2026-01-01T00:00:00Z".into());
         for snap in [&old, &recent, &unknown, &mine] {
-            store.record(snap, "me", "default", &[]).unwrap();
+            store.record_whole(snap, "me", "default", &[]).unwrap();
         }
         let since = Some("2026-09-09T00:00:00Z");
         let owed: Vec<u32> = store
@@ -1565,8 +1567,8 @@ mod tests {
         owed.review_requested = true;
         // Bob's question in a thread you haven't joined doesn't count here.
         owed.threads = mine.threads.clone();
-        store.record(&mine, "me", "default", &[]).unwrap();
-        store.record(&owed, "me", "default", &[]).unwrap();
+        store.record_whole(&mine, "me", "default", &[]).unwrap();
+        store.record_whole(&owed, "me", "default", &[]).unwrap();
 
         assert_eq!(
             store.my_prs("me", &[], None).unwrap()[0].state,
@@ -1592,7 +1594,7 @@ mod tests {
             GithubState::ChangesRequested,
             "2026-01-03T00:00:00Z",
         )];
-        store.record(&asked, "me", "default", &[]).unwrap();
+        store.record_whole(&asked, "me", "default", &[]).unwrap();
         let owed = store.owed_reviews("me", None).unwrap();
         let state = owed.iter().find(|pr| pr.key.number == 3).unwrap().state;
         assert_eq!(state.status(), "changes requested");
@@ -1604,7 +1606,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = snapshot(2, "alice");
         snap.review_requested = true;
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let listed = |store: &Store| -> Vec<u32> {
             let owed = store.owed_reviews("me", None).unwrap();
             owed.iter().map(|pr| pr.key.number).collect()
@@ -1616,7 +1618,7 @@ mod tests {
         let mut mine = review("r1", "Me", GithubState::Commented, "2026-01-02T00:00:00Z");
         mine.commit = Some("h1".into());
         snap.reviews = vec![mine];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(listed(&store), [2]);
         let owed = &store.owed_reviews("me", None).unwrap()[0];
         assert_eq!(owed.head_reviewers, ["Me"]);
@@ -1629,7 +1631,9 @@ mod tests {
         };
         snap.head_sha = "h2".into();
         snap.reviews[0].state = GithubState::Dismissed;
-        store.record(&snap, "me", "default", &[trigger]).unwrap();
+        store
+            .record_whole(&snap, "me", "default", &[trigger])
+            .unwrap();
         let mut pushed = request(&snap);
         pushed.trigger = ReviewTrigger::Push {
             from_sha: "h1".into(),
@@ -1668,7 +1672,7 @@ mod tests {
         snap.review_requested = true;
         snap.merge_state = Some("BLOCKED".into());
         snap.checks = Some("FAILURE".into());
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let facts = store.row_facts(&snap.key, "me").unwrap();
         assert!(facts.reviewers.is_empty());
         assert_eq!(facts.merge.block, Some(Block::CiFailing));
@@ -1697,7 +1701,7 @@ mod tests {
             first_id: None,
             complete: false,
         }];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(
             store
                 .row_facts(&snap.key, "me")
@@ -1719,7 +1723,7 @@ mod tests {
         snap.threads[0]
             .comments
             .push(comment("c2", "me", "2026-01-03T00:00:00Z"));
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let facts = store.row_facts(&snap.key, "me").unwrap();
         let who: Vec<_> = facts
             .reviewers
@@ -1749,7 +1753,7 @@ mod tests {
             let mut bobs = review("r2", "bob", GithubState::Commented, "2026-01-02T00:00:00Z");
             bobs.commit = Some(snap.head_sha.clone());
             snap.reviews = vec![own, bobs];
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
             let facts = store.row_facts(&snap.key, "me").unwrap();
             let who: Vec<_> = facts.reviewers.iter().map(|r| r.login.as_str()).collect();
             assert_eq!(who, ["bob"], "{author}");
@@ -1767,7 +1771,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let mut snap = snapshot(2, "alice");
         snap.review_requested = true;
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         // A review whose drafts you all rejected, with nothing of yours on
         // its commit, is yours to write.
         let run = store.queue_review(&request(&snap)).unwrap().unwrap();
@@ -1812,7 +1816,9 @@ mod tests {
         let trigger = Trigger::ReviewRequested {
             head_sha: "h1".into(),
         };
-        store.record(&snap, "me", "default", &[trigger]).unwrap();
+        store
+            .record_whole(&snap, "me", "default", &[trigger])
+            .unwrap();
         let run = store.queue_review(&request(&snap)).unwrap().unwrap();
         store.claim_run(run.id).unwrap();
         store.fail_run(run.id, "boom").unwrap();
@@ -1890,7 +1896,7 @@ mod tests {
 
     fn recorded(snap: &PrSnapshot) -> Store {
         let mut store = Store::open_in_memory().unwrap();
-        store.record(snap, "me", "default", &[]).unwrap();
+        store.record_whole(snap, "me", "default", &[]).unwrap();
         store
     }
 
@@ -1947,7 +1953,7 @@ mod tests {
         assert!(!brought_back(&store));
         // The author pushes: the push review brings it back, not this rule.
         snap.head_sha = "h2".into();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(!brought_back(&store));
     }
 
@@ -1994,7 +2000,7 @@ mod tests {
         {
             let mut store = Store::open(&path).unwrap();
             store
-                .record(&cleared_by_a_comment(team()), "me", "default", &[])
+                .record_whole(&cleared_by_a_comment(team()), "me", "default", &[])
                 .unwrap();
             assert!(brought_back(&store));
         }

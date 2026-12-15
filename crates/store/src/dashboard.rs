@@ -930,7 +930,9 @@ mod tests {
     /// A store with one tracked PR and one finished review of it.
     fn reviewed() -> (Store, i64) {
         let mut store = Store::open_in_memory().unwrap();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let run = store
             .queue_review(&ReviewRequest {
                 key: key(),
@@ -1048,7 +1050,7 @@ mod tests {
             first_id: None,
             complete: false,
         }];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let id = store.draft_rows(run).unwrap()[1].id;
         let posted = |store: &Store| {
             store
@@ -1120,7 +1122,7 @@ mod tests {
             thread("t1", vec![comment("c1"), comment("c2")]),
             thread("t2", vec![comment("c3")]),
         ];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let [summary, id] = [0, 1].map(|i| store.draft_rows(run).unwrap()[i].id);
         let choice = |id| store.draft_row(id).unwrap().unwrap().choice;
 
@@ -1163,7 +1165,7 @@ mod tests {
         snap.threads = vec![thread("t1", vec![comment("c1")])];
         snap.threads[0].complete = true;
         snap.threads_complete = true;
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(!store.choose_thread(id, &reply).unwrap());
         assert!(!store.choose_thread(id, &react).unwrap());
         let still = ThreadChoice::React {
@@ -1270,7 +1272,7 @@ mod tests {
             first_id: None,
             complete: false,
         }];
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert!(store.choose_thread(comment, &reply).unwrap());
         assert_eq!(
             store.unaccept(run, &[summary, comment, elsewhere]).unwrap(),
@@ -1418,7 +1420,9 @@ mod tests {
                 runs: vec![]
             }
         );
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let first = run_ended(&mut store, "h1", "succeeded", true, Some(START));
         let cancelled = run_ended(
             &mut store,
@@ -1527,7 +1531,9 @@ mod tests {
     #[test]
     fn ended_runs_pages_by_limit_without_gaps_or_repeats() {
         let mut store = Store::open_in_memory().unwrap();
-        store.record(&snapshot(), "me", "default", &[]).unwrap();
+        store
+            .record_whole(&snapshot(), "me", "default", &[])
+            .unwrap();
         let mut expected = Vec::new();
         for (i, (status, finished_at)) in [
             ("succeeded", "2020-01-01T00:00:01.000Z"),

@@ -155,12 +155,13 @@ fn may_try_hunk() -> String {
 }
 
 impl Store {
-    /// [`Store::record`] for a summary: a snapshot without comment bodies
-    /// or hunks. A new comment is stored with no body, which leaves it
+    /// Stores `snapshot`, a summary: a snapshot without comment bodies or
+    /// hunks, as the new baseline for its PR, as the user `me` sees it,
+    /// and logs `triggers`, atomically. A new comment is stored with no body, which leaves it
     /// [`BodyState::Missing`]; a stored one keeps its body and the
     /// version it is, and an edit the summary shows (`edited_at`) leaves
     /// that body [`BodyState::Old`]. Each thread keeps its hunk.
-    /// Everything else is written as a full snapshot writes it.
+    /// Everything else is stored as the summary has it.
     pub fn record_summary(
         &mut self,
         snapshot: &PrSnapshot,
@@ -713,7 +714,7 @@ mod tests {
             vec![comment("c1", "why?", None), comment("c2", "how?", Some(T1))],
             None,
         );
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let current = [
             state("c1", "why?", BodyState::Current),
             state("c2", "how?", BodyState::Current),
@@ -727,7 +728,7 @@ mod tests {
             ],
             None,
         );
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(
             bodies(&store)[1],
             state("c2", "how so?", BodyState::Current)
@@ -745,7 +746,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let key = snapshot().key;
         store
-            .record(
+            .record_whole(
                 &with(vec![comment("c1", "why?", None)], Some("@@ hunk")),
                 "me",
                 "default",
@@ -1088,7 +1089,7 @@ mod tests {
 
         // A full snapshot's hunk is kept by the summaries after it.
         store
-            .record(
+            .record_whole(
                 &with(vec![comment("c1", "a", None)], Some("@@ h")),
                 "me",
                 "default",
@@ -1317,7 +1318,7 @@ mod tests {
         };
         assert_eq!(count(&store), MAX_BODY_TRIES);
         store
-            .record(
+            .record_whole(
                 &with(vec![comment("c1", "why?", Some(T1))], None),
                 "me",
                 "default",

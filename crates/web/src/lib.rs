@@ -206,8 +206,9 @@ pub trait Control: Send + Sync {
     fn run_wait(&self, run: i64) -> Option<RunWait>;
 
     /// Refreshes `key` from GitHub now, ahead of anything else queued,
-    /// rather than at the next reconcile; a rate limit's pause still holds
-    /// it back. Asked after a post, so the dashboard shows what GitHub has.
+    /// rather than at the next reconcile, then fetches its comments as
+    /// [`Control::details`] does; a rate limit's pause still holds it back.
+    /// Asked after a post, so the dashboard shows what GitHub has.
     fn refresh(&self, key: PrKey);
 
     /// Adds `pattern` to `skip_titles` in the config file, in

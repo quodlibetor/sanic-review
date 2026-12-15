@@ -468,7 +468,7 @@ mod tests {
                 }),
                 ..snap(number, author)
             };
-            store.record(&snap, ME, "default", &[]).unwrap();
+            store.record_whole(&snap, ME, "default", &[]).unwrap();
         }
         let out = cmd(&mut store, &add_cmd("sanic/zone#1", "spin dash")).unwrap();
         assert_eq!(
@@ -523,7 +523,7 @@ mod tests {
             ..snap(number, ME)
         };
         for snap in [reviewed(1, "tails"), reviewed(2, "deploy-robot")] {
-            store.record(&snap, ME, "default", &[]).unwrap();
+            store.record_whole(&snap, ME, "default", &[]).unwrap();
             cmd(&mut store, &add_cmd(&snap.url, "spin dash")).unwrap();
         }
         let listed =
@@ -545,7 +545,9 @@ mod tests {
     #[test]
     fn add_refuses_your_pr_for_a_review_group() {
         let mut store = store();
-        store.record(&snap(1, ME), ME, "default", &[]).unwrap();
+        store
+            .record_whole(&snap(1, ME), ME, "default", &[])
+            .unwrap();
         store
             .create_or_reuse_label(
                 &LabelName::parse("chili dogs").unwrap(),
@@ -564,7 +566,9 @@ mod tests {
     #[test]
     fn add_of_someone_elses_pr_without_serve_withdraws_its_request() {
         let mut store = store();
-        store.record(&snap(2, "tails"), ME, "default", &[]).unwrap();
+        store
+            .record_whole(&snap(2, "tails"), ME, "default", &[])
+            .unwrap();
         let err = cmd(&mut store, &add_cmd("sanic/zone#2", "chili dogs")).unwrap_err();
         assert!(err.to_string().contains("serve isn't running"), "{err}");
         // Withdrawn: a serve started later finds nothing to do.
@@ -613,8 +617,12 @@ mod tests {
     #[test]
     fn remove_rename_and_ungroup_write_the_store() {
         let mut store = store();
-        store.record(&snap(1, ME), ME, "default", &[]).unwrap();
-        store.record(&snap(3, ME), ME, "default", &[]).unwrap();
+        store
+            .record_whole(&snap(1, ME), ME, "default", &[])
+            .unwrap();
+        store
+            .record_whole(&snap(3, ME), ME, "default", &[])
+            .unwrap();
         cmd(&mut store, &add_cmd("sanic/zone#1", "rings")).unwrap();
         cmd(&mut store, &add_cmd("sanic/zone#3", "emeralds")).unwrap();
 

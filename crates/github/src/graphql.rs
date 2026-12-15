@@ -27,12 +27,18 @@ mod bodies;
 
 pub use bodies::{CommentBodies, MAX_BODIES};
 
-/// What a full PR snapshot asks for. Connections fetch the newest items
-/// (`last:`), since new comments are what triggers care about.
-macro_rules! pr_fragment {
+/// What a PR's summary asks for: everything polling reads of it but its
+/// comments' bodies and hunks and its comments' reactions, which are most
+/// of a PR's size and the slowest to answer. Connections fetch the newest
+/// items (`last:`), since new comments are what triggers care about. A
+/// comment's `lastEditedAt` says whether the body stored is its latest;
+/// the bodies and hunks come from `COMMENT_BODIES_QUERY`, and the
+/// reactions that count from `REACTIONS_QUERY` (see
+/// [`Client::summaries`]).
+macro_rules! summary_fragment {
     () => {
         r"
-fragment pr on PullRequest {
+fragment summary on PullRequest {
   number title body url isDraft state headRefOid baseRefOid updatedAt
   headRefName baseRefName
   stackEntry { position stack { number entries(first: 20) { totalCount nodes { position pullRequest { number } } } } }
@@ -82,121 +88,6 @@ fragment pr on PullRequest {
   }
   comments(last: 100) {
     pageInfo { hasPreviousPage }
-    nodes { ...comment reactions(last: 20) { nodes { createdAt user { login } } } }
-  }
-  reviewThreads(last: 100) {
-    pageInfo { hasPreviousPage }
-    nodes {
-      id path line startLine diffSide isResolved isOutdated originalLine originalStartLine
-      comments(last: 100) {
-        pageInfo { hasPreviousPage }
-        nodes { ...comment ... on PullRequestReviewComment { originalCommit { oid } } }
-      }
-    }
-  }
-}
-
-# Your reaction answers a comment. `reactionGroups` says whether for free;
-# the reactions themselves say when, but on every thread comment they'd
-# double the query's rate-limit cost, so only the conversation gets them.
-# The few thread comments whose reactions matter get theirs afterwards,
-# with `REACTIONS_QUERY`.
-# Neither kind of comment is `UniformResourceLocatable`, so each is asked
-# for its `url` by name.
-fragment requestee on RequestedReviewer {
-  __typename
-  ... on User { login }
-  ... on Team { slug organization { login } }
-}
-
-fragment comment on Comment {
-  id author { __typename login } body createdAt lastEditedAt
-  ... on IssueComment { url }
-  ... on PullRequestReviewComment { url diffHunk }
-  ... on Reactable { reactionGroups { viewerHasReacted } }
-}"
-    };
-}
-
-/// [`pr_batch_query`] for one PR, as the schema check reads it.
-#[cfg(test)]
-const PR_QUERY: &str = concat!(
-    r"
-query($o0: String!, $n0: String!, $k0: Int!) {
-  p0: repository(owner: $o0, name: $n0) { pullRequest(number: $k0) { ...pr } }
-}
-",
-    pr_fragment!()
-);
-
-/// The most PRs one full snapshot request reads. A snapshot's connections
-/// are what GitHub counts against its node limit and rate-limit cost, and
-/// a batch costs about what its PRs would one at a time, so neither binds
-/// here; GitHub's timeout on a single request does, since each PR adds
-/// its comments and threads to the time it takes. A batch GitHub can't
-/// answer is read again one PR at a time (see `sanic_cli::poll`).
-pub const MAX_PRS: usize = 10;
-
-/// A document reading the full snapshots of `count` PRs, as
-/// [`brief_batch_query`] reads their briefs.
-pub(crate) fn pr_batch_query(count: usize) -> String {
-    batch_query(count, "pr", pr_fragment!())
-}
-
-/// What a PR's summary asks for: what [`pr_fragment!`] does, but no
-/// comment's body or hunk, and no conversation comment's reactions, which
-/// are most of a snapshot's size and the slowest to answer. A comment's
-/// `lastEditedAt` says whether the body stored is its latest; the bodies
-/// and hunks come from `COMMENT_BODIES_QUERY`, and the reactions that
-/// count from `REACTIONS_QUERY` (see [`Client::summaries`]).
-macro_rules! summary_fragment {
-    () => {
-        r"
-fragment summary on PullRequest {
-  number title body url isDraft state headRefOid baseRefOid updatedAt
-  headRefName baseRefName
-  stackEntry { position stack { number entries(first: 20) { totalCount nodes { position pullRequest { number } } } } }
-  reviewDecision mergeStateStatus
-  commits(last: 1) { totalCount nodes { commit { committedDate statusCheckRollup { state } } } }
-  forcePushes: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
-    nodes { ... on HeadRefForcePushedEvent { createdAt } }
-  }
-  author { login }
-  reviewRequests(first: 100) {
-    nodes {
-      requestedReviewer {
-        __typename
-        ... on User { login }
-        ... on Team { slug organization { login } }
-      }
-    }
-  }
-  requestEvents: timelineItems(
-    last: 50
-    itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]
-  ) {
-    pageInfo { hasPreviousPage }
-    nodes {
-      __typename
-      ... on ReviewRequestedEvent { createdAt requestedReviewer { ...requestee } }
-      ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ...requestee } }
-    }
-  }
-  reviews(last: 100) {
-    pageInfo { hasPreviousPage }
-    nodes { id author { __typename login } state body submittedAt commit { oid } }
-  }
-  pending: reviews(states: [PENDING], first: 1) {
-    nodes {
-      id author { login }
-      comments(last: 100) {
-        pageInfo { hasPreviousPage }
-        nodes { id path line startLine originalLine originalStartLine outdated body }
-      }
-    }
-  }
-  comments(last: 100) {
-    pageInfo { hasPreviousPage }
     nodes { ...meta }
   }
   reviewThreads(last: 100) {
@@ -211,6 +102,12 @@ fragment summary on PullRequest {
   }
 }
 
+# Your reaction answers a comment. `reactionGroups` says whether for free;
+# the reactions themselves say when, but on every comment they'd double
+# the query's rate-limit cost. The few comments whose reactions matter get
+# theirs afterwards, with `REACTIONS_QUERY`.
+# Neither kind of comment is `UniformResourceLocatable`, so each is asked
+# for its `url` by name.
 fragment requestee on RequestedReviewer {
   __typename
   ... on User { login }
@@ -237,9 +134,13 @@ query($o0: String!, $n0: String!, $k0: Int!) {
     summary_fragment!()
 );
 
-/// The most PRs one summary request reads. As for [`MAX_PRS`], GitHub's
-/// timeout binds before its node limit does.
-pub const MAX_SUMMARIES: usize = MAX_PRS;
+/// The most PRs one summary request reads. A summary's connections are
+/// what GitHub counts against its node limit and rate-limit cost, and a
+/// batch costs about what its PRs would one at a time, so neither binds
+/// here; GitHub's timeout on a single request does, since each PR adds
+/// its comments and threads to the time it takes. A batch GitHub can't
+/// answer is read again one PR at a time (see `sanic_cli::poll`).
+pub const MAX_SUMMARIES: usize = 10;
 
 /// A document reading the summaries of `count` PRs, as
 /// [`brief_batch_query`] reads their briefs.
@@ -325,7 +226,6 @@ fn batch_query(count: usize, name: &str, fragments: &str) -> String {
 pub(crate) const QUERIES: &[(&str, &str)] = &[
     ("COUNT_QUERY", COUNT_QUERY),
     ("REPO_COUNT_QUERY", REPO_COUNT_QUERY),
-    ("PR_QUERY", PR_QUERY),
     ("PR_BRIEF_QUERY", PR_BRIEF_QUERY),
     ("SUMMARY_QUERY", SUMMARY_QUERY),
     ("REACTIONS_QUERY", REACTIONS_QUERY),
@@ -391,7 +291,7 @@ pub enum PrFetch {
     NotVisible,
 }
 
-/// A PR [`Client::pull_requests`] is asked for.
+/// A PR [`Client::summaries`] is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrAsk {
     pub key: PrKey,
@@ -433,15 +333,6 @@ fn conversation(snapshot: &PrSnapshot) -> Vec<&Comment> {
         .filter(|t| t.id == CONVERSATION_THREAD)
         .flat_map(|t| &t.comments)
         .collect()
-}
-
-/// Which of a PR's snapshots a request reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tier {
-    /// Everything, comment bodies and hunks included.
-    Full,
-    /// Everything but comment bodies and hunks; see [`Client::summaries`].
-    Summary,
 }
 
 /// What [`Client::search_prs_pages`] found.
@@ -720,82 +611,37 @@ impl Client {
         Ok(data.search.repository_count)
     }
 
-    /// A snapshot of the PR from `me`'s point of view, and how it stands.
-    /// [`PrFetch::Open`] has changed files when `with_files` is set, and
-    /// your reactions. [`PrFetch::Closed`] is a merged or closed PR, whose
-    /// snapshot has no files or reactions: closed PRs keep their pending
-    /// review requests, and notifications about them stay unread, so callers
-    /// must not treat the snapshot as a fresh request. [`PrFetch::NotVisible`]
-    /// is a PR or repository that doesn't exist or that your token can't see.
-    pub async fn pull_request(
-        &self,
-        key: &PrKey,
-        me: &str,
-        with_files: bool,
-    ) -> Result<PrFetch, ApiError> {
-        let ask = PrAsk {
-            key: key.clone(),
-            with_files,
-        };
-        let mut fetched = self.pull_requests(std::slice::from_ref(&ask), me).await?;
-        fetched
-            .pop()
-            .ok_or_else(|| eyre!("GraphQL left PR {} out of its answer", key.url()))?
-    }
-
-    /// [`Client::pull_request`] for each of `asks` (at most [`MAX_PRS`]),
-    /// in one request, in order. Each PR stands or fails by itself: one
-    /// GitHub answers with an error, other than not found or on its stack,
-    /// fails alone, as does one whose files or reactions can't be read
-    /// afterwards. A rate limit or a rejected token met reading one PR's
-    /// files or reactions fails it and every PR after it, which then send
-    /// nothing.
+    /// A summary of each of `asks` (at most [`MAX_SUMMARIES`]) from `me`'s
+    /// point of view, and how each stands, in one request, in order: no
+    /// comment's body or hunk, each comment with its `lastEditedAt`.
+    /// [`PrFetch::Open`] has changed files when its ask's `with_files` is
+    /// set, and the reactions that count, [`summary_reactions`], read
+    /// before it's answered, so a summary is never short of them.
+    /// [`PrFetch::Closed`] is a merged or closed PR, whose snapshot has no
+    /// files or reactions: closed PRs keep their pending review requests,
+    /// and notifications about them stay unread, so callers must not
+    /// treat the snapshot as a fresh request. [`PrFetch::NotVisible`] is a
+    /// PR or repository that doesn't exist or that your token can't see.
+    ///
+    /// Each PR stands or fails by itself: one GitHub answers with an
+    /// error, other than not found or on its stack, fails alone, as does
+    /// one whose files or reactions can't be read afterwards. A rate limit
+    /// or a rejected token met reading one PR's files or reactions fails
+    /// it and every PR after it, which then send nothing.
     ///
     /// # Errors
     ///
-    /// More than [`MAX_PRS`] asks, a request that fails (a rate limit
-    /// included), or an answer that can't be told apart PR by PR: an error
-    /// naming none of them, or an alias that wasn't asked for.
-    pub async fn pull_requests(
-        &self,
-        asks: &[PrAsk],
-        me: &str,
-    ) -> Result<Vec<Result<PrFetch, ApiError>>, ApiError> {
-        self.snapshots(asks, me, Tier::Full).await
-    }
-
-    /// [`Client::pull_requests`], as summaries (at most
-    /// [`MAX_SUMMARIES`]): no comment's body or hunk, each comment with
-    /// its `lastEditedAt`. An open PR's reactions that count, those
-    /// [`reactions_wanted`] names and the conversation comments you
-    /// reacted to, are read before it's answered, so a summary is never
-    /// short of them; a PR whose reactions can't be read fails.
-    ///
-    /// # Errors
-    ///
-    /// As [`Client::pull_requests`].
+    /// More than [`MAX_SUMMARIES`] asks, a request that fails (a rate
+    /// limit included), or an answer that can't be told apart PR by PR: an
+    /// error naming none of them, or an alias that wasn't asked for.
     pub async fn summaries(
         &self,
         asks: &[PrAsk],
         me: &str,
     ) -> Result<Vec<Result<PrFetch, ApiError>>, ApiError> {
-        self.snapshots(asks, me, Tier::Summary).await
-    }
-
-    /// [`Client::pull_requests`] or [`Client::summaries`], by `tier`.
-    async fn snapshots(
-        &self,
-        asks: &[PrAsk],
-        me: &str,
-        tier: Tier,
-    ) -> Result<Vec<Result<PrFetch, ApiError>>, ApiError> {
-        let max = match tier {
-            Tier::Full => MAX_PRS,
-            Tier::Summary => MAX_SUMMARIES,
-        };
-        if asks.len() > max {
+        if asks.len() > MAX_SUMMARIES {
             return Err(eyre!(
-                "{} PRs asked for at once; at most {max} are read in a request",
+                "{} PRs asked for at once; at most {MAX_SUMMARIES} are read in a request",
                 asks.len()
             )
             .into());
@@ -805,12 +651,13 @@ impl Client {
             [key] => format!("PR {}", key.url()),
             _ => format!("{} PRs", keys.len()),
         };
-        let query = match tier {
-            Tier::Full => pr_batch_query(keys.len()),
-            Tier::Summary => summary_batch_query(keys.len()),
-        };
         let raws = self
-            .read_batch(&query, &keys, &what, "polling the PR")
+            .read_batch(
+                &summary_batch_query(keys.len()),
+                &keys,
+                &what,
+                "polling the PR",
+            )
             .await?;
         let mut fetched = Vec::with_capacity(asks.len());
         // Once a follow-up is rate limited or the token rejected, the PRs
@@ -843,7 +690,7 @@ impl Client {
                 fetched.push(Err(halt.into()));
                 continue;
             }
-            let open = self.follow_up(raw, ask, me, tier).await;
+            let open = self.follow_up(raw, ask, me).await;
             if let Err(err) = &open {
                 halted = err.halt();
             }
@@ -854,20 +701,14 @@ impl Client {
 
     /// An open PR's snapshot, with what the PR query leaves out: its files,
     /// when asked for, and the reactions it needs.
-    async fn follow_up(
-        &self,
-        raw: RawPr,
-        ask: &PrAsk,
-        me: &str,
-        tier: Tier,
-    ) -> Result<PrSnapshot, ApiError> {
+    async fn follow_up(&self, raw: RawPr, ask: &PrAsk, me: &str) -> Result<PrSnapshot, ApiError> {
         let files = if ask.with_files {
             Some(self.pr_files(&ask.key).await?)
         } else {
             None
         };
         let mut snapshot = raw.into_snapshot(ask.key.clone(), me, files);
-        self.add_reactions(&mut snapshot, me, tier).await?;
+        self.add_reactions(&mut snapshot, me).await?;
         Ok(snapshot)
     }
 
@@ -875,7 +716,7 @@ impl Client {
     /// point of view, in one request, in order: how each PR stands, with
     /// its scalars, reviews, review requests and stack place, and nothing
     /// else. A [`PrFetch::Open`] has no files, threads or reactions; a
-    /// [`PrFetch::Closed`] is as [`Client::pull_request`] has it.
+    /// [`PrFetch::Closed`] is as [`Client::summaries`] has it.
     ///
     /// # Errors
     ///
@@ -1033,17 +874,12 @@ impl Client {
         Ok(read)
     }
 
-    /// Fetches the reactions to your comments that wait on an answer,
-    /// which only a reaction could give: see [`reactions_wanted`]. The PR
-    /// query leaves them out, since on every comment they'd double its
-    /// cost, except on the conversation's in full (`tier`). A summary has
-    /// none inline, so it fetches [`summary_reactions`].
-    async fn add_reactions(
-        &self,
-        snapshot: &mut PrSnapshot,
-        me: &str,
-        tier: Tier,
-    ) -> Result<(), ApiError> {
+    /// Fetches the reactions that count, [`summary_reactions`]: those to
+    /// your comments that wait on an answer, which only a reaction could
+    /// give (see [`reactions_wanted`]), and the time of yours where it
+    /// matters. The summary leaves them out, since on every comment they'd
+    /// double its cost.
+    async fn add_reactions(&self, snapshot: &mut PrSnapshot, me: &str) -> Result<(), ApiError> {
         #[derive(Deserialize)]
         struct Data {
             nodes: Vec<Option<Node>>,
@@ -1054,19 +890,7 @@ impl Client {
             #[serde(default)]
             reactions: Option<Connection<RawReaction>>,
         }
-        let wanted = match tier {
-            Tier::Summary => summary_reactions(snapshot, me),
-            Tier::Full => {
-                // The conversation's came with the PR.
-                let conversation = conversation(snapshot);
-                let author = (!snapshot.is_authored_by(me)).then_some(snapshot.author.as_str());
-                reactions_wanted(&snapshot.threads, me, author)
-                    .into_iter()
-                    .filter(|id| !conversation.iter().any(|c| c.id == *id))
-                    .map(str::to_owned)
-                    .collect()
-            }
-        };
+        let wanted = summary_reactions(snapshot, me);
         let what = format!("reactions on {}", snapshot.key.url());
         for ids in wanted.chunks(MAX_NODES) {
             let resp: Response<Data> = self
@@ -1529,9 +1353,6 @@ struct RawCommit {
 struct RawComment {
     id: String,
     author: Option<RawAuthor>,
-    /// Left out of a summary, which reads as an empty body.
-    #[serde(default)]
-    body: String,
     created_at: String,
     // Always asked for; hand-written mocks may omit it.
     #[serde(default)]
@@ -1542,16 +1363,9 @@ struct RawComment {
     /// Only asked for on thread comments.
     #[serde(default)]
     original_commit: Option<RawCommit>,
-    /// Only asked for on thread comments: the lines GitHub shows the
-    /// comment against.
-    #[serde(default)]
-    diff_hunk: Option<String>,
     // Always asked for; hand-written mocks may omit it.
     #[serde(default)]
     reaction_groups: Vec<RawReactionGroup>,
-    /// Only asked for on conversation comments.
-    #[serde(default)]
-    reactions: Option<Connection<RawReaction>>,
 }
 
 #[derive(Deserialize)]
@@ -1625,7 +1439,7 @@ struct RawThread {
 impl RawThread {
     /// The thread, on `head`, complete if its comments are and the PR was
     /// `whole`, as [`RawPr::answered_whole`].
-    fn into_thread(self, head: &str, whole: bool, me: &str, key: &PrKey) -> Thread {
+    fn into_thread(self, head: &str, whole: bool, key: &PrKey) -> Thread {
         let complete = whole && self.comments.is_complete();
         let comments = self.comments.into_nodes("thread comments", key);
         // The thread's first comment is where it was left, and
@@ -1634,14 +1448,14 @@ impl RawThread {
             .first()
             .and_then(|c| c.original_commit.as_ref())
             .map(|c| c.oid.clone());
-        let diff_hunk = comments.first().and_then(|c| c.diff_hunk.clone());
         Thread {
-            comments: comments.into_iter().map(|c| c.into_comment(me)).collect(),
+            comments: comments.into_iter().map(RawComment::into_comment).collect(),
             id: self.id,
             path: self.path,
             line: self.line,
             resolved: self.is_resolved,
-            diff_hunk,
+            // A summary leaves it out: `COMMENT_BODIES_QUERY` reads it.
+            diff_hunk: None,
             place: Placement {
                 start_line: self.start_line,
                 side: self.diff_side,
@@ -1664,31 +1478,27 @@ fn is_bot(author: Option<&RawAuthor>) -> bool {
 }
 
 impl RawComment {
-    fn into_comment(self, me: &str) -> Comment {
+    fn into_comment(self) -> Comment {
         let by_bot = is_bot(self.author.as_ref());
         let created_at = self.created_at;
-        let reactions = latest_reactions(self.reactions.map_or_default(|r| r.nodes), &created_at);
-        let reacted_at = reactions
+        // The token is yours, so the viewer's reaction is yours; when is
+        // unknown until the reactions are read, so the comment's time
+        // stands in (see `Client::add_reactions`).
+        let reacted_at = self
+            .reaction_groups
             .iter()
-            .find(|r| is_login(&r.login, me))
-            .map(|r| r.at.clone())
-            // The token is yours, so the viewer's reaction is yours; when
-            // is unknown, so the comment's time stands in.
-            .or_else(|| {
-                self.reaction_groups
-                    .iter()
-                    .any(|g| g.viewer_has_reacted)
-                    .then(|| created_at.clone())
-            });
+            .any(|g| g.viewer_has_reacted)
+            .then(|| created_at.clone());
         Comment {
             id: self.id,
             author: self.author.map_or_else(|| "ghost".into(), |a| a.login),
-            body: self.body,
+            // A summary leaves it out: `COMMENT_BODIES_QUERY` reads it.
+            body: String::new(),
             created_at,
             url: self.url,
             by_bot,
             reacted_at,
-            reactions,
+            reactions: Vec::new(),
             edited_at: self.last_edited_at,
             body_state: BodyState::Current,
         }
@@ -1811,12 +1621,12 @@ impl RawPr {
                 .comments
                 .into_nodes("conversation comments", &key)
                 .into_iter()
-                .map(|c| c.into_comment(me))
+                .map(RawComment::into_comment)
                 .collect(),
             first_id: None,
         }];
         for t in self.review_threads.into_nodes("review threads", &key) {
-            threads.push(t.into_thread(&self.head_ref_oid, whole, me, &key));
+            threads.push(t.into_thread(&self.head_ref_oid, whole, &key));
         }
         PrSnapshot {
             last_push,
@@ -1882,16 +1692,16 @@ mod tests {
     }
 
     #[test]
-    fn the_pr_batch_of_one_is_the_pr_query() {
-        assert_eq!(pr_batch_query(1), PR_QUERY);
+    fn the_summary_batch_of_one_is_the_summary_query() {
+        assert_eq!(summary_batch_query(1), SUMMARY_QUERY);
     }
 
     #[test]
-    fn a_pr_batch_names_each_pr_by_index_only() {
-        let query = pr_batch_query(3);
+    fn a_summary_batch_names_each_pr_by_index_only() {
+        let query = summary_batch_query(3);
         for i in 0..3 {
             assert!(query.contains(&format!(
-                "p{i}: repository(owner: $o{i}, name: $n{i}) {{ pullRequest(number: $k{i}) {{ ...pr }} }}"
+                "p{i}: repository(owner: $o{i}, name: $n{i}) {{ pullRequest(number: $k{i}) {{ ...summary }} }}"
             )));
         }
         assert!(!query.contains("p3:"));

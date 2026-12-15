@@ -1391,7 +1391,7 @@ mod tests {
             last_push: None,
             threads_complete: false,
         };
-        store.record(&snapshot, "me", "p", &[]).unwrap();
+        store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
             .record_check(
                 &snapshot.key,
@@ -1621,7 +1621,7 @@ mod tests {
             threads_complete: false,
         };
         snapshot.head_sha = first.clone();
-        store.record(&snapshot, "me", "p", &[]).unwrap();
+        store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
             .record_check(
                 &snapshot.key,
@@ -1743,7 +1743,7 @@ mod tests {
             last_push: None,
             threads_complete: false,
         };
-        store.record(&snapshot, "me", "p", &[]).unwrap();
+        store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
             .record_check(
                 &snapshot.key,
@@ -1930,7 +1930,7 @@ mod tests {
             last_push: None,
             threads_complete: false,
         };
-        store.record(&snapshot, "me", "p", &[]).unwrap();
+        store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
             .record_check(
                 &snapshot.key,
@@ -2256,7 +2256,7 @@ mod tests {
             threads_complete: false,
         };
         // Its runs start by hand, so it needs no `.claude` check.
-        store.record(&snapshot, "me", "p", &[]).unwrap();
+        store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         let store = Arc::new(Mutex::new(store));
         let request = |head: &str| sanic_core::run::ReviewRequest {
             key: key.clone(),

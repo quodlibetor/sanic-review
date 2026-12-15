@@ -272,7 +272,7 @@ mod tests {
     fn checked(store: &mut Store, head: &str, found: &[Finding]) {
         let key = snapshot(head, "alice").key;
         store
-            .record(&snapshot(head, "alice"), "me", "p", &[])
+            .record_whole(&snapshot(head, "alice"), "me", "p", &[])
             .unwrap();
         store.record_check(&key, "b1", head, Ok(found)).unwrap();
     }
@@ -312,7 +312,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let key = snapshot("h1", "alice").key;
         store
-            .record(&snapshot("h1", "alice"), "me", "p", &[])
+            .record_whole(&snapshot("h1", "alice"), "me", "p", &[])
             .unwrap();
         assert!(store.claude_holds_run(&key, "b1", "h1").unwrap().is_some());
         store
@@ -337,7 +337,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let key = snapshot("h1", "alice").key;
         store
-            .record(&snapshot("h1", "alice"), "me", "p", &[])
+            .record_whole(&snapshot("h1", "alice"), "me", "p", &[])
             .unwrap();
         // Nothing queued: nothing to wait on, and nothing found.
         assert_eq!(store.claude_hold(&key).unwrap(), None);
@@ -363,7 +363,9 @@ mod tests {
     fn your_own_prs_are_never_held() {
         let mut store = Store::open_in_memory().unwrap();
         let key = snapshot("h1", "Me").key;
-        store.record(&snapshot("h1", "Me"), "me", "p", &[]).unwrap();
+        store
+            .record_whole(&snapshot("h1", "Me"), "me", "p", &[])
+            .unwrap();
         assert_eq!(store.claude_holds_run(&key, "b1", "h1").unwrap(), None);
     }
 }

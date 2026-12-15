@@ -1728,16 +1728,44 @@ impl Gating {
         self.waiting.entry(key).or_default().push(reply);
     }
 
+    /// Queues a refresh of `key`, first, as [`Control::refresh`] asks after
+    /// a post, and its details after it, counting attempts from now, so
+    /// the comments the post answered show at once rather than whenever
+    /// the drain gets to them.
+    ///
+    /// [`Control::refresh`]: sanic_web::Control::refresh
+    fn refresh<G: GithubApi>(
+        &mut self,
+        poller: &Poller<G>,
+        key: PrKey,
+        pending: &mut RefreshQueue,
+    ) {
+        let cursor = attempt_cursor(poller, &key);
+        pending.push(key.clone(), Priority::Asked);
+        self.after_summary.entry(key).or_insert(cursor);
+    }
+
+    /// Asks for the details of `key`, whose summary was just fetched and
+    /// stored outside the refresh queue (a PR added by URL or in a pasted
+    /// batch), counting attempts from now. The summary starts `key`'s
+    /// `poll.min_refresh_secs` as any answered one does.
+    fn fetched<G: GithubApi>(&mut self, poller: &Poller<G>, key: PrKey) {
+        let cursor = attempt_cursor(poller, &key);
+        let now = Instant::now();
+        let fresh = poller.config().poll.min_refresh_interval;
+        self.summarized_at
+            .retain(|_, at| now.saturating_duration_since(*at) < fresh);
+        self.summarized_at.insert(key.clone(), now);
+        self.details.ask(key, cursor, now);
+    }
+
     /// Asks for `key`'s details, counting attempts from now: first a
     /// summary of it, unless GitHub answered one within
     /// `poll.min_refresh_secs` or one is already asked for, so an edit or a
     /// comment since is fetched too, then its details at the front of the
     /// detail queue.
     fn detail<G: GithubApi>(&mut self, poller: &Poller<G>, key: PrKey, pending: &mut RefreshQueue) {
-        let cursor = poller.store().attempt_cursor().unwrap_or_else(|err| {
-            warn!(url = %key.url(), "reading the attempt cursor failed: {err:?}");
-            0
-        });
+        let cursor = attempt_cursor(poller, &key);
         let now = Instant::now();
         let fresh = poller.config().poll.min_refresh_interval;
         let recent = self
@@ -1772,6 +1800,15 @@ impl Gating {
             self.details.ask(key.clone(), cursor, now);
         }
     }
+}
+
+/// The store's attempt cursor, for an ask of `key`'s details to count
+/// fetches from; 0, counting every attempt, if it can't be read.
+fn attempt_cursor<G: GithubApi>(poller: &Poller<G>, key: &PrKey) -> i64 {
+    poller.store().attempt_cursor().unwrap_or_else(|err| {
+        warn!(url = %key.url(), "reading the attempt cursor failed: {err:?}");
+        0
+    })
 }
 
 #[allow(
@@ -1857,9 +1894,11 @@ async fn poll_forever<G: GithubApi>(
             }
             Some(key) = asks.refreshes.recv() => {
                 // First in the queue, and refreshed now rather than after
-                // the next poll, unless a rate limit pauses polling: then
-                // it waits in the queue for the pause to end.
-                pending.push(key, Priority::Asked);
+                // the next poll, its details after it, unless a rate limit
+                // pauses polling: then it waits in the queue for the pause
+                // to end.
+                asks.gating.refresh(poller, key, &mut pending);
+                asks.gating.publish(live);
                 if Instant::now() < paused_until {
                     continue;
                 }
@@ -1874,8 +1913,9 @@ async fn poll_forever<G: GithubApi>(
                     let _ = track.1.send(Ok(Fetched::RateLimited(left)));
                     None
                 } else {
-                    serve_track(poller, track).await?
+                    serve_track(poller, track, &mut asks.gating).await?
                 };
+                asks.gating.publish(live);
                 if let Some(wait) = wait {
                     pause(wait, &mut paused_until, [&mut next_reconcile, &mut next_notifications], live);
                 }
@@ -1895,8 +1935,9 @@ async fn poll_forever<G: GithubApi>(
                     ask.paused(paused_until - now);
                     None
                 } else {
-                    serve_intake(poller, ask).await?
+                    serve_intake(poller, ask, &mut asks.gating).await?
                 };
+                asks.gating.publish(live);
                 if let Some(wait) = wait {
                     pause(wait, &mut paused_until, [&mut next_reconcile, &mut next_notifications], live);
                 }
@@ -2021,10 +2062,12 @@ fn pause(wait: Duration, paused_until: &mut Instant, next: [&mut Instant; 2], li
 
 /// Fetches and pins the PR of `track` and sends the answer, which is
 /// all a PR added by URL gets from the poller: nothing queues a review.
-/// Returns how long a rate limit pauses polling for, if one hit.
+/// A PR stored has its details asked for. Returns how long a rate limit
+/// pauses polling for, if one hit.
 async fn serve_track<G: GithubApi>(
     poller: &mut Poller<G>,
     (key, reply): Track,
+    gating: &mut Gating,
 ) -> Result<Option<Duration>> {
     let url = key.url();
     let fetched = poller
@@ -2037,6 +2080,7 @@ async fn serve_track<G: GithubApi>(
                 Fetched::Stored(stored) => {
                     log_triggers(stored);
                     info!(url = %url, "added by URL");
+                    gating.fetched(poller, key.clone());
                 }
                 other => info!(url = %url, "not added by URL: {other:?}"),
             }
@@ -2060,15 +2104,20 @@ async fn serve_track<G: GithubApi>(
     }
 }
 
-/// Serves a pasted batch. Returns how long a rate limit pauses polling
-/// for, if one hit.
+/// Serves a pasted batch, and asks for the details of each open PR it
+/// fetched. Returns how long a rate limit pauses polling for, if one hit.
 async fn serve_intake<G: GithubApi>(
     poller: &mut Poller<G>,
     ask: IntakeAsk,
+    gating: &mut Gating,
 ) -> Result<Option<Duration>> {
-    intake::serve(poller, ask)
+    let (wait, fetched) = intake::serve(poller, ask)
         .instrument(info_span!("intake"))
-        .await
+        .await?;
+    for key in fetched {
+        gating.fetched(poller, key);
+    }
+    Ok(wait)
 }
 
 /// Refreshes queued PRs, most urgent first, until the queue is empty, a
@@ -2114,7 +2163,7 @@ async fn refresh_queued<G: GithubApi>(
             break;
         }
         while let Ok(track) = asked.tracks.try_recv() {
-            backoff = serve_track(poller, track).await?;
+            backoff = serve_track(poller, track, &mut asked.gating).await?;
             if backoff.is_some() {
                 break;
             }
@@ -2122,12 +2171,14 @@ async fn refresh_queued<G: GithubApi>(
         while backoff.is_none()
             && let Ok(ask) = asked.intakes.try_recv()
         {
-            backoff = serve_intake(poller, ask).await?;
+            backoff = serve_intake(poller, ask, &mut asked.gating).await?;
         }
         if backoff.is_some() {
             break;
         }
-        take_asked(asked.refreshes, pending);
+        while let Ok(key) = asked.refreshes.try_recv() {
+            asked.gating.refresh(poller, key, pending);
+        }
         while let Ok(ask) = asked.summaries.try_recv() {
             asked.gating.summary(ask, pending);
         }
@@ -2345,13 +2396,6 @@ async fn check_heads(
     }
 }
 
-/// Queues every refresh the dashboard has asked for so far, first.
-fn take_asked(asked: &mut mpsc::UnboundedReceiver<PrKey>, pending: &mut RefreshQueue) {
-    while let Ok(key) = asked.try_recv() {
-        pending.push(key, Priority::Asked);
-    }
-}
-
 /// Swaps in the config at `path`, keeping the current one if the new one
 /// doesn't load. Returns whether it changed.
 fn reload<G: GithubApi>(poller: &mut Poller<G>, path: &Path, worker: &Worker, live: &Live) -> bool {
@@ -2561,7 +2605,9 @@ mod tests {
     /// nothing found.
     fn store_with_pr(key: &PrKey) -> Store {
         let mut store = Store::open_in_memory().unwrap();
-        store.record(&pr_snapshot(key), "me", "p", &[]).unwrap();
+        store
+            .record_whole(&pr_snapshot(key), "me", "p", &[])
+            .unwrap();
         store.record_check(key, "b1", "h1", Ok(&[])).unwrap();
         store
     }
@@ -2702,7 +2748,7 @@ mod tests {
             head_sha: "h2".into(),
             ..pr_snapshot(&key)
         };
-        store.record(&pushed, "me", "p", &[]).unwrap();
+        store.record_whole(&pushed, "me", "p", &[]).unwrap();
         // Checked, and it doesn't change `.claude`.
         store
             .record_check(&key, &pushed.base_sha, "h2", Ok(&[]))
@@ -2787,7 +2833,9 @@ mod tests {
         let other = PrKey { number: 8, ..key };
         let queued = {
             let mut store = store.lock().unwrap();
-            store.record(&pr_snapshot(&other), "me", "p", &[]).unwrap();
+            store
+                .record_whole(&pr_snapshot(&other), "me", "p", &[])
+                .unwrap();
             let req = store.review_request(&other).unwrap().unwrap();
             let queued = store.queue_review(&req).unwrap().unwrap();
             store.request_start(&other, Some(Effort::Low)).unwrap();
@@ -2815,7 +2863,7 @@ mod tests {
         let mut store = store_with_pr(&kept);
         let mut snap = pr_snapshot(&skipped);
         snap.author = "dependabot".into();
-        store.record(&snap, "me", "p", &[]).unwrap();
+        store.record_whole(&snap, "me", "p", &[]).unwrap();
         let mut queue = |key: &PrKey| {
             store
                 .queue_review(&store.review_request(key).unwrap().unwrap())
@@ -2892,7 +2940,9 @@ mod tests {
             .queue_review(&store.review_request(&key).unwrap().unwrap())
             .unwrap()
             .unwrap();
-        store.record(&pr_snapshot(&key), "me", "q", &[]).unwrap();
+        store
+            .record_whole(&pr_snapshot(&key), "me", "q", &[])
+            .unwrap();
         let store = Arc::new(Mutex::new(store));
         let holding = |profile: &str| ManualReviews {
             runner: false,
@@ -3079,7 +3129,9 @@ mod tests {
     async fn r_doesnt_start_a_head_still_being_checked_but_does_one_that_failed() {
         let key = key();
         let mut store = Store::open_in_memory().unwrap();
-        store.record(&pr_snapshot(&key), "me", "p", &[]).unwrap();
+        store
+            .record_whole(&pr_snapshot(&key), "me", "p", &[])
+            .unwrap();
         let queued = store
             .queue_review(&store.review_request(&key).unwrap().unwrap())
             .unwrap()
@@ -3612,7 +3664,7 @@ mod tests {
         let mut poller = poller(github);
         poller
             .store_mut()
-            .record_pinned(&snap, "me", "default", &[], "2026-09-20T00:00:00Z")
+            .record_whole_pinned(&snap, "me", "default", &[], "2026-09-20T00:00:00Z")
             .unwrap();
         let mut polling = Polling::new(&poller);
         let (updates, _updates) = mpsc::unbounded_channel();
@@ -3662,7 +3714,7 @@ mod tests {
             let mut snap = pr_snapshot(pr);
             snap.review_requested = false;
             store
-                .record_pinned(&snap, "me", "default", &[], "2026-09-20T00:00:00Z")
+                .record_whole_pinned(&snap, "me", "default", &[], "2026-09-20T00:00:00Z")
                 .unwrap();
         }
         store.record_check(&checked, "b1", "h1", Ok(&[])).unwrap();
@@ -4128,7 +4180,7 @@ mod tests {
         let key = PrKey { number, ..key() };
         let mut snap = pr_snapshot(&key);
         snap.author = author.into();
-        store.record(&snap, "me", "p", &[]).unwrap();
+        store.record_whole(&snap, "me", "p", &[]).unwrap();
         store.record_check(&key, "b1", "h1", Ok(&[])).unwrap();
         key
     }
@@ -4819,7 +4871,9 @@ mod tests {
         let (unflagged, flagged) = (key(), PrKey { number: 8, ..key() });
         let mut store = Store::open_in_memory().unwrap();
         for pr in [&unflagged, &flagged] {
-            store.record(&pr_snapshot(pr), "me", "p", &[]).unwrap();
+            store
+                .record_whole(&pr_snapshot(pr), "me", "p", &[])
+                .unwrap();
             store.record_check(pr, "b1", "h1", Err("boom")).unwrap();
         }
         let store = Mutex::new(store);
@@ -4859,7 +4913,9 @@ mod tests {
         let db = dir.path().join("state.db");
         {
             let mut store = Store::open(&db).unwrap();
-            store.record(&pr_snapshot(&pr), "me", "p", &[]).unwrap();
+            store
+                .record_whole(&pr_snapshot(&pr), "me", "p", &[])
+                .unwrap();
             store.record_check(&pr, "b1", "h1", Ok(&[])).unwrap();
         }
         rusqlite::Connection::open(&db)
@@ -5144,7 +5200,7 @@ mod tests {
         let mut poller = poller(github);
         let store = poller.store_mut();
         store
-            .record(&snapshot(&moved, "alice", &[]), "me", "default", &[])
+            .record_whole(&snapshot(&moved, "alice", &[]), "me", "default", &[])
             .unwrap();
         store
             .record_summary(&summary, "me", "default", &[])
@@ -5256,7 +5312,7 @@ mod tests {
         let mut poller = poller(github);
         let store = poller.store_mut();
         store
-            .record(
+            .record_whole(
                 &with(&asked, comment("c1", "old", None)),
                 "me",
                 "default",
@@ -5315,6 +5371,49 @@ mod tests {
         assert!(live.detailing.borrow().is_empty());
     }
 
+    /// A refresh the dashboard asks for after a post asks for the PR's
+    /// details once its summary is in, and a PR added by URL has its
+    /// details asked for once it's stored, starting its
+    /// `poll.min_refresh_secs`.
+    #[tokio::test]
+    async fn a_refresh_and_a_pr_added_by_url_ask_for_their_details() {
+        use crate::poll::tests::{FakeGithub, key, poller, snapshot};
+
+        let (refreshed, tracked) = (key("org/a", 1), key("org/b", 2));
+        let github = FakeGithub::default();
+        for key in [&refreshed, &tracked] {
+            github
+                .prs
+                .borrow_mut()
+                .insert(key.clone(), snapshot(key, "alice", &[]));
+        }
+        let mut poller = poller(github);
+        let mut gating = Gating::default();
+        let mut pending = RefreshQueue::default();
+        let asked = |gating: &Gating| -> Vec<PrKey> { gating.details.keys().cloned().collect() };
+
+        gating.refresh(&poller, refreshed.clone(), &mut pending);
+        assert_eq!(pending.pop(), Some((refreshed.clone(), Priority::Asked)));
+        assert!(asked(&gating).is_empty(), "not before its summary");
+        let summarized = Summarized {
+            fetched: true,
+            pushed: false,
+        };
+        gating.summarized(&refreshed, Duration::from_mins(1), true, summarized);
+        assert_eq!(asked(&gating), std::slice::from_ref(&refreshed));
+
+        let (reply, answer) = oneshot::channel();
+        let wait = serve_track(&mut poller, (tracked.clone(), reply), &mut gating)
+            .await
+            .unwrap();
+        assert_eq!(wait, None);
+        assert!(matches!(answer.await.unwrap(), Ok(Fetched::Stored(_))));
+        let mut asked = asked(&gating);
+        asked.sort();
+        assert_eq!(asked, [refreshed, tracked.clone()]);
+        assert!(gating.summarized_at.contains_key(&tracked));
+    }
+
     /// The review that replaces a run you started of a head the PR moved
     /// past goes through Review now, flagged to start once its head's check
     /// finds nothing; findings on the PR from its old head hold it.
@@ -5322,14 +5421,16 @@ mod tests {
     async fn a_hand_started_runs_replacement_waits_for_a_clean_check() {
         let pr = key();
         let mut store = Store::open_in_memory().unwrap();
-        store.record(&pr_snapshot(&pr), "me", "p", &[]).unwrap();
+        store
+            .record_whole(&pr_snapshot(&pr), "me", "p", &[])
+            .unwrap();
         let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
         store.record_check(&pr, "b1", "h1", Ok(&found)).unwrap();
         let moved = PrSnapshot {
             head_sha: "h2".into(),
             ..pr_snapshot(&pr)
         };
-        store.record(&moved, "me", "p", &[]).unwrap();
+        store.record_whole(&moved, "me", "p", &[]).unwrap();
         store.record_check(&pr, "b1", "h2", Ok(&[])).unwrap();
         let store = Mutex::new(store);
         let (start, mut begun) = mpsc::unbounded_channel();
@@ -5369,7 +5470,7 @@ mod tests {
             head_sha: "h2".into(),
             ..pr_snapshot(&pr)
         };
-        store.record(&moved, "me", "p", &[]).unwrap();
+        store.record_whole(&moved, "me", "p", &[]).unwrap();
         let store = Mutex::new(store);
         let (start, mut begun) = mpsc::unbounded_channel();
         let (runs, mut held) = mpsc::unbounded_channel();

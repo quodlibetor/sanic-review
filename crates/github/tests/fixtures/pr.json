@@ -60,19 +60,14 @@
             {
               "id": "IC_1",
               "author": { "login": "carol" },
-              "body": "ship it",
               "createdAt": "2026-09-20T07:00:00Z",
-              "reactions": { "nodes": [
-                { "createdAt": "2026-09-20T07:05:00Z", "user": { "login": "dave" } },
-                { "createdAt": "2026-09-20T07:10:00Z", "user": { "login": "ME" } }
-              ] }
+              "reactionGroups": [{ "viewerHasReacted": true }]
             },
             {
               "id": "IC_2",
               "author": { "__typename": "Bot", "login": "codecov" },
-              "body": "coverage",
               "createdAt": "2026-09-20T07:30:00Z",
-              "reactions": { "nodes": [{ "createdAt": null, "user": { "login": "me" } }] }
+              "reactionGroups": [{ "viewerHasReacted": true }]
             }
           ]
         },
@@ -95,7 +90,6 @@
                   {
                     "id": "RC_1",
                     "author": { "login": "me" },
-                    "body": "why 3?",
                     "createdAt": "2026-09-20T08:30:00Z",
                     "url": "https://github.com/org/repo/pull/7#discussion_r1",
                     "originalCommit": { "oid": "fff000" }
@@ -103,7 +97,6 @@
                   {
                     "id": "RC_2",
                     "author": { "login": "alice" },
-                    "body": "matches the SLA",
                     "createdAt": "2026-09-20T09:30:00Z",
                     "reactionGroups": [{ "viewerHasReacted": false }, { "viewerHasReacted": true }]
                   }
@@ -121,7 +114,6 @@
                   {
                     "id": "RC_3",
                     "author": { "login": "me" },
-                    "body": "and the jitter?",
                     "createdAt": "2026-09-20T10:00:00Z"
                   }
                 ]

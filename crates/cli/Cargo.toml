@@ -37,6 +37,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+sanic-store = { workspace = true, features = ["test-support"] }
 # The tests break a store table to see a read fail.
 rusqlite.workspace = true
 tempfile.workspace = true

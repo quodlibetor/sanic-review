@@ -2521,7 +2521,7 @@ mod tests {
                 last_push: None,
                 threads_complete: false,
             };
-            store.record(&snapshot, "me", "p", &[]).unwrap();
+            store.record_whole(&snapshot, "me", "p", &[]).unwrap();
             store
                 .record_check(
                     &snapshot.key,
@@ -2586,7 +2586,7 @@ mod tests {
                 last_push: None,
                 threads_complete: false,
             };
-            store.record(&snapshot, "me", "p", &[]).unwrap();
+            store.record_whole(&snapshot, "me", "p", &[]).unwrap();
             store
                 .record_check(
                     &snapshot.key,
@@ -3334,7 +3334,7 @@ mod tests {
         for (number, profile) in [(77, "p"), (78, "q")] {
             let queued = pr("org/web", number);
             let snapshot = crate::poll::tests::snapshot(&queued, "alice", &[]);
-            store.record(&snapshot, "me", profile, &[]).unwrap();
+            store.record_whole(&snapshot, "me", profile, &[]).unwrap();
             store
                 .record_check(
                     &snapshot.key,
@@ -3397,7 +3397,7 @@ mod tests {
         let hold = |store: &mut Store, number| {
             let queued = pr("org/web", number);
             let snapshot = crate::poll::tests::snapshot(&queued, "alice", &[]);
-            store.record(&snapshot, "me", "p", &[]).unwrap();
+            store.record_whole(&snapshot, "me", "p", &[]).unwrap();
             store
                 .record_check(
                     &snapshot.key,
@@ -3430,7 +3430,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let held = pr("org/web", 77);
         let snapshot = crate::poll::tests::snapshot(&held, "alice", &[]);
-        store.record(&snapshot, "me", "p", &[]).unwrap();
+        store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
             .record_check(
                 &snapshot.key,

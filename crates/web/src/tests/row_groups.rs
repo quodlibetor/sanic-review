@@ -28,7 +28,7 @@ impl Fixture {
         let mut store = self.store();
         for (number, position) in [(31, 1), (32, 2), (33, 3)] {
             store
-                .record(&in_stack(number, position), "me", "default", &[])
+                .record_whole(&in_stack(number, position), "me", "default", &[])
                 .unwrap();
         }
         for (number, position) in [(34, 4), (35, 5)] {
@@ -37,7 +37,7 @@ impl Fixture {
                 review_requested: false,
                 ..in_stack(number, position)
             };
-            store.record(&yours, "me", "default", &[]).unwrap();
+            store.record_whole(&yours, "me", "default", &[]).unwrap();
         }
         store
             .mark_closed(&key(33), sanic_core::pr::ClosedAs::Merged, "me")

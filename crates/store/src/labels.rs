@@ -1100,18 +1100,18 @@ impl Store {
         )?)
     }
 
-    /// Stores `snapshot` as [`Store::record`] does, adds its PR to the open
-    /// `label`, if given, and pins it by a label if it's in an open one and
-    /// qualifies, under [`MAX_LABEL_PINNED`], in one transaction. A PR found
-    /// merged or closed (`closed`) is stored not open, with how. The PR is
-    /// stored whatever the cap says; [`LabelPin::OverCap`] means only that
-    /// it isn't polled. A new member goes last in paste order, leaving the
-    /// label it was in, if any.
+    /// Stores `snapshot`, a summary, as [`Store::record_summary`] does,
+    /// adds its PR to the open `label`, if given, and pins it by a label if
+    /// it's in an open one and qualifies, under [`MAX_LABEL_PINNED`], in one
+    /// transaction. A PR found merged or closed (`closed`) is stored not
+    /// open, with how. The PR is stored whatever the cap says;
+    /// [`LabelPin::OverCap`] means only that it isn't polled. A new member
+    /// goes last in paste order, leaving the label it was in, if any.
     ///
     /// A label closes when everything in it is settled only when
     /// [`Store::close_if_settled`] says so, which intake runs after its last
     /// PR, for the label and those its PRs left.
-    pub fn record_labelled(
+    pub fn record_labelled_summary(
         &mut self,
         snapshot: &PrSnapshot,
         closed: Option<ClosedAs>,
@@ -1120,8 +1120,38 @@ impl Store {
         triggers: &[Trigger],
         label: Option<LabelId>,
     ) -> Result<LabelPin> {
+        let fetched = crate::Fetched::Summary;
+        self.record_labelled_with(snapshot, closed, (me, profile), triggers, label, fetched)
+    }
+
+    /// [`Store::record_labelled_summary`] of a PR whose every comment body
+    /// and hunk has been fetched, stored as `Store::record_whole` stores
+    /// one. For test fixtures and the dashboard demo only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_whole_labelled(
+        &mut self,
+        snapshot: &PrSnapshot,
+        closed: Option<ClosedAs>,
+        me: &str,
+        profile: &str,
+        triggers: &[Trigger],
+        label: Option<LabelId>,
+    ) -> Result<LabelPin> {
+        let fetched = crate::Fetched::Full;
+        self.record_labelled_with(snapshot, closed, (me, profile), triggers, label, fetched)
+    }
+
+    fn record_labelled_with(
+        &mut self,
+        snapshot: &PrSnapshot,
+        closed: Option<ClosedAs>,
+        (me, profile): (&str, &str),
+        triggers: &[Trigger],
+        label: Option<LabelId>,
+        fetched: crate::Fetched,
+    ) -> Result<LabelPin> {
         let tx = self.conn.transaction()?;
-        crate::write_snapshot(&tx, snapshot, me, profile, crate::Fetched::Full)?;
+        crate::write_snapshot(&tx, snapshot, me, profile, fetched)?;
         crate::hold::skip_own(&tx, snapshot, me)?;
         crate::log_triggers(&tx, snapshot, triggers)?;
         if let Some(how) = closed {
@@ -1146,7 +1176,7 @@ impl Store {
     }
 
     /// Adds a merged or closed PR to the open `label` from its brief, as
-    /// [`Store::record_labelled`] does from a full snapshot, without the
+    /// [`Store::record_labelled_summary`] does from a summary, without the
     /// conversation: a PR already tracked keeps what's stored (its body,
     /// threads and comment baseline) and is only marked not open, how.
     /// One not tracked is stored from `brief` and marked partial, so it has
@@ -1967,7 +1997,7 @@ mod tests {
 
         let mut full = snap(1, "alice");
         full.review_requested = true;
-        store.record(&full, ME, "default", &[]).unwrap();
+        store.record_whole(&full, ME, "default", &[]).unwrap();
         let known = store.known(&key(1)).unwrap().unwrap();
         assert!(known.review_requested);
     }
@@ -2003,7 +2033,7 @@ mod tests {
             first_id: None,
             complete: false,
         }];
-        store.record(&full, ME, "default", &[]).unwrap();
+        store.record_whole(&full, ME, "default", &[]).unwrap();
 
         let mut brief = snap(1, "alice");
         brief.title = "A newer title".into();
@@ -2092,7 +2122,7 @@ mod tests {
     fn add(store: &mut Store, snap: &PrSnapshot, labels: &[LabelId]) -> LabelPin {
         assert!(labels.len() <= 1, "a PR is in one label at most");
         store
-            .record_labelled(snap, None, ME, "default", &[], labels.first().copied())
+            .record_whole_labelled(snap, None, ME, "default", &[], labels.first().copied())
             .unwrap()
     }
 
@@ -2241,7 +2271,7 @@ mod tests {
         // Posted on an older head isn't posted on this one.
         let mut pushed = snap(1, "alice");
         pushed.head_sha = "h2".into();
-        store.record(&pushed, ME, "default", &[]).unwrap();
+        store.record_whole(&pushed, ME, "default", &[]).unwrap();
         assert_eq!(progress_of(&store, label, 1), Progress::Left);
     }
 
@@ -2355,7 +2385,7 @@ mod tests {
         let mut pr = snap(1, "alice");
         pr.reviews
             .push(review(ME, ReviewState::Commented, "", "h1"));
-        store.record(&pr, ME, "default", &[]).unwrap();
+        store.record_whole(&pr, ME, "default", &[]).unwrap();
         assert_eq!(progress_of(&store, label, 1), Progress::Left);
     }
 
@@ -2389,7 +2419,7 @@ mod tests {
         reviewed(&mut store, &snap(2, "alice"), &["A"]);
         let mut pushed = snap(2, "alice");
         pushed.head_sha = "h2".into();
-        store.record(&pushed, ME, "default", &[]).unwrap();
+        store.record_whole(&pushed, ME, "default", &[]).unwrap();
         assert_eq!(progress_of(&store, label, 2), Progress::Left);
     }
 
@@ -2418,7 +2448,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let label = open(&mut store, "group");
         let pr = snap(1, "alice");
-        store.record(&pr, ME, "default", &[]).unwrap();
+        store.record_whole(&pr, ME, "default", &[]).unwrap();
         // Tracked, never requested, and quiet: not on any list.
         assert_eq!(
             store.add_member(label, &pr.key, ME).unwrap(),
@@ -2443,7 +2473,7 @@ mod tests {
         let (mut store, label) = one(&pr);
         assert_eq!(progress_of(&store, label, 1), Progress::Posted);
         pr.head_sha = "h2".into();
-        store.record(&pr, ME, "default", &[]).unwrap();
+        store.record_whole(&pr, ME, "default", &[]).unwrap();
         (store, label)
     }
 
@@ -2516,7 +2546,7 @@ mod tests {
         );
         // The URL pins have a cap of their own.
         let pinned = store
-            .record_pinned(
+            .record_whole_pinned(
                 &snap(500, "alice"),
                 ME,
                 "default",
@@ -2586,7 +2616,7 @@ mod tests {
         assert!(label_pinned(&store, 3));
         // A PR in no open label isn't pinned by unarchiving.
         store
-            .record(&snap(901, "alice"), ME, "default", &[])
+            .record_whole(&snap(901, "alice"), ME, "default", &[])
             .unwrap();
         store.set_archived(&key(901), true, ME).unwrap();
         store.set_archived(&key(901), false, ME).unwrap();
@@ -2616,7 +2646,7 @@ mod tests {
         assert_eq!(pin_count(&store), cap as usize);
         // Not in an open label, or yours: nothing to pin.
         store
-            .record(&snap(900, "alice"), ME, "default", &[])
+            .record_whole(&snap(900, "alice"), ME, "default", &[])
             .unwrap();
         assert_eq!(
             store.label_repin(&key(900), ME).unwrap(),
@@ -2693,14 +2723,14 @@ mod tests {
         add(&mut store, &by_label, &[label]);
         let mut by_url = snap(2, "alice");
         store
-            .record_pinned(&by_url, ME, "default", &[], "2026-09-23T11:00:00Z")
+            .record_whole_pinned(&by_url, ME, "default", &[], "2026-09-23T11:00:00Z")
             .unwrap();
         add(&mut store, &by_url, &[label]);
         assert_eq!(pin_count(&store), 2);
 
         for pr in [&mut by_label, &mut by_url] {
             pr.reviews.push(review(ME, ReviewState::Approved, "", "h1"));
-            store.record(pr, ME, "default", &[]).unwrap();
+            store.record_whole(pr, ME, "default", &[]).unwrap();
         }
         // The URL pin ended with your review, the label's didn't.
         assert_eq!(store.pinned_prs().unwrap(), [key(1), key(2)]);
@@ -2780,7 +2810,7 @@ mod tests {
             (62, "alice", Some(ClosedAs::Closed)),
         ] {
             store
-                .record_labelled(&snap(n, author), closed, ME, "default", &[], Some(label))
+                .record_whole_labelled(&snap(n, author), closed, ME, "default", &[], Some(label))
                 .unwrap();
             // Intake closes the group only after its last PR.
             assert_eq!(state(&store, label), (true, None), "{n}");
@@ -2863,7 +2893,7 @@ mod tests {
         let mut other = snap(2, "alice");
         other.review_requested = false;
         add(&mut store, &snap(1, "alice"), &[label]);
-        store.record(&other, ME, "default", &[]).unwrap();
+        store.record_whole(&other, ME, "default", &[]).unwrap();
         let manual = ManualReviews {
             runner: true,
             other_authors: OtherAuthors::List,
@@ -3016,7 +3046,9 @@ mod tests {
         let label = open(&mut store, "group");
         add(&mut store, &snap(1, "alice"), &[label]);
         // Quiet, tracked and not requested: just tracked.
-        store.record(&snap(2, "alice"), ME, "default", &[]).unwrap();
+        store
+            .record_whole(&snap(2, "alice"), ME, "default", &[])
+            .unwrap();
 
         assert!(store.is_pinned(&key(1)).unwrap());
         assert!(!store.is_pinned(&key(2)).unwrap());
@@ -3067,7 +3099,9 @@ mod tests {
         assert!(!uncovered(&store, 2));
 
         // A profile matched on the next refresh.
-        store.record(&snap(1, "alice"), ME, "default", &[]).unwrap();
+        store
+            .record_whole(&snap(1, "alice"), ME, "default", &[])
+            .unwrap();
         assert!(!uncovered(&store, 1));
     }
 
@@ -3139,7 +3173,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         for (number, position) in [(13, 3), (11, 1), (12, 2), (14, 4)] {
             store
-                .record(&stacked(number, 7, position), ME, "default", &[])
+                .record_whole(&stacked(number, 7, position), ME, "default", &[])
                 .unwrap();
         }
         // Yours, in the same stack.
@@ -3147,13 +3181,13 @@ mod tests {
             author: "ME".into(),
             ..stacked(15, 7, 5)
         };
-        store.record(&mine, ME, "default", &[]).unwrap();
+        store.record_whole(&mine, ME, "default", &[]).unwrap();
         // Another stack, and a PR in none.
         store
-            .record(&stacked(20, 8, 1), ME, "default", &[])
+            .record_whole(&stacked(20, 8, 1), ME, "default", &[])
             .unwrap();
         store
-            .record(&snap(30, "alice"), ME, "default", &[])
+            .record_whole(&snap(30, "alice"), ME, "default", &[])
             .unwrap();
         store.mark_closed(&key(14), ClosedAs::Merged, ME).unwrap();
         store.set_archived(&key(13), true, ME).unwrap();
@@ -3720,13 +3754,13 @@ mod tests {
             ..snap(number, author)
         };
         store
-            .record(&in_stack(1, 1, ME), ME, "default", &[])
+            .record_whole(&in_stack(1, 1, ME), ME, "default", &[])
             .unwrap();
         store
-            .record(&in_stack(2, 2, "tails"), ME, "default", &[])
+            .record_whole(&in_stack(2, 2, "tails"), ME, "default", &[])
             .unwrap();
         store
-            .record(&in_stack(3, 3, ME), ME, "default", &[])
+            .record_whole(&in_stack(3, 3, ME), ME, "default", &[])
             .unwrap();
         assert_eq!(
             store.stack_siblings(&key(1), LabelKind::Mine, ME).unwrap(),
@@ -3756,7 +3790,7 @@ mod tests {
         };
         for (number, author) in [(1, ME), (2, "tails"), (3, ME), (4, ME)] {
             store
-                .record(&in_stack(number, number, author), ME, "default", &[])
+                .record_whole(&in_stack(number, number, author), ME, "default", &[])
                 .unwrap();
         }
         // At most two: the PR and the first sibling of yours.

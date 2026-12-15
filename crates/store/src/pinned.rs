@@ -13,7 +13,7 @@ use crate::{Fetched, NOW, Store, labels::PINNED};
 /// fetches for them on each reconcile.
 pub const MAX_PINNED: u32 = 20;
 
-/// What [`Store::record_pinned`] did.
+/// What [`Store::record_pinned_summary`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pinned {
     /// The PR is stored, and pinned unless it's your own.
@@ -85,13 +85,11 @@ pub(crate) fn unpin_if_reviewed(tx: &Transaction<'_>, key: &PrKey, me: &str) -> 
 }
 
 impl Store {
-    /// Stores `snapshot` as [`Store::record`] does, and pins its PR from
-    /// `now` (as GitHub writes times), in the same transaction: a PR
-    /// added by URL is never stored without its pin, nor pinned without
-    /// its row. Pinning an already pinned PR keeps its time. Your own PRs
-    /// are stored but never pinned, since `author:@me` finds them. With
-    /// [`MAX_PINNED`] others pinned already, nothing is written.
-    pub fn record_pinned(
+    /// [`Store::record_pinned_summary`] of a PR whose every comment body
+    /// and hunk has been fetched, stored as `Store::record_whole` stores
+    /// one. For test fixtures and the dashboard demo only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_whole_pinned(
         &mut self,
         snapshot: &PrSnapshot,
         me: &str,
@@ -102,8 +100,13 @@ impl Store {
         self.record_with(snapshot, me, profile, triggers, Some(now), Fetched::Full)
     }
 
-    /// [`Store::record_pinned`] for a summary, which keeps the comment
-    /// bodies and hunks stored as [`Store::record_summary`] does.
+    /// Stores `snapshot`, a summary, as [`Store::record_summary`] does, and pins
+    /// its PR from `now` (as GitHub writes times), in the same
+    /// transaction: a PR added by URL is never stored without its pin, nor
+    /// pinned without its row. Pinning an already pinned PR keeps its
+    /// time. Your own PRs are stored but never pinned, since `author:@me`
+    /// finds them. With [`MAX_PINNED`] others pinned already, nothing is
+    /// written.
     pub fn record_pinned_summary(
         &mut self,
         snapshot: &PrSnapshot,
@@ -262,7 +265,7 @@ mod tests {
 
     fn pin(store: &mut Store, snap: &PrSnapshot) -> Pinned {
         store
-            .record_pinned(snap, "me", "default", &[], PINNED_AT)
+            .record_whole_pinned(snap, "me", "default", &[], PINNED_AT)
             .unwrap()
     }
 
@@ -284,7 +287,7 @@ mod tests {
         assert_eq!(pin(&mut store, &pr), Pinned::Stored);
         // Quiet and not requested: just tracked, so not owed.
         let other = quiet(2, "alice");
-        store.record(&other, "me", "default", &[]).unwrap();
+        store.record_whole(&other, "me", "default", &[]).unwrap();
 
         let owed = store.owed_reviews("me", Some(WINDOW)).unwrap();
         assert_eq!(owed.iter().map(|o| &o.key).collect::<Vec<_>>(), [&pr.key]);
@@ -315,7 +318,7 @@ mod tests {
             let what = format!("{review:?}");
             pr.reviews.push(review);
             // The refresh a post prompts, or a poll after posting on GitHub.
-            store.record(&pr, "me", "default", &[]).unwrap();
+            store.record_whole(&pr, "me", "default", &[]).unwrap();
             assert_eq!(
                 !store.pinned_prs().unwrap().is_empty(),
                 still_pinned,
@@ -361,7 +364,7 @@ mod tests {
         pin(&mut store, &pinned);
         let mut listed = quiet(2, "alice");
         listed.review_requested = true;
-        store.record(&listed, "me", "default", &[]).unwrap();
+        store.record_whole(&listed, "me", "default", &[]).unwrap();
 
         store.keep_open(&[]).unwrap();
         assert!(store.owed_review(&pinned.key, "me").unwrap().is_some());
@@ -384,7 +387,7 @@ mod tests {
 
         // A PR that's pinned already can be pinned again, and keeps its time.
         let again = store
-            .record_pinned(
+            .record_whole_pinned(
                 &quiet(1, "alice"),
                 "me",
                 "default",
@@ -440,7 +443,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let (pinned, tracked) = (quiet(1, "alice"), quiet(2, "alice"));
         pin(&mut store, &pinned);
-        store.record(&tracked, "me", "default", &[]).unwrap();
+        store.record_whole(&tracked, "me", "default", &[]).unwrap();
 
         let hold = store.claude_hold(&pinned.key).unwrap().unwrap();
         assert_eq!(hold.head, HeadCheck::Pending);

@@ -11,10 +11,7 @@ use apollo_compiler::{
     validation::Valid,
 };
 
-use crate::graphql::{
-    MAX_BRIEFS, MAX_PRS, MAX_SUMMARIES, QUERIES, brief_batch_query, pr_batch_query,
-    summary_batch_query,
-};
+use crate::graphql::{MAX_BRIEFS, MAX_SUMMARIES, QUERIES, brief_batch_query, summary_batch_query};
 
 fn schema() -> Valid<Schema> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/github.graphql");
@@ -43,20 +40,6 @@ fn the_brief_batches_match_githubs_schema() {
         if let Err(errors) = ExecutableDocument::parse_and_validate(&schema, query, "brief batch") {
             panic!(
                 "a batch of {count} briefs doesn't match GitHub's schema:\n{}",
-                errors.errors
-            );
-        }
-    }
-}
-
-#[test]
-fn the_pr_batches_match_githubs_schema() {
-    let schema = schema();
-    for count in [1, 2, MAX_PRS] {
-        let query = pr_batch_query(count);
-        if let Err(errors) = ExecutableDocument::parse_and_validate(&schema, query, "PR batch") {
-            panic!(
-                "a batch of {count} PRs doesn't match GitHub's schema:\n{}",
                 errors.errors
             );
         }
@@ -115,7 +98,7 @@ fn a_full_batch_stays_under_githubs_node_limit() {
     let schema = schema();
     for (what, query) in [
         ("summaries", summary_batch_query(MAX_SUMMARIES)),
-        ("full snapshots", pr_batch_query(MAX_PRS)),
+        ("briefs", brief_batch_query(MAX_BRIEFS)),
     ] {
         let doc = ExecutableDocument::parse_and_validate(&schema, query, what).unwrap();
         let nodes: u64 = doc

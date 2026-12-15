@@ -157,7 +157,7 @@ impl Control for FakeServe {
             let app = app.expect("the fixture's dashboard");
             let mut store = app.store();
             let pinned =
-                store.record_pinned(&snap, "me", "default", &[], "2026-09-23T00:00:00Z")?;
+                store.record_whole_pinned(&snap, "me", "default", &[], "2026-09-23T00:00:00Z")?;
             if pinned == sanic_store::Pinned::Full {
                 return Ok(Tracked::Full);
             }
@@ -526,7 +526,7 @@ impl FakeServe {
 async fn fixture(manual_reviews: bool) -> Fixture {
     let mut store = Store::open_in_memory().unwrap();
     for snap in fixture_prs() {
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         store
             .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
             .unwrap();
@@ -940,7 +940,7 @@ async fn a_suggested_approval_is_checked_only_by_accept_all() {
     let approved = |number: u32, author: &str| {
         let mut store = f.dashboard.app.store();
         let snap = snapshot(number, author, "Fine as it is");
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         let run = store
             .queue_review(&ReviewRequest {
                 key: snap.key.clone(),
@@ -1354,7 +1354,7 @@ fn with_your_pending_review(f: &Fixture, id: &str) {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
 }
 
@@ -1899,7 +1899,7 @@ async fn the_top_bar_counts_the_pending_drafts_the_lists_show() {
     f.dashboard
         .app
         .store()
-        .record(&old, "me", "default", &[])
+        .record_whole(&old, "me", "default", &[])
         .unwrap();
     assert_eq!(pending_in_top_bar(&f, "/").await, "0");
     f.post("/window", &[("window", "all")]).await;
@@ -2078,7 +2078,7 @@ async fn the_held_status_is_a_segment_between_needs_you_and_in_flight() {
     {
         let mut store = f.dashboard.app.store();
         store
-            .record(&snapshot(13, "dave", "Held one"), "me", "default", &[])
+            .record_whole(&snapshot(13, "dave", "Held one"), "me", "default", &[])
             .unwrap();
         store
             .queue_review(&ReviewRequest {
@@ -2683,7 +2683,7 @@ async fn reviewing_an_already_reviewed_head_again_says_by_whom() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
 
     let index = f.get("/").await.body;
@@ -2726,7 +2726,7 @@ async fn an_approved_pr_is_skipped_as_approved_by_you() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let words = "not reviewed automatically: you approved it, and your approval still stands";
 
@@ -2763,7 +2763,7 @@ async fn an_approved_pr_is_skipped_as_approved_by_you() {
     f.dashboard
         .app
         .store()
-        .record(&requested, "me", "default", &[])
+        .record_whole(&requested, "me", "default", &[])
         .unwrap();
     assert!(
         !f.get("/pr/org/repo/12")
@@ -2847,7 +2847,7 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
     f.dashboard
         .app
         .store()
-        .record(&unrequested, "me", "default", &[])
+        .record_whole(&unrequested, "me", "default", &[])
         .unwrap();
     let page = f.get("/pr/org/repo/8").await.body;
     assert!(
@@ -2861,7 +2861,7 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
     f.dashboard
         .app
         .store()
-        .record(&snapshot(11, "me", "Quiet change"), "me", "default", &[])
+        .record_whole(&snapshot(11, "me", "Quiet change"), "me", "default", &[])
         .unwrap();
     let page = f.get("/pr/org/repo/11").await.body;
     assert!(!page.contains(r#"class="state"#), "{page}");
@@ -2886,7 +2886,7 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
         // PR 12 waits out the quiet period; PR 13's review is held.
         for (number, title) in [(12, "Waiting one"), (13, "Held one")] {
             store
-                .record(&snapshot(number, "dave", title), "me", "default", &[])
+                .record_whole(&snapshot(number, "dave", title), "me", "default", &[])
                 .unwrap();
         }
         store
@@ -2947,7 +2947,7 @@ fn group_of(index: &str, title: &str) -> String {
 /// drafts, summary first, are then set to `statuses`, `posted` included.
 fn reviewed_pr(f: &Fixture, snap: &PrSnapshot, statuses: &[&str]) {
     let mut store = f.dashboard.app.store();
-    store.record(snap, "me", "default", &[]).unwrap();
+    store.record_whole(snap, "me", "default", &[]).unwrap();
     let run = store
         .queue_review(&ReviewRequest {
             key: snap.key.clone(),
@@ -3013,7 +3013,7 @@ async fn decided_drafts_and_blocked_approvals_are_grouped_by_whose_move_it_is() 
             approved(24, "BEHIND", "SUCCESS", "Mine, behind"),
             approved(25, "BLOCKED", "PENDING", "Mine, ci pending"),
         ] {
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
             store
                 .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
                 .unwrap();
@@ -3097,7 +3097,7 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
         ] {
             let mut snap = snapshot(number, author, title);
             snap.is_draft = number == 42;
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
         }
     }
     let rows = |index: &str| {
@@ -3211,7 +3211,7 @@ async fn a_review_request_your_comment_cleared_is_needs_you_with_a_note() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
 
     let index = f.get("/").await.body;
@@ -3248,8 +3248,8 @@ async fn an_approved_pr_your_comment_cleared_stays_nothing_to_do() {
     decided.review_decision = Some("APPROVED".into());
     {
         let mut store = f.dashboard.app.store();
-        store.record(&approved, "me", "default", &[]).unwrap();
-        store.record(&decided, "me", "default", &[]).unwrap();
+        store.record_whole(&approved, "me", "default", &[]).unwrap();
+        store.record_whole(&decided, "me", "default", &[]).unwrap();
     }
     let index = f.get("/").await.body;
     for title in ["Approved by bob", "Approved by decision"] {
@@ -3272,7 +3272,7 @@ async fn a_change_request_stays_nothing_to_do_until_a_push() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Changes requested"), "NOTHING TO DO NOW");
@@ -3287,7 +3287,7 @@ async fn a_change_request_stays_nothing_to_do_until_a_push() {
     f.dashboard
         .app
         .store()
-        .record(&pushed, "me", "default", &[])
+        .record_whole(&pushed, "me", "default", &[])
         .unwrap();
     f.due.send_replace(HashMap::from([(
         key(64),
@@ -3310,7 +3310,7 @@ async fn a_direct_request_your_comment_cleared_is_needs_you() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Asked directly"), "NEEDS YOU");
@@ -3329,7 +3329,7 @@ async fn a_pr_you_only_commented_on_is_unaffected() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Only commented"), "NOTHING TO DO NOW");
@@ -3342,7 +3342,7 @@ async fn an_archived_cleared_request_stays_nothing_to_do() {
     let snap = cleared_request(67, "Archived", backend_team(), ReviewState::Commented);
     {
         let mut store = f.dashboard.app.store();
-        store.record(&snap, "me", "default", &[]).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
         store.set_archived(&snap.key, true, "me").unwrap();
     }
     let index = f.get("/?archived=true").await.body;
@@ -3435,7 +3435,7 @@ async fn rows_say_who_reviewed_with_their_verdicts() {
                 reviews: reviews.clone(),
                 ..snapshot(*number, "dave", &format!("PR {number}"))
             };
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
             store
                 .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
                 .unwrap();
@@ -3512,11 +3512,11 @@ async fn rows_say_what_waits_on_the_author_or_the_reviewer() {
     };
     {
         let mut store = f.dashboard.app.store();
-        store.record(&owed, "me", "default", &[]).unwrap();
+        store.record_whole(&owed, "me", "default", &[]).unwrap();
         store
             .record_check(&owed.key, &owed.base_sha, &owed.head_sha, Ok(&[]))
             .unwrap();
-        store.record(&mine, "me", "default", &[]).unwrap();
+        store.record_whole(&mine, "me", "default", &[]).unwrap();
         store
             .record_check(&mine.key, &mine.base_sha, &mine.head_sha, Ok(&[]))
             .unwrap();
@@ -3834,7 +3834,7 @@ fn newer_head(f: &Fixture, number: u32) {
     snap.head_sha = "newer".into();
     let mut store = f.store();
     let profile = store.pr_summary(&snap.key).unwrap().unwrap().profile;
-    store.record(&snap, "me", &profile, &[]).unwrap();
+    store.record_whole(&snap, "me", &profile, &[]).unwrap();
     store
         .record_check(&snap.key, &snap.base_sha, "newer", Ok(&[]))
         .unwrap();
@@ -4035,7 +4035,7 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
             })
             .unwrap()
             .unwrap();
-        store.record(&eight, "me", now, &[]).unwrap();
+        store.record_whole(&eight, "me", now, &[]).unwrap();
         store
             .record_check(&eight.key, "base", head, Ok(&[]))
             .unwrap();
@@ -4094,7 +4094,7 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
     f.dashboard
         .app
         .store()
-        .record(&eight, "me", "ring", &[])
+        .record_whole(&eight, "me", "ring", &[])
         .unwrap();
     queue(7, "default");
     queue(8, "ring");
@@ -4286,7 +4286,7 @@ async fn the_preview_says_what_the_review_leaves_out_and_where_it_lands() {
     f.dashboard
         .app
         .store()
-        .record(&moved, "me", "default", &[])
+        .record_whole(&moved, "me", "default", &[])
         .unwrap();
     let page = f.get(&f.preview_uri("COMMENT")).await.body;
     assert!(
@@ -4666,7 +4666,7 @@ fn record_threads(f: &Fixture) {
     f.dashboard
         .app
         .store()
-        .record(&threads_snapshot(), "me", "default", &[])
+        .record_whole(&threads_snapshot(), "me", "default", &[])
         .unwrap();
 }
 
@@ -5031,7 +5031,7 @@ async fn drafts_and_threads_show_their_markdown_rendered_and_sanitised() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let edit = format!("/drafts/{}/edit", f.drafts[1]);
     let body = "Rename it:\n\n```suggestion\n    let total = n + 1;\n```\n\n\
@@ -6349,7 +6349,7 @@ async fn once_the_pr_moves_on_a_drafts_lines_link_to_the_file_at_the_reviewed_he
     f.dashboard
         .app
         .store()
-        .record(&moved, "me", "default", &[])
+        .record_whole(&moved, "me", "default", &[])
         .unwrap();
     let page = f.get("/pr/org/repo/7").await;
     let card = card_of_draft(&page.body, f.drafts[1]);
@@ -6893,7 +6893,7 @@ fn record_pr7_threads(f: &Fixture, threads: Vec<Thread>) {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
 }
 
@@ -7271,7 +7271,7 @@ async fn clearing_stale_reviews_asks_with_the_count_and_drops_only_those() {
                 head_sha: format!("head{number}"),
                 ..snapshot(number, "alice", "Add the thing")
             };
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
         }
         let req = store.review_request(&key(11)).unwrap().unwrap();
         store.queue_review(&req).unwrap().unwrap().id
@@ -7402,7 +7402,7 @@ async fn a_pr_with_no_reviews_still_shows_its_threads() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let page = f.get("/pr/org/repo/9").await;
     assert_eq!(page.status, StatusCode::OK);
@@ -7486,7 +7486,7 @@ async fn the_conversation_is_in_the_section_the_status_line_counts() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let page = f.get("/pr/org/repo/9").await;
     let section = threads_section(&page.body);
@@ -7515,7 +7515,7 @@ async fn a_threads_code_comes_from_githubs_hunk_without_a_review() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let page = f.get("/pr/org/repo/9").await;
     let section = threads_section(&page.body);
@@ -7548,7 +7548,7 @@ async fn a_thread_without_a_usable_hunk_shows_no_code() {
     f.dashboard
         .app
         .store()
-        .record(&snap, "me", "default", &[])
+        .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let page = f.get("/pr/org/repo/9").await;
     let section = threads_section(&page.body);
@@ -7584,7 +7584,7 @@ fn push_pr7(f: &Fixture, head: &str) {
         ..fixture_prs().swap_remove(0)
     };
     let mut store = f.store();
-    store.record(&pushed, "me", "default", &[]).unwrap();
+    store.record_whole(&pushed, "me", "default", &[]).unwrap();
     store
         .record_check(&pushed.key, &pushed.base_sha, head, Ok(&[]))
         .unwrap();
@@ -7869,7 +7869,9 @@ async fn the_strip_says_when_the_new_heads_review_waits_on_or_is_held_for_claude
         head_sha: "newer".into(),
         ..fixture_prs().swap_remove(0)
     };
-    f.store().record(&pushed, "me", "default", &[]).unwrap();
+    f.store()
+        .record_whole(&pushed, "me", "default", &[])
+        .unwrap();
     queue_pr7(&f, "newer");
     let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
@@ -7926,7 +7928,9 @@ async fn the_strip_says_manual_reviews_hold_a_review_whose_head_is_being_checked
         head_sha: "newer".into(),
         ..fixture_prs().swap_remove(0)
     };
-    f.store().record(&pushed, "me", "default", &[]).unwrap();
+    f.store()
+        .record_whole(&pushed, "me", "default", &[])
+        .unwrap();
     queue_pr7(&f, "newer");
     // It won't start by itself once checked, so it isn't on its way.
     let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
@@ -7951,7 +7955,7 @@ async fn the_strip_offers_a_review_outside_the_recency_window() {
     };
     {
         let mut store = f.store();
-        store.record(&old, "me", "default", &[]).unwrap();
+        store.record_whole(&old, "me", "default", &[]).unwrap();
         store
             .record_check(&old.key, &old.base_sha, "newer", Ok(&[]))
             .unwrap();
@@ -8126,7 +8130,7 @@ async fn review_now_on_your_own_pr_says_why_there_is_nothing_to_start() {
 async fn review_now_starts_a_pr_nothing_has_reviewed_and_not_one_you_dont_owe() {
     let f = fixture(false).await;
     f.store()
-        .record(&snapshot(12, "dave", "Fresh"), "me", "default", &[])
+        .record_whole(&snapshot(12, "dave", "Fresh"), "me", "default", &[])
         .unwrap();
     let card = f.get("/pr/org/repo/12/review-now").await.body;
     assert!(card.contains("<h1>Review this PR now?</h1>"), "{card}");
@@ -8140,7 +8144,9 @@ async fn review_now_starts_a_pr_nothing_has_reviewed_and_not_one_you_dont_owe() 
         review_requested: false,
         ..snapshot(13, "erin", "Not yours to review")
     };
-    f.store().record(&other, "me", "default", &[]).unwrap();
+    f.store()
+        .record_whole(&other, "me", "default", &[])
+        .unwrap();
     let card = f.get("/pr/org/repo/13/review-now").await.body;
     assert!(card.contains("<h1>Nothing to start</h1>"), "{card}");
     assert!(card.contains("It isn't a review you owe"), "{card}");
@@ -8226,7 +8232,7 @@ async fn review_now_starts_a_review_outside_the_recency_window() {
         updated_at: Some("2020-01-01T00:00:00Z".into()),
         ..fixture_prs().swap_remove(1)
     };
-    f.store().record(&old, "me", "default", &[]).unwrap();
+    f.store().record_whole(&old, "me", "default", &[]).unwrap();
     assert!(
         !f.get("/")
             .await
@@ -9277,7 +9283,7 @@ fn lead_of(index: &str, title: &str) -> (String, String) {
 fn queue_pr(f: &Fixture, number: u32, title: &str, check: Option<Result<&[Finding], &str>>) -> i64 {
     let snap = snapshot(number, "alice", title);
     let mut store = f.store();
-    store.record(&snap, "me", "default", &[]).unwrap();
+    store.record_whole(&snap, "me", "default", &[]).unwrap();
     if let Some(check) = check {
         store
             .record_check(&snap.key, &snap.base_sha, &snap.head_sha, check)
@@ -10297,7 +10303,7 @@ async fn accept_all_posts_an_overlapping_draft_separately() {
     let mut snap = fixture_prs().remove(0);
     snap.threads
         .push(review_thread("t-over", "src/lib.rs", Some(3), "bob", "hm"));
-    f.store().record(&snap, "me", "default", &[]).unwrap();
+    f.store().record_whole(&snap, "me", "default", &[]).unwrap();
     let uri = format!("/pr/org/repo/7?run={}", f.run);
     let page = f.get(&uri).await.body;
     assert!(page.contains("overlaps an existing thread"), "{page}");
@@ -11113,7 +11119,7 @@ async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() 
         checks: Some("SUCCESS".into()),
         ..fixture_prs().swap_remove(0)
     };
-    f.store().record(&pr, "me", "default", &[]).unwrap();
+    f.store().record_whole(&pr, "me", "default", &[]).unwrap();
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(
         page.contains(r#"<h1>Add the thing <span class="num">#7</span></h1>"#),
@@ -11146,7 +11152,7 @@ async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() 
             commits: Some(1),
             ..pr.clone()
         };
-        f.store().record(&pr, "me", "default", &[]).unwrap();
+        f.store().record_whole(&pr, "me", "default", &[]).unwrap();
         let page = f.get("/pr/org/repo/7").await.body;
         assert!(page.contains(words), "{page}");
         assert!(page.contains("<span>1 commit</span>"), "{page}");
@@ -11157,7 +11163,7 @@ async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() 
         head_ref: Some("<script>alert(1)</script>".into()),
         ..pr
     };
-    f.store().record(&pr, "me", "default", &[]).unwrap();
+    f.store().record_whole(&pr, "me", "default", &[]).unwrap();
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(
         page.contains("&lt;script&gt;alert(1)&lt;/script&gt; → main"),
@@ -11370,7 +11376,7 @@ async fn reviewers_lists_each_persons_latest_review_and_your_request() {
         ],
         ..fixture_prs().swap_remove(0)
     };
-    f.store().record(&pr, "me", "default", &[]).unwrap();
+    f.store().record_whole(&pr, "me", "default", &[]).unwrap();
     let page = f.get("/pr/org/repo/7").await.body;
     let start = page.find("<h3>Reviewers</h3>").unwrap();
     let list = &page[start..start + page[start..].find("</ul>").unwrap()];
@@ -11601,7 +11607,7 @@ async fn ended_runs_bounds_and_cleans_the_title() {
     let hostile = format!("Add\u{7}  the\u{202e}\n\tthing {}", "x".repeat(500));
     let mut snap = snapshot(7, "alice", &hostile);
     snap.review_requested = true;
-    f.store().record(&snap, "me", "default", &[]).unwrap();
+    f.store().record_whole(&snap, "me", "default", &[]).unwrap();
     let answer = ended_json(&f, &format!("?after={LONG_AGO}")).await;
     let title = answer["runs"][0]["title"].as_str().unwrap();
     assert!(title.chars().count() <= 101, "{title}");
@@ -11711,7 +11717,7 @@ async fn ended_runs_names_the_pr_when_its_title_cleans_to_nothing() {
     let f = fixture(false).await;
     let mut snap = snapshot(7, "alice", "\u{202e}\u{7}");
     snap.review_requested = true;
-    f.store().record(&snap, "me", "default", &[]).unwrap();
+    f.store().record_whole(&snap, "me", "default", &[]).unwrap();
     let answer = ended_json(&f, &format!("?after={LONG_AGO}")).await;
     assert_eq!(answer["runs"][0]["title"], "org/repo#7");
 }
@@ -11747,7 +11753,7 @@ async fn status_tag_follows_a_review_from_queued_to_done() {
     f.store().claim_run(running).unwrap();
     for (number, title) in [(53, "Waiting one"), (54, "Nothing queued yet")] {
         let snap = snapshot(number, "alice", title);
-        f.store().record(&snap, "me", "default", &[]).unwrap();
+        f.store().record_whole(&snap, "me", "default", &[]).unwrap();
     }
     f.due.send_replace(HashMap::from([(
         key(53),
@@ -11814,9 +11820,13 @@ async fn status_tag_says_what_waits_on_you() {
         }],
         ..snapshot(61, "dave", "Replied to")
     };
-    f.store().record(&asked, "me", "default", &[]).unwrap();
+    f.store()
+        .record_whole(&asked, "me", "default", &[])
+        .unwrap();
     let cleared = cleared_request(62, "Cleared one", backend_team(), ReviewState::Commented);
-    f.store().record(&cleared, "me", "default", &[]).unwrap();
+    f.store()
+        .record_whole(&cleared, "me", "default", &[])
+        .unwrap();
     reviewed_pr(
         &f,
         &snapshot(63, "dave", "Two to post"),
@@ -11868,9 +11878,13 @@ async fn status_tag_says_what_is_done_and_what_is_skipped() {
         reviews: vec![commented],
         ..snapshot(68, "dave", "Reviewed by you")
     };
-    f.store().record(&reviewed, "me", "default", &[]).unwrap();
+    f.store()
+        .record_whole(&reviewed, "me", "default", &[])
+        .unwrap();
     let archived = snapshot(66, "dave", "Archived one");
-    f.store().record(&archived, "me", "default", &[]).unwrap();
+    f.store()
+        .record_whole(&archived, "me", "default", &[])
+        .unwrap();
     f.store().set_archived(&archived.key, true, "me").unwrap();
     // A title with markup in it is escaped.
     let text = "[review_requests]\nskip_titles = [\"Bump <*\"]\n\
@@ -11878,7 +11892,7 @@ async fn status_tag_says_what_is_done_and_what_is_skipped() {
     let config = Config::parse(text, std::path::Path::new("/"), &NoCheckouts).unwrap();
     f.skips.send_replace(config.skip_rules());
     f.store()
-        .record(&snapshot(67, "dave", "Bump <deps>"), "me", "default", &[])
+        .record_whole(&snapshot(67, "dave", "Bump <deps>"), "me", "default", &[])
         .unwrap();
 
     let index = f.get("/?archived=true").await.body;
@@ -11901,7 +11915,7 @@ async fn status_tag_says_what_is_done_and_what_is_skipped() {
 async fn status_tag_says_a_pr_is_listed_but_not_queued() {
     let f = fixture(true).await;
     f.store()
-        .record(&snapshot(41, "dave", "Listed only"), "me", "default", &[])
+        .record_whole(&snapshot(41, "dave", "Listed only"), "me", "default", &[])
         .unwrap();
     let list = ManualReviews {
         other_authors: OtherAuthors::List,
@@ -11988,7 +12002,7 @@ fn record_your_prs(f: &Fixture) {
                 false,
             ),
         ] {
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
             store
                 .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
                 .unwrap();
@@ -12071,7 +12085,7 @@ async fn status_tag_says_whose_turn_feedback_on_your_prs_says_it_is() {
                 "2026-01-01T11:00:00Z",
             ),
         ] {
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
         }
     }
     let index = f.get("/").await.body;
@@ -12197,7 +12211,7 @@ async fn a_signal_the_lead_already_says_is_not_said_again() {
             approved(23, "BLOCKED", "SUCCESS", "Mine, blocked"),
             draft,
         ] {
-            store.record(&snap, "me", "default", &[]).unwrap();
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
             store
                 .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
                 .unwrap();
@@ -13084,7 +13098,7 @@ impl Fixture {
     /// [`Fixture::label_pr`], with nothing yet checked of its head.
     fn label_unchecked(&self, label: i64, snap: &PrSnapshot) {
         self.store()
-            .record_labelled(snap, None, "me", "default", &[], Some(label))
+            .record_whole_labelled(snap, None, "me", "default", &[], Some(label))
             .unwrap();
     }
 
@@ -13199,14 +13213,14 @@ async fn group_page_shows_closed_member_tags_and_not_polled_reasons() {
         (snapshot(33, "alice", "Vanished"), ClosedAs::Gone),
     ] {
         f.store()
-            .record_labelled(&snap, Some(how), "me", "default", &[], Some(label))
+            .record_whole_labelled(&snap, Some(how), "me", "default", &[], Some(label))
             .unwrap();
     }
     // Over the cap: the group's PR is labelled, not polled.
     let filler = f.new_label("Filler", None);
     for n in 1..=sanic_store::MAX_LABEL_PINNED {
         f.store()
-            .record_labelled(
+            .record_whole_labelled(
                 &snapshot_in("org/filler", n, "alice", "Filler"),
                 None,
                 "me",
@@ -13956,10 +13970,10 @@ impl Fixture {
             ..snapshot(31, "alice", "Approved")
         };
         self.store()
-            .record_labelled(&posted, None, "me", "default", &[], Some(label))
+            .record_whole_labelled(&posted, None, "me", "default", &[], Some(label))
             .unwrap();
         self.store()
-            .record_labelled(
+            .record_whole_labelled(
                 &snapshot(32, "alice", "Landed"),
                 Some(ClosedAs::Merged),
                 "me",
@@ -14218,7 +14232,7 @@ async fn a_review_group_row_with_nothing_left_offers_no_review_all_left() {
     let f = fixture(false).await;
     let label = f.new_label("Settled", None);
     f.store()
-        .record_labelled(
+        .record_whole_labelled(
             &snapshot(81, "alice", "Landed"),
             Some(sanic_core::pr::ClosedAs::Merged),
             "me",
@@ -14758,7 +14772,9 @@ async fn a_pr_no_run_has_a_diff_of_shows_its_diff_from_the_mirror() {
         base_sha: "base2".into(),
         ..snapshot(10, "carol", "WIP: try things")
     };
-    f.store().record(&moved, "me", "default", &[]).unwrap();
+    f.store()
+        .record_whole(&moved, "me", "default", &[])
+        .unwrap();
     let file = f
         .get("/pr/org/repo/10/head/head10/base/file?path=src%2Flib.rs")
         .await;
