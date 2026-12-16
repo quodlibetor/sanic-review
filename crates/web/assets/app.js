@@ -3196,6 +3196,20 @@
     // The parts whose reread a skip rule held back, each with when it was
     // last asked.
     const owed = new Map();
+    // The parts with a reread on its way, and those of them a change, or
+    // an ask again, reached meanwhile; see `htmx:afterRequest` below.
+    const inflight = new Set();
+    const behind = new WeakSet();
+    // Each reread's part, by its request: once a swap has replaced the
+    // part, htmx fires `htmx:afterRequest` on the nearest element left in
+    // the page and names that one, not the part, as the event's `elt`.
+    const partOf = new WeakMap();
+    // What each reread's swap put in the page, by its request, so the
+    // part that took a replaced one's place is found even without an id
+    // (a run log's tail, whose next has another address).
+    const putIn = new WeakMap();
+    // A part that rereads itself, and can be asked again.
+    const LIVE_PART = '[hx-trigger*="' + AGAIN_EVENT + '"]';
     // The last sync's age as an answer gave it, and when, to count on
     // from while the server doesn't answer.
     let synced = null;
@@ -3306,6 +3320,12 @@
     function refresh() {
       stale = false;
       owed.clear();
+      inflight.forEach(function (part) {
+        // One whose request never went (a listener cancelled it) and that
+        // has gone since is forgotten.
+        if (part.isConnected) behind.add(part);
+        else inflight.delete(part);
+      });
       document.body.dispatchEvent(new CustomEvent(LIVE_EVENT));
     }
     // Asks `part` alone for its reread again. It doesn't bubble, so a part
@@ -3322,6 +3342,7 @@
         return;
       }
       owed.delete(part);
+      if (inflight.has(part)) behind.add(part);
       part.dispatchEvent(new CustomEvent(AGAIN_EVENT));
     }
     function answered(answer) {
@@ -3432,17 +3453,52 @@
     document.body.addEventListener("htmx:configRequest", function (e) {
       if (live(e) && !e.detail.timeout) e.detail.timeout = REREAD_MS;
     });
+    document.body.addEventListener("htmx:beforeRequest", function (e) {
+      if (!live(e)) return;
+      inflight.add(e.detail.elt);
+      partOf.set(e.detail.xhr, e.detail.elt);
+    });
+    // htmx fires it on each element the swap put in, the event's target.
     document.body.addEventListener("htmx:afterSwap", function (e) {
-      if (live(e)) swapped.add(e.detail.xhr);
+      if (!live(e)) return;
+      swapped.add(e.detail.xhr);
+      const put = putIn.get(e.detail.xhr) || [];
+      put.push(e.target);
+      putIn.set(e.detail.xhr, put);
     });
     // A reread that failed (an error status, no answer, or none in time)
     // is owed too, so it's asked again rather than waiting for the next
     // change; one that swapped is owed nothing more.
     document.body.addEventListener("htmx:afterRequest", function (e) {
       if (!live(e)) return;
-      const part = e.detail.elt;
+      const part = partOf.get(e.detail.xhr) || e.detail.elt;
+      const put = putIn.get(e.detail.xhr) || [];
+      partOf.delete(e.detail.xhr);
+      putIn.delete(e.detail.xhr);
+      inflight.delete(part);
       if (swapped.has(e.detail.xhr)) owed.delete(part);
       else if (part.isConnected) owed.set(part, performance.now());
+      // htmx queues the request a change asks for while the part's last is
+      // on its way, but drops it if that one's swap replaced the part, and
+      // its answer may predate the change. The part that took its place
+      // is asked instead, once htmx has settled it: until then it hasn't
+      // its triggers. One still in place has its request queued. The part
+      // that took its place is what this swap put in that rereads itself,
+      // else (another swap replaced it) the one with its id.
+      if (!behind.has(part)) return;
+      behind.delete(part);
+      if (part.isConnected) return;
+      const id = part.id;
+      setTimeout(function () {
+        let fresh = put.filter(function (el) {
+          return el.isConnected && el.matches && el.matches(LIVE_PART);
+        });
+        if (fresh.length === 0 && id) {
+          const same = document.getElementById(id);
+          if (same) fresh = [same];
+        }
+        fresh.forEach(again);
+      }, OWED_SETTLE_MS);
     });
     // A hold ends as focus leaves the part, as the pointer leaves the row
     // whose actions it was on, or as a menu in it closes; the owed reread

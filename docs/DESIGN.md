@@ -2568,7 +2568,11 @@ fonttools (run through `uv`, which only this task needs) to
   whichever comes first: htmx sets no limit of its own, and queues a
   part's later requests behind one that hangs, so without one a single
   stalled reread would keep that part from ever rereading again. A
-  reread that swaps settles what the part owed. While `serve` doesn't answer, or the tab
+  reread that swaps settles what the part owed. A change that comes
+  while a part's reread is on its way asks it again once that one is
+  done, since its answer may predate the change; where the swap replaced
+  the part, which drops the request htmx had queued for it, the part
+  that took its place is asked. While `serve` doesn't answer, or the tab
   is hidden, it isn't asked at all, and waits for the next answered
   beat. A change meanwhile asks every part, the owed one included. Your
   own forms and buttons never wait on any of this.
