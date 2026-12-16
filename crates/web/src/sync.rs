@@ -15,7 +15,7 @@ use axum::{
 use maud::{Markup, html};
 use serde::Deserialize;
 use serde_json::json;
-use tracing::info;
+use tracing::{debug, info, trace};
 
 use std::time::Duration;
 
@@ -84,6 +84,11 @@ pub struct PresenceForm {
     /// [`crate::Control::presence`].
     #[serde(default)]
     seq: Option<u64>,
+    /// The change token the tab holds, for the debug log of a beat that
+    /// answers a new one. Empty, or missing from a page loaded before
+    /// `serve` asked, says nothing.
+    #[serde(default)]
+    token: Option<String>,
 }
 
 /// A tab says whether it's in view, and hears the change token and where
@@ -108,8 +113,37 @@ pub async fn presence(State(app): State<Shared>, Form(form): Form<PresenceForm>)
     app.control
         .presence(&form.tab, form.seq, form.visible == "1", idle);
     let synced = app.control.sync_status().synced().map(|ago| ago.as_secs());
+    let made = crate::live::made(&app);
+    // Enough to rebuild a missed refresh from the log afterwards, with the
+    // line's own time: which tab, which of its reports, whether it was in
+    // view, what it held against what it's told. A change goes at debug,
+    // and every report at trace, so a tab that stopped beating shows as
+    // the reports that stop. The held token is the client's to say, so
+    // it's logged quoted, its line breaks and control characters escaped,
+    // unlike the checked tab.
+    let visible = form.visible == "1";
+    let held = form.token.as_deref().filter(|held| !held.is_empty());
+    match held {
+        Some(held) if held != made.token => debug!(
+            tab = %form.tab,
+            seq = ?form.seq,
+            visible,
+            held = ?held,
+            token = %made.token,
+            data_version = ?made.data_version,
+            "a presence beat answers a new change token"
+        ),
+        _ => trace!(
+            tab = %form.tab,
+            seq = ?form.seq,
+            visible,
+            held = ?held,
+            token = %made.token,
+            "a presence beat"
+        ),
+    }
     Json(json!({
-        "token": crate::live::token(&app),
+        "token": made.token,
         "status": status(&app).into_string(),
         "synced_secs": synced,
     }))

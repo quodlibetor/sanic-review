@@ -15772,6 +15772,91 @@ async fn the_heartbeat_answers_a_token_that_moves_when_anything_shown_does() {
     assert_ne!(change(&f).await, due, "a minute passed");
 }
 
+/// A commit by a connection other than the dashboard's, as `serve`'s
+/// poller and scheduler or a CLI command make, moves the token, after the
+/// token's connection has read and so once had a snapshot of its own.
+#[tokio::test]
+async fn a_commit_from_another_connection_moves_the_token() {
+    let f = fixture(false).await;
+    let before = change(&f).await;
+    assert_eq!(change(&f).await, before);
+    let other = Store::open(&f.data.path().join("state.db")).unwrap();
+    other.record_view(&key(7)).unwrap();
+    let after = change(&f).await;
+    assert_ne!(after, before, "another connection committed");
+    assert_eq!(change(&f).await, after);
+}
+
+/// Writes what a subscriber logs into memory, for a test to read.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A beat that answers a token other than the one the tab sent is logged
+/// at debug, with the store's part of it and what the tab held quoted;
+/// one that answers the same, or from a tab that sent none, only at trace.
+#[tokio::test]
+async fn a_beat_answering_a_new_token_is_logged_at_debug() {
+    let f = fixture(false).await;
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let held = |held: Option<&str>| {
+        let mut fields = vec![("tab", "a-1"), ("visible", "1"), ("idle_ms", "0")];
+        if let Some(held) = held {
+            fields.push(("token", held));
+        }
+        form("/presence")
+            .header("x-csrf-token", f.token())
+            .body(encode(&fields))
+            .unwrap()
+    };
+    let logs = || String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let token = change(&f).await;
+    for same in [Some(token.as_str()), Some(""), None] {
+        assert_eq!(f.send(held(same)).await.status, StatusCode::OK);
+    }
+    assert!(!logs().contains("new change token"), "{}", logs());
+    // Every report is there at trace, so beats that stop show.
+    let traced = logs();
+    // The beat that read the token, and the three above.
+    assert_eq!(traced.matches("TRACE").count(), 4, "{traced}");
+    assert!(traced.contains("a presence beat tab=a-1"), "{traced}");
+
+    let reply = f.send(held(Some("0123456789abcdef"))).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    // What the tab says it holds can't start a line of its own.
+    let reply = f.send(held(Some("forged\nWARN line"))).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let logs = logs();
+    assert!(logs.contains(r#"held="forged\nWARN line""#), "{logs}");
+    assert!(!logs.contains("\nWARN line"), "{logs}");
+    assert!(
+        logs.contains("a presence beat answers a new change token"),
+        "{logs}"
+    );
+    assert!(logs.contains("tab=a-1"), "{logs}");
+    assert!(logs.contains("visible=true"), "{logs}");
+    assert!(logs.contains("held=\"0123456789abcdef\""), "{logs}");
+    assert!(logs.contains(&format!("token={token}")), "{logs}");
+    assert!(logs.contains("data_version=Some("), "{logs}");
+}
+
 /// A head diff's background fetch ending moves the token, so Files
 /// changed, waiting on it, rereads.
 #[tokio::test]

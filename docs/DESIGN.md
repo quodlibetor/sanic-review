@@ -2577,6 +2577,17 @@ fonttools (run through `uv`, which only this task needs) to
   beat. A change meanwhile asks every part, the owed one included. Your
   own forms and buttons never wait on any of this.
 
+  For a tab that falls behind to leave evidence, a beat carries the token
+  the tab holds, and `serve` logs at debug when it answers another: the
+  tab, the report's number, whether the tab was in view, the token it
+  held and the one it's told, and the store's `data_version`, on a line
+  with its own time. Every report is logged at trace, so a tab that
+  stopped beating shows as its reports stopping. Neither is in the
+  default log; `RUST_LOG=info,sanic_web::sync=debug` (or `=trace`) turns
+  them on, in `serve.log` under the TUI. The page logs to the console at
+  debug each change it rereads for, each reread held back, failed or
+  asked again, and each beat's answer let go because the tab hid.
+
   The token changes when anything a page shows may have: the store (its
   `data_version`; see Change token under Storage), a running run's output
   (the sizes of its transcript files, which are written outside the

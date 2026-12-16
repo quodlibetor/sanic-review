@@ -3252,6 +3252,8 @@
           seq: String(seq),
           visible: shown ? "1" : "0",
           idle_ms: String(idle),
+          // The token the tab holds, for the server's debug log.
+          token: token || "",
         }),
         keepalive: keepalive,
       });
@@ -3317,6 +3319,11 @@
       sayBeside(fresh.dataset.beside || "", fresh.classList.contains("failed"));
       shownStatus = html;
     }
+    // Every part's reread asked, skipped or failed is logged at debug, so a
+    // tab that fell behind leaves evidence in the console.
+    function say(what, part, extra) {
+      console.debug("sanic live refresh: " + what, part || "", extra || "");
+    }
     function refresh() {
       stale = false;
       owed.clear();
@@ -3338,9 +3345,11 @@
         return;
       }
       if (down || !visible()) {
+        say("ask again waits for an answered beat", part);
         owed.set(part, -Infinity);
         return;
       }
+      say("asking again", part);
       owed.delete(part);
       if (inflight.has(part)) behind.add(part);
       part.dispatchEvent(new CustomEvent(AGAIN_EVENT));
@@ -3354,7 +3363,10 @@
       wait = BEAT_MS;
       const was = token;
       token = typeof answer.token === "string" ? answer.token : null;
-      if (stale || token !== was) refresh();
+      if (stale || token !== was) {
+        say("change, rereading every part", null, { from: was, to: token, stale: stale });
+        refresh();
+      }
       const now = performance.now();
       owed.forEach(function (asked, part) {
         if (now - asked >= OWED_FALLBACK_MS) again(part);
@@ -3398,7 +3410,10 @@
       once(false)
         .then(
           function (answer) {
-            if (hid !== hidings) return;
+            if (hid !== hidings) {
+              say("a beat's answer came after the tab hid, let go");
+              return;
+            }
             if (answer && typeof answer === "object") answered(answer);
             else refused();
           },
@@ -3476,8 +3491,17 @@
       partOf.delete(e.detail.xhr);
       putIn.delete(e.detail.xhr);
       inflight.delete(part);
-      if (swapped.has(e.detail.xhr)) owed.delete(part);
-      else if (part.isConnected) owed.set(part, performance.now());
+      if (swapped.has(e.detail.xhr)) {
+        owed.delete(part);
+      } else if (part.isConnected) {
+        const xhr = e.detail.xhr;
+        say(
+          e.detail.successful ? "reread held back, owed" : "reread failed, owed",
+          part,
+          e.detail.successful ? "" : { status: xhr ? xhr.status : null }
+        );
+        owed.set(part, performance.now());
+      }
       // htmx queues the request a change asks for while the part's last is
       // on its way, but drops it if that one's swap replaced the part, and
       // its answer may predate the change. The part that took its place
@@ -3497,7 +3521,10 @@
           const same = document.getElementById(id);
           if (same) fresh = [same];
         }
-        fresh.forEach(again);
+        fresh.forEach(function (el) {
+          say("a change came during the reread that replaced this part", el);
+          again(el);
+        });
       }, OWED_SETTLE_MS);
     });
     // A hold ends as focus leaves the part, as the pointer leaves the row

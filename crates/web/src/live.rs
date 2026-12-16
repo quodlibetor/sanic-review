@@ -141,6 +141,18 @@ pub fn page_token() -> Option<String> {
 /// The token for everything a page may show as it stands now. It's
 /// opaque: a page only compares it with the one it holds.
 pub fn token(app: &App) -> String {
+    made(app).token
+}
+
+/// A [`token`] and the store's part of it, for the heartbeat's debug log.
+pub struct Made {
+    pub token: String,
+    /// `None` when reading it failed.
+    pub data_version: Option<i64>,
+}
+
+/// Makes a [`token`], saying the store's part of it too.
+pub fn made(app: &App) -> Made {
     let changes = &app.changes;
     if changes
         .watches
@@ -151,13 +163,17 @@ pub fn token(app: &App) -> String {
         changes.bump();
     }
     let mut hash = DefaultHasher::new();
+    let mut data_version = None;
     changes.boot.hash(&mut hash);
     changes.pulse.load(Ordering::Relaxed).hash(&mut hash);
     {
         let store = changes.store();
         // A read that fails leaves its part out; the minute still moves.
         match store.data_version() {
-            Ok(version) => version.hash(&mut hash),
+            Ok(version) => {
+                version.hash(&mut hash);
+                data_version = Some(version);
+            }
             Err(err) => debug!("reading the store's data_version failed: {err:?}"),
         }
         match store.running_run_ids() {
@@ -194,5 +210,8 @@ pub fn token(app: &App) -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() / 60);
     minute.hash(&mut hash);
-    format!("{:016x}", hash.finish())
+    Made {
+        token: format!("{:016x}", hash.finish()),
+        data_version,
+    }
 }
