@@ -133,23 +133,41 @@ pub fn refresh_now(app: &App) -> Markup {
     }
 }
 
-/// Where syncing stands, for the top bar's counts, which the index
-/// rereads. When the budget recovers is a time of day, which the page's
-/// script shows in your own zone, so it stays true on a page that isn't
-/// reread.
+/// Where syncing stands, for the top bar's `ai` popover, which the index
+/// rereads; marked `trouble` while syncing is held back, which the top bar
+/// also shows outside the popover ([`trouble`]). When the budget recovers
+/// is a time of day, which the page's script shows in your own zone, so it
+/// stays true on a page that isn't reread.
 pub fn status(app: &App) -> Markup {
+    let status = app.control.sync_status();
     html! {
-        span.sync #sync-status {
-            @match app.control.sync_status() {
-                SyncStatus::Never => "not synced yet",
-                SyncStatus::Syncing => "syncing…",
-                SyncStatus::Paused(left) => { "paused for " (span(left)) }
-                SyncStatus::BudgetLow(until) => {
-                    "budget low until " (when(&rfc3339(until)))
-                }
-                SyncStatus::Synced(ago) if ago < Duration::from_mins(1) => "synced just now",
-                SyncStatus::Synced(ago) => { "synced " (span(ago)) " ago" }
+        span.sync.trouble[status.is_trouble()] #sync-status { (words(status)) }
+    }
+}
+
+/// The top bar's own copy of a sync status that's trouble, beside its
+/// counts; empty otherwise. The page's script keeps it in step with
+/// [`status`] between rereads.
+pub fn trouble(app: &App) -> Markup {
+    let status = app.control.sync_status();
+    html! {
+        span.sync-trouble #sync-trouble {
+            @if status.is_trouble() { (words(status)) }
+        }
+    }
+}
+
+fn words(status: SyncStatus) -> Markup {
+    html! {
+        @match status {
+            SyncStatus::Never => "not synced yet",
+            SyncStatus::Syncing => "syncing…",
+            SyncStatus::Paused(left) => { "paused for " (span(left)) }
+            SyncStatus::BudgetLow(until) => {
+                "budget low until " (when(&rfc3339(until)))
             }
+            SyncStatus::Synced(ago) if ago < Duration::from_mins(1) => "synced just now",
+            SyncStatus::Synced(ago) => { "synced " (span(ago)) " ago" }
         }
     }
 }

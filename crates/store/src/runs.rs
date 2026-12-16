@@ -21,7 +21,7 @@ use sanic_core::{
 use crate::{
     NOW, Posted, Store,
     bodies::{BODY_STATE, body_state},
-    hold::claude_held,
+    hold::{claude_blocked, claude_held},
     labels::in_open_label,
     posted::matches_body,
 };
@@ -349,9 +349,14 @@ pub struct Draft {
 }
 
 /// Run counts for the status line; its pending drafts are the lists'.
+/// See [`Store::run_counts`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RunCounts {
+    /// Queued runs that start by themselves, in their turn.
     pub queued: u32,
+    /// Queued runs that wait for you: held by manual reviews or by a
+    /// `.claude` hold.
+    pub held: u32,
     pub running: u32,
 }
 
@@ -1726,20 +1731,71 @@ impl Store {
     }
 
     /// Runs queued and running. The pending drafts to go with them are
-    /// [`Store::listed_pending_drafts`].
-    pub fn run_counts(&self) -> Result<RunCounts> {
-        Ok(self.conn.query_row(
-            "SELECT
-                 (SELECT count(*) FROM runs WHERE status = 'queued'),
-                 (SELECT count(*) FROM runs WHERE status = 'running')",
-            [],
-            |row| {
-                Ok(RunCounts {
-                    queued: row.get(0)?,
-                    running: row.get(1)?,
-                })
-            },
-        )?)
+    /// [`Store::listed_pending_drafts`]. A queued run is `held` rather
+    /// than `queued` when it won't start by itself: an automatic review
+    /// that `manual` holds, by the profile and author it was queued under,
+    /// or one the `.claude` hold keeps. One whose head isn't checked for
+    /// `.claude` yet is `queued`: it starts once the check passes. One
+    /// Review all left to start after a clean check, though marked started
+    /// by hand, is held when the check found something or failed, and
+    /// manual reviews never hold it. Any other run started by hand is on
+    /// its way to the worker, never held, unless its head wasn't checked
+    /// yet: that waits for the check and is then held or started as an
+    /// automatic one is. A regeneration is never held.
+    pub fn run_counts(&self, manual: impl Fn(&str, &str) -> bool) -> Result<RunCounts> {
+        let mut counts = RunCounts {
+            running: self.conn.query_row(
+                "SELECT count(*) FROM runs WHERE status = 'running'",
+                [],
+                |row| row.get(0),
+            )?,
+            ..RunCounts::default()
+        };
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT kind = ?1, by_hand, start_after_check, {blocked},
+                    NOT EXISTS (SELECT 1 FROM claude_checks c
+                                WHERE c.repo = runs.repo AND c.number = runs.number
+                                      AND c.base_sha = runs.base_sha
+                                      AND c.head_sha = runs.head_sha),
+                    profile, {RUN_AUTHOR}
+             FROM runs WHERE status = 'queued'",
+            blocked = claude_blocked("runs.repo", "runs.number", "runs.base_sha", "runs.head_sha")
+        ))?;
+        let rows = stmt.query_map([REVIEW], |row| {
+            Ok((
+                [
+                    row.get::<_, bool>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, bool>(3)?,
+                    row.get::<_, bool>(4)?,
+                ],
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        for row in rows {
+            let ([review, by_hand, after_check, blocked, unchecked], profile, author) = row?;
+            let held = if !review {
+                false
+            } else if after_check {
+                // Review all left marks it started by hand, but it starts
+                // only after a clean check: one that found something or
+                // failed leaves it waiting for you, whatever manual
+                // reviews say.
+                blocked
+            } else if by_hand && !unchecked {
+                false
+            } else {
+                blocked || manual(&profile, &author)
+            };
+            if held {
+                counts.held += 1;
+            } else {
+                counts.queued += 1;
+            }
+        }
+        Ok(counts)
     }
 
     /// The PR's title, description, author and threads as last polled, for a
@@ -2850,11 +2906,8 @@ mod tests {
         assert_eq!(drafts[1].side.as_deref(), Some("RIGHT"));
         assert!(drafts[1].unanchored);
         assert_eq!(
-            store.run_counts().unwrap(),
-            RunCounts {
-                queued: 0,
-                running: 0,
-            }
+            store.run_counts(|_, _| false).unwrap(),
+            RunCounts::default()
         );
         assert_eq!(
             store
@@ -4135,7 +4188,7 @@ mod tests {
         store.claim_run(running.id).unwrap();
         assert_eq!(store.recover_runs().unwrap(), 1);
         assert_eq!(queued_ids(&store), [running.id]);
-        assert_eq!(store.run_counts().unwrap().queued, 1);
+        assert_eq!(store.run_counts(|_, _| false).unwrap().queued, 1);
     }
 
     #[test]
@@ -4151,7 +4204,70 @@ mod tests {
         assert_eq!(store.recover_runs().unwrap(), 1);
         assert_eq!(queued_ids(&store), [queued.id]);
         assert_eq!(status(&store, running.id), "superseded");
-        assert_eq!(store.run_counts().unwrap().queued, 1);
+        assert_eq!(store.run_counts(|_, _| false).unwrap().queued, 1);
+    }
+
+    #[test]
+    fn the_queued_count_leaves_out_runs_that_wait_for_you() {
+        let mut store = store();
+        let counts = |store: &Store, manual: bool| store.run_counts(|_, _| manual).unwrap();
+        let of = |queued, held, running| RunCounts {
+            queued,
+            held,
+            running,
+        };
+        // Checked, with nothing found: only manual reviews hold it.
+        let plain = queue_for(&mut store, 11);
+        assert_eq!(counts(&store, false), of(1, 0, 0));
+        assert_eq!(counts(&store, true), of(0, 1, 0));
+        // Started by hand, nothing holds it.
+        assert!(store.mark_by_hand(plain.id).unwrap());
+        assert_eq!(counts(&store, true), of(1, 0, 0));
+        // Unless its head isn't checked yet: it waits for the check, then
+        // goes as an automatic one does.
+        let mut unchecked = request("h8");
+        unchecked.key = other_pr(&mut store, 15);
+        let unchecked = store.queue_review(&unchecked).unwrap().unwrap();
+        assert!(store.mark_by_hand(unchecked.id).unwrap());
+        assert_eq!(counts(&store, false), of(2, 0, 0));
+        assert_eq!(counts(&store, true), of(1, 1, 0));
+        assert!(matches!(
+            store.cancel_run(unchecked.id).unwrap(),
+            Cancelled::Queued { .. }
+        ));
+        assert_eq!(counts(&store, false), of(1, 0, 0));
+
+        // A head not checked yet starts once the check passes.
+        let mut req = request("h9");
+        req.key = other_pr(&mut store, 12);
+        store.queue_review(&req).unwrap().unwrap();
+        assert_eq!(counts(&store, false), of(2, 0, 0));
+        // A check that failed holds it, manual reviews or not.
+        store
+            .record_check(&req.key, "b1", "h9", Err("no diff"))
+            .unwrap();
+        assert_eq!(counts(&store, false), of(1, 1, 0));
+
+        // Changes that reach `.claude` hold it, even left by Review all,
+        // which marks it started by hand, to start after a clean check.
+        let found = queue_for(&mut store, 13);
+        assert!(store.mark_by_hand(found.id).unwrap());
+        assert!(store.mark_start_after_check(found.id).unwrap());
+        let reach = [sanic_core::hold::Finding::Path(
+            ".claude/agents/a.md".into(),
+        )];
+        store
+            .record_check(&found.request.key, "b1", "h1", Ok(&reach))
+            .unwrap();
+        assert_eq!(counts(&store, false), of(1, 2, 0));
+        // Left to start after a clean check, manual reviews don't hold it.
+        let after = queue_for(&mut store, 14);
+        assert!(store.mark_by_hand(after.id).unwrap());
+        assert!(store.mark_start_after_check(after.id).unwrap());
+        assert_eq!(counts(&store, true), of(2, 2, 0));
+
+        assert!(store.claim_run(plain.id).unwrap());
+        assert_eq!(counts(&store, true), of(1, 2, 1));
     }
 
     #[test]

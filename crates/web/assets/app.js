@@ -1279,7 +1279,7 @@
   // paint later, so without the mark the row's hover look and the
   // popover blink out on every refresh. The marks go at the mouse's next
   // event, by when :hover has caught up.
-  const HOVERABLE = ".ib:hover, .ib > .t a:hover, " + HOVERED;
+  const HOVERABLE = ".ib:hover, .ib > .t a:hover, .aip:hover, " + HOVERED;
   let hovMarks = [];
   function markOf(el) {
     if (popover(el)) {
@@ -2173,7 +2173,9 @@
   // Each list's rows as they were before the index's lists swap, so a
   // selected PR the swap takes away passes to the nearest one left.
   let before = null;
-  // The filter box or queue button that had focus, by its id: htmx puts
+  // The filter box, queue button or top bar link that had focus, by its
+  // id (the top bar's `ai` link, or a link in its details, keeps them
+  // open): htmx puts
   // focus back before the groups unfold, and K or J needs the same button
   // under the cursor to walk a run without chasing it.
   let refocus = null;
@@ -2196,7 +2198,9 @@
     reopen = popover(active) ? active.getAttribute("aria-describedby") || active.dataset.pop : null;
     const queue = document.getElementById("queue");
     const keep =
-      active && active.id && (active.closest("#filter") || queue?.contains(active));
+      active &&
+      active.id &&
+      (active.closest("#filter") || queue?.contains(active) || active.closest("#counts"));
     refocus = keep ? active.id : null;
     // A group's More menu, open as the lists swap, opens again, however
     // it was opened.
@@ -2206,7 +2210,7 @@
     // Leave a reorder alone: the reread would swap the list out from under
     // the buttons. It stays owed, and is asked again at the next beat.
     const poll = queue && e.detail.target === queue && e.detail.elt === queue;
-    if (poll && (refocus || queue.querySelector(".a:hover"))) {
+    if (poll && ((refocus && queue.contains(active)) || queue.querySelector(".a:hover"))) {
       e.detail.shouldSwap = false;
     }
     // Likewise a group page's rows while a row's actions are in use.
@@ -3240,8 +3244,15 @@
       if (secs < 3600) return Math.floor(secs / 60) + "m ago";
       return Math.floor(secs / 3600) + "h ago";
     }
+    // The top bar's copy of a sync status that's trouble, beside its
+    // counts: `words`, or nothing to hide it.
+    function sayBeside(words) {
+      const beside = document.getElementById("sync-trouble");
+      if (beside) beside.textContent = words;
+    }
     // The top bar's status in the page's own words: `what` (the server is
     // down, or answering with errors) and the last sync's age, counted on.
+    // It's trouble, so it shows beside the counts too.
     function sayTrouble(what) {
       const status = document.getElementById("sync-status");
       if (!status) return;
@@ -3251,6 +3262,8 @@
         words += " · synced " + ago(Math.floor(secs));
       }
       status.textContent = words;
+      status.classList.add("trouble");
+      sayBeside(words);
       shownStatus = null;
     }
     function showStatus(html) {
@@ -3262,6 +3275,7 @@
       if (!fresh || fresh.id !== "sync-status") return;
       status.replaceWith(fresh);
       localTimes(fresh);
+      sayBeside(fresh.classList.contains("trouble") ? fresh.textContent : "");
       shownStatus = html;
     }
     function refresh() {

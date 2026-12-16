@@ -48,7 +48,9 @@ review at a time, with `r` in the TUI, Review now on the dashboard or
 `sanic-review review <PR url>`, and just that one runs, now. Held reviews
 stay queued in the store. While it's on, the log and the TUI's Activity pane
 say "review held" where they'd otherwise say "review queued", and the TUI's
-status bar and the dashboard's top bar say "manual reviews".
+help and the dashboard's top bar's `ai` popover say "manual reviews".
+Held reviews aren't counted as queued anywhere they're counted (see Top
+bar).
 
 A profile's `manual_reviews` overrides `runner.manual_reviews` for its
 PRs, either way, as its `model` overrides `runner.model`; profiles
@@ -135,15 +137,15 @@ restart. Review now starts one at any time. Releasing held reviews on a switch
 is unchanged: it starts only runs that exist and are held.
 
 With `runner.manual_reviews` off and
-some profiles holding theirs, the status bar and the top bar say "manual
-reviews: <profiles>", naming them in file order.
+some profiles holding theirs, the TUI's help and the top bar's popover say
+"manual reviews: <profiles>", naming them in file order.
 
 It's a setting like any other: `m` in the TUI and the dashboard's Settings
 page write it to the config file, and `serve` follows it through the
 config reload, so the file is the one place it lives. Both read the
 file through the config loader, with the checks a reload makes, and
 switch only a file that loads: while it doesn't, `serve` stays on the
-config it last loaded, which is what the status bar and the dashboard
+config it last loaded, which is what the TUI and the dashboard
 show, so they refuse and say why rather than act on a file `serve`
 isn't following. A `runner.manual_reviews` that isn't a bool is such an
 error, not "unset". `serve
@@ -2445,10 +2447,25 @@ fonttools (run through `uv`, which only this task needs) to
     list has no form, and nothing reopens them. Any other `closed` value
     is a 400. A group of your PRs is marked "mine" in both lists. The group page's crumb "Groups" links to `/labels`, and so
     does deleting a group.
-- **Top bar.** Every page's: home, where the page is, "manual reviews"
-  while they're on, or "manual reviews: <profiles>" while only some
-  profiles' own hold theirs (see Manual reviews), the queued, running and pending draft counts, and a
-  link to Settings. Pending drafts are counted, here, in
+- **Top bar.** Every page's: home, where the page is, the counts as
+  `ai: R←Q · drafts: N`, and a link to Settings. `R` is the running runs
+  and `Q` the queued ones that start by themselves, in their turn; the
+  arrow is runs moving from the queue to running. A queued run that waits
+  for you isn't counted, nor shown anywhere in the bar: an automatic
+  review manual reviews hold, by the profile and author it was queued
+  under, or one the `.claude` hold keeps because its changes reach
+  `.claude` or its check failed, including one Review all left to start
+  after a clean check, which manual reviews don't hold. One whose head
+  isn't checked yet is counted unless manual reviews hold it, since it
+  starts once the check passes. One started by hand is on its way to the
+  worker and counted, unless its head isn't checked yet: then it waits
+  for the check, and counts as an automatic one does. A regeneration
+  always counts. Hovering or focusing `ai` opens a popover, as the rows'
+  do, that stays open while the focus is in it: where syncing stands, "manual
+  reviews" while they're on, or "manual reviews: <profiles>" while only
+  some profiles' own hold theirs (see Manual reviews), linking to
+  Settings, the queued and running counts in words, and a link to the
+  queue. Clicking `ai` opens the queue. Pending drafts are counted, here, in
   the lists and in the TUI, only from each PR's current run: its latest
   review or regeneration that succeeded, the one whose drafts you're
   deciding on; the page shows it unless a newer run hasn't succeeded. A
@@ -2456,13 +2473,15 @@ fonttools (run through `uv`, which only this task needs) to
   those it carries, so counting every run's would count them again. The total, here and in the TUI's status bar, is of the
   PRs the lists show: open, within the recency window, archived only
   while archived PRs are shown, and on a filtered index only those the
-  filter leaves, as `N of M pending drafts`. The queued and running counts
-  link to the queue. Its Refresh now button (`F`) asks for a sync now and
-  says the answer as a notice (see Refresh now under GitHub ingestion);
-  ahead of the counts, where syncing stands: "syncing…", "paused for
+  filter leaves, as `drafts: N of M`. Its Refresh now button (`F`) asks
+  for a sync now and
+  says the answer as a notice (see Refresh now under GitHub ingestion).
+  Where syncing stands, in the popover: "syncing…", "paused for
   12m", "budget low until 14:00" (the reset as a time of day in your own
   zone, so it stays true on a page that isn't reread) or "synced 3m
-  ago". Each page reports whether its tab is visible and when it was
+  ago". Syncing held back (paused or budget low), or `serve` not
+  answering, also shows in the bar itself, after `ai`, so it's seen
+  without opening anything. Each page reports whether its tab is visible and when it was
   last used, which sets how often `serve` syncs (see Sync cadence), and
   the answer brings where syncing stands, so the status is current on
   every page, not only those that reread the counts. While `serve`
@@ -3908,7 +3927,7 @@ fonttools (run through `uv`, which only this task needs) to
 ## Terminal UI
 
 - `--ui logs`: structured tracing lines. As each run ends it also prints a
-  one-line summary of the queued and running runs.
+  one-line summary of the queued, held and running runs.
   Each finished review logs its PR, suggested verdict, comment and
   unanchored counts, and the first line of its summary.
 - `--ui tui`: a ratatui summary with four panes. Drafts aren't edited in
@@ -4012,6 +4031,13 @@ fonttools (run through `uv`, which only this task needs) to
   Enter or `y`, and any other key stays. A second Ctrl-C quits without
   asking. Tab and Shift-Tab switch pane, passing collapsed ones by, `j`/`k`
   or the arrows move, `g`/`G` jump to the first or last row, `?` shows help.
+  The status bar's right end reads `ai R←Q · drafts N`, counted as the
+  dashboard's top bar counts them, held reviews left out (see Top bar
+  under Dashboard), after where syncing stands while it's held back:
+  paused, or budget low, as how long until the reset, since a terminal's
+  time zone isn't known. The help spells out what the bar leaves out, on
+  a line under the keys: manual reviews while they hold anything, where
+  syncing stands, and the queued and running counts in words.
   `w`, `p`, `a` and `l` jump to Reviews you owe, Your PRs, Activity and
   the Log; each pane's title and tab highlights its letter.
   `F` asks for Refresh now and says the answer (see Refresh now under

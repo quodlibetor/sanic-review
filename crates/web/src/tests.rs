@@ -2099,14 +2099,14 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
     .into();
     assert!(at.is_sorted(), "{chips}");
     // PR 7's pending drafts are all of them.
-    assert!(index.contains(r#"<b class="cnt">3</b> of <b>3</b> pending drafts"#));
+    assert!(index.contains(r#"drafts: <b class="cnt">3</b> of <b>3</b>"#));
 
     let index = f.get("/?state=mergeable").await.body;
     assert!(index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">0 of 3</span>"#));
     assert!(index.contains(r#"Reviews you owe <span class="dim">0 of 3</span></button>"#));
     assert!(index.contains("<strong>3 PRs are hidden</strong> by these filters"));
     assert_eq!(headings(&index), ["READY · 1"]);
-    assert!(index.contains(r#"<b class="cnt">0</b> of <b>3</b> pending drafts"#));
+    assert!(index.contains(r#"drafts: <b class="cnt">0</b> of <b>3</b>"#));
     // Each author's count is of what the rest of the filter leaves.
     let alice = &index[index.find(r#"value="alice""#).unwrap()..];
     let alice = &alice[..alice.find("</label>").unwrap()];
@@ -2614,7 +2614,7 @@ async fn prs_by_skipped_authors_are_unlisted_but_their_pages_work() {
     let index = f.get("/").await.body;
     assert!(index.contains(row), "{index}");
     assert!(
-        index.contains(r#"<b class="cnt">3</b> pending drafts"#),
+        index.contains(r#"drafts: <b class="cnt">3</b> <span"#),
         "{index}"
     );
 
@@ -2622,7 +2622,7 @@ async fn prs_by_skipped_authors_are_unlisted_but_their_pages_work() {
     let index = f.get("/").await.body;
     assert!(!index.contains(row), "{index}");
     assert!(
-        index.contains(r#"<b class="cnt">0</b> pending drafts"#),
+        index.contains(r#"drafts: <b class="cnt">0</b> <span"#),
         "{index}"
     );
     let page = f.get("/pr/org/repo/7").await;
@@ -3916,7 +3916,7 @@ async fn settings_switch_manual_reviews_asking_how_many_held_ones_start() {
     let f = fixture(true).await;
     let index = f.get("/").await.body;
     assert!(
-        index.contains(r#"<a class="held" href="/settings">manual reviews</a>"#),
+        index.contains(r#"<a class="held" id="ai-manual" href="/settings">manual reviews</a>"#),
         "{index}"
     );
     // Nothing held yet: turning them off is one post.
@@ -4181,7 +4181,9 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
     // only its PR's run reads as held.
     let index = f.get("/").await.body;
     assert!(
-        index.contains(r#"<a class="held" href="/settings">manual reviews: ring</a>"#),
+        index.contains(
+            r#"<a class="held" id="ai-manual" href="/settings">manual reviews: ring</a>"#
+        ),
         "{index}"
     );
     assert!(
@@ -4216,7 +4218,7 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
     );
     let index = f.get("/").await.body;
     assert!(
-        index.contains(r#"<a class="held" href="/settings">manual reviews</a>"#),
+        index.contains(r#"<a class="held" id="ai-manual" href="/settings">manual reviews</a>"#),
         "{index}"
     );
 }
@@ -7251,6 +7253,100 @@ async fn the_top_bar_links_the_queue() {
     let f = fixture(false).await;
     let index = f.get("/").await;
     assert!(index.body.contains("href=\"/queue\""), "{}", index.body);
+}
+
+/// The top bar's `ai: R←Q` counts only queued runs that start by
+/// themselves: one whose head isn't checked for `.claude` yet does, one
+/// manual reviews or a failed check hold doesn't. Its details are in the
+/// popover, which `ai` opens and which links the queue.
+#[tokio::test]
+async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
+    let counts = |page: &str| {
+        let at = page.find(r#"<span class="counts" id="counts">"#).unwrap();
+        page[at..at + page[at..].find("</header>").unwrap()].to_owned()
+    };
+    let f = fixture(false).await;
+    let (_, queued) = f.with_queue();
+    let bar = counts(&f.get("/").await.body);
+    // PR 10's head isn't checked yet: it starts once the check passes.
+    assert!(
+        bar.contains(
+            r#"<a class="ai" id="ai-link" href="/queue" aria-describedby="ai-pop">ai: <b>1</b>←<b>1</b></a>"#
+        ),
+        "{bar}"
+    );
+    assert!(
+        bar.contains(r#"<span class="pop" role="tooltip" id="ai-pop">"#),
+        "{bar}"
+    );
+    assert!(
+        bar.contains(r#"<span class="line"><b>1</b> queued · <b>1</b> running</span>"#),
+        "{bar}"
+    );
+    assert!(
+        bar.contains(
+            r#"<span class="line"><span class="sync" id="sync-status">synced 3m ago</span></span>"#
+        ),
+        "{bar}"
+    );
+    assert!(
+        bar.contains(r#"<a id="ai-queue" href="/queue">the queue</a>"#),
+        "{bar}"
+    );
+    assert!(!bar.contains("manual reviews"), "{bar}");
+    // Nothing is held back, so nothing shows beside the counts.
+    assert!(
+        bar.contains(r#"<span class="sync-trouble" id="sync-trouble"></span>"#),
+        "{bar}"
+    );
+
+    // A failed check holds it.
+    f.store()
+        .record_check(&key(10), "base", "head10", Err("no diff"))
+        .unwrap();
+    let bar = counts(&f.get("/").await.body);
+    assert!(bar.contains("ai: <b>1</b>←<b>0</b>"), "{bar}");
+    assert!(bar.contains("<b>0</b> queued · <b>1</b> running"), "{bar}");
+    assert!(f.queued_ids().contains(&queued), "still queued, only held");
+
+    // Manual reviews hold the rest; the popover names them.
+    let f = fixture(true).await;
+    f.with_queue();
+    let bar = counts(&f.get("/").await.body);
+    assert!(bar.contains("ai: <b>1</b>←<b>0</b>"), "{bar}");
+    assert!(
+        bar.contains(
+            r#"<span class="line"><a class="held" id="ai-manual" href="/settings">manual reviews</a></span>"#
+        ),
+        "{bar}"
+    );
+}
+
+/// Syncing held back shows beside the counts as well as in the popover.
+#[tokio::test]
+async fn a_sync_held_back_shows_in_the_top_bar_itself() {
+    let f = fixture(false).await;
+    *f.serve.sync_status.lock().unwrap() = Some(crate::SyncStatus::Paused(Duration::from_mins(12)));
+    let page = f.get("/").await.body;
+    assert!(
+        page.contains(r#"<span class="sync trouble" id="sync-status">paused for 12m</span>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<span class="sync-trouble" id="sync-trouble">paused for 12m</span>"#),
+        "{page}"
+    );
+    // The heartbeat's status carries the mark the page's script copies.
+    assert_eq!(
+        beat(&f).await["status"],
+        r#"<span class="sync trouble" id="sync-status">paused for 12m</span>"#
+    );
+    let script = f.get("/assets/app.js").await.body;
+    assert!(
+        script.contains(
+            r#"sayBeside(fresh.classList.contains("trouble") ? fresh.textContent : "");"#
+        )
+    );
 }
 
 #[tokio::test]
@@ -14619,7 +14715,7 @@ async fn the_refresh_keeps_a_hovered_row_and_popover_steady() {
     let f = fixture(false).await;
     let script = f.get("/assets/app.js").await.body;
     for needle in [
-        r#"const HOVERABLE = ".ib:hover, .ib > .t a:hover, " + HOVERED;"#,
+        r#"const HOVERABLE = ".ib:hover, .ib > .t a:hover, .aip:hover, " + HOVERED;"#,
         "    noteHovered();\n    const active = document.activeElement;",
         "document.querySelectorAll(HOVERED).forEach(place);\n    applyHovered();",
         r#"["mousemove", "mouseover", "mouseout"].forEach(function (type) {"#,
@@ -14636,6 +14732,7 @@ async fn the_refresh_keeps_a_hovered_row_and_popover_steady() {
         ".pp.hov > .pop,",
         ".lbi.hov > .pop,",
         ".lbb.hov .pop,",
+        ".aip.hov > .pop,",
         ".ib > .t a.hov {",
         ".lgroup:is(:hover, :has(.hov)) {",
     ] {

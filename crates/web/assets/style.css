@@ -342,6 +342,66 @@ header.top a:hover {
   font-weight: 600;
 }
 
+/* `ai: R←Q` links to the queue and opens its details on hover and on
+   focus. They stay open while the focus is in them, so their links can be
+   reached; they open leftward, as `ai` sits at the bar's right end, and
+   take the bar's dark colours, which their text is in. */
+.aip {
+  position: relative;
+}
+
+.aip:hover > .pop,
+.aip.hov > .pop,
+.aip:focus-within > .pop {
+  display: block;
+}
+
+.aip > .pop {
+  left: auto;
+  right: 0;
+  min-width: 14rem;
+  background: var(--top-bg);
+  border-color: var(--line);
+}
+
+/* Spans the gap above the details, so the pointer keeps them open on its
+   way from `ai` to their links. */
+.aip > .pop::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 6px;
+}
+
+.aip > .pop .line {
+  display: block;
+}
+
+.topbar .ai {
+  color: inherit;
+  text-decoration: none;
+}
+
+.topbar .ai:hover {
+  text-decoration: underline;
+}
+
+/* A sync held back shows beside the counts, not only in their details. */
+.sync-trouble {
+  color: var(--held);
+}
+
+.sync-trouble:empty {
+  display: none;
+}
+
+.sync-trouble::before {
+  content: " · ";
+  color: var(--dim);
+}
+
 /* The top bar's Review any PR form. */
 .topbar #review-any {
   flex: 1 1 26rem;
@@ -4764,15 +4824,6 @@ table.diff ::selection,
 }
 
 /* The queue: what's running, then what's next in order. */
-.qlink {
-  color: inherit;
-  text-decoration: none;
-}
-
-.qlink:hover {
-  text-decoration: underline;
-}
-
 main:has(> #queue) {
   max-width: 80rem;
 }

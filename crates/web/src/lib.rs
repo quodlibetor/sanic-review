@@ -181,6 +181,33 @@ pub enum SyncStatus {
     Synced(Duration),
 }
 
+impl SyncStatus {
+    /// Whether syncing is held back, which the top bar and the TUI's
+    /// status line show beside their counts, not only in their details: a
+    /// rate limit's pause, or a low budget.
+    #[must_use]
+    pub fn is_trouble(self) -> bool {
+        matches!(self, Self::Paused(_) | Self::BudgetLow(_))
+    }
+
+    /// What it says in a terminal, where a low budget's reset is how long
+    /// from `now` it is, so no time zone comes into it.
+    #[must_use]
+    pub fn words(self, now: SystemTime) -> String {
+        match self {
+            Self::Never => "not synced yet".into(),
+            Self::Syncing => "syncing…".into(),
+            Self::Paused(left) => format!("paused for {}", span(left)),
+            Self::BudgetLow(until) => format!(
+                "budget low for {}",
+                span(until.duration_since(now).unwrap_or_default())
+            ),
+            Self::Synced(ago) if ago < Duration::from_mins(1) => "synced just now".into(),
+            Self::Synced(ago) => format!("synced {} ago", span(ago)),
+        }
+    }
+}
+
 /// `d` in its largest unit, e.g. `40s`, `12m` or `2h`.
 pub(crate) fn span(d: Duration) -> String {
     let secs = d.as_secs().max(1);

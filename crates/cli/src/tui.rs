@@ -694,6 +694,10 @@ pub struct Overview {
     /// Newest first.
     pub activity: Vec<Activity>,
     pub counts: RunCounts,
+    /// Where syncing stands, in words, and whether it's held back, which
+    /// the status line shows; the rest is for the help.
+    pub sync: String,
+    pub sync_trouble: bool,
     /// The poller's refresh batch under way, if any.
     pub refreshing: Option<Progress>,
     /// A page or a run waits on a PR's comments from GitHub.
@@ -749,8 +753,13 @@ impl Overview {
         let profiles = skips.profile_names().to_vec();
         // Not held through the queries below: it blocks a config reload.
         drop(skips);
+        let manual_reviews = shared.manual_reviews.borrow().clone();
+        let sync = shared.syncs.status();
         Ok(Self {
-            manual_reviews: shared.manual_reviews.borrow().clone(),
+            counts: store.run_counts(|profile, author| manual_reviews.holds(profile, author))?,
+            sync: sync.words(shared.clock.now()),
+            sync_trouble: sync.is_trouble(),
+            manual_reviews,
             keys: shared.keys.borrow().unwrap_or(shared.guessed_keys),
             owed,
             skipped,
@@ -761,7 +770,6 @@ impl Overview {
                 since.as_deref(),
             )?,
             activity: store.recent_activity(ACTIVITY_ROWS)?,
-            counts: store.run_counts()?,
             refreshing: *shared.progress.borrow(),
             fetching_comments: !shared.detailing.borrow().is_empty(),
             running: store.running_reviews()?,
@@ -1515,7 +1523,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
 
     render_status(frame, status, overview, notice.as_deref());
     match overlay {
-        Some(Overlay::Help) => render_help(frame),
+        Some(Overlay::Help) => render_help(frame, overview),
         Some(Overlay::Ignore(editor)) => editor.render(frame, &loaded.owed, &overview.profiles),
         Some(Overlay::Config(editor)) => editor.render(frame),
         Some(Overlay::Queue(view)) => view.render(frame),
@@ -1819,16 +1827,24 @@ fn render_status(frame: &mut Frame<'_>, area: Rect, overview: &Overview, notice:
         .map(|pr| pr.pending_drafts)
         .chain(overview.mine.iter().map(|pr| pr.pending_drafts))
         .sum();
-    let mut right = format!(
-        "{} queued · {} running · {pending} pending drafts ",
-        counts.queued, counts.running
-    );
-    if let Some(badge) = overview.manual_reviews.badge() {
-        right.insert_str(0, &format!("{badge} · "));
+    // Runs move from the queue to running; held ones aren't counted. The
+    // help spells them out, beside manual reviews and the sync status.
+    let mut right = Vec::new();
+    if overview.sync_trouble {
+        right.push(Span::styled(
+            overview.sync.clone(),
+            Style::new().fg(Color::Yellow),
+        ));
+        right.push(Span::raw(" · "));
     }
+    right.push(Span::raw(format!(
+        "ai {}←{} · drafts {pending} ",
+        counts.running, counts.queued
+    )));
+    let right = Line::from(right);
     let [left_area, right_area] = Layout::horizontal([
         Constraint::Fill(1),
-        Constraint::Length(u16::try_from(right.chars().count()).unwrap_or(u16::MAX)),
+        Constraint::Length(u16::try_from(right.width()).unwrap_or(u16::MAX)),
     ])
     .areas(area);
     // The key hint makes room while the poller works through a batch or
@@ -1873,7 +1889,9 @@ const HELP: &[(&str, &str)] = &[
     ("?, Esc", "close this help"),
 ];
 
-fn render_help(frame: &mut Frame<'_>) {
+/// The keys, then what the status line leaves out: manual reviews, where
+/// syncing stands, and the runs in words.
+fn render_help(frame: &mut Frame<'_>, overview: &Overview) {
     let mut lines: Vec<Line<'_>> = HELP
         .iter()
         .map(|(keys, what)| {
@@ -1883,9 +1901,28 @@ fn render_help(frame: &mut Frame<'_>) {
             ])
         })
         .collect();
-    lines.push(Line::raw(""));
+    lines.push(Line::raw(format!(" {}", status_details(overview))));
     lines.push(Line::raw(" Drafts are edited and submitted in the dashboard.").dim());
-    render_popup(frame, " Keys ", lines);
+    // Wide enough for the details, however many profiles hold theirs.
+    let widest = lines.iter().map(Line::width).max().unwrap_or(0) + 2;
+    let width = u16::try_from(widest).unwrap_or(u16::MAX).max(62);
+    render_popup_wide(frame, " Keys ", lines, width);
+}
+
+/// The status line's counts spelled out, after manual reviews while they
+/// hold anything and where syncing stands.
+fn status_details(overview: &Overview) -> String {
+    let counts = &overview.counts;
+    let mut details = Vec::new();
+    if let Some(badge) = overview.manual_reviews.badge() {
+        details.push(badge);
+    }
+    details.push(overview.sync.clone());
+    details.push(format!(
+        "{} queued · {} running",
+        counts.queued, counts.running
+    ));
+    details.join(" · ")
 }
 
 /// What `r` offers for a PR you owe, as the dashboard's Review now
@@ -2081,10 +2118,15 @@ fn render_confirm_automatic(frame: &mut Frame<'_>, held: u32) {
 }
 
 fn render_popup(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>) {
+    render_popup_wide(frame, title, lines, 62);
+}
+
+/// [`render_popup`] `width` columns wide, borders included.
+fn render_popup_wide(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>, width: u16) {
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
     let area = frame
         .area()
-        .centered(Constraint::Length(62), Constraint::Length(height));
+        .centered(Constraint::Length(width), Constraint::Length(height));
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines).block(Block::bordered().title(title)),
@@ -2248,10 +2290,14 @@ mod tests {
                     kind: ActivityKind::Trigger("review_requested".into()),
                 },
             ],
+            // The held one is in neither the status line nor the help.
             counts: RunCounts {
                 queued: 1,
+                held: 2,
                 running: 0,
             },
+            sync: "synced 3m ago".into(),
+            sync_trouble: false,
             waiting: HashMap::from([(pr("org/web", 78), Duration::from_secs(100))]),
             profiles: vec!["default".into(), "ring".into()],
             keys: Keys::Emacs,
@@ -2760,12 +2806,45 @@ mod tests {
                 .collect()
         };
         let row = status(&mut app);
-        assert!(row.ends_with(" 3 pending drafts "), "{row}");
+        assert!(row.ends_with(" · drafts 3 "), "{row}");
         // The archived one's are counted once X shows it.
         press(&mut app, KeyCode::Char('X'));
         app.notice = None;
         let row = status(&mut app);
-        assert!(row.ends_with(" 7 pending drafts "), "{row}");
+        assert!(row.ends_with(" · drafts 7 "), "{row}");
+    }
+
+    #[test]
+    fn the_status_line_counts_runs_as_ai_and_keeps_a_sync_held_back() {
+        let mut app = App::new();
+        app.set_overview(Overview {
+            counts: RunCounts {
+                queued: 2,
+                held: 5,
+                running: 1,
+            },
+            sync: "paused for 12m".into(),
+            sync_trouble: true,
+            ..Overview::default()
+        });
+        let row = |app: &mut App| -> String {
+            let terminal = draw(app, 80, 24);
+            (0..80)
+                .map(|x| terminal.backend().buffer()[(x, 23)].symbol().to_owned())
+                .collect()
+        };
+        let line = row(&mut app);
+        assert!(
+            line.ends_with(" paused for 12m · ai 1←2 · drafts 0 "),
+            "{line}"
+        );
+        press(&mut app, KeyCode::Char('?'));
+        let help = draw(&mut app, 80, 24).backend().to_string();
+        assert!(
+            help.contains(" paused for 12m · 2 queued · 1 running "),
+            "{help}"
+        );
+        assert!(!help.contains('5'), "held runs aren't counted: {help}");
     }
 
     #[test]
@@ -2777,6 +2856,7 @@ mod tests {
                 overrides: vec![("ring".into(), true), ("docs".into(), false)],
                 ..ManualReviews::default()
             },
+            sync: "synced 3m ago".into(),
             ..Overview::default()
         };
         for (number, profile, title) in [(90, "ring", "Alpha"), (91, "default", "Beta")] {
@@ -2807,14 +2887,18 @@ mod tests {
                 .unwrap_or_default()
                 .to_owned()
         };
-        assert!(
-            line("pending drafts").contains("manual reviews: ring · "),
-            "{screen}"
-        );
+        // The status line leaves the badge to the help.
+        assert!(!line("drafts").contains("manual reviews"), "{screen}");
         assert!(line("Alpha").contains("held"), "{screen}");
         assert!(line("Beta").contains("queued"), "{screen}");
         assert!(line("review held").contains("pull/90"), "{screen}");
         assert!(line("review queued").contains("pull/91"), "{screen}");
+        press(&mut app, KeyCode::Char('?'));
+        let help = draw(&mut app, 100, 24).backend().to_string();
+        assert!(
+            help.contains(" manual reviews: ring · synced 3m ago · 0 queued · 0 running"),
+            "{help}"
+        );
     }
 
     #[test]

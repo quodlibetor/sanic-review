@@ -346,7 +346,7 @@ async fn a_request_debounced_across_a_restart_is_still_reviewed() {
     w.set_quiet_secs(3600);
     w.serve_until("review requested at").await;
     let store = Store::open(&w.data.join("state.db")).unwrap();
-    assert_eq!(store.run_counts().unwrap().queued, 0);
+    assert_eq!(queued(&store), 0);
 
     // After a restart the request is standing, not new, and still reviewed.
     w.set_quiet_secs(0);
@@ -385,7 +385,7 @@ async fn manual_reviews_hold_runs_until_turned_off() {
     let text = std::fs::read_to_string(&w.config).unwrap();
     assert!(text.contains("manual_reviews = true"), "{text}");
     let store = Store::open(&w.data.join("state.db")).unwrap();
-    assert_eq!(store.run_counts().unwrap().queued, 1);
+    assert_eq!(queued(&store), 1);
 
     // Without the flag it's still on, from the config.
     w.serve_until("review held").await;
@@ -494,7 +494,7 @@ async fn ctrl_c_cancels_a_running_review_and_requeues_it() {
     );
     assert!(!signal("-0", agent.trim()), "the agent outlived serve");
     let store = Store::open(&w.data.join("state.db")).unwrap();
-    assert_eq!(store.run_counts().unwrap().queued, 1);
+    assert_eq!(queued(&store), 1);
     assert!(!w.data.join("worktrees/1").exists());
 }
 
@@ -589,4 +589,10 @@ async fn a_relative_data_dir_still_reviews() {
         3
     );
     assert!(!w.data.join("worktrees/1").exists());
+}
+
+/// Every run queued, held or not.
+fn queued(store: &Store) -> u32 {
+    let counts = store.run_counts(|_, _| false).unwrap();
+    counts.queued + counts.held
 }

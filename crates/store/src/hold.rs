@@ -27,6 +27,21 @@ pub(crate) fn claude_held(repo: &str, number: &str, base: &str, head: &str) -> S
     )
 }
 
+/// SQL that's true when the `.claude` hold keeps an automatic review of
+/// the PR in `repo` and `number`, at `head` on `base`, SQL for their
+/// columns, from starting by itself: the PR's changes reach `.claude`, or
+/// that check failed. Unlike [`claude_held`], a check not made yet isn't
+/// enough: the review starts once it passes.
+pub(crate) fn claude_blocked(repo: &str, number: &str, base: &str, head: &str) -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM claude_holds h WHERE h.repo = {repo} AND h.number = {number})
+          OR EXISTS (SELECT 1 FROM claude_checks c
+                     WHERE c.repo = {repo} AND c.number = {number}
+                           AND c.base_sha = {base} AND c.head_sha = {head}
+                           AND c.state = '{FAILED}'))"
+    )
+}
+
 /// Marks `snap`'s head on its base checked when it's `me`'s own PR, which
 /// the hold leaves alone: it's only for reviews of other people's.
 pub(crate) fn skip_own(tx: &Transaction<'_>, snap: &PrSnapshot, me: &str) -> Result<()> {
