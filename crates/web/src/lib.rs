@@ -167,13 +167,20 @@ impl SyncAsk {
 }
 
 /// Where syncing stands, for the top bar's Refresh now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncStatus {
     /// None has finished since `serve` started.
     Never,
     Syncing,
     /// A rate limit pauses polling for this long.
     Paused(Duration),
+    /// The last sync failed, for `why`, the error's gist; it stands until
+    /// one finishes, through the syncs that retry it. `synced` is how long
+    /// ago the last good one finished, if one has.
+    Failed {
+        why: String,
+        synced: Option<Duration>,
+    },
     /// Syncs because something is in front wait for the rate limit to
     /// reset then.
     BudgetLow(SystemTime),
@@ -182,29 +189,62 @@ pub enum SyncStatus {
 }
 
 impl SyncStatus {
-    /// Whether syncing is held back, which the top bar and the TUI's
-    /// status line show beside their counts, not only in their details: a
-    /// rate limit's pause, or a low budget.
+    /// What the top bar and the TUI's status line say of it beside their
+    /// counts, not only in their details, while syncing is held back or
+    /// failing: a rate limit's pause, a low budget, or a failed sync.
     #[must_use]
-    pub fn is_trouble(self) -> bool {
-        matches!(self, Self::Paused(_) | Self::BudgetLow(_))
+    pub fn beside(&self) -> Option<String> {
+        match self {
+            Self::Paused(left) => Some(format!("paused for {}", span(*left))),
+            Self::BudgetLow(_) => Some("budget low".into()),
+            Self::Failed { .. } => Some("sync failed".into()),
+            Self::Never | Self::Syncing | Self::Synced(_) => None,
+        }
+    }
+
+    /// Whether it's a failed sync, which is worse than syncing held back.
+    #[must_use]
+    pub fn is_failure(&self) -> bool {
+        matches!(self, Self::Failed { .. })
+    }
+
+    /// How long ago the last good sync finished, if one has and it's known.
+    #[must_use]
+    pub fn synced(&self) -> Option<Duration> {
+        match self {
+            Self::Synced(ago) => Some(*ago),
+            Self::Failed { synced, .. } => *synced,
+            _ => None,
+        }
     }
 
     /// What it says in a terminal, where a low budget's reset is how long
     /// from `now` it is, so no time zone comes into it.
     #[must_use]
-    pub fn words(self, now: SystemTime) -> String {
+    pub fn words(&self, now: SystemTime) -> String {
         match self {
             Self::Never => "not synced yet".into(),
             Self::Syncing => "syncing…".into(),
-            Self::Paused(left) => format!("paused for {}", span(left)),
+            Self::Paused(left) => format!("paused for {}", span(*left)),
+            Self::Failed { why, synced } => match synced {
+                Some(ago) => format!("sync failed: {why} · {}", synced_words(*ago)),
+                None => format!("sync failed: {why}"),
+            },
             Self::BudgetLow(until) => format!(
                 "budget low for {}",
                 span(until.duration_since(now).unwrap_or_default())
             ),
-            Self::Synced(ago) if ago < Duration::from_mins(1) => "synced just now".into(),
-            Self::Synced(ago) => format!("synced {} ago", span(ago)),
+            Self::Synced(ago) => synced_words(*ago),
         }
+    }
+}
+
+/// "synced 3m ago", or "synced just now" within the minute.
+pub(crate) fn synced_words(ago: Duration) -> String {
+    if ago < Duration::from_mins(1) {
+        "synced just now".into()
+    } else {
+        format!("synced {} ago", span(ago))
     }
 }
 

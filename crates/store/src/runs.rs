@@ -414,10 +414,24 @@ impl Store {
     /// [`Store::queue_review_by_hand`]. `false` if it's no longer queued.
     pub fn mark_by_hand(&self, id: i64) -> Result<bool> {
         let changed = self.conn.execute(
-            "UPDATE runs SET by_hand = 1, hand_started = 1 WHERE id = ?1 AND status = 'queued'",
+            "UPDATE runs SET by_hand = 1, by_hand_live = 1, hand_started = 1
+             WHERE id = ?1 AND status = 'queued'",
             [id],
         )?;
         Ok(changed > 0)
+    }
+
+    /// Sends queued run `id`, though started by hand, back through the
+    /// holds, as [`Store::recover_runs`] does: `serve` didn't send it to the
+    /// worker, since its head was still being checked, so once the check is
+    /// done it waits as an automatic one does until it's started again. See
+    /// [`Store::run_counts`].
+    pub fn through_holds(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET by_hand_live = 0 WHERE id = ?1 AND status = 'queued'",
+            [id],
+        )?;
+        Ok(())
     }
 
     /// Has queued run `id` start once its head's `.claude` check finds
@@ -495,6 +509,7 @@ impl Store {
                          session_id = NULL, transcript_path = NULL, resumed_from = NULL,
                          worktree_run = NULL, no_update = NULL, queue_pos = ?6,
                          queued_at = {NOW}, started_at = NULL, finished_at = NULL, by_hand = ?7,
+                         by_hand_live = ?7,
                          hand_started = max(hand_started, ?7), start_after_check = 0,
                          effort = ?8
                      WHERE id = ?1"
@@ -516,8 +531,9 @@ impl Store {
                 &format!(
                     "INSERT INTO runs (repo, number, kind, trigger, idem_key, profile, head_sha,
                                        base_sha, from_sha, status, queue_pos, queued_at, by_hand,
-                                       hand_started, effort)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'queued', ?10, {NOW}, ?11, ?11, ?12)"
+                                       by_hand_live, hand_started, effort)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'queued', ?10, {NOW}, ?11, ?11,
+                             ?11, ?12)"
                 ),
                 params![
                     repo,
@@ -1336,6 +1352,12 @@ impl Store {
             "UPDATE runs SET status = 'queued', started_at = NULL WHERE status = 'running'",
             [],
         )?;
+        // Each goes back through the holds, by hand or not; see
+        // [`Store::run_counts`].
+        tx.execute(
+            "UPDATE runs SET by_hand_live = 0 WHERE status = 'queued' AND by_hand_live",
+            [],
+        )?;
         // A queued run with no place goes to the back, oldest first. Ordered
         // here, since a subquery would read places this same statement wrote.
         let placeless: Vec<i64> = {
@@ -1740,8 +1762,9 @@ impl Store {
     /// by hand, is held when the check found something or failed, and
     /// manual reviews never hold it. Any other run started by hand is on
     /// its way to the worker, never held, unless its head wasn't checked
-    /// yet: that waits for the check and is then held or started as an
-    /// automatic one is. A regeneration is never held.
+    /// yet, or an earlier `serve` started it ([`Store::recover_runs`]):
+    /// those go back through the holds, as an automatic one does. A
+    /// regeneration is never held.
     pub fn run_counts(&self, manual: impl Fn(&str, &str) -> bool) -> Result<RunCounts> {
         let mut counts = RunCounts {
             running: self.conn.query_row(
@@ -1752,7 +1775,7 @@ impl Store {
             ..RunCounts::default()
         };
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT kind = ?1, by_hand, start_after_check, {blocked},
+            "SELECT kind = ?1, by_hand_live, start_after_check, {blocked},
                     NOT EXISTS (SELECT 1 FROM claude_checks c
                                 WHERE c.repo = runs.repo AND c.number = runs.number
                                       AND c.base_sha = runs.base_sha
@@ -1775,7 +1798,7 @@ impl Store {
             ))
         })?;
         for row in rows {
-            let ([review, by_hand, after_check, blocked, unchecked], profile, author) = row?;
+            let ([review, live_by_hand, after_check, blocked, unchecked], profile, author) = row?;
             let held = if !review {
                 false
             } else if after_check {
@@ -1784,7 +1807,7 @@ impl Store {
                 // failed leaves it waiting for you, whatever manual
                 // reviews say.
                 blocked
-            } else if by_hand && !unchecked {
+            } else if live_by_hand && !unchecked {
                 false
             } else {
                 blocked || manual(&profile, &author)
@@ -4236,6 +4259,24 @@ mod tests {
             Cancelled::Queued { .. }
         ));
         assert_eq!(counts(&store, false), of(1, 0, 0));
+        // One `serve` didn't start for its pending check stays held once the
+        // check passes, until it's started again.
+        let mut later = request("h7");
+        later.key = other_pr(&mut store, 16);
+        let later = store.queue_review(&later).unwrap().unwrap();
+        assert!(store.mark_by_hand(later.id).unwrap());
+        store.through_holds(later.id).unwrap();
+        store
+            .record_check(&later.request.key, "b1", "h7", Ok(&[]))
+            .unwrap();
+        assert_eq!(counts(&store, true), of(1, 1, 0));
+        assert!(store.mark_by_hand(later.id).unwrap());
+        assert_eq!(counts(&store, true), of(2, 0, 0));
+        assert!(matches!(
+            store.cancel_run(later.id).unwrap(),
+            Cancelled::Queued { .. }
+        ));
+        assert_eq!(counts(&store, false), of(1, 0, 0));
 
         // A head not checked yet starts once the check passes.
         let mut req = request("h9");
@@ -4268,6 +4309,32 @@ mod tests {
 
         assert!(store.claim_run(plain.id).unwrap());
         assert_eq!(counts(&store, true), of(1, 2, 1));
+    }
+
+    /// A run started by hand that an earlier `serve` left goes back
+    /// through the holds when the next starts, so manual reviews hold it
+    /// until it's started again.
+    #[test]
+    fn a_run_started_by_hand_before_a_restart_counts_as_held_again() {
+        let mut store = store();
+        let counts = |store: &Store| store.run_counts(|_, _| true).unwrap();
+        let queued = queue_for(&mut store, 11);
+        let running = queue_for(&mut store, 12);
+        assert!(store.mark_by_hand(queued.id).unwrap());
+        assert!(store.mark_by_hand(running.id).unwrap());
+        assert!(store.claim_run(running.id).unwrap());
+        assert_eq!((counts(&store).queued, counts(&store).held), (1, 0));
+
+        store.recover_runs().unwrap();
+        let after = counts(&store);
+        assert_eq!((after.queued, after.held, after.running), (0, 2, 0));
+        // Still marked, so a stale sweep leaves it alone.
+        assert!(store.run_by_hand(queued.id).unwrap());
+
+        // Started again, it's on its way.
+        assert!(store.mark_by_hand(queued.id).unwrap());
+        let started = counts(&store);
+        assert_eq!((started.queued, started.held), (1, 1));
     }
 
     #[test]

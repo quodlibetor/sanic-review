@@ -694,10 +694,11 @@ pub struct Overview {
     /// Newest first.
     pub activity: Vec<Activity>,
     pub counts: RunCounts,
-    /// Where syncing stands, in words, and whether it's held back, which
-    /// the status line shows; the rest is for the help.
+    /// Where syncing stands, in words, for the help.
     pub sync: String,
-    pub sync_trouble: bool,
+    /// What the status line says of it while syncing is held back or
+    /// failing ([`SyncStatus::beside`]), and whether it failed.
+    pub sync_beside: Option<(String, bool)>,
     /// The poller's refresh batch under way, if any.
     pub refreshing: Option<Progress>,
     /// A page or a run waits on a PR's comments from GitHub.
@@ -758,7 +759,7 @@ impl Overview {
         Ok(Self {
             counts: store.run_counts(|profile, author| manual_reviews.holds(profile, author))?,
             sync: sync.words(shared.clock.now()),
-            sync_trouble: sync.is_trouble(),
+            sync_beside: sync.beside().map(|words| (words, sync.is_failure())),
             manual_reviews,
             keys: shared.keys.borrow().unwrap_or(shared.guessed_keys),
             owed,
@@ -1830,11 +1831,9 @@ fn render_status(frame: &mut Frame<'_>, area: Rect, overview: &Overview, notice:
     // Runs move from the queue to running; held ones aren't counted. The
     // help spells them out, beside manual reviews and the sync status.
     let mut right = Vec::new();
-    if overview.sync_trouble {
-        right.push(Span::styled(
-            overview.sync.clone(),
-            Style::new().fg(Color::Yellow),
-        ));
+    if let Some((words, failed)) = &overview.sync_beside {
+        let color = if *failed { Color::Red } else { Color::Yellow };
+        right.push(Span::styled(words.clone(), Style::new().fg(color)));
         right.push(Span::raw(" · "));
     }
     right.push(Span::raw(format!(
@@ -1902,6 +1901,11 @@ fn render_help(frame: &mut Frame<'_>, overview: &Overview) {
         })
         .collect();
     lines.push(Line::raw(format!(" {}", status_details(overview))));
+    // A failed sync's gist can be long: on a line of its own, a narrow
+    // terminal cuts it rather than the counts.
+    if failed_sync(overview) {
+        lines.push(Line::raw(format!(" {}", overview.sync)));
+    }
     lines.push(Line::raw(" Drafts are edited and submitted in the dashboard.").dim());
     // Wide enough for the details, however many profiles hold theirs.
     let widest = lines.iter().map(Line::width).max().unwrap_or(0) + 2;
@@ -1910,19 +1914,29 @@ fn render_help(frame: &mut Frame<'_>, overview: &Overview) {
 }
 
 /// The status line's counts spelled out, after manual reviews while they
-/// hold anything and where syncing stands.
+/// hold anything and where syncing stands, unless the last sync failed.
 fn status_details(overview: &Overview) -> String {
     let counts = &overview.counts;
     let mut details = Vec::new();
     if let Some(badge) = overview.manual_reviews.badge() {
         details.push(badge);
     }
-    details.push(overview.sync.clone());
+    if !failed_sync(overview) {
+        details.push(overview.sync.clone());
+    }
     details.push(format!(
         "{} queued · {} running",
         counts.queued, counts.running
     ));
     details.join(" · ")
+}
+
+/// Whether the last sync failed, which the help gives a line of its own.
+fn failed_sync(overview: &Overview) -> bool {
+    overview
+        .sync_beside
+        .as_ref()
+        .is_some_and(|(_, failed)| *failed)
 }
 
 /// What `r` offers for a PR you owe, as the dashboard's Review now
@@ -2297,7 +2311,7 @@ mod tests {
                 running: 0,
             },
             sync: "synced 3m ago".into(),
-            sync_trouble: false,
+            sync_beside: None,
             waiting: HashMap::from([(pr("org/web", 78), Duration::from_secs(100))]),
             profiles: vec!["default".into(), "ring".into()],
             keys: Keys::Emacs,
@@ -2824,7 +2838,7 @@ mod tests {
                 running: 1,
             },
             sync: "paused for 12m".into(),
-            sync_trouble: true,
+            sync_beside: Some(("paused for 12m".into(), false)),
             ..Overview::default()
         });
         let row = |app: &mut App| -> String {
@@ -2845,6 +2859,56 @@ mod tests {
             "{help}"
         );
         assert!(!help.contains('5'), "held runs aren't counted: {help}");
+    }
+
+    /// A failed sync shows in red beside the counts, and its gist in the
+    /// help.
+    #[test]
+    fn a_failed_sync_shows_on_the_status_line_and_its_gist_in_the_help() {
+        let status = sanic_web::SyncStatus::Failed {
+            why: "searching review requests: connection refused".into(),
+            synced: Some(Duration::from_mins(3)),
+        };
+        let mut app = App::new();
+        app.set_overview(Overview {
+            sync: status.words(std::time::SystemTime::UNIX_EPOCH),
+            sync_beside: status.beside().map(|words| (words, status.is_failure())),
+            ..Overview::default()
+        });
+        let terminal = draw(&mut app, 80, 24);
+        let buffer = terminal.backend().buffer();
+        let line: String = (0..80)
+            .map(|x| buffer[(x, 23)].symbol().to_owned())
+            .collect();
+        assert!(
+            line.ends_with(" sync failed · ai 0←0 · drafts 0 "),
+            "{line}"
+        );
+        let at = line[..line.find("sync failed").unwrap()].chars().count();
+        let at = u16::try_from(at).unwrap();
+        assert_eq!(buffer[(at, 23)].fg, Color::Red);
+        press(&mut app, KeyCode::Char('?'));
+        let help = draw(&mut app, 100, 24).backend().to_string();
+        assert!(
+            help.contains(
+                " sync failed: searching review requests: connection refused · synced 3m ago"
+            ),
+            "{help}"
+        );
+
+        // A gist wider than the terminal is cut; the counts aren't.
+        let status = sanic_web::SyncStatus::Failed {
+            why: "x".repeat(160),
+            synced: None,
+        };
+        app.set_overview(Overview {
+            sync: status.words(std::time::SystemTime::UNIX_EPOCH),
+            sync_beside: status.beside().map(|words| (words, status.is_failure())),
+            ..Overview::default()
+        });
+        let help = draw(&mut app, 80, 24).backend().to_string();
+        assert!(help.contains(" 0 queued · 0 running"), "{help}");
+        assert!(help.contains(" sync failed: xxx"), "{help}");
     }
 
     #[test]

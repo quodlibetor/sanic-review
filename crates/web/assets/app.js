@@ -3245,10 +3245,13 @@
       return Math.floor(secs / 3600) + "h ago";
     }
     // The top bar's copy of a sync status that's trouble, beside its
-    // counts: `words`, or nothing to hide it.
-    function sayBeside(words) {
+    // counts: `words`, or nothing to hide it, marked `failed` for a sync
+    // that failed.
+    function sayBeside(words, failed) {
       const beside = document.getElementById("sync-trouble");
-      if (beside) beside.textContent = words;
+      if (!beside) return;
+      beside.textContent = words;
+      beside.classList.toggle("failed", failed);
     }
     // The top bar's status in the page's own words: `what` (the server is
     // down, or answering with errors) and the last sync's age, counted on.
@@ -3263,7 +3266,7 @@
       }
       status.textContent = words;
       status.classList.add("trouble");
-      sayBeside(words);
+      sayBeside(words, false);
       shownStatus = null;
     }
     function showStatus(html) {
@@ -3275,7 +3278,7 @@
       if (!fresh || fresh.id !== "sync-status") return;
       status.replaceWith(fresh);
       localTimes(fresh);
-      sayBeside(fresh.classList.contains("trouble") ? fresh.textContent : "");
+      sayBeside(fresh.dataset.beside || "", fresh.classList.contains("failed"));
       shownStatus = html;
     }
     function refresh() {

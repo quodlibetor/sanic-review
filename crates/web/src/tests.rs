@@ -152,6 +152,7 @@ impl Control for FakeServe {
         self.sync_status
             .lock()
             .unwrap()
+            .clone()
             .unwrap_or(crate::SyncStatus::Synced(Duration::from_mins(3)))
     }
 
@@ -7322,6 +7323,33 @@ async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
     );
 }
 
+/// A failed sync shows beside the counts, marked failed, and its gist and
+/// the last good sync's age in the popover; the heartbeat counts on from
+/// that age.
+#[tokio::test]
+async fn a_failed_sync_shows_in_the_top_bar_with_its_gist_in_the_popover() {
+    let f = fixture(false).await;
+    *f.serve.sync_status.lock().unwrap() = Some(crate::SyncStatus::Failed {
+        why: "searching review requests: connection <reset>".into(),
+        synced: Some(Duration::from_mins(3)),
+    });
+    let page = f.get("/").await.body;
+    assert!(
+        page.contains(
+            r#"<span class="sync trouble failed" id="sync-status" data-beside="sync failed">sync failed: searching review requests: connection &lt;reset&gt; · synced 3m ago</span>"#
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<span class="sync-trouble failed" id="sync-trouble">sync failed</span>"#),
+        "{page}"
+    );
+    let answer = beat(&f).await;
+    assert_eq!(answer["synced_secs"], 180);
+    let style = f.get("/assets/style.css").await.body;
+    assert!(style.contains(".sync-trouble.failed {"));
+}
+
 /// Syncing held back shows beside the counts as well as in the popover.
 #[tokio::test]
 async fn a_sync_held_back_shows_in_the_top_bar_itself() {
@@ -7329,7 +7357,9 @@ async fn a_sync_held_back_shows_in_the_top_bar_itself() {
     *f.serve.sync_status.lock().unwrap() = Some(crate::SyncStatus::Paused(Duration::from_mins(12)));
     let page = f.get("/").await.body;
     assert!(
-        page.contains(r#"<span class="sync trouble" id="sync-status">paused for 12m</span>"#),
+        page.contains(
+            r#"<span class="sync trouble" id="sync-status" data-beside="paused for 12m">paused for 12m</span>"#
+        ),
         "{page}"
     );
     assert!(
@@ -7339,12 +7369,12 @@ async fn a_sync_held_back_shows_in_the_top_bar_itself() {
     // The heartbeat's status carries the mark the page's script copies.
     assert_eq!(
         beat(&f).await["status"],
-        r#"<span class="sync trouble" id="sync-status">paused for 12m</span>"#
+        r#"<span class="sync trouble" id="sync-status" data-beside="paused for 12m">paused for 12m</span>"#
     );
     let script = f.get("/assets/app.js").await.body;
     assert!(
         script.contains(
-            r#"sayBeside(fresh.classList.contains("trouble") ? fresh.textContent : "");"#
+            r#"sayBeside(fresh.dataset.beside || "", fresh.classList.contains("failed"));"#
         )
     );
 }

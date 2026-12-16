@@ -25,7 +25,7 @@ use crate::{
     App, Shared, SyncStatus,
     page::{csrf_field, keycap},
     pr::when,
-    span,
+    span, synced_words,
 };
 
 /// The longest tab id a page may pick; its script picks a UUID.
@@ -107,10 +107,7 @@ pub async fn presence(State(app): State<Shared>, Form(form): Form<PresenceForm>)
     let idle = form.idle_ms.map_or(Duration::MAX, Duration::from_millis);
     app.control
         .presence(&form.tab, form.seq, form.visible == "1", idle);
-    let synced = match app.control.sync_status() {
-        SyncStatus::Synced(ago) => Some(ago.as_secs()),
-        _ => None,
-    };
+    let synced = app.control.sync_status().synced().map(|ago| ago.as_secs());
     Json(json!({
         "token": crate::live::token(&app),
         "status": status(&app).into_string(),
@@ -134,40 +131,45 @@ pub fn refresh_now(app: &App) -> Markup {
 }
 
 /// Where syncing stands, for the top bar's `ai` popover, which the index
-/// rereads; marked `trouble` while syncing is held back, which the top bar
-/// also shows outside the popover ([`trouble`]). When the budget recovers
-/// is a time of day, which the page's script shows in your own zone, so it
-/// stays true on a page that isn't reread.
+/// rereads; while syncing is held back or failing, `data-beside` holds
+/// what the top bar also shows outside the popover ([`trouble`]), which
+/// the page's script copies there between rereads. When the budget
+/// recovers is a time of day, which the page's script shows in your own
+/// zone, so it stays true on a page that isn't reread.
 pub fn status(app: &App) -> Markup {
     let status = app.control.sync_status();
+    let beside = status.beside();
     html! {
-        span.sync.trouble[status.is_trouble()] #sync-status { (words(status)) }
+        span.sync.trouble[beside.is_some()].failed[status.is_failure()] #sync-status
+            data-beside=[beside] { (words(&status)) }
     }
 }
 
-/// The top bar's own copy of a sync status that's trouble, beside its
-/// counts; empty otherwise. The page's script keeps it in step with
-/// [`status`] between rereads.
+/// The top bar's own copy of [`SyncStatus::beside`], beside its counts;
+/// empty otherwise.
 pub fn trouble(app: &App) -> Markup {
     let status = app.control.sync_status();
     html! {
-        span.sync-trouble #sync-trouble {
-            @if status.is_trouble() { (words(status)) }
+        span.sync-trouble.failed[status.is_failure()] #sync-trouble {
+            @if let Some(beside) = status.beside() { (beside) }
         }
     }
 }
 
-fn words(status: SyncStatus) -> Markup {
+fn words(status: &SyncStatus) -> Markup {
     html! {
         @match status {
             SyncStatus::Never => "not synced yet",
             SyncStatus::Syncing => "syncing…",
-            SyncStatus::Paused(left) => { "paused for " (span(left)) }
-            SyncStatus::BudgetLow(until) => {
-                "budget low until " (when(&rfc3339(until)))
+            SyncStatus::Paused(left) => { "paused for " (span(*left)) }
+            SyncStatus::Failed { why, synced } => {
+                "sync failed: " (why)
+                @if let Some(ago) = synced { " · " (synced_words(*ago)) }
             }
-            SyncStatus::Synced(ago) if ago < Duration::from_mins(1) => "synced just now",
-            SyncStatus::Synced(ago) => { "synced " (span(ago)) " ago" }
+            SyncStatus::BudgetLow(until) => {
+                "budget low until " (when(&rfc3339(*until)))
+            }
+            SyncStatus::Synced(ago) => (synced_words(*ago)),
         }
     }
 }

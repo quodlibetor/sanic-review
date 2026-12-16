@@ -1207,6 +1207,9 @@ pub(crate) mod tests {
         /// How long each `comment_bodies` request takes, on the (paused)
         /// test clock.
         pub(crate) bodies_delay: Cell<Option<Duration>>,
+        /// How many more searches fail outright, as a dropped connection
+        /// does.
+        pub(crate) search_failures: Cell<u32>,
     }
 
     impl<G> Poller<G> {
@@ -1235,6 +1238,10 @@ pub(crate) mod tests {
         async fn search_prs(&self, qualifiers: &str) -> Result<Vec<PrKey>, ApiError> {
             if let Some(retry_after) = self.rate_limit.take() {
                 return Err(ApiError::RateLimited { retry_after });
+            }
+            if let Some(left) = self.search_failures.get().checked_sub(1) {
+                self.search_failures.set(left);
+                return Err(eyre!("connection reset").into());
             }
             self.searched.borrow_mut().push(qualifiers.to_owned());
             self.searched_at

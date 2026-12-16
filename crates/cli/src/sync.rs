@@ -97,7 +97,10 @@ struct State {
     /// When the last sync of any cause started.
     started: Option<Instant>,
     running: bool,
+    /// When the last good sync finished.
     finished: Option<Instant>,
+    /// The gist of the error the last sync failed with, until one finishes.
+    failed: Option<String>,
     paused_until: Option<Instant>,
     /// When the rate limit that holds focus syncs back resets, as GitHub
     /// says it, a wall-clock time.
@@ -200,6 +203,7 @@ impl Syncs {
                 started: None,
                 running: false,
                 finished: None,
+                failed: None,
                 paused_until: None,
                 budget_low_until: None,
                 asked: None,
@@ -317,6 +321,7 @@ impl Syncs {
         let mut state = self.state();
         state.running = false;
         state.finished = Some(now);
+        state.failed = None;
         let measuring = std::mem::take(&mut state.measuring);
         if whole {
             for (resource, before) in measuring {
@@ -333,6 +338,34 @@ impl Syncs {
                 }
             }
         }
+        self.follow_up(&mut state);
+    }
+
+    /// The running sync failed with `err`: it didn't finish, so the last
+    /// good one's age stands, and the status says it failed, with the
+    /// error's gist, until one finishes. What it spent isn't measured. A
+    /// Refresh now asked meanwhile runs next.
+    pub(crate) fn fail(&self, err: &color_eyre::Report) {
+        let mut state = self.state();
+        state.running = false;
+        state.measuring.clear();
+        state.failed = Some(gist(err));
+        self.follow_up(&mut state);
+    }
+
+    /// The running sync stopped short, at a rate limit, whose pause says
+    /// why on its own: it didn't finish, so the last good one's age, and
+    /// a failure standing, stand. What it spent isn't measured. A Refresh
+    /// now asked meanwhile runs next.
+    pub(crate) fn stop(&self) {
+        let mut state = self.state();
+        state.running = false;
+        state.measuring.clear();
+        self.follow_up(&mut state);
+    }
+
+    /// Starts the sync a Refresh now asked for while one ran.
+    fn follow_up(&self, state: &mut State) {
         if std::mem::take(&mut state.again) {
             state.asked = Some(true);
             self.0.wake.notify_one();
@@ -526,6 +559,11 @@ impl Syncs {
         };
         if let Some(left) = left(state.paused_until) {
             SyncStatus::Paused(left)
+        } else if let Some(why) = &state.failed {
+            SyncStatus::Failed {
+                why: why.clone(),
+                synced: state.finished.map(|at| now.saturating_duration_since(at)),
+            }
         } else if state.running || state.asked.is_some() {
             SyncStatus::Syncing
         } else if let Some(until) = state
@@ -539,6 +577,34 @@ impl Syncs {
             SyncStatus::Never
         }
     }
+}
+
+/// The longest error gist [`SyncStatus::Failed`] carries, in characters:
+/// enough to say what failed, short enough for a popover line.
+const GIST_CHARS: usize = 160;
+
+/// `err`'s causes, outermost first, on one line, cut to [`GIST_CHARS`].
+fn gist(err: &color_eyre::Report) -> String {
+    let words = err
+        .chain()
+        .map(|cause| {
+            cause
+                .to_string()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        })
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ");
+    if words.chars().count() <= GIST_CHARS {
+        return words;
+    }
+    let mut cut: String = words.chars().take(GIST_CHARS - 1).collect();
+    cut.push('…');
+    cut
 }
 
 #[cfg(test)]
@@ -586,6 +652,67 @@ mod tests {
         };
         budget.note("graphql", after);
         syncs.finish(Instant::now(), true);
+    }
+
+    /// A failed sync doesn't count as finished: the status says it failed,
+    /// with the gist and the last good sync's age, through the syncs that
+    /// retry it, until one finishes.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_sync_stands_until_one_finishes() {
+        let (syncs, _) = syncs();
+        let err = color_eyre::eyre::eyre!("connection refused\nmore detail")
+            .wrap_err("searching review requests");
+        syncs.start(Instant::now(), Cause::Timed);
+        syncs.fail(&err);
+        let failed = |synced| SyncStatus::Failed {
+            why: "searching review requests: connection refused".into(),
+            synced,
+        };
+        assert_eq!(syncs.status(), failed(None));
+
+        syncs.start(Instant::now(), Cause::Timed);
+        syncs.finish(Instant::now(), true);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        syncs.start(Instant::now(), Cause::Timed);
+        syncs.fail(&err);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert_eq!(syncs.status(), failed(Some(Duration::from_mins(1))));
+        // Retrying, it still says so.
+        syncs.start(Instant::now(), Cause::Timed);
+        assert_eq!(syncs.status(), failed(Some(Duration::from_mins(1))));
+        syncs.finish(Instant::now(), true);
+        assert_eq!(syncs.status(), SyncStatus::Synced(Duration::ZERO));
+    }
+
+    /// A sync a rate limit stops isn't a good one: it neither clears a
+    /// failure standing nor counts as synced.
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_a_rate_limit_stops_leaves_the_status_as_it_was() {
+        let (syncs, _) = syncs();
+        syncs.start(Instant::now(), Cause::Timed);
+        syncs.stop();
+        assert_eq!(syncs.status(), SyncStatus::Never);
+
+        let err = color_eyre::eyre::eyre!("connection refused");
+        syncs.start(Instant::now(), Cause::Timed);
+        syncs.fail(&err);
+        syncs.start(Instant::now(), Cause::Timed);
+        syncs.stop();
+        assert_eq!(
+            syncs.status(),
+            SyncStatus::Failed {
+                why: "connection refused".into(),
+                synced: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_long_error_gist_is_cut() {
+        let err = color_eyre::eyre::eyre!("{}", "x".repeat(GIST_CHARS * 2));
+        let words = gist(&err);
+        assert_eq!(words.chars().count(), GIST_CHARS);
+        assert!(words.ends_with('…'));
     }
 
     #[tokio::test(start_paused = true)]

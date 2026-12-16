@@ -76,6 +76,7 @@
   --top-dim: #b9b5ac;
   --top-accent: #6aa3ff;
   --top-held: #e0b65a;
+  --top-bad: #f2a092;
   --top-line: #45433f;
   --top-sel: #2f4d7a;
   --top-field: #2a2926;
@@ -252,6 +253,7 @@ header.top {
   --dim: var(--top-dim);
   --accent: var(--top-accent);
   --held: var(--top-held);
+  --bad: var(--top-bad);
   --drafts: var(--top-fg);
   --line: var(--top-line);
   --sel: var(--top-sel);
@@ -388,9 +390,14 @@ header.top a:hover {
   text-decoration: underline;
 }
 
-/* A sync held back shows beside the counts, not only in their details. */
+/* A sync held back or failing shows beside the counts, not only in their
+   details. */
 .sync-trouble {
   color: var(--held);
+}
+
+.sync-trouble.failed {
+  color: var(--bad);
 }
 
 .sync-trouble:empty {

@@ -583,6 +583,13 @@ against stored state, never from notification payloads.
   with no key. Coming to the front is noticed at once; the sync it makes
   due runs as the cadence says. Any sync restarts the timed one's interval. A sync is done
   once the summaries it queued are fetched; none starts while one runs.
+  A sync whose searches fail (an error from GitHub, not a rate limit,
+  whose pause says so itself) isn't done: where syncing stands reads
+  "sync failed", with the gist of the error and how long ago the last
+  good sync was, through the syncs that retry it, until one is done.
+  Nor is one a rate limit stops: its pause says so, and once that's
+  over where syncing stands reads as it did before the sync, a failure
+  included.
 - **Extras.** Your teams, the members of the teams `auto_review_authors`
   names, and the hidden counts run every `poll.reconcile_secs` on a
   deadline of their own, which syncs don't restart, so syncs in front
@@ -2458,9 +2465,10 @@ fonttools (run through `uv`, which only this task needs) to
   after a clean check, which manual reviews don't hold. One whose head
   isn't checked yet is counted unless manual reviews hold it, since it
   starts once the check passes. One started by hand is on its way to the
-  worker and counted, unless its head isn't checked yet: then it waits
-  for the check, and counts as an automatic one does. A regeneration
-  always counts. Hovering or focusing `ai` opens a popover, as the rows'
+  worker and counted, unless its head isn't checked yet, or an earlier
+  `serve` started it: then it waits for the check, or goes back through
+  the holds as the next `serve` starts, and counts as an automatic one
+  does until it's started again. A regeneration always counts. Hovering or focusing `ai` opens a popover, as the rows'
   do, that stays open while the focus is in it: where syncing stands, "manual
   reviews" while they're on, or "manual reviews: <profiles>" while only
   some profiles' own hold theirs (see Manual reviews), linking to
@@ -2478,9 +2486,11 @@ fonttools (run through `uv`, which only this task needs) to
   says the answer as a notice (see Refresh now under GitHub ingestion).
   Where syncing stands, in the popover: "syncing…", "paused for
   12m", "budget low until 14:00" (the reset as a time of day in your own
-  zone, so it stays true on a page that isn't reread) or "synced 3m
-  ago". Syncing held back (paused or budget low), or `serve` not
-  answering, also shows in the bar itself, after `ai`, so it's seen
+  zone, so it stays true on a page that isn't reread), "sync failed:
+  <the error's gist> · synced 3m ago" (see Sync cadence) or "synced 3m
+  ago". Syncing held back or failing, or `serve` not answering, also
+  shows in the bar itself, after `ai`, in a word or two ("paused for
+  12m", "budget low", "sync failed", in red, "server down"), so it's seen
   without opening anything. Each page reports whether its tab is visible and when it was
   last used, which sets how often `serve` syncs (see Sync cadence), and
   the answer brings where syncing stands, so the status is current on
@@ -4033,11 +4043,14 @@ fonttools (run through `uv`, which only this task needs) to
   or the arrows move, `g`/`G` jump to the first or last row, `?` shows help.
   The status bar's right end reads `ai R←Q · drafts N`, counted as the
   dashboard's top bar counts them, held reviews left out (see Top bar
-  under Dashboard), after where syncing stands while it's held back:
-  paused, or budget low, as how long until the reset, since a terminal's
-  time zone isn't known. The help spells out what the bar leaves out, on
-  a line under the keys: manual reviews while they hold anything, where
-  syncing stands, and the queued and running counts in words.
+  under Dashboard), after where syncing stands while it's held back or
+  failing, as the top bar says it beside its counts ("sync failed" in
+  red). The help spells out what the bar leaves out, on a line under the
+  keys: manual reviews while they hold anything, where syncing stands
+  (a low budget's reset as how long until it, since a terminal's time
+  zone isn't known), and the queued and running counts in words. A
+  failed sync, with its error gist, goes on a line of its own under
+  that, so a narrow terminal cuts the gist rather than the counts.
   `w`, `p`, `a` and `l` jump to Reviews you owe, Your PRs, Activity and
   the Log; each pane's title and tab highlights its letter.
   `F` asks for Refresh now and says the answer (see Refresh now under

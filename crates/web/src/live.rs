@@ -183,6 +183,10 @@ pub fn token(app: &App) -> String {
             until.hash(&mut hash);
         }
         SyncStatus::Synced(_) => 4u8.hash(&mut hash),
+        SyncStatus::Failed { why, .. } => {
+            5u8.hash(&mut hash);
+            why.hash(&mut hash);
+        }
     }
     let minute = app
         .clock

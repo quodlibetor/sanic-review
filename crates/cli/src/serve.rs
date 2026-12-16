@@ -1399,6 +1399,7 @@ fn review_now(
                 "not started yet: its head is still being checked for `.claude` changes; \
                  start it again once that's done"
             );
+            through_holds(store, &run);
             let _ = starter.checks.send(run);
         }
         Ok(Some(run)) if when_checked && withheld(&run) => {
@@ -1433,6 +1434,18 @@ fn review_now(
             ),
         },
         Err(err) => warn!(url = %key.url(), "starting the review failed: {err:?}"),
+    }
+}
+
+/// Marks `run`, which [`review_now`] didn't send to the worker since its
+/// head is still being checked, as going through the holds once it is.
+fn through_holds(store: &Mutex<Store>, run: &QueuedRun) {
+    let through = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .through_holds(run.id);
+    if let Err(err) = through {
+        warn!(url = %run.request.key.url(), "marking the review as held again failed: {err:?}");
     }
 }
 
@@ -2048,7 +2061,12 @@ async fn poll_forever<G: GithubApi>(
                     );
                 }
                 Err(err) => {
-                    syncs.finish(Instant::now(), false);
+                    // Neither is a good sync; a rate limit's pause says
+                    // why on its own.
+                    match &err {
+                        ApiError::Other(report) => syncs.fail(report),
+                        _ => syncs.stop(),
+                    }
                     backoff = handle(err)?;
                 }
             }
@@ -3727,6 +3745,59 @@ mod tests {
                 .any(|t| matches!(t, Trigger::ReviewRequested { .. })),
             "{added:?}"
         );
+    }
+
+    /// A sync whose searches fail isn't recorded as finished: the status
+    /// says it failed, with the error's gist, until a sync finishes.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_sync_stands_in_the_status_until_one_finishes() {
+        use crate::poll::tests::{FakeGithub, poller};
+
+        let github = FakeGithub::default();
+        github.search_failures.set(1);
+        let mut poller = poller(github);
+        let mut polling = Polling::new(&poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let syncs = polling.live.syncs.clone();
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(30),
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes,
+                    previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let watch = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let failed = syncs.status();
+            syncs.ask(true);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            (failed, syncs.status())
+        };
+        let (stopped, (failed, after)) = tokio::join!(polling_forever, watch);
+        assert!(stopped.is_err(), "poll_forever never returns");
+        let SyncStatus::Failed { why, synced: None } = &failed else {
+            panic!("not failed: {failed:?}");
+        };
+        assert!(why.contains("connection reset"), "{why}");
+        assert!(matches!(after, SyncStatus::Synced(_)), "{after:?}");
     }
 
     /// While a rate limit pauses polling, adding a PR is refused at once,
