@@ -2562,7 +2562,13 @@ fonttools (run through `uv`, which only this task needs) to
   row whose actions it was on or leaving the part, or a menu in it
   closing, once things settle. Still held, it's skipped again and waits
   for the next of those, or asked again after a long while regardless;
-  it's never asked each beat. While `serve` doesn't answer, or the tab
+  it's never asked each beat. A reread that fails, with an error status
+  or no answer, or that isn't answered within a limit, is owed as well,
+  and asked again after the same long while or at the next change,
+  whichever comes first: htmx sets no limit of its own, and queues a
+  part's later requests behind one that hangs, so without one a single
+  stalled reread would keep that part from ever rereading again. A
+  reread that swaps settles what the part owed. While `serve` doesn't answer, or the tab
   is hidden, it isn't asked at all, and waits for the next answered
   beat. A change meanwhile asks every part, the owed one included. Your
   own forms and buttons never wait on any of this.

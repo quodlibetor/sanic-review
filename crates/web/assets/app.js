@@ -3157,6 +3157,10 @@
     // How long after a hold may have ended (focus or the pointer moved
     // on) to ask again, so a move within it doesn't ask once per step.
     const OWED_SETTLE_MS = 300;
+    // How long a reread waits for its answer. htmx sets no limit, and while
+    // a part's request hangs it queues every later one behind it, so the
+    // part would never reread again.
+    const REREAD_MS = 30000;
     // Scrolling counts by the wheel, keys and touch that do it: a scroll
     // event also fires for the page's own scrolling, a run log following
     // its output among them.
@@ -3418,19 +3422,27 @@
     }
     // A reread whose swap a skip rule held back stays owed, by its part.
     const swapped = new WeakSet();
+    // Whether a request event's request is a reread; `htmx:configRequest`
+    // carries the request's config itself as its detail.
     function live(e) {
-      const config = e.detail.requestConfig;
+      const config = e.detail.requestConfig || e.detail;
       const by = config && config.triggeringEvent;
       return Boolean(by && (by.type === LIVE_EVENT || by.type === AGAIN_EVENT));
     }
+    document.body.addEventListener("htmx:configRequest", function (e) {
+      if (live(e) && !e.detail.timeout) e.detail.timeout = REREAD_MS;
+    });
     document.body.addEventListener("htmx:afterSwap", function (e) {
       if (live(e)) swapped.add(e.detail.xhr);
     });
+    // A reread that failed (an error status, no answer, or none in time)
+    // is owed too, so it's asked again rather than waiting for the next
+    // change; one that swapped is owed nothing more.
     document.body.addEventListener("htmx:afterRequest", function (e) {
+      if (!live(e)) return;
       const part = e.detail.elt;
-      if (live(e) && e.detail.successful && !swapped.has(e.detail.xhr) && part.isConnected) {
-        owed.set(part, performance.now());
-      }
+      if (swapped.has(e.detail.xhr)) owed.delete(part);
+      else if (part.isConnected) owed.set(part, performance.now());
     });
     // A hold ends as focus leaves the part, as the pointer leaves the row
     // whose actions it was on, or as a menu in it closes; the owed reread
