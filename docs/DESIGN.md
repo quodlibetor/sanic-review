@@ -2583,7 +2583,10 @@ fonttools (run through `uv`, which only this task needs) to
   server's alone.
 
   **Server down.** When a heartbeat gets no answer (the fetch itself
-  fails), the tab sends no part's request. The top bar's sync status reads
+  fails, or no answer comes within a limit, since a fetch left hanging,
+  say through a tunnel that stalled or across a laptop's sleep, would
+  otherwise stop the heartbeat for good), the tab sends no part's
+  request. The top bar's sync status reads
   "server down · synced
   3m ago", the age the last answer gave, ticking on in the page (just
   "server down" if it had none), and the tab tries again, waiting longer
@@ -2608,7 +2611,9 @@ fonttools (run through `uv`, which only this task needs) to
   change token. Nothing reloads, so what you've typed stays. If the new
   token is refused too, or `/csrf` answers with an error, it's a
   heartbeat answered with an error, and if `/csrf` doesn't answer, one
-  with no answer, each backed off as above. Known limit: a restart onto a
+  with no answer, each backed off as above. A fault in the page's own
+  handling of an answer is logged to the console, and the next beat goes
+  as usual. Known limit: a restart onto a
   new
   build doesn't bring its `app.js`, or a new shape of the page outside
   the parts that reread, into a page already open; reloading does.

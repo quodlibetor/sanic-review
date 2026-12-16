@@ -3142,6 +3142,11 @@
     // The longest wait between heartbeats while the server doesn't answer,
     // or answers with an error.
     const DOWN_MAX_MS = 8000;
+    // How long a heartbeat, or the CSRF renewal it makes, waits for an
+    // answer before it counts as none. A fetch has no limit of its own, so
+    // one left hanging (a tunnel that stalled, a laptop that slept) would
+    // hold `beating` and stop the heartbeat, and with it every reread.
+    const ANSWER_MS = 15000;
     const LIVE_EVENT = "sanic-change";
     // Fired on one part alone, to ask again for a reread a skip rule held
     // back.
@@ -3204,10 +3209,23 @@
         return {};
       }
     }
+    // A fetch that rejects if its answer, body included, isn't in within
+    // ANSWER_MS. Aborting one that's done does nothing, so the timer is
+    // left to run out rather than cleared once the headers are in.
+    function timed(url, init) {
+      if (typeof AbortController !== "function") return fetch(url, init);
+      const ctl = new AbortController();
+      setTimeout(function () {
+        ctl.abort();
+      }, ANSWER_MS);
+      return fetch(url, Object.assign({}, init, { signal: ctl.signal }));
+    }
     function send(shown, keepalive) {
       const idle = Math.round(Math.max(0, performance.now() - usedAt));
       seq += 1;
-      return fetch("/presence", {
+      // The report that the tab hid goes as the page may be closing, and
+      // nothing waits on its answer.
+      return (keepalive ? fetch : timed)("/presence", {
         method: "POST",
         credentials: "same-origin",
         headers: csrfHeaders(),
@@ -3224,7 +3242,7 @@
     // page holds: take its new one, in the htmx header and every form.
     // Resolves to whether it did; rejects if the server didn't answer.
     function renewCsrf() {
-      return fetch("/csrf", { credentials: "same-origin" })
+      return timed("/csrf", { credentials: "same-origin" })
         .then(function (resp) {
           return resp.ok ? resp.text() : null;
         })
@@ -3364,6 +3382,11 @@
             unanswered();
           }
         )
+        // Whatever went wrong handling the answer, the heartbeat goes on:
+        // a throw left unhandled would skip the next beat for good.
+        .catch(function (err) {
+          console.error("sanic: handling a heartbeat's answer failed", err);
+        })
         .then(function () {
           beating = false;
           if (visible()) timer = setTimeout(beat, wait);
