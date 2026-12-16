@@ -5804,3 +5804,45 @@ details.more > .menu .linkbtn {
   padding: var(--space-5) 0;
   border-bottom: 1px solid var(--line);
 }
+
+/* The live refresh's click guard: for a moment after a reread moved what
+   was under the pointer, mouse clicks do nothing (see app.js). The cursor
+   says so, the part that moved shows a fading ring, and a click that was
+   swallowed rings what it fell on. */
+html.reflowed,
+html.reflowed * {
+  cursor: not-allowed !important;
+}
+
+.swallowed {
+  outline: 2px solid var(--line-strong);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .reflow {
+    animation: reflow-cue 0.5s ease-out;
+  }
+
+  .swallowed {
+    animation: swallowed-cue 0.3s ease-out;
+  }
+}
+
+@keyframes reflow-cue {
+  from {
+    box-shadow: 0 0 0 2px var(--select-line);
+  }
+  to {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+@keyframes swallowed-cue {
+  from {
+    outline-color: var(--dim);
+  }
+  to {
+    outline-color: var(--line-strong);
+  }
+}

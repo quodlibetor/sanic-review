@@ -596,7 +596,7 @@ async fn a_chips_x_on_your_pr_removes_it_and_undo_puts_it_back() {
 /// The script's side of a row's "group" menu: `+` opens it, focusing its
 /// first item, Esc in its box closes the box's list, then the menu, before
 /// Esc can reach the selection, a click outside or the focus leaving
-/// closes it, and the index's refresh waits while it's open.
+/// closes it, and the index's refresh opens it again as it was.
 #[tokio::test]
 async fn the_group_menu_opens_by_plus_and_closes_by_esc_before_the_selection() {
     let f = fixture(false).await;
@@ -640,15 +640,20 @@ async fn the_group_menu_opens_by_plus_and_closes_by_esc_before_the_selection() {
     ] {
         assert!(script.contains(closes), "{closes}");
     }
-    let swap = &script[position(
-        &script,
-        r#"document.body.addEventListener("htmx:beforeSwap""#,
-    )..];
+    // The refresh doesn't wait while it's open, nor on hover or focus
+    // (only a saved draft card waits for a press to end): it opens the
+    // menu again on its row, with what was typed in it.
+    assert_eq!(
+        script.matches("e.detail.shouldSwap = false;").count(),
+        1,
+        "the refresh doesn't wait on an open menu"
+    );
     assert!(
-        swap.contains(
-            r#"if (panes && e.detail.target.querySelector(GROUP_MENU + "[open]")) {
-      e.detail.shouldSwap = false;"#
-        ),
-        "the refresh waits while a row's menu is open"
+        script.contains("groupMenuOpen = open && swaps ? menuState(open) : null;"),
+        "the open menu is noted before the swap"
+    );
+    assert!(
+        script.contains("if (groupMenuOpen) reopenMenu(groupMenuOpen);"),
+        "and opened again after it"
     );
 }

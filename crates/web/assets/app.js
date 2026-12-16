@@ -1849,7 +1849,9 @@
       document.querySelectorAll(GROUP_MENU + "[open]").forEach(function (other) {
         if (other !== menu) other.open = false;
       });
-      focusGroupFirst(menu);
+      // One the live refresh opened again with the focus in it keeps it.
+      const items = menu.querySelector(".menu");
+      if (!(items && items.contains(document.activeElement))) focusGroupFirst(menu);
     },
     true
   );
@@ -2173,12 +2175,18 @@
   // Each list's rows as they were before the index's lists swap, so a
   // selected PR the swap takes away passes to the nearest one left.
   let before = null;
-  // The filter box, queue button or top bar link that had focus, by its
-  // id (the top bar's `ai` link, or a link in its details, keeps them
-  // open): htmx puts
-  // focus back before the groups unfold, and K or J needs the same button
-  // under the cursor to walk a run without chasing it.
+  // The filter box, queue button, group page control or top bar link
+  // that had focus, by its id (the top bar's `ai` link, or a link in its
+  // details, keeps them open): htmx puts focus back before the groups
+  // unfold, and K or J needs the same button under the cursor to walk a
+  // run without chasing it.
   let refocus = null;
+  // Where the focus was in a part a swap replaces, for one with no id or
+  // that's gone: see `focusLost`.
+  let lostFocus = null;
+  // A row's "group" menu open as the index's lists swap, with what's
+  // typed in its box; see `menuState`.
+  let groupMenuOpen = null;
   // The More menu of a group's actions open as the lists swap: where it
   // is, as a selector, and whether the focus is in it.
   let moreOpen = null;
@@ -2190,6 +2198,127 @@
     if (menu.closest("#lb-acts")) return "#lb-acts";
     return '[data-group="' + menu.closest("[data-group]").dataset.group + '"]';
   }
+  // What can take the focus in a row or part, in order.
+  const FOCUSABLE =
+    "a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select, textarea, summary, [tabindex]";
+  // The same, disabled ones too: a place counts them, so it stays the
+  // same control's when one before it is disabled or enabled.
+  const PLACES = "a[href], button, input:not([type=hidden]), select, textarea, summary, [tabindex]";
+  // Where `active` is in `part`: its id, its row's key, and its place
+  // among the row's (or, outside a row, the part's) controls.
+  function focusAt(active, part) {
+    const row = active.closest("[data-row][data-key]");
+    const scope = row && part.contains(row) ? row : part;
+    return {
+      id: active.id || null,
+      part: part.id || null,
+      key: row ? row.dataset.key : null,
+      index: Array.from(scope.querySelectorAll(PLACES)).indexOf(active),
+    };
+  }
+  // Focuses `el`, which may be among a row's actions, and says whether it
+  // took. A row's actions come back from a swap hidden until it's
+  // hovered, selected or focused (its selection is marked only later),
+  // and a hidden control can't take the focus, so the row is marked
+  // hovered while it does; once it's focused, the focus shows them.
+  function took(el) {
+    if (!el) return false;
+    const row = el.closest(".ib");
+    const marked = Boolean(row) && !row.classList.contains("hov");
+    if (marked) row.classList.add("hov");
+    el.focus({ preventScroll: true });
+    if (marked) row.classList.remove("hov");
+    return document.activeElement === el;
+  }
+  // Puts the focus back where `at` says, when the swap dropped it on the
+  // page: the same control, by id or by its place in its row, else the
+  // row's first control, else the part itself.
+  function focusLost(at) {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const part = at.part && document.getElementById(at.part);
+    if (!part) return;
+    const byId = at.id && document.getElementById(at.id);
+    if (byId && part.contains(byId) && byId.matches(FOCUSABLE) && took(byId)) return;
+    const row =
+      at.key &&
+      Array.from(part.querySelectorAll("[data-row][data-key]")).find(function (r) {
+        return r.dataset.key === at.key;
+      });
+    const items = Array.from((row || part).querySelectorAll(PLACES));
+    // A place in a row that's gone says nothing about the part's controls.
+    const same = row || !at.key ? items[at.index] : null;
+    if (took(same)) return;
+    // Disabled now, like a queued run's up at the top, it leaves the focus
+    // on the part: another of the row's controls would take the next key
+    // meant for it.
+    if (row && !(same && same.disabled) && items.some(took)) return;
+    if (!part.hasAttribute("tabindex")) part.setAttribute("tabindex", "-1");
+    part.focus({ preventScroll: true });
+  }
+  // An open row "group" menu: its row, which of its items has the focus,
+  // and its box's text, caret and list.
+  function menuState(menu) {
+    const row = menu.closest("[data-row][data-key]");
+    const box = menu.querySelector(ROW_BOX);
+    const active = document.activeElement;
+    let focus = null;
+    if (box && active === box) focus = "box";
+    else if (active && active.matches && menu.contains(active)) {
+      focus = active.matches("form.gremove button") ? "remove" : active.matches(".gadd-go") ? "go" : "menu";
+    }
+    return {
+      key: row ? row.dataset.key : null,
+      value: box ? box.value : "",
+      start: box ? box.selectionStart : null,
+      end: box ? box.selectionEnd : null,
+      direction: box ? box.selectionDirection : null,
+      focus: focus,
+      list: Boolean(box && combo.input === box && combo.menu),
+      typed: combo.typed,
+      // By name: the reread may bring other names, and Enter adds the one
+      // highlighted.
+      highlighted: combo.menu && combo.index >= 0 ? combo.items[combo.index] : null,
+    };
+  }
+  // Opens the "group" menu on the row `state` was taken from, as it was.
+  function reopenMenu(state) {
+    const row =
+      state.key &&
+      Array.from(document.querySelectorAll("#panes [data-row][data-key]")).find(function (r) {
+        return r.dataset.key === state.key;
+      });
+    const menu = row && row.querySelector(GROUP_MENU);
+    if (!menu) return;
+    const box = menu.querySelector(ROW_BOX);
+    if (box) box.value = state.value;
+    // Focus first: the menu's opening only moves it to its first item
+    // when it isn't in the menu already.
+    const at = {
+      box: box,
+      remove: menu.querySelector("form.gremove button"),
+      go: menu.querySelector(".gadd-go"),
+      menu: menu.querySelector(".menu"),
+    }[state.focus];
+    menu.open = true;
+    const to = at || (state.focus ? box : null);
+    if (!took(to)) return;
+    if (to === box) {
+      if (state.start !== null) box.setSelectionRange(state.start, state.end, state.direction || "none");
+      combo.typed = state.typed;
+      combo.index = -1;
+      if (state.list) {
+        renderMenu();
+        const index = state.highlighted === null ? -1 : combo.items.indexOf(state.highlighted);
+        if (index >= 0) {
+          combo.index = index;
+          renderMenu();
+        }
+      } else {
+        closeMenu();
+      }
+    }
+  }
   document.body.addEventListener("htmx:beforeSwap", function (e) {
     noteHovered();
     const active = document.activeElement;
@@ -2197,36 +2326,30 @@
     // it by data-pop rather than aria-describedby.
     reopen = popover(active) ? active.getAttribute("aria-describedby") || active.dataset.pop : null;
     const queue = document.getElementById("queue");
+    const group = document.getElementById("group");
     const keep =
       active &&
       active.id &&
-      (active.closest("#filter") || queue?.contains(active) || active.closest("#counts"));
+      (active.closest("#filter") ||
+        queue?.contains(active) ||
+        group?.contains(active) ||
+        active.closest("#counts"));
     refocus = keep ? active.id : null;
+    const target = e.detail.target;
+    const swaps = e.detail.shouldSwap;
+    lostFocus = swaps && target && active && target.contains(active) ? focusAt(active, target) : null;
     // A group's More menu, open as the lists swap, opens again, however
     // it was opened.
     const menu = document.querySelector(GROUP_MORE + "[open]");
     moreOpen = menu ? moreOf(menu) : null;
     moreFocused = Boolean(menu && menu.contains(active));
-    // Leave a reorder alone: the reread would swap the list out from under
-    // the buttons. It stays owed, and is asked again at the next beat.
-    const poll = queue && e.detail.target === queue && e.detail.elt === queue;
-    if (poll && ((refocus && queue.contains(active)) || queue.querySelector(".a:hover"))) {
-      e.detail.shouldSwap = false;
-    }
-    // Likewise a group page's rows while a row's actions are in use.
-    const group = document.getElementById("group");
-    if (group && e.detail.target === group && e.detail.elt === group) {
-      if (group.querySelector(".a:hover") || (active && group.contains(active))) {
-        e.detail.shouldSwap = false;
-      }
-    }
-    // And the index's rows while a row's "group" menu is open, its box
-    // perhaps typed in. The owed reread comes back to them; adding or
-    // removing loads the page anew.
-    const panes = page === "index" && e.detail.target && e.detail.target.id === "panes";
-    if (panes && e.detail.target.querySelector(GROUP_MENU + "[open]")) {
-      e.detail.shouldSwap = false;
-    }
+    // No reread waits on hover or focus: the queue, a group page and the
+    // index swap at once, and the live refresh guards the clicks a reflow
+    // would misdirect. A row's "group" menu, open as the index's lists
+    // swap, opens again on its row, with what was typed in it.
+    const panes = page === "index" && target && target.id === "panes";
+    const open = panes ? target.querySelector(GROUP_MENU + "[open]") : null;
+    groupMenuOpen = open && swaps ? menuState(open) : null;
     if (panes && e.detail.shouldSwap) {
       before = lists().map(function (list) {
         return rows(list).map(idOf);
@@ -2263,8 +2386,10 @@
     let was = refocus && document.getElementById(refocus);
     // An unticked pick for the other tab comes back hidden; stay in the toolbar.
     if (was && was.closest("#facets") && !was.getClientRects().length) was = document.getElementById("fq");
-    if (was && was !== document.activeElement) was.focus({ preventScroll: true });
+    if (was && !was.disabled && was !== document.activeElement) was.focus({ preventScroll: true });
     refocus = null;
+    if (groupMenuOpen) reopenMenu(groupMenuOpen);
+    groupMenuOpen = null;
     if (moreOpen) {
       const menu = document.querySelector(moreOpen + " details.more");
       if (menu) {
@@ -2278,9 +2403,10 @@
     const opener = pop && pop.closest(OPENERS);
     if (opener) opener.focus({ preventScroll: true });
     reopen = null;
-    const again = refocus && document.getElementById(refocus);
-    if (again && !again.disabled) again.focus({ preventScroll: true });
-    refocus = null;
+    // Whatever had the focus in the swapped part and is gone leaves it
+    // on the same control, else its row, else the part, not the page.
+    if (lostFocus) focusLost(lostFocus);
+    lostFocus = null;
     // One shown by hover came back unpinned, so the row would clip it.
     document.querySelectorAll(HOVERED).forEach(place);
     applyHovered();
@@ -3135,8 +3261,9 @@
   // itself is triggered by (`hx-trigger="sanic-change from:body, ..."`).
   // Nothing rereads on a timer. While the server doesn't answer, nothing
   // is asked of it but the heartbeat, which backs off, and the top bar
-  // says so. This is registered last, so the skip rules above have had
-  // their say on a swap before it looks.
+  // says so. This is registered last, so the handlers above (a card being
+  // pressed holding its swap, the focus and menus kept across one) have
+  // had their say on a swap before it looks.
   (function () {
     const BEAT_MS = 1000;
     // The longest wait between heartbeats while the server doesn't answer,
@@ -3148,15 +3275,18 @@
     // hold `beating` and stop the heartbeat, and with it every reread.
     const ANSWER_MS = 15000;
     const LIVE_EVENT = "sanic-change";
-    // Fired on one part alone, to ask again for a reread a skip rule held
-    // back.
+    // Fired on one part alone, to ask again for a reread that didn't
+    // swap or that a change overtook.
     const AGAIN_EVENT = "sanic-again";
-    // How long a held-back reread waits for its hold to end before it's
-    // asked again anyway.
+    // How long a reread that didn't swap (it failed, or a card being
+    // pressed held it) waits before it's asked again.
     const OWED_FALLBACK_MS = 15000;
-    // How long after a hold may have ended (focus or the pointer moved
-    // on) to ask again, so a move within it doesn't ask once per step.
+    // How long after a swap that replaced a part to ask the part that took
+    // its place again, so htmx has settled it.
     const OWED_SETTLE_MS = 300;
+    // How long mouse clicks do nothing after a reread's swap moved what
+    // was under the pointer.
+    const CLICK_GUARD_MS = 500;
     // How long a reread waits for its answer. htmx sets no limit, and while
     // a part's request hangs it queues every later one behind it, so the
     // part would never reread again.
@@ -3193,8 +3323,8 @@
     let stale = false;
     // How long to wait before the next heartbeat.
     let wait = BEAT_MS;
-    // The parts whose reread a skip rule held back, each with when it was
-    // last asked.
+    // The parts whose reread didn't swap, each with when it was last
+    // asked.
     const owed = new Map();
     // The parts with a reread on its way, and those of them a change, or
     // an ask again, reached meanwhile; see `htmx:afterRequest` below.
@@ -3456,7 +3586,7 @@
       }
       usedAt = performance.now();
     }
-    // A reread whose swap a skip rule held back stays owed, by its part.
+    // A reread that didn't swap stays owed, by its part.
     const swapped = new WeakSet();
     // Whether a request event's request is a reread; `htmx:configRequest`
     // carries the request's config itself as its detail.
@@ -3496,7 +3626,7 @@
       } else if (part.isConnected) {
         const xhr = e.detail.xhr;
         say(
-          e.detail.successful ? "reread held back, owed" : "reread failed, owed",
+          e.detail.successful ? "reread didn't swap, owed" : "reread failed, owed",
           part,
           e.detail.successful ? "" : { status: xhr ? xhr.status : null }
         );
@@ -3527,56 +3657,156 @@
         });
       }, OWED_SETTLE_MS);
     });
-    // A hold ends as focus leaves the part, as the pointer leaves the row
-    // whose actions it was on, or as a menu in it closes; the owed reread
-    // is asked again then, once things settle. Still held, it's skipped
-    // again and waits for the next.
-    const settling = new Map();
-    function ended(target, moving) {
-      owed.forEach(function (_, part) {
-        if (!(target instanceof Node) || !part.contains(target) || !moving(part)) return;
-        clearTimeout(settling.get(part));
-        settling.set(
-          part,
-          setTimeout(function () {
-            settling.delete(part);
-            if (owed.has(part)) again(part);
-          }, OWED_SETTLE_MS)
-        );
+    // Rereads swap at once, whatever the pointer or the focus is on. A
+    // swap that moves what's under the pointer would turn a click meant
+    // for one thing into a click on another, so for CLICK_GUARD_MS after
+    // one, mouse presses and clicks do nothing, the page says so, and a
+    // swallowed one shows. A swap that leaves what's under the pointer
+    // where it was, or a pointer that isn't over the page, arms nothing.
+    // Keys are never held: the focus is kept across the swap instead.
+    let pointer = null;
+    window.addEventListener(
+      "pointermove",
+      function (e) {
+        pointer = { x: e.clientX, y: e.clientY };
+      },
+      { capture: true, passive: true }
+    );
+    window.addEventListener(
+      "pointerdown",
+      function (e) {
+        if (e.isTrusted) pointer = { x: e.clientX, y: e.clientY };
+      },
+      { capture: true, passive: true }
+    );
+    document.addEventListener("pointerout", function (e) {
+      if (!e.relatedTarget) pointer = null;
+    });
+    // What a click at the pointer would land on: the clickable thing
+    // there, what it is, and where it sits. A row is itself by its key,
+    // its words aside, since a time in it ticks; anything else is itself
+    // by its words, but for a time or popover in it, which tick too.
+    const CLICKABLE =
+      "a[href], button, input, select, textarea, summary, label, [role=button], [tabindex], [data-row], [data-href]";
+    function words(el) {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let text = "";
+      while (text.length < 160 && walker.nextNode()) {
+        const node = walker.currentNode;
+        const ticks = node.parentElement && node.parentElement.closest("time, [role=tooltip]");
+        if (!ticks || !el.contains(ticks)) text += node.data;
+      }
+      return text.trim().slice(0, 80);
+    }
+    function underPointer() {
+      if (!pointer) return null;
+      const at = document.elementFromPoint(pointer.x, pointer.y);
+      const el = at && at.closest ? at.closest(CLICKABLE) : null;
+      if (!el) return { el: null };
+      const row = el.closest("[data-key]");
+      const rect = el.getBoundingClientRect();
+      return {
+        el: el,
+        what: [
+          el.tagName,
+          el.id,
+          el.getAttribute("href") || el.getAttribute("name") || "",
+          row ? row.dataset.key : "",
+          el.matches("[data-row]") ? "" : words(el),
+        ].join("|"),
+        rect: [rect.left, rect.top, rect.width, rect.height],
+      };
+    }
+    function moved(was, now) {
+      if (!was || !now) return false;
+      if (!was.el && !now.el) return false;
+      if (!was.el || !now.el || was.what !== now.what) return true;
+      return was.rect.some(function (v, i) {
+        return Math.abs(v - now.rect[i]) >= 1;
       });
     }
-    document.addEventListener(
-      "focusout",
-      function (e) {
-        ended(e.target, function (part) {
-          return !(e.relatedTarget instanceof Node && part.contains(e.relatedTarget));
+    // What was under the pointer before each reread's swap, by its
+    // request; looked at again as the swap lands and as it settles, since
+    // settling hands classes and styles back.
+    const beforeSwap = new WeakMap();
+    let guardUntil = 0;
+    let guardTimer = null;
+    let swallowing = false;
+    function guarding() {
+      return performance.now() < guardUntil;
+    }
+    // The requests whose swap armed the guard, with their part's id, for
+    // its cue.
+    const armed = new WeakMap();
+    function arm(part) {
+      guardUntil = performance.now() + CLICK_GUARD_MS;
+      say("reflow guard armed", part, { ms: CLICK_GUARD_MS });
+      document.documentElement.classList.add("reflowed");
+      clearTimeout(guardTimer);
+      guardTimer = setTimeout(function () {
+        document.documentElement.classList.remove("reflowed");
+        document.querySelectorAll(".reflow").forEach(function (el) {
+          el.classList.remove("reflow");
         });
-      },
-      true
-    );
-    document.addEventListener(
-      "pointerout",
-      function (e) {
-        const row = e.target instanceof Element ? e.target.closest(".a") : null;
-        ended(e.target, function (part) {
-          const into = e.relatedTarget instanceof Node ? e.relatedTarget : null;
-          if (into && part.contains(into) && !row) return false;
-          return !(row && into && row.contains(into));
-        });
-      },
-      true
-    );
-    document.addEventListener(
-      "toggle",
-      function (e) {
-        if (e.target instanceof HTMLDetailsElement && !e.target.open) {
-          ended(e.target, function () {
-            return true;
-          });
+      }, CLICK_GUARD_MS);
+    }
+    document.body.addEventListener("htmx:beforeSwap", function (e) {
+      if (!live(e) || !e.detail.shouldSwap) return;
+      beforeSwap.set(e.detail.xhr, { under: underPointer(), part: e.detail.target });
+    });
+    // The swap also fires these for what it swapped out of band (the top
+    // bar's counts), which may come first.
+    function landed(e) {
+      if (!live(e) || !beforeSwap.has(e.detail.xhr)) return;
+      const was = beforeSwap.get(e.detail.xhr);
+      if (!moved(was.under, underPointer())) return;
+      beforeSwap.delete(e.detail.xhr);
+      armed.set(e.detail.xhr, was.part.id);
+      arm(was.part);
+    }
+    document.body.addEventListener("htmx:afterSwap", landed);
+    // The part's cue goes on once it's settled: settling hands its served
+    // class back, which would take a cue put on as it landed.
+    document.body.addEventListener("htmx:afterSettle", function (e) {
+      landed(e);
+      const part = e.target;
+      if (!live(e) || !armed.has(e.detail.xhr) || !(part instanceof Element) || !guarding()) return;
+      // The part, not what came out of band with it.
+      if (!part.id || part.id !== armed.get(e.detail.xhr)) return;
+      part.classList.remove("reflow");
+      // Restarts the cue if it was still showing.
+      void part.offsetWidth;
+      part.classList.add("reflow");
+    });
+    // A press swallowed in the window takes its click with it, however
+    // long it's held. A click from a key (`detail` 0) is never swallowed.
+    function swallow(e) {
+      if (!e.isTrusted) return;
+      if (e.type === "pointerdown") swallowing = guarding();
+      const pressed = e.type === "pointerdown" || e.type === "mousedown";
+      const clicked = (e.type === "click" || e.type === "dblclick" || e.type === "auxclick") && e.detail > 0;
+      if (!(pressed || clicked) || !(swallowing || guarding())) return;
+      // Still the tab in use, though the press does nothing else.
+      usedAt = performance.now();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.type === "pointerdown") {
+        say("click swallowed after reflow", e.target);
+        const el = e.target instanceof Element ? e.target.closest(CLICKABLE) || e.target : null;
+        if (el) {
+          el.classList.remove("swallowed");
+          void el.offsetWidth;
+          el.classList.add("swallowed");
+          setTimeout(function () {
+            el.classList.remove("swallowed");
+          }, CLICK_GUARD_MS);
         }
-      },
-      true
-    );
+      }
+      if (clicked) swallowing = false;
+    }
+    ["pointerdown", "mousedown", "click", "dblclick", "auxclick"].forEach(function (type) {
+      window.addEventListener(type, swallow, true);
+    });
     INPUT.forEach(function (type) {
       window.addEventListener(type, used, { capture: true, passive: true });
     });

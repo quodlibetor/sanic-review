@@ -2132,10 +2132,10 @@ fonttools (run through `uv`, which only this task needs) to
   comes back unplaced, is placed again. Settle leaves `style` alone
   (the page's htmx config drops it from `attributesToSettle`): htmx
   copies settled attributes with `setAttribute`, which the CSP's
-  `style-src 'self'` blocks for `style`. A refresh leaves the lists
-  alone while a row's "group" menu (below) is open, its box perhaps typed
-  in; it stays owed, and the first one after the menu closes comes back
-  to them, and adding or removing loads the page anew. When the PR leaves
+  `style-src 'self'` blocks for `style`. A row's "group" menu (below)
+  open as the lists reread opens again on its row, with what was typed
+  in its box, its caret and its list, and the focus where it was; adding
+  or removing loads the page anew. When the PR leaves
   the list, the
   selection passes to the next row left in it, else the one before, else
   its first. PR state is the TUI's: urgent words
@@ -2555,16 +2555,31 @@ fonttools (run through `uv`, which only this task needs) to
   the view, rereads once at its first beat for nothing). A hidden tab,
   which doesn't beat, catches up with the report it sends as it comes
   back into view. A beat goes a second after the last was answered, so a
-  slow answer never stacks them. A part a skip rule leaves alone (a
-  reorder in the queue, a row's actions in use on a group page, a row's
-  "group" menu open on the index) stays owed. It alone is asked again
-  as the hold may have ended: focus leaving it, the pointer leaving the
-  row whose actions it was on or leaving the part, or a menu in it
-  closing, once things settle. Still held, it's skipped again and waits
-  for the next of those, or asked again after a long while regardless;
-  it's never asked each beat. A reread that fails, with an error status
-  or no answer, or that isn't answered within a limit, is owed as well,
-  and asked again after the same long while or at the next change,
+  slow answer never stacks them.
+
+  No reread waits for the pointer or the focus to leave a part: a held
+  one would go on being held for as long as they stayed, so a tab left
+  with the focus on a queue button never refreshed. Instead, the click a
+  swap could misdirect is guarded. Before a reread swaps, the page notes
+  what's under the pointer (the clickable thing there, which row it's
+  in, and where it sits); as the swap lands and again as it settles, it
+  looks again, and if that changed or moved, mouse presses and clicks
+  do nothing for a moment (`CLICK_GUARD_MS` in `app.js`). The cursor
+  says so meanwhile, the part that moved shows a fading ring, and a
+  click swallowed rings what it fell on; a press swallowed takes its
+  click with it, however long it's held. A swap that leaves what's
+  under the pointer where it was, or a pointer off the page, arms
+  nothing. Keys are never held: the focus is kept across a swap, by id
+  (the filter box, the queue's buttons, a group page's controls), else
+  by its place in its row, else on its row, else on the part, never
+  dropped on the page; a control in its place that's now disabled (a
+  queued run's up at the top) leaves it on the part, so the next key
+  can't press a neighbour. A saved draft card still waits for a pointer
+  press in progress to end before it swaps in, which every press does.
+
+  A reread that fails, with an error status
+  or no answer, or that isn't answered within a limit, is owed,
+  and asked again after a long while or at the next change,
   whichever comes first: htmx sets no limit of its own, and queues a
   part's later requests behind one that hangs, so without one a single
   stalled reread would keep that part from ever rereading again. A
@@ -2585,8 +2600,9 @@ fonttools (run through `uv`, which only this task needs) to
   stopped beating shows as its reports stopping. Neither is in the
   default log; `RUST_LOG=info,sanic_web::sync=debug` (or `=trace`) turns
   them on, in `serve.log` under the TUI. The page logs to the console at
-  debug each change it rereads for, each reread held back, failed or
-  asked again, and each beat's answer let go because the tab hid.
+  debug each change it rereads for, each reread that failed or didn't
+  swap, each asked again, each beat's answer let go because the tab hid,
+  each time the click guard is armed, and each click it swallows.
 
   The token changes when anything a page shows may have: the store (its
   `data_version`; see Change token under Storage), a running run's output
@@ -2669,10 +2685,10 @@ fonttools (run through `uv`, which only this task needs) to
   says which it was. Cancelling is one-shot: it doesn't stop a
   later trigger from reviewing the same head, and a new push always does.
 
-  The list rereads itself when something changes (see Live refresh), and
-  a refresh is skipped while the pointer or the keyboard is on its
-  buttons, so it can't swap the list out mid-reorder; it stays owed
-  until they leave. Cancel is only here, not on index rows: a PR can
+  The list rereads itself when something changes (see Live refresh),
+  keeping the focus on the button it was on, and a click that a reflow
+  would land on another row's button is swallowed rather than sent.
+  Cancel is only here, not on index rows: a PR can
   have a queued review and a running regeneration at once, so a per-PR
   button wouldn't say which run it kills.
 - **PR page.** A header, tabs, and under them the drafts beside a sidebar.
@@ -3721,8 +3737,8 @@ fonttools (run through `uv`, which only this task needs) to
   left or Ungroup. Unknown ids are a 404. Every post is behind the token
   and origin checks, and nothing here reaches GitHub or the agent. The
   page rereads itself when something changes, like the index, keeping
-  the selection by PR and leaving the rows alone while a row's actions
-  are in use (the refresh stays owed until they aren't), and swaps the
+  the selection by PR and the focus on the row it was in, guarding
+  clicks a reflow would misdirect (see Live refresh), and swaps the
   name, the actions and the bar with it; without the script it
   still works as plain pages.
   - **Counts.** The bar and "(i)", here and on the index row, open a
