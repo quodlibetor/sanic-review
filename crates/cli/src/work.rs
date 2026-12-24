@@ -1398,6 +1398,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         };
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -1627,6 +1628,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         };
         snapshot.head_sha = first.clone();
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
@@ -1750,6 +1752,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         };
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -1937,6 +1940,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         };
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -2262,6 +2266,7 @@ mod tests {
                 }],
             }),
             threads_complete: false,
+            listed_author: false,
         };
         // Its runs start by hand, so it needs no `.claude` check.
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
@@ -2370,6 +2375,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 

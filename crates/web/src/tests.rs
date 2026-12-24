@@ -433,6 +433,7 @@ fn snapshot(number: u32, author: &str, title: &str) -> PrSnapshot {
         in_progress: None,
         last_push: None,
         threads_complete: false,
+        listed_author: false,
     }
 }
 

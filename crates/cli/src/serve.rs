@@ -2041,9 +2041,14 @@ async fn poll_forever<G: GithubApi>(
             match poller.sync().instrument(info_span!("sync")).await {
                 Ok(found) => {
                     syncing = true;
-                    let (requested, involved) = (found.requested.len(), found.involved.len());
+                    let (requested, involved, listed) = (
+                        found.requested.len(),
+                        found.involved.len(),
+                        found.listed.len(),
+                    );
                     pending.extend(found.requested, Priority::Requested);
                     pending.extend(found.involved, Priority::Involved);
+                    pending.extend(found.listed, Priority::Involved);
                     // Pinned by URL or by a label, so no search need find them; bounded by both caps.
                     let pinned = match poller.store().pinned_prs() {
                         Ok(pinned) => pinned,
@@ -2056,7 +2061,7 @@ async fn poll_forever<G: GithubApi>(
                     pending.extend(pinned, Priority::Involved);
                     info!(
                         "sync ({cause:?}): {requested} review requests, {involved} involving \
-                         you, {pinned_count} pinned, {} queued",
+                         you, {listed} by listed authors, {pinned_count} pinned, {} queued",
                         pending.len()
                     );
                 }
@@ -2577,6 +2582,9 @@ fn describe(trigger: &Trigger) -> String {
         Trigger::ReviewRequested { head_sha } => {
             format!("review requested at {}", short(head_sha))
         }
+        Trigger::AuthorListed { head_sha } => {
+            format!("by a listed author at {}", short(head_sha))
+        }
         Trigger::ReadyForReview { head_sha } => {
             format!("ready for review at {}", short(head_sha))
         }
@@ -2749,6 +2757,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 
@@ -3316,6 +3325,54 @@ mod tests {
         assert_eq!(checks_rx.recv().await, Some(pushed));
         assert_eq!(checks_rx.recv().await, None);
         // Nor does the worker take it from the queue.
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .claim_next(|_, _| false)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn listed_author_claude_hold_holds() {
+        let key = key();
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = pr_snapshot(&key);
+        // Nobody asked you: only the author's listing brought it here.
+        snap.review_requested = false;
+        snap.listed_author = true;
+        store.record_whole(&snap, "me", "p", &[]).unwrap();
+        let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+        store.record_check(&key, "b1", "h1", Ok(&found)).unwrap();
+        let queued = store
+            .queue_review(&store.review_request(&key).unwrap().unwrap())
+            .unwrap()
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let (runs, runs_rx) = mpsc::unbounded_channel();
+        let (started, started_rx) = mpsc::unbounded_channel();
+        // Manual reviews are off, and the author is let through.
+        let (manual, manual_rx) = watch::channel(ManualReviews::runner(false));
+        let (jobs, mut jobs_rx) = mpsc::unbounded_channel();
+        let (checks, mut checks_rx) = mpsc::unbounded_channel();
+        let gate = tokio::spawn(hold(
+            Inputs {
+                runs: runs_rx,
+                started: started_rx,
+                manual: manual_rx,
+                store: Arc::clone(&store),
+                checks,
+            },
+            jobs,
+        ));
+        runs.send(queued).unwrap();
+        tokio::task::yield_now().await;
+        drop((runs, started, manual));
+        gate.await.unwrap();
+        assert_eq!(jobs_rx.recv().await, None);
+        assert_eq!(checks_rx.recv().await, None);
         assert!(
             store
                 .lock()

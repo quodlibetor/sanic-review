@@ -79,9 +79,9 @@ impl Update {
             .triggers
             .iter()
             .filter_map(|t| match t {
-                Trigger::ReviewRequested { .. } | Trigger::ReadyForReview { .. } => {
-                    Some(ReviewTrigger::Requested)
-                }
+                Trigger::ReviewRequested { .. }
+                | Trigger::AuthorListed { .. }
+                | Trigger::ReadyForReview { .. } => Some(ReviewTrigger::Requested),
                 Trigger::Push { from_sha, .. } => Some(ReviewTrigger::Push {
                     from_sha: from_sha.clone(),
                 }),
@@ -107,23 +107,32 @@ impl Update {
     }
 }
 
-/// A review request that was already standing when this process first
-/// refreshed the PR. Detection treats a standing request as seen, so without
-/// this a request that arrived just before a restart, while its review was
-/// still being debounced, would never be reviewed. Heads already reviewed
-/// are skipped when the run is queued.
+/// A review request, or a listed author's open PR you haven't reviewed,
+/// that was already standing when this process first refreshed the PR.
+/// Detection treats it as seen, so without this one that arrived just
+/// before a restart, while its review was still being debounced, would
+/// never be reviewed. Heads already reviewed are skipped when the run is
+/// queued.
 #[must_use]
 pub fn standing_request(refreshed: &Refreshed, me: &str) -> Option<Trigger> {
     let snap = &refreshed.snapshot;
-    let already = refreshed
-        .triggers
-        .iter()
-        .any(|t| matches!(t, Trigger::ReviewRequested { .. }));
-    (snap.review_requested && !snap.is_authored_by(me) && !already).then(|| {
-        Trigger::ReviewRequested {
-            head_sha: snap.head_sha.clone(),
-        }
-    })
+    let already = refreshed.triggers.iter().any(|t| {
+        matches!(
+            t,
+            Trigger::ReviewRequested { .. } | Trigger::AuthorListed { .. }
+        )
+    });
+    if snap.is_authored_by(me) || already {
+        return None;
+    }
+    let head_sha = snap.head_sha.clone();
+    if snap.review_requested {
+        Some(Trigger::ReviewRequested { head_sha })
+    } else if snap.listed_author && !snap.is_draft && !snap.is_reviewer(me) {
+        Some(Trigger::AuthorListed { head_sha })
+    } else {
+        None
+    }
 }
 
 /// Pending reviews and when each is due.
@@ -510,6 +519,7 @@ fn drop_settled_review(update: &mut Update, store: &mut Store) -> bool {
                 !matches!(
                     t,
                     Trigger::ReviewRequested { .. }
+                        | Trigger::AuthorListed { .. }
                         | Trigger::Push { .. }
                         | Trigger::ReadyForReview { .. }
                 )
@@ -736,6 +746,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 
@@ -1798,6 +1809,202 @@ mod tests {
         drop(tx);
         task.await.unwrap().unwrap();
         assert!(runs.try_recv().is_err());
+    }
+
+    fn author_listed(head: &str) -> Trigger {
+        Trigger::AuthorListed {
+            head_sha: head.into(),
+        }
+    }
+
+    /// alice's PR, unrequested, as a listed author's.
+    fn listed_snapshot() -> PrSnapshot {
+        let mut snap = snapshot("alice", false);
+        snap.listed_author = true;
+        snap
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listed_author_review_is_full() {
+        let mut d = Debouncer::default();
+        let t0 = Instant::now();
+        d.offer(&update(1, "h1", vec![author_listed("h1")]), t0);
+        d.offer(&update(1, "h2", vec![push("h1", "h2")]), t0);
+        let due = d.take_due(t0 + QUIET);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].trigger, ReviewTrigger::Requested);
+
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        store
+            .lock()
+            .unwrap()
+            .record_whole(&listed_snapshot(), "me", "default", &[])
+            .unwrap();
+        let runs = queued_with(
+            &store,
+            SkipRules::default(),
+            "h1",
+            vec![author_listed("h1")],
+        )
+        .await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].request.trigger, ReviewTrigger::Requested);
+        assert_eq!(runs[0].request.head_sha, "h1");
+    }
+
+    /// Sends `triggers` for `head` to a scheduler over `store` with `skips`,
+    /// lets the quiet period pass twice over, and returns the runs it queued.
+    async fn queued_with(
+        store: &Arc<Mutex<Store>>,
+        skips: SkipRules,
+        head: &str,
+        triggers: Vec<Trigger>,
+    ) -> Vec<QueuedRun> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(skips);
+        let task = tokio::spawn(schedule(
+            rx,
+            Arc::clone(store),
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(ManualReviews::default()).1,
+            "me".into(),
+        ));
+        tx.send(update(1, head, triggers)).unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        drop(tx);
+        task.await.unwrap().unwrap();
+        std::iter::from_fn(|| runs.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn listed_author_standing_after_restart() {
+        let refreshed = |snapshot: PrSnapshot, triggers| Refreshed {
+            snapshot,
+            profile: "default".into(),
+            triggers,
+        };
+        assert_eq!(
+            standing_request(&refreshed(listed_snapshot(), vec![]), "me"),
+            Some(author_listed("h1"))
+        );
+        // Already raised this time, or nothing to review.
+        assert_eq!(
+            standing_request(
+                &refreshed(listed_snapshot(), vec![author_listed("h1")]),
+                "me"
+            ),
+            None
+        );
+        let mut draft = listed_snapshot();
+        draft.is_draft = true;
+        assert_eq!(standing_request(&refreshed(draft, vec![]), "me"), None);
+        let mut mine = listed_snapshot();
+        mine.author = "Me".into();
+        assert_eq!(standing_request(&refreshed(mine, vec![]), "me"), None);
+        let mut reviewed = listed_snapshot();
+        reviewed.reviews = vec![my_review(
+            "r1",
+            sanic_core::pr::ReviewState::Commented,
+            "2026-01-01T00:00:00Z",
+        )];
+        assert_eq!(standing_request(&refreshed(reviewed, vec![]), "me"), None);
+        // A request wins.
+        let mut asked = listed_snapshot();
+        asked.review_requested = true;
+        assert_eq!(
+            standing_request(&refreshed(asked, vec![]), "me"),
+            Some(requested("h1"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listed_author_standing_is_queued_once_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sanic.db");
+        let snap = listed_snapshot();
+        let mut store = Store::open(&path).unwrap();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
+        // The first refresh after the restart raises nothing: it's seen.
+        let refreshed = Refreshed {
+            snapshot: snap,
+            profile: "default".into(),
+            triggers: vec![],
+        };
+        let mut update = Update::new(&refreshed, QUIET);
+        update.triggers.extend(standing_request(&refreshed, "me"));
+        assert_eq!(update.triggers, [author_listed("h1")]);
+        let store = Arc::new(Mutex::new(store));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(SkipRules::default());
+        let task = tokio::spawn(schedule(
+            rx,
+            store,
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(ManualReviews::default()).1,
+            "me".into(),
+        ));
+        tx.send(update.clone()).unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        // A second restart's replay while it's queued adds nothing.
+        tx.send(update).unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        drop(tx);
+        task.await.unwrap().unwrap();
+        assert_eq!(runs.try_recv().unwrap().request.head_sha, "h1");
+        assert!(runs.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listed_author_skips_apply() {
+        let skips = |extra: &str| crate::poll::tests::config_with(extra).skip_rules();
+        let queue = |snap: PrSnapshot, skips: SkipRules| async move {
+            let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+            store
+                .lock()
+                .unwrap()
+                .record_whole(&snap, "me", "default", &[])
+                .unwrap();
+            queued_with(&store, skips, "h1", vec![author_listed("h1")]).await
+        };
+        assert_eq!(
+            queue(listed_snapshot(), SkipRules::default()).await.len(),
+            1
+        );
+
+        let mut wip = listed_snapshot();
+        wip.title = "WIP: later".into();
+        let titles = skips("[review_requests]\nskip_titles = [\"WIP*\"]\n");
+        assert!(queue(wip, titles).await.is_empty());
+
+        let authors = skips("[review_requests]\nauthors = [\"*\", \"!alice\"]\n");
+        assert!(queue(listed_snapshot(), authors).await.is_empty());
+
+        let mut draft = listed_snapshot();
+        draft.is_draft = true;
+        let drafts = skips("[review_requests]\nskip_drafts = true\n");
+        assert!(queue(draft, drafts).await.is_empty());
+
+        // Your approval stands over a push nobody asked you to review.
+        let reviews = vec![approval("2026-01-01T00:00:00Z")];
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        {
+            let mut guard = store.lock().unwrap();
+            let mut snap = listed_snapshot();
+            snap.reviews = reviews.clone();
+            guard.record_whole(&snap, "me", "default", &[]).unwrap();
+            snap.head_sha = "h2".into();
+            guard.record_whole(&snap, "me", "default", &[]).unwrap();
+        }
+        let pushed = queued_with(&store, SkipRules::default(), "h2", vec![push("h1", "h2")]).await;
+        assert!(pushed.is_empty());
     }
 
     /// Manual reviews on, with other authors only listed, and

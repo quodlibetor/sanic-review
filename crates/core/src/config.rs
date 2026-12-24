@@ -552,6 +552,30 @@ pub struct Match<'a> {
     pub target: &'a Target,
 }
 
+/// `user:` for each org entry of `targets`, `repo:` for each repo outside
+/// them, in order and each once.
+fn scope_of(targets: &[&Target]) -> Vec<String> {
+    let orgs: Vec<&str> = targets
+        .iter()
+        .filter_map(|t| match &t.scope {
+            Scope::Org(org) => Some(org.as_str()),
+            Scope::Repo(_) => None,
+        })
+        .collect();
+    let mut scope: Vec<String> = Vec::new();
+    for target in targets {
+        let qualifier = match &target.scope {
+            Scope::Org(org) => format!("user:{org}"),
+            Scope::Repo(repo) if orgs.contains(&repo.owner.as_str()) => continue,
+            Scope::Repo(repo) => format!("repo:{repo}"),
+        };
+        if !scope.contains(&qualifier) {
+            scope.push(qualifier);
+        }
+    }
+    scope
+}
+
 impl Config {
     /// Whether any entry could match a PR in `repo`. Cheap pre-filter for
     /// notifications, before fetching the PR.
@@ -565,25 +589,19 @@ impl Config {
     /// file order and each once. GitHub ORs repeated ones.
     #[must_use]
     pub fn search_scope(&self) -> Vec<String> {
-        let orgs: Vec<&str> = self
+        scope_of(&self.targets().map(|(_, t)| t).collect::<Vec<_>>())
+    }
+
+    /// [`Config::search_scope`] restricted to the entries of the profile
+    /// named `name`: where only that profile could match a PR.
+    #[must_use]
+    pub fn profile_search_scope(&self, name: &str) -> Vec<String> {
+        let targets: Vec<&Target> = self
             .targets()
-            .filter_map(|(_, t)| match &t.scope {
-                Scope::Org(org) => Some(org.as_str()),
-                Scope::Repo(_) => None,
-            })
+            .filter(|(p, _)| p.name == name)
+            .map(|(_, t)| t)
             .collect();
-        let mut scope: Vec<String> = Vec::new();
-        for (_, target) in self.targets() {
-            let qualifier = match &target.scope {
-                Scope::Org(org) => format!("user:{org}"),
-                Scope::Repo(repo) if orgs.contains(&repo.owner.as_str()) => continue,
-                Scope::Repo(repo) => format!("repo:{repo}"),
-            };
-            if !scope.contains(&qualifier) {
-                scope.push(qualifier);
-            }
-        }
-        scope
+        scope_of(&targets)
     }
 
     /// Whether matching a PR in `repo` needs its changed files.
@@ -2097,6 +2115,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.search_scope(), ["user:org", "repo:else/two"]);
+    }
+
+    #[test]
+    fn listed_author_searches_are_scoped_to_the_profile() {
+        let config = parse(
+            r#"
+            [profile.a]
+            repos = [{ github = "org/one" }, { github = "else/two" }]
+            [profile.b]
+            repos = [{ github = "org" }, { github = "org/three" }]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.profile_search_scope("a"),
+            ["repo:org/one", "repo:else/two"]
+        );
+        assert_eq!(config.profile_search_scope("b"), ["user:org"]);
+        assert!(config.profile_search_scope("missing").is_empty());
     }
 
     #[test]

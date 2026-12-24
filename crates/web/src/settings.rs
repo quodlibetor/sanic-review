@@ -59,7 +59,8 @@ fn auto_review_authors(manual: &sanic_core::manual::ManualReviews) -> Markup {
             h3 #auto-review-authors { "Reviewed without waiting" }
             p {
                 code { "auto_review_authors" } ": PRs by these people, or by members of these "
-                "teams, are never held. A team counts its child teams' members too."
+                "teams, are reviewed without waiting for you, requested or not, and are never "
+                "held. A team counts its child teams' members too."
             }
             ul {
                 @for (table, auto) in &lists {

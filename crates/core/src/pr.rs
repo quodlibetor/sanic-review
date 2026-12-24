@@ -154,6 +154,10 @@ impl fmt::Display for PrKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the PR"
+)]
 pub struct PrSnapshot {
     pub key: PrKey,
     pub title: String,
@@ -177,6 +181,10 @@ pub struct PrSnapshot {
     /// you or a team of yours the config allows; the poller fills it from
     /// [`PrSnapshot::asked_at`].
     pub asked_at: Option<String>,
+    /// `auto_review_authors` lets the PR's author through for its profile,
+    /// whether or not you're asked; the poller fills it, keeping the stored
+    /// value while that's unknown.
+    pub listed_author: bool,
     pub reviews: Vec<Review>,
     /// Inline review threads, plus the PR conversation as a thread with id
     /// [`CONVERSATION_THREAD`].
@@ -666,6 +674,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 

@@ -43,13 +43,13 @@ pub(crate) fn current_run(repo: &str, number: &str) -> String {
 }
 
 /// The PRs of the reviews-you-owe list, as SQL over a `prs` row `p`: open
-/// PRs by others you review or that are pinned (by URL or by a label),
+/// PRs by others you review, by a listed author, or that are pinned (by URL or label),
 /// which GitHub saw activity on since `?2`, if it's set, or has no
 /// timestamp stored for; a pinned one is listed whatever the window. `?1`
 /// is you; `lower()` on both sides is `is_login`'s rule.
 fn owed_terms() -> String {
     format!(
-        "p.open AND (p.reviewer OR {PINNED})
+        "p.open AND (p.reviewer OR p.listed_author OR {PINNED})
          AND lower(p.author) != lower(?1)
          AND (?2 IS NULL OR {PINNED} OR p.github_updated_at IS NULL
               OR p.github_updated_at >= ?2)"
@@ -162,6 +162,10 @@ pub struct OwedReview {
     /// It's in an open label, which counts as being asked to review it, and
     /// as consent to queue its review, so it's never list-only.
     pub in_open_label: bool,
+    /// Its author is one `auto_review_authors` lets through, so it's a
+    /// review you owe whether or not you're asked; see
+    /// [`sanic_core::pr::PrSnapshot::listed_author`].
+    pub listed_author: bool,
 }
 
 impl OwedReview {
@@ -534,7 +538,7 @@ impl Store {
                             WHERE a.repo = p.repo AND a.number = p.number
                               AND lower(a.author) = lower(?1) AND a.state = 'APPROVED'
                               AND NOT a.by_bot),
-                    latest.id, {in_label}, latest.start_after_check
+                    latest.id, {in_label}, latest.start_after_check, p.listed_author
              FROM prs p
              LEFT JOIN runs latest ON latest.id = (
                  SELECT id FROM runs r
@@ -578,6 +582,7 @@ impl Store {
                         approved_by_me: false,
                         review_requested,
                         in_open_label: row.get(25)?,
+                        listed_author: row.get(27)?,
                     };
                     Ok((pr, asked_at, decision, has_approval))
                 },
@@ -995,6 +1000,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 
@@ -1079,6 +1085,7 @@ mod tests {
                 approved_by_me: false,
                 review_requested: true,
                 in_open_label: false,
+                listed_author: false,
             }]
         );
 
