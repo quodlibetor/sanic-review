@@ -3537,12 +3537,31 @@ fonttools (run through `uv`, which only this task needs) to
   shows the quiet wait or the failure, and starting it waits for the
   check, as for any held review; neither is ever marked `direct`.
 - **Paste a batch.** The top bar's button, or `b`, opens a dialog for a
-  batch of PRs pasted from Slack: three routes, `GET /intake` for the
-  paste box, `POST /intake/preview` and `POST /intake`. The box takes the
+  batch of PRs pasted from Slack: `GET /intake` for the paste box,
+  `POST /intake/found` for the live list beside it, `POST /intake/preview`
+  and `POST /intake`. The box takes the
   text and, from the paste event, the clipboard's HTML, which accumulates
   over several pastes and is dropped when the box is emptied; the browser's
   local date goes with it. The script refuses a text plus HTML over 256 KiB
   before sending, in the server's own words, and the server bounds it again.
+  - **Live list.** Beside the box (under it when narrow) is a count and
+    list of the PRs in the paste so far, so you can see that links were
+    kept when the box shows only titles. The script posts the form to
+    `POST /intake/found` as soon as something is pasted and after a pause
+    in typing. The handler reads the paste through the same function as
+    the preview, so the list is what Preview would work from: PRs from the
+    kept HTML stay listed after their line is deleted from the box, until
+    it's emptied. It only parses: it's given no app state, so it can't
+    reach GitHub, the store or `serve`. Each PR is a link, opening a new
+    tab so the paste isn't lost, with the rest of the first line that
+    names only it as its title, when there is one. With no PRs it says
+    why, in the preview's words, and a paste over the size limit is
+    refused by the script without a request. Only a form's latest request
+    may change its list, and only while its card is on the page; one that
+    fails or gets no answer clears the list and says so, and Preview works
+    as before. Only the count line is a live region. The list comes after
+    the form, so Tab goes from the box to Preview, and it's hidden until
+    the script shows it. An edit takes down the last preview's error.
   - **Preview.** The post reads the paste (`sanic_core::intake`, the HTML
     flattened in `crates/web`) and asks `serve` what adding its PRs would
     do (`Control::intake_preview`). A paste that can't be read (too long,
@@ -4545,19 +4564,22 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   scanner only finds candidates and never builds a key itself. It tries
   just the tokens that start `https://` and the `owner/repo#N`-shaped
   ones, so a bare `repo#N`, whose owner is ambiguous, is ignored, and a
-  `javascript:` or `data:` link is no candidate. Suggested labels and the
-  sender are stripped of control and bidi characters and bounded to 80
-  characters.
+  `javascript:` or `data:` link is no candidate. Suggested labels, the
+  sender and the live list's titles are stripped of control and bidi
+  characters and bounded in length.
 - The dashboard's paste intake writes only on `POST /intake`, behind the
   same loopback `Host`, token and same-origin checks as every post; the
-  preview post reads GitHub and writes nothing, and a pasted key reaches
+  live list's post only parses, the preview post reads GitHub and writes
+  nothing, and a pasted key reaches
   GitHub only as a GraphQL variable, never in a document's text, with
   GitHub's answer read as untrusted JSON (an alias it leaves out or adds
   is an error).
   Neither form is ever `data-direct`, and `y` sends neither, so
   `dashboard.confirm_local_actions` can't skip the ask. The paste's HTML
-  is tokenised for its lines and `href`s and never rendered, echoed or
-  stored, and the preview echoes only the text back, escaped. Confirm
+  is tokenised for its lines and `href`s and never rendered or stored.
+  The preview echoes only the text back, and the live list only titles
+  from the text or the HTML's lines, both escaped; the list's links are
+  built from the parsed keys, never from a pasted `href`. Confirm
   reads every `key` again through `PrKey::parse_ref` and every `label`
   through `LabelName::parse`, with at most 50 and 20, so a hidden field
   edited by hand gains nothing over typing it: a forged key is a PR you

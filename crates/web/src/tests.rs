@@ -12830,6 +12830,120 @@ async fn intake_dialog_is_a_card_with_a_paste_box_and_a_note() {
     insta::assert_snapshot!(readable(&f, card_of(&page.body)));
 }
 
+/// The live list's line, and its links, in order.
+fn found_in(html: &str) -> (String, Vec<String>) {
+    let said = r#"<p class="pb-said" role="status">"#;
+    let from = html.find(said).expect(html) + said.len();
+    let line = html[from..from + html[from..].find("</p>").unwrap()].to_owned();
+    let links = html[from..]
+        .split(r#"<a class="ref" href=""#)
+        .skip(1)
+        .map(|rest| rest[..rest.find('"').unwrap()].to_owned())
+        .collect();
+    (line, links)
+}
+
+/// A copy whose text lost its links lists them from the HTML, and the list
+/// is the PRs the preview asks `serve` about, whichever flavour wins.
+#[tokio::test]
+async fn intake_found_lists_what_the_preview_would_read() {
+    let f = fixture(false).await;
+    f.preview_answer(every_outcome(false));
+    let mixed = "org/repo#12 and https://github.com/org/repo/pull/11/files, org/repo#12 again";
+    for (text, html) in [
+        (ROUNDUP_TXT, ROUNDUP_HTML),
+        ("", ROUNDUP_HTML),
+        (PLAIN_TXT, PLAIN_HTML),
+        (PLAIN_TXT, ""),
+        (mixed, ""),
+        // A line deleted from the box is still in the HTML.
+        ("https://github.com/org/repo/pull/11", ROUNDUP_HTML),
+    ] {
+        let asked = f.previews().len();
+        let reply = f
+            .post("/intake/found", &[("text", text), ("html", html)])
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(f.previews().len(), asked, "the list asks serve nothing");
+        let (line, links) = found_in(&reply.body);
+        f.paste(text, html, "").await;
+        let previewed: Vec<String> = f.previews()[asked].iter().map(PrKey::url).collect();
+        assert_eq!(links, previewed);
+        assert_eq!(line, format!("{} PRs", links.len()));
+    }
+    assert!(f.intakes().is_empty());
+}
+
+#[tokio::test]
+async fn intake_found_escapes_and_cleans_the_pasted_titles() {
+    let f = fixture(false).await;
+    let html = "<p><a href=\"https://github.com/org/repo/pull/11\">\
+                fix: &lt;script&gt;alert(1)&lt;/script&gt; \u{202E}&amp; springs</a></p>\
+                <p>org/repo#12</p><p><a href=\"javascript:alert(2)\">org/repo</a></p>";
+    let reply = f
+        .post("/intake/found", &[("text", "two titles"), ("html", html)])
+        .await;
+    insta::assert_snapshot!(reply.body);
+}
+
+#[tokio::test]
+async fn intake_found_says_why_there_is_nothing_as_the_preview_does() {
+    let f = fixture(false).await;
+    let long = "x".repeat(256 * 1024 + 1);
+    let many = (1..=51).fold(String::new(), |all, n| all + &format!("org/repo#{n}\n"));
+    for text in [
+        long.as_str(),
+        many.as_str(),
+        "nothing to see",
+        "see https://example.com/a/b",
+        ROUNDUP_TXT,
+    ] {
+        let reply = f.post("/intake/found", &[("text", text)]).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let (line, links) = found_in(&reply.body);
+        assert!(links.is_empty());
+        let preview = f.paste(text, "", "").await;
+        assert_eq!(Some(line), paste_error(&preview.body));
+    }
+    // Nothing pasted is no error: it says what the served dialog says.
+    let empty = found_in(card_of(&f.get("/intake").await.body));
+    assert_eq!(empty.0, "The PRs in your paste are listed here.");
+    for text in ["", " \n"] {
+        let reply = f.post("/intake/found", &[("text", text)]).await;
+        assert_eq!(found_in(&reply.body), empty);
+    }
+    assert!(f.previews().is_empty());
+}
+
+/// The list is the script's: served hidden, after the form, and changed only
+/// by a form's latest read while its card is on the page.
+#[tokio::test]
+async fn the_live_list_is_hidden_without_the_script_and_drops_stale_answers() {
+    let f = fixture(false).await;
+    let page = f.get("/intake").await.body;
+    let card = card_of(&page);
+    let form_end = card.find("</form>").expect(card);
+    let panel = card.find(r#"<section class="pb-found""#).expect(card);
+    assert!(form_end < panel, "{card}");
+    let tag = &card[panel..panel + card[panel..].find('>').unwrap()];
+    assert!(tag.ends_with(" hidden"), "{tag}");
+
+    let script = f.get("/assets/app.js").await.body;
+    let between = |from: &str, to: &str| {
+        let start = script.find(from).expect(from);
+        let end = start + script[start..].find(to).expect(to);
+        &script[start..end]
+    };
+    let read = between("function readPaste(", "function showFound(");
+    assert!(read.contains("last.control.abort()"), "{read}");
+    assert!(
+        read.contains("pasteReads.get(form) === read && form.isConnected"),
+        "{read}"
+    );
+    // Before asking, before showing the answer, and before showing a failure.
+    assert_eq!(read.matches("current()) ").count(), 3, "{read}");
+}
+
 #[tokio::test]
 async fn intake_preview_lists_each_outcome_and_counts_what_it_adds() {
     let f = fixture(true).await;
@@ -13280,9 +13394,13 @@ async fn intake_posts_need_the_token_and_the_dashboards_own_origin() {
     f.preview_answer(every_outcome(false));
     *f.serve.intaken.lock().unwrap() = Some(crate::Intake::Done(intaken()));
     let token = f.token();
-    let posts: [(&str, Vec<(&str, &str)>); 2] = [
+    let posts: [(&str, Vec<(&str, &str)>); 3] = [
         (
             "/intake/preview",
+            vec![("text", "https://github.com/org/repo/pull/11")],
+        ),
+        (
+            "/intake/found",
             vec![("text", "https://github.com/org/repo/pull/11")],
         ),
         ("/intake", vec![("key", "org/repo#11"), ("label", "x")]),

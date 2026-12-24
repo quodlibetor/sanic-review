@@ -1,0 +1,5 @@
+---
+source: crates/web/src/tests.rs
+expression: reply.body
+---
+<p class="pb-said" role="status">2 PRs</p><ul class="pb-prs"><li><a class="ref" href="https://github.com/org/repo/pull/11" target="_blank" rel="noopener noreferrer">org/repo#11 ↗</a><span class="pb-title">fix: &lt;script&gt;alert(1)&lt;/script&gt; &amp; springs</span></li><li><a class="ref" href="https://github.com/org/repo/pull/12" target="_blank" rel="noopener noreferrer">org/repo#12 ↗</a></li></ul>

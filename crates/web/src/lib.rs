@@ -711,6 +711,7 @@ impl Dashboard {
             .route("/review-any", post(review_any::review_any))
             .route("/intake", get(paste::dialog).post(paste::intake))
             .route("/intake/preview", post(paste::preview))
+            .route("/intake/found", post(paste::found))
             .route("/pr/{owner}/{name}/{number}/archive", post(pr::archive))
             .route("/pr/{owner}/{name}/{number}/effort", post(pr::set_effort))
             .route(

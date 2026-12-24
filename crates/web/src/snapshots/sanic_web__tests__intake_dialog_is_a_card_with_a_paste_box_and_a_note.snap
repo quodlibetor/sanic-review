@@ -5,6 +5,7 @@ expression: "readable(&f, card_of(&page.body))"
 <div class="cf" data-intake="paste">
 <p class="kind">Paste a batch</p>
 <h1>Paste a batch</h1>
+<div class="pb-cols">
 <form class="pb-paste" method="post" action="/intake/preview" data-max-bytes="262144" data-working="Reading the pasted PRs from GitHub…" data-limit-ms="180000">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="html" value="">
@@ -20,4 +21,11 @@ expression: "readable(&f, card_of(&page.body))"
 </a>
 </div>
 </form>
+<section class="pb-found" data-read="/intake/found" aria-labelledby="pb-found-h" hidden>
+<h2 class="instruction" id="pb-found-h">Pull requests in the paste</h2>
+<p class="pb-said" role="status">The PRs in your paste are listed here.</p>
+<ul class="pb-prs">
+</ul>
+</section>
+</div>
 </div>

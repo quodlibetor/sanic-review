@@ -5201,6 +5201,63 @@ main:has(> .cf[data-intake]) {
   max-width: 46rem;
 }
 
+.popup.dialog:has(.cf[data-intake="paste"]),
+main:has(> .cf[data-intake="paste"]) {
+  max-width: 64rem;
+}
+
+/* The paste box and the live list of its PRs, side by side when there is
+   room and the script has shown the list. */
+@media (width > 56rem) {
+  .pb-cols:has(> .pb-found:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 1.5rem;
+    align-items: start;
+  }
+}
+
+/* As the paste box's label, beside it. */
+.pb-found h2 {
+  margin: var(--space-10) 0 var(--space-3);
+  font-size: var(--text-lg);
+  line-height: inherit;
+}
+
+.pb-found .pb-said {
+  margin: 0;
+  color: var(--dim);
+  font-size: var(--text-lg);
+}
+
+.pb-prs {
+  list-style: none;
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  max-height: 20rem;
+  overflow-y: auto;
+}
+
+.pb-prs:empty {
+  display: none;
+}
+
+.pb-prs li {
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.pb-prs li:first-child {
+  border-top: 0;
+}
+
+.pb-title {
+  display: block;
+  color: var(--fg-2);
+  font-size: var(--text-md);
+}
+
 .cf[data-intake] .pb-err {
   margin: var(--space-8) 0 0;
   color: var(--bad);

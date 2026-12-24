@@ -1,6 +1,9 @@
 //! Reads PR references out of pasted text; pure, no I/O.
 
-use std::{collections::HashSet, fmt};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 use crate::{
     pr::{PrKey, is_owner, is_repo_name},
@@ -13,6 +16,11 @@ pub const MAX_PASTE_BYTES: usize = 256 * 1024;
 pub const MAX_PASTE_PRS: usize = 50;
 /// The longest heading, sender or suggested label, in characters.
 pub const MAX_SUGGESTION_CHARS: usize = 80;
+/// The longest PR title read from a pasted line, in characters: GitHub's own
+/// limit, so a longer line is prose.
+const MAX_TITLE_CHARS: usize = 256;
+/// What Slack puts after a message that was edited.
+const EDITED: &str = "(edited)";
 
 /// Why a paste was refused whole. Nothing is ever truncated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,9 +62,17 @@ pub struct Paste {
     /// Text only, with no link, but shaped like a pr-roundup post: Slack's
     /// Copy message, which drops the links.
     pub dropped_links: bool,
+    titles: HashMap<PrKey, String>,
 }
 
 impl Paste {
+    /// What the paste calls `key`: the rest of the first line that names it
+    /// and no other PR, cleaned. It's whatever was pasted, not GitHub's title.
+    #[must_use]
+    pub fn title(&self, key: &PrKey) -> Option<&str> {
+        self.titles.get(key).map(String::as_str)
+    }
+
     /// Why the paste names no PR, for the preview to say; `None` when it
     /// names some.
     #[must_use]
@@ -136,6 +152,7 @@ pub fn read(text: &str, html_lines: Option<&[String]>) -> Result<Paste, Refused>
         && chosen.unread == 0
         && chosen.looks_like_roundup();
     Ok(Paste {
+        titles: chosen.titles(),
         prs: chosen.prs,
         unread: chosen.unread,
         heading,
@@ -180,6 +197,23 @@ impl Scanned {
             scanned.line_prs.push(found);
         }
         scanned
+    }
+
+    /// Each PR's title, from the first line that names only it and has one.
+    fn titles(&self) -> HashMap<PrKey, String> {
+        let mut titles = HashMap::new();
+        for (line, found) in self.lines.iter().zip(&self.line_prs) {
+            let Some((key, more)) = found.split_first() else {
+                continue;
+            };
+            if more.iter().all(|other| other == key)
+                && !titles.contains_key(key)
+                && let Some(title) = title_of(line)
+            {
+                titles.insert(key.clone(), title);
+            }
+        }
+        titles
     }
 
     /// The lines that read as `owner/name`.
@@ -321,6 +355,36 @@ fn clean(line: &str) -> String {
         }
     }
     words.join(" ")
+}
+
+/// A tidied line without its links and references or the marks around them,
+/// when what's left can be a title.
+fn title_of(line: &str) -> Option<String> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut rest = line;
+    for token in tokens(line).filter(|t| is_candidate(t)) {
+        let Some((before, after)) = rest.split_once(token) else {
+            continue;
+        };
+        kept.push(before.trim_end_matches(['<', '(', '|', '"', '\'', '`']));
+        rest =
+            after.trim_start_matches(['>', ')', '|', '"', '\'', '`', ',', '.', ':', ';', '!', '?']);
+    }
+    // `<url|title>` leaves its closing bracket.
+    kept.push(rest.trim_end().trim_end_matches('>'));
+    let title = tidy(&kept.join(" "));
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return None;
+    }
+    let title = title.strip_suffix(EDITED).unwrap_or(&title);
+    // Slack's plain copy puts the time of a sender's later messages here.
+    let title = title
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .filter(|(time, _)| is_clock(time))
+        .map_or(title, |(_, rest)| rest);
+    let title = clean(title);
+    title.contains(char::is_alphanumeric).then_some(title)
 }
 
 /// The repo a cleaned line names, when it is exactly `owner/name`.
@@ -598,6 +662,40 @@ see https://github.com/o/r/pull/10.
         let paste = read(text, None).unwrap();
         assert_eq!(numbers(&paste), (1..=14).collect::<Vec<_>>());
         assert_eq!(paste.unread, 0);
+    }
+
+    #[test]
+    fn titles_are_the_rest_of_a_line_that_names_one_pr() {
+        let long = format!("{} o/r#9", "x".repeat(MAX_TITLE_CHARS + 1));
+        let text = format!(
+            "\
+• :eyes: *feat(speed): go <fast> & \u{202E}faster* https://github.com/o/r/pull/1
+<https://github.com/o/r/pull/2|fix: ring loss>
+[7:03 PM]fix: loops (https://github.com/o/r/pull/3) (edited)
+https://github.com/o/r/pull/4 https://github.com/o/r/pull/4
+o/r#5 and o/r#6
+later, o/r#5: chore: springs
+again o/r#1
+- o/r#7 https://example.com/x
+{long}
+"
+        );
+        let paste = read(&text, None).unwrap();
+        let titles: Vec<Option<&str>> = paste.prs.iter().map(|key| paste.title(key)).collect();
+        assert_eq!(numbers(&paste), [1, 2, 3, 4, 5, 6, 7, 9]);
+        assert_eq!(
+            titles,
+            [
+                Some("feat(speed): go <fast> & faster"),
+                Some("fix: ring loss"),
+                Some("fix: loops"),
+                None,
+                Some("later, chore: springs"),
+                None,
+                None,
+                None,
+            ]
+        );
     }
 
     #[test]

@@ -1394,6 +1394,82 @@
     line.textContent = text;
   }
 
+  // Why the paste is too long to send, in the server's words, or "".
+  function tooLong(form) {
+    const max = Number(form.dataset.maxBytes);
+    const bytes = bytesOf(form.elements.text.value) + bytesOf(form.elements.html.value);
+    return max && bytes > max ? "the paste is " + bytes + " bytes; the limit is " + max : "";
+  }
+
+  // The live list beside the paste box: the PRs Preview would read, asked of
+  // the server, which only parses for it. Each form's latest read is the
+  // only one that may land, and only while its card is still on the page.
+  const TYPING_MS = 250;
+  const READ_LIMIT_MS = 10000;
+  const pasteReads = new WeakMap();
+  function readPaste(form, wait) {
+    const panel = form.closest(INTAKE).querySelector(".pb-found");
+    if (!panel) return;
+    const last = pasteReads.get(form);
+    if (last) {
+      clearTimeout(last.timer);
+      last.control.abort();
+    }
+    const read = { control: new AbortController(), timer: 0 };
+    pasteReads.set(form, read);
+    const current = function () {
+      return pasteReads.get(form) === read && form.isConnected;
+    };
+    read.timer = setTimeout(function () {
+      if (!current()) return;
+      const long = tooLong(form);
+      if (long) {
+        showFound(panel, long, []);
+        return;
+      }
+      // No answer in time is a failure, so an old list doesn't stay.
+      read.timer = setTimeout(function () {
+        read.control.abort();
+      }, READ_LIMIT_MS);
+      fetch(panel.dataset.read, {
+        method: "POST",
+        credentials: "same-origin",
+        body: new URLSearchParams(new FormData(form)),
+        signal: read.control.signal,
+      })
+        .then(function (resp) {
+          if (!resp.ok) throw new Error(String(resp.status));
+          return resp.text();
+        })
+        .then(function (text) {
+          if (!current()) return;
+          const answer = new DOMParser().parseFromString(text, "text/html");
+          showFound(
+            panel,
+            answer.querySelector(".pb-said").textContent,
+            Array.from(answer.querySelectorAll(".pb-prs > li"), function (li) {
+              return document.importNode(li, true);
+            })
+          );
+        })
+        .catch(function () {
+          if (current()) showFound(panel, "Couldn't list the PRs here. Preview still reads the paste.", []);
+        })
+        .finally(function () {
+          clearTimeout(read.timer);
+        });
+    }, wait);
+  }
+
+  // The line is changed in place, and only when it says something new, so a
+  // screen reader hears each count once.
+  function showFound(panel, text, items) {
+    const said = panel.querySelector(".pb-said");
+    if (said.textContent !== text) said.textContent = text;
+    const list = panel.querySelector(".pb-prs");
+    list.replaceChildren.apply(list, items);
+  }
+
   // The HTML flavour of each paste accumulates beside the text, so a batch
   // spread over messages keeps the links of all of them. Emptying the box
   // starts over.
@@ -1404,14 +1480,20 @@
       if (!box.matches || !box.matches(".pb-paste textarea")) return;
       const html = e.clipboardData && e.clipboardData.getData("text/html");
       if (html) box.form.elements.html.value += html;
+      // Read once the text is in the box, which is after this event.
+      readPaste(box.form, 0);
     },
     true
   );
   document.addEventListener("input", function (e) {
     const box = e.target;
-    if (box.matches && box.matches(".pb-paste textarea") && box.value === "") {
-      box.form.elements.html.value = "";
-    }
+    if (!box.matches || !box.matches(".pb-paste textarea")) return;
+    if (box.value === "") box.form.elements.html.value = "";
+    // What was wrong with the last paste may not be wrong with this one; the
+    // list says.
+    const error = box.form.querySelector(".pb-err");
+    if (error) error.remove();
+    readPaste(box.form, e.inputType === "insertFromPaste" ? 0 : TYPING_MS);
   });
 
   // Sent once, and checked here first where that saves a round trip; the
@@ -1422,12 +1504,11 @@
       const form = e.target;
       if (!(form instanceof HTMLFormElement) || !form.closest(INTAKE)) return;
       if (form.classList.contains("pb-paste")) {
-        const max = Number(form.dataset.maxBytes);
-        const bytes = bytesOf(form.elements.text.value) + bytesOf(form.elements.html.value);
-        if (max && bytes > max) {
+        const long = tooLong(form);
+        if (long) {
           e.preventDefault();
           e.stopImmediatePropagation();
-          pasteError(form, "the paste is " + bytes + " bytes; the limit is " + max);
+          pasteError(form, long);
           return;
         }
         form.elements.day.value = localDay();
@@ -1468,6 +1549,8 @@
     line.textContent = text;
   }
   window.addEventListener("pageshow", function (e) {
+    // Coming back, the browser may refill the box without an input event.
+    document.querySelectorAll("form.pb-paste").forEach(readFilled);
     if (!e.persisted) return;
     document.querySelectorAll(INTAKE + " form").forEach(unspend);
   });
@@ -1546,9 +1629,19 @@
     );
   }
 
-  // Makes the group box the script's picker and counts the button, for a
-  // preview card that has just come into the page.
+  // Lists the PRs of a paste box that already has a paste in it.
+  function readFilled(form) {
+    if (form.elements.text.value || form.elements.html.value) readPaste(form, 0);
+  }
+
+  // For a card that has just come into the page: shows a paste card's live
+  // list, and makes a preview card's group box the script's picker and
+  // counts its button.
   function setupIntake(root) {
+    root.querySelectorAll(INTAKE + " .pb-found").forEach(function (panel) {
+      panel.hidden = false;
+      readFilled(panel.closest(INTAKE).querySelector("form.pb-paste"));
+    });
     root.querySelectorAll(INTAKE + '[data-intake="preview"]').forEach(function (card) {
       const input = card.querySelector("#intake-label");
       if (!input || card.dataset.ready) return;

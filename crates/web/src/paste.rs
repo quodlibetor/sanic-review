@@ -1,6 +1,7 @@
 //! Paste a batch: the dialog that reads PRs out of pasted Slack text, shows
 //! what adding them would do, and adds them to one group on confirm. Only
-//! `POST /intake` writes; the preview fetches and nothing more.
+//! `POST /intake` writes; the preview fetches and nothing more, and the live
+//! list beside the paste box only parses.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -50,6 +51,9 @@ fn adding_text(count: u32) -> String {
 
 const NOTE: &str = "Only GitHub pull request links are read; the rest of the text is ignored. \
                     Nothing is posted anywhere.";
+
+/// What the live list says while there is no paste.
+const FOUND_EMPTY: &str = "The PRs in your paste are listed here.";
 
 /// What the manual-reviews line under the confirm button says after the
 /// count.
@@ -111,27 +115,75 @@ fn paste_card(app: &App, text: &str, error: Option<&str>, group: Option<LabelId>
         div.cf data-intake="paste" {
             p.kind { (KIND) }
             h1 { "Paste a batch" }
-            form.pb-paste method="post" action="/intake/preview"
-                data-max-bytes=(MAX_PASTE_BYTES)
-                data-working=(READING_PASTE) data-limit-ms=(INTAKE_LIMIT.as_millis()) {
-                (csrf_field(app))
-                // Set by the page's script from the clipboard's HTML and the
-                // browser's date.
-                input type="hidden" name="html" value="";
-                input type="hidden" name="day" value="";
-                @if let Some(group) = group {
-                    input type="hidden" name="group" value=(group);
+            div.pb-cols {
+                form.pb-paste method="post" action="/intake/preview"
+                    data-max-bytes=(MAX_PASTE_BYTES)
+                    data-working=(READING_PASTE) data-limit-ms=(INTAKE_LIMIT.as_millis()) {
+                    (csrf_field(app))
+                    // Set by the page's script from the clipboard's HTML and the
+                    // browser's date.
+                    input type="hidden" name="html" value="";
+                    input type="hidden" name="day" value="";
+                    @if let Some(group) = group {
+                        input type="hidden" name="group" value=(group);
+                    }
+                    label.instruction for="intake-text" { "Slack messages, one or several" }
+                    textarea #intake-text name="text" rows="10" autofocus spellcheck="false"
+                        placeholder="Paste here" { (text) }
+                    @if let Some(error) = error {
+                        p.pb-err role="alert" { (error) }
+                    }
+                    p.note.pb-note { (NOTE) }
+                    div.btns {
+                        button.btn.go type="submit" { "Preview" (keycap("Ctrl/Cmd-Enter")) }
+                        a.btn #cancel href="/" { "Cancel" (keycap("Esc")) }
+                    }
                 }
-                label.instruction for="intake-text" { "Slack messages, one or several" }
-                textarea #intake-text name="text" rows="10" autofocus spellcheck="false"
-                    placeholder="Paste here" { (text) }
-                @if let Some(error) = error {
-                    p.pb-err role="alert" { (error) }
+                // After the form, so Tab goes from the box to Preview, not
+                // through the links. The script shows it and keeps it
+                // current; without the script it would never fill.
+                section.pb-found data-read="/intake/found" aria-labelledby="pb-found-h" hidden {
+                    h2.instruction #pb-found-h { "Pull requests in the paste" }
+                    (found_list(&Found::Empty))
                 }
-                p.note.pb-note { (NOTE) }
-                div.btns {
-                    button.btn.go type="submit" { "Preview" (keycap("Ctrl/Cmd-Enter")) }
-                    a.btn #cancel href="/" { "Cancel" (keycap("Esc")) }
+            }
+        }
+    }
+}
+
+/// What the live list has to show.
+enum Found<'a> {
+    /// Nothing was pasted yet.
+    Empty,
+    /// Why Preview would refuse the paste.
+    Refused(&'a str),
+    Prs(&'a Paste),
+}
+
+/// The live list: a line the script reads out as it changes, then the PRs,
+/// outside that line so a paste isn't read out link by link. Both are always
+/// there for the script to fill. A link opens a tab of its own, so following
+/// it doesn't lose the paste.
+fn found_list(found: &Found) -> Markup {
+    let prs = match found {
+        Found::Prs(paste) => paste.prs.as_slice(),
+        Found::Empty | Found::Refused(_) => &[],
+    };
+    html! {
+        p.pb-said role="status" {
+            @match found {
+                Found::Empty => (FOUND_EMPTY),
+                Found::Refused(why) => (why),
+                Found::Prs(_) => (plural(count(prs.iter()), "PR", "PRs")),
+            }
+        }
+        ul.pb-prs {
+            @for key in prs {
+                li {
+                    a.ref href=(key.url()) target="_blank" rel="noopener noreferrer" { (key) " ↗" }
+                    @if let Found::Prs(paste) = found && let Some(title) = paste.title(key) {
+                        span.pb-title { (title) }
+                    }
                 }
             }
         }
@@ -152,22 +204,44 @@ pub struct PreviewForm {
     group: Option<LabelId>,
 }
 
+impl PreviewForm {
+    /// The paste, which names at least one PR, or why there is nothing to
+    /// preview. The preview and the live list both read it here, so they
+    /// can't disagree.
+    fn read(&self) -> Result<Paste, String> {
+        let html = (!self.html.is_empty()).then_some(self.html.as_str());
+        let paste = read_paste(&self.text, html).map_err(|refused| refused.to_string())?;
+        match paste.nothing_found() {
+            Some(nothing) => Err(nothing.to_string()),
+            None => Ok(paste),
+        }
+    }
+}
+
+/// `POST /intake/found`: the live list for the paste so far. It only parses:
+/// it has no [`App`], so it can't reach GitHub, the store or `serve`.
+pub async fn found(Form(form): Form<PreviewForm>) -> Markup {
+    if form.text.trim().is_empty() && form.html.is_empty() {
+        return found_list(&Found::Empty);
+    }
+    match form.read() {
+        Ok(paste) => found_list(&Found::Prs(&paste)),
+        Err(why) => found_list(&Found::Refused(&why)),
+    }
+}
+
 /// `POST /intake/preview`: reads the paste, asks `serve` what adding its
 /// PRs would do, and shows that.
 pub async fn preview(
     State(app): State<Shared>,
     Form(form): Form<PreviewForm>,
 ) -> Result<Markup, Error> {
-    let html = (!form.html.is_empty()).then_some(form.html.as_str());
     let group = preset(&app, form.group);
     let again = |why: &str| page_of(&app, &paste_card(&app, &form.text, Some(why), group));
-    let paste = match read_paste(&form.text, html) {
+    let paste = match form.read() {
         Ok(paste) => paste,
-        Err(refused) => return Ok(again(&refused.to_string())),
+        Err(why) => return Ok(again(&why)),
     };
-    if let Some(nothing) = paste.nothing_found() {
-        return Ok(again(&nothing.to_string()));
-    }
     let previewed = app.control.intake_preview(paste.prs.clone()).await?;
     let preview = match previewed {
         Previewed::Rows(preview) => preview,
