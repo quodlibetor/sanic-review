@@ -289,6 +289,12 @@ pub enum Refusal {
         run_head: String,
         pr_head: String,
     },
+    /// The PR is under another profile now: the session may quote what only
+    /// the old one's reviews may, and its drafts would be the PR's.
+    ProfileMoved {
+        run_profile: String,
+        pr_profile: String,
+    },
     /// A regeneration of it is already queued or running.
     Underway {
         run: i64,
@@ -314,6 +320,16 @@ impl std::fmt::Display for Refusal {
                  reviews the old head; start a fresh review instead",
                 short(run_head),
                 short(pr_head)
+            ),
+            // Not "start one": a head that's been reviewed isn't again.
+            Self::ProfileMoved {
+                run_profile,
+                pr_profile,
+            } => write!(
+                f,
+                "that review was under profile `{run_profile}`, whose directories it may \
+                 quote, and the PR is now under `{pr_profile}`; it needs a fresh review, \
+                 which its next push gets"
             ),
             Self::Underway { run } => write!(f, "run {run} is already regenerating it"),
             Self::WorktreeInUse => write!(
@@ -415,6 +431,20 @@ impl Store {
     pub fn mark_by_hand(&self, id: i64) -> Result<bool> {
         let changed = self.conn.execute(
             "UPDATE runs SET by_hand = 1, by_hand_live = 1, hand_started = 1
+             WHERE id = ?1 AND status = 'queued'",
+            [id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Records that you asked for queued run `id`, which nothing holds and
+    /// which waits its turn, so it's treated as [`Store::mark_by_hand`]'s are
+    /// if its PR changes before it starts. Unlike those, it isn't sent to the
+    /// worker, so the holds still apply to it until it's claimed. `false` if
+    /// it's no longer queued.
+    pub fn mark_asked_for(&self, id: i64) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE runs SET by_hand = 1, hand_started = 1
              WHERE id = ?1 AND status = 'queued'",
             [id],
         )?;
@@ -632,6 +662,9 @@ impl Store {
                 run_head: head_sha,
                 pr_head,
             }));
+        }
+        if let Some(why) = profile_moved(&tx, &repo, number, &profile)? {
+            return Ok(Regeneration::Refused(why));
         }
         if let Some(run) = underway(&tx, original)? {
             return Ok(Regeneration::Refused(Refusal::Underway { run }));
@@ -943,6 +976,15 @@ impl Store {
             [id],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Puts run `id` under `profile`, its PR's by the time it starts.
+    pub fn set_run_profile(&self, id: i64, profile: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET profile = ?2 WHERE id = ?1",
+            params![id, profile],
+        )?;
+        Ok(())
     }
 
     /// The effort run `id` runs at as things stand: its own, else its PR's;
@@ -2140,6 +2182,25 @@ fn underway(tx: &Transaction<'_>, original: i64) -> Result<Option<i64>> {
         .optional()?)
 }
 
+/// Why a run of PR `number` in `repo` under `profile` can't be revised, if
+/// the PR is under another one now.
+fn profile_moved(
+    tx: &Transaction<'_>,
+    repo: &str,
+    number: u32,
+    profile: &str,
+) -> Result<Option<Refusal>> {
+    let pr_profile: String = tx.query_row(
+        "SELECT profile FROM prs WHERE repo = ?1 AND number = ?2",
+        params![repo, number],
+        |row| row.get(0),
+    )?;
+    Ok((pr_profile != profile).then(|| Refusal::ProfileMoved {
+        run_profile: profile.to_owned(),
+        pr_profile,
+    }))
+}
+
 /// Why draft `draft` of run `run` can't be revised on its own, if it can't.
 fn unrevisable(tx: &Transaction<'_>, run: i64, draft: i64) -> Result<Option<Refusal>> {
     let status: Option<String> = tx
@@ -3198,6 +3259,27 @@ mod tests {
                 .unwrap(),
             Regeneration::Queued(_)
         ));
+
+        // Under another profile, its session may quote what that one's
+        // reviews may not, whole review or one draft.
+        store.record_whole(&snapshot(), "me", "other", &[]).unwrap();
+        let summary = store.drafts(source.id).unwrap()[0].id;
+        for refused in [
+            store.queue_regeneration(source.id, "x", |_| false),
+            store.queue_draft_regeneration(source.id, summary, "x", |_| false),
+        ] {
+            let Regeneration::Refused(why) = refused.unwrap() else {
+                panic!("queued");
+            };
+            assert_eq!(
+                why,
+                Refusal::ProfileMoved {
+                    run_profile: "default".into(),
+                    pr_profile: "other".into(),
+                }
+            );
+            assert!(why.to_string().contains("needs a fresh review"), "{why}");
+        }
 
         // The PR moved on: regenerate reviews the old head, so it's refused.
         let mut moved = snapshot();

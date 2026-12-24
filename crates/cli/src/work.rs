@@ -28,7 +28,7 @@ use sanic_core::{
     skip::SkipRules,
 };
 use sanic_runner::review::{AgentProfile, ReviewRunner, Reviewed, RunSettings};
-use sanic_store::Store;
+use sanic_store::{Refusal, Store};
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::{self, JoinError, JoinSet},
@@ -101,6 +101,8 @@ enum Stop {
     NewerHead,
     /// The gate found the PR moved to another head before the run began.
     HeadMoved,
+    /// Its PR is under another profile now, so intake decides afresh.
+    ProfileMoved,
     Shutdown,
     Cancelled,
 }
@@ -154,7 +156,6 @@ struct Settings {
     runner: RunnerSettings,
     manual_reviews: ManualReviews,
     git_url: String,
-    reference_dirs: Vec<PathBuf>,
 }
 
 impl Settings {
@@ -168,7 +169,6 @@ impl Settings {
             runner: config.runner.clone(),
             manual_reviews: config.manual_reviews(),
             git_url: config.github.git_url.clone(),
-            reference_dirs: config.reference_dirs(),
         }
     }
 }
@@ -384,7 +384,6 @@ impl Worker {
             agent.clone(),
             &settings.runner,
             &settings.git_url,
-            settings.reference_dirs.clone(),
         ))
     }
 
@@ -643,6 +642,7 @@ impl Worker {
                     self.store().supersede_run(run.id)
                 }
                 Some(Stop::HeadMoved) => self.store().supersede_run(run.id),
+                Some(Stop::ProfileMoved) => self.back_to_intake(run),
             },
             Ok(Some(Reviewed::Review {
                 result,
@@ -717,6 +717,19 @@ impl Worker {
         }
     }
 
+    /// Supersedes `run` and has intake queue its PR's review again.
+    fn back_to_intake(&self, run: &QueuedRun) -> Result<()> {
+        // First: the new review is of the same head, so it reuses this run.
+        self.store().supersede_run(run.id)?;
+        if let Some(gate) = self.gate.get() {
+            // Only fails once `serve` is stopping.
+            let _ = gate
+                .replace
+                .send(Replace::Automatic(run.request.key.clone()));
+        }
+        Ok(())
+    }
+
     /// Records `run`'s procedure check, warning when it missed.
     fn record_check(&self, run: &QueuedRun, check: Option<&ProcedureCheck>) -> Result<()> {
         let Some(check) = check else {
@@ -777,11 +790,14 @@ impl Worker {
     /// of the PR's current run, if it has one and it can, and otherwise
     /// reviews the whole PR afresh.
     async fn review(&self, run: &QueuedRun, stop: &Stopper) -> Result<Option<Reviewed>> {
-        let req = &run.request;
-        let settings = self.run_settings(&req.profile)?;
         let Some(ctx) = self.gated_context(run, stop).await? else {
             return Ok(None);
         };
+        let Some(run) = &self.under_current_profile(run, stop)? else {
+            return Ok(None);
+        };
+        let req = &run.request;
+        let settings = self.run_settings(&req.profile)?;
         if let Some(revision) = &run.revision {
             if let Some(draft) = revision.draft {
                 info!(
@@ -837,6 +853,47 @@ impl Worker {
         self.runner
             .review(run, &ctx, &settings, stop.stopped())
             .await
+    }
+
+    /// `run` under its PR's profile as last recorded, which may not be the
+    /// one it was queued under: its directories and the session it resumes
+    /// are its profile's. A review you started goes on under the PR's; an
+    /// automatic one stops, `None`, for intake to queue again under the new
+    /// profile's skips and holds. A regeneration can't change profile, since
+    /// it resumes a session of its own, so it fails.
+    fn under_current_profile(&self, run: &QueuedRun, stop: &Stopper) -> Result<Option<QueuedRun>> {
+        let store = self.store();
+        let key = &run.request.key;
+        let was = &run.request.profile;
+        let now = match store.review_request(key)? {
+            Some(request) if request.profile != *was => request.profile,
+            _ => return Ok(Some(run.clone())),
+        };
+        if run.revision.is_some() {
+            return Err(eyre!(
+                "{}",
+                Refusal::ProfileMoved {
+                    run_profile: was.clone(),
+                    pr_profile: now,
+                }
+            ));
+        }
+        if !store.run_by_hand(run.id)? {
+            info!(
+                "the PR moved from profile `{was}` to `{now}` while its review waited; queueing \
+                 it again under `{now}`"
+            );
+            stop.stop(Stop::ProfileMoved);
+            return Ok(None);
+        }
+        info!(
+            "the PR moved from profile `{was}` to `{now}` while the review you started waited; \
+             reviewing it under `{now}`"
+        );
+        store.set_run_profile(run.id, &now)?;
+        let mut run = run.clone();
+        run.request.profile = now;
+        Ok(Some(run))
     }
 
     /// `run`'s PR as the brief reads it, once the gate lets it through;
@@ -981,8 +1038,9 @@ impl Worker {
 
     /// For a push review, `run` resuming the session of the PR's current
     /// run, and its claim on that session's worktree path:
-    /// `None` if there's no such session, or its path is in use, by
-    /// another run, one queued to start there, or a chat.
+    /// `None` if there's no such session, it reviewed under another
+    /// profile, or its path is in use, by another run, one queued to start
+    /// there, or a chat.
     fn resumable(&self, run: &QueuedRun) -> Result<Option<(QueuedRun, Claim<'_>)>> {
         if run.revision.is_some() || !matches!(run.request.trigger, ReviewTrigger::Push { .. }) {
             return Ok(None);
@@ -993,6 +1051,16 @@ impl Worker {
             return Ok(None);
         };
         if session.run.request.head_sha == run.request.head_sha {
+            return Ok(None);
+        }
+        // The session may quote what only its own profile may read.
+        let (was, now) = (&session.run.request.profile, &run.request.profile);
+        if was != now {
+            info!(
+                url = %run.request.key.url(),
+                "not resumed, reviewing afresh: the last review was under profile `{was}`, and \
+                 the PR is now under `{now}`"
+            );
             return Ok(None);
         }
         let worktree = session.run.worktree_run();
@@ -1497,7 +1565,7 @@ mod tests {
         .unwrap();
         worker.configure(&with_refs);
         assert_eq!(
-            worker.run_settings("new").unwrap().reference_dirs,
+            worker.run_settings("new").unwrap().profile.reference_dirs,
             [PathBuf::from("/refs")]
         );
     }
@@ -1870,6 +1938,63 @@ mod tests {
         assert_eq!(chat.run.worktree_run(), pushed.run);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_review_under_another_profile_reviews_afresh() {
+        let pushed = review_a_push_after("old", "p", Some(&nothing_new()), "").await;
+        let store = pushed.store.lock().unwrap();
+        assert_eq!(store.run(pushed.run).unwrap().unwrap().status, "succeeded");
+        // Only a resumed session writes its arguments.
+        assert!(!pushed.fake.join("args").exists());
+        // Nor is it told of the other profile's drafts, or given them.
+        let sent = briefs(&pushed.fake);
+        assert!(
+            sent.contains("Review the whole PR as it now stands"),
+            "{sent}"
+        );
+        assert!(!sent.contains("On the old line."), "{sent}");
+        let drafts = store.drafts(pushed.run).unwrap();
+        let bodies: Vec<&str> = drafts.iter().map(|d| d.body.as_str()).collect();
+        assert_eq!(bodies, ["fine"]);
+        // They stay on the run that made them, as you left them.
+        let old = store.drafts(pushed.source).unwrap();
+        assert_eq!(old[1].status, "accepted");
+        let chat = store
+            .latest_session_run(&queued(0).request.key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chat.run.id, pushed.run);
+        assert_eq!(chat.run.worktree_run(), pushed.run);
+        assert!(chat.run.lineage.is_empty(), "{:?}", chat.run.lineage);
+    }
+
+    /// A review held under `old`, started once the PR is under `p`: it's
+    /// `p`'s, with its directories, and `old`'s session isn't resumed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_review_started_after_its_pr_changed_profile_runs_under_the_new_one() {
+        let dirs = tempfile::TempDir::new().unwrap();
+        let [new, old] = ["new-notes", "old-notes"].map(|name| {
+            let dir = dirs.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            dir.display().to_string()
+        });
+        let profiles = format!(
+            "read_paths = [{new:?}]\n\
+             [profile.old]\nread_paths = [{old:?}]\nrepos = [{{ github = \"elsewhere\" }}]\n"
+        );
+        let pushed = review_a_push_after("old", "old", Some(&nothing_new()), &profiles).await;
+        let store = pushed.store.lock().unwrap();
+        let run = store.run(pushed.run).unwrap().unwrap();
+        assert_eq!(run.status, "succeeded");
+        let session = store.session_run(pushed.run).unwrap().unwrap();
+        assert_eq!(session.run.request.profile, "p");
+        let started = std::fs::read_to_string(pushed.fake.join("started")).unwrap();
+        assert!(started.lines().any(|arg| arg == new), "{started}");
+        assert!(!started.contains(&old), "{started}");
+        // Only a resumed session writes its arguments here.
+        assert!(!pushed.fake.join("args").exists());
+        assert!(!briefs(&pushed.fake).contains("On the old line."));
+    }
+
     struct Pushed {
         _dir: tempfile::TempDir,
         store: Arc<Mutex<Store>>,
@@ -1882,15 +2007,26 @@ mod tests {
         source_comment: i64,
     }
 
-    /// Reviews the first head, with session `sess-0`, then a push of the
-    /// second, answered `none` with no comments, by a fake `claude` that
-    /// says the session is gone when `resumed` is `None`. `profile` is
-    /// more TOML for `[profile.p]`.
+    /// [`review_a_push_after`] a review under the same profile.
+    async fn review_a_push(resumed: Option<&serde_json::Value>, profile: &str) -> Pushed {
+        review_a_push_after("p", "p", resumed, profile).await
+    }
+
+    /// Reviews the first head under profile `reviewed_under`, with session
+    /// `sess-0`, then a push of the second, queued under `queued_under` and
+    /// started by hand with the PR under `p`, answered `none` with no
+    /// comments, by a fake `claude` that says the session is gone when
+    /// `resumed` is `None`. `profile` is more TOML for `[profile.p]`.
     #[allow(
         clippy::too_many_lines,
         reason = "a full PR snapshot literal, then the scenario"
     )]
-    async fn review_a_push(resumed: Option<&serde_json::Value>, profile: &str) -> Pushed {
+    async fn review_a_push_after(
+        reviewed_under: &str,
+        queued_under: &str,
+        resumed: Option<&serde_json::Value>,
+        profile: &str,
+    ) -> Pushed {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, second) = pushed_twice(&dir.path().join("github"));
         let fake = dir.path().join("fake");
@@ -1949,6 +2085,7 @@ mod tests {
             .unwrap();
         let mut earlier = request.clone();
         earlier.head_sha.clone_from(&first);
+        earlier.profile = reviewed_under.into();
         let source = store.queue_review(&earlier).unwrap().unwrap();
         store.claim_run(source.id).unwrap();
         let original = ReviewResult {
@@ -1978,7 +2115,9 @@ mod tests {
             .set_draft_status(source_comment, sanic_store::DraftStatus::Accepted)
             .unwrap();
         request.trigger = ReviewTrigger::Push { from_sha: first };
+        request.profile = queued_under.into();
         let run = store.queue_review(&request).unwrap().unwrap();
+        assert!(store.mark_by_hand(run.id).unwrap());
         let store = Arc::new(Mutex::new(store));
 
         let data = dir.path().join("data");
@@ -2021,7 +2160,8 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nd='{}'\ncat > \"$d/stdin.$$\"\npwd > \"$d/cwd\"\n\
+                "#!/bin/sh\nd='{}'\ncat > \"$d/stdin.$$\"\n\
+                 printf '%s\\n' \"$@\" > \"$d/started\"\npwd > \"$d/cwd\"\n\
                  case \" $* \" in *\" --resume \"*) printf '%s\\n' \"$@\" > \"$d/args\"; \
                  cat \"$d/resumed.jsonl\";; *) cat \"$d/answer.jsonl\";; esac\n",
                 fake.display()
@@ -2528,6 +2668,104 @@ mod tests {
             poller.replaced.try_recv(),
             Ok(Replace::ByHand { .. })
         ));
+    }
+
+    /// Moves the fixture PR to profile `q`, at the same head.
+    fn to_q(store: &Mutex<Store>) {
+        store
+            .lock()
+            .unwrap()
+            .record_summary(&gated_pr("h1", &[]), "me", "q", &[])
+            .unwrap();
+    }
+
+    /// An automatic run of a PR the gate finds under another profile goes
+    /// back through intake, whose skips and holds are the new profile's,
+    /// and only once it's superseded, since it's of the same head.
+    #[tokio::test]
+    async fn an_automatic_run_of_a_pr_under_another_profile_goes_back_to_intake() {
+        let (worker, store, run, mut poller) = gated(false, &[]);
+        assert!(store.lock().unwrap().claim_run(run.id).unwrap());
+        let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+        let executing =
+            Arc::clone(&worker).execute(run.clone(), Arc::new(Stopper::default()), permit);
+        tokio::join!(executing, summarize(&mut poller, || to_q(&store), FETCHED));
+        let key = &run.request.key;
+        assert_eq!(
+            poller.replaced.try_recv().unwrap(),
+            Replace::Automatic(key.clone())
+        );
+        let mut store = store.lock().unwrap();
+        assert_eq!(store.run(run.id).unwrap().unwrap().status, "superseded");
+        let request = store.review_request(key).unwrap().unwrap();
+        let again = store.queue_review(&request).unwrap().unwrap();
+        assert_eq!(again.request.profile, "q");
+        // Held under `q` alone, it waits.
+        assert!(store.claim_next(|p, _| p == "q").unwrap().is_none());
+    }
+
+    /// An automatic run you asked for while it waited, at an effort, is yours
+    /// when its PR changes profile: it goes on under the new one, at that
+    /// effort.
+    #[tokio::test]
+    async fn a_run_asked_for_while_queued_goes_on_under_the_new_profile() {
+        let (worker, store, run, mut poller) = gated(false, &[]);
+        {
+            let store = store.lock().unwrap();
+            let high = sanic_core::config::Effort::High;
+            assert!(store.set_effort(run.id, high).unwrap());
+            assert!(store.mark_asked_for(run.id).unwrap());
+            assert!(store.claim_run(run.id).unwrap());
+        }
+        to_q(&store);
+        let stop = Stopper::default();
+        let current = worker.under_current_profile(&run, &stop).unwrap().unwrap();
+        assert_eq!(current.id, run.id);
+        assert_eq!(current.request.profile, "q");
+        assert_eq!(stop.reason(), None);
+        assert!(poller.replaced.try_recv().is_err());
+        let store = store.lock().unwrap();
+        let high = sanic_core::config::Effort::High;
+        assert_eq!(store.run_effort(run.id).unwrap(), Some(high));
+    }
+
+    /// A regeneration queued before its PR changed profile fails when it
+    /// starts, with no drafts.
+    #[tokio::test]
+    async fn a_regeneration_whose_pr_changed_profile_while_queued_fails() {
+        let (worker, store, run, mut poller) = gated(false, &[]);
+        let regeneration = {
+            let mut store = store.lock().unwrap();
+            store.claim_run(run.id).unwrap();
+            let result = ReviewResult {
+                summary: "s".into(),
+                summary_note: None,
+                verdict: sanic_core::run::Verdict::None,
+                comments: vec![],
+                session_id: Some("sess".into()),
+                transcript_path: "t".into(),
+                resumed_from: None,
+            };
+            store.finish_review(run.id, &result).unwrap();
+            let sanic_store::Regeneration::Queued(regeneration) =
+                store.queue_regeneration(run.id, "x", |_| false).unwrap()
+            else {
+                panic!("refused");
+            };
+            store.claim_run(regeneration.id).unwrap();
+            *regeneration
+        };
+        let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+        let executing =
+            Arc::clone(&worker).execute(regeneration.clone(), Arc::new(Stopper::default()), permit);
+        tokio::join!(executing, summarize(&mut poller, || to_q(&store), FETCHED));
+        let store = store.lock().unwrap();
+        let ended = store.run(regeneration.id).unwrap().unwrap();
+        assert_eq!(ended.status, "failed");
+        let error = ended.error.unwrap_or_default();
+        assert!(error.contains("the PR is now under `q`"), "{error}");
+        assert!(store.draft_rows(regeneration.id).unwrap().is_empty());
+        assert!(poller.replaced.try_recv().is_err());
     }
 
     /// A cancel that lands before the gate supersedes the run keeps it

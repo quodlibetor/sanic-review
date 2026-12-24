@@ -232,9 +232,6 @@ pub struct RunnerSettings {
     pub max_concurrent: usize,
     /// A run still going after this long is killed and marked failed.
     pub timeout: Duration,
-    /// Extra directories the agent may read, besides the configured
-    /// checkouts; see [`Config::reference_dirs`].
-    pub read_paths: Vec<PathBuf>,
     /// Queued reviews are held until you start one, so turning `serve` on
     /// doesn't review every outstanding request at once. On unless the
     /// config turns it off. A profile's own overrides it for its PRs; see
@@ -463,6 +460,10 @@ pub struct Profile {
     /// `runner.tools`, or else [`DEFAULT_TOOLS`]. Each is one of
     /// [`SAFE_TOOLS`].
     pub tools: Vec<String>,
+    /// Directories its agent may read besides its checkouts: the profile's
+    /// own `read_paths`, or else `runner.read_paths`; see
+    /// [`Profile::reference_dirs`].
+    pub read_paths: Vec<PathBuf>,
     pub auto_fix: bool,
     /// Added to `review_requests.skip_titles` for PRs this profile matches.
     pub skip_titles: TitleFilter,
@@ -477,6 +478,29 @@ pub struct Profile {
     /// Overrides `runner.other_authors` for PRs this profile matches.
     pub other_authors: Option<OtherAuthors>,
     pub targets: Vec<Target>,
+}
+
+impl Profile {
+    /// Directories its review agents may read for context beyond the PR:
+    /// its own local checkouts, then its `read_paths`, without duplicates.
+    /// They may be at other revisions than the PR. Another profile's
+    /// checkouts, which its reviews may not be meant to reveal, are among
+    /// them only if `read_paths` names or contains one, or one is nested
+    /// inside a checkout of its own.
+    #[must_use]
+    pub fn reference_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let checkouts = self
+            .targets
+            .iter()
+            .filter_map(|t| t.checkout.as_ref().map(|c| &c.path));
+        for dir in checkouts.chain(&self.read_paths) {
+            if !dirs.contains(dir) {
+                dirs.push(dir.clone());
+            }
+        }
+        dirs
+    }
 }
 
 /// One entry of a profile's `repos` list.
@@ -637,23 +661,6 @@ impl Config {
         best
     }
 
-    /// Directories a review agent may read for context beyond the PR: every
-    /// local checkout in any profile, then `runner.read_paths`, without
-    /// duplicates. They may be at other revisions than the PR.
-    #[must_use]
-    pub fn reference_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        let checkouts = self
-            .targets()
-            .filter_map(|(_, t)| t.checkout.as_ref().map(|c| &c.path));
-        for dir in checkouts.chain(&self.runner.read_paths) {
-            if !dirs.contains(dir) {
-                dirs.push(dir.clone());
-            }
-        }
-        dirs
-    }
-
     /// The skip settings, to share with what decides and shows skips.
     #[must_use]
     pub fn skip_rules(&self) -> SkipRules {
@@ -772,6 +779,8 @@ impl Config {
             raw.runner.model.take(),
             raw.runner.effort.take(),
             raw.runner.tools.take(),
+            &raw.runner.read_paths,
+            &paths,
         )?;
         let runner = resolve_runner(raw.runner, &paths)?;
         let profiles = raw
@@ -877,6 +886,10 @@ impl PathContext<'_> {
     fn expand(&self, raw: &str) -> Result<PathBuf> {
         expand_path(raw, self.base)
     }
+
+    fn expand_all(&self, list: &[String]) -> Result<Vec<PathBuf>> {
+        list.iter().map(|p| self.expand(p)).collect()
+    }
 }
 
 /// Expands a config path: `~` is the home directory, and relative paths
@@ -925,6 +938,7 @@ struct ProfileDefaults {
     model: Option<String>,
     effort: Effort,
     tools: Vec<String>,
+    read_paths: Vec<PathBuf>,
 }
 
 impl ProfileDefaults {
@@ -932,12 +946,17 @@ impl ProfileDefaults {
         model: Option<String>,
         effort: Option<Effort>,
         tools: Option<Vec<String>>,
+        read_paths: &[String],
+        paths: &PathContext<'_>,
     ) -> Result<Self> {
         let builtin: Vec<String> = DEFAULT_TOOLS.iter().map(|&t| t.into()).collect();
         Ok(Self {
             model: resolve_model(model, None).wrap_err("in `runner.model`")?,
             effort: effort.unwrap_or_default(),
             tools: resolve_tools(tools, &builtin).wrap_err("in `runner.tools`")?,
+            read_paths: paths
+                .expand_all(read_paths)
+                .wrap_err("in `runner.read_paths`")?,
         })
     }
 }
@@ -950,19 +969,12 @@ fn resolve_runner(raw: RawRunner, paths: &PathContext<'_>) -> Result<RunnerSetti
         Some(claude) => PathBuf::from(claude),
         None => PathBuf::from(DEFAULT_CLAUDE),
     };
-    let read_paths = raw
-        .read_paths
-        .iter()
-        .map(|p| paths.expand(p))
-        .collect::<Result<_>>()
-        .wrap_err("in `runner.read_paths`")?;
     Ok(RunnerSettings {
         claude,
         max_concurrent: raw.max_concurrent.unwrap_or(DEFAULT_MAX_RUNS),
         timeout: raw
             .timeout_secs
             .map_or(DEFAULT_RUN_TIMEOUT, Duration::from_secs),
-        read_paths,
         manual_reviews: raw.manual_reviews.unwrap_or(DEFAULT_MANUAL_REVIEWS),
         auto_review_authors: AutoAuthors::new(raw.auto_review_authors)
             .wrap_err("in `runner.auto_review_authors`")?,
@@ -989,18 +1001,19 @@ fn resolve_profile(
             resolve_target(entry, paths, resolver).wrap_err_with(|| format!("in `repos[{i}]`"))
         })
         .collect::<Result<_>>()?;
-    let expand_all = |list: &[String]| -> Result<Vec<PathBuf>> {
-        list.iter().map(|p| paths.expand(p)).collect()
-    };
     Ok(Profile {
         name: name.into(),
-        instructions: expand_all(&raw.instructions)?,
-        procedure: expand_all(&raw.procedure)?,
-        skills: expand_all(&raw.skills)?,
+        instructions: paths.expand_all(&raw.instructions)?,
+        procedure: paths.expand_all(&raw.procedure)?,
+        skills: paths.expand_all(&raw.skills)?,
         finders: raw.finders,
         model: resolve_model(raw.model, defaults.model.as_deref())?,
         effort: raw.effort.unwrap_or(defaults.effort),
         tools: resolve_tools(raw.tools, &defaults.tools).wrap_err("in `tools`")?,
+        read_paths: match &raw.read_paths {
+            Some(own) => paths.expand_all(own).wrap_err("in `read_paths`")?,
+            None => defaults.read_paths.clone(),
+        },
         auto_fix: raw.auto_fix,
         skip_titles: TitleFilter::new(raw.skip_titles).wrap_err("in `skip_titles`")?,
         authors: AuthorFilter::new(raw.authors).wrap_err("in `authors`")?,
@@ -1232,6 +1245,8 @@ struct RawProfile {
     model: Option<String>,
     effort: Option<Effort>,
     tools: Option<Vec<String>>,
+    /// Unset takes the runner's; an empty list is none.
+    read_paths: Option<Vec<String>>,
     #[serde(default)]
     auto_fix: bool,
     #[serde(default)]
@@ -1849,7 +1864,7 @@ mod tests {
     }
 
     #[test]
-    fn reference_dirs_are_checkouts_then_read_paths_deduplicated() {
+    fn reference_dirs_are_the_profiles_own_checkouts_then_read_paths() {
         let config = parse(
             r#"
             [runner]
@@ -1857,18 +1872,31 @@ mod tests {
             [profile.a]
             repos = ["sanic-cli", { github = "org" }]
             [profile.b]
-            repos = [{ repo = "services", paths = ["x/**"] }, "sanic-cli"]
+            read_paths = ["notes"]
+            repos = [{ repo = "services", paths = ["x/**"] }, { repo = "services", paths = ["y/**"] }]
+            [profile.c]
+            read_paths = []
+            repos = [{ github = "other" }]
             "#,
         )
         .unwrap();
+        let dirs = |name: &str| {
+            let profile = config.profiles.iter().find(|p| p.name == name).unwrap();
+            profile.reference_dirs()
+        };
+        // Unset, the runner's; a checkout named there too is given once.
         assert_eq!(
-            config.reference_dirs(),
-            [
-                PathBuf::from("/base/sanic-cli"),
-                "/base/services".into(),
-                "/base/extra".into()
-            ]
+            dirs("a"),
+            [PathBuf::from("/base/sanic-cli"), "/base/extra".into()]
         );
+        // Set, they replace the runner's, and another profile's checkout
+        // isn't given.
+        assert_eq!(
+            dirs("b"),
+            [PathBuf::from("/base/services"), "/base/notes".into()]
+        );
+        // Empty is none, not unset.
+        assert!(dirs("c").is_empty());
     }
 
     #[test]

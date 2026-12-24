@@ -570,6 +570,66 @@ async fn chat_resumes_the_session_in_the_reviews_worktree() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_review_and_its_chat_read_only_their_profiles_directories() {
+    let w = world().await;
+    let checkout = |name: &str| {
+        let dir = w.dir.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        let url = format!("https://github.com/quodlibetor/{name}.git");
+        git(&dir, &["remote", "add", "origin", &url]);
+        dir
+    };
+    let (own, others) = (checkout("tornado"), checkout("chaos-emeralds"));
+    let notes = w.dir.path().join("notes");
+    let shared = w.dir.path().join("shared");
+    for dir in [&notes, &shared] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let text = std::fs::read_to_string(&w.config).unwrap();
+    let text = text
+        .replace(
+            "[runner]\n",
+            &format!("[runner]\nread_paths = [{shared:?}]\n"),
+        )
+        .replace(
+            "repos = [{ github = \"org\" }]",
+            &format!("read_paths = [{notes:?}]\nrepos = [{{ github = \"org\" }}, {own:?}]"),
+        );
+    std::fs::write(
+        &w.config,
+        format!("{text}\n[profile.other]\nrepos = [{others:?}]\n"),
+    )
+    .unwrap();
+    let assert_dirs = |who: &str| {
+        let args = std::fs::read_to_string(w.fake.join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        let given = |dir: &Path| {
+            args.windows(2)
+                .any(|a| a[0] == "--add-dir" && Path::new(a[1]) == dir)
+        };
+        assert!(given(&own) && given(&notes), "{who}: {args:?}");
+        assert!(!given(&others), "{who} got another profile's: {args:?}");
+        assert!(!given(&shared), "{who} got the runner's too: {args:?}");
+    };
+
+    w.serve_until("drafted").await;
+    assert_dirs("the review");
+    std::fs::remove_file(w.fake.join("args")).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_sanic-review"))
+        .args(["chat", "1", "--config"])
+        .arg(&w.config)
+        .arg("--data-dir")
+        .arg(&w.data)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_dirs("the chat");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_relative_data_dir_still_reviews() {
     let w = world().await;
     // serve runs in the world's directory, so `data` is the same place as

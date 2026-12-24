@@ -180,7 +180,7 @@ pub const RUNNER: &[Field] = &[
         "read_paths",
         Kind::List,
         Fallback::Nothing,
-        "more directories the agent may read",
+        "more directories any agent may read, unless its profile sets its own",
     )
     .paths(),
     Field::new(
@@ -275,6 +275,13 @@ pub const PROFILE: &[Field] = &[
         "replaces `runner.tools` for this profile's PRs",
     )
     .choices(SAFE_TOOLS),
+    Field::new(
+        "read_paths",
+        Kind::List,
+        Fallback::Inherits(Table::Runner, "read_paths"),
+        "replaces `runner.read_paths` for this profile's PRs; `[]` is none",
+    )
+    .paths(),
     Field::new(
         "manual_reviews",
         Kind::Bool,

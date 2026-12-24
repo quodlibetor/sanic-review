@@ -185,7 +185,6 @@ impl Control for DemoServe {
             AgentProfile::from(profile),
             &config.runner,
             &config.github.git_url,
-            vec![],
         ))
     }
 

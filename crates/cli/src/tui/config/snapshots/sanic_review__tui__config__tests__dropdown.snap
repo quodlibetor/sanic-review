@@ -14,7 +14,7 @@ expression: draw(&editor).backend()
 "│ # max_concurrent = 2                                               (default) │"
 "│ # seconds before a run is killed                                             │"
 "│ # timeout_secs = 1800                                              (default) │"
-"│ # more directories the agent may read                                        │"
+"│ # more directories any agent may read, unless its profile sets its own       │"
 "│ # read_paths = []                                                  (default) │"
 "│ # the review model; `auto` is your own Claude default                        │"
 "│ model = op▏                                                                  │"

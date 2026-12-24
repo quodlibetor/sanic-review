@@ -44,6 +44,8 @@ pub struct AgentProfile {
     /// For runs started without an effort of their own.
     pub effort: Effort,
     pub tools: Vec<String>,
+    /// Read-only context for the agent; see [`Profile::reference_dirs`].
+    pub reference_dirs: Vec<PathBuf>,
 }
 
 impl From<&Profile> for AgentProfile {
@@ -56,6 +58,7 @@ impl From<&Profile> for AgentProfile {
             model: profile.model.clone(),
             effort: profile.effort,
             tools: profile.tools.clone(),
+            reference_dirs: profile.reference_dirs(),
         }
     }
 }
@@ -69,24 +72,16 @@ pub struct RunSettings {
     pub timeout: Duration,
     /// See `github.git_url`.
     pub git_url: String,
-    /// Read-only context for the agent; see `Config::reference_dirs`.
-    pub reference_dirs: Vec<PathBuf>,
 }
 
 impl RunSettings {
     #[must_use]
-    pub fn new(
-        profile: AgentProfile,
-        runner: &RunnerSettings,
-        git_url: &str,
-        reference_dirs: Vec<PathBuf>,
-    ) -> Self {
+    pub fn new(profile: AgentProfile, runner: &RunnerSettings, git_url: &str) -> Self {
         Self {
             profile,
             claude: runner.claude.clone(),
             timeout: runner.timeout,
             git_url: git_url.to_owned(),
-            reference_dirs,
         }
     }
 }
@@ -247,7 +242,7 @@ impl ReviewRunner {
             .chain(settings.profile.procedure.iter().cloned())
             .chain(settings.profile.skills.iter().cloned())
             .chain(
-                existing_dirs(&settings.reference_dirs)
+                existing_dirs(&settings.profile.reference_dirs)
                     .into_iter()
                     .map(Path::to_path_buf),
             )
@@ -263,8 +258,9 @@ impl ReviewRunner {
         settings: &RunSettings,
     ) -> Result<Reviewed> {
         let profile = &settings.profile;
+        clear_attempt(run_dir)?;
         let diff = worktree.diff().await?;
-        let diff_path = run_dir.join("pr.diff");
+        let diff_path = run_dir.join(DIFF);
         // Whole or not at all: the dashboard's PR page reads it while the
         // run is still going.
         let partial = run_dir.join("pr.diff.partial");
@@ -274,7 +270,7 @@ impl ReviewRunner {
             .wrap_err_with(|| format!("writing {}", diff_path.display()))?;
 
         let effort = run.effort.unwrap_or(profile.effort);
-        let references = existing_dirs(&settings.reference_dirs);
+        let references = existing_dirs(&profile.reference_dirs);
         let plugin = plugin::build(
             &run_dir.join("plugin"),
             &profile.skills,
@@ -760,6 +756,37 @@ pub enum Reviewed {
     /// The session it was to resume couldn't be, and nothing ran: `why`
     /// says why. A push review can start afresh instead.
     NotResumed { why: String },
+}
+
+/// The PR's diff in a run dir.
+const DIFF: &str = "pr.diff";
+
+/// Removes what an earlier attempt at the run left in `run_dir`, which the
+/// agent may read: that attempt may have run under another profile, and its
+/// transcripts quote what its agent read. The diff stays, for the dashboard
+/// to show until this attempt's replaces it.
+fn clear_attempt(run_dir: &Path) -> Result<()> {
+    let clear = || {
+        for entry in std::fs::read_dir(run_dir)? {
+            let entry = entry?;
+            if entry.file_name() == DIFF {
+                continue;
+            }
+            // Not followed when it's a link.
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    clear().wrap_err_with(|| {
+        format!(
+            "clearing an earlier attempt's files from {}",
+            run_dir.display()
+        )
+    })
 }
 
 /// The run dirs `run`'s agent may read: its own, `run_dir`, and those of

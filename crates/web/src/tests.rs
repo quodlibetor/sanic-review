@@ -309,7 +309,6 @@ impl Control for FakeServe {
             AgentProfile::from(profile),
             &config.runner,
             &config.github.git_url,
-            vec![],
         ))
     }
 }

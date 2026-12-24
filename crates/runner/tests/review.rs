@@ -86,7 +86,7 @@ struct Setup {
 
 impl Setup {
     fn settings(&self, profile: AgentProfile) -> RunSettings {
-        RunSettings::new(profile, &self.settings, &self.git_url, vec![])
+        RunSettings::new(profile, &self.settings, &self.git_url)
     }
 }
 
@@ -98,7 +98,6 @@ fn setup(script_body: &str, output: &str, timeout: Duration) -> Setup {
         claude: fake_claude(fake.path(), script_body, output),
         max_concurrent: 1,
         timeout,
-        read_paths: vec![],
         manual_reviews: false,
         auto_review_authors: AutoAuthors::default(),
         other_authors: OtherAuthors::default(),
@@ -154,6 +153,7 @@ fn profile(instructions: Vec<PathBuf>) -> AgentProfile {
         model: Some("claude-sonnet-5".into()),
         effort: Effort::Medium,
         tools: ["Read", "Grep", "Glob"].map(String::from).into(),
+        reference_dirs: vec![],
     }
 }
 
@@ -580,7 +580,7 @@ async fn reference_checkouts_are_readable_and_missing_ones_skipped() {
     let other = TempDir::new().unwrap();
     let missing = s.fake.path().join("moved-away");
     let mut settings = s.settings(profile(vec![]));
-    settings.reference_dirs = vec![other.path().to_owned(), missing.clone()];
+    settings.profile.reference_dirs = vec![other.path().to_owned(), missing.clone()];
     s.runner
         .review(&s.run, &context(), &settings, pending())
         .await
@@ -604,6 +604,43 @@ async fn reference_checkouts_are_readable_and_missing_ones_skipped() {
     assert!(system.contains("Reference checkouts"), "{system}");
     assert!(system.contains(other.path().to_str().unwrap()), "{system}");
     assert!(!system.contains("moved-away"), "{system}");
+}
+
+/// A requeued run's dir is its agent's to read, so nothing an earlier
+/// attempt's agent wrote or was told may be left in it.
+#[tokio::test]
+async fn an_earlier_attempts_files_are_gone_before_the_agent_starts() {
+    let output = success(&json!({
+        "summary": "Fine.", "suggested_verdict": "none", "comments": []
+    }));
+    let s = setup("", &output, Duration::from_secs(30));
+    let run_dir = s.data.path().join("runs").join("3");
+    let script = format!(
+        "cat '{}'/* > \"$d/readable\" 2>/dev/null; ls -R '{0}' >> \"$d/readable\"",
+        run_dir.display()
+    );
+    fake_claude(s.fake.path(), &script, &output);
+    std::fs::create_dir_all(run_dir.join("plugin/skills/secret")).unwrap();
+    for name in [
+        "transcript.2.jsonl",
+        "stderr.2.log",
+        "prompt.2.md",
+        "interdiff.diff",
+        "pr.diff",
+        "plugin/skills/secret/SKILL.md",
+    ] {
+        std::fs::write(run_dir.join(name), "the old profile's code").unwrap();
+    }
+    s.runner
+        .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
+        .await
+        .unwrap()
+        .expect("not cancelled");
+    let readable = read(s.fake.path(), "readable");
+    assert!(readable.contains("transcript.jsonl"), "{readable}");
+    assert!(!readable.contains("the old profile's code"), "{readable}");
+    assert!(!readable.contains("transcript.2.jsonl"), "{readable}");
+    assert!(!readable.contains("secret"), "{readable}");
 }
 
 #[tokio::test]

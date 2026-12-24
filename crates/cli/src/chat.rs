@@ -161,7 +161,6 @@ impl Chat {
             AgentProfile::from(profile),
             &config.runner,
             &config.github.git_url,
-            config.reference_dirs(),
         );
         let req = &run.request;
         let worktree = runner

@@ -1352,10 +1352,13 @@ fn review_now(
                 }
                 (run, _) => Ok(run),
             });
-        let held = queued.map(|run| run.filter(|run| held_why(&manual, &store, run).is_some()));
-        // Marked, so a stale sweep doesn't drop it while it waits for a slot.
-        let held = held.and_then(|held| match held {
-            Some(run) => Ok(store.mark_by_hand(run.id)?.then_some(run)),
+        // Marked, so a stale sweep doesn't drop it while it waits for a slot,
+        // and so it stays yours if its PR changes profile meanwhile.
+        let held = queued.and_then(|queued| match queued {
+            Some(run) if held_why(&manual, &store, &run).is_some() => {
+                Ok(store.mark_by_hand(run.id)?.then_some(run))
+            }
+            Some(run) => store.mark_asked_for(run.id).map(|_| None),
             None => Ok(None),
         });
         held.and_then(|held| match held {
@@ -2963,6 +2966,21 @@ mod tests {
             .unwrap();
         assert_eq!(claimed.id, queued.id);
         assert_eq!(claimed.effort, Some(Effort::Low));
+        // You asked for it, but it's still the holds' to stop.
+        let mut store = store.lock().unwrap();
+        assert!(store.run_by_hand(queued.id).unwrap());
+        assert_eq!(store.run_counts(|_, _| true).unwrap().held, 1);
+        assert!(store.claim_next(|_, _| true).unwrap().is_none());
+        // A `.claude` finding you haven't been shown stops it too.
+        let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+        let req = &queued.request;
+        store
+            .record_check(&other, &req.base_sha, &req.head_sha, Ok(&found))
+            .unwrap();
+        // Only the first is claimed.
+        let next = store.claim_next(|_, _| false).unwrap().unwrap();
+        assert_eq!(next.id, started[0].id);
+        assert!(store.claim_next(|_, _| false).unwrap().is_none());
     }
 
     #[test]

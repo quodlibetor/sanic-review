@@ -350,10 +350,10 @@ file, so the link stays a link. A valid
 edit applies between poll cycles and
 starts a sync and the extras right away. An invalid one is logged and the previous
 config stays in force. `github.api_url` is only read at startup.
-Profiles, `[runner]` (including `read_paths`), `github.git_url` and the
-set of reference checkouts apply to runs that start after the reload. Lowering `runner.max_concurrent` takes effect as running runs
-finish. Manual reviews, the runner's and the profiles' own, apply at
-once, as above.
+Profiles (their checkouts and `read_paths` included), `[runner]` and
+`github.git_url` apply to runs that start after the reload. Lowering
+`runner.max_concurrent` takes effect as running runs finish. Manual
+reviews, the runner's and the profiles' own, apply at once, as above.
 
 The poller has its own SQLite connection; the scheduler and runner share a
 second one, so polling never waits on them. The dashboard has its own, and
@@ -422,7 +422,8 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # claude = "claude"                    # executable; a bare name uses PATH
 # max_concurrent = ...                 # agent runs at once, across all PRs
 # timeout_secs = ...                   # kill a run that takes longer
-# read_paths = ["~/src/shared-lib"]    # extra dirs the agent may read
+# read_paths = ["~/src/shared-lib"]    # extra dirs the agent may read, for every
+#                                      # profile that sets none of its own
 # model = "auto"                       # default model; see Model below
 # effort = "medium"                    # claude --effort; see Effort below
 # manual_reviews = true                # hold queued reviews until you start them
@@ -466,6 +467,7 @@ skills = []                            # skill dirs made available to the agent
 # finders = ["code-review"]            # skills the procedure requires
 model = "claude-sonnet-5"
 # effort = "high"                      # overrides runner.effort
+# read_paths = ["~/notes/reviews"]     # replaces runner.read_paths; [] is none
 skip_titles = ["wip*"]                 # added to review_requests.skip_titles
 # authors = ["!renovate"]              # checked after review_requests.authors
 # skip_drafts = false                  # overrides review_requests.skip_drafts
@@ -505,9 +507,29 @@ specific matches, the profile that appears first in the config file wins.
 stop applying to it. A PR in that repo that misses every path-scoped entry's
 globs, with no unscoped entry for the repo, matches nothing and is ignored.
 
-**Local entries have two roles.** They define what's watched, and they
-provide the default auto-fix checkout for that repo. The review runner still
-uses its own bare mirror and never touches your checkout.
+**Local entries have three roles.** They define what's watched, they
+provide the default auto-fix checkout for that repo, and they're
+directories the profile's review agents may read (see Runner). The review
+runner still uses its own bare mirror and never touches your checkout.
+
+**A profile is a group of repositories with mutual trust.** Its reviews may
+draw on any of its checkouts, so put repositories in one profile only when
+whoever reads a review of one may know what's in the others. A run isn't
+given another profile's checkouts unless its `read_paths` names one or a
+directory that contains one, which is how to share one on purpose. A
+checkout nested inside one of the profile's own is readable with it, so
+keep checkouts that shouldn't be shared side by side.
+`runner.read_paths` is shared by every profile that sets no `read_paths` of
+its own; a profile's replaces it, and an empty list gives that profile none.
+
+A session keeps what it has read. One from before a directory was taken out
+of its profile, or from before runs were limited to their own profile's
+checkouts, may still quote it, and push reviews, regenerations and chats
+resume that session. Nothing asks for a fresh session directly. A push
+review starts one when the PR's profile has another name than the last
+review's (see Push reviews under Runner), so renaming the profile gets one
+at each PR's next push. The profile's earlier runs can't be regenerated or
+chatted with after that.
 
 **`sanic-review setup`** opens the config editor (see Terminal UI) on
 its own, without `serve`, on the config file or `--config`'s, which it
@@ -1186,7 +1208,10 @@ Rules:
   the queue for days after the PR merged. Running reviews finish as they
   are, and a review you started by hand (Review now, `r`, or
   `sanic-review review`) is never dropped as stale while it waits for a
-  slot: the run records that you started it. Dropping is logged on the PR
+  slot: the run records that you started it. So does one that was already
+  queued, with nothing holding it, when you asked: it keeps its place, at the
+  effort you gave, and counts as yours if its PR changes profile first.
+  Dropping is logged on the PR
   with why, and a new push or request reviews it again, as does the PR
   being owed again (see Dropped reviews). `S` on the queue,
   in the TUI or the dashboard, does the same for every PR on demand.
@@ -1274,6 +1299,13 @@ refresh found decides:
 - The same head, open or closed: it goes on.
 - Another head, for a regeneration, which revises a review of its own
   head: it goes on.
+- The same head under another profile, since the config or the PR's files
+  changed: the run mustn't use the old profile's directories or session. A
+  run you started or released by hand goes on under the new profile. An
+  automatic one is `superseded`, then queued again as intake queues one, so
+  the new profile's skips and holds decide. A regeneration fails, as below.
+  The profile is the one last recorded, so a PR that matches none any more
+  keeps the one it had, and its run fails if that's no longer configured.
 - Another head, for a run you started or released by hand: the run is
   `superseded` with no drafts, and a review of the new head is started
   in its place as Review all left starts one (`review_now` flagged to
@@ -1447,8 +1479,12 @@ two long.
    process group, and whenever it stops, finished or killed, the whole
    group is killed, so nothing it started outlives it.
    So the agent can check changes that span repositories, every local
-   checkout named in any profile's `repos` (the PR's own repo's included)
-   is also an `--add-dir`, plus any `runner.read_paths`. The system prompt
+   checkout named in the run's profile's `repos` is also an `--add-dir`,
+   plus the profile's `read_paths`, or `runner.read_paths` when it sets
+   none. Other profiles' checkouts aren't given unless `read_paths` covers
+   them or they sit inside a directory that is (see Configuration). A
+   regeneration or a chat gets what its source run's profile names now, as
+   for its other settings. The system prompt
    lists them as read-only reference checkouts that may be at a different
    revision than the PR. A directory that doesn't exist when the run
    starts is skipped with a warning. The agent still can't write to them,
@@ -1488,6 +1524,9 @@ two long.
    even under manual reviews, and within `runner.max_concurrent`.
    It's refused when the run has no session, when the PR's head has moved
    since (regenerating reviews the old head, so start a fresh review), when
+   the PR is under another profile now, whose reviews may not be meant to
+   reveal what the session read (checked again when it starts; the PR's next
+   push gets a fresh review), when
    a regeneration of it is already queued or running, and when its worktree
    is in use, e.g. by a chat; the worker checks that again before checking
    out, since checkout replaces what's there. Revising a regeneration
@@ -1574,7 +1613,9 @@ two long.
    The session lives under the worktree path of the run it began in, so
    the push review checks out there, and records that path's run: its
    chats and regenerations use that path too. It falls back to a fresh
-   review in its own worktree when that run has no session, when that path is
+   review in its own worktree when that run has no session, when that run
+   was under another profile, whose directories its session may quote and
+   this one's reviews may not be meant to reveal, when that path is
    in use (a chat, another run, or a run queued to start there, such as a
    regeneration: the worker never lets two runs check out at one path),
    when the mirror no longer has the old head, or when
@@ -1590,6 +1631,10 @@ two long.
    and `stderr.log` under `runs/<id>/` in the data dir. Its worktree is
    `worktrees/<id>/`, unless it resumes a session, whose worktree path it
    uses, since resuming a session needs the same working directory.
+   A failed, cancelled or superseded run that's queued again keeps its id
+   and dir. Its next attempt removes what the last left there before its
+   agent starts, all but `pr.diff`, which it replaces: the agent can read the
+   dir, and the last attempt may have run under another profile.
    The dashboard reads these files by run id (Run output under
    Dashboard), including while the run is still writing them.
 
@@ -2925,7 +2970,8 @@ fonttools (run through `uv`, which only this task needs) to
   was cut. Below it is one section per agent session: `transcript.jsonl`,
   and `transcript.2.jsonl` when the procedure check made the agent retry,
   which starts only after the first has ended.
-  A requeued run keeps its earlier attempt's retry files, so
+  A requeued run keeps its earlier attempt's files until its checkout is
+  ready, so
   `transcript.2.jsonl` and `prompt.2.md` count only when written no
   earlier than the run's `started_at`.
 
@@ -3281,7 +3327,8 @@ fonttools (run through `uv`, which only this task needs) to
   happens: the run's session is resumed, not interactively; the result is
   a new run with fresh drafts for the same commit; this run, its drafts
   and your edits stay as they are; it spends tokens; and it's refused if
-  the PR's head has moved, when you start a fresh review instead. Its
+  the PR's head has moved, when you start a fresh review instead, or if the
+  PR is under another profile now. Its
   submit, a POST, has `serve` queue it through
   `sanic_web::Control::regenerate`, then shows the new run, saying it's
   queued or running until it has drafts, or the card again with why it
@@ -4691,10 +4738,11 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   on a settled page.
 - Worktrees come from untrusted code. The agent never builds or runs that code
   unless a profile explicitly allows it (the default is off).
-- The agent can read your configured checkouts and `runner.read_paths`,
-  including untracked files such as `.env`. Injected PR text could get it
-  to copy their contents into a draft; nothing leaves the machine unless you
-  post that draft, so read drafts before posting them.
+- The agent can read its profile's checkouts and `read_paths` (or
+  `runner.read_paths`, when the profile sets none), including untracked
+  files such as `.env`. Injected PR text could get it to copy their
+  contents into a draft; nothing leaves the machine unless you post that
+  draft, so read drafts before posting them.
 
 ## Development
 
