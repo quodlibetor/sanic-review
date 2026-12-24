@@ -41,7 +41,8 @@ pub(crate) fn read_paste(text: &str, html: Option<&str>) -> Result<Paste, Refuse
 }
 
 /// Flattens HTML into lines: a block element ends a line, each `<a>` is its
-/// text followed by its `href`, and everything else is dropped. The HTML
+/// text followed by its `href`, a table cell's text is spaced from the
+/// next's, and everything else is dropped. The HTML
 /// is tokenised only; no tree is built and nothing is rendered or kept.
 pub(crate) fn html_lines(html: &str) -> Vec<String> {
     let tokenizer = Tokenizer::new(Flattener::default(), TokenizerOpts::default());
@@ -119,6 +120,9 @@ impl TokenSink for Flattener {
                             .map(|attr| attr.value.to_string());
                     }
                     (TagKind::EndTag, "a") => state.close_link(),
+                    // Else a cell's text runs into the next: `o/r#1` then `5`
+                    // would read as `o/r#15`.
+                    (_, "td" | "th") => state.line.push(' '),
                     _ if BLOCKS.contains(&name) => state.end_line(),
                     _ => {}
                 }
@@ -294,6 +298,16 @@ mod tests {
         );
         assert!(lines("").is_empty());
         assert!(lines("<!DOCTYPE html><!-- c --><p></p>").is_empty());
+    }
+
+    #[test]
+    fn table_cells_do_not_run_together() {
+        let html = "<table><tr><th>PR</th><th>Rings</th></tr>\
+            <tr><td>org/repo#1</td><td>5</td></tr>\
+            <tr><td>org/repo#2<td>org/repo#3</table>";
+        let paste = read_paste("", Some(html)).unwrap();
+        assert_eq!(numbers(&paste), [1, 2, 3]);
+        assert_eq!(lines(html)[0], "PR  Rings");
     }
 
     #[test]
