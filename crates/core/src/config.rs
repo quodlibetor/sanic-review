@@ -21,7 +21,7 @@ use serde::Deserialize;
 
 use crate::{
     manual::{AutoAuthors, ManualReviews, OtherAuthors},
-    pr::TeamRef,
+    pr::{TeamRef, is_owner, is_repo_name},
     repo::RepoName,
     skip::{AuthorFilter, ProfileSkips, SkipRules, TitleFilter},
 };
@@ -477,6 +477,9 @@ pub struct Profile {
     pub auto_review_authors: AutoAuthors,
     /// Overrides `runner.other_authors` for PRs this profile matches.
     pub other_authors: Option<OtherAuthors>,
+    /// Repositories and orgs its agents may be given beyond those `repos`
+    /// names; see [`Profile::reaches`]. Being here doesn't watch them.
+    pub reach: Vec<Scope>,
     pub targets: Vec<Target>,
 }
 
@@ -501,6 +504,15 @@ impl Profile {
         }
         dirs
     }
+
+    /// Whether its agents may be given `repo`: a `repos` entry covers it,
+    /// whatever that entry's `paths`, or a `reach` one does. An org entry
+    /// covers a repo that another profile names, too.
+    #[must_use]
+    pub fn reaches(&self, repo: &RepoName) -> bool {
+        let watched = self.targets.iter().map(|t| &t.scope);
+        watched.chain(&self.reach).any(|scope| scope.covers(repo))
+    }
 }
 
 /// One entry of a profile's `repos` list.
@@ -517,6 +529,32 @@ pub enum Scope {
     /// Lowercased org or user login.
     Org(String),
     Repo(RepoName),
+}
+
+impl Scope {
+    fn covers(&self, repo: &RepoName) -> bool {
+        match self {
+            Self::Org(org) => *org == repo.owner,
+            Self::Repo(r) => r == repo,
+        }
+    }
+
+    /// Parses a `reach` entry, `owner/name` or an org or user login, held
+    /// to GitHub's own characters, so no pattern, URL or path gets in.
+    fn parse_reach(entry: &str) -> Result<Self> {
+        let scope = match entry.split_once('/') {
+            Some((owner, name)) if is_owner(owner) && is_repo_name(name) => {
+                Self::Repo(RepoName::new(owner, name))
+            }
+            None if is_owner(entry) => Self::Org(entry.to_ascii_lowercase()),
+            _ if entry.contains(['*', '?', '!', '[', ']', '{', '}']) => {
+                return Err(eyre!("`{entry}` is a pattern, which `reach` doesn't take"))
+                    .suggestion("name an org to reach all of its repositories");
+            }
+            _ => bail!("`{entry}` isn't an `owner/name` repository or an org or user name"),
+        };
+        Ok(scope)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -554,10 +592,7 @@ impl PathFilter {
 
 impl Target {
     fn covers(&self, repo: &RepoName) -> bool {
-        match &self.scope {
-            Scope::Org(org) => *org == repo.owner,
-            Scope::Repo(r) => r == repo,
-        }
+        self.scope.covers(repo)
     }
 
     fn specificity(&self) -> u8 {
@@ -1022,6 +1057,12 @@ fn resolve_profile(
         auto_review_authors: AutoAuthors::new(raw.auto_review_authors)
             .wrap_err("in `auto_review_authors`")?,
         other_authors: raw.other_authors,
+        reach: raw
+            .reach
+            .iter()
+            .map(|entry| Scope::parse_reach(entry))
+            .collect::<Result<_>>()
+            .wrap_err("in `reach`")?,
         targets,
     })
 }
@@ -1258,6 +1299,8 @@ struct RawProfile {
     #[serde(default)]
     auto_review_authors: Vec<String>,
     other_authors: Option<OtherAuthors>,
+    #[serde(default)]
+    reach: Vec<String>,
     // Entries are converted by hand so errors can say which shape was meant.
     repos: Vec<toml::Value>,
 }
@@ -1995,6 +2038,75 @@ mod tests {
         assert_eq!(config.profiles[1].tools, ["Read", "Grep"]);
         let unset = parse("[profile.p]\nrepos = [{ github = \"a/b\" }]").unwrap();
         assert_eq!(unset.profiles[0].tools, DEFAULT_TOOLS);
+    }
+
+    #[test]
+    fn a_profile_reaches_its_repos_and_its_reach_and_no_other_profiles() {
+        let config = parse(
+            r#"
+            [profile.a]
+            reach = ["Quodlibetor/Shared-Lib", "Chaos-Labs"]
+            repos = ["sanic-cli", { github = "sanic-zone" }, { github = "frobco/monorepo", paths = ["/a/**"] }]
+            [profile.b]
+            repos = [{ github = "quodlibetor/tornado" }, { github = "sanic-zone/private" }]
+            "#,
+        )
+        .unwrap();
+        let reaches = |profile: usize, repo: &str| {
+            config.profiles[profile].reaches(&RepoName::parse(repo).unwrap())
+        };
+        for repo in [
+            // A checkout's repo, as its remote names it.
+            "sanic-hq-dev/sanic-cli",
+            "sanic-zone/anything",
+            // The entry's `paths` choose PRs, not what may be read.
+            "FrobCo/Monorepo",
+            "quodlibetor/shared-lib",
+            "chaos-labs/ring",
+            // Another profile naming a repo doesn't take it out of the org.
+            "sanic-zone/private",
+        ] {
+            assert!(reaches(0, repo), "{repo}");
+        }
+        for repo in [
+            "quodlibetor/tornado",
+            "quodlibetor/shared-lib-2",
+            "quodlibetor/shared",
+            "chaos-labs-2/ring",
+            "frobco/other",
+        ] {
+            assert!(!reaches(0, repo), "{repo}");
+        }
+        assert!(reaches(1, "quodlibetor/tornado"));
+        assert!(!reaches(1, "quodlibetor/shared-lib"));
+        assert!(!reaches(1, "sanic-zone/anything"));
+        // Reached, not watched.
+        assert!(!config.watches(&RepoName::new("quodlibetor", "shared-lib")));
+        assert!(!config.watches(&RepoName::new("chaos-labs", "ring")));
+        assert!(!config.search_scope().iter().any(|q| q.contains("chaos")));
+    }
+
+    #[test]
+    fn reach_takes_only_repository_org_and_user_names() {
+        for (entry, why) in [
+            ("*", "is a pattern"),
+            ("frobco/*", "is a pattern"),
+            ("!frobco", "is a pattern"),
+            ("", "isn't an"),
+            ("frobco/", "isn't an"),
+            ("/monorepo", "isn't an"),
+            ("frobco/..", "isn't an"),
+            ("frobco/a/b", "isn't an"),
+            ("frobco repo:other/private", "isn't an"),
+            ("https://github.com/frobco/monorepo", "isn't an"),
+            ("~/src/monorepo", "isn't an"),
+        ] {
+            let text =
+                format!("[profile.p]\nreach = [{entry:?}]\nrepos = [{{ github = \"a/b\" }}]");
+            let err = format!("{:?}", parse(&text).unwrap_err());
+            assert!(err.contains(&format!("`{entry}` {why}")), "{err}");
+            assert!(err.contains("in `reach`"), "{err}");
+        }
     }
 
     #[test]

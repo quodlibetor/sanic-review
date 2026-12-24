@@ -474,6 +474,7 @@ skip_titles = ["wip*"]                 # added to review_requests.skip_titles
 # manual_reviews = false               # overrides runner.manual_reviews
 # auto_review_authors = ["bob"]        # added to runner.auto_review_authors
 # other_authors = "list"               # overrides runner.other_authors
+# reach = ["my-org/shared", "my-libs"] # repos and orgs to reach, never watched
 repos = [{ github = "my-org" }]
 
 [profile.ring]
@@ -521,6 +522,16 @@ checkout nested inside one of the profile's own is readable with it, so
 keep checkouts that shouldn't be shared side by side.
 `runner.read_paths` is shared by every profile that sets no `read_paths` of
 its own; a profile's replaces it, and an empty list gives that profile none.
+
+**Reach.** `reach` names repositories (`owner/name`) and orgs or users that a
+profile's agents may be given besides the ones its `repos` cover. Nothing
+gives them any yet: today it's only checked when the config loads. An entry
+in `reach` doesn't watch, poll or review anything. A profile reaches a
+repository when an entry of either list covers it (`Profile::reaches`). A
+path-scoped `repos` entry reaches its whole repository, since `paths`
+chooses which PRs match, and an org entry reaches a repository of the org's
+that another profile names. Names match ignoring case and are held to
+GitHub's own characters, so a pattern, a URL or a path is an error.
 
 A session keeps what it has read. One from before a directory was taken out
 of its profile, or from before runs were limited to their own profile's

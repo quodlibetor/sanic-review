@@ -339,6 +339,12 @@ pub const PROFILE: &[Field] = &[
         "skills the procedure requires; unset, the `/name`s it writes",
     ),
     Field::new(
+        "reach",
+        Kind::List,
+        Fallback::Nothing,
+        "repos and orgs agents may reach besides `repos`; nothing uses it yet",
+    ),
+    Field::new(
         "repos",
         Kind::Repos,
         Fallback::Required,
