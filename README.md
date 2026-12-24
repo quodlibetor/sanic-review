@@ -33,6 +33,9 @@ Nothing is posted until you click.
   per profile in the config editor. With `auto_review_authors` set,
   `other_authors = "list"` goes further: requests from anyone else aren't
   queued at all, just listed as not queued, and Review now starts one.
+  `auto_review_authors` also queues reviews of every open, ready PR by the
+  people and teams it lists, in the repos your profiles cover, whether or
+  not anyone asked you; a big team's PRs can be a lot of reviews at once.
 - **It only drafts reviews of other people's PRs, for now.** Replies in
   threads you're in, and comments on your own PRs, show up as things to
   answer, but it doesn't draft answers or fixes for them yet.
@@ -356,7 +359,7 @@ when it edits it. A minimal one:
 ```toml
 [runner]
 manual_reviews = false            # run queued reviews by themselves; on unless set
-# auto_review_authors = ["alice", "your-org/backend"]  # or hold all but these
+# auto_review_authors = ["alice", "your-org/backend"]  # their PRs are reviewed unasked, never held
 # other_authors = "list"          # don't queue the rest, only list them; "hold" unless set
 
 [review_requests]
@@ -375,7 +378,7 @@ procedure = []                    # SKILL.md dirs the agent follows to review
 skills = []                       # directories of SKILL.md skills
 model = "auto"                    # your claude default; or name a model
 # manual_reviews = true           # overrides [runner]'s, for this profile's PRs
-# auto_review_authors = ["bob"]   # added to [runner]'s, for this profile's PRs
+# auto_review_authors = ["bob"]   # added to [runner]'s: reviewed unasked in this profile's repos
 # other_authors = "hold"          # overrides [runner]'s, for this profile's PRs
 repos = [
   { github = "your-org" },

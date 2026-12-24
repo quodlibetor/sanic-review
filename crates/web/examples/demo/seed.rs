@@ -1191,6 +1191,7 @@ fn snapshot((name, number): (&str, u32), author: &str, title: &str, hours: u32) 
         last_push: None,
         key,
         threads_complete: false,
+        listed_author: false,
     }
 }
 

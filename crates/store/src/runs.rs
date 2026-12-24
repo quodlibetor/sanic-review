@@ -270,16 +270,16 @@ impl std::fmt::Display for Stale {
 }
 
 /// [`Stale`]'s code for the `prs` row `p` when the user is `?1`, or NULL.
-/// A member of an open label, or a PR you added by URL while it's pinned,
-/// counts as asked to review, as does one whose request a teammate's review
-/// cleared ([`teammate_cleared`]). Once someone's verdict ends that, it's
+/// A member of an open label, a PR you added by URL while it's pinned, or one
+/// by a listed author counts as asked to review, as does one whose request a
+/// teammate's review cleared ([`teammate_cleared`]). Once someone's verdict ends that, it's
 /// `decided`: `asked_at` still says nobody withdrew the request. One that
 /// went with neither a teammate's review nor a verdict is `not_reviewer`, as
 /// a withdrawn one is. An empty
 /// COMMENTED review is how a thread reply is stored, so it doesn't count as reviewing.
 pub(crate) fn stale() -> String {
     let unasked = format!(
-        "NOT (p.reviewer OR p.pinned_at IS NOT NULL OR {member} OR {cleared})",
+        "NOT (p.reviewer OR p.listed_author OR p.pinned_at IS NOT NULL OR {member} OR {cleared})",
         member = in_open_label("p.repo", "p.number"),
         cleared = teammate_cleared()
     );
@@ -1688,6 +1688,70 @@ impl Store {
         Ok(dropped)
     }
 
+    /// Re-evaluates each open PR of someone else's that's marked as by a
+    /// listed author with `still`, given its profile and author: `Some(false)`
+    /// unmarks it, and `None`, as when a team's members aren't known, leaves
+    /// it. Of a PR unmarked that nothing else asks you to review (no request,
+    /// pending or cleared by a teammate's review, URL pin or open label), the
+    /// queued reviews not started by hand are superseded. Returns each PR
+    /// unmarked, with its author and the number of reviews superseded. Marking
+    /// is left to the PR's next refresh, which raises the trigger.
+    pub fn unlist_authors(
+        &mut self,
+        me: &str,
+        still: impl Fn(&str, &str) -> Option<bool>,
+    ) -> Result<Vec<(PrKey, String, usize)>> {
+        // Immediate: it reads before it writes, alongside other connections.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let listed: Vec<(String, u32, String, String)> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT repo, number, profile, author FROM prs
+                 WHERE open AND listed_author AND lower(author) != lower(?1)
+                 ORDER BY repo, number",
+            )?;
+            stmt.query_map([me], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let mut unlisted = Vec::new();
+        for (repo, number, profile, author) in listed {
+            if still(&profile, &author) != Some(false) {
+                continue;
+            }
+            tx.execute(
+                "UPDATE prs SET listed_author = 0 WHERE repo = ?1 AND number = ?2",
+                params![repo, number],
+            )?;
+            let superseded = tx.execute(
+                &format!(
+                    "UPDATE runs SET status = 'superseded', finished_at = {NOW}, queue_pos = NULL
+                     WHERE repo = ?2 AND number = ?3 AND status = 'queued' AND kind = ?4
+                           AND NOT by_hand
+                           AND EXISTS (SELECT 1 FROM prs p
+                                       WHERE p.repo = runs.repo AND p.number = runs.number
+                                             AND NOT p.reviewer AND p.pinned_at IS NULL
+                                             AND NOT {member} AND NOT {cleared})",
+                    member = in_open_label("runs.repo", "runs.number"),
+                    cleared = teammate_cleared()
+                ),
+                params![me, repo, number, REVIEW],
+            )?;
+            unlisted.push((
+                PrKey {
+                    repo: RepoName::parse(&repo)?,
+                    number,
+                },
+                author,
+                superseded,
+            ));
+        }
+        tx.commit().wrap_err("unlisting authors")?;
+        Ok(unlisted)
+    }
+
     /// How many reviews [`Store::supersede_stale_reviews`] would supersede
     /// for `me` now.
     pub fn stale_review_count(&self, me: &str) -> Result<u32> {
@@ -2864,6 +2928,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 

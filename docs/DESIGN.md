@@ -66,16 +66,18 @@ and `sanic-review review` start all go by them, so they agree.
 
 `runner.auto_review_authors` lists people whose PRs manual reviews never
 hold: logins, and teams as `org/slug`. A profile's own list adds to the
-runner's for its PRs. Entries are names, not patterns: letters, digits,
+runner's for its PRs. It has a second effect: their PRs are found and
+reviewed whether or not you're asked (see Listed authors below). Entries are names, not patterns: letters, digits,
 `-`, `_` and `.`, with at least one letter or digit to a part. A glob, a
 `!`, an empty entry, a `..` (which would widen a team's lookup to its
 whole org) or an app written with `[bot]` (GitHub gives PR authors
 without it) is refused when the config loads, since a `*` would quietly
 turn manual reviews off and each review spends tokens. Logins match
 ignoring case. A team counts its members as GitHub lists them, child
-teams' included, fetched with the extras (see Syncs) while anything is held
-(`read:org`), and forgotten while nothing is, so turning holding back on
-starts from a fresh lookup. Until a team's members are first fetched, it lets nobody
+teams' included, fetched with the extras (see Syncs) while any list (the
+runner's or a profile's) names a team (`read:org`), whether or not anything is
+held, since finding the PRs needs them too; they're forgotten once no list
+names a team. Until a team's members are first fetched, it lets nobody
 through; a team that's gone or that the token can't see lets nobody
 through, and is warned about once; a lookup that fails otherwise keeps
 the last known members, so someone just removed from a team is still let
@@ -91,7 +93,7 @@ lists the entries, with each team's member count or "members unknown".
 gold and puts first in its Author filter (see the index's filter). It has
 no profile key. Its entries are written, checked and matched as
 `auto_review_authors`' are, by the same code (`AuthorList`), and its teams'
-members are looked up the same way, but whether or not anything is held.
+members are looked up the same way.
 They're kept apart from the ones that let authors through, and fetched
 after those, once the sync due with them has searched (see Extras under
 GitHub ingestion), so neither a preferred team's members nor a failed lookup
@@ -568,6 +570,49 @@ connects before the server accepts waits rather than being refused. A
 browser that fails to start, say on a headless machine, is logged as a
 warning with the URL, and `serve` carries on.
 
+### Listed authors
+
+A PR by someone `auto_review_authors` lets through (the runner's list plus
+the matched profile's own, logins and team members) is found and reviewed
+even when nobody requested your review and you aren't otherwise involved,
+in repos a profile matches. The first review is queued when it's open and
+ready (not a draft), you haven't reviewed it, and it isn't yours; the
+trigger is `author listed` (see Triggers). A listed author's draft that goes
+ready is reviewed then. After that, pushes re-review it as they do a
+requested PR, "approval stands" skip included. The skips (`skip_titles`,
+`review_requests.authors` and a profile's `authors`, `skip_drafts`, an
+archived PR, a head someone already reviewed) and the `.claude` hold apply
+unchanged, and manual reviews still hold what they hold: a listed author
+only lifts the hold, so with manual reviews off the review starts by itself.
+`github.ignore_authors`, you, and authors `review_requests.authors`
+excludes are never discovered.
+
+Such a PR counts as asked to review: it's listed under reviews you owe
+(whatever the window, within it as for a request), and a queued review of it
+isn't dropped as "review request withdrawn". Hidden counts stay requests
+only, since they can't tell who wrote a PR.
+
+The list is judged live, as the hold is. When the extras run (which a
+config reload makes due, and which refresh the teams' members), a tracked
+open PR marked as by a listed author whose author the lists now definitely
+don't let through, because a login was removed or a team's members no
+longer include them, is unmarked, and its queued, not started, automatic
+reviews are superseded unless something else asks for it: a request to you,
+one a teammate's review cleared, a URL pin or an open label. Each is logged
+on the PR ("queued review superseded: <author> is no longer in
+auto_review_authors"), then one line with the count. Running reviews finish, and a review you started by hand
+stays. A team whose members aren't known (never fetched, or its lookup
+failed with no last known members) is no answer, so it drops nothing. A PR
+that becomes listed isn't marked by the extras: its next refresh, which the
+next sync's search brings, marks it and raises `author listed`. At `serve`
+startup the stored marks persist, so queued reviews resume; a login removed
+while it was down is dropped by the first extras run, a team member's once
+the members arrive.
+
+A large team added to the list queues reviews of all its open, ready PRs
+in the recency window (`poll.updated_within_days`) at once, which spends
+tokens as each review does; that is most visible with manual reviews off.
+
 ## Configuration
 
 `~/.config/sanic-review/config.toml`. Data lives under
@@ -628,7 +673,7 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # model = "auto"                       # default model; see Model below
 # effort = "medium"                    # claude --effort; see Effort below
 # manual_reviews = true                # hold queued reviews until you start them
-# auto_review_authors = ["alice", "my-org/backend"]  # never held: logins, org/team
+# auto_review_authors = ["alice", "my-org/backend"]  # reviewed unasked, never held: logins, org/team
 # other_authors = "hold"               # or "list": others' PRs aren't queued, only listed
 # tools = ["Read", "Grep", "Glob"]   # narrower than the default; see Tools
 
@@ -708,7 +753,7 @@ skip_titles = ["wip*"]                 # added to review_requests.skip_titles
 # authors = ["!renovate"]              # checked after review_requests.authors
 # skip_drafts = false                  # overrides review_requests.skip_drafts
 # manual_reviews = false               # overrides runner.manual_reviews
-# auto_review_authors = ["bob"]        # added to runner.auto_review_authors
+# auto_review_authors = ["bob"]        # added to runner.auto_review_authors, for its PRs
 # other_authors = "list"               # overrides runner.other_authors
 # reach = ["my-org/shared", "my-libs"] # repos and orgs to reach, never watched
 # private_reach_from_public = true     # see PRs in public repositories
@@ -984,8 +1029,9 @@ polls:
   poller never marks them read.
 - **Syncs.** A slower loop that searches
   `is:open is:pr review-requested:@me` and `is:open is:pr involves:@me`,
+  and for authors `auto_review_authors` lists, open, ready PRs by them (below),
   then queues the PRs found, the pinned ones, and those with a request to
-  you on record that neither search found
+  you on record that no search found
   (`Store::unsettled_requests`; see Sync cadence below for when). The last
   are PRs whose request a teammate's review cleared, which GitHub's
   searches no longer return though they still need you (see Request
@@ -1007,6 +1053,27 @@ polls:
   at the head. A git timestamp carries its committer's zone, so it's
   stored in UTC, to compare with GitHub's own times. A PR's brief doesn't
   fetch it.
+
+  The listed-author search is
+  `is:open is:pr draft:false updated:>=<day> <scope> <authors>`: `author:`
+  terms for the runner's logins and its teams' known members over the whole
+  watched scope (`user:` for each org entry, `repo:` for the other repos), and
+  for each profile with an `auto_review_authors` of its own, the authors only
+  it lists over that profile's entries alone, so a profile's list widens
+  discovery only where that profile could match. GitHub ORs repeated terms
+  of a kind and ANDs the two kinds. A scope or author list too long for one
+  search (256 characters) is split into disjoint groups and every pair of
+  groups is searched, so each repo and author meet in one search. Authors are
+  lowercased, deduplicated and sorted so the queries are stable; you,
+  `github.ignore_authors` and authors `review_requests.authors` excludes are
+  left out. No authors, or only a team whose members aren't known yet, sends
+  nothing, so it costs nothing unless the key is set. Its cost scales with
+  scope groups × author groups per sync, and the budget back-off measures
+  it with the rest of the sync. The searches ride the sync: one that fails
+  fails the sync (or pauses it, for a rate limit), since the open set must
+  not shrink from an incomplete union. Results are kept to watched repos and
+  minus the PRs the other two searches found. A PR matching no profile is
+  skipped when it's refreshed, as any other.
 
 Both loops write normalized rows. Triggers are computed by diffing GitHub state
 against stored state, never from notification payloads.
@@ -1062,7 +1129,8 @@ against stored state, never from notification payloads.
   interrupted (see A config edit first): a rate limit hit before its batch
   goes on stops it, as one before its first summary does.
 - **Extras.** Your teams, the members of the teams `auto_review_authors`
-  names and the hidden counts run every `poll.reconcile_secs` on a
+  names (while any list names one), the unmarking of authors the lists no
+  longer let through (see Listed authors), and the hidden counts run every `poll.reconcile_secs` on a
   deadline of their own, which syncs don't restart, so syncs in front
   never put them off. What they fetched takes effect once they're done:
   members that arrive can start held reviews. The members of the teams
@@ -1510,8 +1578,9 @@ against stored state, never from notification payloads.
 | Situation | Trigger | Run kind |
 |-----------|---------|----------|
 | Someone else's PR, you're a requested reviewer, not yet reviewed | review requested | `review` (full) |
-| Someone else's PR you're requested on or have reviewed goes from draft to ready | ready for review | `review` (full) |
-| Someone else's PR you've reviewed, new head SHA, unless your approval stands and no request to you is pending (see Skips) | push | `review` (resumes the last review's session with what changed since its head, if it can; else full) |
+| Someone else's PR by an author `auto_review_authors` lets through, open and ready, not yet reviewed by you, requested or not | author listed | `review` (full) |
+| Someone else's PR you're requested on or have reviewed, or by a listed author, goes from draft to ready | ready for review | `review` (full) |
+| Someone else's PR you've reviewed, or by a listed author, new head SHA, unless your approval stands and no request to you is pending (see Skips) | push | `review` (resumes the last review's session with what changed since its head, if it can; else full) |
 | Any PR you've commented on (requested or not), new non-self comment in a thread you're in | reply | `reply` |
 | Your PR, new non-self review or comment | feedback | `respond` (draft replies, optionally a fix; see Auto-fix) |
 
@@ -1541,7 +1610,8 @@ Rules:
   only. To cover a restart during that window, the first time `serve`
   refreshes each PR after starting (the first sync covers every open
   one), a standing review request on someone else's PR that matches a
-  profile goes to the scheduler like a new one. The idempotency rule then
+  profile, or a listed author's open, ready PR you haven't reviewed, goes
+  to the scheduler like a new one. The idempotency rule then
   skips any head that already has a queued, running or succeeded run.
   Such a head isn't debounced at all, so a review manual reviews hold
   still shows as held after a restart rather than as waiting. A
@@ -1551,7 +1621,8 @@ Rules:
   Dashboard) without queueing anything; the triggers above are unchanged.
   So a push to one a teammate's review cleared queues nothing, as you
   aren't its reviewer (`PrSnapshot::is_reviewer`), nor is its dropped review
-  queued again: Review now starts one.
+  queued again: Review now starts one. Unless a listed author wrote it (see
+  Listed authors), which is reviewed whether or not you're asked.
 - **Skips.** These PRs are never reviewed automatically:
   - archived ones (see Archive);
   - ones whose author `authors` excludes. It works as `teams` does: globs,
@@ -1603,7 +1674,9 @@ Rules:
 
   When a review comes due it's also skipped if the PR is stale: a refresh
   found it closed or merged, you wrote it, or nothing asks you to review it
-  any more (see Stale reviews).
+  any more (see Stale reviews). A PR by a listed author, one added by URL and a
+  member of an open label count as asked, so none of them is stale for want
+  of a request.
 
   The check runs when a review comes due, against the PR and config at
   that moment, so edits, archiving and config reloads in the meantime
@@ -1741,7 +1814,8 @@ Rules:
   - you wrote it;
   - your request was withdrawn, or went with nobody having reviewed since
     or given a verdict, and you never reviewed it, it's in no
-    open label, and you haven't added it by URL: membership, and a pin by
+    open label, no listed author wrote it (see Listed authors), and you
+    haven't added it by URL: membership, a listed author, and a pin by
     URL while it lasts, count as being asked to review, so a pasted PR, or
     one you added by URL, that never requested you isn't dropped for it. Ungrouping the group, or
     removing the PR from it, ends that, and the next sweep drops its
@@ -1781,6 +1855,16 @@ Rules:
   which write the store directly and work while `serve` runs. Archiving
   also removes the diff the dashboard read for the PR from its mirror and
   kept (see Files changed); opening its page reads it again.
+- **Listed authors.** `author listed` is raised by a refresh of someone
+  else's PR whose author `auto_review_authors` lets through for the PR's
+  profile, that's open and not a draft, that you haven't reviewed or been
+  requested on, and that wasn't marked as listed at the previous refresh.
+  It's a full review, queued through the same path as a request's, so the
+  debounce, idempotency, skips, stale check, manual reviews and `.claude`
+  hold are as for a request (see Process model, Listed authors). Listed
+  authors are never list-only, since the list lets them through. A listed
+  author's draft isn't searched for: it's reviewed once it's ready, or
+  while something else (a request, involvement) already tracks it.
 - **Dropped reviews.** A review you owe, but for one you owe only because a
   teammate's review cleared its request, whose latest review (or
   regeneration; a `reply` run doesn't count) was queued and
@@ -1817,7 +1901,12 @@ Rules:
   Push reviews under Runner.
 - **First sight is a baseline.** The first time a PR is seen, its existing
   comments and reviews are recorded without triggering. Only a pending review
-  request triggers then, so starting the tool doesn't replay history.
+  request, or a listed author's open, ready PR you haven't reviewed, triggers
+  then, so starting the tool doesn't replay history. The second is also
+  raised when a PR already tracked becomes listed (a list or a team's
+  members changed), once. A request and a listing on the same refresh raise
+  one trigger, the request's, and a PR whose author becomes listed as it
+  leaves draft raises `author listed`, not also `ready for review`.
 - **Approvals.** On your PRs, an approval raises an informational
   `approved` trigger that starts no run. It also triggers `respond` if it has
   a body; any review that requests changes does too.
@@ -3026,7 +3115,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made (`asked_at`; see Request history), when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, what its required checks say (`required_checks`, empty when every check counts; see GitHub ingestion), when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next summary), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made (`asked_at`; see Request history), when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, what its required checks say (`required_checks`, empty when every check counts; see GitHub ingestion), when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether `auto_review_authors` let its author through as last polled (`listed_author`; see Listed authors), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next summary), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, its lines in the commit it was left on, its diff hunk, when a fetch of the hunk alone was last answered (`hunk_at`) and how many such fetches have failed since and when the next may go (`hunk_tries`, `hunk_retry_at`), and when it was found deleted on GitHub (`deleted_at`; see Deleted comments) |
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when others could first see it (`published_at`, GitHub's `publishedAt`; null for one stored before this was recorded, until a poll lists it again, and for yours in a review you haven't submitted), when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
@@ -6102,7 +6191,8 @@ fonttools (run through `uv`, which only this task needs) to
     line names its tool and PR in place of the key hints, so that a login page that
     opens by itself is explained.
   - **Reviews you owe:** open PRs by others that you review: your review
-    is requested, or you've left one in any state, or a teammate's review
+    is requested, or you've left one in any state, or a listed author wrote
+    it (see Listed authors), or a teammate's review
     cleared the request before you did (see Request history). Submitting a review
     clears GitHub's request and a push can dismiss the review, so a PR stays
     here through both. The push and ready-for-review triggers use the same
@@ -6555,6 +6645,12 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
 
 ## Security
 
+- Listing an author in `auto_review_authors` makes their PRs' content agent
+  input without your request, and a team's membership decides who that is:
+  whoever an org admin adds to a listed team gets automatic reviews. That's
+  the trust a listed team already carried for holds. The agent's limits
+  below bound it as they do a requested PR's, and the `.claude` hold still
+  stops a PR whose commits, or whose base branch, touch `.claude`.
 - PR content is untrusted and may contain prompt injection. The mitigation is
   capability-based: the agent can't post or push, and reaches the network
   only through `serve`'s tools. Those only read, from GitHub within its

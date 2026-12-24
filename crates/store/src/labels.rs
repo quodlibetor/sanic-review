@@ -1466,7 +1466,8 @@ impl Store {
                  JOIN pr_labels m ON m.repo = r.repo AND m.number = r.number AND m.label_id = ?2
                  JOIN prs p ON p.repo = r.repo AND p.number = r.number
                  WHERE r.status = 'queued' AND r.kind = ?3 AND NOT r.by_hand
-                       AND NOT p.reviewer AND NOT {cleared} AND p.pinned_at IS NULL
+                       AND NOT p.reviewer AND NOT p.listed_author AND NOT {cleared}
+                       AND p.pinned_at IS NULL
                        AND ({stale}) IS NULL
                        AND NOT EXISTS (
                            SELECT 1 FROM pr_labels o JOIN labels b ON b.id = o.label_id
@@ -2210,6 +2211,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 
@@ -3125,6 +3127,186 @@ mod tests {
         store.remove_member(other, &key(3), ME).unwrap();
         let dropped = store.supersede_stale_reviews(ME, None).unwrap();
         assert_eq!(dropped, [(key(3), Stale::NotReviewer)]);
+    }
+
+    #[test]
+    fn listed_author_is_owed_and_not_stale() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut listed = snap(1, "alice");
+        listed.listed_author = true;
+        let plain = snap(2, "alice");
+        store.record_whole(&listed, ME, "default", &[]).unwrap();
+        store.record_whole(&plain, ME, "default", &[]).unwrap();
+
+        let owed = store.owed_review(&key(1), ME).unwrap().unwrap();
+        assert!(owed.listed_author && !owed.review_requested);
+        assert!(store.owed_review(&key(2), ME).unwrap().is_none());
+        assert_eq!(
+            store
+                .owed_reviews(ME, None)
+                .unwrap()
+                .iter()
+                .map(|pr| pr.key.number)
+                .collect::<Vec<_>>(),
+            [1]
+        );
+
+        assert_eq!(store.stale_reason(&key(1), ME).unwrap(), None);
+        assert_eq!(
+            store.stale_reason(&key(2), ME).unwrap(),
+            Some(Stale::NotReviewer)
+        );
+        let kept = store.queue_review(&request(&listed)).unwrap().unwrap();
+        store.queue_review(&request(&plain)).unwrap().unwrap();
+        let dropped = store.supersede_stale_reviews(ME, None).unwrap();
+        assert_eq!(dropped, [(key(2), Stale::NotReviewer)]);
+        assert_eq!(status_of(&store, kept.id), "queued");
+    }
+
+    #[test]
+    fn listed_author_unlisted_drops_queued_reviews() {
+        let mut store = Store::open_in_memory().unwrap();
+        let group = open(&mut store, "group");
+        let listed = |number: u32, author: &str| {
+            let mut snap = snap(number, author);
+            snap.listed_author = true;
+            snap
+        };
+        let queue = |store: &mut Store, snap: &PrSnapshot, by_hand: bool| {
+            let req = request(snap);
+            let run = if by_hand {
+                store.queue_review_by_hand(&req, None)
+            } else {
+                store.queue_review(&req)
+            };
+            run.unwrap().unwrap().id
+        };
+        let mut requested = listed(4, "gone");
+        requested.review_requested = true;
+        let prs = [
+            listed(1, "gone"),
+            listed(2, "gone"),
+            listed(3, "gone"),
+            requested,
+            listed(5, "gone"),
+            listed(6, "gone"),
+            listed(7, "unknown"),
+            listed(8, "stays"),
+        ];
+        for pr in &prs {
+            match pr.key.number {
+                5 => {
+                    add(&mut store, pr, &[group]);
+                }
+                6 => {
+                    let now = "2026-09-10T00:00:00Z";
+                    store
+                        .record_pinned_summary(pr, ME, "default", &[], now)
+                        .unwrap();
+                }
+                _ => store.record_whole(pr, ME, "default", &[]).unwrap(),
+            }
+        }
+        // A PR nothing lists, whose flag must stay down.
+        let plain = snap(9, "gone");
+        store.record_whole(&plain, ME, "default", &[]).unwrap();
+        let runs: Vec<i64> = prs
+            .iter()
+            .map(|pr| queue(&mut store, pr, pr.key.number == 2))
+            .collect();
+        store.claim_run(runs[2]).unwrap();
+
+        let called = std::cell::RefCell::new(Vec::new());
+        let unlisted = store
+            .unlist_authors(ME, |profile, author| {
+                called
+                    .borrow_mut()
+                    .push((profile.to_owned(), author.to_owned()));
+                match author {
+                    "unknown" => None,
+                    "stays" => Some(true),
+                    _ => Some(false),
+                }
+            })
+            .unwrap();
+
+        let flipped: Vec<(u32, usize)> = unlisted
+            .iter()
+            .map(|(key, _, superseded)| (key.number, *superseded))
+            .collect();
+        // Only the PR nothing else asks for loses its queued review.
+        assert_eq!(flipped, [(1, 1), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0)]);
+        let status: Vec<String> = runs.iter().map(|&run| status_of(&store, run)).collect();
+        assert_eq!(
+            status,
+            [
+                "superseded",
+                "queued",
+                "running",
+                "queued",
+                "queued",
+                "queued",
+                "queued",
+                "queued"
+            ]
+        );
+        let flag = |n: u32| store.known(&key(n)).unwrap().unwrap().listed_author;
+        assert_eq!(
+            (1..=9).map(flag).collect::<Vec<_>>(),
+            [false, false, false, false, false, false, true, true, false]
+        );
+        // Only the flagged PRs were asked about, under their profile.
+        assert_eq!(called.borrow().len(), 8);
+        assert!(
+            called
+                .borrow()
+                .iter()
+                .all(|(profile, _)| profile == "default")
+        );
+        // A definite no later unlists the two left, and no more.
+        assert_eq!(
+            store.unlist_authors(ME, |_, _| Some(false)).unwrap().len(),
+            2
+        );
+    }
+
+    #[test]
+    fn listed_author_unlisted_keeps_what_a_cleared_request_covers() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut cleared = snap(1, "alice");
+        cleared.listed_author = true;
+        cleared.asked_at = Some("2026-09-01T00:00:00Z".into());
+        cleared.reviews = vec![Review {
+            id: "r1".into(),
+            author: "bob".into(),
+            state: ReviewState::Commented,
+            body: String::new(),
+            submitted_at: "2026-09-02T00:00:00Z".into(),
+            commit: None,
+            by_bot: false,
+        }];
+        store.record_whole(&cleared, ME, "default", &[]).unwrap();
+        let run = store.queue_review(&request(&cleared)).unwrap().unwrap();
+        let unlisted = store.unlist_authors(ME, |_, _| Some(false)).unwrap();
+        assert_eq!(unlisted, [(key(1), "alice".into(), 0)]);
+        assert_eq!(status_of(&store, run.id), "queued");
+        assert_eq!(store.stale_reason(&key(1), ME).unwrap(), None);
+    }
+
+    #[test]
+    fn listed_author_dropped_review_is_queued_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut listed = snap(1, "alice");
+        listed.listed_author = true;
+        store.record_whole(&listed, ME, "default", &[]).unwrap();
+        let run = store.queue_review(&request(&listed)).unwrap().unwrap();
+        store.supersede_run(run.id).unwrap();
+        assert_eq!(
+            store.unqueued_review(&key(1), ME).unwrap(),
+            Some(crate::Unqueued::Dropped)
+        );
+        store.unlist_authors(ME, |_, _| Some(false)).unwrap();
+        assert_eq!(store.unqueued_review(&key(1), ME).unwrap(), None);
     }
 
     #[test]

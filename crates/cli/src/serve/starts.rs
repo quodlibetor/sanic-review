@@ -23,7 +23,8 @@ const LATER: &str = ".claude/later.md";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
-    /// Its review as the scheduler queues it.
+    /// Its review as the scheduler queues it, for a request, a push or a
+    /// listed author's PR nobody asked you about.
     Automatic,
     /// Review now, the TUI's `r` or `sanic-review review`, past their warning.
     ByHand,

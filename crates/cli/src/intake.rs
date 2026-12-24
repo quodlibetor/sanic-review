@@ -2236,6 +2236,23 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn add_marks_a_listed_authors_pr() {
+        let auto = "[runner]\nauto_review_authors = [\"alice\"]\n";
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), auto);
+        let (listed, other) = (
+            rig.pr("org/other", 1, "alice"),
+            rig.pr("org/other", 2, "bob"),
+        );
+        done(rig.intake(&[listed.clone(), other.clone()], "Rings").await);
+        let flag = |key| rig.view().known(key).unwrap().unwrap().listed_author;
+        assert!(flag(&listed));
+        assert!(!flag(&other));
+        // It's the baseline, so its next refresh raises nothing.
+        let refreshed = rig.poller.refresh(&listed).await.unwrap().unwrap();
+        assert!(refreshed.triggers.is_empty(), "{:?}", refreshed.triggers);
+    }
+
+    #[tokio::test]
     async fn add_fetches_summaries_of_open_prs_only() {
         let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
         let open: Vec<PrKey> = (1..=2).map(|n| rig.pr("org/other", n, "alice")).collect();

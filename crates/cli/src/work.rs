@@ -2263,6 +2263,7 @@ pub(crate) mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         };
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -2841,6 +2842,7 @@ pub(crate) mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         };
         snapshot.head_sha = first.clone();
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
@@ -3056,6 +3058,7 @@ pub(crate) mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         };
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -4156,6 +4159,7 @@ pub(crate) mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         };
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         store
@@ -4494,6 +4498,7 @@ pub(crate) mod tests {
                 }],
             }),
             threads_complete: false,
+            listed_author: false,
         };
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
         for head in [&first, &second] {
@@ -4606,6 +4611,7 @@ pub(crate) mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 

@@ -1,7 +1,7 @@
 //! Which PRs manual reviews hold: `runner.manual_reviews`, the profiles
 //! that override it, and the authors `auto_review_authors` lets through.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use serde::Deserialize;
 
@@ -175,6 +175,49 @@ impl ManualReviews {
                 .any(|(name, auto)| name == profile && auto.names(&author, &self.members))
     }
 
+    /// Whether `auto_review_authors` makes `author`'s PRs, matched to
+    /// `profile`, ones to review whether or not you're asked: `Some(true)`
+    /// if it lets `author` through, `Some(false)` if it doesn't, which is
+    /// known only once every team it names has members, and `None` until
+    /// then.
+    #[must_use]
+    pub fn listed_author(&self, profile: &str, author: &str) -> Option<bool> {
+        if self.auto_reviews(profile, author) {
+            return Some(true);
+        }
+        let own = self.profile_auto.iter().find(|(name, _)| name == profile);
+        let known = std::iter::once(&self.auto)
+            .chain(own.map(|(_, auto)| auto))
+            .all(|auto| auto.teams_known(&self.members));
+        known.then_some(false)
+    }
+
+    /// The authors `runner.auto_review_authors` lists, with the members of
+    /// its teams as last fetched, lowercase.
+    #[must_use]
+    pub fn runner_authors(&self) -> BTreeSet<String> {
+        self.auto.authors(&self.members)
+    }
+
+    /// The authors only `profile`'s own `auto_review_authors` lists, not
+    /// the runner's, as [`ManualReviews::runner_authors`] is.
+    #[must_use]
+    pub fn profile_authors(&self, profile: &str) -> BTreeSet<String> {
+        let runner = self.runner_authors();
+        self.profile_auto
+            .iter()
+            .filter(|(name, _)| name == profile)
+            .flat_map(|(_, auto)| auto.authors(&self.members))
+            .filter(|author| !runner.contains(author))
+            .collect()
+    }
+
+    /// Whether any list names a team, so their members matter.
+    #[must_use]
+    pub fn names_teams(&self) -> bool {
+        !self.teams().is_empty()
+    }
+
     /// Every team the lists name, each once, for fetching their members.
     #[must_use]
     pub fn teams(&self) -> Vec<TeamRef> {
@@ -305,6 +348,48 @@ mod tests {
         assert!(!m.releases_any(&m.clone()));
         // It only lifts a hold.
         assert!(!ManualReviews::runner(false).holds("default", "dave"));
+    }
+
+    #[test]
+    fn listed_author_is_known_once_every_team_is() {
+        let (one, two) = (TeamRef::new("org", "one"), TeamRef::new("org", "two"));
+        let m = ManualReviews {
+            auto: auto(&["Alice", "org/one"]),
+            profile_auto: vec![("backend".into(), auto(&["bob", "alice", "org/two"]))],
+            ..ManualReviews::runner(false)
+        };
+        assert_eq!(m.listed_author("default", "ALICE"), Some(true));
+        // A team not fetched yet leaves a stranger unknown, not no.
+        assert_eq!(m.listed_author("default", "carol"), None);
+        let m = m.with_members(Arc::new(HashMap::from([(
+            one,
+            HashSet::from(["carol".to_owned()]),
+        )])));
+        assert_eq!(m.listed_author("default", "Carol"), Some(true));
+        // Only the runner's team matters to a profile with no list of its own.
+        assert_eq!(m.listed_author("default", "dave"), Some(false));
+        assert_eq!(m.listed_author("backend", "dave"), None);
+        assert_eq!(m.listed_author("backend", "bob"), Some(true));
+        let m = m.with_members(Arc::new(HashMap::from([
+            (
+                TeamRef::new("org", "one"),
+                HashSet::from(["carol".to_owned()]),
+            ),
+            (two, HashSet::from(["erin".to_owned()])),
+        ])));
+        assert_eq!(m.listed_author("backend", "dave"), Some(false));
+        assert_eq!(m.listed_author("backend", "erin"), Some(true));
+        assert_eq!(m.listed_author("default", "erin"), Some(false));
+        assert_eq!(
+            m.runner_authors().into_iter().collect::<Vec<_>>(),
+            ["alice", "carol"]
+        );
+        // The profile's own list adds only what the runner's doesn't.
+        assert_eq!(
+            m.profile_authors("backend").into_iter().collect::<Vec<_>>(),
+            ["bob", "erin"]
+        );
+        assert!(m.profile_authors("default").is_empty());
     }
 
     fn listing(auto: AuthorList) -> ManualReviews {

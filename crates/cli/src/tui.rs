@@ -2475,6 +2475,7 @@ mod tests {
             approved_by_me: false,
             review_requested: false,
             in_open_label: false,
+            listed_author: false,
         }
     }
 
@@ -2922,6 +2923,7 @@ mod tests {
                 in_progress: None,
                 last_push: None,
                 threads_complete: false,
+                listed_author: false,
             };
             store.record_whole(&snapshot, "me", "p", &[]).unwrap();
             store
@@ -2988,6 +2990,7 @@ mod tests {
                 in_progress: None,
                 last_push: None,
                 threads_complete: false,
+                listed_author: false,
             };
             store.record_whole(&snapshot, "me", "p", &[]).unwrap();
             store

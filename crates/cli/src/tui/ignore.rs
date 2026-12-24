@@ -279,6 +279,7 @@ mod tests {
             approved_by_me: false,
             review_requested: false,
             in_open_label: false,
+            listed_author: false,
         }
     }
 

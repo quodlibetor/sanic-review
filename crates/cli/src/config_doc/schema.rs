@@ -205,7 +205,7 @@ pub const RUNNER: &[Field] = &[
         "auto_review_authors",
         Kind::List,
         Fallback::Nothing,
-        "logins and `org/team`s whose PRs are reviewed without waiting for you",
+        "logins and `org/team`s whose PRs are reviewed unasked, never held",
     ),
     Field::new(
         "other_authors",

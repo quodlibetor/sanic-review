@@ -102,6 +102,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0064_data_tools.sql"),
     include_str!("migrations/0065_required_checks.sql"),
     include_str!("migrations/0066_comment_published.sql"),
+    include_str!("migrations/0067_pr_listed_author.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -286,7 +287,7 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT head_sha, review_requested, is_draft FROM prs
+                "SELECT head_sha, review_requested, is_draft, listed_author FROM prs
                  WHERE repo = ?1 AND number = ?2 AND NOT partial",
                 params![repo, key.number],
                 |row| {
@@ -294,17 +295,19 @@ impl Store {
                         row.get::<_, String>(0)?,
                         row.get::<_, bool>(1)?,
                         row.get::<_, bool>(2)?,
+                        row.get::<_, bool>(3)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((head_sha, review_requested, is_draft)) = row else {
+        let Some((head_sha, review_requested, is_draft, listed_author)) = row else {
             return Ok(None);
         };
         Ok(Some(Known {
             head_sha,
             review_requested,
             is_draft,
+            listed_author,
             comment_ids: self.ids("comments", &repo, key.number)?,
             review_ids: self.ids("reviews", &repo, key.number)?,
         }))
@@ -988,9 +991,9 @@ fn write_snapshot(
                               github_updated_at, review_decision, merge_state, checks,
                               asked_at, head_ref, base_ref, commits,
                               stack_number, stack_position, stack_size, last_push,
-                              required_checks, first_seen_at, updated_at)
+                              required_checks, listed_author, first_seen_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, {NOW}, {NOW})
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, {NOW}, {NOW})
              ON CONFLICT (repo, number) DO UPDATE SET
                  title = excluded.title, body = excluded.body, url = excluded.url,
                  author = excluded.author,
@@ -1006,6 +1009,7 @@ fn write_snapshot(
                  stack_number = excluded.stack_number,
                  stack_position = excluded.stack_position,
                  stack_size = excluded.stack_size, last_push = excluded.last_push,
+                 listed_author = excluded.listed_author,
                  uncovered_at = NULL,
                  partial = 0, updated_at = excluded.updated_at"
         ),
@@ -1035,6 +1039,7 @@ fn write_snapshot(
             snap.stack.as_ref().map(|s| s.place.size),
             snap.last_push,
             snap.required_checks.map(RequiredChecks::as_str),
+            snap.listed_author,
         ],
     )?;
     tx.execute(
@@ -1326,7 +1331,34 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
+    }
+
+    #[test]
+    fn listed_author_migration_defaults_to_unlisted() {
+        let conn = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("listed_author"))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", u32::try_from(before).unwrap())
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO prs (repo, number, title, url, author, head_sha, base_sha, is_draft,
+                              review_requested, profile, first_seen_at, updated_at)
+             VALUES ('org/repo', 7, 't', 'u', 'alice', 'h1', 'b1', 0, 0, 'default', 'x', 'x');",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let key = PrKey {
+            repo: RepoName::new("org", "repo"),
+            number: 7,
+        };
+        assert!(!store.known(&key).unwrap().unwrap().listed_author);
     }
 
     #[test]
@@ -1884,6 +1916,7 @@ mod tests {
                 inline("t2", vec![said("d1", "me", 3), said("d2", "bob", 4)], true),
             ],
             threads_complete: true,
+            listed_author: false,
             ..snapshot()
         }
     }
@@ -2038,6 +2071,7 @@ mod tests {
                 ),
             ],
             threads_complete: true,
+            listed_author: false,
             ..snapshot()
         };
         let key = snap.key.clone();
@@ -2191,6 +2225,7 @@ mod tests {
             author: "me".into(),
             threads: vec![conversation(vec![reacted, said("k2", "carol", 2)], true)],
             threads_complete: true,
+            listed_author: false,
             ..snapshot()
         };
         let key = snap.key.clone();

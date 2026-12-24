@@ -2,7 +2,7 @@
 //! stand for their members as GitHub last listed them.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -69,6 +69,16 @@ impl AuthorList {
                 .teams
                 .iter()
                 .any(|team| members.get(team).is_some_and(|m| m.contains(author)))
+    }
+
+    /// The listed logins and the members of the listed teams, as `members`
+    /// last had them, lowercase. A team not yet fetched adds nobody.
+    pub(crate) fn authors(&self, members: &TeamMembers) -> BTreeSet<String> {
+        let mut authors: BTreeSet<String> = self.logins.iter().cloned().collect();
+        for team in &self.teams {
+            authors.extend(members.get(team).into_iter().flatten().cloned());
+        }
+        authors
     }
 
     /// Whether every team has members recorded, so [`Self::names`]'s no is

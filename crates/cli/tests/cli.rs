@@ -373,5 +373,6 @@ fn snapshot(key: &PrKey) -> PrSnapshot {
         in_progress: None,
         last_push: None,
         threads_complete: false,
+        listed_author: false,
     }
 }

@@ -2,8 +2,9 @@
 //! was stored on the previous poll.
 //!
 //! The first time a PR is seen, its existing comments and reviews become the
-//! baseline: only a pending review request can trigger then, so starting the
-//! tool doesn't flood the dashboard with history.
+//! baseline: only a pending review request, or a listed author's PR you
+//! haven't reviewed, can trigger then, so starting the tool doesn't flood the
+//! dashboard with history.
 
 use std::collections::HashSet;
 
@@ -17,6 +18,8 @@ pub struct Known {
     pub head_sha: String,
     pub review_requested: bool,
     pub is_draft: bool,
+    /// `auto_review_authors` let the PR's author through as of the last poll.
+    pub listed_author: bool,
     pub comment_ids: HashSet<String>,
     pub review_ids: HashSet<String>,
 }
@@ -26,11 +29,14 @@ pub struct Known {
 pub enum Trigger {
     /// Someone else's PR newly requests your review.
     ReviewRequested { head_sha: String },
+    /// Someone else's open, ready PR by an author `auto_review_authors` lets
+    /// through, which you haven't reviewed, whether or not you're asked.
+    AuthorListed { head_sha: String },
     /// Someone else's PR you're reviewing got new commits.
     Push { from_sha: String, to_sha: String },
-    /// Someone else's PR you're asked to review or reviewing went from
-    /// draft to ready for review: a full review, since drafts are usually
-    /// skipped.
+    /// Someone else's PR you're asked to review or reviewing, or by a listed
+    /// author, went from draft to ready for review: a full review, since
+    /// drafts are usually skipped.
     ReadyForReview { head_sha: String },
     /// Someone replied in a thread you commented in, on someone else's PR.
     Reply {
@@ -55,6 +61,7 @@ impl Trigger {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::ReviewRequested { .. } => "review_requested",
+            Self::AuthorListed { .. } => "author_listed",
             Self::Push { .. } => "push",
             Self::ReadyForReview { .. } => "ready_for_review",
             Self::Reply { .. } => "reply",
@@ -87,17 +94,29 @@ pub fn detect(me: &str, known: Option<&Known>, snapshot: &PrSnapshot) -> Vec<Tri
             head_sha: snapshot.head_sha.clone(),
         });
     }
+    // Not a request, so a first sight or a flip to listed is what raises it.
+    let listed = snapshot.listed_author
+        && !snapshot.is_draft
+        && !snapshot.is_reviewer(me)
+        && !newly_requested
+        && known.is_none_or(|k| !k.listed_author);
+    let fresh = newly_requested || listed;
+    if listed {
+        triggers.push(Trigger::AuthorListed {
+            head_sha: snapshot.head_sha.clone(),
+        });
+    }
     let Some(known) = known else {
         return triggers;
     };
 
-    let reviewing = snapshot.is_reviewer(me);
-    if !newly_requested && reviewing && known.is_draft && !snapshot.is_draft {
+    let reviewing = snapshot.is_reviewer(me) || snapshot.listed_author;
+    if !fresh && reviewing && known.is_draft && !snapshot.is_draft {
         triggers.push(Trigger::ReadyForReview {
             head_sha: snapshot.head_sha.clone(),
         });
     }
-    if !newly_requested && reviewing && known.head_sha != snapshot.head_sha {
+    if !fresh && reviewing && known.head_sha != snapshot.head_sha {
         triggers.push(Trigger::Push {
             from_sha: known.head_sha.clone(),
             to_sha: snapshot.head_sha.clone(),
@@ -216,6 +235,7 @@ mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 
@@ -267,6 +287,7 @@ mod tests {
             head_sha: snapshot.head_sha.clone(),
             review_requested: snapshot.review_requested,
             is_draft: snapshot.is_draft,
+            listed_author: snapshot.listed_author,
             comment_ids: snapshot
                 .threads
                 .iter()
@@ -408,6 +429,104 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn listed(author: &str) -> PrSnapshot {
+        let mut snap = snapshot(author);
+        snap.listed_author = true;
+        snap
+    }
+
+    fn author_listed(head: &str) -> Trigger {
+        Trigger::AuthorListed {
+            head_sha: head.into(),
+        }
+    }
+
+    #[test]
+    fn listed_author_first_sight_triggers() {
+        let snap = listed("alice");
+        assert_eq!(detect(ME, None, &snap), [author_listed("h1")]);
+        // Comments you made in the past don't matter: it's a first review.
+        let mut with_history = snap.clone();
+        with_history.threads = vec![thread("t", vec![comment("c1", "bob")])];
+        assert_eq!(detect(ME, None, &with_history), [author_listed("h1")]);
+        // A standing listed PR isn't raised again.
+        assert_eq!(detect(ME, Some(&known_from(&snap)), &snap), []);
+    }
+
+    #[test]
+    fn listed_author_flip_triggers() {
+        let before = snapshot("alice");
+        let after = listed("alice");
+        assert_eq!(
+            detect(ME, Some(&known_from(&before)), &after),
+            [author_listed("h1")]
+        );
+    }
+
+    #[test]
+    fn listed_author_no_trigger_when_draft_requested_reviewed_or_own() {
+        let mut draft = listed("alice");
+        draft.is_draft = true;
+        assert_eq!(detect(ME, None, &draft), []);
+
+        // A request is the one trigger, and it wins.
+        let mut requested = listed("alice");
+        requested.review_requested = true;
+        assert_eq!(
+            detect(ME, None, &requested),
+            [Trigger::ReviewRequested {
+                head_sha: "h1".into()
+            }]
+        );
+
+        let mut reviewed = listed("alice");
+        reviewed.reviews = vec![review("r1", "me", ReviewState::Commented, "")];
+        assert_eq!(detect(ME, None, &reviewed), []);
+
+        assert_eq!(detect(ME, None, &listed("Me")), []);
+    }
+
+    #[test]
+    fn listed_author_draft_to_ready_triggers() {
+        let mut before = listed("alice");
+        before.is_draft = true;
+        let mut after = before.clone();
+        after.is_draft = false;
+        assert_eq!(
+            detect(ME, Some(&known_from(&before)), &after),
+            [Trigger::ReadyForReview {
+                head_sha: "h1".into()
+            }]
+        );
+        // Flipping to listed in the same poll is one review, not two.
+        let mut unlisted = after.clone();
+        unlisted.listed_author = false;
+        unlisted.is_draft = true;
+        assert_eq!(
+            detect(ME, Some(&known_from(&unlisted)), &after),
+            [author_listed("h1")]
+        );
+    }
+
+    #[test]
+    fn listed_author_push_triggers() {
+        let before = listed("alice");
+        let mut after = before.clone();
+        after.head_sha = "h2".into();
+        assert_eq!(
+            detect(ME, Some(&known_from(&before)), &after),
+            [Trigger::Push {
+                from_sha: "h1".into(),
+                to_sha: "h2".into()
+            }]
+        );
+        // Not listed, not reviewing: a push is nothing.
+        let plain = snapshot("alice");
+        let mut pushed = plain.clone();
+        pushed.head_sha = "h2".into();
+        assert_eq!(detect(ME, Some(&known_from(&plain)), &pushed), []);
     }
 
     #[test]

@@ -1994,6 +1994,7 @@ impl RawPr {
             in_progress: RawPending::yours(self.pending, me, &key),
             key,
             threads_complete,
+            listed_author: false,
         }
     }
 }

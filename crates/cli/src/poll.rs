@@ -14,6 +14,7 @@ use sanic_core::{
     authors::TeamMembers,
     clock::{Clock, SystemClock, rfc3339, window_start},
     config::Config,
+    manual::ManualReviews,
     pr::{BodyFetch, ClosedAs, HunkFetch, PrKey, PrSnapshot, RequestedReviewer, is_login},
     trigger::{Trigger, detect},
 };
@@ -71,6 +72,42 @@ pub fn chunked(qualifiers: &str, scope: &[String]) -> Vec<String> {
         searches.push(qualifiers.to_owned());
     }
     searches
+}
+
+/// Searches for `qualifiers` kept to watched repos by `scope` and to PRs
+/// by `authors`, split so each fits in GitHub's longest search. Each search
+/// carries one group of `scope`'s qualifiers and one of `authors`', which
+/// GitHub ORs within a group and ANDs between them. Both are split into
+/// disjoint groups and every pair of groups is searched, so each PR's repo
+/// and author meet in exactly one search and counts add up. A qualifier too
+/// long to share goes alone.
+#[must_use]
+pub fn chunked_authors(qualifiers: &str, scope: &[String], authors: &[String]) -> Vec<String> {
+    fn groups(terms: &[String], budget: usize) -> Vec<Vec<&str>> {
+        let mut groups: Vec<(usize, Vec<&str>)> = Vec::new();
+        for term in terms {
+            match groups.last_mut() {
+                Some((len, group)) if *len + 1 + term.len() <= budget => {
+                    *len += 1 + term.len();
+                    group.push(term);
+                }
+                _ => groups.push((term.len(), vec![term])),
+            }
+        }
+        groups.into_iter().map(|(_, group)| group).collect()
+    }
+    let authors: Vec<String> = authors.iter().map(|a| format!("author:{a}")).collect();
+    // With the `is:open is:pr ` a PR search adds, `qualifiers` and the two
+    // spaces around the groups.
+    let room = (MAX_SEARCH - "is:open is:pr ".len()).saturating_sub(qualifiers.len() + 2);
+    let scopes = groups(scope, room / 2);
+    let widest = scopes.iter().map(|g| g.join(" ").len()).max().unwrap_or(0);
+    let by = groups(&authors, room.saturating_sub(widest));
+    scopes
+        .iter()
+        .flat_map(|scope| by.iter().map(move |by| (scope, by)))
+        .map(|(scope, by)| format!("{qualifiers} {} {}", scope.join(" "), by.join(" ")))
+        .collect()
 }
 
 /// The GitHub reads the poller needs; a trait so tests can fake GitHub.
@@ -182,6 +219,9 @@ pub struct Reconciled {
     /// teammate's review cleared it, or a refresh is to say what became of
     /// it. See [`Store::unsettled_requests`].
     pub unsettled: Vec<PrKey>,
+    /// The rest: open, ready PRs by authors `auto_review_authors` lets
+    /// through, requested or not.
+    pub listed: Vec<PrKey>,
 }
 
 /// How soon a queued PR is refreshed: earlier variants first.
@@ -451,6 +491,35 @@ impl Naming {
     }
 }
 
+/// Whether discovery leaves `author` out whatever the lists say: `me`,
+/// `github.ignore_authors`, and what `review_requests.authors` excludes.
+fn leaves_out(config: &Config, me: &str, author: &str) -> bool {
+    is_login(author, me)
+        || config
+            .github
+            .ignore_authors
+            .iter()
+            .any(|ignored| is_login(author, ignored))
+        || !matches!(
+            config.review_requests.authors.last_match(author),
+            Some((true, _))
+        )
+}
+
+/// [`Poller::listed_author`] for `config` and `me`.
+fn listed_author(
+    config: &Config,
+    me: &str,
+    manual: &ManualReviews,
+    profile: &str,
+    author: &str,
+) -> Option<bool> {
+    if leaves_out(config, me, author) {
+        return Some(false);
+    }
+    manual.listed_author(profile, author)
+}
+
 pub struct Poller<G> {
     github: G,
     store: Store,
@@ -466,10 +535,10 @@ pub struct Poller<G> {
     /// that later ones don't: see [`Store::unsettled_requests`].
     new_config: bool,
     /// The members of the teams `auto_review_authors` names, refreshed on
-    /// each reconcile while manual reviews hold anything.
+    /// each reconcile while any list names a team.
     members: Arc<TeamMembers>,
     /// The members of the teams `preferred_authors` names, refreshed on
-    /// each reconcile, whatever manual reviews hold, and kept in the store
+    /// each reconcile, and kept in the store
     /// for the next start. Apart from `members`, which never are, so they
     /// can't let anybody through.
     preferred_members: Arc<TeamMembers>,
@@ -577,12 +646,10 @@ impl<G: GithubApi> Poller<G> {
     }
 
     /// Fetches the members of the teams `auto_review_authors` names, while
-    /// manual reviews hold anything.
+    /// any list names one: they say whose PRs are let through and found.
     async fn refresh_members(&mut self) -> Result<(), ApiError> {
         let manual = self.config.manual_reviews();
-        // Dropped rather than kept, so turning holding back on can't let
-        // through someone who left a team meanwhile.
-        if !manual.holds_any() {
+        if !manual.names_teams() {
             if !self.members.is_empty() {
                 self.members = Arc::default();
             }
@@ -695,6 +762,7 @@ impl<G: GithubApi> Poller<G> {
             Err(err) => return Err(err),
         }
         self.refresh_members().await?;
+        self.unlist_authors()?;
         let window = self.window()?;
         let since = window_start(self.clock.now(), window);
         if let (Some(days), Some(day)) = (window, since.as_deref().and_then(|s| s.get(..10))) {
@@ -703,9 +771,10 @@ impl<G: GithubApi> Poller<G> {
         Ok(())
     }
 
-    /// Open PRs that request your review or involve you, and those whose
-    /// request went without either search finding them, in watched repos,
-    /// marking tracked PRs missing from the result as no longer open.
+    /// Open PRs that request your review, involve you or are ready and by an
+    /// author `auto_review_authors` lets through, and those whose request
+    /// went without a search finding them, in watched repos, marking tracked
+    /// PRs missing from the result as no longer open.
     pub async fn sync(&mut self) -> Result<Reconciled, ApiError> {
         let since = self.window_start()?;
         let requested = self
@@ -716,6 +785,7 @@ impl<G: GithubApi> Poller<G> {
             .github
             .search_prs(&recent(INVOLVES, since.as_deref()))
             .await?;
+        let listed = self.search_listed(since.as_deref()).await?;
         let watched = |keys: Vec<PrKey>| -> BTreeSet<PrKey> {
             keys.into_iter()
                 .filter(|k| self.config.watches(&k.repo))
@@ -723,7 +793,8 @@ impl<G: GithubApi> Poller<G> {
         };
         let requested = watched(requested);
         let involved: BTreeSet<PrKey> = &watched(involved) - &requested;
-        let mut found = &requested | &involved;
+        let listed: BTreeSet<PrKey> = &(&watched(listed) - &requested) - &involved;
+        let mut found = &(&requested | &involved) | &listed;
         // Some are asked about only once for each config.
         let on_record =
             self.store
@@ -736,7 +807,80 @@ impl<G: GithubApi> Poller<G> {
             requested: requested.into_iter().collect(),
             involved: involved.into_iter().collect(),
             unsettled: unsettled.into_iter().collect(),
+            listed: listed.into_iter().collect(),
         })
+    }
+
+    /// `auto_review_authors` as the poller last knew its teams.
+    fn manual_reviews(&self) -> ManualReviews {
+        self.config
+            .manual_reviews()
+            .with_members(Arc::clone(&self.members))
+    }
+
+    /// Whether `auto_review_authors` makes the PR of `author` matched to
+    /// `profile` one to review unasked, per [`ManualReviews::listed_author`];
+    /// `None` while a team's members are unknown.
+    fn listed_author(&self, manual: &ManualReviews, profile: &str, author: &str) -> Option<bool> {
+        listed_author(&self.config, &self.me, manual, profile, author)
+    }
+
+    /// Open, ready PRs by authors `auto_review_authors` lets through, in the
+    /// repos a profile watches: the runner's authors over the whole watched
+    /// scope, each profile's own over that profile's alone. No authors, or
+    /// no scope to keep a search to, sends nothing.
+    async fn search_listed(&self, since: Option<&str>) -> Result<Vec<PrKey>, ApiError> {
+        let manual = self.manual_reviews();
+        let wanted = |authors: BTreeSet<String>| -> Vec<String> {
+            authors
+                .into_iter()
+                .filter(|author| !leaves_out(&self.config, &self.me, author))
+                .collect()
+        };
+        let mut plans = vec![(self.config.search_scope(), wanted(manual.runner_authors()))];
+        for profile in &self.config.profiles {
+            plans.push((
+                self.config.profile_search_scope(&profile.name),
+                wanted(manual.profile_authors(&profile.name)),
+            ));
+        }
+        let prefix = recent("draft:false", since);
+        let mut found = Vec::new();
+        for (scope, authors) in plans {
+            if scope.is_empty() || authors.is_empty() {
+                continue;
+            }
+            for q in chunked_authors(&prefix, &scope, &authors) {
+                found.extend(self.github.search_prs(&q).await?);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Unmarks the tracked PRs whose author `auto_review_authors` no longer
+    /// lets through, and supersedes their queued automatic reviews that
+    /// nothing else asks for, as a hold is judged live. A team whose members
+    /// aren't known leaves its PRs as they are.
+    fn unlist_authors(&mut self) -> color_eyre::eyre::Result<()> {
+        let manual = self.manual_reviews();
+        let (config, me) = (Arc::clone(&self.config), self.me.clone());
+        let unlisted = self.store.unlist_authors(&me, |profile, author| {
+            listed_author(&config, &me, &manual, profile, author)
+        })?;
+        let mut dropped = 0;
+        for (key, author, superseded) in &unlisted {
+            if *superseded > 0 {
+                dropped += superseded;
+                tracing::info!(
+                    url = %key.url(),
+                    "queued review superseded: {author} is no longer in auto_review_authors"
+                );
+            }
+        }
+        if dropped > 0 {
+            tracing::info!("dropped {dropped} queued reviews: authors left auto_review_authors");
+        }
+        Ok(())
     }
 
     /// A sync, the extras and the preferred teams, as the poller's first
@@ -910,14 +1054,20 @@ impl<G: GithubApi> Poller<G> {
         Ok(())
     }
 
-    /// The profile that covers `peeked`, with an open PR's team requests
-    /// filled in. A merged or closed PR has no files, so only its repo
-    /// matters to it. `None` if no profile covers it, or it's gone.
+    /// The profile that covers `peeked`, with an open PR's team requests, and
+    /// whether its author is listed, filled in. A merged or closed PR has no
+    /// files, so only its repo matters to it. `None` if no profile covers it,
+    /// or it's gone.
     pub(crate) fn profile_of(&self, peeked: &mut Peeked) -> Result<Option<String>, ApiError> {
         Ok(match peeked {
             Peeked::Open(snapshot) => {
                 self.fill_requests(snapshot)?;
-                profile_for(&self.config, snapshot, false)
+                let profile = profile_for(&self.config, snapshot, false);
+                if let Some(profile) = &profile {
+                    let known = self.store.known(&snapshot.key)?;
+                    self.fill_listed_author(profile, known.as_ref(), snapshot);
+                }
+                profile
             }
             Peeked::Closed { snapshot, .. } => profile_for(&self.config, snapshot, true),
             Peeked::Gone => None,
@@ -987,6 +1137,19 @@ impl<G: GithubApi> Poller<G> {
             }
         }
         teams
+    }
+
+    /// Sets whether `snapshot`'s author is one `auto_review_authors` lets
+    /// through for `profile`, keeping what `known` has while that's
+    /// unknown.
+    fn fill_listed_author(
+        &self,
+        profile: &str,
+        known: Option<&sanic_core::trigger::Known>,
+        snapshot: &mut PrSnapshot,
+    ) {
+        let listed = self.listed_author(&self.manual_reviews(), profile, &snapshot.author);
+        snapshot.listed_author = listed.unwrap_or_else(|| known.is_some_and(|k| k.listed_author));
     }
 
     /// Fetches `key`'s summary, detects triggers against the stored
@@ -1245,6 +1408,7 @@ impl<G: GithubApi> Poller<G> {
         };
         let profile = matched.profile.name.clone();
         let known = self.store.known(key)?;
+        self.fill_listed_author(&profile, known.as_ref(), &mut snapshot);
         let triggers = detect(&self.me, known.as_ref(), &snapshot);
         self.store
             .record_summary(&snapshot, &self.me, &profile, &triggers)?;
@@ -1272,6 +1436,7 @@ impl<G: GithubApi> Poller<G> {
         };
         let profile = matched.profile.name.clone();
         let known = self.store.known(key)?;
+        self.fill_listed_author(&profile, known.as_ref(), &mut snapshot);
         let triggers = detect(&self.me, known.as_ref(), &snapshot);
         let now = rfc3339(self.clock.now());
         match self
@@ -1307,6 +1472,7 @@ pub(crate) mod tests {
         pr::{CONVERSATION_THREAD, Comment, Placement, RequestEvent, Review, ReviewState, Thread},
         repo::RepoName,
         reviewers::ClearedBy,
+        run::{ReviewRequest, ReviewTrigger},
     };
     use sanic_github::{Budget, Notification, Quota, summary_reactions};
 
@@ -1822,6 +1988,7 @@ pub(crate) mod tests {
             in_progress: None,
             last_push: None,
             threads_complete: false,
+            listed_author: false,
         }
     }
 
@@ -1853,7 +2020,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn reconcile_fetches_auto_review_teams_while_anything_holds() {
+    async fn reconcile_fetches_auto_review_teams_while_any_list_names_one() {
         let (backend, gone) = (TeamRef::new("org", "backend"), TeamRef::new("org", "gone"));
         let github = FakeGithub::default();
         github
@@ -1862,11 +2029,6 @@ pub(crate) mod tests {
             .insert(backend.clone(), vec!["alice".into()]);
         let mut poller = poller(github);
         let auto = "[runner]\nauto_review_authors = [\"org/backend\", \"org/gone\"]\n";
-        poller.set_config(config_with(&format!("{auto}manual_reviews = false")));
-        poller.reconcile().await.unwrap();
-        // Nothing holds, so nobody is looked up.
-        assert!(poller.members().is_empty());
-
         poller.set_config(config_with(auto));
         poller.reconcile().await.unwrap();
         let members = poller.members();
@@ -1877,9 +2039,13 @@ pub(crate) mod tests {
         // A team GitHub hides lets nobody through, which is known.
         assert_eq!(members.get(&gone), Some(&HashSet::new()));
 
-        // Holding nothing drops what was known, so turning it back on
-        // starts from a fresh lookup.
+        // Nothing holding doesn't matter: discovery needs the members.
         poller.set_config(config_with(&format!("{auto}manual_reviews = false")));
+        poller.reconcile().await.unwrap();
+        assert!(poller.members().contains_key(&backend));
+
+        // No list naming a team drops what was known.
+        poller.set_config(config_with("[runner]\nauto_review_authors = [\"alice\"]\n"));
         poller.reconcile().await.unwrap();
         assert!(poller.members().is_empty());
         poller.set_config(config_with(auto));
@@ -1911,10 +2077,10 @@ pub(crate) mod tests {
         // which alone decides whether anybody is let through.
         for (on, auto, lets) in [
             (false, "", false),
-            (false, "\"org/backend\"", false),
+            (false, "\"org/backend\"", true),
             (true, "", false),
             (true, "\"org/backend\"", true),
-            (false, "\"org/backend\"", false),
+            (false, "", false),
         ] {
             poller.set_config(config(on, auto));
             poller.reconcile().await.unwrap();
@@ -1989,8 +2155,316 @@ pub(crate) mod tests {
                 requested: vec![key("org/repo", 1)],
                 involved: vec![key("org/other", 2)],
                 unsettled: vec![],
+                listed: vec![],
             }
         );
+    }
+
+    const LISTED_PREFIX: &str = "draft:false updated:>=2026-09-09";
+
+    fn listed_search(rest: &str) -> String {
+        format!("{LISTED_PREFIX} {rest}")
+    }
+
+    /// The listed-author searches `github` was sent, in order.
+    fn listed_searches(poller: &Poller<FakeGithub>) -> Vec<String> {
+        let searched = poller.github().searched.borrow();
+        let listed = searched.iter().filter(|q| q.starts_with("draft:false"));
+        listed.cloned().collect()
+    }
+
+    #[tokio::test]
+    async fn listed_author_searches_are_batched_and_scoped() {
+        let mut poller = poller(FakeGithub::default());
+        poller.set_config(
+            Config::parse(
+                r#"
+                [github]
+                ignore_authors = ["Robot"]
+                [review_requests]
+                authors = ["*", "!excluded"]
+                [runner]
+                auto_review_authors = ["Bob", "alice", "ME", "robot", "excluded", "alice"]
+                [profile.ring]
+                repos = [{ github = "org/repo", paths = ["ring/**"] }]
+                auto_review_authors = ["Carol", "bob"]
+                [profile.default]
+                repos = [{ github = "org" }]
+                "#,
+                Path::new("/"),
+                &NoCheckouts,
+            )
+            .unwrap(),
+        );
+        poller.sync().await.unwrap();
+        // You, `ignore_authors` and what `authors` excludes are left out; a
+        // profile's own list only adds its own authors, over its own scope.
+        assert_eq!(
+            listed_searches(&poller),
+            [
+                listed_search("user:org author:alice author:bob"),
+                listed_search("repo:org/repo author:carol"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn listed_author_searches_send_nothing_without_authors() {
+        let mut poller = poller(FakeGithub::default());
+        poller.sync().await.unwrap();
+        // The two searches that find your own PRs and requests, only.
+        assert!(listed_searches(&poller).is_empty());
+        assert_eq!(poller.github().searched.borrow().len(), 2);
+
+        // A team whose members aren't known adds nobody.
+        poller.set_config(config_with("[runner]\nauto_review_authors = [\"org/t\"]\n"));
+        poller.sync().await.unwrap();
+        assert!(listed_searches(&poller).is_empty());
+    }
+
+    #[test]
+    fn listed_author_chunks_cover_each_scope_and_author_pair_once() {
+        let scope: Vec<String> = (0..9)
+            .map(|i| format!("repo:some-org/repo-{i:02}"))
+            .collect();
+        let authors: Vec<String> = (0..40).map(|i| format!("someone-else-{i:02}")).collect();
+        let prefix = recent("draft:false", Some("2026-09-09T00:00:00Z"));
+        let queries = chunked_authors(&prefix, &scope, &authors);
+        assert!(queries.len() > 1);
+        for q in &queries {
+            assert!(fits(q), "{} bytes: {q}", q.len());
+        }
+        for repo in &scope {
+            for author in &authors {
+                let (repo, author) = (repo.as_str(), format!("author:{author}"));
+                let covering = queries.iter().filter(|q| {
+                    let terms: Vec<&str> = q.split(' ').collect();
+                    terms.contains(&repo) && terms.contains(&author.as_str())
+                });
+                assert_eq!(covering.count(), 1, "{repo} {author}");
+            }
+        }
+        // A term too long to share goes alone.
+        let long = vec!["x".repeat(300)];
+        let alone = chunked_authors(&prefix, &long, &["a".into()]);
+        assert_eq!(alone, [format!("{prefix} {} author:a", long[0])]);
+    }
+
+    #[tokio::test]
+    async fn listed_author_results_join_the_sync_and_keep_open() {
+        let (a, b, c, d) = (
+            key("org/a", 1),
+            key("org/b", 2),
+            key("org/c", 3),
+            key("org/d", 4),
+        );
+        let mut github = FakeGithub::default();
+        github
+            .searches
+            .insert(searched(REVIEW_REQUESTED), vec![a.clone()]);
+        github.searches.insert(searched(INVOLVES), vec![b.clone()]);
+        github.searches.insert(
+            listed_search("user:org author:alice"),
+            vec![
+                a.clone(),
+                b.clone(),
+                c.clone(),
+                d.clone(),
+                key("elsewhere/x", 9),
+            ],
+        );
+        for pr in [&c, &d] {
+            github
+                .prs
+                .borrow_mut()
+                .insert(pr.clone(), snapshot(pr, "alice", &[]));
+        }
+        let mut poller = poller(github);
+        poller.set_config(config_with("[runner]\nauto_review_authors = [\"alice\"]\n"));
+        let found = poller.reconcile().await.unwrap();
+        assert_eq!(found.requested, [a]);
+        assert_eq!(found.involved, [b]);
+        // Each PR once, whatever finds it, and only in watched repos.
+        assert_eq!(found.listed, [c.clone(), d.clone()]);
+
+        for pr in [&c, &d] {
+            let refreshed = poller.refresh(pr).await.unwrap().unwrap();
+            assert!(refreshed.snapshot.listed_author);
+            assert!(matches!(
+                refreshed.triggers.as_slice(),
+                [Trigger::AuthorListed { .. }]
+            ));
+        }
+        let owed = |poller: &Poller<FakeGithub>| -> Vec<u32> {
+            let owed = poller.store().owed_reviews("me", None).unwrap();
+            owed.into_iter().map(|pr| pr.key.number).collect()
+        };
+        assert_eq!(owed(&poller), [3, 4]);
+
+        // A sync that no longer finds one closes it, as for the others.
+        poller
+            .github
+            .searches
+            .insert(listed_search("user:org author:alice"), vec![c.clone()]);
+        poller.sync().await.unwrap();
+        assert_eq!(owed(&poller), [3]);
+    }
+
+    #[tokio::test]
+    async fn listed_author_team_members_are_fetched_without_holds() {
+        let team = TeamRef::new("org", "backend");
+        let github = FakeGithub::default();
+        github
+            .members
+            .borrow_mut()
+            .insert(team.clone(), vec!["alice".into()]);
+        let mut poller = poller(github);
+        poller.set_config(config_with(
+            "[runner]\nmanual_reviews = false\nauto_review_authors = [\"org/backend\"]\n",
+        ));
+        poller.extras().await.unwrap();
+        assert_eq!(
+            poller.members().get(&team),
+            Some(&HashSet::from(["alice".to_owned()]))
+        );
+        // The members it knows are searched for.
+        poller.github().searched.borrow_mut().clear();
+        poller.sync().await.unwrap();
+        assert_eq!(
+            listed_searches(&poller),
+            [listed_search("user:org author:alice")]
+        );
+
+        poller.set_config(config_with("[runner]\nmanual_reviews = false\n"));
+        poller.extras().await.unwrap();
+        assert!(poller.members().is_empty());
+    }
+
+    fn stored_flag(poller: &Poller<FakeGithub>, pr: &PrKey) -> bool {
+        poller.store().known(pr).unwrap().unwrap().listed_author
+    }
+
+    #[tokio::test]
+    async fn listed_author_unknown_team_keeps_the_stored_flag() {
+        let team = TeamRef::new("org", "backend");
+        let pr = key("org/a", 1);
+        let github = FakeGithub::default();
+        github
+            .prs
+            .borrow_mut()
+            .insert(pr.clone(), snapshot(&pr, "dan", &[]));
+        let mut poller = poller(github);
+        poller.set_config(config_with("[runner]\nauto_review_authors = [\"dan\"]\n"));
+        let first = poller.refresh(&pr).await.unwrap().unwrap();
+        assert!(matches!(
+            first.triggers.as_slice(),
+            [Trigger::AuthorListed { .. }]
+        ));
+        assert!(stored_flag(&poller, &pr));
+
+        // Now only a team lists him, and its members aren't known: it's
+        // neither a yes nor a no, so nothing changes or triggers.
+        poller.set_config(config_with(
+            "[runner]\nauto_review_authors = [\"org/backend\"]\n",
+        ));
+        let refreshed = poller.refresh(&pr).await.unwrap().unwrap();
+        assert!(refreshed.snapshot.listed_author);
+        assert!(refreshed.triggers.is_empty());
+        assert!(stored_flag(&poller, &pr));
+
+        // The members arrive and he isn't one: now it's known.
+        poller
+            .github()
+            .members
+            .borrow_mut()
+            .insert(team, vec!["alice".into()]);
+        poller.extras().await.unwrap();
+        assert!(!stored_flag(&poller, &pr));
+        let refreshed = poller.refresh(&pr).await.unwrap().unwrap();
+        assert!(!refreshed.snapshot.listed_author);
+        assert!(!stored_flag(&poller, &pr));
+    }
+
+    #[tokio::test]
+    async fn listed_author_unlisted_drops_queued_reviews() {
+        let team = TeamRef::new("org", "backend");
+        let (login, member, stranger) = (key("org/a", 1), key("org/a", 2), key("org/a", 3));
+        let github = FakeGithub::default();
+        for (pr, author) in [(&login, "alice"), (&member, "erin"), (&stranger, "zed")] {
+            github
+                .prs
+                .borrow_mut()
+                .insert(pr.clone(), snapshot(pr, author, &[]));
+        }
+        let mut poller = poller(github);
+        poller.set_config(config_with(
+            "[runner]\nauto_review_authors = [\"alice\", \"erin\"]\n",
+        ));
+        for pr in [&login, &member, &stranger] {
+            let refreshed = poller.refresh(pr).await.unwrap().unwrap();
+            let request = ReviewRequest {
+                key: pr.clone(),
+                author: refreshed.snapshot.author.clone(),
+                profile: refreshed.profile.clone(),
+                head_sha: "h1".into(),
+                base_sha: "b".into(),
+                trigger: ReviewTrigger::Requested,
+            };
+            if refreshed.snapshot.listed_author {
+                poller.store_mut().queue_review(&request).unwrap();
+            }
+        }
+        let queued = |poller: &Poller<FakeGithub>| -> Vec<u32> {
+            let runs = poller.store().queued_reviews().unwrap();
+            runs.into_iter().map(|run| run.request.key.number).collect()
+        };
+        assert_eq!(queued(&poller), [1, 2]);
+
+        // Only the backend team lists now, and GitHub can't say who's in it:
+        // no answer isn't a no, so both reviews stay.
+        poller.set_config(config_with(
+            "[runner]\nauto_review_authors = [\"org/backend\"]\n",
+        ));
+        poller.github().members_down.set(true);
+        poller.extras().await.unwrap();
+        assert_eq!(queued(&poller), [1, 2]);
+        assert!(stored_flag(&poller, &login));
+
+        // With the members: alice isn't listed any more, erin is.
+        poller.github().members_down.set(false);
+        poller
+            .github()
+            .members
+            .borrow_mut()
+            .insert(team.clone(), vec!["erin".into()]);
+        poller.extras().await.unwrap();
+        assert_eq!(queued(&poller), [2]);
+        assert!(!stored_flag(&poller, &login));
+        assert!(stored_flag(&poller, &member));
+
+        // Erin leaves the team.
+        poller
+            .github()
+            .members
+            .borrow_mut()
+            .insert(team.clone(), vec![]);
+        poller.extras().await.unwrap();
+        assert!(queued(&poller).is_empty());
+        assert!(!stored_flag(&poller, &member));
+
+        // A flip to listed waits for the PR's next refresh, which raises it.
+        poller
+            .github()
+            .members
+            .borrow_mut()
+            .insert(team, vec!["zed".into()]);
+        poller.extras().await.unwrap();
+        assert!(!stored_flag(&poller, &stranger));
+        let refreshed = poller.refresh(&stranger).await.unwrap().unwrap();
+        assert!(matches!(
+            refreshed.triggers.as_slice(),
+            [Trigger::AuthorListed { .. }]
+        ));
     }
 
     #[test]
