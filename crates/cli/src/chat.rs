@@ -9,13 +9,17 @@
 //! stderr, since checking out a large repo can take a while; stdout carries
 //! only what `--print-command` and `--cleanup` print.
 
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 use color_eyre::{
     Section,
-    eyre::{Result, WrapErr, bail, eyre},
+    eyre::{Report, Result, WrapErr, bail, eyre},
 };
 use sanic_core::{
+    clock::SystemClock,
     config::{Config, default_config_path, default_data_dir},
     hold::{CLAUDE_HOLD_WHY, ClaudeHold},
     pr::PrKey,
@@ -23,10 +27,12 @@ use sanic_core::{
 use sanic_runner::{
     chat::ChatCommand,
     mirror::{Step, Worktree},
-    review::{AgentProfile, ReviewRunner, RunSettings},
+    review::{AgentProfile, ReferenceDir, ReviewRunner, RunSettings},
     vcs::VcsResolver,
 };
 use sanic_store::{SessionRun, Store};
+
+use crate::references::References;
 
 #[derive(Debug, clap::Args)]
 pub struct ChatArgs {
@@ -118,6 +124,8 @@ pub async fn run(args: ChatArgs) -> Result<()> {
 pub struct Chat {
     session: SessionRun,
     worktree: Worktree,
+    /// Held, so they stay while the chat does.
+    _references: Vec<ReferenceDir>,
     pub command: ChatCommand,
 }
 
@@ -136,16 +144,7 @@ impl Chat {
         let runner = ReviewRunner::new(&paths.data_dir);
         let dir = runner.worktree_path(run);
         if dir.exists() {
-            return Err(eyre!(
-                "{} exists: another chat of run {} may be open, or a review or regeneration \
-                 that resumed its session may be running there",
-                dir.display(),
-                run.id
-            ))
-            .suggestion(format!(
-                "if neither is, `sanic-review chat --cleanup {}` removes it",
-                run.id
-            ));
+            return Err(in_use(&dir, run.id));
         }
         let profile = config
             .profiles
@@ -157,11 +156,23 @@ impl Chat {
                     run.request.profile
                 )
             })?;
-        let settings = RunSettings::new(
+        let mut settings = RunSettings::new(
             AgentProfile::from(profile),
             &config.runner,
             &config.github.git_url,
         );
+        if let Some(warning) = lost_warning(paths, run.id, &settings.profile)? {
+            eprintln!("{warning}");
+        }
+        // Edits reach every directory a chat has, so it gets none then.
+        if !allow_edits {
+            // The chat goes on in the run's own session, so what it reads can
+            // end up in a later run that resumes that.
+            let read_paths = settings.profile.settle_read_paths();
+            Store::open(&paths.data_dir.join("state.db"))?
+                .add_given_read_paths(run.id, &read_paths)?;
+            settings.references = references(paths, run.id, &settings).await?;
+        }
         let req = &run.request;
         let worktree = runner
             .chat_worktree(run, &settings.git_url, |step| match step {
@@ -177,11 +188,14 @@ impl Chat {
                 ),
             })
             .await
-            .wrap_err_with(|| format!("checking out run {}'s worktree", run.id))?;
+            .wrap_err_with(|| format!("checking out run {}'s worktree", run.id))?
+            // Someone else's by now: getting this far can take a while.
+            .ok_or_else(|| in_use(&dir, run.id))?;
         let command = runner.chat_command(run, &session.session_id, &settings, allow_edits);
         Ok(Self {
             session,
             worktree,
+            _references: settings.references,
             command,
         })
     }
@@ -212,6 +226,18 @@ impl Chat {
     }
 }
 
+/// Why a chat with run `id` can't have its worktree, `dir`.
+fn in_use(dir: &Path, id: i64) -> Report {
+    eyre!(
+        "{} exists: another chat of run {id} may be open, or a review or regeneration that \
+         resumed its session may be running there",
+        dir.display()
+    )
+    .suggestion(format!(
+        "if neither is, `sanic-review chat --cleanup {id}` removes it"
+    ))
+}
+
 fn find(paths: &Paths, target: &Target) -> Result<SessionRun> {
     let store = Store::open(&paths.data_dir.join("state.db"))?;
     match target {
@@ -222,6 +248,41 @@ fn find(paths: &Paths, target: &Target) -> Result<SessionRun> {
             .session_run(*id)?
             .ok_or_else(|| eyre!("run {id} has no session to chat with")),
     }
+}
+
+/// The reference repositories run `id` had, at the commits it had them, less
+/// those its profile no longer reaches.
+/// One not on disk any more is checked out again, waiting only so long.
+async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Vec<ReferenceDir>> {
+    let store = Store::open(&paths.data_dir.join("state.db"))?;
+    let mut recorded = store.run_references(id)?;
+    recorded.retain(|r| r.at.is_some() && settings.profile.reach.covers(&r.repo));
+    for reference in &recorded {
+        eprintln!("getting {} as the review had it", reference.repo);
+    }
+    let store = Arc::new(Mutex::new(store));
+    let references = Arc::new(References::new(
+        &paths.data_dir,
+        store,
+        Arc::new(SystemClock),
+    ));
+    let dirs = references.again(&settings.git_url, recorded).await;
+    for ReferenceDir { reference, dir } in &dirs {
+        if dir.is_none() {
+            let why = reference.error.as_deref().unwrap_or("it couldn't be had");
+            eprintln!("going on without {}: {why}", reference.repo);
+        }
+    }
+    Ok(dirs)
+}
+
+/// What to say before a chat with run `id`, whose session may quote what
+/// `profile` no longer has. It isn't refused: only you read it.
+fn lost_warning(paths: &Paths, id: i64, profile: &AgentProfile) -> Result<Option<String>> {
+    let given = Store::open(&paths.data_dir.join("state.db"))?.session_given(id)?;
+    Ok(profile
+        .lost(given.as_ref())
+        .map(|lost| format!("warning: mind what you copy out of run {id}'s session: {lost}")))
 }
 
 /// What to say before a chat of `key`, if it has a `.claude` hold.

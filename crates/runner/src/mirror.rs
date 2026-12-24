@@ -386,8 +386,43 @@ impl Mirrors {
         mut progress: impl FnMut(Step),
     ) -> Result<Worktree> {
         let _taken = self.take(&key.repo, &mut progress).await?;
+        self.check_out(git_url, key, head_sha, base_sha, dest, &mut progress)
+            .await
+    }
+
+    /// [`Mirrors::checkout`], but `None` if anything is at `dest` once its
+    /// turn comes, since it's another's: a chat and a review that go on in
+    /// one session share a path, and whichever gets here first has it.
+    pub async fn checkout_free(
+        &self,
+        git_url: &str,
+        key: &PrKey,
+        head_sha: &str,
+        base_sha: &str,
+        dest: &Path,
+        mut progress: impl FnMut(Step),
+    ) -> Result<Option<Worktree>> {
+        let _taken = self.take(&key.repo, &mut progress).await?;
+        if dest.exists() {
+            return Ok(None);
+        }
+        self.check_out(git_url, key, head_sha, base_sha, dest, &mut progress)
+            .await
+            .map(Some)
+    }
+
+    /// Checks out for [`Mirrors::checkout`], which has taken the mirror.
+    async fn check_out(
+        &self,
+        git_url: &str,
+        key: &PrKey,
+        head_sha: &str,
+        base_sha: &str,
+        dest: &Path,
+        progress: &mut impl FnMut(Step),
+    ) -> Result<Worktree> {
         let mirror = self
-            .fetch(git_url, key, head_sha, base_sha, &mut progress)
+            .fetch(git_url, key, head_sha, base_sha, progress)
             .await?;
         let merge_base = git(&mirror, &["merge-base", base_sha, head_sha])
             .await?

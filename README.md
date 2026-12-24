@@ -61,11 +61,12 @@ As implemented, not as hoped:
   you start it. Drop `Skill` and `Agent` from `runner.tools` unless you
   trust every skill the agent can find; see Tools in
   [docs/DESIGN.md](docs/DESIGN.md#runner).
-- **The agent can read what you let it read.** It's given the local
-  checkouts in the PR's profile and the directories in `read_paths`,
-  untracked files (`.env`, say) and all. It isn't given other profiles'
-  checkouts, unless `read_paths` covers one or one sits inside a directory
-  it's given, but a skill's shell commands can still read them (see above). A poisoned PR could get it to quote a
+- **The agent can read what you let it read.** It's given the
+  latest default branch of each repository the PR's profile names in
+  `repos`, as committed, and the directories in `read_paths` as they are on
+  disk, untracked files (`.env`, say) and all. Your own checkouts aren't
+  given unless `read_paths` covers them, but a skill's shell commands can
+  still read them (see above). A poisoned PR could get it to quote a
   file into a draft. Read drafts before posting them.
 - **The dashboard is localhost-only.** It binds `127.0.0.1`, checks the
   `Host` header, and requires a token generated at startup on every

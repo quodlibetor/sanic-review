@@ -17,17 +17,20 @@ use std::{
 
 use color_eyre::eyre::{Result, eyre};
 use sanic_core::{
+    clock::SystemClock,
     config::{Config, RunnerSettings},
     hold::findings,
     manual::{ManualReviews, TeamMembers},
     pr::{ClosedAs, PrKey},
     run::{
-        DraftRevision, PrContext, ProcedureCheck, QueuedRun, Resume, ReviewResult, ReviewTrigger,
-        Revision,
+        DraftRevision, Lost, PrContext, ProcedureCheck, QueuedRun, Resume, ReviewResult,
+        ReviewTrigger, Revision,
     },
     skip::SkipRules,
 };
-use sanic_runner::review::{AgentProfile, ReviewRunner, Reviewed, RunSettings};
+use sanic_runner::review::{
+    AgentProfile, Moved, ReferenceDir, ReviewRunner, Reviewed, RunSettings,
+};
 use sanic_store::{Refusal, Store};
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
@@ -36,10 +39,12 @@ use tokio::{
 use tracing::{Instrument, Span, debug, error, info, info_span, warn};
 
 use crate::gate::{Gate, Replace};
+use crate::references::References;
 use sanic_web::RunWait;
 
 pub struct Worker {
     runner: ReviewRunner,
+    references: Arc<References>,
     data_dir: PathBuf,
     /// The GitHub login reviews are drafted for.
     me: String,
@@ -253,6 +258,11 @@ impl Worker {
     pub fn new(data_dir: &Path, store: Arc<Mutex<Store>>, config: &Config, me: &str) -> Self {
         Self {
             runner: ReviewRunner::new(data_dir),
+            references: Arc::new(References::new(
+                data_dir,
+                Arc::clone(&store),
+                Arc::new(SystemClock),
+            )),
             data_dir: data_dir.to_owned(),
             me: me.to_owned(),
             store,
@@ -385,6 +395,40 @@ impl Worker {
             &settings.runner,
             &settings.git_url,
         ))
+    }
+
+    /// Has the reference repositories of every profile fetched, in the
+    /// background, and drops what no profile names any more. For `serve`'s
+    /// start and each reload.
+    pub fn prepare_references(&self) {
+        let (git_url, repos) = {
+            let settings = self.settings.read().unwrap_or_else(PoisonError::into_inner);
+            let mut repos: Vec<_> = settings
+                .profiles
+                .values()
+                .flat_map(|profile| profile.reference_repos.iter().cloned())
+                .collect();
+            repos.sort();
+            repos.dedup();
+            (settings.git_url.clone(), repos)
+        };
+        let references = Arc::clone(&self.references);
+        tokio::spawn(async move { references.prepare(&git_url, &repos).await });
+    }
+
+    /// What run `source`'s session may quote that its profile's reviews may
+    /// no longer read, so it mustn't be resumed for drafts; `None` for a run
+    /// without a session, or whose profile is gone, which are refused as
+    /// themselves.
+    pub fn lost(&self, source: i64) -> Result<Option<Lost>> {
+        let store = self.store();
+        let Some(session) = store.session_run(source)? else {
+            return Ok(None);
+        };
+        let Ok(settings) = self.run_settings(&session.run.request.profile) else {
+            return Ok(None);
+        };
+        Ok(settings.profile.lost(store.session_given(source)?.as_ref()))
     }
 
     /// The GitHub login everything is judged relative to.
@@ -797,8 +841,12 @@ impl Worker {
             return Ok(None);
         };
         let req = &run.request;
-        let settings = self.run_settings(&req.profile)?;
+        let mut settings = self.run_settings(&req.profile)?;
         if let Some(revision) = &run.revision {
+            // Checked as it was queued too, but the config may have changed.
+            if let Some(lost) = self.lost(revision.revises)? {
+                return Err(eyre!("{}", Refusal::Lost(lost)));
+            }
             if let Some(draft) = revision.draft {
                 info!(
                     head = %req.head_sha,
@@ -819,8 +867,23 @@ impl Worker {
             let shown = ctx.in_progress.as_ref().map_or(0, |r| r.comments.len());
             self.store().record_in_progress_shown(run.id, shown)?;
         }
-        if let Some((resumed, _claim)) = self.resumable(run)? {
+        settings.references = tokio::select! {
+            references = self.references_for(run, &settings) => references?,
+            () = stop.stopped() => return Ok(None),
+        };
+        let given: Vec<_> = settings
+            .references
+            .iter()
+            .map(|r| r.reference.clone())
+            .collect();
+        let read_paths = settings.profile.settle_read_paths();
+        self.store().record_given(run.id, &given, &read_paths)?;
+        if let Some((resumed, _claim)) = self.resumable(run, &settings)? {
             let from = resumed.resume.as_ref().map(|r| r.run);
+            if let Some(from) = from {
+                let was = self.store().run_references(from)?;
+                settings.moved = Moved::between(&was, &settings.references);
+            }
             info!(
                 resumed_from = from,
                 "resuming the session of the last review"
@@ -853,6 +916,23 @@ impl Worker {
         self.runner
             .review(run, &ctx, &settings, stop.stopped())
             .await
+    }
+
+    /// The reference repositories `run` gets: for a regeneration, those of
+    /// the run it revises, at the commits its session read them at, and
+    /// otherwise its profile's, as they are now.
+    async fn references_for(
+        &self,
+        run: &QueuedRun,
+        settings: &RunSettings,
+    ) -> Result<Vec<ReferenceDir>> {
+        let git_url = &settings.git_url;
+        if let Some(revision) = &run.revision {
+            let recorded = self.store().run_references(revision.revises)?;
+            return Ok(self.references.again(git_url, recorded).await);
+        }
+        let repos = &settings.profile.reference_repos;
+        Ok(self.references.latest(git_url, repos).await)
     }
 
     /// `run` under its PR's profile as last recorded, which may not be the
@@ -1039,9 +1119,13 @@ impl Worker {
     /// For a push review, `run` resuming the session of the PR's current
     /// run, and its claim on that session's worktree path:
     /// `None` if there's no such session, it reviewed under another
-    /// profile, or its path is in use, by another run, one queued to start
-    /// there, or a chat.
-    fn resumable(&self, run: &QueuedRun) -> Result<Option<(QueuedRun, Claim<'_>)>> {
+    /// profile, it was given what `settings`' profile no longer has, or its
+    /// path is in use, by another run, one queued to start there, or a chat.
+    fn resumable(
+        &self,
+        run: &QueuedRun,
+        settings: &RunSettings,
+    ) -> Result<Option<(QueuedRun, Claim<'_>)>> {
         if run.revision.is_some() || !matches!(run.request.trigger, ReviewTrigger::Push { .. }) {
             return Ok(None);
         }
@@ -1060,6 +1144,14 @@ impl Worker {
                 url = %run.request.key.url(),
                 "not resumed, reviewing afresh: the last review was under profile `{was}`, and \
                  the PR is now under `{now}`"
+            );
+            return Ok(None);
+        }
+        let given = self.store().session_given(session.run.id)?;
+        if let Some(lost) = settings.profile.lost(given.as_ref()) {
+            info!(
+                url = %run.request.key.url(),
+                "not resumed, reviewing afresh: the last review's session can't be: {lost}"
             );
             return Ok(None);
         }
@@ -1292,8 +1384,10 @@ mod tests {
         config::{CheckoutResolver, Vcs},
         pr::{PrKey, PrSnapshot},
         repo::RepoName,
-        run::{ReviewRequest, ReviewTrigger},
+        run::{Reference, ReviewRequest, ReviewTrigger},
     };
+
+    use std::fmt::Write as _;
 
     use super::*;
 
@@ -1565,7 +1659,7 @@ mod tests {
         .unwrap();
         worker.configure(&with_refs);
         assert_eq!(
-            worker.run_settings("new").unwrap().profile.reference_dirs,
+            worker.run_settings("new").unwrap().profile.read_paths,
             [PathBuf::from("/refs")]
         );
     }
@@ -1771,6 +1865,24 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_regeneration_gets_drafts_of_its_own() {
+        regenerate_given(Some(&[]), "succeeded").await;
+    }
+
+    /// Whatever queued it, a config edited since included, so the check at
+    /// the start is what holds.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_regeneration_of_a_session_that_lost_a_directory_never_starts() {
+        regenerate_given(Some(&["/gone".into()]), "failed").await;
+        regenerate_given(None, "failed").await;
+    }
+
+    /// Regenerates a run given `given` to read, or with no record of it,
+    /// under a profile with no `read_paths`, and checks it ends as `status`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a full PR snapshot literal, then the scenario"
+    )]
+    async fn regenerate_given(given: Option<&[PathBuf]>, status: &str) {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, _) = pushed_twice(&dir.path().join("github"));
         let fake = dir.path().join("fake");
@@ -1840,6 +1952,9 @@ mod tests {
             resumed_from: None,
         };
         store.finish_review(source.id, &original).unwrap();
+        if let Some(given) = given {
+            store.record_given(source.id, &[], given).unwrap();
+        }
         let sanic_store::Regeneration::Queued(run) = store
             .queue_regeneration(source.id, "Be terser.", |_| false)
             .unwrap()
@@ -1862,7 +1977,11 @@ mod tests {
             .unwrap();
 
         let store = store.lock().unwrap();
-        assert_eq!(store.run(run.id).unwrap().unwrap().status, "succeeded");
+        assert_eq!(store.run(run.id).unwrap().unwrap().status, status);
+        if status == "failed" {
+            assert!(!fake.join("started").exists(), "the agent ran");
+            return;
+        }
         assert_eq!(store.drafts(run.id).unwrap()[0].body, "fine");
         // The source run and its drafts are as they were.
         let before = store.run(source.id).unwrap().unwrap();
@@ -1938,9 +2057,49 @@ mod tests {
         assert_eq!(chat.run.worktree_run(), pushed.run);
     }
 
+    /// Its session may quote a directory the profile no longer has, or one
+    /// nobody recorded.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_review_whose_session_lost_a_directory_reviews_afresh() {
+        for given in [Some(&["/gone".into()][..]), None] {
+            let pushed = review_a_push_after("p", "p", Some(&nothing_new()), "", given, &[]).await;
+            let store = pushed.store.lock().unwrap();
+            assert_eq!(store.run(pushed.run).unwrap().unwrap().status, "succeeded");
+            assert!(!pushed.fake.join("args").exists(), "{given:?}: resumed");
+            // The fresh session has only what this run was given.
+            let now = store.session_given(pushed.run).unwrap();
+            assert_eq!(now, Some(sanic_core::run::Given::default()));
+        }
+    }
+
+    /// The session it resumes read the repository elsewhere, so it's told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_review_is_told_which_references_moved() {
+        let was = "c".repeat(40);
+        let reference = Reference {
+            repo: RepoName::new("org", "repo"),
+            at: Some(sanic_core::run::BranchCommit {
+                branch: "main".into(),
+                commit: was.clone(),
+                looked_at: "2026-01-01T00:00:00Z".into(),
+            }),
+            error: None,
+        };
+        let pushed =
+            review_a_push_after("p", "p", Some(&nothing_new()), "", Some(&[]), &[reference]).await;
+        assert!(pushed.fake.join("args").exists(), "it wasn't resumed");
+        let store = pushed.store.lock().unwrap();
+        let now = store.run_references(pushed.run).unwrap();
+        let now = &now[0].at.as_ref().unwrap().commit;
+        let sent = briefs(&pushed.fake);
+        let line = format!("- org/repo: from {was} to {now}");
+        assert!(sent.contains(&line), "{sent}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_push_review_under_another_profile_reviews_afresh() {
-        let pushed = review_a_push_after("old", "p", Some(&nothing_new()), "").await;
+        let pushed =
+            review_a_push_after("old", "p", Some(&nothing_new()), "", Some(&[]), &[]).await;
         let store = pushed.store.lock().unwrap();
         assert_eq!(store.run(pushed.run).unwrap().unwrap().status, "succeeded");
         // Only a resumed session writes its arguments.
@@ -1981,7 +2140,15 @@ mod tests {
             "read_paths = [{new:?}]\n\
              [profile.old]\nread_paths = [{old:?}]\nrepos = [{{ github = \"elsewhere\" }}]\n"
         );
-        let pushed = review_a_push_after("old", "old", Some(&nothing_new()), &profiles).await;
+        let pushed = review_a_push_after(
+            "old",
+            "old",
+            Some(&nothing_new()),
+            &profiles,
+            Some(&[]),
+            &[],
+        )
+        .await;
         let store = pushed.store.lock().unwrap();
         let run = store.run(pushed.run).unwrap().unwrap();
         assert_eq!(run.status, "succeeded");
@@ -2009,14 +2176,16 @@ mod tests {
 
     /// [`review_a_push_after`] a review under the same profile.
     async fn review_a_push(resumed: Option<&serde_json::Value>, profile: &str) -> Pushed {
-        review_a_push_after("p", "p", resumed, profile).await
+        review_a_push_after("p", "p", resumed, profile, Some(&[]), &[]).await
     }
 
     /// Reviews the first head under profile `reviewed_under`, with session
     /// `sess-0`, then a push of the second, queued under `queued_under` and
     /// started by hand with the PR under `p`, answered `none` with no
     /// comments, by a fake `claude` that says the session is gone when
-    /// `resumed` is `None`. `profile` is more TOML for `[profile.p]`.
+    /// `resumed` is `None`. `profile` is more TOML for `[profile.p]`, and
+    /// `given` the `read_paths` recorded for the first review, if any were,
+    /// with `references`, repositories `[profile.p]` names too.
     #[allow(
         clippy::too_many_lines,
         reason = "a full PR snapshot literal, then the scenario"
@@ -2026,15 +2195,25 @@ mod tests {
         queued_under: &str,
         resumed: Option<&serde_json::Value>,
         profile: &str,
+        given: Option<&[PathBuf]>,
+        references: &[Reference],
     ) -> Pushed {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, second) = pushed_twice(&dir.path().join("github"));
+        // The PR's repository has a default branch to snapshot.
+        let remote = dir.path().join("github/org/repo.git");
+        git(&remote, &["update-ref", "refs/heads/main", &second]);
+        git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let mut named = String::new();
+        for reference in references {
+            let _ = write!(named, ", {{ github = \"{}\" }}", reference.repo);
+        }
         let fake = dir.path().join("fake");
         let script = resuming_fake(&fake, resumed);
         let config = Config::parse(
             &format!(
                 "[github]\ngit_url = \"{}\"\n[runner]\nclaude = \"{}\"\n\
-                 [profile.p]\nrepos = [{{ github = \"org\" }}]\n{profile}",
+                 [profile.p]\nrepos = [{{ github = \"org\" }}{named}]\n{profile}",
                 dir.path().join("github").display(),
                 script.display()
             ),
@@ -2110,6 +2289,9 @@ mod tests {
             resumed_from: None,
         };
         store.finish_review(source.id, &original).unwrap();
+        if let Some(given) = given {
+            store.record_given(source.id, references, given).unwrap();
+        }
         let source_comment = store.drafts(source.id).unwrap()[1].id;
         store
             .set_draft_status(source_comment, sanic_store::DraftStatus::Accepted)

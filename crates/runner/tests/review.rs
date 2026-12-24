@@ -15,14 +15,18 @@ use std::{
 
 use common::{key, remote};
 use sanic_core::{
-    config::{Effort, RunnerSettings},
+    config::{Config, Effort, Reach, RunnerSettings},
     manual::{AutoAuthors, OtherAuthors},
+    repo::RepoName,
     run::{
-        BaselineDraft, DraftRevision, PrContext, QueuedRun, ReviewRequest, ReviewResult,
-        ReviewTrigger, Revision, Verdict,
+        BaselineDraft, DraftRevision, Given, Lost, PrContext, QueuedRun, ReviewRequest,
+        ReviewResult, ReviewTrigger, Revision, Verdict,
     },
 };
-use sanic_runner::review::{AgentProfile, ReviewRunner, Reviewed, RunSettings};
+use sanic_runner::{
+    review::{AgentProfile, ReviewRunner, Reviewed, RunSettings},
+    vcs::VcsResolver,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -153,7 +157,9 @@ fn profile(instructions: Vec<PathBuf>) -> AgentProfile {
         model: Some("claude-sonnet-5".into()),
         effort: Effort::Medium,
         tools: ["Read", "Grep", "Glob"].map(String::from).into(),
-        reference_dirs: vec![],
+        reference_repos: vec![],
+        read_paths: vec![],
+        reach: Reach::default(),
     }
 }
 
@@ -572,7 +578,7 @@ async fn a_draft_the_agent_drops_comes_back_with_why() {
 }
 
 #[tokio::test]
-async fn reference_checkouts_are_readable_and_missing_ones_skipped() {
+async fn read_paths_are_readable_and_missing_ones_skipped() {
     let output = success(&json!({
         "summary": "s", "suggested_verdict": "none", "comments": []
     }));
@@ -580,7 +586,7 @@ async fn reference_checkouts_are_readable_and_missing_ones_skipped() {
     let other = TempDir::new().unwrap();
     let missing = s.fake.path().join("moved-away");
     let mut settings = s.settings(profile(vec![]));
-    settings.profile.reference_dirs = vec![other.path().to_owned(), missing.clone()];
+    settings.profile.read_paths = vec![other.path().to_owned(), missing.clone()];
     s.runner
         .review(&s.run, &context(), &settings, pending())
         .await
@@ -601,9 +607,78 @@ async fn reference_checkouts_are_readable_and_missing_ones_skipped() {
         [run_dir.to_str().unwrap(), other.path().to_str().unwrap()]
     );
     let system = read(&run_dir, "system.md");
-    assert!(system.contains("Reference checkouts"), "{system}");
+    assert!(system.contains("# Other directories"), "{system}");
     assert!(system.contains(other.path().to_str().unwrap()), "{system}");
     assert!(!system.contains("moved-away"), "{system}");
+}
+
+/// A session may be resumed only while its profile may still be given
+/// everything any run of it was.
+#[test]
+fn a_session_has_lost_what_its_profile_no_longer_covers() {
+    let config = |text: &str| {
+        let config = Config::parse(text, Path::new("/base"), &VcsResolver).unwrap();
+        AgentProfile::from(&config.profiles[0])
+    };
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for name in ["notes/rings", "notes-old", "private"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("notes"), root.join("link")).unwrap();
+    let at = |name: &str| root.join(name).display().to_string();
+    let with = |read_paths: &[String]| {
+        config(&format!(
+            "[profile.p]\nread_paths = {read_paths:?}\nreach = [\"chaos/emeralds\"]\n\
+             repos = [{{ github = \"org\" }}, {{ github = \"quodlibetor/tornado\" }}]\n",
+        ))
+    };
+    let now = with(&[at("notes")]);
+    assert_eq!(now.lost(None), Some(Lost::Unrecorded));
+    assert_eq!(now.lost(Some(&Given::default())), None);
+    let given = |repos: &[(&str, &str)], paths: &[&str]| Given {
+        repos: repos.iter().map(|(o, n)| RepoName::new(o, n)).collect(),
+        read_paths: paths.iter().map(PathBuf::from).collect(),
+    };
+    let kept = given(
+        &[
+            ("org", "any"),
+            ("quodlibetor", "tornado"),
+            ("chaos", "emeralds"),
+        ],
+        &[&at("notes"), &at("notes/rings")],
+    );
+    assert_eq!(now.lost(Some(&kept)), None);
+    // A path only like one it has isn't it.
+    let gone = given(
+        &[("org", "any"), ("quodlibetor", "secret")],
+        &[&at("notes-old")],
+    );
+    assert_eq!(
+        now.lost(Some(&gone)),
+        Some(Lost::Dirs(vec![
+            "quodlibetor/secret".into(),
+            at("notes-old")
+        ]))
+    );
+
+    // Paths are compared by where they lead, not how they're written.
+    let private = given(&[], &[&at("private")]);
+    let lost = Some(Lost::Dirs(vec![at("private")]));
+    let mut before = with(&[at("notes"), at("notes/../private")]);
+    assert_eq!(
+        before.settle_read_paths(),
+        [root.join("notes"), root.join("private")]
+    );
+    assert_eq!(before.lost(Some(&private)), None);
+    assert_eq!(now.lost(Some(&private)), lost);
+    let linked = with(&[at("link")]);
+    assert_eq!(linked.lost(Some(&given(&[], &[&at("notes/rings")]))), None);
+    // A directory that's gone holds nothing, and isn't given.
+    let mut gone = with(&[at("private")]);
+    std::fs::remove_dir(root.join("private")).unwrap();
+    assert_eq!(gone.lost(Some(&private)), lost);
+    assert!(gone.settle_read_paths().is_empty());
 }
 
 /// A requeued run's dir is its agent's to read, so nothing an earlier

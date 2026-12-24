@@ -13,7 +13,10 @@ use sanic_core::{
     run::{BaselineDraft, PrContext, Resume, ReviewRequest, ReviewTrigger, Side},
 };
 
-use crate::mirror::Interdiff;
+use crate::{
+    mirror::Interdiff,
+    review::{Moved, ReferenceDir},
+};
 
 /// Diffs larger than this are left in the file rather than inlined.
 const MAX_INLINE_DIFF: usize = 200 * 1024;
@@ -94,6 +97,9 @@ code: never skip them silently. If one can't run as written, do it another \
 way, as below, and say what you did.
 - Never start a subagent, of any type, to get a tool you don't have, such as \
 Bash: subagents get only your tools.
+- Fetching another repository, or reading its default branch \
+(`origin/<branch>:<path>`): read its snapshot, listed under \"Reference \
+repositories\" if this review has any. Never look for a local checkout of it.
 
 Otherwise, the instructions, procedure and skills below govern the review's \
 style and content.
@@ -254,7 +260,7 @@ them as if someone else had made them.";
 /// with `tools`, then each of the profile's instruction files, then its
 /// procedure, each `SKILL.md` as `(path, text)`, to be run at `effort` on
 /// the diff at `diff_path`, with the skills it `required`, then where its
-/// skills and the reference checkouts are.
+/// skills, the reference repositories and `read_paths` are.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn system_prompt(
@@ -265,7 +271,8 @@ pub fn system_prompt(
     procedure: &[(String, String)],
     required: &[String],
     skills: &[&Path],
-    references: &[&Path],
+    references: &[ReferenceDir],
+    read_paths: &[&Path],
 ) -> String {
     let mut out = String::from(REVIEW_INSTRUCTIONS);
     out.push_str(
@@ -311,15 +318,72 @@ pub fn system_prompt(
             let _ = writeln!(out, "- {}", dir.display());
         }
     }
+    out.push_str(&reference_section(references, read_paths));
+    out
+}
+
+/// Which reference repositories a push review has at another commit than the
+/// session it resumes had. Empty when none moved.
+fn moved_references(moved: &[Moved]) -> String {
+    if moved.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n## Reference repositories that moved\n\nTheir default branches moved since your last \
+         review, so the snapshots you read then may be gone. The system prompt lists the new \
+         ones.\n\n",
+    );
+    for Moved { repo, from, to } in moved {
+        let _ = writeln!(out, "- {repo}: from {from} to {to}");
+    }
+    out
+}
+
+/// What the agent may read beside the PR, and what it couldn't be given, so
+/// it doesn't take that for an answer. Why a look failed is left out: git's
+/// errors name the URL, which can hold credentials.
+fn reference_section(references: &[ReferenceDir], read_paths: &[&Path]) -> String {
+    let mut out = String::new();
     if !references.is_empty() {
         out.push_str(
-            "\n# Reference checkouts\n\nThese are local checkouts you may read, for \
-             example to check how the PR fits code in other repositories. They are \
-             read-only reference material, not the PR: each may be at a different \
-             revision than the PR, and the PR's code is only in the working \
-             directory.\n\n",
+            "\n# Reference repositories\n\nThese are read-only snapshots of other repositories' \
+             default branches, for example to check how the PR fits code there. They aren't the \
+             PR, whose code is only in the working directory. Each is what `origin/<branch>` was \
+             at the commit given: to read `origin/<branch>:<path>`, read `<snapshot>/<path>`. A \
+             snapshot holds files only, with no history, blame or other branches. A file kept in \
+             Git LFS is only its pointer, a few lines naming an `oid`.\n\n",
         );
-        for dir in references {
+        for ReferenceDir { reference, dir } in references {
+            let repo = &reference.repo;
+            let (Some(at), Some(dir)) = (&reference.at, dir) else {
+                let _ = writeln!(
+                    out,
+                    "- {repo}: unavailable, since it couldn't be fetched. Say so where it matters, \
+                     rather than guess what's in it."
+                );
+                continue;
+            };
+            let _ = write!(
+                out,
+                "- {repo}: {}\n  `{}` at {}, fetched {}",
+                dir.path().display(),
+                at.branch,
+                at.commit,
+                at.looked_at
+            );
+            if reference.error.is_some() {
+                out.push_str("; stale: it couldn't be refreshed since, so it may have moved on");
+            }
+            out.push('\n');
+        }
+    }
+    if !read_paths.is_empty() {
+        out.push_str(
+            "\n# Other directories\n\nYou may read these too, as reference material, not the PR. \
+             They're as they are on disk, so a checkout among them may be at any revision and hold \
+             uncommitted work.\n\n",
+        );
+        for dir in read_paths {
             let _ = writeln!(out, "- {}", dir.display());
         }
     }
@@ -378,7 +442,7 @@ pub fn brief(req: &ReviewRequest, ctx: &PrContext, diff: &str, diff_path: &Path)
 /// reviewed (inline, or where to read it if it's too large), and the PR's
 /// threads and your pending review as they stand now. It asks for the
 /// whole review as it now stands, or for nothing, if nothing new calls for
-/// one.
+/// one. `moved` are the reference repositories it has at other commits.
 #[must_use]
 pub fn update(
     req: &ReviewRequest,
@@ -387,6 +451,7 @@ pub fn update(
     interdiff: &Interdiff,
     interdiff_path: &Path,
     diff_path: &Path,
+    moved: &[Moved],
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -430,6 +495,7 @@ pub fn update(
             interdiff_path.display()
         );
     }
+    out.push_str(&moved_references(moved));
     if !resume.drafts.is_empty() {
         let drafts = serde_json::to_string_pretty(&resume.drafts).unwrap_or_else(|_| "[]".into());
         let _ = write!(
@@ -741,9 +807,11 @@ mod tests {
     use sanic_core::{
         pr::{CONVERSATION_THREAD, Comment, InProgressComment, Placement, PrKey},
         repo::RepoName,
+        run::{BranchCommit, Reference},
     };
 
     use super::*;
+    use crate::review::SnapshotDir;
 
     fn request(trigger: ReviewTrigger) -> ReviewRequest {
         ReviewRequest {
@@ -973,6 +1041,11 @@ mod tests {
             &Interdiff::RangeDiff(range.into()),
             Path::new("/data/runs/4/interdiff.diff"),
             Path::new("/data/runs/4/pr.diff"),
+            &[Moved {
+                repo: RepoName::new("quodlibetor", "tornado"),
+                from: "c1".into(),
+                to: "c2".into(),
+            }],
         ));
         // A plain diff is fenced as one, and a huge one left in its file.
         let text = update(
@@ -982,6 +1055,7 @@ mod tests {
             &Interdiff::Diff(DIFF.into()),
             Path::new("/i"),
             Path::new("/d"),
+            &[],
         );
         assert!(text.contains("```diff\ndiff --git"), "{text}");
         let text = update(
@@ -991,6 +1065,7 @@ mod tests {
             &Interdiff::Diff("+x\n".repeat(MAX_INLINE_DIFF)),
             Path::new("/i"),
             Path::new("/d"),
+            &[],
         );
         assert!(text.contains("Read it from /i."), "{text}");
     }
@@ -1275,8 +1350,36 @@ mod tests {
             )],
             &["code-review".into(), "sanic:lint".into()],
             &[Path::new("/skills/ring")],
-            &[Path::new("/src/services"), Path::new("/src/sanic-cli")]
+            &[
+                reference("tornado", Some(("main", "c1")), None),
+                reference(
+                    "rings",
+                    Some(("trunk", "c2")),
+                    Some("https://token@host said no")
+                ),
+                reference("emeralds", None, Some("no such repository")),
+            ],
+            &[Path::new("/notes")],
         ));
+    }
+
+    /// `quodlibetor/<name>` on a branch and commit, with why it couldn't be
+    /// refreshed.
+    fn reference(name: &str, at: Option<(&str, &str)>, error: Option<&str>) -> ReferenceDir {
+        ReferenceDir {
+            dir: at.map(|(_, commit)| {
+                SnapshotDir::Unheld(format!("/data/references/quodlibetor/{name}/{commit}").into())
+            }),
+            reference: Reference {
+                repo: RepoName::new("quodlibetor", name),
+                at: at.map(|(branch, commit)| BranchCommit {
+                    branch: branch.into(),
+                    commit: commit.into(),
+                    looked_at: "2026-01-01T00:00:00Z".into(),
+                }),
+                error: error.map(Into::into),
+            },
+        }
     }
 
     #[test]
@@ -1292,6 +1395,7 @@ mod tests {
             diff,
             &[],
             &procedure,
+            &[],
             &[],
             &[],
             &[],
@@ -1317,6 +1421,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
         );
         assert!(!without.contains("`Skill` tool"), "{without}");
         assert!(without.contains("do that finding yourself"), "{without}");
@@ -1324,6 +1429,7 @@ mod tests {
             &["Skill".into()],
             Effort::Max,
             diff,
+            &[],
             &[],
             &[],
             &[],
@@ -1346,6 +1452,7 @@ mod tests {
             &[("/skills/triage/SKILL.md".into(), "Post it.\n".into())],
             &[],
             &[Path::new("/skills/ring")],
+            &[],
             &[],
         );
         let at = |needle: &str| text.find(needle).expect(needle);

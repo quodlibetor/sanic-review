@@ -301,6 +301,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     };
 
     let me_for_scheduler = me.clone();
+    worker.prepare_references();
     let mut poller = Poller::new(github, store, config, me);
     // Kept past the `select!`, so running reviews can wind down cleanly
     // rather than be dropped midway.
@@ -771,6 +772,10 @@ impl sanic_web::Control for DashboardControl {
         draft: Option<i64>,
         instruction: &str,
     ) -> Result<Result<i64, Refusal>> {
+        if let Some(why) = self.lost(run_id)? {
+            info!(source_run = run_id, "not regenerated: {why}");
+            return Ok(Err(why));
+        }
         regenerate(
             &self.store,
             &self.data_dir,
@@ -782,6 +787,30 @@ impl sanic_web::Control for DashboardControl {
 
     fn cancel_run(&self, run: i64) -> Result<Cancelled> {
         cancel_run(&self.store, &self.worker, run)
+    }
+}
+
+impl DashboardControl {
+    /// Why run `source`'s session can't be resumed under its profile as it
+    /// is now. A PR that has moved past it is left to that refusal, which
+    /// says what to do instead.
+    fn lost(&self, source: i64) -> Result<Option<Refusal>> {
+        let current = {
+            let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            match store.session_run(source)? {
+                Some(session) => {
+                    let request = &session.run.request;
+                    store
+                        .review_request(&request.key)?
+                        .is_some_and(|now| now.head_sha == request.head_sha)
+                }
+                None => false,
+            }
+        };
+        if !current {
+            return Ok(None);
+        }
+        Ok(self.worker.lost(source)?.map(Refusal::Lost))
     }
 }
 
@@ -2521,6 +2550,7 @@ fn reload<G: GithubApi>(poller: &mut Poller<G>, path: &Path, worker: &Worker, li
             // The worker first: a review manual reviews held, and
             // turning them off releases, asks it whether they still hold.
             worker.configure(&config);
+            worker.prepare_references();
             live.publish(&config);
             live.config.send_replace(Arc::clone(&config));
             // After publishing, so a review queued under the old rules is caught.
@@ -4298,6 +4328,123 @@ mod tests {
             Err(Refusal::WorktreeInUse)
         );
         assert!(started_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_reload_fetches_the_reference_repositories_it_adds() {
+        use crate::poll::tests::{FakeGithub, poller};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let bare = dir.path().join("github/quodlibetor/tornado.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&bare)
+                .status();
+            assert!(status.unwrap().success(), "git {args:?}");
+        };
+        git(&["init", "-q", "--bare", "-b", "main"]);
+        // The empty tree, which git always has.
+        let tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        git(&["hash-object", "-t", "tree", "-w", "/dev/null"]);
+        let commit = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["commit-tree", "-m", "one", tree])
+            .current_dir(&bare)
+            .output()
+            .unwrap();
+        let commit = String::from_utf8(commit.stdout).unwrap().trim().to_owned();
+        git(&["update-ref", "refs/heads/main", &commit]);
+
+        let mut poller = poller(FakeGithub::default());
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let worker = Worker::new(dir.path(), Arc::clone(&store), poller.config(), "me");
+        let live = Live::new(&poller.config_arc(), None);
+        let config_path = dir.path().join("config.toml");
+        let github = dir.path().join("github").display().to_string();
+        std::fs::write(
+            &config_path,
+            format!(
+                "[github]\ngit_url = {github:?}\n\
+                 [profile.p]\nrepos = [{{ github = \"quodlibetor/tornado\" }}]\n"
+            ),
+        )
+        .unwrap();
+        assert!(reload(&mut poller, &config_path, &worker, &live));
+        let tornado = RepoName::new("quodlibetor", "tornado");
+        let fetched = async {
+            loop {
+                let known = store.lock().unwrap().reference_repo(&tornado).unwrap();
+                if let Some(at) = known.and_then(|known| known.at) {
+                    return at.commit;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let fetched = tokio::time::timeout(Duration::from_secs(20), fetched).await;
+        assert_eq!(fetched.unwrap(), commit);
+    }
+
+    /// The dashboard's regenerations are refused for a session the profile
+    /// may no longer resume, unless the PR has moved on, which has its own
+    /// refusal.
+    #[test]
+    fn regenerating_a_session_that_lost_a_directory_is_refused() {
+        use sanic_core::run::Lost;
+        use sanic_web::Control as _;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let key = key();
+        let mut store = store_with_pr(&key);
+        let mut request = store.review_request(&key).unwrap().unwrap();
+        request.profile = "default".into();
+        store
+            .record_whole(&pr_snapshot(&key), "me", "default", &[])
+            .unwrap();
+        let source = store.queue_review(&request).unwrap().unwrap();
+        store.claim_run(source.id).unwrap();
+        let result = sanic_core::run::ReviewResult {
+            summary: "s".into(),
+            summary_note: None,
+            verdict: sanic_core::run::Verdict::None,
+            comments: vec![],
+            session_id: Some("sess".into()),
+            transcript_path: "t".into(),
+            resumed_from: None,
+        };
+        store.finish_review(source.id, &result).unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let config = Arc::new(test_config());
+        let control = idle_control(dir.path(), &store, &config, mpsc::unbounded_channel().0);
+        let ask = || control.regenerate(source.id, None, "be terser").unwrap();
+        let given = |read_paths: &[PathBuf]| {
+            let mut store = store.lock().unwrap();
+            store.record_given(source.id, &[], read_paths).unwrap();
+        };
+
+        assert_eq!(ask(), Err(Refusal::Lost(Lost::Unrecorded)));
+        given(&["/gone".into()]);
+        let lost = Lost::Dirs(vec!["/gone".into()]);
+        assert_eq!(ask(), Err(Refusal::Lost(lost)));
+
+        let mut moved = pr_snapshot(&key);
+        moved.head_sha = "h2".into();
+        let record = |snapshot: &PrSnapshot| {
+            let mut store = store.lock().unwrap();
+            store.record_whole(snapshot, "me", "default", &[]).unwrap();
+        };
+        record(&moved);
+        assert!(
+            matches!(ask(), Err(Refusal::HeadMoved { .. })),
+            "{:?}",
+            ask()
+        );
+
+        record(&pr_snapshot(&key));
+        given(&[]);
+        assert!(ask().is_ok());
     }
 
     #[test]

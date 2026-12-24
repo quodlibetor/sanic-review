@@ -508,18 +508,20 @@ specific matches, the profile that appears first in the config file wins.
 stop applying to it. A PR in that repo that misses every path-scoped entry's
 globs, with no unscoped entry for the repo, matches nothing and is ignored.
 
-**Local entries have three roles.** They define what's watched, they
-provide the default auto-fix checkout for that repo, and they're
-directories the profile's review agents may read (see Runner). The review
-runner still uses its own bare mirror and never touches your checkout.
+**Repo entries have a second role.** Besides defining what's watched,
+an entry that names one repository, by a local checkout or as
+`owner/name`, has the profile's review agents given a snapshot of that
+repository's default branch (see Reference snapshots under Runner). An
+org entry gives none. A local entry also provides the default auto-fix
+checkout for its repo. The review runner never reads or touches your
+checkout: it uses its own bare mirror.
 
 **A profile is a group of repositories with mutual trust.** Its reviews may
-draw on any of its checkouts, so put repositories in one profile only when
+draw on any of them, so put repositories in one profile only when
 whoever reads a review of one may know what's in the others. A run isn't
-given another profile's checkouts unless its `read_paths` names one or a
-directory that contains one, which is how to share one on purpose. A
-checkout nested inside one of the profile's own is readable with it, so
-keep checkouts that shouldn't be shared side by side.
+given another profile's repositories. `read_paths` shares a live directory
+on purpose, such as a checkout with work you haven't pushed: it's read as
+it is on disk, untracked files and anything nested in it included.
 `runner.read_paths` is shared by every profile that sets no `read_paths` of
 its own; a profile's replaces it, and an empty list gives that profile none.
 
@@ -533,14 +535,21 @@ chooses which PRs match, and an org entry reaches a repository of the org's
 that another profile names. Names match ignoring case and are held to
 GitHub's own characters, so a pattern, a URL or a path is an error.
 
-A session keeps what it has read. One from before a directory was taken out
-of its profile, or from before runs were limited to their own profile's
-checkouts, may still quote it, and push reviews, regenerations and chats
-resume that session. Nothing asks for a fresh session directly. A push
-review starts one when the PR's profile has another name than the last
-review's (see Push reviews under Runner), so renaming the profile gets one
-at each PR's next push. The profile's earlier runs can't be regenerated or
-chatted with after that.
+A session keeps what it has read. Each run records the reference
+repositories and `read_paths` it was given, and a session was given what
+every run it continues was. When the profile no longer reaches one of those
+repositories, or none of its `read_paths` is or holds one of those paths,
+the session may quote what the profile's runs may no longer read. Paths are
+recorded and compared with links followed and `..` resolved, and one of the
+profile's that no longer resolves holds nothing. A chat goes on in its run's
+own session, so the `read_paths` it's given join that run's record before it
+starts, for `--print-command` too. The dashboard's `claude` line, which
+records nothing, names only `read_paths` already on record. The same
+goes for a session with a run from before the record. Then a push review
+starts a fresh session, a regeneration is refused, both as it's asked for
+and as it starts, saying that the PR's next push gets a fresh review, and
+a chat starts after a warning that names what's gone, since only you read
+it (`AgentProfile::lost`).
 
 **`sanic-review setup`** opens the config editor (see Terminal UI) on
 its own, without `serve`, on the config file or `--config`'s, which it
@@ -1364,6 +1373,10 @@ two long.
    cleared the next time the mirror is used: a worktree's unfinished entry,
    which can fail every command there, once no checkout is running, and an
    unfinished pack, once no fetch is.
+   A run that goes on in a session, and a chat with that session's run,
+   share a worktree path. Each looks whether it's free as it takes its turn
+   at the mirror, so whichever gets there first has it: a push review then
+   starts afresh, and a regeneration or a chat says it's in use.
    Remove the worktree when the run finishes. Your own PRs with auto-fix are
    handled differently; see Auto-fix.
    The base is fetched by SHA, since that's what the PR snapshot records.
@@ -1380,7 +1393,8 @@ two long.
    instructions.
    The system prompt is, in order: sanic-review's own review instructions
    and output format; where the agent runs; the profile's instruction files;
-   its procedure; its skill dirs; the reference checkouts. Where it runs
+   its procedure; its skill dirs; the reference repositories; the
+   `read_paths`. Where it runs
    comes before anything the profile supplies, since review skills are
    usually written for an interactive session: it says the agent runs
    non-interactively, names the run's tools, says it can't ask or wait for
@@ -1499,17 +1513,14 @@ two long.
    `runner.timeout_secs` is killed and fails. The agent runs in its own
    process group, and whenever it stops, finished or killed, the whole
    group is killed, so nothing it started outlives it.
-   So the agent can check changes that span repositories, every local
-   checkout named in the run's profile's `repos` is also an `--add-dir`,
-   plus the profile's `read_paths`, or `runner.read_paths` when it sets
-   none. Other profiles' checkouts aren't given unless `read_paths` covers
-   them or they sit inside a directory that is (see Configuration). A
-   regeneration or a chat gets what its source run's profile names now, as
-   for its other settings. The system prompt
-   lists them as read-only reference checkouts that may be at a different
-   revision than the PR. A directory that doesn't exist when the run
-   starts is skipped with a warning. The agent still can't write to them,
-   since it has no write tools.
+   So the agent can check changes that span repositories, the snapshots
+   of its profile's reference repositories (see Reference snapshots below)
+   are `--add-dir`s too, plus the profile's `read_paths`, or
+   `runner.read_paths` when it sets none. The system prompt lists the
+   `read_paths` apart from the snapshots, as directories that may hold
+   uncommitted work. A `read_paths` directory that doesn't exist when the
+   run starts is skipped with a warning. The agent can't write to any of
+   them, since it has no write tools.
 4. **Parse.** Validate the result against the schema. Check each inline
    comment's `(path, line, side)` against the PR diff hunks. A draft that
    fails the check is still stored, flagged `unanchored`, so you can re-anchor
@@ -1546,8 +1557,10 @@ two long.
    It's refused when the run has no session, when the PR's head has moved
    since (regenerating reviews the old head, so start a fresh review), when
    the PR is under another profile now, whose reviews may not be meant to
-   reveal what the session read (checked again when it starts; the PR's next
-   push gets a fresh review), when
+   reveal what the session read, when the session was given a repository or
+   path the profile no longer has or has no record of what it was given
+   (see Configuration; both are checked again when it starts, and the PR's
+   next push gets a fresh review), when
    a regeneration of it is already queued or running, and when its worktree
    is in use, e.g. by a chat; the worker checks that again before checking
    out, since checkout replaces what's there. Revising a regeneration
@@ -1636,7 +1649,9 @@ two long.
    chats and regenerations use that path too. It falls back to a fresh
    review in its own worktree when that run has no session, when that run
    was under another profile, whose directories its session may quote and
-   this one's reviews may not be meant to reveal, when that path is
+   this one's reviews may not be meant to reveal, when its session was
+   given a repository or path the profile no longer has or has no record of
+   what it was given (see Configuration), when that path is
    in use (a chat, another run, or a run queued to start there, such as a
    regeneration: the worker never lets two runs check out at one path),
    when the mirror no longer has the old head, or when
@@ -1726,14 +1741,66 @@ under a warning. Beyond that, to narrow this, drop `Skill`, `Agent` or
 both from `runner.tools` or a profile's `tools`; `procedure` still
 works without them, since it's inlined, and so do `skills`, which the
 agent reads with Read. Listing
-only directories you trust as `procedure`, `skills`, `read_paths` or
-checkouts narrows what your own config adds, but not the PR's own
+only directories and repositories you trust as `procedure`, `skills`,
+`read_paths` or `repos` narrows what your own config adds, but not the PR's own
 `.claude`. Claude Code also has switches sanic-review doesn't pass
 today: the `disableSkillShellExecution` setting replaces skill shell
 commands with a notice (`--restricted` still reads `--settings`, though
 that hasn't been checked against a live run), and
 `--disable-slash-commands` or `--safe-mode` turn skills off altogether,
 yours included.
+
+**Reference snapshots.** Each repository a profile's `repos` names itself is
+given to its runs as a detached worktree of the repository's mirror, at
+`references/<owner>/<name>/<commit>` in the data dir
+(`sanic_runner::snapshot`). It holds the default branch's committed files
+and nothing of your own checkout. A directory never changes once it's made:
+when the branch moves, the new commit gets another, so a running agent's
+files stay as they were.
+
+As a run starts, `git ls-remote` asks each repository's remote for its
+default branch and commit, unless one was looked at within the freshness
+window (`FRESH` in `references.rs`), and the commit is fetched if the mirror
+lacks it. This costs no API rate limit. Runs that need the same repository
+at once share one look, a failed one included, which also stands for the runs
+that start shortly after it. A run waits a limited time for all of its
+repositories (`PATIENCE`), then goes on with what's already on disk; the
+fetch carries on for the next run. A fetch or checkout has a limit too, and
+gives up sooner on an HTTP remote that stays silent, for longer than one
+preparing a large pack does. The mirror keeps the branch at `refs/sanic/default`, so
+only new commits are fetched. `serve` does the same for every profile's
+repositories as it starts and after each config reload, in the background,
+so the first run doesn't wait for a clone.
+
+A repository that can't be refreshed doesn't stop the run. It gets the last
+commit there was, and the system prompt says it's stale and since when; with
+none, the prompt says it's unavailable, so the agent doesn't guess. The
+prompt doesn't say why: git's error names the URL, and `github.git_url` may
+hold credentials. The error is logged and stored. The prompt gives each
+snapshot's branch, commit and path, and says to read `origin/<branch>` of
+that repository there, that it holds no history, and never to look for a
+local checkout. Files in Git LFS are left as their pointers, which the prompt
+says too: a mirror has no remote to fetch them from.
+
+`run_references` records what each run got. A regeneration and a chat get
+their run's snapshots again at the same commits, since their session quotes
+those files. A commit that can't be had for now stays on record, so a later
+regeneration or chat can try again. A chat waits for them as a run does,
+saying which it's getting and which it went on without. It leaves out any its
+profile no longer reaches, and one with `--allow-edits` gets none. A run from before the record had no
+snapshots, so its chat gets none. A push review gets the latest, and its
+brief names the repositories that moved since the review it resumes, with
+both commits.
+
+`<commit>.lock` beside a snapshot is made once the checkout is whole, and
+one without it is made again, whatever git left of it. A run or an open chat holds it shared
+(`flock`), so a crash lets go of it. Whenever a refresh succeeds, the
+repository's other snapshots are removed if nothing holds them. A command
+from `--print-command` holds none, so the snapshots given to a run whose
+worktree still exists stay too. Making and removing them happen under the
+mirror's lock; fetching what they need doesn't, and one that's there is had
+without it. A repository no profile names any more
+loses its snapshots at the next start or reload; its mirror stays.
 
 **Model.** A profile's `model` overrides `runner.model`, which applies to
 profiles without one. `"auto"` passes no `--model`, so `claude` uses your own
@@ -1851,7 +1918,9 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
 | `body_attempts` | each answered attempt to fetch a comment's body alone since it was last current: the version asked for, GitHub's error if it failed, and whether it was a not found that settles the version (`not_found`), in order of arrival |
 | `events` | raw normalized events from both poll loops |
-| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON |
+| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded |
+| `run_references` | per run and reference repository it was to get: the branch, commit and when it was looked at, or none of those if it was unavailable, and the error of the refresh that failed, if one did |
+| `reference_repos` | per reference repository, its default branch and commit as last looked at, when, and the error of the last refresh if it failed |
 | `drafts` | run, kind (comment/reply/summary), anchor, original body, edited body, status (`pending/accepted/rejected/stale/posted/dismissed`), unanchored flag, the agent's private note, why the agent dropped it when asked to revise it, why a push review dismissed it as obsolete, for a comment posted in an existing thread, the thread and whether it's a reply or a 👍 (and on which comment), and for one posted inline, the comment GitHub made of it |
 | `pending_reviews` | per PR, a review a submit created pending on GitHub, or sent in one call without an answer yet, and hasn't seen posted or gone: its run, its drafts with their bodies as posted, and the pending review's id or what the call sent |
 | `in_progress_reviews` | per PR, your own review pending on GitHub as last polled: its node id and comments |
@@ -4547,8 +4616,7 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   outside `--tools` and, as far as Claude Code documents, `--restricted`,
   and every skill in your `skills` loads as the `sanic` plugin, from
   whatever branch its checkout has out. The PR's own `.claude/skills`
-  and `.claude/agents`, and those of each `--add-dir` checkout, didn't
-  load under `--restricted` in practice, but that isn't documented. Whether subagents keep
+  and `.claude/agents`, and those of each `--add-dir`, reference snapshots included, didn't load under `--restricted` in practice, but that isn't documented. Whether subagents keep
   `--restricted`'s file confinement isn't documented either. A PR whose
   changes touch `.claude` is never reviewed unattended (the `.claude`
   hold, under Process model); Tools under Runner says how to narrow the
@@ -4820,9 +4888,10 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   on a settled page.
 - Worktrees come from untrusted code. The agent never builds or runs that code
   unless a profile explicitly allows it (the default is off).
-- The agent can read its profile's checkouts and `read_paths` (or
-  `runner.read_paths`, when the profile sets none), including untracked
-  files such as `.env`. Injected PR text could get it to copy their
+- The agent can read what's committed to the default branches of the
+  repositories its profile's `repos` names, and everything in its
+  `read_paths` (or `runner.read_paths`, when the profile sets none),
+  including untracked files such as `.env`. Injected PR text could get it to copy their
   contents into a draft; nothing leaves the machine unless you post that
   draft, so read drafts before posting them.
 

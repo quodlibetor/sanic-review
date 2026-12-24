@@ -31,7 +31,7 @@ pub struct ChatCommand {
     /// keys sessions by directory.
     pub cwd: PathBuf,
     /// The run's other directories: its run dir, procedure, skills and
-    /// reference checkouts.
+    /// reference snapshots, and `read_paths`.
     pub add_dirs: Vec<PathBuf>,
     /// The run's `sanic` plugin, if it had one.
     pub plugin_dir: Option<PathBuf>,

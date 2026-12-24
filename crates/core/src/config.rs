@@ -460,9 +460,9 @@ pub struct Profile {
     /// `runner.tools`, or else [`DEFAULT_TOOLS`]. Each is one of
     /// [`SAFE_TOOLS`].
     pub tools: Vec<String>,
-    /// Directories its agent may read besides its checkouts: the profile's
-    /// own `read_paths`, or else `runner.read_paths`; see
-    /// [`Profile::reference_dirs`].
+    /// Directories its agent may read besides those repositories: the profile's
+    /// own `read_paths`, or else `runner.read_paths`. Given as they are on
+    /// disk, unlike [`Profile::reference_repos`].
     pub read_paths: Vec<PathBuf>,
     pub auto_fix: bool,
     /// Added to `review_requests.skip_titles` for PRs this profile matches.
@@ -484,25 +484,20 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// Directories its review agents may read for context beyond the PR:
-    /// its own local checkouts, then its `read_paths`, without duplicates.
-    /// They may be at other revisions than the PR. Another profile's
-    /// checkouts, which its reviews may not be meant to reveal, are among
-    /// them only if `read_paths` names or contains one, or one is nested
-    /// inside a checkout of its own.
+    /// The repositories whose default branches its agents get beside the
+    /// PR: those `repos` names, by a checkout or as `owner/name`, each once.
+    /// An org entry gives none, since an org can hold any number.
     #[must_use]
-    pub fn reference_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        let checkouts = self
-            .targets
-            .iter()
-            .filter_map(|t| t.checkout.as_ref().map(|c| &c.path));
-        for dir in checkouts.chain(&self.read_paths) {
-            if !dirs.contains(dir) {
-                dirs.push(dir.clone());
+    pub fn reference_repos(&self) -> Vec<RepoName> {
+        let mut repos: Vec<RepoName> = Vec::new();
+        for target in &self.targets {
+            if let Scope::Repo(repo) = &target.scope
+                && !repos.contains(repo)
+            {
+                repos.push(repo.clone());
             }
         }
-        dirs
+        repos
     }
 
     /// Whether its agents may be given `repo`: a `repos` entry covers it,
@@ -510,8 +505,27 @@ impl Profile {
     /// covers a repo that another profile names, too.
     #[must_use]
     pub fn reaches(&self, repo: &RepoName) -> bool {
+        self.whole_reach().covers(repo)
+    }
+
+    /// Everything [`Profile::reaches`] goes by, to keep apart from the
+    /// profile.
+    #[must_use]
+    pub fn whole_reach(&self) -> Reach {
         let watched = self.targets.iter().map(|t| &t.scope);
-        watched.chain(&self.reach).any(|scope| scope.covers(repo))
+        Reach(watched.chain(&self.reach).cloned().collect())
+    }
+}
+
+/// The repositories a profile's agents may be given; see
+/// [`Profile::reaches`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reach(Vec<Scope>);
+
+impl Reach {
+    #[must_use]
+    pub fn covers(&self, repo: &RepoName) -> bool {
+        self.0.iter().any(|scope| scope.covers(repo))
     }
 }
 
@@ -1907,13 +1921,14 @@ mod tests {
     }
 
     #[test]
-    fn reference_dirs_are_the_profiles_own_checkouts_then_read_paths() {
+    fn reference_repos_are_those_the_profile_names_itself() {
         let config = parse(
             r#"
             [runner]
-            read_paths = ["extra", "sanic-cli"]
+            read_paths = ["extra"]
             [profile.a]
-            repos = ["sanic-cli", { github = "org" }]
+            repos = ["sanic-cli", { github = "org" }, { github = "Chaos/Emeralds" }]
+            reach = ["chaos/rings"]
             [profile.b]
             read_paths = ["notes"]
             repos = [{ repo = "services", paths = ["x/**"] }, { repo = "services", paths = ["y/**"] }]
@@ -1923,23 +1938,27 @@ mod tests {
             "#,
         )
         .unwrap();
-        let dirs = |name: &str| {
+        let given = |name: &str| {
             let profile = config.profiles.iter().find(|p| p.name == name).unwrap();
-            profile.reference_dirs()
+            let repos: Vec<String> = profile
+                .reference_repos()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            (repos, profile.read_paths.clone())
         };
-        // Unset, the runner's; a checkout named there too is given once.
-        assert_eq!(
-            dirs("a"),
-            [PathBuf::from("/base/sanic-cli"), "/base/extra".into()]
-        );
-        // Set, they replace the runner's, and another profile's checkout
-        // isn't given.
-        assert_eq!(
-            dirs("b"),
-            [PathBuf::from("/base/services"), "/base/notes".into()]
-        );
-        // Empty is none, not unset.
-        assert!(dirs("c").is_empty());
+        // Neither an org's nor one only `reach` names; `read_paths` unset
+        // is the runner's.
+        let (repos, paths) = given("a");
+        assert_eq!(repos.len(), 2, "{repos:?}");
+        assert!(repos[0].ends_with("/sanic-cli"), "{repos:?}");
+        assert_eq!(repos[1], "chaos/emeralds");
+        assert_eq!(paths, [PathBuf::from("/base/extra")]);
+        // Set, they replace the runner's; a repo named twice is one.
+        let (repos, paths) = given("b");
+        assert_eq!(repos.len(), 1, "{repos:?}");
+        assert_eq!(paths, [PathBuf::from("/base/notes")]);
+        assert_eq!(given("c"), (vec![], vec![]));
     }
 
     #[test]

@@ -15,12 +15,13 @@ use std::{
 
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use sanic_core::{
-    config::{Effort, Profile, RunnerSettings},
+    config::{Effort, Profile, Reach, RunnerSettings},
     pr::PrKey,
+    repo::RepoName,
     run::{
-        BaselineDraft, Basis, Carried, Dismissal, DraftComment, DraftOutput, DraftRevision,
-        PrContext, ProcedureCheck, QueuedRun, Resume, ReviewOutput, ReviewResult, RevisedOutput,
-        Side, Verdict,
+        BaselineDraft, Basis, Carried, Dismissal, DraftComment, DraftOutput, DraftRevision, Given,
+        Lost, PrContext, ProcedureCheck, QueuedRun, Reference, Resume, ReviewOutput, ReviewResult,
+        RevisedOutput, Side, Verdict,
     },
 };
 use serde_json::{Value, json};
@@ -32,6 +33,7 @@ use crate::{
     mirror::{ClaudeTree, Mirrors, Step, Worktree},
     plugin::{self, Plugin},
     prompt,
+    snapshot::Snapshot,
 };
 
 /// What a run needs from its profile.
@@ -45,8 +47,47 @@ pub struct AgentProfile {
     /// For runs started without an effort of their own.
     pub effort: Effort,
     pub tools: Vec<String>,
-    /// Read-only context for the agent; see [`Profile::reference_dirs`].
-    pub reference_dirs: Vec<PathBuf>,
+    /// See [`Profile::reference_repos`].
+    pub reference_repos: Vec<RepoName>,
+    /// See [`Profile::read_paths`].
+    pub read_paths: Vec<PathBuf>,
+    /// See [`Profile::reaches`].
+    pub reach: Reach,
+}
+
+impl AgentProfile {
+    /// What a session given `given` may quote that this profile's reviews
+    /// may no longer read, if anything: a repository out of its reach, or a
+    /// path that none of its `read_paths` is or holds. Those are compared as
+    /// they resolve now, so neither `..` nor a link makes one look as if it's
+    /// inside another; one that doesn't resolve holds nothing.
+    #[must_use]
+    pub fn lost(&self, given: Option<&Given>) -> Option<Lost> {
+        let Some(given) = given else {
+            return Some(Lost::Unrecorded);
+        };
+        let repos = given.repos.iter().filter(|repo| !self.reach.covers(repo));
+        let dirs: Vec<PathBuf> = resolved(&self.read_paths).collect();
+        let paths = given
+            .read_paths
+            .iter()
+            .filter(|path| !dirs.iter().any(|dir| path.starts_with(dir)));
+        let lost: Vec<String> = repos
+            .map(ToString::to_string)
+            .chain(paths.map(|path| path.display().to_string()))
+            .collect();
+        (!lost.is_empty()).then_some(Lost::Dirs(lost))
+    }
+
+    /// Leaves out the `read_paths` that aren't there, so one that turns up
+    /// later isn't given unrecorded. Returns the rest resolved, to record.
+    pub fn settle_read_paths(&mut self) -> Vec<PathBuf> {
+        self.read_paths = existing_dirs(&self.read_paths)
+            .into_iter()
+            .map(Path::to_path_buf)
+            .collect();
+        resolved(&self.read_paths).collect()
+    }
 }
 
 impl From<&Profile> for AgentProfile {
@@ -59,8 +100,65 @@ impl From<&Profile> for AgentProfile {
             model: profile.model.clone(),
             effort: profile.effort,
             tools: profile.tools.clone(),
-            reference_dirs: profile.reference_dirs(),
+            reference_repos: profile.reference_repos(),
+            read_paths: profile.read_paths.clone(),
+            reach: profile.whole_reach(),
         }
+    }
+}
+
+/// A reference repository for an agent, and where it can read it, if
+/// anywhere.
+#[derive(Debug, Clone)]
+pub struct ReferenceDir {
+    pub reference: Reference,
+    pub dir: Option<SnapshotDir>,
+}
+
+/// Where a [`ReferenceDir`] is.
+#[derive(Debug, Clone)]
+pub enum SnapshotDir {
+    /// It stays while this does.
+    Held(Snapshot),
+    /// Only named, as in a command to paste: it may be gone.
+    Unheld(PathBuf),
+}
+
+impl SnapshotDir {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Held(snapshot) => snapshot.path(),
+            Self::Unheld(path) => path,
+        }
+    }
+}
+
+/// A reference repository at another commit than the run a push review
+/// resumes had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    pub repo: RepoName,
+    pub from: String,
+    pub to: String,
+}
+
+impl Moved {
+    /// Those of `now` that `was` had at another commit.
+    #[must_use]
+    pub fn between(was: &[Reference], now: &[ReferenceDir]) -> Vec<Self> {
+        now.iter()
+            .filter_map(|ReferenceDir { reference, .. }| {
+                let to = &reference.at.as_ref()?.commit;
+                let earlier = was.iter().find(|r| r.repo == reference.repo)?;
+                let from = &earlier.at.as_ref()?.commit;
+                (from != to).then(|| Self {
+                    repo: reference.repo.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -73,6 +171,11 @@ pub struct RunSettings {
     pub timeout: Duration,
     /// See `github.git_url`.
     pub git_url: String,
+    /// The reference repositories the run gets. None until its caller, who
+    /// knows which commits it should have, sets them.
+    pub references: Vec<ReferenceDir>,
+    /// For a push review that resumes a session.
+    pub moved: Vec<Moved>,
 }
 
 impl RunSettings {
@@ -83,7 +186,16 @@ impl RunSettings {
             claude: runner.claude.clone(),
             timeout: runner.timeout,
             git_url: git_url.to_owned(),
+            references: Vec::new(),
+            moved: Vec::new(),
         }
+    }
+
+    /// Where the reference repositories the run gets are.
+    fn snapshot_dirs(&self) -> impl Iterator<Item = PathBuf> {
+        self.references
+            .iter()
+            .filter_map(|r| r.dir.as_ref().map(|dir| dir.path().to_owned()))
     }
 }
 
@@ -121,26 +233,27 @@ impl ReviewRunner {
             .await
             .wrap_err_with(|| format!("creating {}", run_dir.display()))?;
         let dest = self.worktree_path(run);
-        // Checking out removes whatever is there, and a chat may have opened
-        // the source review's worktree since the regeneration was queued.
-        if run.revision.is_some() && dest.exists() {
-            bail!(
-                "{} is in use, most likely by a chat with the review's agent; end that and \
-                 regenerate again",
-                dest.display()
-            );
-        }
         tokio::pin!(cancel);
         // Until then, whatever is at `dest` is someone else's.
         let ours = AtomicBool::new(false);
-        let checkout = self.mirrors.checkout(
-            &settings.git_url,
-            &req.key,
-            &req.head_sha,
-            &req.base_sha,
-            &dest,
-            |step| ours.store(step == Step::CheckingOut, Ordering::Relaxed),
-        );
+        let started = |step| ours.store(step == Step::CheckingOut, Ordering::Relaxed);
+        let (url, key, head, base) = (&settings.git_url, &req.key, &req.head_sha, &req.base_sha);
+        // One that goes on in a session shares its path with that session's
+        // chats, so it takes it only while it's free.
+        let shared = run.revision.is_some() || run.resume.is_some();
+        let checkout = async {
+            if shared {
+                let mirrors = &self.mirrors;
+                return mirrors
+                    .checkout_free(url, key, head, base, &dest, started)
+                    .await;
+            }
+            let worktree = self
+                .mirrors
+                .checkout(url, key, head, base, &dest, started)
+                .await?;
+            Ok(Some(worktree))
+        };
         let worktree = tokio::select! {
             worktree = checkout => worktree?,
             () = &mut cancel => {
@@ -149,6 +262,17 @@ impl ReviewRunner {
                 }
                 return Ok(None);
             }
+        };
+        let Some(worktree) = worktree else {
+            if run.resume.is_some() {
+                let why = "the session's worktree is in use".to_owned();
+                return Ok(Some(Reviewed::NotResumed { why }));
+            }
+            bail!(
+                "{} is in use, most likely by a chat with the review's agent; end that and \
+                 regenerate again",
+                dest.display()
+            );
         };
         let claude = Claude::new(settings.claude.clone(), settings.timeout);
         // Dropping the review on cancel drops the agent's process handle,
@@ -194,16 +318,17 @@ impl ReviewRunner {
 
     /// Checks `run`'s head out again where the review ran, for a chat that
     /// resumes its session; see [`chat::ChatCommand`]. Tells `progress`
-    /// each step of the checkout as it starts.
+    /// each step of the checkout as it starts. `None` if that worktree is in
+    /// use by now, by another chat or a run that goes on in the session.
     pub async fn chat_worktree(
         &self,
         run: &QueuedRun,
         git_url: &str,
         progress: impl FnMut(Step),
-    ) -> Result<Worktree> {
+    ) -> Result<Option<Worktree>> {
         let req = &run.request;
         self.mirrors
-            .checkout(
+            .checkout_free(
                 git_url,
                 &req.key,
                 &req.head_sha,
@@ -244,14 +369,15 @@ impl ReviewRunner {
 
     /// The directories besides the worktree that `run`'s agent could read,
     /// as a chat should get them again: its run dirs, procedure and skills,
-    /// and the reference checkouts that exist.
+    /// the reference snapshots `settings` has and the `read_paths` that exist.
     fn chat_dirs(&self, run: &QueuedRun, settings: &RunSettings) -> Vec<PathBuf> {
         run_dirs(run, &self.data_dir.join("runs").join(run.id.to_string()))
             .into_iter()
             .chain(settings.profile.procedure.iter().cloned())
             .chain(settings.profile.skills.iter().cloned())
+            .chain(settings.snapshot_dirs())
             .chain(
-                existing_dirs(&settings.profile.reference_dirs)
+                existing_dirs(&settings.profile.read_paths)
                     .into_iter()
                     .map(Path::to_path_buf),
             )
@@ -279,7 +405,7 @@ impl ReviewRunner {
             .wrap_err_with(|| format!("writing {}", diff_path.display()))?;
 
         let effort = run.effort.unwrap_or(profile.effort);
-        let references = existing_dirs(&profile.reference_dirs);
+        let read_paths = existing_dirs(&profile.read_paths);
         let plugin = plugin::build(
             &run_dir.join("plugin"),
             &profile.skills,
@@ -287,10 +413,10 @@ impl ReviewRunner {
             &ctx.url,
         )?;
         let (system_prompt, required) =
-            system_prompt(profile, effort, &diff_path, &references, &plugin).await?;
+            system_prompt(settings, effort, &diff_path, &read_paths, &plugin).await?;
         let args = prompt::finder_args(effort, &diff_path);
         let target = target(run)?;
-        let mut brief = match Self::brief(worktree, run_dir, run, ctx, &diff, &diff_path).await? {
+        let mut brief = match Self::brief(worktree, run_dir, run, ctx, settings, &diff).await? {
             Ok(brief) => brief,
             Err(not_resumed) => return Ok(not_resumed),
         };
@@ -301,13 +427,14 @@ impl ReviewRunner {
         write(&run_dir.join("system.md"), &system_prompt).await?;
         write(&run_dir.join("prompt.md"), &brief).await?;
 
-        // The run dir holds the diff; the procedure's files, skills and
-        // reference checkouts are read in place.
+        // The run dir holds the diff; the procedure's files, skills,
+        // reference snapshots and `read_paths` are read in place.
         let add_dirs: Vec<PathBuf> = run_dirs(run, run_dir)
             .into_iter()
             .chain(profile.procedure.iter().cloned())
             .chain(profile.skills.iter().cloned())
-            .chain(references.iter().map(|p| p.to_path_buf()))
+            .chain(settings.snapshot_dirs())
+            .chain(read_paths.iter().map(|p| p.to_path_buf()))
             .collect();
         let schema = schema(run, target, &required);
         let index = DiffIndex::parse(&diff);
@@ -377,9 +504,10 @@ impl ReviewRunner {
         run_dir: &Path,
         run: &QueuedRun,
         ctx: &PrContext,
+        settings: &RunSettings,
         diff: &str,
-        diff_path: &Path,
     ) -> Result<Result<String, Reviewed>> {
+        let diff_path = &run_dir.join(DIFF);
         Ok(Ok(match (&run.revision, target(run)?, &run.resume) {
             (Some(revision), Some(target), _) => {
                 prompt::draft_revision(&revision.instruction, target, ctx)
@@ -408,6 +536,7 @@ impl ReviewRunner {
                     &interdiff,
                     &interdiff_path,
                     diff_path,
+                    &settings.moved,
                 )
             }
             (None, _, None) => prompt::brief(&run.request, ctx, diff, diff_path),
@@ -544,16 +673,17 @@ fn with_run_report(schema: &mut Value, required: &[String]) {
     }
 }
 
-/// The system prompt for a run of `profile` at `effort` on the diff at
+/// The system prompt for a run of `settings` at `effort` on the diff at
 /// `diff_path`, reading its instruction files and procedure, and the
 /// skills that procedure requires of `plugin`'s and the built-ins.
 async fn system_prompt(
-    profile: &AgentProfile,
+    settings: &RunSettings,
     effort: Effort,
     diff_path: &Path,
-    references: &[&Path],
+    read_paths: &[&Path],
     plugin: &Plugin,
 ) -> Result<(String, Vec<String>)> {
+    let profile = &settings.profile;
     let mut instructions = Vec::new();
     for path in &profile.instructions {
         let text = tokio::fs::read_to_string(path)
@@ -588,7 +718,8 @@ async fn system_prompt(
         &procedure,
         &required,
         &skills,
-        references,
+        &settings.references,
+        read_paths,
     );
     Ok((prompt, required))
 }
@@ -876,6 +1007,11 @@ async fn carry(
 
 /// The directories in `dirs` that exist; a missing one is only a warning,
 /// since a checkout can be moved without the config catching up.
+/// Those of `paths` that exist, with links followed and no `..`.
+fn resolved(paths: &[PathBuf]) -> impl Iterator<Item = PathBuf> {
+    paths.iter().filter_map(|path| path.canonicalize().ok())
+}
+
 fn existing_dirs(dirs: &[PathBuf]) -> Vec<&Path> {
     dirs.iter()
         .map(PathBuf::as_path)

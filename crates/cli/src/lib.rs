@@ -10,6 +10,7 @@ mod intake;
 mod labels;
 pub mod logging;
 pub mod poll;
+mod references;
 pub mod schedule;
 mod serve;
 mod setup;

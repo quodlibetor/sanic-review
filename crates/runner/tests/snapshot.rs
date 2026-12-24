@@ -390,6 +390,10 @@ async fn one_thats_there_is_had_without_waiting_for_the_mirror() {
     let fetching = sanic_runner::mirror::lock_file(&lock, || {}).await.unwrap();
     let held = w.snapshots.existing(&repo(), &sha).unwrap();
     assert_eq!(lib(held.path()), "one\n");
+    let again = async { w.snapshots.get(&url, &repo(), &sha).await.unwrap() };
+    tokio::time::timeout(Duration::from_secs(10), again)
+        .await
+        .expect("it waited for the mirror");
     drop(fetching);
     w.snapshots.sweep(&repo(), |_| false).await.unwrap();
     assert!(held.path().exists());

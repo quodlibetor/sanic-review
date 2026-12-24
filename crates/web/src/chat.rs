@@ -2,9 +2,15 @@
 //! a PR's latest review, to copy into a terminal. The dashboard runs
 //! nothing; `sanic-review chat` does the work where you paste it.
 
+use std::path::PathBuf;
+
 use maud::{Markup, html};
 use sanic_core::pr::PrKey;
-use sanic_runner::{chat::quote, review::ReviewRunner};
+use sanic_runner::{
+    chat::quote,
+    review::{ReferenceDir, ReviewRunner, SnapshotDir},
+    snapshot::Snapshots,
+};
 use sanic_store::SessionRun;
 
 use crate::{App, hold};
@@ -23,14 +29,47 @@ fn cli(app: &App, args: &str) -> String {
     )
 }
 
+/// Keeps those of `read_paths` that are among the `given`, as they resolve.
+/// Pasting the `claude` line records nothing, so it may name only what the
+/// run has on record; `--print-command` adds the profile's new ones.
+fn keep_recorded(read_paths: &mut Vec<PathBuf>, given: &[PathBuf]) {
+    read_paths.retain(|path| {
+        path.canonicalize()
+            .is_ok_and(|resolved| given.contains(&resolved))
+    });
+}
+
 /// The command `sanic-review chat` runs for `session`, or why it can't be
 /// worked out now, which `sanic-review chat` would refuse for too.
 fn claude_line(app: &App, session: &SessionRun) -> Result<String, String> {
     let run = &session.run;
-    let settings = app
+    let mut settings = app
         .control
         .run_settings(&run.request.profile)
         .map_err(|err| format!("{err:#}"))?;
+    let (recorded, given) = {
+        let store = app.store();
+        store
+            .run_references(run.id)
+            .and_then(|references| Ok((references, store.given_read_paths(run.id)?)))
+            .map_err(|err| format!("{err:#}"))?
+    };
+    if let Some(given) = given {
+        keep_recorded(&mut settings.profile.read_paths, &given);
+    }
+    let snapshots = Snapshots::in_data_dir(&app.data_dir);
+    // `--print-command` puts them there, as `sanic-review chat` does.
+    settings.references = recorded
+        .into_iter()
+        .filter(|reference| settings.profile.reach.covers(&reference.repo))
+        .map(|reference| ReferenceDir {
+            dir: reference
+                .at
+                .as_ref()
+                .map(|at| SnapshotDir::Unheld(snapshots.path(&reference.repo, &at.commit))),
+            reference,
+        })
+        .collect();
     Ok(ReviewRunner::new(&app.data_dir)
         .chat_command(run, &session.session_id, &settings, false)
         .shell_line())
@@ -115,5 +154,23 @@ fn copy_row(id: &str, command: &str) -> Markup {
             // Named by the command it copies, where there are several.
             button.btn type="button" data-copy={ "#" (id) } aria-describedby=(id) { "Copy" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_claude_line_names_only_read_paths_on_record() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for name in ["had", "new"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        let had = root.join("new/../had");
+        let mut read_paths = vec![had.clone(), root.join("new"), root.join("missing")];
+        keep_recorded(&mut read_paths, &[root.join("had"), root.join("missing")]);
+        assert_eq!(read_paths, [had]);
     }
 }

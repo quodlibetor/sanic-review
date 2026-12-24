@@ -575,12 +575,24 @@ async fn a_review_and_its_chat_read_only_their_profiles_directories() {
     let checkout = |name: &str| {
         let dir = w.dir.path().join(name);
         std::fs::create_dir(&dir).unwrap();
-        git(&dir, &["init", "-q"]);
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("lib.rs"), name).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", name]);
+        let bare = w.dir.path().join(format!("github/quodlibetor/{name}.git"));
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        git(&dir, &["push", "-q", bare.to_str().unwrap(), "main"]);
         let url = format!("https://github.com/quodlibetor/{name}.git");
         git(&dir, &["remote", "add", "origin", &url]);
-        dir
+        // Only on disk, so no agent may be given it.
+        std::fs::write(dir.join(".env"), "SECRET").unwrap();
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let references = w.data.join("references/quodlibetor").join(name);
+        (dir, references.join(head))
     };
-    let (own, others) = (checkout("tornado"), checkout("chaos-emeralds"));
+    let (own, own_snapshot) = checkout("tornado");
+    let (others, others_snapshot) = checkout("chaos-emeralds");
     let notes = w.dir.path().join("notes");
     let shared = w.dir.path().join("shared");
     for dir in [&notes, &shared] {
@@ -608,25 +620,105 @@ async fn a_review_and_its_chat_read_only_their_profiles_directories() {
             args.windows(2)
                 .any(|a| a[0] == "--add-dir" && Path::new(a[1]) == dir)
         };
-        assert!(given(&own) && given(&notes), "{who}: {args:?}");
-        assert!(!given(&others), "{who} got another profile's: {args:?}");
+        assert!(given(&own_snapshot) && given(&notes), "{who}: {args:?}");
+        assert!(!given(&own), "{who} got the live checkout: {args:?}");
+        for dir in [&others, &others_snapshot] {
+            assert!(!given(dir), "{who} got another profile's: {args:?}");
+        }
         assert!(!given(&shared), "{who} got the runner's too: {args:?}");
+        assert!(own_snapshot.join("lib.rs").is_file());
+        assert!(!own_snapshot.join(".env").exists());
+    };
+    let chat = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_sanic-review"))
+            .args(["chat", "1"])
+            .args(args)
+            .arg("--config")
+            .arg(&w.config)
+            .arg("--data-dir")
+            .arg(&w.data)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        (String::from_utf8(output.stdout).unwrap(), said)
     };
 
     w.serve_until("drafted").await;
     assert_dirs("the review");
     std::fs::remove_file(w.fake.join("args")).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_sanic-review"))
-        .args(["chat", "1", "--config"])
-        .arg(&w.config)
-        .arg("--data-dir")
-        .arg(&w.data)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let (_, said) = chat(&[]);
     assert_dirs("the chat");
+    assert!(!said.contains("warning"), "{said}");
+    let (line, _) = chat(&["--print-command"]);
+    assert!(line.contains(own_snapshot.to_str().unwrap()), "{line}");
+    chat(&["--cleanup"]);
+
+    // Out of the profile, it isn't given, and the chat says what its
+    // session may quote.
+    let without = text.replace(&format!(", {own:?}]"), "]");
+    assert_ne!(without, text);
+    std::fs::write(&w.config, without).unwrap();
+    let (line, said) = chat(&["--print-command"]);
+    assert!(!line.contains("references/"), "{line}");
+    assert!(
+        said.contains("warning") && said.contains("quodlibetor/tornado"),
+        "{said}"
+    );
+}
+
+/// A chat goes on in its run's session, so what it's given joins the run's
+/// record. One that may edit is given nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_chat_may_read_is_recorded_with_its_run() {
+    let w = world().await;
+    w.serve_until("drafted").await;
+    let notes = w.dir.path().canonicalize().unwrap().join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    let text = std::fs::read_to_string(&w.config).unwrap();
+    let dotted = notes.join("../notes");
+    let text = text.replace(
+        "[runner]\n",
+        &format!("[runner]\nread_paths = [{dotted:?}]\n"),
+    );
+    std::fs::write(&w.config, text).unwrap();
+    for (edits, recorded) in [(true, vec![]), (false, vec![notes])] {
+        for args in [&["--print-command", "--allow-edits"][..], &["--cleanup"]] {
+            let args = &args[..if edits { args.len() } else { 1 }];
+            let status = Command::new(env!("CARGO_BIN_EXE_sanic-review"))
+                .args(["chat", "1", "--config"])
+                .arg(&w.config)
+                .arg("--data-dir")
+                .arg(&w.data)
+                .args(args)
+                .status();
+            assert!(status.unwrap().success());
+        }
+        let store = Store::open(&w.data.join("state.db")).unwrap();
+        assert_eq!(store.given_read_paths(1).unwrap(), Some(recorded));
+    }
+}
+
+/// `serve` fetches every profile's reference repositories as it starts, not
+/// only those a run needs.
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_fetches_reference_repositories_as_it_starts() {
+    let w = world().await;
+    let text = std::fs::read_to_string(&w.config).unwrap();
+    let other = "\n[profile.other]\nrepos = [{ github = \"quodlibetor/tornado\" }]\n";
+    std::fs::write(&w.config, text + other).unwrap();
+    let bare = w.dir.path().join("github/quodlibetor/tornado.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    let work = w.dir.path().join("github/work");
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "HEAD:main"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    w.serve_until("went through the reference repositories")
+        .await;
+    let snapshot = w.data.join("references/quodlibetor/tornado").join(head);
+    assert!(snapshot.join("lib.rs").is_file());
 }
 
 #[tokio::test(flavor = "multi_thread")]

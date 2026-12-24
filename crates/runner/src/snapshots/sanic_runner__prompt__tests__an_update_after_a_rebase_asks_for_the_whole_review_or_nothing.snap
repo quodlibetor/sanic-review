@@ -1,6 +1,6 @@
 ---
 source: crates/runner/src/prompt.rs
-expression: "update(&request(ReviewTrigger::Push { from_sha: \"h1\".into(), }), &ctx,\n&resume, &Interdiff::RangeDiff(range.into()),\nPath::new(\"/data/runs/4/interdiff.diff\"), Path::new(\"/data/runs/4/pr.diff\"),)"
+expression: "update(&request(ReviewTrigger::Push { from_sha: \"h1\".into(), }), &ctx,\n&resume, &Interdiff::RangeDiff(range.into()),\nPath::new(\"/data/runs/4/interdiff.diff\"), Path::new(\"/data/runs/4/pr.diff\"),\n&[Moved\n{\n    repo: RepoName::new(\"quodlibetor\", \"tornado\"), from: \"c1\".into(), to:\n    \"c2\".into(),\n}],)"
 ---
 # New commits on org/repo#7 (https://github.com/org/repo/pull/7)
 
@@ -12,6 +12,12 @@ The PR's history was rewritten, as by a rebase, so this is a `git range-diff` of
 ```text
 1:  aaaa = 1:  bbbb Add retries
 ```
+
+## Reference repositories that moved
+
+Their default branches moved since your last review, so the snapshots you read then may be gone. The system prompt lists the new ones.
+
+- quodlibetor/tornado: from c1 to c2
 
 ## Your last review's drafts
 

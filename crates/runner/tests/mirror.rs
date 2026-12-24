@@ -58,6 +58,34 @@ async fn a_leftover_worktree_is_replaced() {
     assert!(!dest.join("scratch").exists());
 }
 
+/// A chat looks whether a session's worktree is free, then waits its turn,
+/// and meanwhile a review that goes on in that session takes it.
+#[tokio::test]
+async fn a_worktree_taken_while_a_checkout_waited_is_left_alone() {
+    let remote = remote();
+    let data = TempDir::new().unwrap();
+    let mirrors = Mirrors::new(data.path().join("mirrors"));
+    let url = remote.root.path().to_string_lossy();
+    let dest = data.path().join("worktrees/1");
+    let lock = data.path().join("mirrors/org/repo.git.lock");
+    let turn = Mutex::new(Some(lock_file(&lock, || ()).await.unwrap()));
+    let take_it = |step| {
+        assert_eq!(step, Step::Waiting);
+        std::fs::create_dir_all(dest.join("theirs")).unwrap();
+        turn.lock().unwrap().take();
+    };
+    let key = key();
+    let (head, base) = (&remote.head, &remote.base);
+    let late = mirrors.checkout_free(&url, &key, head, base, &dest, take_it);
+    assert!(late.await.unwrap().is_none());
+    assert!(dest.join("theirs").exists());
+
+    std::fs::remove_dir_all(&dest).unwrap();
+    let free = mirrors.checkout_free(&url, &key, head, base, &dest, |_| {});
+    assert!(free.await.unwrap().is_some());
+    assert!(dest.join("lib.rs").exists());
+}
+
 #[tokio::test]
 async fn a_vanished_head_is_an_error() {
     let remote = remote();
