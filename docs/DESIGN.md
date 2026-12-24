@@ -3539,20 +3539,42 @@ fonttools (run through `uv`, which only this task needs) to
 - **Paste a batch.** The top bar's button, or `b`, opens a dialog for a
   batch of PRs pasted from Slack: `GET /intake` for the paste box,
   `POST /intake/found` for the live list beside it, `POST /intake/preview`
-  and `POST /intake`. The box takes the
-  text and, from the paste event, the clipboard's HTML, which accumulates
-  over several pastes and is dropped when the box is emptied; the browser's
-  local date goes with it. The script refuses a text plus HTML over 256 KiB
-  before sending, in the server's own words, and the server bounds it again.
+  and `POST /intake`. The post takes the box's text, its HTML when it has
+  links, and the browser's local date. The script refuses a text plus HTML
+  over 256 KiB before sending, in the server's own words, and the server
+  bounds it again.
+  - **Editor.** The box is a textarea, which the script replaces with a
+    `contenteditable` editor where pasted links show as links; without the
+    script the textarea works as plain text. The form's text and HTML are
+    written from what the editor holds, when the live list is read and
+    before the form is sent or the page left, so what you see is what's
+    sent: deleting a line drops its PR, a link left without visible text is
+    no link, and pastes one after another keep all their links. The script
+    puts every paste and drop in itself, at the caret, as new nodes cleaned
+    from the clipboard's HTML (see Security), or its plain text when the
+    HTML shows none. Each line of the text with a word that holds
+    `https://` or a `#` and a digit, and that the HTML has neither as text
+    nor as a link's URL, is added under the HTML in the same step, so a PR
+    only the text names isn't lost. That decides only what's shown: the
+    server is the only judge of what's a PR. So an added line may name
+    nothing new, or keep a PR whose own line you delete; the box and the
+    live list show both. Typing after a paste that ends in a paragraph or
+    list item continues that line, but another paste there starts its own.
+    So does a paste that starts with a URL or a link right after a word, and
+    any paste right after a URL, which would otherwise run together. A
+    pasted link with no visible text shows its URL, and table cells are kept
+    apart. A paste too long to send is refused with a line saying so, before it
+    changes the box. Undo and redo are the script's too, from the usual
+    keys: the browser's can't take back nodes a script added. The oldest
+    steps go when the history grows large. A click on a link in the editor does
+    nothing, so it can't lose the paste, and nothing can be dragged out.
   - **Live list.** Beside the box (under it when narrow) is a count and
-    list of the PRs in the paste so far, so you can see that links were
-    kept when the box shows only titles. The script posts the form to
+    list of the PRs in the paste so far. The script posts the form to
     `POST /intake/found` as soon as something is pasted and after a pause
     in typing. The handler reads the paste through the same function as
-    the preview, so the list is what Preview would work from: PRs from the
-    kept HTML stay listed after their line is deleted from the box, until
-    it's emptied. It only parses: it's given no app state, so it can't
-    reach GitHub, the store or `serve`. Each PR is a link, opening a new
+    the preview, so the list is what Preview would work from. It only
+    parses: it's given no app state, so it can't reach GitHub, the store
+    or `serve`. Each PR is a link, opening a new
     tab so the paste isn't lost, with the rest of the first line that
     names only it as its title, when there is one. With no PRs it says
     why, in the preview's words, and a paste over the size limit is
@@ -3567,7 +3589,8 @@ fonttools (run through `uv`, which only this task needs) to
     do (`Control::intake_preview`). A paste that can't be read (too long,
     over 50 PRs, no links, links that aren't PRs, or Slack's Copy message,
     which drops links) shows the paste box again with the reason and the
-    text kept, and `serve` isn't asked; so does a rate limit, with the wait.
+    text and links kept, and `serve` isn't asked; so does a rate limit,
+    with the wait.
     While it reads, the paste card says "Reading the pasted PRs from
     GitHub…" in a status line and in the top bar's notice (as Review any
     PR does), and the Preview button is disabled.
@@ -4576,15 +4599,31 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   is an error).
   Neither form is ever `data-direct`, and `y` sends neither, so
   `dashboard.confirm_local_actions` can't skip the ask. The paste's HTML
-  is tokenised for its lines and `href`s and never rendered or stored.
-  The preview echoes only the text back, and the live list only titles
-  from the text or the HTML's lines, both escaped; the list's links are
+  is tokenised by the server for its lines and `href`s and never stored or
+  sent back as markup: a refused preview returns the text and HTML only as
+  escaped field values, and the live list only titles, escaped, with links
   built from the parsed keys, never from a pasted `href`. Confirm
   reads every `key` again through `PrKey::parse_ref` and every `label`
   through `LabelName::parse`, with at most 50 and 20, so a hidden field
   edited by hand gains nothing over typing it: a forged key is a PR you
   could have pasted, under the same cap, skips and holds. Paste text,
   labels and the sender never reach an agent.
+- The paste editor never lets the browser insert a paste or a drop. The
+  script parses the clipboard's HTML with `DOMParser`, whose document runs
+  and loads nothing, and builds new nodes from an allowlist: text, breaks,
+  blocks as `div`, lists, bold, italic, and links. The only attribute it
+  writes is a link's `href`, and only an `https:` URL. HTML whose tags nest
+  past any real copy is flattened to its text, links and breaks before it's
+  parsed, and the new nodes nest to a fixed depth and stop at the size
+  limit, so a crafted paste doesn't hang the page. Scripts, styles,
+  frames, media, templates, SVG and MathML go with their content; images go,
+  and any other element leaves its text. Flattening takes out tags without
+  that distinction, so in over-nested HTML the text and links inside an SVG,
+  a template or a media element are kept, as plain text and https links like
+  any others. No HTML string is ever put in the
+  page, and HTML the server hands back is cleaned the same way. Responses
+  turn DNS prefetching off, so a pasted link's host isn't looked up. The
+  server trusts none of this and reads both fields as before.
 - Review all left (a group page's card) starts reviews of many PRs at
   once, so it's guarded. It starts a run only after a clean check: a PR
   with `.claude` findings or a failed check is left out of the card and

@@ -12856,7 +12856,7 @@ async fn intake_found_lists_what_the_preview_would_read() {
         (PLAIN_TXT, PLAIN_HTML),
         (PLAIN_TXT, ""),
         (mixed, ""),
-        // A line deleted from the box is still in the HTML.
+        // The HTML names more than the text.
         ("https://github.com/org/repo/pull/11", ROUNDUP_HTML),
     ] {
         let asked = f.previews().len();
@@ -12913,6 +12913,56 @@ async fn intake_found_says_why_there_is_nothing_as_the_preview_does() {
         assert_eq!(found_in(&reply.body), empty);
     }
     assert!(f.previews().is_empty());
+}
+
+/// A refused preview gives back the editor's HTML as well as its text, so its
+/// links come back, but only as a field's escaped value.
+#[tokio::test]
+async fn intake_preview_refused_refills_the_html_as_a_value() {
+    let f = fixture(false).await;
+    let html = r#"<a href="https://example.com/">ring</a>"><script>alert(1)</script>"#;
+    let reply = f.paste("ring", html, "").await;
+    assert!(paste_error(&reply.body).is_some(), "{}", reply.body);
+    let card = card_of(&reply.body);
+    let value =
+        maud::html! { textarea name="html" aria-hidden="true" tabindex="-1" hidden { (html) } }
+            .into_string();
+    assert!(card.contains(&value), "{card}");
+    assert!(!card.contains("<script"), "{card}");
+}
+
+/// A paste is always taken from the browser, and nothing in the editor's code
+/// takes an HTML string. This reads the script; it doesn't run it, and no
+/// test in the repo does.
+#[tokio::test]
+async fn the_paste_editor_never_puts_in_html_as_a_string() {
+    let f = fixture(false).await;
+    let reply = f.get("/assets/app.js").await;
+    let start = reply.body.find("// The paste box. The textarea").unwrap();
+    let end = start + reply.body[start..].find("// Sent once, and").unwrap();
+    let editor = &reply.body[start..end];
+    for sink in [
+        "innerHTML =",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "execCommand",
+        "createContextualFragment",
+        "importNode",
+        "document.write",
+    ] {
+        assert!(!editor.contains(sink), "{sink}");
+    }
+    for event in ["paste", "drop"] {
+        assert!(
+            editor.contains(&format!(
+                "onEditor(\"{event}\", function (e, editor) {{\n    e.preventDefault();"
+            )),
+            "{event}"
+        );
+    }
+    // A pasted link's host isn't looked up before it's followed.
+    let page = f.get("/intake").await;
+    assert_eq!(page.headers["x-dns-prefetch-control"], "off");
 }
 
 /// The list is the script's: served hidden, after the form, and changed only
@@ -13133,6 +13183,12 @@ async fn intake_preview_rate_limited_keeps_the_text_and_says_the_wait() {
         Some("GitHub rate limit; try again in 42 s")
     );
     assert!(card_of(&reply.body).contains("spark rollout"));
+    // Its links come back with it.
+    let html = r#"<a href="https://github.com/org/repo/pull/11">ring</a>"#;
+    let reply = f.paste("ring", html, "").await;
+    let field =
+        maud::html! { textarea name="html" aria-hidden="true" tabindex="-1" hidden { (html) } };
+    assert!(reply.body.contains(&field.into_string()), "{}", reply.body);
     // A wait of under a second still says one.
     *f.serve.previewed.lock().unwrap() =
         Some(crate::Previewed::RateLimited(Duration::from_millis(10)));

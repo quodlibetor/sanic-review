@@ -5217,6 +5217,47 @@ main:has(> .cf[data-intake="paste"]) {
   }
 }
 
+/* The paste box as the script makes it, looking as the textarea does. */
+.pb-edit {
+  box-sizing: border-box;
+  min-height: 15rem;
+  max-height: 60vh;
+  overflow-y: auto;
+  resize: vertical;
+  /* Spaces at a line's end stay, so words typed after them stay apart. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-lg);
+  background: var(--card);
+  color: var(--fg);
+  caret-color: var(--accent);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-5);
+}
+
+.pb-edit:focus {
+  border-color: var(--accent);
+}
+
+.pb-edit.empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--dim);
+  pointer-events: none;
+}
+
+.pb-edit :is(ul, ol) {
+  margin: 0;
+  padding-left: 1.4rem;
+}
+
+.pb-edit a {
+  text-decoration: underline;
+  cursor: text;
+}
+
 /* As the paste box's label, beside it. */
 .pb-found h2 {
   margin: var(--space-10) 0 var(--space-3);

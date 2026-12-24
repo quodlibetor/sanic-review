@@ -8,9 +8,10 @@ expression: "readable(&f, card_of(&page.body))"
 <div class="pb-cols">
 <form class="pb-paste" method="post" action="/intake/preview" data-max-bytes="262144" data-working="Reading the pasted PRs from GitHub…" data-limit-ms="180000">
 <input type="hidden" name="csrf" value="<token>">
-<input type="hidden" name="html" value="">
+<textarea name="html" aria-hidden="true" tabindex="-1" hidden>
+</textarea>
 <input type="hidden" name="day" value="">
-<label class="instruction" for="intake-text">Slack messages, one or several</label>
+<label class="instruction" id="intake-text-l" for="intake-text">Slack messages, one or several</label>
 <textarea id="intake-text" name="text" rows="10" autofocus spellcheck="false" placeholder="Paste here">
 </textarea>
 <p class="note pb-note">Only GitHub pull request links are read; the rest of the text is ignored. Nothing is posted anywhere.</p>

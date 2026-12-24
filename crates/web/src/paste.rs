@@ -87,7 +87,10 @@ pub struct DialogQuery {
 /// names one.
 pub async fn dialog(State(app): State<Shared>, Query(query): Query<DialogQuery>) -> Markup {
     let group = preset(&app, query.group);
-    page_of(&app, &paste_card(&app, "", None, group))
+    page_of(
+        &app,
+        &paste_card(&app, &PreviewForm::default(), None, group),
+    )
 }
 
 /// The open group `id` names, if it names one: one gone or closed since
@@ -105,12 +108,18 @@ fn preset(app: &App, id: Option<LabelId>) -> Option<LabelId> {
     }
 }
 
-/// The paste box, refilled with `text` and saying why the last paste
+/// The paste box, refilled with `paste` and saying why the last paste
 /// couldn't be read, if it couldn't, and carrying the `group` its preview
-/// names first. It isn't a confirm card's form, so the dialog's `y` doesn't
-/// send it, and the script never sends it unasked: a preview spends GitHub
-/// quota.
-fn paste_card(app: &App, text: &str, error: Option<&str>, group: Option<LabelId>) -> Markup {
+/// names first. The refilled HTML is only a field's value, which the script
+/// cleans into its editor as it does a paste. It isn't a confirm card's
+/// form, so the dialog's `y` doesn't send it, and the script never sends it
+/// unasked: a preview spends GitHub quota.
+fn paste_card(
+    app: &App,
+    paste: &PreviewForm,
+    error: Option<&str>,
+    group: Option<LabelId>,
+) -> Markup {
     html! {
         div.cf data-intake="paste" {
             p.kind { (KIND) }
@@ -120,16 +129,18 @@ fn paste_card(app: &App, text: &str, error: Option<&str>, group: Option<LabelId>
                     data-max-bytes=(MAX_PASTE_BYTES)
                     data-working=(READING_PASTE) data-limit-ms=(INTAKE_LIMIT.as_millis()) {
                     (csrf_field(app))
-                    // Set by the page's script from the clipboard's HTML and the
-                    // browser's date.
-                    input type="hidden" name="html" value="";
+                    // Set by the page's script from its editor, which it puts
+                    // in the textarea's place, and the browser's date. The
+                    // HTML is in a textarea since the browser refills one on
+                    // coming back, but not a hidden input.
+                    textarea name="html" aria-hidden="true" tabindex="-1" hidden { (paste.html) }
                     input type="hidden" name="day" value="";
                     @if let Some(group) = group {
                         input type="hidden" name="group" value=(group);
                     }
-                    label.instruction for="intake-text" { "Slack messages, one or several" }
+                    label.instruction #intake-text-l for="intake-text" { "Slack messages, one or several" }
                     textarea #intake-text name="text" rows="10" autofocus spellcheck="false"
-                        placeholder="Paste here" { (text) }
+                        placeholder="Paste here" { (paste.text) }
                     @if let Some(error) = error {
                         p.pb-err role="alert" { (error) }
                     }
@@ -190,11 +201,11 @@ fn found_list(found: &Found) -> Markup {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct PreviewForm {
     #[serde(default)]
     text: String,
-    /// The clipboard's `text/html`, when the script had it.
+    /// The script's editor as HTML, when it holds a link.
     #[serde(default)]
     html: String,
     /// The browser's local `YYYY-MM-DD`.
@@ -237,7 +248,7 @@ pub async fn preview(
     Form(form): Form<PreviewForm>,
 ) -> Result<Markup, Error> {
     let group = preset(&app, form.group);
-    let again = |why: &str| page_of(&app, &paste_card(&app, &form.text, Some(why), group));
+    let again = |why: &str| page_of(&app, &paste_card(&app, &form, Some(why), group));
     let paste = match form.read() {
         Ok(paste) => paste,
         Err(why) => return Ok(again(&why)),

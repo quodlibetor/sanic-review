@@ -97,6 +97,9 @@ pub async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Respo
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    // Else the browser may look up the host of a link in a paste or a
+    // comment before you follow it.
+    headers.insert("x-dns-prefetch-control", HeaderValue::from_static("off"));
     headers.insert(
         header::REFERRER_POLICY,
         // Links out carry no referrer; the dashboard's own requests keep

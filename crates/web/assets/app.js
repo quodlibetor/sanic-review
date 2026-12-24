@@ -1422,6 +1422,7 @@
     };
     read.timer = setTimeout(function () {
       if (!current()) return;
+      writeFields(form);
       const long = tooLong(form);
       if (long) {
         showFound(panel, long, []);
@@ -1470,30 +1471,757 @@
     list.replaceChildren.apply(list, items);
   }
 
-  // The HTML flavour of each paste accumulates beside the text, so a batch
-  // spread over messages keeps the links of all of them. Emptying the box
-  // starts over.
-  document.addEventListener(
-    "paste",
-    function (e) {
-      const box = e.target;
-      if (!box.matches || !box.matches(".pb-paste textarea")) return;
-      const html = e.clipboardData && e.clipboardData.getData("text/html");
-      if (html) box.form.elements.html.value += html;
-      // Read once the text is in the box, which is after this event.
-      readPaste(box.form, 0);
-    },
-    true
-  );
-  document.addEventListener("input", function (e) {
-    const box = e.target;
-    if (!box.matches || !box.matches(".pb-paste textarea")) return;
-    if (box.value === "") box.form.elements.html.value = "";
+  // The paste box. The textarea becomes an editor where pasted links show as
+  // links, and the form's `text` and `html` are written from what the editor
+  // holds, so what you see is what is sent. Without the script the textarea
+  // stays. A paste is untrusted: the browser never inserts it. It's parsed
+  // into an inert document, and `cleaned` builds new nodes from that, with no
+  // attribute but a link's checked href.
+  const EDITOR = ".pb-edit";
+  const HTML_NS = "http://www.w3.org/1999/xhtml";
+  // Dropped with everything in them; any other unknown tag leaves its text.
+  const DROPPED =
+    /^(script|style|template|iframe|noframes|noembed|object|embed|applet|audio|video|canvas|head|title)$/;
+  const BLOCK =
+    /^(p|div|h[1-6]|blockquote|pre|table|caption|tr|section|article|header|footer|main|aside|nav|address|figure|figcaption|fieldset|form|dl|dt|dd|details|summary)$/;
+  // A character that shows: not a space, a control or a zero-width one.
+  const VISIBLE = /[^\s\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\u2800]/u;
+  // What the server ends a word at, and what it trims from one.
+  const WORD_ENDS = /[\s<>|()"'`,]+/;
+  const WORD_TRIM = /[.:;!?]+$/;
+  // Lists nested deeper are flattened into the last.
+  const LISTS_MAX = 6;
+  // Clipboard HTML longer than this isn't parsed. Most of it is markup that
+  // is dropped, so it's far over what the form may send.
+  const PARSE_MAX = 8 << 20;
+  // Images are dropped, so one's data doesn't count toward that.
+  const INLINE_IMAGE = /\bsrc="data:image\/[^"<>\s]*"/gi;
+  const TAG = /<(\/?)([a-z][a-z0-9-]*)(?=[\s/>])[^<>]*>/gi;
+  const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
+  // Tags whose content isn't parsed as tags, so it goes with them.
+  const RAW = /^(script|style|iframe|noframes|noembed|title)$/;
+  const NESTING_MAX = 200;
+  const LONG_PASTE = 500;
+  const HISTORY_MAX = 50;
+  // The elements the history may hold in all, past its latest state.
+  const HISTORY_NODES = 100000;
+  const TYPING_RUN_MS = 1000;
+  // Each editor's undo history, and the fields it last wrote.
+  const edits = new WeakMap();
+
+  // A form's own properties can be hidden by its inputs' names, so a pasted
+  // node is read through the prototypes.
+  function reader(proto, name) {
+    const get = Object.getOwnPropertyDescriptor(proto, name).get;
+    return (node) => get.call(node);
+  }
+  const typeOf = reader(Node.prototype, "nodeType");
+  const childrenOf = reader(Node.prototype, "childNodes");
+  const nameOf = reader(Element.prototype, "localName");
+  const nsOf = reader(Element.prototype, "namespaceURI");
+  const styleOf = reader(HTMLElement.prototype, "style");
+
+  function httpsUrl(href) {
+    try {
+      const url = new URL(href);
+      return url.protocol === "https:" ? url.href : "";
+    } catch (err) {
+      return "";
+    }
+  }
+
+  // New nodes, in a fragment, for what `from` holds: text, breaks, lists,
+  // bold, italic, https links, and a div for each line of a block. They nest
+  // no deeper than the lists and one each of the rest, however deep `from`
+  // does. `kept`: `from` is the editor or came from one, so its spaces and
+  // newlines are as typed, and a link without visible text is only its text;
+  // in a paste they collapse, and such a link shows its URL. Null if it would
+  // hold more than `max` characters.
+  function cleaned(from, kept, max) {
+    const all = document.createDocumentFragment();
+    // Where blocks and loose text go: `all`, or the list or item open in it.
+    let box = all;
+    // The line's div in a block, and the inline elements open at its end.
+    let line = null;
+    let open = [];
+    // The text not yet in a node, and where it goes.
+    let words = "";
+    let place = null;
+    let size = 0;
+    // Whether the line has nothing in it yet, or ends in a space.
+    let fresh = true;
+    let spaced = false;
+    // A space before anything else, kept only if text follows it.
+    let first = !kept;
+    let lead = false;
+
+    function count(n) {
+      size += n;
+      return size <= max;
+    }
+    function flush() {
+      if (words) place.append(words);
+      words = "";
+    }
+    function endLine() {
+      flush();
+      line = null;
+      place = null;
+      open = [];
+      fresh = true;
+      spaced = false;
+      first = false;
+    }
+    // The element for a leaf in context `c`, sharing what's open.
+    function placeFor(c) {
+      if (c.block && !line) {
+        line = document.createElement("div");
+        box.append(line);
+        count(1);
+      }
+      const want = [];
+      if (c.link) want.push([c.link, "a"]);
+      if (c.b) want.push(["b", "b"]);
+      if (c.i) want.push(["i", "i"]);
+      let same = 0;
+      while (same < open.length && same < want.length && open[same].key === want[same][0]) same += 1;
+      if (same === open.length && same === want.length && place) return;
+      flush();
+      open.length = same;
+      want.slice(same).forEach(function (w) {
+        const el = document.createElement(w[1]);
+        if (w[1] === "a") {
+          el.setAttribute("href", c.link.href);
+          count(c.link.href.length);
+        }
+        (open.length ? open[open.length - 1].el : line || box).append(el);
+        open.push({ key: w[0], el: el });
+      });
+      place = open.length ? open[open.length - 1].el : line || box;
+    }
+    function putBreak(c) {
+      placeFor(c);
+      flush();
+      place.append(document.createElement("br"));
+      fresh = true;
+      spaced = false;
+      first = false;
+      count(1);
+    }
+    function putText(text, c) {
+      if (!kept && !c.pre) {
+        text = text.replace(/\s+/g, " ");
+        if ((spaced || (fresh && !first)) && text[0] === " ") text = text.slice(1);
+        if (first && text === " ") {
+          lead = true;
+          return;
+        }
+        if (first && lead && text[0] !== " ") text = " " + text;
+      }
+      if (!text) return;
+      placeFor(c);
+      words += text;
+      fresh = false;
+      first = false;
+      spaced = text.endsWith(" ");
+      if (c.link && VISIBLE.test(text)) c.link.seen = true;
+      count(text.length);
+    }
+    function putLines(text, c) {
+      let at = 0;
+      for (const end of text.matchAll(/\r\n?|\n/g)) {
+        putText(text.slice(at, end.index), c);
+        putBreak(c);
+        at = end.index + end[0].length;
+        if (size > max) return;
+      }
+      putText(text.slice(at), c);
+    }
+    // Walks `node` in a list or item of its own; one left empty goes again.
+    function inside(name, node, c) {
+      const was = box;
+      endLine();
+      box = document.createElement(name);
+      was.append(box);
+      count(1);
+      walk(node, c);
+      endLine();
+      if (!box.hasChildNodes()) box.remove();
+      box = was;
+    }
+    function walk(node, c) {
+      for (const child of childrenOf(node)) {
+        if (size > max) return;
+        visit(child, c);
+      }
+    }
+    function visit(node, c) {
+      if (typeOf(node) === Node.TEXT_NODE) {
+        if (kept || c.pre) putLines(node.data, c);
+        else putText(node.data, c);
+        return;
+      }
+      // SVG and MathML go whole, as they have links and scripts of their own.
+      if (typeOf(node) !== Node.ELEMENT_NODE || nsOf(node) !== HTML_NS) return;
+      const name = nameOf(node);
+      if (DROPPED.test(name)) return;
+      if (name === "br" || name === "hr") {
+        putBreak(c);
+        return;
+      }
+      const style = styleOf(node);
+      const next = Object.assign({}, c);
+      if (name === "pre" || /^(pre|break-spaces)/.test(style.whiteSpace)) next.pre = true;
+      if (name === "b" || name === "strong") next.b = true;
+      if (name === "i" || name === "em") next.i = true;
+      if (name === "a") {
+        const href = httpsUrl(node.getAttribute("href"));
+        const shown = !kept || VISIBLE.test(node.textContent);
+        next.link = href && shown ? { href: href, seen: false } : null;
+      }
+      if ((name === "ul" || name === "ol") && c.lists < LISTS_MAX) {
+        next.lists += 1;
+        next.list = true;
+        next.block = false;
+        inside(name, node, next);
+      } else if (name === "li" && c.list) {
+        next.list = false;
+        next.block = false;
+        inside("li", node, next);
+      } else if (/^(ul|ol|li)$/.test(name) || BLOCK.test(name) || style.display === "block") {
+        next.block = true;
+        next.list = c.list && name !== "li";
+        endLine();
+        walk(node, next);
+        endLine();
+      } else {
+        walk(node, next);
+        // Else a cell's text runs into the next: `o/r#1` then `5` would
+        // read as `o/r#15`.
+        if (name === "td" || name === "th") putText(" ", c);
+      }
+      if (name === "a" && next.link && !next.link.seen) putText(next.link.href, next);
+    }
+
+    walk(from, { link: null, b: false, i: false, pre: false, block: false, list: false, lists: 0 });
+    flush();
+    return size > max ? null : all;
+  }
+
+  // `html` without the nesting, if its tags nest or stay open past any real
+  // copy, since the browser's parser takes seconds over thousands of them.
+  // Its links stay, blocks become breaks, and any other tag goes. Only how
+  // it reads changes: what's left is parsed and cleaned like any other.
+  function untangled(html) {
+    let depth = 0;
+    for (const tag of html.matchAll(TAG)) {
+      if (!VOID.test(tag[2])) depth = Math.max(0, depth + (tag[1] ? -1 : 1));
+      if (depth > NESTING_MAX) {
+        return html
+          .replace(TAG, function (whole, close, name) {
+            name = name.toLowerCase();
+            if (name === "a" || RAW.test(name)) return whole;
+            if (/^(br|hr|ul|ol|li)$/.test(name) || BLOCK.test(name)) return "<br>";
+            return name === "td" || name === "th" ? " " : "";
+          })
+          .replace(/<br>(?:\s*<br>)+/g, "<br>");
+      }
+    }
+    return html;
+  }
+
+  // `html` parsed and cleaned: null if it's over `max`.
+  function nodesOf(html, kept, max) {
+    if (html.length > PARSE_MAX) html = html.replace(INLINE_IMAGE, "");
+    if (html.length > PARSE_MAX) return null;
+    html = untangled(html);
+    return cleaned(new DOMParser().parseFromString(html, "text/html").body, kept, max);
+  }
+
+  // Text and the breaks for its newlines.
+  function plainNodes(text) {
+    const all = document.createDocumentFragment();
+    text.split(/\r\n?|\n/).forEach(function (line, i) {
+      if (i > 0) all.append(document.createElement("br"));
+      if (line) all.append(line);
+    });
+    return all;
+  }
+
+  // The editor's lines as text, where a block or a break ends one.
+  function textOf(editor) {
+    let text = "";
+    let fresh = true;
+    const end = function () {
+      text += "\n";
+      fresh = true;
+    };
+    const walk = function (node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (node.data) {
+          text += node.data.replace(/[\u00a0\t]/g, " ");
+          fresh = node.data.endsWith("\n");
+        }
+        return;
+      }
+      if (node.localName === "br") {
+        end();
+        return;
+      }
+      const block = /^(div|p|ul|ol|li)$/.test(node.localName);
+      if (block && !fresh) end();
+      node.childNodes.forEach(walk);
+      if (block && !fresh) end();
+    };
+    editor.childNodes.forEach(walk);
+    // The last block's end is not a line of its own.
+    return text.replace(/\n$/, "");
+  }
+
+  function isBlank(node) {
+    return !VISIBLE.test(node.textContent);
+  }
+
+  // Writes the form's fields from its editor, if it changed since. The HTML
+  // goes only when there is a link to keep, since the text says the rest.
+  function writeFields(form) {
+    const editor = form.querySelector(EDITOR);
+    const edit = editor && edits.get(editor);
+    if (!edit || !edit.changed) return;
+    edit.changed = false;
+    const blank = isBlank(editor);
+    let html = "";
+    if (!blank && editor.querySelector("a")) {
+      const box = document.createElement("div");
+      box.append(cleaned(editor, true, Infinity));
+      if (box.querySelector("a")) html = box.innerHTML;
+    }
+    form.elements.text.value = blank ? "" : textOf(editor);
+    form.elements.html.value = html;
+    edit.text = form.elements.text.value;
+    edit.html = html;
+  }
+
+  // Fills the editor from the form's fields, as the server refilled them
+  // after a refused preview or the browser did on coming back.
+  function fillEditor(editor) {
+    const form = editor.closest("form");
+    const edit = edits.get(editor);
+    writeFields(form);
+    const text = form.elements.text.value;
+    const html = form.elements.html.value;
+    if (edit.text === text && edit.html === html) return;
+    editor.replaceChildren((html && nodesOf(html, true, Infinity)) || plainNodes(text));
+    edit.past = [];
+    edit.future = [];
+    edit.changed = true;
+    writeFields(form);
+    showEmpty(editor);
+  }
+
+  // The placeholder shows while there's no text and at most a break.
+  function showEmpty(editor) {
+    const few = editor.getElementsByTagName("*").length < 2;
+    editor.classList.toggle("empty", few && !editor.textContent);
+  }
+
+  function setupEditor(form) {
+    if (form.querySelector(EDITOR)) return;
+    const area = form.elements.text;
+    const label = form.querySelector("label.instruction");
+    const editor = document.createElement("div");
+    editor.className = "pb-edit";
+    editor.contentEditable = "true";
+    editor.spellcheck = false;
+    editor.setAttribute("role", "textbox");
+    editor.setAttribute("aria-multiline", "true");
+    editor.setAttribute("aria-labelledby", label.id);
+    editor.setAttribute("aria-placeholder", area.placeholder);
+    editor.dataset.placeholder = area.placeholder;
+    // Where the dialog puts the focus as it opens.
+    area.removeAttribute("autofocus");
+    editor.setAttribute("autofocus", "");
+    area.hidden = true;
+    area.before(editor);
+    label.addEventListener("click", function () {
+      editor.focus();
+    });
+    edits.set(editor, {
+      past: [],
+      future: [],
+      before: null,
+      run: "",
+      at: 0,
+      changed: false,
+      text: "",
+      html: "",
+      // The last line of the last paste, until the next edit.
+      pasted: null,
+    });
+    fillEditor(editor);
+    showEmpty(editor);
+    editor.focus();
+  }
+
+  // Undo is the script's own: the browser's can't take back nodes a script
+  // put in, and only an HTML string could go in through it. A state is a copy
+  // of the editor's nodes and where the caret was, as child indexes.
+  function snapshot(editor) {
+    const sel = window.getSelection();
+    let at = null;
+    if (sel.focusNode && editor.contains(sel.focusNode)) {
+      at = [sel.focusOffset];
+      for (let n = sel.focusNode; n !== editor; n = n.parentNode) {
+        at.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+      }
+    }
+    const nodes = document.createDocumentFragment();
+    editor.childNodes.forEach(function (n) {
+      nodes.append(n.cloneNode(true));
+    });
+    const pasted = atPasteEnd(edits.get(editor).pasted, rangeIn(editor));
+    return { nodes: nodes, at: at, size: editor.getElementsByTagName("*").length, pasted: pasted };
+  }
+
+  function restore(editor, state) {
+    editor.replaceChildren(state.nodes);
+    let node = editor;
+    const at = state.at || [editor.childNodes.length];
+    at.slice(0, -1).forEach(function (i) {
+      node = node.childNodes[i];
+    });
+    window.getSelection().collapse(node, at[at.length - 1]);
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentNode;
+    edits.get(editor).pasted = state.pasted ? el.closest(EDITOR + " :is(div, li)") : null;
+  }
+
+  function stepHistory(editor, back) {
+    const edit = edits.get(editor);
+    const from = back ? edit.past : edit.future;
+    if (!from.length) return;
+    (back ? edit.future : edit.past).push(snapshot(editor));
+    edit.run = "";
+    restore(editor, from.pop());
+    changed(editor, TYPING_MS);
+  }
+
+  // Before a change to the editor: keeps its state if the change is a step
+  // of its own, and not more of a run of typing. `run`: the kind of typing,
+  // or "" for a change that always is one.
+  function beforeEdit(editor, run) {
+    const edit = edits.get(editor);
+    const now = Date.now();
+    const more = run && run === edit.run && now - edit.at <= TYPING_RUN_MS;
+    // One kept for typing that changed nothing stays for the rest of its run.
+    if (!more) edit.before = snapshot(editor);
+    edit.run = run;
+    edit.at = now;
+  }
+
+  // After it: the kept state joins the history, then the list is read.
+  function edited(editor, wait) {
+    const edit = edits.get(editor);
+    if (edit.before) edit.past.push(edit.before);
+    edit.before = null;
+    edit.future = [];
+    let held = edit.past.reduce((n, state) => n + state.size, 0);
+    while (edit.past.length > 1 && (edit.past.length > HISTORY_MAX || held > HISTORY_NODES)) {
+      held -= edit.past.shift().size;
+    }
+    changed(editor, wait);
+  }
+
+  // The fields are written when the list is read, which waits for a pause in
+  // typing, or sooner if the form is sent or the page left.
+  function changed(editor, wait) {
+    const form = editor.closest("form");
+    edits.get(editor).changed = true;
+    showEmpty(editor);
     // What was wrong with the last paste may not be wrong with this one; the
     // list says.
-    const error = box.form.querySelector(".pb-err");
+    const error = form.querySelector(".pb-err");
     if (error) error.remove();
-    readPaste(box.form, e.inputType === "insertFromPaste" ? 0 : TYPING_MS);
+    readPaste(form, wait);
+  }
+  window.addEventListener("pagehide", function () {
+    document.querySelectorAll("form.pb-paste").forEach(writeFields);
+  });
+
+  // Puts `nodes` in place of what `range` covers, the caret after them, and
+  // then `tail`, if any.
+  function insertNodes(editor, range, nodes, tail) {
+    const edit = edits.get(editor);
+    if (atPasteEnd(edit.pasted, range)) {
+      // Its own line, at the top level, or posts pasted in a row would nest.
+      let top = edit.pasted;
+      while (top.parentNode !== editor) top = top.parentNode;
+      range.setStartAfter(top);
+      range.collapse(true);
+    }
+    if (!range.collapsed) {
+      range.deleteContents();
+      // What the deletion leaves of the elements it cut through.
+      Array.from(editor.querySelectorAll("a, b, i, li, ul, ol, div"))
+        .reverse()
+        .forEach(function (el) {
+          if (!el.textContent && !el.querySelector("br") && !el.contains(range.startContainer)) el.remove();
+        });
+      dropUnseenLinks(editor);
+    }
+    if (!editor.textContent) {
+      editor.replaceChildren();
+      range.selectNodeContents(editor);
+    }
+    // Inside a link, the link is split around them.
+    const start = range.startContainer;
+    const link = (start.nodeType === Node.ELEMENT_NODE ? start : start.parentNode).closest(EDITOR + " a");
+    if (link) {
+      range.setEndAfter(link);
+      const tail = range.extractContents();
+      link.after(tail);
+      range.setStartAfter(link);
+      range.collapse(true);
+      [link, link.nextSibling].forEach(function (half) {
+        if (half && !half.textContent) half.remove();
+      });
+    }
+    const first = nodes.firstChild;
+    const caret = document.createElement("span");
+    nodes.append(caret);
+    if (tail) nodes.append(tail);
+    // In the dialog over the index, Chrome takes so long for each node put
+    // in during a paste that a long one hangs. So the editor is out of the
+    // page while they go in.
+    if (nodes.childNodes.length > LONG_PASTE) {
+      const at = [range.startContainer, range.startOffset];
+      const area = editor.nextSibling;
+      editor.remove();
+      range = document.createRange();
+      range.setStart(at[0], at[1]);
+      range.insertNode(nodes);
+      area.before(editor);
+      editor.focus({ preventScroll: true });
+    } else {
+      range.insertNode(nodes);
+    }
+    dropUnseenLinks(editor);
+    if (runsOn(editor, first)) first.before(document.createElement("br"));
+    caret.scrollIntoView({ block: "nearest" });
+    range.setStartBefore(caret);
+    // In the last line put in, not after its block: what's typed there would
+    // go to the start of the line below.
+    edit.pasted = null;
+    let line = caret.previousSibling;
+    while (line && /^(div|ul|ol|li)$/.test(line.localName)) {
+      range.setStart(line, line.childNodes.length);
+      edit.pasted = line;
+      line = line.lastChild;
+    }
+    range.collapse(true);
+    caret.remove();
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  // Whether `range` is a caret at the end of `line`, the last one pasted.
+  function atPasteEnd(line, range) {
+    if (!line || !line.isConnected || !range.collapsed || !line.contains(range.startContainer)) return false;
+    const rest = range.cloneRange();
+    rest.setEnd(line, line.childNodes.length);
+    return !rest.toString();
+  }
+
+  // Whether what a paste put in, from `first`, joins what's before it on its
+  // line so that a URL would be misread: the paste starts with one, or with a
+  // link, and not after a space or an opening mark, or follows one directly.
+  function runsOn(editor, first) {
+    if (/^(br|div|ul|ol)$/.test(first.localName)) return false;
+    const block = (node) => node.parentNode.closest("div, ul, ol, li");
+    const back = document.createTreeWalker(editor);
+    back.currentNode = first;
+    let before = "";
+    while (back.previousNode()) {
+      const node = back.currentNode;
+      if (node.nodeType !== Node.TEXT_NODE) {
+        if (node.localName === "br" || node === block(first)) break;
+      } else if (block(node) !== block(first)) {
+        break;
+      } else {
+        before = node.data + before;
+      }
+    }
+    let lead = first;
+    while (lead.localName !== "a" && lead.firstChild) lead = lead.firstChild;
+    const url = lead.localName === "a" || /^https:\/\//i.test(first.textContent);
+    if (url && /[^\s([{<"'`\u201c\u2018\u00ab]$/.test(before)) return true;
+    return /https:\/\/[^\s<>|()"'`,]*$/i.test(before) && !/^\s/.test(first.textContent);
+  }
+
+  // A link with no visible text would be sent unseen, so it's only what text
+  // it has, with the caret where it was.
+  function dropUnseenLinks(editor) {
+    const sel = window.getSelection();
+    editor.querySelectorAll("a").forEach(function (link) {
+      if (!isBlank(link)) return;
+      const node = sel.focusNode;
+      const offset = sel.focusOffset;
+      const inside = node && node !== link && link.contains(node);
+      while (link.firstChild) link.before(link.firstChild);
+      link.remove();
+      if (inside) sel.collapse(node, offset);
+    });
+  }
+
+  // The lines of a paste's `text` with a word that could name a PR and that
+  // its HTML, in `nodes`, has neither as text nor as a link's URL. The server
+  // says what is a PR; this only keeps what it could read from being lost.
+  function linesMissing(text, nodes) {
+    const words = (from) => from.split(WORD_ENDS).map((word) => word.replace(WORD_TRIM, ""));
+    const box = document.createElement("div");
+    box.append(nodes.cloneNode(true));
+    box.querySelectorAll("a").forEach(function (link) {
+      link.append(" " + link.getAttribute("href") + " ");
+    });
+    const have = new Set(words(textOf(box)));
+    return text
+      .split(/\r\n?|\n/)
+      .filter((line) => words(line).some((word) => /https:\/\/|#\d/i.test(word) && !have.has(word)))
+      .join("\n");
+  }
+
+  // Puts what a paste or a drop carries at `range`: its HTML, cleaned, then
+  // any lines of its text that HTML is missing; or its text when the HTML
+  // shows none. One too long to send is refused before it's put in, and the
+  // box left as it was.
+  function insertData(editor, range, data) {
+    if (!data) return;
+    const form = editor.closest("form");
+    const max = Number(form.dataset.maxBytes) || Infinity;
+    const text = data.getData("text/plain");
+    const html = data.getData("text/html");
+    let nodes = html ? nodesOf(html, false, max) : null;
+    const over = Boolean(html) && !nodes;
+    if (nodes && isBlank(nodes)) nodes = null;
+    const plain = nodes ? linesMissing(text, nodes) : text;
+    if (over || bytesOf(plain) > max) {
+      pasteError(form, "That paste is too long, so it wasn't added; the limit is " + max + " bytes");
+      return;
+    }
+    let tail = null;
+    if (!nodes) {
+      nodes = plainNodes(plain);
+    } else if (plain) {
+      tail = document.createElement("div");
+      tail.append(plainNodes(plain));
+    }
+    if (!nodes.hasChildNodes()) return;
+    beforeEdit(editor, "");
+    insertNodes(editor, range, nodes, tail);
+    edited(editor, 0);
+  }
+
+  // The selection in the editor, or its end.
+  function rangeIn(editor) {
+    const sel = window.getSelection();
+    if (sel.rangeCount && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) return sel.getRangeAt(0);
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    return range;
+  }
+
+  function allSelected(editor) {
+    const sel = window.getSelection();
+    if (!editor.contains(sel.anchorNode)) return false;
+    return sel.getRangeAt(0).toString().length === editor.textContent.length;
+  }
+
+  function editorOf(e) {
+    const el = e.target instanceof Element ? e.target : e.target.parentElement;
+    return el && el.closest(EDITOR);
+  }
+
+  function onEditor(type, handle) {
+    document.addEventListener(
+      type,
+      function (e) {
+        const editor = editorOf(e);
+        if (editor) handle(e, editor);
+      },
+      true
+    );
+  }
+
+  onEditor("paste", function (e, editor) {
+    e.preventDefault();
+    insertData(editor, rangeIn(editor), e.clipboardData);
+  });
+  onEditor("drop", function (e, editor) {
+    e.preventDefault();
+    let range = null;
+    if (document.caretPositionFromPoint) {
+      const at = document.caretPositionFromPoint(e.clientX, e.clientY);
+      if (at && editor.contains(at.offsetNode)) {
+        range = document.createRange();
+        range.setStart(at.offsetNode, at.offset);
+      }
+    } else if (document.caretRangeFromPoint) {
+      const at = document.caretRangeFromPoint(e.clientX, e.clientY);
+      if (at && editor.contains(at.startContainer)) range = at;
+    }
+    editor.focus();
+    insertData(editor, range || rangeIn(editor), e.dataTransfer);
+  });
+  // A drop is always put in as new, so a drag from the editor would copy.
+  onEditor("dragstart", function (e) {
+    e.preventDefault();
+  });
+  // Following a link here would lose the paste; the list's links are for that.
+  ["click", "auxclick"].forEach(function (type) {
+    onEditor(type, function (e) {
+      if (e.target.closest("a")) e.preventDefault();
+    });
+  });
+  onEditor("beforeinput", function (e, editor) {
+    if (e.inputType === "historyUndo" || e.inputType === "historyRedo") {
+      e.preventDefault();
+      stepHistory(editor, e.inputType === "historyUndo");
+    } else if (/^insert(FromPaste|FromDrop|FromYank|Link)/.test(e.inputType)) {
+      // Whatever got past the paste and drop events isn't put in raw.
+      e.preventDefault();
+    } else {
+      const typed = /^(insertText|insertCompositionText|deleteContent)/.test(e.inputType);
+      // Typing over a selection is a step, so undo brings it back.
+      const over = !e.isComposing && !window.getSelection().isCollapsed;
+      beforeEdit(editor, typed && !over ? e.inputType : "");
+      if (typed) edits.get(editor).run = e.inputType;
+      // Emptying the box is quicker done here: the browser takes seconds to
+      // delete a long paste.
+      if (over && /^(delete|insertText)/.test(e.inputType) && allSelected(editor)) {
+        editor.replaceChildren();
+        window.getSelection().collapse(editor, 0);
+        if (e.inputType !== "insertText") {
+          e.preventDefault();
+          edited(editor, TYPING_MS);
+        }
+      }
+    }
+  });
+  onEditor("keydown", function (e, editor) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const key = e.key.toLowerCase();
+    const undo = key === "z" && !e.shiftKey;
+    if (!undo && key !== "z" && !(key === "y" && !e.shiftKey)) return;
+    e.preventDefault();
+    stepHistory(editor, undo);
+  });
+  onEditor("input", function (e, editor) {
+    edits.get(editor).pasted = null;
+    dropUnseenLinks(editor);
+    // Emptied: nothing of the last paste's lists or bold stays.
+    if (/^delete/.test(e.inputType) && !editor.textContent) editor.replaceChildren();
+    edited(editor, TYPING_MS);
   });
 
   // Sent once, and checked here first where that saves a round trip; the
@@ -1504,6 +2232,7 @@
       const form = e.target;
       if (!(form instanceof HTMLFormElement) || !form.closest(INTAKE)) return;
       if (form.classList.contains("pb-paste")) {
+        writeFields(form);
         const long = tooLong(form);
         if (long) {
           e.preventDefault();
@@ -1549,8 +2278,11 @@
     line.textContent = text;
   }
   window.addEventListener("pageshow", function (e) {
-    // Coming back, the browser may refill the box without an input event.
-    document.querySelectorAll("form.pb-paste").forEach(readFilled);
+    // Coming back, the browser may refill the fields without an input event.
+    document.querySelectorAll("form.pb-paste").forEach(function (form) {
+      fillEditor(form.querySelector(EDITOR));
+      readFilled(form);
+    });
     if (!e.persisted) return;
     document.querySelectorAll(INTAKE + " form").forEach(unspend);
   });
@@ -1634,13 +2366,15 @@
     if (form.elements.text.value || form.elements.html.value) readPaste(form, 0);
   }
 
-  // For a card that has just come into the page: shows a paste card's live
-  // list, and makes a preview card's group box the script's picker and
+  // For a card that has just come into the page: makes a paste card's box an
+  // editor and shows its live list, and makes a preview card's group box the script's picker and
   // counts its button.
   function setupIntake(root) {
     root.querySelectorAll(INTAKE + " .pb-found").forEach(function (panel) {
+      const form = panel.closest(INTAKE).querySelector("form.pb-paste");
       panel.hidden = false;
-      readFilled(panel.closest(INTAKE).querySelector("form.pb-paste"));
+      setupEditor(form);
+      readFilled(form);
     });
     root.querySelectorAll(INTAKE + '[data-intake="preview"]').forEach(function (card) {
       const input = card.querySelector("#intake-label");
