@@ -12,7 +12,7 @@ use sanic_core::{
     },
     repo::RepoName,
     run::{
-        BaselineDraft, Basis, Carried, Dismissal, DraftRevision, InlineComment, PrContext,
+        BaselineDraft, Basis, Carried, Dismissal, DraftRevision, InlineComment, Lost, PrContext,
         ProcedureCheck, QueuedRun, Resume, ReviewRequest, ReviewResult, ReviewTrigger, Revision,
         RunKind, Side,
     },
@@ -31,7 +31,7 @@ const REVIEW: &str = RunKind::Review.as_str();
 /// The run whose worktree path the run in `runs` row `r` checks out at, as
 /// SQL: see [`QueuedRun::worktree`]. A resumed review records it; a
 /// regeneration uses its source's.
-fn worktree_run(r: &str) -> String {
+pub(crate) fn worktree_run(r: &str) -> String {
     format!(
         "coalesce({r}.worktree_run,
                   (SELECT coalesce(s.worktree_run, s.id) FROM runs s WHERE s.id = {r}.source_run),
@@ -295,6 +295,8 @@ pub enum Refusal {
         run_profile: String,
         pr_profile: String,
     },
+    /// Its session may quote what its profile no longer has.
+    Lost(Lost),
     /// A regeneration of it is already queued or running.
     Underway {
         run: i64,
@@ -330,6 +332,11 @@ impl std::fmt::Display for Refusal {
                 "that review was under profile `{run_profile}`, whose directories it may \
                  quote, and the PR is now under `{pr_profile}`; it needs a fresh review, \
                  which its next push gets"
+            ),
+            Self::Lost(lost) => write!(
+                f,
+                "that review's session can't be resumed: {lost}; it needs a fresh review, which \
+                 the PR's next push gets"
             ),
             Self::Underway { run } => write!(f, "run {run} is already regenerating it"),
             Self::WorktreeInUse => write!(
@@ -2392,7 +2399,7 @@ fn insert_draft(
 /// The runs whose sessions run `id`'s continues, latest first: the run
 /// each resumed, or for a regeneration from before that was recorded, its
 /// source.
-fn lineage(conn: &rusqlite::Connection, id: i64) -> Result<Vec<i64>> {
+pub(crate) fn lineage(conn: &rusqlite::Connection, id: i64) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare_cached(
         "WITH RECURSIVE chain(id, depth) AS (
              SELECT coalesce(resumed_from, source_run), 1 FROM runs WHERE id = ?1

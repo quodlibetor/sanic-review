@@ -6,11 +6,13 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     fs::TryLockError,
-    os::unix::process::CommandExt,
+    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Output, Stdio},
     sync::{Arc, LazyLock, Mutex, PoisonError},
+    time::Duration,
 };
 
 use color_eyre::{
@@ -24,7 +26,31 @@ use sanic_core::{
 };
 use tokio::process::Command;
 
-use crate::diff::{CONTEXT, LineMap};
+use crate::{
+    claude::KillGroup,
+    diff::{CONTEXT, LineMap},
+};
+
+/// How long fetching, or checking a commit out, may take. Long, for the
+/// first fetch of a large repository: it only keeps one that hangs from
+/// holding a lock for ever. [`STALLED`] ends most of those sooner.
+pub(crate) const FETCH_LIMIT: Duration = Duration::from_hours(1);
+
+/// Has git give up on an HTTP remote that sends next to nothing for a long
+/// while. Long, since one says nothing while it prepares a large pack.
+const STALLED: [&str; 4] = [
+    "-c",
+    "http.lowSpeedLimit=1000",
+    "-c",
+    "http.lowSpeedTime=900",
+];
+
+/// How often a lock another process holds is tried again.
+const LOCK_POLL: Duration = Duration::from_millis(100);
+
+/// How long ago a pack that was never finished must have been written to for
+/// [`clear_packs`] to take it for abandoned.
+const SETTLED: Duration = Duration::from_mins(5);
 
 pub struct Mirrors {
     root: PathBuf,
@@ -34,6 +60,8 @@ pub struct Mirrors {
 /// time, by mirror path. Process-wide rather than per [`Mirrors`], since
 /// the TUI's chats check out with their own alongside `serve`'s reviews;
 /// [`lock_file`] does the same across processes, for `sanic-review chat`.
+/// Fetches of a default branch take turns apart from those, by
+/// [`branch_lock`], so a slow one never holds up a PR's checkout.
 /// [`Worktree::remove`] doesn't take this lock, so a removal can run
 /// alongside another run's checkout; `worktree add` locks its new entry
 /// while creating it, so the removal's `worktree prune` skips it.
@@ -47,10 +75,19 @@ fn lock_path(mirror: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
+/// What fetches of `mirror`'s default branch take turns on, in place of the
+/// mirror itself.
+fn branch_lock(mirror: &Path) -> PathBuf {
+    let mut path = mirror.as_os_str().to_owned();
+    path.push(".branch");
+    PathBuf::from(path)
+}
+
 /// Takes an exclusive advisory lock (`flock`) on `path`, creating it and its
 /// directory as needed, and waits for any other holder, in this process or
 /// another, calling `on_wait` first if there is one. The lock is released
-/// when the file is dropped.
+/// when the file is dropped. It tries again now and then rather than block a
+/// thread, which `serve` couldn't stop without.
 pub async fn lock_file(path: &Path, on_wait: impl FnOnce()) -> Result<std::fs::File> {
     if let Some(dir) = path.parent() {
         tokio::fs::create_dir_all(dir)
@@ -63,21 +100,21 @@ pub async fn lock_file(path: &Path, on_wait: impl FnOnce()) -> Result<std::fs::F
         .write(true)
         .open(path)
         .wrap_err_with(|| format!("opening {}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => return Ok(file),
-        Err(TryLockError::WouldBlock) => on_wait(),
-        Err(TryLockError::Error(err)) => {
-            return Err(err).wrap_err_with(|| format!("locking {}", path.display()));
+    let mut on_wait = Some(on_wait);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                if let Some(on_wait) = on_wait.take() {
+                    on_wait();
+                }
+            }
+            Err(TryLockError::Error(err)) => {
+                return Err(err).wrap_err_with(|| format!("locking {}", path.display()));
+            }
         }
+        tokio::time::sleep(LOCK_POLL).await;
     }
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        file.lock()
-            .wrap_err_with(|| format!("locking {}", path.display()))?;
-        Ok(file)
-    })
-    .await
-    .wrap_err("waiting for a mirror lock")?
 }
 
 /// What [`Mirrors::checkout`] is doing, for a caller that shows it.
@@ -129,7 +166,7 @@ impl Mirrors {
         Self { root }
     }
 
-    fn mirror_path(&self, repo: &RepoName) -> PathBuf {
+    pub(crate) fn mirror_path(&self, repo: &RepoName) -> PathBuf {
         self.root
             .join(&repo.owner)
             .join(format!("{}.git", repo.name))
@@ -212,43 +249,60 @@ impl Mirrors {
     }
 
     /// Removes a worktree of `repo`'s mirror whose [`Worktree`] was lost,
-    /// e.g. to a panic. Does nothing if `path` doesn't exist.
+    /// e.g. to a panic. Does nothing if there isn't one at `path`.
     pub async fn remove_worktree(&self, repo: &RepoName, path: &Path) {
         remove_worktree(&self.mirror_path(repo), path).await;
     }
 
-    fn lock(&self, repo: &RepoName) -> Arc<tokio::sync::Mutex<()>> {
-        LOCKS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(self.mirror_path(repo))
-            .or_default()
-            .clone()
-    }
-
-    /// Takes `repo`'s mirror for a fetch, in this process and across
-    /// processes, telling `progress` once if it has to wait.
-    async fn take(
+    /// Takes `repo`'s mirror for a checkout, in this process and across
+    /// processes, telling `progress` once if it has to wait. Giving up on
+    /// this while it waits leaves nothing behind.
+    pub(crate) async fn take(
         &self,
         repo: &RepoName,
         progress: &mut impl FnMut(Step),
-    ) -> Result<(tokio::sync::OwnedMutexGuard<()>, std::fs::File)> {
-        let lock = self.lock(repo);
-        let mut waited = false;
-        let guard = if let Ok(guard) = Arc::clone(&lock).try_lock_owned() {
-            guard
-        } else {
-            waited = true;
-            progress(Step::Waiting);
-            lock.lock_owned().await
-        };
-        let file = lock_file(&lock_path(&self.mirror_path(repo)), || {
-            if !waited {
-                progress(Step::Waiting);
-            }
-        })
-        .await?;
-        Ok((guard, file))
+    ) -> Result<Taken> {
+        take(&self.mirror_path(repo), progress).await
+    }
+
+    /// Makes `repo`'s mirror, if it's not there, and fetches `commit` into
+    /// it as `keep`, a ref fetches after it start from, unless it has all of
+    /// it. Checkouts from the mirror go on meanwhile.
+    pub(crate) async fn fetch_commit(
+        &self,
+        git_url: &str,
+        repo: &RepoName,
+        commit: &str,
+        keep: &str,
+    ) -> Result<()> {
+        let mirror = self.mirror_path(repo);
+        let _turn = take(&branch_lock(&mirror), &mut |_| {}).await?;
+        if mirror.is_dir() && has_all(&mirror, commit).await {
+            return Ok(());
+        }
+        {
+            let _taken = self.take(repo, &mut |_| {}).await?;
+            init(&mirror).await?;
+            clear_packs(&mirror);
+        }
+        let url = repo_url(git_url, repo);
+        let refspec = format!("+{commit}:{keep}");
+        let mut fetched = fetch_refs(&mirror, &url, &[&refspec]).await;
+        // Git ends a fetch by reading every worktree's entry, and gives up on
+        // one that a checkout beside this is halfway through making. All of
+        // the commit is here by then, so fetching again only moves the ref.
+        if fetched.is_err() && self.has_all_settled(repo, commit).await? {
+            fetched = fetch_refs(&mirror, &url, &[&refspec]).await;
+        }
+        fetched.wrap_err_with(|| format!("fetching {commit} from {url}"))
+    }
+
+    /// [`has_all`], while no checkout from `repo`'s mirror is being made.
+    async fn has_all_settled(&self, repo: &RepoName, commit: &str) -> Result<bool> {
+        let mirror = self.mirror_path(repo);
+        let _taken = self.take(repo, &mut |_| {}).await?;
+        clear_half_made(&mirror);
+        Ok(has_all(&mirror, commit).await)
     }
 
     /// Fetches `key`'s head and base into the mirror, which the caller has
@@ -262,32 +316,22 @@ impl Mirrors {
         progress: &mut impl FnMut(Step),
     ) -> Result<PathBuf> {
         let mirror = self.mirror_path(&key.repo);
-        tokio::fs::create_dir_all(&mirror)
-            .await
-            .wrap_err_with(|| format!("creating {}", mirror.display()))?;
-        // Every time, not just when the directory is new: `init` is a no-op
-        // on a repo, and if an earlier one failed, `git -C` in a non-repo
-        // directory would find and fetch into an enclosing repository.
-        git(&mirror, &["init", "--bare", "--quiet"]).await?;
+        init(&mirror).await?;
 
         // A SHA names the same commit forever, so a mirror that has both
         // has everything the checkout and the merge base need; nothing
         // reads the `refs/pull/N/head` a fetch updates.
-        if !(has_commit(&mirror, head_sha).await && has_commit(&mirror, base_sha).await) {
+        if !(has_all(&mirror, head_sha).await && has_all(&mirror, base_sha).await) {
             progress(Step::Fetching);
-            let url = format!(
-                "{}/{}/{}.git",
-                git_url.trim_end_matches('/'),
-                key.repo.owner,
-                key.repo.name
-            );
+            // Only while no branch is being fetched either.
+            if let Some(_turn) = try_take(&branch_lock(&mirror)) {
+                clear_packs(&mirror);
+            }
+            let url = repo_url(git_url, &key.repo);
             let pull_ref = format!("+refs/pull/{0}/head:refs/pull/{0}/head", key.number);
-            git(
-                &mirror,
-                &["fetch", "--quiet", "--no-tags", &url, &pull_ref, base_sha],
-            )
-            .await
-            .wrap_err_with(|| format!("fetching {} from {url}", key.url()))?;
+            fetch_refs(&mirror, &url, &[&pull_ref, base_sha])
+                .await
+                .wrap_err_with(|| format!("fetching {} from {url}", key.url()))?;
             if !has_commit(&mirror, head_sha).await {
                 return Err(eyre!(
                     "{} head {head_sha} is gone; it was probably force-pushed away",
@@ -358,14 +402,12 @@ impl Mirrors {
         }
         progress(Step::CheckingOut);
         let dest_arg = dest.to_string_lossy();
-        git(
-            &mirror,
-            &[
-                "worktree", "add", "--detach", "--quiet", &dest_arg, head_sha,
-            ],
-        )
-        .await
-        .wrap_err_with(|| format!("checking out {} at {head_sha}", key.url()))?;
+        let add = [
+            "worktree", "add", "--detach", "--quiet", &dest_arg, head_sha,
+        ];
+        git_within(FETCH_LIMIT, git_command(&mirror, &add), &add)
+            .await
+            .wrap_err_with(|| format!("checking out {} at {head_sha}", key.url()))?;
         Ok(Worktree {
             mirror,
             path: dest.to_owned(),
@@ -373,6 +415,155 @@ impl Mirrors {
             head_sha: head_sha.to_owned(),
         })
     }
+}
+
+/// A lock held in this process and across processes.
+type Taken = (tokio::sync::OwnedMutexGuard<()>, std::fs::File);
+
+/// Takes the locks for `path`, telling `progress` once if it has to wait.
+async fn take(path: &Path, progress: &mut impl FnMut(Step)) -> Result<Taken> {
+    let lock = Arc::clone(
+        LOCKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(path.to_owned())
+            .or_default(),
+    );
+    let mut waited = false;
+    let guard = if let Ok(guard) = Arc::clone(&lock).try_lock_owned() {
+        guard
+    } else {
+        waited = true;
+        progress(Step::Waiting);
+        lock.lock_owned().await
+    };
+    let file = lock_file(&lock_path(path), || {
+        if !waited {
+            progress(Step::Waiting);
+        }
+    })
+    .await?;
+    Ok((guard, file))
+}
+
+/// Takes the locks for `path` if nothing has them.
+fn try_take(path: &Path) -> Option<Taken> {
+    let lock = Arc::clone(
+        LOCKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(path.to_owned())
+            .or_default(),
+    );
+    let guard = lock.try_lock_owned().ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(path))
+        .ok()?;
+    file.try_lock().ok()?;
+    Some((guard, file))
+}
+
+/// Removes the packs that fetches into `mirror` left when they were killed,
+/// which git keeps until it next cleans up. The caller has both of the
+/// mirror's locks, so no fetch is writing one; git's own upkeep may be, and
+/// says so with a lock, taken a moment before it starts to.
+fn clear_packs(mirror: &Path) {
+    let upkeep = ["gc.pid", "objects/maintenance.lock"];
+    if upkeep.iter().any(|lock| mirror.join(lock).exists()) {
+        return;
+    }
+    let packs = std::fs::read_dir(mirror.join("objects/pack"));
+    for entry in packs.into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|file| file.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > SETTLED));
+        if old && entry.file_name().to_string_lossy().starts_with("tmp_") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Removes `mirror`'s entries for worktrees whose `git worktree add` was
+/// killed partway. One of them can fail every git command there. The caller
+/// has taken the mirror, so no add is running, and a whole entry has all of
+/// these files.
+pub(crate) fn clear_half_made(mirror: &Path) {
+    let entries = std::fs::read_dir(mirror.join("worktrees"));
+    for entry in entries.into_iter().flatten().flatten() {
+        let entry = entry.path();
+        let whole = ["gitdir", "commondir", "HEAD"].iter().all(|file| {
+            // One that can't be read may be whole.
+            match std::fs::metadata(entry.join(file)) {
+                Ok(file) => file.len() > 0,
+                Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+            }
+        });
+        if !whole {
+            let _ = std::fs::remove_dir_all(&entry);
+        }
+    }
+}
+
+/// Removes `mirror`'s entry for the worktree at `path`, by hand: git refuses
+/// to while part of either is missing.
+fn remove_entry(mirror: &Path, path: &Path) {
+    // Git writes it with links resolved, and `path` itself may be gone.
+    let resolved = path
+        .parent()
+        .and_then(|dir| dir.canonicalize().ok())
+        .zip(path.file_name())
+        .map(|(dir, name)| dir.join(name).join(".git"));
+    let given = path.join(".git");
+    let entries = std::fs::read_dir(mirror.join("worktrees"));
+    for entry in entries.into_iter().flatten().flatten() {
+        let Ok(gitdir) = std::fs::read(entry.path().join("gitdir")) else {
+            continue;
+        };
+        let gitdir = Path::new(OsStr::from_bytes(gitdir.trim_ascii_end()));
+        if gitdir == given || Some(gitdir) == resolved.as_deref() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Makes the bare repository `mirror`. The caller has taken it. Every time,
+/// not just when the directory is new: `init` is a no-op on a repo, and if
+/// an earlier one failed, `git -C` in a non-repo directory would find and
+/// fetch into an enclosing repository.
+async fn init(mirror: &Path) -> Result<()> {
+    clear_half_made(mirror);
+    tokio::fs::create_dir_all(mirror)
+        .await
+        .wrap_err_with(|| format!("creating {}", mirror.display()))?;
+    git(mirror, &["init", "--bare", "--quiet"]).await?;
+    Ok(())
+}
+
+/// Fetches `refspecs` from `url`, whole or not at all: a small fetch would
+/// otherwise be unpacked object by object, and one cut short leave a commit
+/// without its files. Only one fetch of each ref may run at once.
+async fn fetch_refs(mirror: &Path, url: &str, refspecs: &[&str]) -> Result<()> {
+    for refspec in refspecs {
+        // Git killed as it moved a ref leaves this, which would refuse every
+        // fetch of it from then on.
+        if let Some((_, to)) = refspec.split_once(':') {
+            let _ = tokio::fs::remove_file(mirror.join(format!("{to}.lock"))).await;
+        }
+    }
+    let args = [
+        &STALLED[..],
+        &["-c", "fetch.unpackLimit=1", "fetch", "--quiet", "--no-tags"],
+        // Two at once would write it over each other; nothing reads it.
+        &["--no-write-fetch-head", url],
+        refspecs,
+    ]
+    .concat();
+    git_within(FETCH_LIMIT, git_command(mirror, &args), &args).await?;
+    Ok(())
 }
 
 impl Worktree {
@@ -514,15 +705,20 @@ impl<'a> DiffArgs<'a> {
     }
 }
 
-async fn remove_worktree(mirror: &Path, path: &Path) {
-    if path.exists() {
-        let path_arg = path.to_string_lossy();
-        if git(mirror, &["worktree", "remove", "--force", &path_arg])
-            .await
-            .is_err()
-        {
-            let _ = tokio::fs::remove_dir_all(path).await;
-        }
+/// Removes the worktree at `path`, whole or not, and `mirror`'s entry for it.
+pub(crate) async fn remove_worktree(mirror: &Path, path: &Path) {
+    let path_arg = path.to_string_lossy();
+    // Even with nothing at `path`: git killed while adding a worktree leaves
+    // its entry locked, which `prune` skips and which refuses another there.
+    // Forced twice, it takes a locked one.
+    let removed = git(
+        mirror,
+        &["worktree", "remove", "--force", "--force", &path_arg],
+    )
+    .await;
+    if removed.is_err() {
+        let _ = tokio::fs::remove_dir_all(path).await;
+        remove_entry(mirror, path);
     }
     let _ = git(mirror, &["worktree", "prune"]).await;
 }
@@ -659,11 +855,28 @@ fn join_in_repo(dir: &str, target: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// Where `repo` is fetched from.
+pub(crate) fn repo_url(git_url: &str, repo: &RepoName) -> String {
+    format!(
+        "{}/{}/{}.git",
+        git_url.trim_end_matches('/'),
+        repo.owner,
+        repo.name
+    )
+}
+
 /// Whether `mirror` has `commit` as a commit.
-async fn has_commit(mirror: &Path, commit: &str) -> bool {
+pub(crate) async fn has_commit(mirror: &Path, commit: &str) -> bool {
     git(mirror, &["cat-file", "-e", &format!("{commit}^{{commit}}")])
         .await
         .is_ok()
+}
+
+/// Whether `mirror` has `commit` with all its files and history, which one
+/// from a fetch that was cut short may lack. What refs lead to is whole.
+pub(crate) async fn has_all(mirror: &Path, commit: &str) -> bool {
+    let walk = ["rev-list", "--objects", "--quiet", commit, "--not", "--all"];
+    is_sha(commit) && git(mirror, &walk).await.is_ok()
 }
 
 /// Whether `commit` looks like a SHA, so it can only ever name one.
@@ -674,7 +887,7 @@ fn is_sha(commit: &str) -> bool {
 /// `git` in `repo`. Never prompts for credentials. In its own process
 /// group, so a Ctrl-C meant for a TUI chat doesn't reach a review's
 /// checkout or the dashboard's reads.
-fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
+pub(crate) fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command
         .arg("-C")
@@ -687,7 +900,7 @@ fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
 }
 
 /// `git args`' stdout, as it is, if it ran and succeeded.
-fn git_stdout(args: &[&str], output: std::io::Result<Output>) -> Result<Vec<u8>> {
+pub(crate) fn git_stdout(args: &[&str], output: std::io::Result<Output>) -> Result<Vec<u8>> {
     let output = output
         .wrap_err("running `git`")
         .suggestion("is `git` installed and on PATH?")?;
@@ -700,6 +913,30 @@ fn git_stdout(args: &[&str], output: std::io::Result<Output>) -> Result<Vec<u8>>
         .section(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
     Ok(output.stdout)
+}
+
+/// Runs `command`, git with `args`, for at most `limit`, returning stdout.
+/// When that runs out, or the caller goes away, git is killed with whatever
+/// it started.
+pub(crate) async fn git_within(
+    limit: Duration,
+    command: std::process::Command,
+    args: &[&str],
+) -> Result<Vec<u8>> {
+    let mut command = Command::from(command);
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => return git_stdout(args, Err(err)),
+    };
+    let _group = child.id().map(KillGroup);
+    let output = tokio::time::timeout(limit, child.wait_with_output())
+        .await
+        .map_err(|_| eyre!("git didn't finish within {}s", limit.as_secs()))?;
+    git_stdout(args, output)
 }
 
 /// Runs git in `repo` and waits, returning stdout as it is.
@@ -715,7 +952,7 @@ async fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 
 /// Runs git in `repo`, returning stdout, which is decoded lossily because
 /// diffs can hold any bytes.
-async fn git(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) async fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let output = Command::from(git_command(repo, args)).output().await;
     let stdout = git_stdout(args, output)?;
     Ok(String::from_utf8_lossy(&stdout).into_owned())

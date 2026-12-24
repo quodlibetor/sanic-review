@@ -1354,6 +1354,16 @@ two long.
    same head, a chat), then `git worktree add` at the head SHA under the
    data dir. A SHA always names the same commit, and nothing reads the pull
    ref itself, so the skipped fetch changes nothing the run sees.
+   A fetch arrives whole or not at all, and a mirror whose commit lacks
+   something, as one cut short by an earlier version may have left it, is
+   fetched into again. Fetches of a repository's default branch take turns
+   on a lock of their own, so a slow one doesn't hold up a PR's checkout.
+   Stopping the run, by a cancel, a newer head or shutdown, reaches it
+   here too, waiting for the mirror included: git is killed, and what it
+   half made is removed. What git leaves when `serve` itself is killed is
+   cleared the next time the mirror is used: a worktree's unfinished entry,
+   which can fail every command there, once no checkout is running, and an
+   unfinished pack, once no fetch is.
    Remove the worktree when the run finishes. Your own PRs with auto-fix are
    handled differently; see Auto-fix.
    The base is fetched by SHA, since that's what the PR snapshot records.

@@ -119,6 +119,29 @@ async fn mirror_file_locks_exclude_other_holders() {
         .unwrap();
 }
 
+/// `serve` stops its runtime with a task still waiting for a lock that, say,
+/// a chat's fetch holds.
+#[test]
+fn a_wait_for_a_lock_doesnt_keep_the_runtime_from_stopping() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("org/repo.git.lock");
+    let (stopped, stops) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _held = runtime.block_on(lock_file(&path, || ())).unwrap();
+    let (waiting, waits) = tokio::sync::oneshot::channel();
+    runtime.spawn(async move { lock_file(&path, || waiting.send(()).unwrap()).await });
+    runtime.block_on(waits).unwrap();
+    // Long enough for a wait that blocks a thread to have started doing so.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::thread::spawn(move || {
+        drop(runtime);
+        stopped.send(()).unwrap();
+    });
+    stops
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the wait kept it");
+}
+
 #[tokio::test]
 async fn files_are_read_at_a_commit_the_mirror_has() {
     let remote = remote();

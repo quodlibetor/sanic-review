@@ -701,6 +701,27 @@ async fn cancelling_kills_the_agent_and_removes_the_worktree() {
     assert!(!s.data.path().join("worktrees/3").exists());
 }
 
+/// While another checkout has the mirror, nothing at the worktree's path is
+/// the run's to remove.
+#[tokio::test]
+async fn cancelling_reaches_a_run_that_waits_for_its_mirror() {
+    let s = setup("", "", Duration::from_secs(60));
+    let lock = s.data.path().join("mirrors/org/repo.git.lock");
+    let _held = sanic_runner::mirror::lock_file(&lock, || ()).await.unwrap();
+    let theirs = s.data.path().join("worktrees/3/theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    let settings = s.settings(profile(vec![]));
+    let ctx = context();
+    let cancel = tokio::time::sleep(Duration::from_millis(200));
+    let review = s.runner.review(&s.run, &ctx, &settings, cancel);
+    let result = tokio::time::timeout(Duration::from_secs(20), review)
+        .await
+        .expect("it waited for the mirror")
+        .unwrap();
+    assert!(result.is_none());
+    assert!(theirs.exists());
+}
+
 #[tokio::test]
 async fn cancelling_also_kills_what_the_agent_started() {
     // The agent starts a process of its own and waits on it.

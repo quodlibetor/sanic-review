@@ -106,7 +106,7 @@ pub struct Outcome {
 /// Kills a process group when dropped: when the session ends, or when a
 /// cancelled review drops it. `kill_on_drop` only reaches the agent itself,
 /// not processes it started.
-struct KillGroup(u32);
+pub(crate) struct KillGroup(pub(crate) u32);
 
 impl Drop for KillGroup {
     fn drop(&mut self) {

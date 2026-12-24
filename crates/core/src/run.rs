@@ -3,13 +3,14 @@
 //! Only `review` runs exist so far. `reply` and `respond` runs will add
 //! [`RunKind`] variants, their own triggers and their own output types.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     config::Effort,
     pr::{InProgressReview, PrKey, Thread},
+    repo::RepoName,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -144,6 +145,63 @@ pub struct Resume {
     pub base_sha: String,
     /// Its drafts as they stand, with what you did with them.
     pub drafts: Vec<BaselineDraft>,
+}
+
+/// A repository whose default branch a run's agent may read, as it was when
+/// the run started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reference {
+    pub repo: RepoName,
+    /// `None` when it couldn't be had. A commit an earlier run of the session
+    /// had stays, whether or not this run could be given it again.
+    pub at: Option<BranchCommit>,
+    /// Why the last look for its default branch failed, or its checkout
+    /// did. With `at`, that's older than the look.
+    pub error: Option<String>,
+}
+
+/// The commit a default branch was on when it was last looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchCommit {
+    pub branch: String,
+    pub commit: String,
+    /// When, as [`rfc3339`](crate::clock::rfc3339) writes it.
+    pub looked_at: String,
+}
+
+/// What a session's agent was given to read beside its PRs, over every run
+/// the session continues.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Given {
+    pub repos: Vec<RepoName>,
+    pub read_paths: Vec<PathBuf>,
+}
+
+/// Why a session may quote what its profile's reviews may no longer read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lost {
+    /// Nothing says what it was given: some run of it is older than the
+    /// record.
+    Unrecorded,
+    /// It was given these, which the profile no longer has.
+    Dirs(Vec<String>),
+}
+
+impl fmt::Display for Lost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unrecorded => write!(
+                f,
+                "it's from before sanic-review recorded what a run may read, so it may quote \
+                 directories its profile no longer has"
+            ),
+            Self::Dirs(dirs) => write!(
+                f,
+                "it may quote what its profile no longer has: {}",
+                dirs.join(", ")
+            ),
+        }
+    }
 }
 
 /// A draft of the run a review resumed, carried to that review when it

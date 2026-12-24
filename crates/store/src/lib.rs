@@ -8,6 +8,7 @@ mod labels;
 mod overview;
 mod pinned;
 mod posted;
+mod references;
 mod runs;
 
 use std::{collections::HashSet, path::Path, time::Duration};
@@ -79,6 +80,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0047_body_not_found.sql"),
     include_str!("migrations/0048_edit_times_always_kept.sql"),
     include_str!("migrations/0049_run_by_hand_live.sql"),
+    include_str!("migrations/0050_references.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.

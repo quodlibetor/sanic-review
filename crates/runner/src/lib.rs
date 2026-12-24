@@ -8,4 +8,5 @@ pub mod mirror;
 pub mod plugin;
 pub mod prompt;
 pub mod review;
+pub mod snapshot;
 pub mod vcs;

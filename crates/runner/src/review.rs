@@ -9,6 +9,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -105,9 +106,8 @@ impl ReviewRunner {
     /// Runs `run` to completion. The worktree is removed whether or not the
     /// review succeeds.
     ///
-    /// If `cancel` completes while the agent is working, the agent is killed
-    /// and this returns `None`. Checkout isn't interrupted, since it's short
-    /// and stopping git midway would leave the worktree half made.
+    /// If `cancel` completes, whatever is running, git or the agent, is
+    /// killed, and this returns `None`.
     pub async fn review(
         &self,
         run: &QueuedRun,
@@ -130,23 +130,32 @@ impl ReviewRunner {
                 dest.display()
             );
         }
-        let worktree = self
-            .mirrors
-            .checkout(
-                &settings.git_url,
-                &req.key,
-                &req.head_sha,
-                &req.base_sha,
-                &dest,
-                |_| {},
-            )
-            .await?;
+        tokio::pin!(cancel);
+        // Until then, whatever is at `dest` is someone else's.
+        let ours = AtomicBool::new(false);
+        let checkout = self.mirrors.checkout(
+            &settings.git_url,
+            &req.key,
+            &req.head_sha,
+            &req.base_sha,
+            &dest,
+            |step| ours.store(step == Step::CheckingOut, Ordering::Relaxed),
+        );
+        let worktree = tokio::select! {
+            worktree = checkout => worktree?,
+            () = &mut cancel => {
+                if ours.load(Ordering::Relaxed) {
+                    self.discard_worktree(run).await;
+                }
+                return Ok(None);
+            }
+        };
         let claude = Claude::new(settings.claude.clone(), settings.timeout);
         // Dropping the review on cancel drops the agent's process handle,
         // which kills it.
         let result = tokio::select! {
             result = Self::review_in(&claude, &worktree, &run_dir, run, ctx, settings) => Some(result),
-            () = cancel => None,
+            () = &mut cancel => None,
         };
         worktree.remove().await;
         result.transpose()
