@@ -395,7 +395,7 @@ only, since they can't tell who wrote a PR.
 
 The list is judged live, as the hold is. When the extras run (which a
 config reload makes due, and which refresh the teams' members), a tracked
-open PR marked as by a listed author whose author the lists now definitely
+PR, open or not, marked as by a listed author whose author the lists now definitely
 don't let through, because a login was removed or a team's members no
 longer include them, is unmarked, and its queued, not started, automatic
 reviews are superseded unless something else asks for it: a request to you,

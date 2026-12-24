@@ -1585,8 +1585,9 @@ impl Store {
         Ok(dropped)
     }
 
-    /// Re-evaluates each open PR of someone else's that's marked as by a
-    /// listed author with `still`, given its profile and author: `Some(false)`
+    /// Re-evaluates each PR of someone else's that's marked as by a listed
+    /// author, open or not (a sync that couldn't find it while a team was
+    /// unknown closed it, and its queued review still runs), with `still`, given its profile and author: `Some(false)`
     /// unmarks it, and `None`, as when a team's members aren't known, leaves
     /// it. Of a PR unmarked that nothing else asks you to review (no request,
     /// URL pin or open label), the queued reviews not started by hand are
@@ -1605,7 +1606,7 @@ impl Store {
         let listed: Vec<(String, u32, String, String)> = {
             let mut stmt = tx.prepare_cached(
                 "SELECT repo, number, profile, author FROM prs
-                 WHERE open AND listed_author AND lower(author) != lower(?1)
+                 WHERE listed_author AND lower(author) != lower(?1)
                  ORDER BY repo, number",
             )?;
             stmt.query_map([me], |row| {

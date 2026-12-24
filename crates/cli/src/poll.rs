@@ -2158,6 +2158,51 @@ pub(crate) mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn listed_author_unlisted_after_the_sync_closed_it_drops_queued_reviews() {
+        let team = TeamRef::new("org", "backend");
+        let pr = key("org/a", 1);
+        let github = FakeGithub::default();
+        github
+            .prs
+            .borrow_mut()
+            .insert(pr.clone(), snapshot(&pr, "alice", &[]));
+        let mut poller = poller(github);
+        poller.set_config(config_with("[runner]\nauto_review_authors = [\"alice\"]\n"));
+        let refreshed = poller.refresh(&pr).await.unwrap().unwrap();
+        let request = ReviewRequest {
+            key: pr.clone(),
+            author: "alice".into(),
+            profile: refreshed.profile,
+            head_sha: "h1".into(),
+            base_sha: "b".into(),
+            trigger: ReviewTrigger::Requested,
+        };
+        poller.store_mut().queue_review(&request).unwrap();
+
+        // Only the team lists now, and its members can't be read: unknown.
+        poller.set_config(config_with(
+            "[runner]\nauto_review_authors = [\"org/backend\"]\n",
+        ));
+        poller.github().members_fail.set(true);
+        poller.extras().await.unwrap();
+        // The sync can't search for her, so it closes the PR.
+        poller.sync().await.unwrap();
+        assert!(poller.store().owed_reviews("me", None).unwrap().is_empty());
+        let queued = |poller: &Poller<FakeGithub>| poller.store().queued_reviews().unwrap().len();
+        assert_eq!(queued(&poller), 1);
+
+        // The members arrive without her: the answer is no, closed or not.
+        poller.github().members_fail.set(false);
+        poller
+            .github()
+            .members
+            .borrow_mut()
+            .insert(team, vec!["erin".into()]);
+        poller.extras().await.unwrap();
+        assert_eq!(queued(&poller), 0);
+    }
+
     #[test]
     fn review_requests_are_refreshed_first_and_each_pr_once() {
         let mut queue = RefreshQueue::default();
