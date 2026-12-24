@@ -8,16 +8,15 @@ use sanic_core::{
     pr::PrKey,
     repo::{RepoName, Visibility},
 };
-use sanic_github::{ApiError, Client, MAX_VISIBILITIES};
+use sanic_github::{ApiError, Client, MAX_VISIBILITIES, SeenRepo};
 use sanic_runner::review::AgentProfile;
 
 /// How long GitHub has to answer one lookup.
 const LOOK_LIMIT: Duration = Duration::from_secs(30);
 
-/// What a lookup of some repositories comes to: each one's visibility, or
-/// `None` for one GitHub doesn't show the token or can't answer for.
+/// What a lookup of some repositories comes to: what each is, or `None` for one GitHub doesn't show the token or can't answer for.
 type Looked<'a> =
-    Pin<Box<dyn Future<Output = Result<Vec<Option<Visibility>>, ApiError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<Vec<Option<SeenRepo>>, ApiError>> + Send + 'a>>;
 
 /// Looks repositories' visibility up; a trait so tests can fake GitHub.
 pub trait Visibilities: Send + Sync {
@@ -82,7 +81,7 @@ pub async fn narrow(
     let mut found = found.into_iter();
     let looked: Vec<_> = repos
         .into_iter()
-        .map(|repo| (repo, found.next().flatten()))
+        .map(|repo| (repo, found.next().flatten().map(|seen| seen.visibility)))
         .collect();
     let known: HashMap<_, _> = looked
         .iter()
@@ -111,7 +110,11 @@ pub mod tests {
         fn look<'a>(&'a self, repos: &'a [RepoName]) -> Looked<'a> {
             Box::pin(async move {
                 let known = self.0.as_ref().ok_or_else(|| eyre!("GitHub is down"))?;
-                Ok(repos.iter().map(|repo| known.get(repo).copied()).collect())
+                let seen = |repo: &RepoName| {
+                    let (repo, visibility) = (repo.clone(), *known.get(repo)?);
+                    Some(SeenRepo { repo, visibility })
+                };
+                Ok(repos.iter().map(seen).collect())
             })
         }
     }

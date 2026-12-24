@@ -148,20 +148,29 @@ pub(crate) fn summary_batch_query(count: usize) -> String {
     batch_query(count, "summary", summary_fragment!())
 }
 
+/// A repository as GitHub answered for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenRepo {
+    /// Its name now: GitHub answers for one that was renamed or transferred
+    /// under its old name too.
+    pub repo: RepoName,
+    pub visibility: Visibility,
+}
+
 /// [`visibility_batch_query`] for one repository, as the schema check reads
 /// it.
 #[cfg(test)]
 const REPO_VISIBILITY_QUERY: &str = r"
 query($o0: String!, $n0: String!) {
-  p0: repository(owner: $o0, name: $n0) { visibility }
+  p0: repository(owner: $o0, name: $n0) { nameWithOwner visibility }
 }
 ";
 
-/// The most repositories one visibility request reads: a scalar each, so
+/// The most repositories one visibility request reads: scalars only, so
 /// only the size of the document bounds it.
 pub const MAX_VISIBILITIES: usize = 50;
 
-/// A document reading the visibility of `count` repositories, aliased and
+/// A document reading the name and visibility of `count` repositories, aliased and
 /// named by index as [`brief_batch_query`]'s are.
 pub(crate) fn visibility_batch_query(count: usize) -> String {
     let variables = (0..count)
@@ -169,7 +178,11 @@ pub(crate) fn visibility_batch_query(count: usize) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let reads = (0..count)
-        .map(|i| format!("  p{i}: repository(owner: $o{i}, name: $n{i}) {{ visibility }}\n"))
+        .map(|i| {
+            format!(
+                "  p{i}: repository(owner: $o{i}, name: $n{i}) {{ nameWithOwner visibility }}\n"
+            )
+        })
         .collect::<Vec<_>>()
         .concat();
     format!("\nquery({variables}) {{\n{reads}}}\n")
@@ -639,20 +652,22 @@ impl Client {
         Ok(data.search.repository_count)
     }
 
-    /// Who can read each of `repos` (at most [`MAX_VISIBILITIES`]), in one
-    /// request, in order. `None` for one that doesn't exist, that the token
-    /// can't see or that GitHub answered with an error.
+    /// What each of `repos` (at most [`MAX_VISIBILITIES`]) is called now and
+    /// who can read it, in one request, in order. `None` for one that doesn't
+    /// exist or that the token can't see.
     ///
     /// # Errors
     ///
     /// More than [`MAX_VISIBILITIES`] repositories, a request that fails, or
-    /// an error that names none of them.
+    /// an error that names none of them or isn't about access.
     pub async fn repo_visibilities(
         &self,
         repos: &[RepoName],
-    ) -> Result<Vec<Option<Visibility>>, ApiError> {
+    ) -> Result<Vec<Option<SeenRepo>>, ApiError> {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Repository {
+            name_with_owner: String,
             visibility: String,
         }
 
@@ -694,11 +709,13 @@ impl Client {
                     return None;
                 }
                 // Only the one value means anyone can read it.
-                Some(if found.visibility == "PUBLIC" {
+                let visibility = if found.visibility == "PUBLIC" {
                     Visibility::Public
                 } else {
                     Visibility::Private
-                })
+                };
+                let repo = RepoName::parse_strict(&found.name_with_owner)?;
+                Some(SeenRepo { repo, visibility })
             })
             .collect())
     }

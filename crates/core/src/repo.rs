@@ -7,6 +7,8 @@ use color_eyre::{
     eyre::{Result, bail, eyre},
 };
 
+use crate::pr::{is_owner, is_repo_name};
+
 /// An `owner/name` GitHub repository, normalized to lowercase because GitHub
 /// treats both parts case-insensitively.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -32,6 +34,14 @@ impl RepoName {
             }
             _ => Err(eyre!("`{full_name}` is not an `owner/name` repository")),
         }
+    }
+
+    /// [`RepoName::parse`], held to GitHub's own characters: for a name from
+    /// someone who isn't trusted, before it's part of a path or a query.
+    #[must_use]
+    pub fn parse_strict(full_name: &str) -> Option<Self> {
+        let (owner, name) = full_name.split_once('/')?;
+        (is_owner(owner) && is_repo_name(name)).then(|| Self::new(owner, name))
     }
 }
 

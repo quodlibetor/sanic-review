@@ -727,8 +727,14 @@ impl wiremock::Respond for AllPublic {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
         let visibility = if self.0 { "PUBLIC" } else { "PRIVATE" };
-        let data: serde_json::Map<_, _> = (0..body["variables"].as_object().unwrap().len() / 2)
-            .map(|i| (format!("p{i}"), json!({ "visibility": visibility })))
+        let asked = &body["variables"];
+        let part = |key: String| asked[key].as_str().unwrap().to_owned();
+        let data: serde_json::Map<_, _> = (0..asked.as_object().unwrap().len() / 2)
+            .map(|i| {
+                let name = format!("{}/{}", part(format!("o{i}")), part(format!("n{i}")));
+                let seen = json!({ "nameWithOwner": name, "visibility": visibility });
+                (format!("p{i}"), seen)
+            })
             .collect();
         ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
     }
@@ -739,7 +745,7 @@ struct Looking;
 
 impl Match for Looking {
     fn matches(&self, request: &Request) -> bool {
-        String::from_utf8_lossy(&request.body).contains("{ visibility }")
+        String::from_utf8_lossy(&request.body).contains("{ nameWithOwner visibility }")
     }
 }
 

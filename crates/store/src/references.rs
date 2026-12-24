@@ -6,7 +6,7 @@ use std::{
 };
 
 use color_eyre::eyre::{Result, WrapErr};
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Rows, TransactionBehavior, params};
 use sanic_core::{
     repo::{RepoName, Visibility},
     run::{BranchCommit, Given, Reference},
@@ -30,6 +30,20 @@ fn branch_commit(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<BranchComm
             commit,
             looked_at,
         }))
+}
+
+/// The [`Reference`]s of `rows`, each its repo, then [`branch_commit`]'s
+/// columns, then its error.
+fn references(mut rows: Rows<'_>) -> Result<Vec<Reference>> {
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        found.push(Reference {
+            repo: RepoName::parse(&row.get::<_, String>(0)?)?,
+            at: branch_commit(row, 1)?,
+            error: row.get(4)?,
+        });
+    }
+    Ok(found)
 }
 
 fn given_read_paths(conn: &Connection, id: i64) -> Result<Option<Vec<PathBuf>>> {
@@ -115,6 +129,7 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM run_references WHERE run_id = ?1", [id])?;
+        tx.execute("DELETE FROM run_checkouts WHERE run_id = ?1", [id])?;
         for reference in references {
             let at = reference.at.as_ref();
             tx.execute(
@@ -174,28 +189,52 @@ impl Store {
             "SELECT repo, branch, commit_sha, looked_at, error FROM run_references
              WHERE run_id = ?1 ORDER BY repo",
         )?;
-        let rows = stmt
-            .query_map([id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    branch_commit(row, 1)?,
-                    row.get(4)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter()
-            .map(|(repo, at, error)| {
-                Ok(Reference {
-                    repo: RepoName::parse(&repo)?,
-                    at,
-                    error,
-                })
-            })
-            .collect()
+        references(stmt.query([id])?)
     }
 
-    /// What run `id`'s session was given over every run it continues, or
-    /// `None` if any of them has no record of it.
+    /// Records that run `id`'s agent is about to be given a checkout it asked
+    /// for, before it can read any of it.
+    pub fn record_checkout(&self, id: i64, repo: &RepoName, at: &BranchCommit) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO run_checkouts (run_id, repo, asked_at, branch, commit_sha)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, repo.to_string(), at.looked_at, at.branch, at.commit],
+            )
+            .wrap_err_with(|| format!("recording what run {id} asked for"))?;
+        Ok(())
+    }
+
+    /// Records that run `id`'s agent asked for `repo` at `asked_at` and got
+    /// nothing new, because of `error`.
+    pub fn record_checkout_error(
+        &self,
+        id: i64,
+        repo: &RepoName,
+        asked_at: &str,
+        error: &str,
+    ) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO run_checkouts (run_id, repo, asked_at, error) VALUES (?1, ?2, ?3, ?4)",
+                params![id, repo.to_string(), asked_at, error],
+            )
+            .wrap_err_with(|| format!("recording what run {id} asked for"))?;
+        Ok(())
+    }
+
+    /// What run `id`'s agent asked for, in order; one it got nothing of has
+    /// no commit.
+    pub fn run_checkouts(&self, id: i64) -> Result<Vec<Reference>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT repo, branch, commit_sha, asked_at, error FROM run_checkouts
+             WHERE run_id = ?1 ORDER BY id",
+        )?;
+        references(stmt.query([id])?)
+    }
+
+    /// What run `id`'s session was given over every run it continues, what
+    /// their agents asked for included, or `None` if any of them has no record of it.
     pub fn session_given(&self, id: i64) -> Result<Option<Given>> {
         let mut given = Given::default();
         for run in std::iter::once(id).chain(lineage(&self.conn, id)?) {
@@ -207,7 +246,8 @@ impl Store {
                     given.read_paths.push(path);
                 }
             }
-            for reference in self.run_references(run)? {
+            let asked_for = self.run_checkouts(run)?;
+            for reference in self.run_references(run)?.into_iter().chain(asked_for) {
                 // One it couldn't be given is nothing it can quote.
                 if reference.at.is_some() && !given.repos.contains(&reference.repo) {
                     given.repos.push(reference.repo);
@@ -389,6 +429,31 @@ mod tests {
         let commits = |worktree| store.commits_given_at(&tornado, &[worktree]).unwrap();
         assert_eq!(commits(first), HashSet::from(["c2".to_owned()]));
         assert!(commits(second).is_empty());
+    }
+
+    /// A checkout counts from when it's about to be made, so one the agent
+    /// read part of does too; a refusal gave it nothing.
+    #[test]
+    fn what_an_agent_asked_for_was_given_to_its_session() {
+        let mut store = store();
+        let run = queue(&mut store, "h1");
+        let repo = |name| RepoName::new("quodlibetor", name);
+        store.record_given(run, &[], &[]).unwrap();
+        store
+            .record_checkout(run, &repo("rings"), &at("c1"))
+            .unwrap();
+        let when = "2026-01-01T00:00:01Z";
+        store
+            .record_checkout_error(run, &repo("emeralds"), when, "not_in_reach")
+            .unwrap();
+        let asked = store.run_checkouts(run).unwrap();
+        assert_eq!(asked[0].at, Some(at("c1")));
+        assert_eq!(asked[1].error.as_deref(), Some("not_in_reach"));
+        let given = store.session_given(run).unwrap().unwrap();
+        assert_eq!(given.repos, [repo("rings")]);
+        // Another attempt has a session of its own.
+        store.record_given(run, &[], &[]).unwrap();
+        assert!(store.run_checkouts(run).unwrap().is_empty());
     }
 
     #[test]

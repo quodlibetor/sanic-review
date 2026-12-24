@@ -19,7 +19,7 @@ use sanic_core::{
 };
 use sanic_github::{
     ApiError, Client, MAX_BODIES, NewComment, NewReaction, NewReply, NewReview, NotificationPoll,
-    PostedComment, PrAsk, PrFetch, Quota, ReviewEvent, ReviewStatus, Token,
+    PostedComment, PrAsk, PrFetch, Quota, ReviewEvent, ReviewStatus, SeenRepo, Token,
 };
 
 use serde_json::{Value, json};
@@ -1129,10 +1129,10 @@ async fn only_public_reads_as_public_and_no_answer_as_none() {
     let server = MockServer::start().await;
     let answer = json!({
         "data": {
-            "p0": { "visibility": "PUBLIC" },
-            "p1": { "visibility": "INTERNAL" },
-            "p2": { "visibility": "PRIVATE" },
-            "p3": { "visibility": "SOMETHING_NEW" },
+            "p0": { "nameWithOwner": "Org/Renamed", "visibility": "PUBLIC" },
+            "p1": { "nameWithOwner": "org/r1", "visibility": "INTERNAL" },
+            "p2": { "nameWithOwner": "org/r2", "visibility": "PRIVATE" },
+            "p3": { "nameWithOwner": "org/r3", "visibility": "SOMETHING_NEW" },
             "p4": null,
         },
         "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository",
@@ -1148,10 +1148,19 @@ async fn only_public_reads_as_public_and_no_answer_as_none() {
     let repos: Vec<_> = (0..5)
         .map(|i| RepoName::new("org", &format!("r{i}")))
         .collect();
-    let (public, private) = (Some(Visibility::Public), Some(Visibility::Private));
+    let seen = |name, visibility| {
+        let repo = RepoName::new("org", name);
+        Some(SeenRepo { repo, visibility })
+    };
     assert_eq!(
         c.repo_visibilities(&repos).await.unwrap(),
-        [public, private, private, private, None]
+        [
+            seen("renamed", Visibility::Public),
+            seen("r1", Visibility::Private),
+            seen("r2", Visibility::Private),
+            seen("r3", Visibility::Private),
+            None
+        ]
     );
     let requests = server.received_requests().await.unwrap();
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();

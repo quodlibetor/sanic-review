@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use color_eyre::eyre::{Result, WrapErr, bail, eyre};
+use color_eyre::eyre::{Result, WrapErr, eyre};
 use sanic_core::repo::RepoName;
 
 use crate::mirror::{
@@ -31,7 +31,7 @@ const LOOK_LIMIT: Duration = Duration::from_secs(30);
 /// The mirror's ref for the default branch as last fetched. Git offers a
 /// remote only what refs lead to, so without one it would send the whole
 /// history each time the branch moved.
-const DEFAULT_REF: &str = "refs/sanic/default";
+pub(crate) const DEFAULT_REF: &str = "refs/sanic/default";
 
 pub struct Snapshots {
     mirrors: Mirrors,
@@ -93,9 +93,7 @@ impl Snapshots {
     /// there already, and kept there while the answer is held.
     pub async fn get(&self, git_url: &str, repo: &RepoName, commit: &str) -> Result<Snapshot> {
         check_name(repo)?;
-        if !is_full_sha(commit) {
-            bail!("`{commit}` isn't a full commit id");
-        }
+        check_commit(commit)?;
         if let Some(snapshot) = self.existing(repo, commit) {
             return Ok(snapshot);
         }
@@ -106,7 +104,7 @@ impl Snapshots {
         let path = self.path(repo, commit);
         let lock = lock_path(&path);
         if !(path.is_dir() && lock.is_file()) {
-            self.add(repo, commit, &path).await?;
+            check_out(&self.mirrors, repo, commit, &path).await?;
             File::create(&lock).wrap_err_with(|| format!("creating {}", lock.display()))?;
         }
         let file = File::open(&lock).wrap_err_with(|| format!("opening {}", lock.display()))?;
@@ -138,30 +136,6 @@ impl Snapshots {
             path,
             _lock: Arc::new(file),
         })
-    }
-
-    /// Checks `commit`, which the mirror has, out at `path`, in place of what
-    /// an add that was cut short left there. The caller has taken the mirror.
-    async fn add(&self, repo: &RepoName, commit: &str, path: &Path) -> Result<()> {
-        let mirror = self.mirrors.mirror_path(repo);
-        // Another may have been cut short since this one's fetch cleared them.
-        clear_half_made(&mirror);
-        remove_worktree(&mirror, path).await;
-        let dir = self.repo_dir(repo);
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .wrap_err_with(|| format!("creating {}", dir.display()))?;
-        let dest = path.to_string_lossy();
-        let args = ["worktree", "add", "--detach", "--quiet", &dest, commit];
-        let mut command = git_command(&mirror, &args);
-        // Files in Git LFS are left as their pointers: a mirror has no remote
-        // for the filter to fetch them from, and a required one would fail
-        // the checkout.
-        command.env("GIT_LFS_SKIP_SMUDGE", "1");
-        git_within(FETCH_LIMIT, command, &args)
-            .await
-            .wrap_err_with(|| format!("checking out {commit} at {}", path.display()))?;
-        Ok(())
     }
 
     /// Removes `repo`'s snapshots at commits `keep` doesn't pick that
@@ -224,6 +198,36 @@ impl Snapshots {
     }
 }
 
+/// Checks `commit`, which `repo`'s mirror has, out at `path`, in place of what
+/// one that was cut short left there. The caller has taken the mirror.
+pub(crate) async fn check_out(
+    mirrors: &Mirrors,
+    repo: &RepoName,
+    commit: &str,
+    path: &Path,
+) -> Result<()> {
+    let mirror = mirrors.mirror_path(repo);
+    // Another may have been cut short since this one's fetch cleared them.
+    clear_half_made(&mirror);
+    remove_worktree(&mirror, path).await;
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .wrap_err_with(|| format!("creating {}", dir.display()))?;
+    }
+    let dest = path.to_string_lossy();
+    let args = ["worktree", "add", "--detach", "--quiet", &dest, commit];
+    let mut command = git_command(&mirror, &args);
+    // Files in Git LFS are left as their pointers: a mirror has no remote
+    // for the filter to fetch them from, and a required one would fail the
+    // checkout.
+    command.env("GIT_LFS_SKIP_SMUDGE", "1");
+    git_within(FETCH_LIMIT, command, &args)
+        .await
+        .wrap_err_with(|| format!("checking out {commit} at {}", path.display()))?;
+    Ok(())
+}
+
 fn lock_path(snapshot: &Path) -> PathBuf {
     let mut path = snapshot.as_os_str().to_owned();
     path.push(".lock");
@@ -232,12 +236,20 @@ fn lock_path(snapshot: &Path) -> PathBuf {
 
 /// Refuses a name that would lead out of the directory it's a part of: a
 /// `repos` entry isn't held to GitHub's characters.
-fn check_name(repo: &RepoName) -> Result<()> {
+pub(crate) fn check_name(repo: &RepoName) -> Result<()> {
     let plain = |part: &str| !matches!(part, "" | "." | "..") && !part.contains('/');
     if plain(&repo.owner) && plain(&repo.name) {
         Ok(())
     } else {
         Err(eyre!("`{repo}` isn't a repository name"))
+    }
+}
+
+pub(crate) fn check_commit(commit: &str) -> Result<()> {
+    if is_full_sha(commit) {
+        Ok(())
+    } else {
+        Err(eyre!("`{commit}` isn't a full commit id"))
     }
 }
 

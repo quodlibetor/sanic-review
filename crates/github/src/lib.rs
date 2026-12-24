@@ -17,7 +17,7 @@ pub use budget::{Budget, Quota};
 pub use client::{ApiError, Client, Halt};
 pub use graphql::{
     CommentBodies, MAX_BODIES, MAX_BRIEFS, MAX_SUMMARIES, MAX_VISIBILITIES, PrAsk, PrFetch,
-    Searched, summary_reactions,
+    Searched, SeenRepo, summary_reactions,
 };
 pub use notifications::{Notification, NotificationPoll};
 pub use review::{
