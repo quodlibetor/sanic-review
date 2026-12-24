@@ -8,7 +8,7 @@ use sanic_core::{
         PrKey, PrSnapshot, Reaction, RequestEvent, RequestedReviewer, Review, ReviewState, TeamRef,
         Thread, is_login,
     },
-    repo::RepoName,
+    repo::{RepoName, Visibility},
     run::Side,
     stack::{GitHubStack, StackMember, StackPlace},
     state::{others_spoke_after, reactions_wanted},
@@ -148,6 +148,33 @@ pub(crate) fn summary_batch_query(count: usize) -> String {
     batch_query(count, "summary", summary_fragment!())
 }
 
+/// [`visibility_batch_query`] for one repository, as the schema check reads
+/// it.
+#[cfg(test)]
+const REPO_VISIBILITY_QUERY: &str = r"
+query($o0: String!, $n0: String!) {
+  p0: repository(owner: $o0, name: $n0) { visibility }
+}
+";
+
+/// The most repositories one visibility request reads: a scalar each, so
+/// only the size of the document bounds it.
+pub const MAX_VISIBILITIES: usize = 50;
+
+/// A document reading the visibility of `count` repositories, aliased and
+/// named by index as [`brief_batch_query`]'s are.
+pub(crate) fn visibility_batch_query(count: usize) -> String {
+    let variables = (0..count)
+        .map(|i| format!("$o{i}: String!, $n{i}: String!"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let reads = (0..count)
+        .map(|i| format!("  p{i}: repository(owner: $o{i}, name: $n{i}) {{ visibility }}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    format!("\nquery({variables}) {{\n{reads}}}\n")
+}
+
 const VIEWER_QUERY: &str = "query { viewer { login } }";
 
 /// What a PR's brief asks for: every scalar and the reviews and review
@@ -226,6 +253,7 @@ fn batch_query(count: usize, name: &str, fragments: &str) -> String {
 pub(crate) const QUERIES: &[(&str, &str)] = &[
     ("COUNT_QUERY", COUNT_QUERY),
     ("REPO_COUNT_QUERY", REPO_COUNT_QUERY),
+    ("REPO_VISIBILITY_QUERY", REPO_VISIBILITY_QUERY),
     ("PR_BRIEF_QUERY", PR_BRIEF_QUERY),
     ("SUMMARY_QUERY", SUMMARY_QUERY),
     ("REACTIONS_QUERY", REACTIONS_QUERY),
@@ -609,6 +637,70 @@ impl Client {
             )
             .await?;
         Ok(data.search.repository_count)
+    }
+
+    /// Who can read each of `repos` (at most [`MAX_VISIBILITIES`]), in one
+    /// request, in order. `None` for one that doesn't exist, that the token
+    /// can't see or that GitHub answered with an error.
+    ///
+    /// # Errors
+    ///
+    /// More than [`MAX_VISIBILITIES`] repositories, a request that fails, or
+    /// an error that names none of them.
+    pub async fn repo_visibilities(
+        &self,
+        repos: &[RepoName],
+    ) -> Result<Vec<Option<Visibility>>, ApiError> {
+        #[derive(Deserialize)]
+        struct Repository {
+            visibility: String,
+        }
+
+        if repos.len() > MAX_VISIBILITIES {
+            return Err(eyre!(
+                "{} repositories asked for at once; at most {MAX_VISIBILITIES} are read in a \
+                 request",
+                repos.len()
+            )
+            .into());
+        }
+        if repos.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut variables = serde_json::Map::new();
+        for (i, repo) in repos.iter().enumerate() {
+            variables.insert(format!("o{i}"), json!(repo.owner));
+            variables.insert(format!("n{i}"), json!(repo.name));
+        }
+        let what = format!("{} repositories' visibility", repos.len());
+        let query = visibility_batch_query(repos.len());
+        let Response { data, errors }: Response<HashMap<String, Option<Repository>>> =
+            self.graphql_raw(&query, variables, &what).await?;
+        let named = |error: &GqlError| {
+            let alias = error.path.first().and_then(|alias| alias.as_str())?;
+            (0..repos.len()).find(|i| alias == format!("p{i}"))
+        };
+        // Only these say the token may not see the repository. Any other
+        // error on one, such as a timeout, is no answer about it.
+        let unseen = |e: &GqlError| matches!(e.kind.as_deref(), Some("NOT_FOUND" | "FORBIDDEN"));
+        if let Some(stray) = errors.iter().find(|e| named(e).is_none() || !unseen(e)) {
+            return Err(eyre!("GraphQL errors for {what}: {}", messages(&[stray])).into());
+        }
+        let mut data = data.ok_or_else(|| eyre!("GraphQL returned no data for {what}"))?;
+        Ok((0..repos.len())
+            .map(|i| {
+                let found = data.remove(&format!("p{i}")).flatten()?;
+                if errors.iter().any(|e| named(e) == Some(i)) {
+                    return None;
+                }
+                // Only the one value means anyone can read it.
+                Some(if found.visibility == "PUBLIC" {
+                    Visibility::Public
+                } else {
+                    Visibility::Private
+                })
+            })
+            .collect())
     }
 
     /// A summary of each of `asks` (at most [`MAX_SUMMARIES`]) from `me`'s
@@ -1689,6 +1781,11 @@ mod tests {
     #[test]
     fn the_brief_batch_of_one_is_the_brief_query() {
         assert_eq!(brief_batch_query(1), PR_BRIEF_QUERY);
+    }
+
+    #[test]
+    fn the_visibility_batch_of_one_is_the_visibility_query() {
+        assert_eq!(visibility_batch_query(1), REPO_VISIBILITY_QUERY);
     }
 
     #[test]

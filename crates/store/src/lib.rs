@@ -81,6 +81,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0048_edit_times_always_kept.sql"),
     include_str!("migrations/0049_run_by_hand_live.sql"),
     include_str!("migrations/0050_references.sql"),
+    include_str!("migrations/0051_repo_visibility.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.

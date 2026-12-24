@@ -17,7 +17,7 @@ use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use sanic_core::{
     config::{Effort, Profile, Reach, RunnerSettings},
     pr::PrKey,
-    repo::RepoName,
+    repo::{RepoName, Visibility},
     run::{
         BaselineDraft, Basis, Carried, Dismissal, DraftComment, DraftOutput, DraftRevision, Given,
         Lost, PrContext, ProcedureCheck, QueuedRun, Reference, Resume, ReviewOutput, ReviewResult,
@@ -53,6 +53,10 @@ pub struct AgentProfile {
     pub read_paths: Vec<PathBuf>,
     /// See [`Profile::reaches`].
     pub reach: Reach,
+    /// See [`Profile::private_reach_from_public`].
+    pub private_reach_from_public: bool,
+    /// The `reference_repos` [`AgentProfile::narrow`] left out.
+    pub withheld: Vec<RepoName>,
 }
 
 impl AgentProfile {
@@ -79,6 +83,21 @@ impl AgentProfile {
         (!lost.is_empty()).then_some(Lost::Dirs(lost))
     }
 
+    /// Narrows it to what an agent for a PR in `own` may be given, going by
+    /// what's `known` of who can read which repository; see
+    /// [`Reach::for_a_pr_in`]. Does nothing if the profile lifts that.
+    pub fn narrow(&mut self, own: &RepoName, known: &HashMap<RepoName, Visibility>) {
+        if self.private_reach_from_public {
+            return;
+        }
+        self.reach = std::mem::take(&mut self.reach).for_a_pr_in(own, known);
+        let (kept, withheld) = std::mem::take(&mut self.reference_repos)
+            .into_iter()
+            .partition(|repo| self.reach.covers(repo));
+        self.reference_repos = kept;
+        self.withheld = withheld;
+    }
+
     /// Leaves out the `read_paths` that aren't there, so one that turns up
     /// later isn't given unrecorded. Returns the rest resolved, to record.
     pub fn settle_read_paths(&mut self) -> Vec<PathBuf> {
@@ -103,6 +122,8 @@ impl From<&Profile> for AgentProfile {
             reference_repos: profile.reference_repos(),
             read_paths: profile.read_paths.clone(),
             reach: profile.whole_reach(),
+            private_reach_from_public: profile.private_reach_from_public,
+            withheld: Vec::new(),
         }
     }
 }
@@ -719,6 +740,7 @@ async fn system_prompt(
         &required,
         &skills,
         &settings.references,
+        &profile.withheld,
         read_paths,
     );
     Ok((prompt, required))

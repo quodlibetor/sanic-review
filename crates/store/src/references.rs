@@ -1,11 +1,14 @@
 //! The repositories agents read beside a PR, and what each run was given.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use color_eyre::eyre::{Result, WrapErr};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use sanic_core::{
-    repo::RepoName,
+    repo::{RepoName, Visibility},
     run::{BranchCommit, Given, Reference},
 };
 
@@ -214,6 +217,46 @@ impl Store {
         Ok(Some(given))
     }
 
+    /// Records what looking repositories up found; one with no answer is
+    /// forgotten, since what it was may no longer be so.
+    pub fn record_visibilities(&mut self, looked: &[(RepoName, Option<Visibility>)]) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (repo, found) in looked {
+            let repo = repo.to_string();
+            match found {
+                Some(found) => tx.execute(
+                    "INSERT INTO repo_visibility (repo, public) VALUES (?1, ?2)
+                     ON CONFLICT (repo) DO UPDATE SET public = ?2",
+                    params![repo, *found == Visibility::Public],
+                )?,
+                None => tx.execute("DELETE FROM repo_visibility WHERE repo = ?1", [repo])?,
+            };
+        }
+        tx.commit()
+            .wrap_err("recording which repositories are public")
+    }
+
+    /// Every repository's visibility as last looked up.
+    pub fn visibilities(&self) -> Result<HashMap<RepoName, Visibility>> {
+        let rows = self
+            .conn
+            .prepare_cached("SELECT repo, public FROM repo_visibility")?
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, bool)>>>()?;
+        rows.into_iter()
+            .map(|(repo, public)| {
+                let found = if public {
+                    Visibility::Public
+                } else {
+                    Visibility::Private
+                };
+                Ok((RepoName::parse(&repo)?, found))
+            })
+            .collect()
+    }
+
     /// The commits of `repo` given to runs that check out at the worktree
     /// paths of runs `worktrees`: those a chat there may be reading.
     pub fn commits_given_at(&self, repo: &RepoName, worktrees: &[i64]) -> Result<HashSet<String>> {
@@ -346,6 +389,26 @@ mod tests {
         let commits = |worktree| store.commits_given_at(&tornado, &[worktree]).unwrap();
         assert_eq!(commits(first), HashSet::from(["c2".to_owned()]));
         assert!(commits(second).is_empty());
+    }
+
+    #[test]
+    fn a_visibility_is_as_last_looked_up() {
+        let mut store = Store::open_in_memory().unwrap();
+        let [a, b] = ["tornado", "rings"].map(|name| RepoName::new("quodlibetor", name));
+        let (public, private) = (Some(Visibility::Public), Some(Visibility::Private));
+        store
+            .record_visibilities(&[(a.clone(), public), (b.clone(), private)])
+            .unwrap();
+        let both = HashMap::from([
+            (a.clone(), Visibility::Public),
+            (b.clone(), Visibility::Private),
+        ]);
+        assert_eq!(store.visibilities().unwrap(), both);
+        store
+            .record_visibilities(&[(a.clone(), private), (b, None)])
+            .unwrap();
+        let now = HashMap::from([(a, Visibility::Private)]);
+        assert_eq!(store.visibilities().unwrap(), now);
     }
 
     #[test]

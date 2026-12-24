@@ -18,6 +18,7 @@ mod skill;
 mod sync;
 mod tui;
 mod version;
+mod visibility;
 mod watch;
 mod work;
 

@@ -224,6 +224,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     // Clones of the client share its record of the rate limits.
     live.syncs = Syncs::new(&config, github.budget().clone(), Arc::new(SystemClock));
     let live = Arc::new(live);
+    worker.set_visibilities(Arc::new(github.clone()));
     worker.set_gate(Gate {
         summaries,
         details: details.clone(),

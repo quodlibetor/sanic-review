@@ -2735,6 +2735,55 @@ async fn the_pr_page_shows_how_to_chat_with_the_reviewer() {
     assert!(!f.get("/pr/org/repo/8").await.body.contains(r#"id="chat""#));
 }
 
+/// The `claude` line gives a chat no more than a review of the PR would get,
+/// as far as the last lookup knows.
+#[tokio::test]
+async fn a_public_prs_claude_line_leaves_private_repositories_out() {
+    use sanic_core::{
+        repo::Visibility,
+        run::{BranchCommit, Reference},
+    };
+
+    let f = fixture(false).await;
+    let repo = |name| RepoName::new("org", name);
+    let given = ["repo", "open", "closed", "unknown"].map(|name| Reference {
+        repo: repo(name),
+        at: Some(BranchCommit {
+            branch: "main".into(),
+            commit: "c1".into(),
+            looked_at: "2026-01-01T00:00:00Z".into(),
+        }),
+        error: None,
+    });
+    let run = {
+        let store = f.dashboard.app.store();
+        store.latest_session_run(&key(7)).unwrap().unwrap().run.id
+    };
+    f.dashboard
+        .app
+        .store()
+        .record_given(run, &given, &[])
+        .unwrap();
+    for (own, expected) in [
+        (Visibility::Private, [true; 4]),
+        (Visibility::Public, [true, true, false, false]),
+    ] {
+        f.dashboard
+            .app
+            .store()
+            .record_visibilities(&[
+                (repo("repo"), Some(own)),
+                (repo("open"), Some(Visibility::Public)),
+                (repo("closed"), Some(Visibility::Private)),
+            ])
+            .unwrap();
+        let page = f.get("/pr/org/repo/7").await.body;
+        let named = ["repo", "open", "closed", "unknown"]
+            .map(|name| page.contains(&format!("references/org/{name}/c1")));
+        assert_eq!(named, expected, "{own:?}");
+    }
+}
+
 #[tokio::test]
 async fn reviewing_an_already_reviewed_head_again_says_by_whom() {
     let f = fixture(false).await;

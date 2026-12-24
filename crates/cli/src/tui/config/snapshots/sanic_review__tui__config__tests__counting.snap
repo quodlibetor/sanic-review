@@ -3,8 +3,6 @@ source: crates/cli/src/tui/config/tests.rs
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────┐"
-"│ # authors = []                                                     (default) │"
-"│ # overrides `review_requests.skip_drafts` for this profile's PRs             │"
 "│ # skip_drafts = true                      (from review_requests.skip_drafts) │"
 "│ # draft fixes for comments on your own PRs, in a workspace of their checkout │"
 "│ # auto_fix = false                                                 (default) │"
@@ -14,6 +12,8 @@ expression: draw(&editor).backend()
 "│ # finders = []                                                     (default) │"
 "│ # repos and orgs agents may reach besides `repos`; nothing uses it yet       │"
 "│ # reach = []                                                       (default) │"
+"│ # let reviews of public PRs read private repos; anyone can read those        │"
+"│ # private_reach_from_public = false                                (default) │"
 "│ # what this profile reviews; the most specific entry wins                    │"
 "│ repos = [                                                                    │"
 "│   { github = "org" },                                  counting… · counting… │"

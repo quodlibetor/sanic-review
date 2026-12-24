@@ -5,6 +5,7 @@
 //! real jj/git repos.
 
 use std::{
+    collections::{BTreeSet, HashMap},
     fmt,
     path::{Path, PathBuf},
     str::FromStr,
@@ -22,7 +23,7 @@ use serde::Deserialize;
 use crate::{
     manual::{AutoAuthors, ManualReviews, OtherAuthors},
     pr::{TeamRef, is_owner, is_repo_name},
-    repo::RepoName,
+    repo::{RepoName, Visibility},
     skip::{AuthorFilter, ProfileSkips, SkipRules, TitleFilter},
 };
 
@@ -480,6 +481,8 @@ pub struct Profile {
     /// Repositories and orgs its agents may be given beyond those `repos`
     /// names; see [`Profile::reaches`]. Being here doesn't watch them.
     pub reach: Vec<Scope>,
+    /// Lets reviews of PRs in public repositories draw on private ones.
+    pub private_reach_from_public: bool,
     pub targets: Vec<Target>,
 }
 
@@ -513,19 +516,46 @@ impl Profile {
     #[must_use]
     pub fn whole_reach(&self) -> Reach {
         let watched = self.targets.iter().map(|t| &t.scope);
-        Reach(watched.chain(&self.reach).cloned().collect())
+        Reach {
+            scopes: watched.chain(&self.reach).cloned().collect(),
+            only: None,
+        }
     }
 }
 
 /// The repositories a profile's agents may be given; see
 /// [`Profile::reaches`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Reach(Vec<Scope>);
+pub struct Reach {
+    scopes: Vec<Scope>,
+    /// If set, none but these, whatever `scopes` cover.
+    only: Option<BTreeSet<RepoName>>,
+}
 
 impl Reach {
     #[must_use]
     pub fn covers(&self, repo: &RepoName) -> bool {
-        self.0.iter().any(|scope| scope.covers(repo))
+        self.scopes.iter().any(|scope| scope.covers(repo))
+            && self.only.as_ref().is_none_or(|only| only.contains(repo))
+    }
+
+    /// This, for a PR in `own`, given what's `known` of who can read which
+    /// repository. Anyone can read a review of a public PR, so its agent gets
+    /// only `own` and public repositories. What isn't known goes the way that
+    /// gives less: `own` is public, and any other private.
+    #[must_use]
+    pub fn for_a_pr_in(self, own: &RepoName, known: &HashMap<RepoName, Visibility>) -> Self {
+        if known.get(own) == Some(&Visibility::Private) {
+            return self;
+        }
+        let public = known
+            .iter()
+            .filter(|(_, found)| **found == Visibility::Public)
+            .map(|(repo, _)| repo.clone());
+        Self {
+            only: Some(public.chain([own.clone()]).collect()),
+            ..self
+        }
     }
 }
 
@@ -1077,6 +1107,7 @@ fn resolve_profile(
             .map(|entry| Scope::parse_reach(entry))
             .collect::<Result<_>>()
             .wrap_err("in `reach`")?,
+        private_reach_from_public: raw.private_reach_from_public,
         targets,
     })
 }
@@ -1315,14 +1346,14 @@ struct RawProfile {
     other_authors: Option<OtherAuthors>,
     #[serde(default)]
     reach: Vec<String>,
+    #[serde(default)]
+    private_reach_from_public: bool,
     // Entries are converted by hand so errors can say which shape was meant.
     repos: Vec<toml::Value>,
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
     use crate::skip::Skip;
 
@@ -1918,6 +1949,39 @@ mod tests {
                 .unwrap()
                 .allows(&TeamRef::new("o", "t"))
         );
+    }
+
+    #[test]
+    fn a_public_prs_reach_is_public_repositories_and_its_own() {
+        let config = Config::parse(
+            "[profile.p]\nrepos = [{ github = \"org\" }]\n\
+             [profile.lifted]\nprivate_reach_from_public = true\n\
+             repos = [{ github = \"elsewhere\" }]\n",
+            Path::new("/base"),
+            &FakeResolver::new(&[]),
+        )
+        .unwrap();
+        assert!(!config.profiles[0].private_reach_from_public);
+        assert!(config.profiles[1].private_reach_from_public);
+        let repo = |name| RepoName::new("org", name);
+        let covered = |own: Option<Visibility>| {
+            let mut known = HashMap::from([
+                (repo("open"), Visibility::Public),
+                (repo("closed"), Visibility::Private),
+                (RepoName::new("chaos", "open"), Visibility::Public),
+            ]);
+            known.extend(own.map(|own| (repo("own"), own)));
+            let reach = config.profiles[0]
+                .whole_reach()
+                .for_a_pr_in(&repo("own"), &known);
+            // Being public doesn't put one in reach.
+            assert!(!reach.covers(&RepoName::new("chaos", "open")));
+            ["own", "open", "closed", "unknown"].map(|name| reach.covers(&repo(name)))
+        };
+        assert_eq!(covered(Some(Visibility::Private)), [true; 4]);
+        let narrow = [true, true, false, false];
+        assert_eq!(covered(Some(Visibility::Public)), narrow);
+        assert_eq!(covered(None), narrow);
     }
 
     #[test]

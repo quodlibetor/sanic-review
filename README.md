@@ -68,6 +68,10 @@ As implemented, not as hoped:
   given unless `read_paths` covers them, but a skill's shell commands can
   still read them (see above). A poisoned PR could get it to quote a
   file into a draft. Read drafts before posting them.
+- **Reviews of public PRs don't get your private repositories.** When the
+  PR's repository is public, its agent is given only the profile's public
+  ones, unless the profile sets `private_reach_from_public = true`.
+  `read_paths` are given either way.
 - **The dashboard is localhost-only.** It binds `127.0.0.1`, checks the
   `Host` header, and requires a token generated at startup on every
   state-changing request. When the browser says where a request came from

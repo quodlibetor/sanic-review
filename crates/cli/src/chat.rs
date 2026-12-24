@@ -23,7 +23,9 @@ use sanic_core::{
     config::{Config, default_config_path, default_data_dir},
     hold::{CLAUDE_HOLD_WHY, ClaudeHold},
     pr::PrKey,
+    run::QueuedRun,
 };
+use sanic_github::{Client, Token};
 use sanic_runner::{
     chat::ChatCommand,
     mirror::{Step, Worktree},
@@ -32,7 +34,10 @@ use sanic_runner::{
 };
 use sanic_store::{SessionRun, Store};
 
-use crate::references::References;
+use crate::{
+    references::References,
+    visibility::{Visibilities, narrow},
+};
 
 #[derive(Debug, clap::Args)]
 pub struct ChatArgs {
@@ -161,6 +166,7 @@ impl Chat {
             &config.runner,
             &config.github.git_url,
         );
+        narrow_for(paths, run, &config, &mut settings.profile).await?;
         if let Some(warning) = lost_warning(paths, run.id, &settings.profile)? {
             eprintln!("{warning}");
         }
@@ -250,13 +256,47 @@ fn find(paths: &Paths, target: &Target) -> Result<SessionRun> {
     }
 }
 
+/// Narrows `profile` as a run of the PR now would be: you may paste what a
+/// chat says into its review.
+async fn narrow_for(
+    paths: &Paths,
+    run: &QueuedRun,
+    config: &Config,
+    profile: &mut AgentProfile,
+) -> Result<()> {
+    let db = paths.data_dir.join("state.db");
+    let given = Store::open(&db)?.session_given(run.id)?.unwrap_or_default();
+    let github = Token::discover().and_then(|token| Client::new(&config.github.api_url, token));
+    let github = github
+        .inspect_err(|err| tracing::debug!("no GitHub client: {err:?}"))
+        .ok();
+    let github = github.as_ref().map(|client| client as &dyn Visibilities);
+    let narrowed = narrow(profile, &run.request.key, &given.repos, github).await;
+    if let Some(err) = &narrowed.failed {
+        eprintln!(
+            "couldn't ask GitHub which repositories are public, so private ones can't be told \
+             apart; leaving out all but the PR's own: {err}"
+        );
+    }
+    Store::open(&db)?.record_visibilities(&narrowed.looked)
+}
+
 /// The reference repositories run `id` had, at the commits it had them, less
-/// those its profile no longer reaches.
-/// One not on disk any more is checked out again, waiting only so long.
+/// those its profile no longer reaches. One not on disk any more is checked out again, waiting only so long.
 async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Vec<ReferenceDir>> {
     let store = Store::open(&paths.data_dir.join("state.db"))?;
     let mut recorded = store.run_references(id)?;
-    recorded.retain(|r| r.at.is_some() && settings.profile.reach.covers(&r.repo));
+    recorded.retain(|r| r.at.is_some());
+    recorded.retain(|r| {
+        let covered = settings.profile.reach.covers(&r.repo);
+        if !covered {
+            eprintln!(
+                "leaving out {}, which a review of this PR may not read now",
+                r.repo
+            );
+        }
+        covered
+    });
     for reference in &recorded {
         eprintln!("getting {} as the review had it", reference.repo);
     }

@@ -160,6 +160,8 @@ fn profile(instructions: Vec<PathBuf>) -> AgentProfile {
         reference_repos: vec![],
         read_paths: vec![],
         reach: Reach::default(),
+        private_reach_from_public: false,
+        withheld: vec![],
     }
 }
 

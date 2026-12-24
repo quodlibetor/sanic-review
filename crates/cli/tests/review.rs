@@ -187,7 +187,7 @@ async fn mock_github(head: &str, base: &str) -> MockServer {
 /// A mock GitHub, a local "github.com" and a fake `claude`, in one tempdir.
 struct World {
     dir: TempDir,
-    _server: MockServer,
+    server: MockServer,
     config: std::path::PathBuf,
     fake: std::path::PathBuf,
     data: std::path::PathBuf,
@@ -218,7 +218,7 @@ async fn world() -> World {
     let data = dir.path().join("data");
     World {
         dir,
-        _server: server,
+        server,
         config,
         fake,
         data,
@@ -569,9 +569,17 @@ async fn chat_resumes_the_session_in_the_reviews_worktree() {
     assert!(!worktree.exists());
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one review, and its chat as what it may read shrinks"
+)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_review_and_its_chat_read_only_their_profiles_directories() {
     let w = world().await;
+    let private = Mock::given(Looking)
+        .respond_with(AllPublic(false))
+        .mount_as_scoped(&w.server)
+        .await;
     let checkout = |name: &str| {
         let dir = w.dir.path().join(name);
         std::fs::create_dir(&dir).unwrap();
@@ -637,6 +645,7 @@ async fn a_review_and_its_chat_read_only_their_profiles_directories() {
             .arg(&w.config)
             .arg("--data-dir")
             .arg(&w.data)
+            .env("GITHUB_TOKEN", "test")
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -655,6 +664,16 @@ async fn a_review_and_its_chat_read_only_their_profiles_directories() {
     let (line, _) = chat(&["--print-command"]);
     assert!(line.contains(own_snapshot.to_str().unwrap()), "{line}");
     chat(&["--cleanup"]);
+
+    // Nor is a chat given it once GitHub can't say that the PR isn't public.
+    drop(private);
+    let (line, said) = chat(&["--print-command"]);
+    chat(&["--cleanup"]);
+    assert!(!line.contains("references/"), "{line}");
+    assert!(
+        said.contains("couldn't ask GitHub") && said.contains("warning"),
+        "{said}"
+    );
 
     // Out of the profile, it isn't given, and the chat says what its
     // session may quote.
@@ -698,6 +717,29 @@ async fn what_a_chat_may_read_is_recorded_with_its_run() {
         }
         let store = Store::open(&w.data.join("state.db")).unwrap();
         assert_eq!(store.given_read_paths(1).unwrap(), Some(recorded));
+    }
+}
+
+/// Answers which of the repositories asked for are public: all or none.
+struct AllPublic(bool);
+
+impl wiremock::Respond for AllPublic {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        let visibility = if self.0 { "PUBLIC" } else { "PRIVATE" };
+        let data: serde_json::Map<_, _> = (0..body["variables"].as_object().unwrap().len() / 2)
+            .map(|i| (format!("p{i}"), json!({ "visibility": visibility })))
+            .collect();
+        ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
+    }
+}
+
+/// A lookup of repositories' visibility.
+struct Looking;
+
+impl Match for Looking {
+    fn matches(&self, request: &Request) -> bool {
+        String::from_utf8_lossy(&request.body).contains("{ visibility }")
     }
 }
 

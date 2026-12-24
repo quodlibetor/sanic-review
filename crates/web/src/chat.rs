@@ -47,13 +47,18 @@ fn claude_line(app: &App, session: &SessionRun) -> Result<String, String> {
         .control
         .run_settings(&run.request.profile)
         .map_err(|err| format!("{err:#}"))?;
-    let (recorded, given) = {
+    let (recorded, given, visible) = {
         let store = app.store();
         store
             .run_references(run.id)
-            .and_then(|references| Ok((references, store.given_read_paths(run.id)?)))
+            .and_then(|references| {
+                let given = store.given_read_paths(run.id)?;
+                Ok((references, given, store.visibilities()?))
+            })
             .map_err(|err| format!("{err:#}"))?
     };
+    // As last looked up, which a run or `--print-command` does.
+    settings.profile.narrow(&run.request.key.repo, &visible);
     if let Some(given) = given {
         keep_recorded(&mut settings.profile.read_paths, &given);
     }

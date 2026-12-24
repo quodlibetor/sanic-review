@@ -475,6 +475,7 @@ skip_titles = ["wip*"]                 # added to review_requests.skip_titles
 # auto_review_authors = ["bob"]        # added to runner.auto_review_authors
 # other_authors = "list"               # overrides runner.other_authors
 # reach = ["my-org/shared", "my-libs"] # repos and orgs to reach, never watched
+# private_reach_from_public = true     # see PRs in public repositories
 repos = [{ github = "my-org" }]
 
 [profile.ring]
@@ -535,6 +536,33 @@ chooses which PRs match, and an org entry reaches a repository of the org's
 that another profile names. Names match ignoring case and are held to
 GitHub's own characters, so a pattern, a URL or a path is an error.
 
+**PRs in public repositories.** Anyone can read a review of a public PR, and
+anyone can write that PR's text, so mutual trust among a profile's
+repositories doesn't cover who reads it. When the PR's base repository is
+public, what the profile reaches narrows to public repositories and the PR's
+own (`Reach::for_a_pr_in`). `private_reach_from_public = true` on the profile
+lifts that. GitHub's `internal` counts as private. `serve` asks GitHub when a
+run starts, about the PR's repository, those the profile gives snapshots of
+and those the session it would continue was given; it asks nothing when that
+leaves only the PR's own, or when the profile lifts the rule. What GitHub
+doesn't answer goes the way that gives less: the PR counts as public, and any
+other repository as private.
+
+A lookup that fails says nothing about access. The run asks again, with a
+growing pause or a rate limit's, holding its slot as the run gate does; the
+log and its strip say what it waits for. A look that gets no answer in time
+counts as failed, and so does an error on one repository that isn't about
+access. Once the wait is over (`ASKING` in `work.rs`), or at once if GitHub
+rejects the token, a run that would continue a session which read another
+repository fails, saying to try again, so the session and its drafts stay
+for the next one. Any other goes on without the others' snapshots.
+
+The prompt says that some repositories were left out and why, so the agent
+doesn't report code it can't find as absent. It doesn't say which, since a
+private repository's name can be private too, and PR text could get the agent
+to repeat it. The log names them. `read_paths` aren't narrowed: sanic-review can't tell what's in them. Leave
+one out of a profile whose public PRs mustn't quote it.
+
 A session keeps what it has read. Each run records the reference
 repositories and `read_paths` it was given, and a session was given what
 every run it continues was. When the profile no longer reaches one of those
@@ -550,6 +578,19 @@ starts a fresh session, a regeneration is refused, both as it's asked for
 and as it starts, saying that the PR's next push gets a fresh review, and
 a chat starts after a warning that names what's gone, since only you read
 it (`AgentProfile::lost`).
+
+The public-PR rule applies to sessions the same way: one that read a private
+repository can't be resumed for a PR whose repository has become public, nor
+one that read a public repository that has become private. GitHub is asked
+only as a run starts, so a regeneration that this rules out is queued and
+then fails, saying why.
+
+A chat asks GitHub again as it starts, with the token `serve` would use,
+since you may paste what it says into the review. Without an answer it
+leaves out all but the PR's own repository, and says so. The answers are
+stored (`repo_visibility`) for the dashboard's `claude` line, which asks
+nothing: it leaves out what the last answers rule out, or what has none, and
+can be behind GitHub until the next run or chat.
 
 **`sanic-review setup`** opens the config editor (see Terminal UI) on
 its own, without `serve`, on the config file or `--config`'s, which it
@@ -1784,10 +1825,12 @@ says too: a mirror has no remote to fetch them from.
 
 `run_references` records what each run got. A regeneration and a chat get
 their run's snapshots again at the same commits, since their session quotes
-those files. A commit that can't be had for now stays on record, so a later
-regeneration or chat can try again. A chat waits for them as a run does,
-saying which it's getting and which it went on without. It leaves out any its
-profile no longer reaches, and one with `--allow-edits` gets none. A run from before the record had no
+those files. Either leaves out what the PR's reviews may no longer read (see
+PRs in public repositories under Configuration). A commit that can't be had
+for now stays on record, so a later regeneration or chat can try again. A
+chat waits for them as a run does, saying which it's getting and which it
+went on without. It leaves out any its profile no longer reaches, and one
+with `--allow-edits` gets none. A run from before the record had no
 snapshots, so its chat gets none. A push review gets the latest, and its
 brief names the repositories that moved since the review it resumes, with
 both commits.
@@ -1921,6 +1964,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded |
 | `run_references` | per run and reference repository it was to get: the branch, commit and when it was looked at, or none of those if it was unavailable, and the error of the refresh that failed, if one did |
 | `reference_repos` | per reference repository, its default branch and commit as last looked at, when, and the error of the last refresh if it failed |
+| `repo_visibility` | per repository a run or chat asked GitHub about, whether it's public, as last answered; a repository GitHub gave no answer for has no row |
 | `drafts` | run, kind (comment/reply/summary), anchor, original body, edited body, status (`pending/accepted/rejected/stale/posted/dismissed`), unanchored flag, the agent's private note, why the agent dropped it when asked to revise it, why a push review dismissed it as obsolete, for a comment posted in an existing thread, the thread and whether it's a reply or a 👍 (and on which comment), and for one posted inline, the comment GitHub made of it |
 | `pending_reviews` | per PR, a review a submit created pending on GitHub, or sent in one call without an answer yet, and hasn't seen posted or gone: its run, its drafts with their bodies as posted, and the pending review's id or what the call sent |
 | `in_progress_reviews` | per PR, your own review pending on GitHub as last polled: its node id and comments |
@@ -3257,7 +3301,8 @@ fonttools (run through `uv`, which only this task needs) to
     held by manual reviews · Start it`, whose Start it opens the
     review-now confirm when one may be started by hand;
   - running: `⟳ <new> running <how long>`, since it started, with
-    `, waiting for GitHub` or `, waiting for comments` while the run gate
+    `, waiting for GitHub`, `, waiting for comments` or `, waiting for GitHub
+    to say which repositories are public` while the run gate
     holds it (see Run gate under Runner);
   - succeeded: `✓ <new> ready → view it`, linking that run;
   - failed or crashed: `✗ <new> failed → see why`, linking that run;
@@ -4889,9 +4934,11 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
 - Worktrees come from untrusted code. The agent never builds or runs that code
   unless a profile explicitly allows it (the default is off).
 - The agent can read what's committed to the default branches of the
-  repositories its profile's `repos` names, and everything in its
+  repositories its profile's `repos` names (only the public ones and the
+  PR's own when the PR is in a public repository, unless the profile sets
+  `private_reach_from_public`), and everything in its
   `read_paths` (or `runner.read_paths`, when the profile sets none),
-  including untracked files such as `.env`. Injected PR text could get it to copy their
+  including untracked files such as `.env`, for public PRs too. Injected PR text could get it to copy their
   contents into a draft; nothing leaves the machine unless you post that
   draft, so read drafts before posting them.
 

@@ -28,6 +28,7 @@ use sanic_core::{
     },
     skip::SkipRules,
 };
+use sanic_github::ApiError;
 use sanic_runner::review::{
     AgentProfile, Moved, ReferenceDir, ReviewRunner, Reviewed, RunSettings,
 };
@@ -40,6 +41,7 @@ use tracing::{Instrument, Span, debug, error, info, info_span, warn};
 
 use crate::gate::{Gate, Replace};
 use crate::references::References;
+use crate::visibility::{Narrowed, Visibilities, narrow};
 use sanic_web::RunWait;
 
 pub struct Worker {
@@ -68,6 +70,9 @@ pub struct Worker {
     /// How a run reaches the poller before it starts; see
     /// [`Worker::gated_context`]. Without one a run reads its PR as stored.
     gate: OnceLock<Gate>,
+    /// What says which repositories are public.
+    visibilities: OnceLock<Arc<dyn Visibilities>>,
+    asking: Asking,
 }
 
 /// A worktree path a run is using, until it's dropped.
@@ -152,6 +157,23 @@ impl Stopper {
         self.notify.notified().await;
     }
 }
+
+/// How a run asks again which repositories are public, when it couldn't.
+#[derive(Debug, Clone, Copy)]
+struct Asking {
+    /// The first pause, which doubles each time.
+    first: Duration,
+    longest: Duration,
+    /// How long after the first failure it goes on without an answer.
+    limit: Duration,
+}
+
+/// Outlasts a rate limit, which GitHub resets by the hour.
+const ASKING: Asking = Asking {
+    first: Duration::from_secs(2),
+    longest: Duration::from_secs(60),
+    limit: Duration::from_mins(65),
+};
 
 /// The parts of the config runs use. Replaced on reload; a run reads them
 /// when it starts.
@@ -273,7 +295,15 @@ impl Worker {
             resuming: Mutex::default(),
             stopping: AtomicBool::new(false),
             gate: OnceLock::new(),
+            visibilities: OnceLock::new(),
+            asking: ASKING,
         }
+    }
+
+    /// Has every run from now on ask `visibilities` which repositories are
+    /// public. Without, none is known to be. Only the first set counts.
+    pub(crate) fn set_visibilities(&self, visibilities: Arc<dyn Visibilities>) {
+        let _ = self.visibilities.set(visibilities);
     }
 
     /// Has every run from now on fetch its PR, and wait for its comments,
@@ -419,7 +449,8 @@ impl Worker {
     /// What run `source`'s session may quote that its profile's reviews may
     /// no longer read, so it mustn't be resumed for drafts; `None` for a run
     /// without a session, or whose profile is gone, which are refused as
-    /// themselves.
+    /// themselves. Goes by the config alone: which repositories are public is
+    /// looked up as a run starts.
     pub fn lost(&self, source: i64) -> Result<Option<Lost>> {
         let store = self.store();
         let Some(session) = store.session_run(source)? else {
@@ -842,9 +873,18 @@ impl Worker {
         };
         let req = &run.request;
         let mut settings = self.run_settings(&req.profile)?;
+        let failed = tokio::select! {
+            failed = self.narrow(run, &mut settings.profile) => failed?,
+            () = stop.stopped() => return Ok(None),
+        };
+        if failed {
+            self.keep_session(run, &settings.profile)?;
+        }
         if let Some(revision) = &run.revision {
-            // Checked as it was queued too, but the config may have changed.
-            if let Some(lost) = self.lost(revision.revises)? {
+            // Checked as it was queued too, but the config may have changed,
+            // and which repositories are public is only looked up now.
+            let given = self.store().session_given(revision.revises)?;
+            if let Some(lost) = settings.profile.lost(given.as_ref()) {
                 return Err(eyre!("{}", Refusal::Lost(lost)));
             }
             if let Some(draft) = revision.draft {
@@ -918,6 +958,111 @@ impl Worker {
             .await
     }
 
+    /// The run whose session `run` would continue: the one it revises, or
+    /// for a push review the PR's current one.
+    fn session_to_resume(&self, run: &QueuedRun) -> Result<Option<i64>> {
+        if let Some(revision) = &run.revision {
+            return Ok(Some(revision.revises));
+        }
+        if !matches!(run.request.trigger, ReviewTrigger::Push { .. }) {
+            return Ok(None);
+        }
+        let session = self.store().current_session_run(&run.request.key)?;
+        // The rest of what [`Worker::resumable`] refuses costs it nothing to
+        // ask about.
+        let session = session.filter(|session| {
+            let (was, now) = (&session.run.request, &run.request);
+            was.profile == now.profile && was.head_sha != now.head_sha
+        });
+        Ok(session.map(|s| s.run.id))
+    }
+
+    /// Fails if `run` couldn't resume its session only because `profile` was
+    /// narrowed without an answer. Failing keeps the session: the next
+    /// review resumes it, and one afresh would leave its drafts behind.
+    fn keep_session(&self, run: &QueuedRun, profile: &AgentProfile) -> Result<()> {
+        let Some(session) = self.session_to_resume(run)? else {
+            return Ok(());
+        };
+        let given = self.store().session_given(session)?;
+        if profile.lost(given.as_ref()).is_none() || self.lost(session)?.is_some() {
+            return Ok(());
+        }
+        let again = if run.revision.is_some() {
+            "regenerate"
+        } else {
+            "review it"
+        };
+        Err(eyre!(
+            "GitHub couldn't be asked which repositories are public, and the session read some \
+             that may not be; {again} again once it can"
+        ))
+    }
+
+    /// Narrows `profile`, `run`'s, to what an agent for its PR may be given;
+    /// see [`narrow`]. Goes by the repositories the profile gives it and
+    /// those a session it could resume was given. A lookup that fails is
+    /// made again, for as long as [`Asking`] says, holding the run's slot as
+    /// the gate does, with its strip saying what it waits for. `true` if it
+    /// got no answer by then.
+    async fn narrow(&self, run: &QueuedRun, profile: &mut AgentProfile) -> Result<bool> {
+        let key = &run.request.key;
+        let mut others = profile.reference_repos.clone();
+        if let Some(session) = self.session_to_resume(run)? {
+            let given = self.store().session_given(session)?;
+            others.extend(given.into_iter().flat_map(|given| given.repos));
+        }
+        let github = self.visibilities.get().map(AsRef::as_ref);
+        let mut waiting = None;
+        let mut until = None;
+        let mut pause = self.asking.first;
+        let (narrowed, looked, failed) = loop {
+            let mut narrowed = profile.clone();
+            let Narrowed { looked, failed } = narrow(&mut narrowed, key, &others, github).await;
+            let Some(err) = failed else {
+                break (narrowed, looked, false);
+            };
+            let now = tokio::time::Instant::now();
+            let until = *until.get_or_insert(now + self.asking.limit);
+            let wait = match &err {
+                ApiError::RateLimited { retry_after } => pause.max(*retry_after),
+                ApiError::Unauthorized | ApiError::Other(_) => pause,
+            };
+            let futile = github.is_none() || matches!(err, ApiError::Unauthorized);
+            if futile || now + wait > until {
+                warn!(
+                    url = %key.url(),
+                    "looking up which repositories are public failed, so any but the PR's own may \
+                     be private and are left out: {err}"
+                );
+                break (narrowed, looked, true);
+            }
+            warn!(
+                url = %key.url(),
+                "the review waits, since looking up which repositories are public failed; asking \
+                 again in {}s: {err}",
+                wait.as_secs()
+            );
+            if waiting.is_none() {
+                let gate = self.gate.get();
+                waiting = gate.map(|gate| gate.waiting(run.id, RunWait::Visibility));
+            }
+            tokio::time::sleep(wait).await;
+            pause = (pause * 2).min(self.asking.longest);
+        };
+        *profile = narrowed;
+        self.store().record_visibilities(&looked)?;
+        if !profile.withheld.is_empty() {
+            let names: Vec<_> = profile.withheld.iter().map(ToString::to_string).collect();
+            info!(
+                repositories = names.join(", "),
+                "leaving out repositories that are private, or may be, since anyone may read \
+                 this PR's review"
+            );
+        }
+        Ok(failed)
+    }
+
     /// The reference repositories `run` gets: for a regeneration, those of
     /// the run it revises, at the commits its session read them at, and
     /// otherwise its profile's, as they are now.
@@ -928,7 +1073,9 @@ impl Worker {
     ) -> Result<Vec<ReferenceDir>> {
         let git_url = &settings.git_url;
         if let Some(revision) = &run.revision {
-            let recorded = self.store().run_references(revision.revises)?;
+            let mut recorded = self.store().run_references(revision.revises)?;
+            // Its session never had these: none was available.
+            recorded.retain(|r| settings.profile.reach.covers(&r.repo));
             return Ok(self.references.again(git_url, recorded).await);
         }
         let repos = &settings.profile.reference_repos;
@@ -1383,13 +1530,14 @@ mod tests {
     use sanic_core::{
         config::{CheckoutResolver, Vcs},
         pr::{PrKey, PrSnapshot},
-        repo::RepoName,
+        repo::{RepoName, Visibility},
         run::{Reference, ReviewRequest, ReviewTrigger},
     };
 
     use std::fmt::Write as _;
 
     use super::*;
+    use crate::visibility::tests::{Fake, Flaky};
 
     struct NoCheckouts;
 
@@ -1878,11 +2026,22 @@ mod tests {
 
     /// Regenerates a run given `given` to read, or with no record of it,
     /// under a profile with no `read_paths`, and checks it ends as `status`.
+    async fn regenerate_given(given: Option<&[PathBuf]>, status: &str) {
+        regenerate_with(given, &[], None, status).await;
+    }
+
+    /// [`regenerate_given`], of a run given `references` too, with GitHub
+    /// answering `visible`. Why it failed, if it did.
     #[allow(
         clippy::too_many_lines,
         reason = "a full PR snapshot literal, then the scenario"
     )]
-    async fn regenerate_given(given: Option<&[PathBuf]>, status: &str) {
+    async fn regenerate_with(
+        given: Option<&[PathBuf]>,
+        references: &[Reference],
+        visible: Option<HashMap<RepoName, Visibility>>,
+        status: &str,
+    ) -> String {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, _) = pushed_twice(&dir.path().join("github"));
         let fake = dir.path().join("fake");
@@ -1953,7 +2112,7 @@ mod tests {
         };
         store.finish_review(source.id, &original).unwrap();
         if let Some(given) = given {
-            store.record_given(source.id, &[], given).unwrap();
+            store.record_given(source.id, references, given).unwrap();
         }
         let sanic_store::Regeneration::Queued(run) = store
             .queue_regeneration(source.id, "Be terser.", |_| false)
@@ -1963,12 +2122,10 @@ mod tests {
         };
         let store = Arc::new(Mutex::new(store));
 
-        let worker = Arc::new(Worker::new(
-            &dir.path().join("data"),
-            Arc::clone(&store),
-            &config,
-            "me",
-        ));
+        let mut worker = Worker::new(&dir.path().join("data"), Arc::clone(&store), &config, "me");
+        worker.asking = BRIEFLY;
+        let worker = Arc::new(worker);
+        worker.set_visibilities(Arc::new(Fake(visible)));
         let (runs, runs_rx) = mpsc::unbounded_channel();
         runs.send(by_hand(&run)).unwrap();
         drop(runs);
@@ -1977,10 +2134,11 @@ mod tests {
             .unwrap();
 
         let store = store.lock().unwrap();
-        assert_eq!(store.run(run.id).unwrap().unwrap().status, status);
+        let ended = store.run(run.id).unwrap().unwrap();
+        assert_eq!(ended.status, status);
         if status == "failed" {
             assert!(!fake.join("started").exists(), "the agent ran");
-            return;
+            return ended.error.unwrap();
         }
         assert_eq!(store.drafts(run.id).unwrap()[0].body, "fine");
         // The source run and its drafts are as they were.
@@ -1989,6 +2147,129 @@ mod tests {
         assert_eq!(store.drafts(source.id).unwrap()[0].body, "Original.");
         let sent = briefs(&fake);
         assert!(sent.contains("Be terser."), "{sent}");
+        String::new()
+    }
+
+    /// Gives up on GitHub soon enough for a test.
+    const BRIEFLY: Asking = Asking {
+        first: Duration::from_millis(1),
+        longest: Duration::from_millis(50),
+        limit: Duration::from_millis(500),
+    };
+
+    /// `org/<name>` as a run was given it.
+    fn given_reference(name: &str) -> Reference {
+        Reference {
+            repo: RepoName::new("org", name),
+            at: Some(sanic_core::run::BranchCommit {
+                branch: "main".into(),
+                commit: "c".repeat(40),
+                looked_at: "2026-01-01T00:00:00Z".into(),
+            }),
+            error: None,
+        }
+    }
+
+    /// GitHub's answer for the PR's repository and `org/lib`, a private one.
+    fn answering(own: Visibility) -> HashMap<RepoName, Visibility> {
+        HashMap::from([
+            (RepoName::new("org", "repo"), own),
+            (RepoName::new("org", "lib"), Visibility::Private),
+        ])
+    }
+
+    /// Its session read a private repository, and anyone can now read what a
+    /// review of the PR says.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_regeneration_doesnt_resume_what_a_public_prs_readers_may_not_see() {
+        let lib = [given_reference("lib")];
+        let private = Some(answering(Visibility::Private));
+        regenerate_with(Some(&[]), &lib, private, "succeeded").await;
+        let public = Some(answering(Visibility::Public));
+        let why = regenerate_with(Some(&[]), &lib, public, "failed").await;
+        assert!(why.contains("may no longer read: org/lib"), "{why}");
+        // Not known to be gone for good, so it says to try again.
+        let why = regenerate_with(Some(&[]), &lib, None, "failed").await;
+        assert!(why.contains("regenerate again"), "{why}");
+    }
+
+    /// The PR's repository was private when its session read `org/lib`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_to_a_pr_thats_public_now_is_reviewed_afresh_without_private_ones() {
+        for (own, resumed) in [(Visibility::Private, true), (Visibility::Public, false)] {
+            let pushed = review_a_push_seen(
+                "p",
+                "p",
+                Some(&nothing_new()),
+                "",
+                Some(&[]),
+                &[given_reference("repo"), given_reference("lib")],
+                Arc::new(Fake(Some(answering(own)))),
+            )
+            .await;
+            assert_eq!(pushed.fake.join("args").exists(), resumed, "{own:?}");
+            let store = pushed.store.lock().unwrap();
+            assert_eq!(store.run(pushed.run).unwrap().unwrap().status, "succeeded");
+            let given = store.run_references(pushed.run).unwrap();
+            let names: Vec<_> = given.iter().map(|r| r.repo.name.as_str()).collect();
+            let expected: &[&str] = if resumed { &["lib", "repo"] } else { &["repo"] };
+            assert_eq!(names, expected);
+            assert_eq!(store.visibilities().unwrap(), answering(own));
+        }
+    }
+
+    /// A lookup that fails isn't a repository that went private: the run
+    /// asks again, and with no answer in time it fails rather than leave
+    /// the session behind.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_review_waits_for_github_to_say_whats_public() {
+        for (failures, status) in [(2, "succeeded"), (u32::MAX, "failed")] {
+            let known = Fake(Some(answering(Visibility::Private)));
+            let pushed = review_a_push_seen(
+                "p",
+                "p",
+                Some(&nothing_new()),
+                "",
+                Some(&[]),
+                &[given_reference("repo"), given_reference("lib")],
+                Arc::new(Flaky(failures.into(), known)),
+            )
+            .await;
+            let store = pushed.store.lock().unwrap();
+            let run = store.run(pushed.run).unwrap().unwrap();
+            assert_eq!(run.status, status);
+            let resumed = pushed.fake.join("args").exists();
+            assert_eq!(resumed, status == "succeeded");
+            if !resumed {
+                let why = run.error.unwrap();
+                assert!(why.contains("review it again once it can"), "{why}");
+                let key = &queued(0).request.key;
+                let session = store.current_session_run(key).unwrap().unwrap();
+                assert_eq!(session.run.id, pushed.source);
+            }
+        }
+    }
+
+    /// The run's strip says what it waits for, until the wait is over or the
+    /// run is stopped, which drops it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_waiting_to_know_whats_public_says_so() {
+        let (worker, _store, run, poller) = gated(true, &[]);
+        worker.set_visibilities(Arc::new(Fake(None)));
+        let mut profile = worker.run_settings("p").unwrap().profile;
+        profile.reference_repos = vec![RepoName::new("org", "lib")];
+        let mut waits = poller.waits.subscribe();
+        let narrowing = worker.narrow(&run, &mut profile);
+        let shown = async {
+            let shown = waits.wait_for(|w| w.get(&run.id) == Some(&RunWait::Visibility));
+            shown.await.map(drop).unwrap();
+        };
+        tokio::select! {
+            done = narrowing => panic!("it didn't wait: {done:?}"),
+            () = shown => {}
+            () = tokio::time::sleep(Duration::from_secs(10)) => panic!("its strip never said"),
+        }
+        assert!(poller.waits.borrow().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2075,16 +2356,8 @@ mod tests {
     /// The session it resumes read the repository elsewhere, so it's told.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_push_review_is_told_which_references_moved() {
-        let was = "c".repeat(40);
-        let reference = Reference {
-            repo: RepoName::new("org", "repo"),
-            at: Some(sanic_core::run::BranchCommit {
-                branch: "main".into(),
-                commit: was.clone(),
-                looked_at: "2026-01-01T00:00:00Z".into(),
-            }),
-            error: None,
-        };
+        let reference = given_reference("repo");
+        let was = reference.at.clone().unwrap().commit;
         let pushed =
             review_a_push_after("p", "p", Some(&nothing_new()), "", Some(&[]), &[reference]).await;
         assert!(pushed.fake.join("args").exists(), "it wasn't resumed");
@@ -2186,10 +2459,6 @@ mod tests {
     /// `resumed` is `None`. `profile` is more TOML for `[profile.p]`, and
     /// `given` the `read_paths` recorded for the first review, if any were,
     /// with `references`, repositories `[profile.p]` names too.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "a full PR snapshot literal, then the scenario"
-    )]
     async fn review_a_push_after(
         reviewed_under: &str,
         queued_under: &str,
@@ -2197,6 +2466,25 @@ mod tests {
         profile: &str,
         given: Option<&[PathBuf]>,
         references: &[Reference],
+    ) -> Pushed {
+        let (under, queued) = (reviewed_under, queued_under);
+        let visible = Arc::new(Fake(None));
+        review_a_push_seen(under, queued, resumed, profile, given, references, visible).await
+    }
+
+    /// [`review_a_push_after`], with GitHub answering `visible`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a full PR snapshot literal, then the scenario"
+    )]
+    async fn review_a_push_seen(
+        reviewed_under: &str,
+        queued_under: &str,
+        resumed: Option<&serde_json::Value>,
+        profile: &str,
+        given: Option<&[PathBuf]>,
+        references: &[Reference],
+        visible: Arc<dyn Visibilities>,
     ) -> Pushed {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, second) = pushed_twice(&dir.path().join("github"));
@@ -2303,7 +2591,10 @@ mod tests {
         let store = Arc::new(Mutex::new(store));
 
         let data = dir.path().join("data");
-        let worker = Arc::new(Worker::new(&data, Arc::clone(&store), &config, "me"));
+        let mut worker = Worker::new(&data, Arc::clone(&store), &config, "me");
+        worker.asking = BRIEFLY;
+        let worker = Arc::new(worker);
+        worker.set_visibilities(visible);
         let (runs, runs_rx) = mpsc::unbounded_channel();
         runs.send(by_hand(&run)).unwrap();
         drop(runs);

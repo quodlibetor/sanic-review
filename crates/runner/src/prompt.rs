@@ -10,6 +10,7 @@ use std::{fmt::Write as _, path::Path};
 use sanic_core::{
     config::Effort,
     pr::{BodyState, Comment, InProgressReview, Thread, is_login},
+    repo::RepoName,
     run::{BaselineDraft, PrContext, Resume, ReviewRequest, ReviewTrigger, Side},
 };
 
@@ -260,7 +261,8 @@ them as if someone else had made them.";
 /// with `tools`, then each of the profile's instruction files, then its
 /// procedure, each `SKILL.md` as `(path, text)`, to be run at `effort` on
 /// the diff at `diff_path`, with the skills it `required`, then where its
-/// skills, the reference repositories and `read_paths` are.
+/// skills, the reference repositories and `read_paths` are, with the
+/// repositories `withheld` from it.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn system_prompt(
@@ -272,6 +274,7 @@ pub fn system_prompt(
     required: &[String],
     skills: &[&Path],
     references: &[ReferenceDir],
+    withheld: &[RepoName],
     read_paths: &[&Path],
 ) -> String {
     let mut out = String::from(REVIEW_INSTRUCTIONS);
@@ -319,6 +322,7 @@ pub fn system_prompt(
         }
     }
     out.push_str(&reference_section(references, read_paths));
+    out.push_str(withheld_section(withheld));
     out
 }
 
@@ -388,6 +392,20 @@ fn reference_section(references: &[ReferenceDir], read_paths: &[&Path]) -> Strin
         }
     }
     out
+}
+
+/// Says that some of the profile's repositories were left out, `withheld` of
+/// them, so the agent doesn't take what it can't find for missing. It isn't
+/// told which: a private repository's name can be private too, and anyone can
+/// write the PR's text, so what the agent knows can end up in a draft.
+fn withheld_section(withheld: &[RepoName]) -> &'static str {
+    if withheld.is_empty() {
+        return "";
+    }
+    "\n# Repositories left out\n\nThis PR's repository is public, or may be, so anyone may read \
+     your review. Some repositories that belong with it aren't public, or couldn't be shown to \
+     be, so you weren't given them, and they aren't named here. If the PR depends on code you \
+     can't find, don't report that code as missing: say only that you couldn't check it.\n"
 }
 
 /// The user message: PR metadata, existing threads, and the diff (or where
@@ -1338,6 +1356,14 @@ mod tests {
     }
 
     #[test]
+    fn what_was_left_out_isnt_named() {
+        let secret = RepoName::new("quodlibetor", "secret-rings");
+        let said = withheld_section(&[secret]);
+        assert!(said.contains("couldn't check it") && !said.contains("secret-rings"));
+        assert_eq!(withheld_section(&[]), "");
+    }
+
+    #[test]
     fn system_prompt_appends_instructions_procedure_skills_and_references() {
         insta::assert_snapshot!(system_prompt(
             &["Read".into(), "Skill".into()],
@@ -1359,6 +1385,7 @@ mod tests {
                 ),
                 reference("emeralds", None, Some("no such repository")),
             ],
+            &[RepoName::new("quodlibetor", "secret-rings")],
             &[Path::new("/notes")],
         ));
     }
@@ -1399,6 +1426,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
         );
         assert!(with.contains("`code-review` for `/code-review`"), "{with}");
         assert!(with.contains("as its `args`"), "{with}");
@@ -1422,6 +1450,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &[],
         );
         assert!(!without.contains("`Skill` tool"), "{without}");
         assert!(without.contains("do that finding yourself"), "{without}");
@@ -1429,6 +1458,7 @@ mod tests {
             &["Skill".into()],
             Effort::Max,
             diff,
+            &[],
             &[],
             &[],
             &[],
@@ -1452,6 +1482,7 @@ mod tests {
             &[("/skills/triage/SKILL.md".into(), "Post it.\n".into())],
             &[],
             &[Path::new("/skills/ring")],
+            &[],
             &[],
             &[],
         );

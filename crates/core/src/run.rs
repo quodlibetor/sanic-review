@@ -183,7 +183,8 @@ pub enum Lost {
     /// Nothing says what it was given: some run of it is older than the
     /// record.
     Unrecorded,
-    /// It was given these, which the profile no longer has.
+    /// It was given these, which the profile no longer has, or may no longer
+    /// give an agent for this PR.
     Dirs(Vec<String>),
 }
 
@@ -193,11 +194,11 @@ impl fmt::Display for Lost {
             Self::Unrecorded => write!(
                 f,
                 "it's from before sanic-review recorded what a run may read, so it may quote \
-                 directories its profile no longer has"
+                 what this PR's reviews may no longer read"
             ),
             Self::Dirs(dirs) => write!(
                 f,
-                "it may quote what its profile no longer has: {}",
+                "it may quote what this PR's reviews may no longer read: {}",
                 dirs.join(", ")
             ),
         }

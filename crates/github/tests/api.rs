@@ -14,7 +14,7 @@ use sanic_core::{
         BodyFetch, CONVERSATION_THREAD, HunkFetch, InProgressComment, InProgressReview, Placement,
         PrKey, PrSnapshot, Reaction, ReviewState, TeamRef,
     },
-    repo::RepoName,
+    repo::{RepoName, Visibility},
     state::{awaiting, is_unanswered},
 };
 use sanic_github::{
@@ -1122,6 +1122,60 @@ fn brief(number: u32, state: &str) -> Value {
         "reviewRequests": { "nodes": [] },
         "reviews": { "pageInfo": { "hasPreviousPage": false }, "nodes": [] }
     } })
+}
+
+#[tokio::test]
+async fn only_public_reads_as_public_and_no_answer_as_none() {
+    let server = MockServer::start().await;
+    let answer = json!({
+        "data": {
+            "p0": { "visibility": "PUBLIC" },
+            "p1": { "visibility": "INTERNAL" },
+            "p2": { "visibility": "PRIVATE" },
+            "p3": { "visibility": "SOMETHING_NEW" },
+            "p4": null,
+        },
+        "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository",
+                     "path": ["p4"] }]
+    });
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let repos: Vec<_> = (0..5)
+        .map(|i| RepoName::new("org", &format!("r{i}")))
+        .collect();
+    let (public, private) = (Some(Visibility::Public), Some(Visibility::Private));
+    assert_eq!(
+        c.repo_visibilities(&repos).await.unwrap(),
+        [public, private, private, private, None]
+    );
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["variables"]["n4"], "r4");
+    assert!(!body["query"].as_str().unwrap().contains("r4"));
+
+    // An error that names none of them is on all of them, and one that isn't
+    // about access says nothing of the repository it names.
+    for (data, error) in [
+        (Value::Null, json!({ "message": "boom" })),
+        (
+            json!({ "p0": null }),
+            json!({ "message": "timed out", "path": ["p0"] }),
+        ),
+    ] {
+        let answer = json!({ "data": data, "errors": [error] });
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert!(c.repo_visibilities(&repos[..1]).await.is_err());
+    }
 }
 
 #[tokio::test]

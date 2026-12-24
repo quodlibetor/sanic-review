@@ -41,6 +41,15 @@ impl fmt::Display for RepoName {
     }
 }
 
+/// Who can read a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visibility {
+    /// Anyone.
+    Public,
+    /// Fewer than anyone: GitHub's `INTERNAL` too.
+    Private,
+}
+
 /// A named VCS remote, as listed by `jj git remote list` or `git remote -v`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {

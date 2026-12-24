@@ -11,7 +11,10 @@ use apollo_compiler::{
     validation::Valid,
 };
 
-use crate::graphql::{MAX_BRIEFS, MAX_SUMMARIES, QUERIES, brief_batch_query, summary_batch_query};
+use crate::graphql::{
+    MAX_BRIEFS, MAX_SUMMARIES, MAX_VISIBILITIES, QUERIES, brief_batch_query, summary_batch_query,
+    visibility_batch_query,
+};
 
 fn schema() -> Valid<Schema> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/github.graphql");
@@ -91,6 +94,14 @@ fn worst_nodes(doc: &ExecutableDocument, set: &SelectionSet, outer: u64) -> u64 
             Selection::InlineFragment(inline) => worst_nodes(doc, &inline.selection_set, outer),
         })
         .sum()
+}
+
+#[test]
+fn a_full_visibility_batch_matches_githubs_schema() {
+    let query = visibility_batch_query(MAX_VISIBILITIES);
+    if let Err(errors) = ExecutableDocument::parse_and_validate(&schema(), query, "visibilities") {
+        panic!("it doesn't match GitHub's schema:\n{}", errors.errors);
+    }
 }
 
 #[test]

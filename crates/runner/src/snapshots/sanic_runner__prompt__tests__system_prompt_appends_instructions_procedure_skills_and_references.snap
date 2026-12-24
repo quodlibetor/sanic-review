@@ -1,6 +1,6 @@
 ---
 source: crates/runner/src/prompt.rs
-expression: "system_prompt(&[\"Read\".into(), \"Skill\".into()], Effort::High,\nPath::new(\"/data/runs/1/pr.diff\"),\n&[(\"general.md\".into(), \"Be terse.\\n\".into())],\n&[(\"/skills/triage/SKILL.md\".into(),\n\"Run `gh pr view`, then present the findings.\\n\".into())],\n&[\"code-review\".into(), \"sanic:lint\".into()], &[Path::new(\"/skills/ring\")],\n&[reference(\"tornado\", Some((\"main\", \"c1\")), None),\nreference(\"rings\", Some((\"trunk\", \"c2\")), Some(\"https://token@host said no\")),\nreference(\"emeralds\", None, Some(\"no such repository\")),],\n&[Path::new(\"/notes\")],)"
+expression: "system_prompt(&[\"Read\".into(), \"Skill\".into()], Effort::High,\nPath::new(\"/data/runs/1/pr.diff\"),\n&[(\"general.md\".into(), \"Be terse.\\n\".into())],\n&[(\"/skills/triage/SKILL.md\".into(),\n\"Run `gh pr view`, then present the findings.\\n\".into())],\n&[\"code-review\".into(), \"sanic:lint\".into()], &[Path::new(\"/skills/ring\")],\n&[reference(\"tornado\", Some((\"main\", \"c1\")), None),\nreference(\"rings\", Some((\"trunk\", \"c2\")), Some(\"https://token@host said no\")),\nreference(\"emeralds\", None, Some(\"no such repository\")),],\n&[RepoName::new(\"quodlibetor\", \"secret-rings\")], &[Path::new(\"/notes\")],)"
 ---
 You are drafting a code review of a GitHub pull request for a human reviewer, who will read, edit, accept or reject each draft before anything is posted.
 
@@ -74,3 +74,7 @@ These are read-only snapshots of other repositories' default branches, for examp
 You may read these too, as reference material, not the PR. They're as they are on disk, so a checkout among them may be at any revision and hold uncommitted work.
 
 - /notes
+
+# Repositories left out
+
+This PR's repository is public, or may be, so anyone may read your review. Some repositories that belong with it aren't public, or couldn't be shown to be, so you weren't given them, and they aren't named here. If the PR depends on code you can't find, don't report that code as missing: say only that you couldn't check it.

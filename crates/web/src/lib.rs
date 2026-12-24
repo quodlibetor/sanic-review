@@ -99,6 +99,8 @@ pub enum RunWait {
     Pr,
     /// The latest text of the PR's comments.
     Comments,
+    /// Which repositories are public, after GitHub couldn't be asked.
+    Visibility,
 }
 
 impl RunWait {
@@ -108,6 +110,7 @@ impl RunWait {
         match self {
             Self::Pr => "waiting for GitHub",
             Self::Comments => "waiting for comments",
+            Self::Visibility => "waiting for GitHub to say which repositories are public",
         }
     }
 }

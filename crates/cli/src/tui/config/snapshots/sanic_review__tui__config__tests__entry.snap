@@ -3,14 +3,14 @@ source: crates/cli/src/tui/config/tests.rs
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic. 4 unsaved ┐"
-"│ # other_authors = "hold"                         (from runner.other_authors) │"
-"│ # added to `review_requests.skip_titles` for this profile's PRs              │"
 "│ # skip_titles = []                                                 (default) │"
 "│ # checked after `review_requests.authors` for this profile's PRs             │"
 "│ # authors = []                                                     (default) │"
 "│ # overrides `review_requests.skip_drafts` for this profile's PRs             │"
 "│ # skip_drafts = true                      (from review_requests.skip_drafts) │"
-"│ # ┌ [profile.ring] repos[0] ─────────────────────────────────────────────┐ut │"
+"│ # draft fixes for comments on your own PRs, in a workspace of their checkout │"
+"│ # auto_fix = false                                                 (default) │"
+"│ # ┌ [profile.ring] repos[0] ─────────────────────────────────────────────┐   │"
 "│ # │                                                                      │t) │"
 "│ # │ kind    ( ) checkout  (•) checkout + paths  ( ) github               │   │"
 "│ # │ repo    /src/services                                                │t) │"
