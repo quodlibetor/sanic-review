@@ -331,3 +331,48 @@ async fn a_member_over_the_cap_of_your_groups_names_that_cap() {
     let review = format!("over the {}-PR", sanic_store::MAX_LABEL_PINNED);
     assert!(!page.contains(&review), "{page}");
 }
+
+/// A group of yours lists the open work first, the latest of it on top, on
+/// its page, on the index and in the copy alike.
+#[tokio::test]
+async fn a_group_of_your_prs_lists_its_latest_work_first() {
+    let f = fixture(false).await;
+    let name = sanic_core::label::LabelName::parse("ring race").unwrap();
+    let label = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
+        .unwrap()
+        .0;
+    // Neither the order they joined in, nor that they were stored in.
+    for (number, day, done) in [(1, 9, true), (3, 5, false), (4, 7, false), (2, 3, false)] {
+        let snap = PrSnapshot {
+            updated_at: Some(format!("2026-01-{day:02}T00:00:00Z")),
+            ..yours(number, &format!("Lap {number}"))
+        };
+        f.store()
+            .record_whole_labelled(
+                &snap,
+                done.then_some(ClosedAs::Merged),
+                "me",
+                "default",
+                &[],
+                Some(label),
+            )
+            .unwrap();
+    }
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    let rows = &page[position(&page, r#"id="group""#)..];
+    let laps = |text: &str, laps: &[u32]| {
+        let at: Vec<usize> = laps
+            .iter()
+            .map(|n| position(text, &format!("Lap {n}")))
+            .collect();
+        assert!(at.is_sorted(), "{laps:?}: {text}");
+    };
+    laps(rows, &[4, 3, 2, 1]);
+    laps(slack_panel(&page), &[4, 3, 2, 1]);
+    let index = f.get("/").await.body;
+    let mine = &index[position(&index, r#"id="mine""#)..];
+    let members = &mine[position(mine, "lmembers")..];
+    laps(members, &[3, 2]);
+}

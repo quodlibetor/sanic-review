@@ -1576,7 +1576,7 @@ impl Store {
                                   AND (v.state IN ('APPROVED', 'CHANGES_REQUESTED')
                                        OR (v.state = 'COMMENTED'
                                            AND trim(v.body, ' ' || char(9, 10, 13)) != ''))),
-                    p.uncovered_at IS NOT NULL
+                    p.uncovered_at IS NOT NULL, p.github_updated_at
              FROM pr_labels m JOIN prs p ON p.repo = m.repo AND p.number = m.number
              WHERE m.label_id = ?1
              ORDER BY m.seq",
@@ -1599,6 +1599,7 @@ impl Store {
                     row.get::<_, bool>(12)?,
                     row.get::<_, bool>(13)?,
                     row.get::<_, bool>(14)?,
+                    row.get::<_, Option<String>>(15)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1617,6 +1618,7 @@ impl Store {
             decided_on_head,
             posted_on_head,
             uncovered,
+            updated_at,
         ) in rows
         {
             let pr = key(&repo, number)?;
@@ -1640,6 +1642,7 @@ impl Store {
                 stack,
                 seq,
                 uncovered,
+                updated_at,
                 decided: self.decided(&pr, me)?,
                 decided_on_head,
                 posted_on_head,
@@ -1819,6 +1822,8 @@ pub struct MemberRow {
     pub seq: i64,
     /// A refresh last found that no profile covers it.
     pub uncovered: bool,
+    /// When GitHub last saw it change, as last polled, RFC 3339.
+    pub updated_at: Option<String>,
     /// The drafts of its current run: see [`Store::row_facts`].
     pub decided: Option<Decided>,
     /// The current run reviewed the PR's head as it stands.

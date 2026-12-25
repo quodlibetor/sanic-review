@@ -1,7 +1,10 @@
 //! Stacks of pull requests: GitHub's own, and base→head branch chains.
 //! The arrangement is a port of pr-roundup's `stacks` and `branch_chains`.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 use crate::repo::RepoName;
 
@@ -54,6 +57,21 @@ impl<T> Stack<T> {
     pub fn bottom_first(&self) -> impl Iterator<Item = &T> {
         self.members.iter().rev()
     }
+
+    /// A PR outside any stack, as a stack of one.
+    fn lone(pr: T) -> Self {
+        Self {
+            members: vec![pr],
+            github: None,
+        }
+    }
+
+    /// Whether it's a PR outside any stack: [`arrange`] makes no chain of
+    /// one, and one of GitHub's stacks has its number.
+    #[must_use]
+    pub fn is_lone(&self) -> bool {
+        self.github.is_none() && self.members.len() == 1
+    }
 }
 
 /// One repo's PRs: its stacks, then those outside any stack.
@@ -64,6 +82,35 @@ pub struct RepoStacks<T> {
     pub stacks: Vec<Stack<T>>,
     /// In input order.
     pub loose: Vec<T>,
+}
+
+impl<T> RepoStacks<T> {
+    /// The stacks, then each loose PR as a stack of one.
+    #[must_use]
+    pub fn in_order(self) -> Vec<Stack<T>> {
+        let loose = self.loose.into_iter().map(Stack::lone);
+        self.stacks.into_iter().chain(loose).collect()
+    }
+
+    /// The stacks, and each loose PR among them as a stack of one: those
+    /// with a PR not `finished` first, then the rest, each by the latest
+    /// `updated` time of its PRs, newest first, as pr-roundup orders them.
+    /// Times are GitHub's RFC 3339, which sort as text; one without any
+    /// comes last, and ties keep [`RepoStacks::in_order`]'s order.
+    #[must_use]
+    pub fn by_work(
+        self,
+        finished: impl Fn(&T) -> bool,
+        updated: impl Fn(&T) -> Option<&str>,
+    ) -> Vec<Stack<T>> {
+        let mut stacks = self.in_order();
+        stacks.sort_by_cached_key(|stack| {
+            let done = stack.members.iter().all(&finished);
+            let latest = stack.members.iter().filter_map(&updated).max();
+            (done, Reverse(latest.map(str::to_owned)))
+        });
+        stacks
+    }
 }
 
 /// Arranges `items` by repo, in the order each repo first appears, and
@@ -479,5 +526,61 @@ mod tests {
     #[test]
     fn nothing_in_nothing_out() {
         assert!(arrange(Vec::<Pr>::new()).is_empty());
+    }
+
+    #[test]
+    fn by_work_puts_open_stacks_first_and_the_latest_updated_of_each_on_top() {
+        fn updated(p: &Pr) -> Option<&str> {
+            match p.number {
+                1 => Some("2026-01-05T00:00:00Z"),
+                2 => Some("2026-01-01T00:00:00Z"),
+                3 => Some("2026-01-09T00:00:00Z"),
+                5 => Some("2026-01-06T00:00:00Z"),
+                6 => Some("2026-01-08T00:00:00Z"),
+                7 => Some("2026-01-04T00:00:00Z"),
+                _ => None,
+            }
+        }
+
+        let pr = |number, head, base| Pr {
+            repo: RepoName::new("sanic", "zone"),
+            number,
+            head: Some(head),
+            base: Some(base),
+            place: None,
+        };
+        // 1 and 2 chain, as do 3 and 4; 5 to 8 are loose.
+        let arranged = || {
+            let mut repos = arrange(vec![
+                pr(1, "a", "main"),
+                pr(2, "b", "a"),
+                pr(3, "c", "main"),
+                pr(4, "d", "c"),
+                pr(5, "e", "main"),
+                pr(6, "f", "main"),
+                pr(7, "g", "main"),
+                pr(8, "h", "main"),
+            ]);
+            repos.remove(0)
+        };
+        let numbers = |stacks: &[Stack<Pr>]| -> Vec<Vec<u32>> {
+            stacks
+                .iter()
+                .map(|s| s.members.iter().map(|p| p.number).collect())
+                .collect()
+        };
+        // The stack of 3 and 4 is done; the other has 2 left.
+        let finished = |p: &Pr| matches!(p.number, 1 | 3 | 4 | 6);
+        let stacks = arranged().by_work(finished, updated);
+        assert_eq!(
+            numbers(&stacks),
+            [vec![5], vec![2, 1], vec![7], vec![8], vec![4, 3], vec![6]]
+        );
+        let lone: Vec<bool> = stacks.iter().map(Stack::is_lone).collect();
+        assert_eq!(lone, [true, false, true, true, false, true]);
+        assert_eq!(
+            numbers(&arranged().in_order()),
+            [vec![2, 1], vec![4, 3], vec![5], vec![6], vec![7], vec![8]]
+        );
     }
 }

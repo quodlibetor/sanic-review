@@ -4301,7 +4301,14 @@ fonttools (run through `uv`, which only this task needs) to
     anywhere: the popover's swatches are the key.
   - **Rows.** Repos in paste order, each with a note ("one stack of 4, top
     first"), then its stacks top first, then its loose PRs
-    (`sanic_core::stack::arrange`). A stack's rows have a rail, a dot per PR,
+    (`sanic_core::stack::arrange`). In a group of your PRs a repo's stacks
+    with open work come first, then the finished ones, each most recently
+    updated first by GitHub's updated time as last polled, and a loose PR is
+    a stack of one that sorts among them (`RepoStacks::by_work`); repos keep
+    the order their first PR joined in, and nothing is dragged. The index's
+    rows and Copy for Slack follow the same order (`Group::arranged`). A
+    group of reviews keeps paste order throughout, since Review all left
+    starts its reviews in it. A stack's rows have a rail, a dot per PR,
     and a dim "on #2511" (when the base is the PR under it) or "on main";
     when GitHub's stack has more PRs than the group, a dim note says "stack
     of 5 on GitHub; 2 aren't in this group". An open member's cells are the

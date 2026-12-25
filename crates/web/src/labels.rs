@@ -16,8 +16,9 @@ use maud::{Markup, html};
 use sanic_core::{
     label::LabelName,
     pr::{ClosedAs, PrKey, is_login},
+    repo::RepoName,
     reviewers::Stance,
-    stack::{RepoStacks, Stack, arrange},
+    stack::{Stack, arrange},
     start::ReviewNow,
 };
 use sanic_store::{
@@ -190,17 +191,32 @@ impl Group {
             .count()
     }
 
-    /// The members' keys in the page's order: repos in paste order, each
-    /// repo's stacks top first, then its loose PRs.
-    pub(crate) fn arranged_keys(&self) -> Vec<PrKey> {
+    /// The members as the page, the index and the copy show them: repos in
+    /// the order their first PR joined, and in each its stacks top first.
+    /// A group of reviews keeps paste order, its loose PRs after its
+    /// stacks; a group of your PRs has the open work first and the latest
+    /// of it on top, a loose PR among the stacks.
+    pub(crate) fn arranged(&self) -> Vec<(RepoName, Vec<Stack<MemberRow>>)> {
         arrange(self.members.clone())
             .into_iter()
-            .flat_map(|repo| {
-                repo.stacks
-                    .into_iter()
-                    .flat_map(|stack| stack.members)
-                    .chain(repo.loose)
+            .map(|repo| {
+                let name = repo.repo.clone();
+                let stacks = if self.is_mine() {
+                    repo.by_work(|m| m.closed_as.is_some(), |m| m.updated_at.as_deref())
+                } else {
+                    repo.in_order()
+                };
+                (name, stacks)
             })
+            .collect()
+    }
+
+    /// The members' keys in [`Group::arranged`]'s order.
+    pub(crate) fn arranged_keys(&self) -> Vec<PrKey> {
+        self.arranged()
+            .into_iter()
+            .flat_map(|(_, stacks)| stacks)
+            .flat_map(|stack| stack.members)
             .map(|member| member.member.key().clone())
             .collect()
     }
@@ -627,24 +643,25 @@ pub(crate) fn counts(group: &Group) -> Counts {
 
 fn body(app: &App, group: &Group) -> Markup {
     let id = group.label.id;
-    let arranged = arrange(group.members.clone());
+    let arranged = group.arranged();
     html! {
         div #group hx-get=(href(id)) hx-trigger=(crate::live::TRIGGER) hx-select="#group"
             hx-select-oob="#lb-name,#lb-acts,#lb-state" hx-swap="outerHTML" {
             @if group.members.is_empty() {
                 p.dim { "This group has no PRs." }
             }
-            @for repo in &arranged {
-                (repo_block(app, group, repo))
+            @for (repo, stacks) in &arranged {
+                (repo_block(app, group, repo, stacks))
             }
         }
     }
 }
 
 /// What a repo heading says of how its PRs are arranged.
-fn repo_note(stacks: &[Stack<MemberRow>], loose: usize) -> String {
+fn repo_note(stacks: &[Stack<MemberRow>]) -> String {
     let n = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    match (stacks, loose) {
+    let (loose, stacks): (Vec<_>, Vec<_>) = stacks.iter().partition(|s| s.is_lone());
+    match (&stacks[..], loose.len()) {
         ([], loose) => plural(n(loose), "PR", "PRs"),
         ([one], 0) => format!("one stack of {}, top first", one.members.len()),
         (stacks, 0) => format!("{} stacks, top first", stacks.len()),
@@ -661,17 +678,16 @@ fn repo_note(stacks: &[Stack<MemberRow>], loose: usize) -> String {
     }
 }
 
-fn repo_block(app: &App, group: &Group, repo: &RepoStacks<MemberRow>) -> Markup {
+fn repo_block(app: &App, group: &Group, repo: &RepoName, stacks: &[Stack<MemberRow>]) -> Markup {
     html! {
         section.lb-repo {
-            h2.group-h {
-                (repo.repo) " " span.dim { "— " (repo_note(&repo.stacks, repo.loose.len())) }
-            }
-            @for stack in &repo.stacks {
-                (stack_block(app, group, stack))
-            }
-            @for member in &repo.loose {
-                (row(app, group, member, Rail::None, None))
+            h2.group-h { (repo) " " span.dim { "— " (repo_note(stacks)) } }
+            @for stack in stacks {
+                @if stack.is_lone() {
+                    @for member in &stack.members { (row(app, group, member, Rail::None, None)) }
+                } @else {
+                    (stack_block(app, group, stack))
+                }
             }
         }
     }
@@ -900,15 +916,14 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> slack::SlackCopy {
             marks: copy_marks(group, member, state),
         }
     };
-    let blocks: Vec<Block> = arrange(group.members.clone())
-        .iter()
-        .map(|repo| Block {
-            repo: repo.repo.clone(),
-            stacks: repo
-                .stacks
+    let blocks: Vec<Block> = group
+        .arranged()
+        .into_iter()
+        .map(|(repo, stacks)| Block {
+            repo,
+            stacks: stacks
                 .iter()
-                .map(|stack| stack.members.iter().map(line).collect::<Vec<_>>())
-                .chain(repo.loose.iter().map(|m| vec![line(m)]))
+                .map(|stack| stack.members.iter().map(line).collect())
                 .collect(),
         })
         .collect();
