@@ -6,6 +6,7 @@ mod config_doc;
 mod config_edit;
 mod details;
 mod gate;
+mod import;
 mod intake;
 mod labels;
 pub mod logging;

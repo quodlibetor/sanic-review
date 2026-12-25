@@ -178,6 +178,7 @@ sanic-review archive <PR url>    # stop reviewing it automatically (unarchive un
 sanic-review chat <PR url>       # ask the agent about its review; see --help
 sanic-review setup               # the config editor, without starting serve
 sanic-review labels add <PR> "<group>"  # group PRs (also: list, remove, rename, ungroup)
+sanic-review labels import       # bring over pr-roundup's tags as groups of your PRs
 sanic-review install-skill       # teach your Claude Code agents to group the PRs they open
 ```
 

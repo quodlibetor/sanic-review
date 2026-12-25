@@ -11,14 +11,12 @@ color-eyre.workspace = true
 rusqlite.workspace = true
 sanic-core.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [features]
 # The whole-snapshot writes (`Store::record_whole` and the like), which
 # only test fixtures and the dashboard demo use.
 test-support = []
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

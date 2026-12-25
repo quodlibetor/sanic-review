@@ -301,7 +301,7 @@ now on the dashboard start the same.
 kinds under GitHub ingestion) from the command line, for you and for
 agents, as pr-roundup's `tags` does: `list` (`--closed` for the closed
 ones), `add <PR> <group>`, `remove <PR> [<group>]`, `rename <old> <new>`,
-and `ungroup <group>`. A PR is a URL or `owner/repo#123`. `remove` without
+`ungroup <group>`, and `import`. A PR is a URL or `owner/repo#123`. `remove` without
 a group takes the PR out of the one open group it's in; with one, it fails
 if the PR isn't in it.
 A PR is in one group at most, so `add` of a PR in another group moves it
@@ -362,10 +362,26 @@ while GitHub was read: what `serve` recorded stays. Someone else's fails as
 one the store tracks does. One
 that isn't added, whatever the reason, leaves nothing written.
 
-A table rather than a request to the dashboard
+`group_requests` is a table rather than a request to the dashboard, which
 keeps to the rule above that there's no network listener but the
 dashboard, which takes only the browser's requests behind its CSRF check,
 and it needs neither the port nor a token.
+
+`labels import [<path>]` brings over the tags of pr-roundup, which groups of
+your PRs replace, from its `tags.db` (in its own data directory unless a
+path is given). It opens a private temporary copy of that database and the
+write-ahead log and journal beside it, since opening one can write files
+beside it even to read; pr-roundup's directory is only read. Each tag's PRs join the open group of
+your PRs of that name, or a new one. That database doesn't record who
+opened a PR, so the command reads each from GitHub, as `add` does without
+`serve`, and only one that's yours and that a profile covers joins, merged
+and closed ones with how they ended. Each joins without its stack, whose
+members have tags of their own, in one transaction (`Store::import_mine`)
+that looks at the PR's group and the kind of the named one as it writes,
+since `serve` may be running. A PR already in a group stays there, so
+running it again adds only what's missing. The rest are listed with why:
+someone else's, uncovered, not shown to your token, a tag that's no valid
+name, or one that names a group of reviews.
 
 `sanic-review install-skill` writes the skill checked in under
 `.claude/skills/sanic-review/`, which teaches Claude Code agents to group the PRs they open

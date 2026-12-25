@@ -21,7 +21,7 @@ use sanic_core::{
     stack::{StackPlace, Stackable},
     start::Holding,
     state::Approval,
-    trigger::Trigger,
+    trigger::{Trigger, detect},
 };
 
 use crate::{
@@ -273,6 +273,20 @@ pub struct ReadPr<'a> {
     pub closed: Option<ClosedAs>,
     /// The profile that covers it.
     pub profile: &'a str,
+}
+
+/// What [`Store::import_mine`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MineImport {
+    /// It's in this open group, so it stays there; nothing changed.
+    Grouped(String),
+    /// A group of reviews has the name; nothing changed.
+    OtherKind(Label),
+    Added {
+        /// Whether that created the group.
+        created: bool,
+        pinned: LabelPin,
+    },
 }
 
 /// What [`Store::add_mine`] did.
@@ -793,19 +807,7 @@ impl Store {
         let result = if let Some(id) = found {
             (id, Reused::Open)
         } else {
-            tx.execute(
-                &format!(
-                    "INSERT INTO labels (name, name_key, source, created_at, kind)
-                     VALUES (?1, ?2, ?3, {NOW}, ?4)"
-                ),
-                params![
-                    name.as_str(),
-                    name.key(),
-                    source.and_then(clean_source),
-                    kind.as_str()
-                ],
-            )?;
-            (tx.last_insert_rowid(), Reused::New)
+            (new_label(&tx, name, source, kind)?, Reused::New)
         };
         tx.commit()
             .wrap_err_with(|| format!("creating the label {name}"))?;
@@ -1205,6 +1207,48 @@ impl Store {
         tx.commit()
             .wrap_err_with(|| format!("recording {} in its labels", snapshot.key.url()))?;
         Ok(pinned)
+    }
+
+    /// Adds your PR, just `read` from GitHub, to the group of your PRs
+    /// `name`, creating it if no open one has the name, unless the PR is in
+    /// an open group. It's recorded as read, but one the store tracks keeps
+    /// its conversation if it has ended, and if it's still polled is left
+    /// for the next poll to find what's new in. All of that is decided and
+    /// done in one transaction, as a running `serve` may write meanwhile.
+    pub fn import_mine(
+        &mut self,
+        read: &ReadPr<'_>,
+        name: &LabelName,
+        me: &str,
+    ) -> Result<MineImport> {
+        let key = &read.snapshot.key;
+        // Immediate: it writes by what it reads first.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if let Some(now) = membership(&tx, key)? {
+            return Ok(MineImport::Grouped(now.name));
+        }
+        let (label, created) = match self.label_named(name)? {
+            Some(label) if label.kind != LabelKind::Mine => {
+                return Ok(MineImport::OtherKind(label));
+            }
+            Some(label) => (label.id, false),
+            None => (new_label(&tx, name, None, LabelKind::Mine)?, true),
+        };
+        match read.closed {
+            Some(how) if self.pr_summary(key)?.is_some() => end(&tx, key, how)?,
+            Some(_) => record(&tx, read, me, &[], crate::Fetched::Summary)?,
+            None if self.is_polled(key, None)? => {}
+            None => {
+                self.forget_closed(key)?;
+                let triggers = detect(me, self.known(key)?.as_ref(), read.snapshot);
+                record(&tx, read, me, &triggers, crate::Fetched::Summary)?;
+            }
+        }
+        insert_member(&tx, label, key)?;
+        let pinned = pin(&tx, key, me)?;
+        tx.commit()
+            .wrap_err_with(|| format!("importing {}", key.url()))?;
+        Ok(MineImport::Added { created, pinned })
     }
 
     /// Adds a merged or closed PR to the open `label` from its brief, as
@@ -1750,6 +1794,28 @@ fn add_mine(
         left: stack.left,
         over_cap,
     }))
+}
+
+/// Creates the open label `name`, which no open one has.
+fn new_label(
+    tx: &Transaction<'_>,
+    name: &LabelName,
+    source: Option<&str>,
+    kind: LabelKind,
+) -> Result<LabelId> {
+    tx.execute(
+        &format!(
+            "INSERT INTO labels (name, name_key, source, created_at, kind)
+             VALUES (?1, ?2, ?3, {NOW}, ?4)"
+        ),
+        params![
+            name.as_str(),
+            name.key(),
+            source.and_then(clean_source),
+            kind.as_str()
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
 }
 
 /// Writes `read` as just fetched, `fetched` saying how much of it was, and
@@ -4065,6 +4131,46 @@ mod tests {
             .unwrap();
         assert_eq!(store.closed_as(&key(2)).unwrap(), Some(ClosedAs::Merged));
         assert!(store.membership(&key(2)).unwrap().is_some());
+    }
+
+    /// A PR grouped since the import looked stays, as does a baseline
+    /// recorded since, and a name a review group took leaves nothing behind.
+    #[test]
+    fn import_mine_decides_by_what_the_store_has_when_it_writes() {
+        let mut store = Store::open_in_memory().unwrap();
+        let stale = PrSnapshot {
+            head_sha: "old".into(),
+            ..snap(1, ME)
+        };
+        let read = ReadPr {
+            snapshot: &stale,
+            closed: None,
+            profile: "default",
+        };
+        open(&mut store, "chaos");
+        let refused = store.import_mine(&read, &name("chaos"), ME).unwrap();
+        assert!(matches!(refused, MineImport::OtherKind(_)), "{refused:?}");
+        assert!(store.pr_summary(&key(1)).unwrap().is_none());
+
+        store.record_whole(&snap(1, ME), ME, "serve", &[]).unwrap();
+        let before = store.known(&key(1)).unwrap();
+        store.add_mine(&key(1), &name("rings"), ME, 1).unwrap();
+        assert_eq!(
+            store.import_mine(&read, &name("emeralds"), ME).unwrap(),
+            MineImport::Grouped("rings".into())
+        );
+        assert!(store.label_named(&name("emeralds")).unwrap().is_none());
+
+        let rings = store.membership(&key(1)).unwrap().unwrap().label;
+        store.remove_member(rings, &key(1), ME).unwrap();
+        assert_eq!(
+            store.import_mine(&read, &name("emeralds"), ME).unwrap(),
+            MineImport::Added {
+                created: true,
+                pinned: LabelPin::Pinned
+            }
+        );
+        assert_eq!(store.known(&key(1)).unwrap(), before);
     }
 
     /// The place a cleared or removed last member had goes to the next one

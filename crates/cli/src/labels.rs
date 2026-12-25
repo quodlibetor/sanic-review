@@ -23,7 +23,7 @@ use color_eyre::{
     eyre::{Report, Result, WrapErr, bail, eyre},
 };
 use sanic_core::{
-    config::{Config, default_config_path, default_data_dir},
+    config::{Config, default_config_path, default_data_dir, default_roundup_tags},
     label::LabelName,
     pr::{ClosedAs, PrKey, is_login},
 };
@@ -36,6 +36,7 @@ use sanic_store::{
 use sanic_web::{MAX_INTAKE_PRS, other_kind_words};
 
 use crate::{
+    import::import,
     intake::closed_as,
     poll::{GithubApi, profile_for, read_summaries},
 };
@@ -91,6 +92,16 @@ enum LabelsCommand {
     /// Ungroup a group: its PRs leave it, and stop being polled for it.
     /// The group stays as history; its name is free for a new one.
     Ungroup { group: String },
+    /// Import pr-roundup's tags: each becomes a group of your PRs, or joins
+    /// the one of its name, with its merged and closed PRs. A PR already in
+    /// a group stays there, so it's safe to run again. PRs that aren't
+    /// yours, that no profile covers or that GitHub doesn't show you are
+    /// listed and left out. pr-roundup's database is only read.
+    Import {
+        /// pr-roundup's database; defaults to
+        /// ~/.local/share/pr-roundup/tags.db.
+        path: Option<PathBuf>,
+    },
 }
 
 /// How long `add` waits on `serve`.
@@ -169,6 +180,14 @@ async fn run_on<G: GithubApi>(
         LabelsCommand::Remove { pr, group } => remove(store, &pr_key(pr)?, group.as_deref()),
         LabelsCommand::Rename { old, new } => rename(store, old, new),
         LabelsCommand::Ungroup { group } => ungroup(store, group),
+        LabelsCommand::Import { path } => {
+            let path = match path {
+                Some(path) => path.clone(),
+                None => default_roundup_tags()?,
+            };
+            let me = me(store)?;
+            import(store, &path, &me, reader).await
+        }
     }
 }
 
@@ -891,6 +910,167 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("is your own PR"), "{err}");
         assert!(store.pr_summary(&key(1)).unwrap().is_none());
+    }
+
+    /// Your PR `number`, at `position` of a stack.
+    fn stacked(number: u32, position: u32) -> PrSnapshot {
+        PrSnapshot {
+            stack: Some(GitHubStack {
+                place: StackPlace {
+                    number: 5,
+                    position,
+                    size: 3,
+                },
+                members: vec![],
+            }),
+            ..snap(number, ME)
+        }
+    }
+
+    /// A pr-roundup database at `path` with `tags`.
+    fn roundup_db(path: &Path, tags: &[(&str, u32, &str)]) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tags (pr_id TEXT PRIMARY KEY, tag TEXT NOT NULL, snapshot TEXT NOT NULL)",
+        )
+        .unwrap();
+        for (repo, number, tag) in tags {
+            let snapshot = serde_json::json!({ "repo": repo, "number": number }).to_string();
+            conn.execute(
+                "INSERT INTO tags VALUES (?1, ?2, ?3)",
+                (format!("{repo}{number}"), tag, snapshot),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn import_turns_tags_into_groups_of_your_prs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("tags.db");
+        roundup_db(
+            &path,
+            &[
+                ("sanic/zone", 1, "spin dash"),
+                ("sanic/zone", 2, "spin dash"),
+                ("sanic/zone", 3, "spin dash"),
+                ("sanic/zone", 4, "Emeralds"),
+                ("sanic/zone", 5, "emeralds"),
+                ("sanic/zone", 6, "emeralds"),
+                ("sanic/zone", 7, "chili dogs"),
+                ("sanic/zone", 8, "bad\u{202e}name"),
+                ("eggman/base", 9, "death egg"),
+            ],
+        );
+        let import = LabelsCommand::Import {
+            path: Some(path.clone()),
+        };
+        let mut store = store();
+        // #1 and #2 are one stack under one tag, #4 of it under another;
+        // #1 is tracked, and #6 is in a group already.
+        let elsewhere = PrSnapshot {
+            key: PrKey {
+                repo: RepoName::new("eggman", "base"),
+                number: 9,
+            },
+            ..snap(9, ME)
+        };
+        for snap in [stacked(1, 1), stacked(4, 3), snap(6, ME)] {
+            store.record_whole(&snap, ME, "default", &[]).unwrap();
+        }
+        cmd(&mut store, &add_cmd("sanic/zone#6", "rings")).unwrap();
+        store
+            .create_or_reuse_label(
+                &LabelName::parse("chili dogs").unwrap(),
+                None,
+                LabelKind::Review,
+            )
+            .unwrap();
+
+        let prs = [
+            (stacked(1, 1), None),
+            (stacked(2, 2), Some(true)),
+            (snap(3, "tails"), None),
+            (stacked(4, 3), None),
+            (elsewhere, None),
+        ];
+        let out = cmd_reading(&mut store, &import, &prs).unwrap();
+        let url = |number: u32| key(number).url();
+        for line in [
+            "Created \"spin dash\", a group of your PRs.".to_owned(),
+            format!("Added {} to \"spin dash\".", url(1)),
+            format!("Added {} to \"spin dash\", merged.", url(2)),
+            format!("Skipped {}: it's by tails, not you.", url(3)),
+            "Created \"Emeralds\", a group of your PRs.".to_owned(),
+            format!("Added {} to \"Emeralds\".", url(4)),
+            format!("Skipped {}: GitHub doesn't show it to your token.", url(5)),
+            format!("Left {} in \"rings\".", url(6)),
+            format!(
+                "Skipped {}: \"chili dogs\" is a group of PRs you review.",
+                url(7)
+            ),
+            "Skipped https://github.com/eggman/base/pull/9: no profile in your config covers it."
+                .to_owned(),
+        ] {
+            assert!(out.lines().any(|l| l == line), "{line}\nin\n{out}");
+        }
+        assert!(
+            out.contains(&format!(
+                "Skipped {}: its tag \"bad\\u{{202e}}name\"",
+                url(8)
+            )),
+            "{out}"
+        );
+        // Neither someone else's PR nor an uncovered one is recorded, and
+        // a tag none of whose PRs joined makes no group.
+        assert!(store.pr_summary(&key(3)).unwrap().is_none());
+        assert_eq!(store.labels(false).unwrap().len(), 4);
+        let listed = cmd(&mut store, &LabelsCommand::List { closed: false }).unwrap();
+        assert!(listed.contains(&format!("{}  merged", url(2))), "{listed}");
+        assert!(store.queued_review(&key(1)).unwrap().is_none());
+
+        // Again: everything it added is left where it is.
+        let again = cmd_reading(&mut store, &import, &prs).unwrap();
+        assert!(
+            !again.contains("Added") && !again.contains("Created"),
+            "{again}"
+        );
+        assert!(
+            again.contains(&format!("Left {} in \"spin dash\".", url(2))),
+            "{again}"
+        );
+        assert_eq!(
+            cmd(&mut store, &LabelsCommand::List { closed: false }).unwrap(),
+            listed
+        );
+    }
+
+    /// A PR the store has as merged keeps what's stored, and one it had
+    /// stopped polling is polled again.
+    #[test]
+    fn import_brings_tracked_prs_up_to_date() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("tags.db");
+        roundup_db(
+            &path,
+            &[("sanic/zone", 1, "rings"), ("sanic/zone", 2, "rings")],
+        );
+        let mut store = store();
+        for number in [1, 2] {
+            store
+                .record_whole(&snap(number, ME), ME, "default", &[])
+                .unwrap();
+        }
+        store.mark_closed(&key(2), ClosedAs::Gone, ME).unwrap();
+        cmd_reading(
+            &mut store,
+            &LabelsCommand::Import { path: Some(path) },
+            &[(snap(1, ME), Some(false)), (snap(2, ME), None)],
+        )
+        .unwrap();
+        assert_eq!(store.closed_as(&key(1)).unwrap(), Some(ClosedAs::Closed));
+        assert_eq!(store.closed_as(&key(2)).unwrap(), None);
+        assert_eq!(store.pinned_prs().unwrap(), [key(2)]);
     }
 
     #[test]

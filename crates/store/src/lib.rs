@@ -10,6 +10,7 @@ mod overview;
 mod pinned;
 mod posted;
 mod references;
+mod roundup;
 mod runs;
 
 use std::{collections::HashSet, path::Path, time::Duration};
@@ -109,9 +110,9 @@ pub use group_requests::{GROUP_REQUEST_TAKE, GroupRequest, GroupRequestState};
 pub use labels::{
     AddUndo, AddUndone, Cleared, ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins,
     LabelWas, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member, MemberRow, Membership, Merged, MineAdd,
-    MineAdded, MineState, MovedPr, Progress, ReadPr, Removal, Renamed, Restored, Reused, StackLeft,
-    StackRow, StackToAdd, UndoneAdd, is_approved, mine_marks, mine_state, open_marks, open_state,
-    progress,
+    MineAdded, MineImport, MineState, MovedPr, Progress, ReadPr, Removal, Renamed, Restored,
+    Reused, StackLeft, StackRow, StackToAdd, UndoneAdd, is_approved, mine_marks, mine_state,
+    open_marks, open_state, progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
@@ -120,6 +121,7 @@ pub use overview::{
 pub use pinned::{MAX_PINNED, Pinned};
 pub use posted::{Posted, draft_span};
 pub use references::{Asked, RunContext, SearchAsked, SessionCheckout};
+pub use roundup::{RoundupTag, read_roundup_tags};
 pub use runs::{
     Cancelled, Direction, Draft, Moved, QueueEntry, Refusal, Regeneration, RunCounts, RunRecord,
     SessionRun, Stale,

@@ -1047,6 +1047,14 @@ pub fn default_data_dir() -> Result<PathBuf> {
     Ok(xdg_dir("XDG_DATA_HOME", ".local/share")?.join("sanic-review"))
 }
 
+/// Where pr-roundup keeps its tags: `$XDG_DATA_HOME/pr-roundup/tags.db`,
+/// falling back to `~/.local/share`.
+pub fn default_roundup_tags() -> Result<PathBuf> {
+    Ok(xdg_dir("XDG_DATA_HOME", ".local/share")?
+        .join("pr-roundup")
+        .join("tags.db"))
+}
+
 fn xdg_dir(var: &str, fallback: &str) -> Result<PathBuf> {
     match std::env::var_os(var) {
         Some(dir) if !dir.is_empty() => Ok(PathBuf::from(dir)),
