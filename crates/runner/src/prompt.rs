@@ -429,7 +429,8 @@ fn withheld_section(withheld: &[RepoName]) -> &'static str {
 fn asking_section(reach: &Reach) -> String {
     let mut out = format!(
         "\n# Asking for other repositories\n\n`{CHECKOUT_TOOL}` checks out the latest default \
-         branch of another repository, and answers with a path to read it at. "
+         branch of another repository, or with `pr` the head of one of its open PRs, and answers \
+         with a path to read it at. "
     );
     if let Some((orgs, repos)) = reach.named() {
         let repos = repos.iter().map(|repo| format!("`{repo}`"));
@@ -448,8 +449,9 @@ fn asking_section(reach: &Reach) -> String {
         );
     }
     out.push_str(
-        "Ask again for one you have to get its latest commit, at a new path; the old path stays \
-         as it was. If this session goes on from an earlier review, the paths you were given \
+        "Ask again for something you have to get its latest commit, at a new path; the old path stays \
+         as it was. A PR's head is code nobody has merged: when a comment relies on it, say which \
+         PR it's in, and that it isn't merged. If this session goes on from an earlier review, the paths you were given \
          then are gone: ask again.\n\n\
          Read the code before you rely on it in a comment, and say which repository and commit a \
          claim about other code comes from. Checkouts are limited, so ask when the review \

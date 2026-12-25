@@ -820,12 +820,69 @@ impl World {
             .arg(&self.data)
             .env("GITHUB_TOKEN", "t0ken")
             .env("NO_COLOR", "1")
-            .stdout(Stdio::null())
+            .stdout(std::fs::File::create(self.fake.join("log")).unwrap())
             .spawn()
             .unwrap();
         let serve = Running(serve);
         until("the review started", || pid.exists()).await;
         serve
+    }
+
+    /// Asks the dashboard of the `serve` that [`World::serve_a_hanging_review`]
+    /// started for `method path`; what it answers.
+    fn dashboard(&self, method: &str, path: &str, form: &str) -> String {
+        use std::io::{Read as _, Write as _};
+
+        let log = std::fs::read_to_string(self.fake.join("log")).unwrap();
+        let line = log
+            .lines()
+            .find(|line| line.contains("dashboard listening"))
+            .unwrap();
+        let (_, at) = line.split_once("http://").unwrap();
+        let (host, _) = at.split_once('/').unwrap();
+        let mut stream = std::net::TcpStream::connect(host).unwrap();
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+            form.len()
+        )
+        .unwrap();
+        let mut said = String::new();
+        stream.read_to_string(&mut said).unwrap();
+        said
+    }
+
+    /// Opens PR `number` in `repo`, which [`World::push`] made: `file` on top
+    /// of its branch. GitHub answers for it, once asked. Its head.
+    async fn open(&self, repo: &str, number: u32, file: &str) -> String {
+        let work = self.dir.path().join("github/work");
+        let base = git(&work, &["rev-parse", "HEAD"]);
+        let path = work.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "new").unwrap();
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", "change"]);
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        let remote = self.dir.path().join(format!("github/{repo}.git"));
+        let to = format!("HEAD:refs/pull/{number}/head");
+        git(&work, &["push", "-q", remote.to_str().unwrap(), &to]);
+        git(&work, &["reset", "-q", "--hard", &base]);
+        let (owner, name) = repo.split_once('/').unwrap();
+        graphql(
+            json!({ "variables": { "owner": owner, "name": name, "number": number } }),
+            json!({ "data": { "repository": {
+                "nameWithOwner": repo, "visibility": "PRIVATE",
+                "defaultBranchRef": { "target": { "oid": base } },
+                "pullRequest": {
+                    "state": "OPEN", "title": "Spin faster", "author": { "login": "tails" },
+                    "baseRefName": "main", "headRefOid": head, "baseRefOid": base
+                }
+            }}}),
+        )
+        .mount(&self.server)
+        .await;
+        head
     }
 
     /// Makes `github/<repo>.git`, holding `lib.rs`; its commit.
@@ -854,16 +911,17 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Starts the MCP server that run 1's `mcp.json` names, as Claude Code does,
+/// Starts the MCP server that `run`'s `mcp.json` names, as Claude Code does,
 /// and sends it `requests`, which each have an `id`; its answers by that, and
 /// all it said.
 fn ask_bridge(
     w: &World,
+    run: i64,
     requests: &[serde_json::Value],
 ) -> (Vec<serde_json::Value>, String, Running) {
     use std::io::Write as _;
 
-    let config = std::fs::read_to_string(w.data.join("runs/1/mcp.json")).unwrap();
+    let config = std::fs::read_to_string(w.data.join(format!("runs/{run}/mcp.json"))).unwrap();
     assert!(!config.contains("t0ken"));
     let config: serde_json::Value = serde_json::from_str(&config).unwrap();
     let server = &config["mcpServers"]["sanic"];
@@ -900,6 +958,12 @@ fn call(id: u64, repo: &str) -> serde_json::Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params })
 }
 
+fn call_pr(id: u64, repo: &str, pr: u32) -> serde_json::Value {
+    let mut call = call(id, repo);
+    call["params"]["arguments"]["pr"] = json!(pr);
+    call
+}
+
 /// What a tool call's answer holds.
 fn content(answer: &serde_json::Value) -> serde_json::Value {
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
@@ -911,6 +975,9 @@ fn content(answer: &serde_json::Value) -> serde_json::Value {
 async fn a_running_agent_checks_a_repository_out_through_the_bridge() {
     let w = world().await;
     let commit = w.push("quodlibetor/tornado");
+    let head = w.open("quodlibetor/tornado", 3, "sonic.rs").await;
+    w.open("quodlibetor/tornado", 4, ".claude/skills/x/SKILL.md")
+        .await;
     w.set_profile("reach = [\"quodlibetor/tornado\"]");
     Mock::given(Looking)
         .respond_with(AllPublic(false))
@@ -934,8 +1001,10 @@ async fn a_running_agent_checks_a_repository_out_through_the_bridge() {
         json!({ "id": 2, "method": "tools/list" }),
         call(3, "quodlibetor/tornado"),
         call(4, "elsewhere/rings"),
+        call_pr(5, "quodlibetor/tornado", 3),
+        call_pr(6, "quodlibetor/tornado", 4),
     ];
-    let (answers, said, mut bridge) = ask_bridge(&w, &requests);
+    let (answers, said, mut bridge) = ask_bridge(&w, 1, &requests);
     assert!(!said.contains("t0ken"));
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "sanic");
     assert_eq!(answers[1]["result"]["tools"][0]["name"], "checkout_repo");
@@ -945,13 +1014,28 @@ async fn a_running_agent_checks_a_repository_out_through_the_bridge() {
     assert!(path.starts_with(&extra) && path.join("lib.rs").is_file());
     assert_eq!(answers[3]["result"]["isError"], true);
     assert_eq!(content(&answers[3])["code"], "not_in_reach");
+    let pull = content(&answers[4]);
+    assert_eq!(
+        (&pull["commit"], &pull["author"]),
+        (&json!(head), &json!("tails"))
+    );
+    let pulled = Path::new(pull["path"].as_str().unwrap());
+    assert!(pulled.starts_with(&extra) && pulled.join("sonic.rs").is_file());
+    assert_eq!(content(&answers[5])["code"], "claude_hold");
+    assert!(!said.contains(".claude/skills"), "{said}");
     until("the bridge ended", || {
         bridge.0.try_wait().unwrap().is_some()
     })
     .await;
     let store = Store::open(&w.data.join("state.db")).unwrap();
     let asked = store.run_checkouts(1).unwrap();
-    assert_eq!(asked.iter().filter(|asked| asked.at.is_some()).count(), 1);
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|asked| asked.reference.at.is_some())
+            .count(),
+        2
+    );
 
     // Killed, it leaves the checkout and its socket. The next one removes the
     // first and takes over the second.
@@ -960,12 +1044,12 @@ async fn a_running_agent_checks_a_repository_out_through_the_bridge() {
     serve.0.wait().unwrap();
     let _ = Command::new("kill").args(["-KILL", agent.trim()]).status();
     assert!(path.exists() && w.data.join("mcp/serve.sock").exists());
-    let gone = ask_bridge(&w, &[call(1, "quodlibetor/tornado")]).0;
+    let gone = ask_bridge(&w, 1, &[call(1, "quodlibetor/tornado")]).0;
     assert_eq!(content(&gone[0])["code"], "serve_unavailable");
 
     let mut serve = w.serve_a_hanging_review().await;
     assert!(!path.exists());
-    let again = ask_bridge(&w, &[call(1, "quodlibetor/tornado")]).0;
+    let again = ask_bridge(&w, 1, &[call(1, "quodlibetor/tornado")]).0;
     assert_eq!(content(&again[0])["commit"], commit);
     assert!(path.exists());
 
@@ -980,6 +1064,54 @@ async fn a_running_agent_checks_a_repository_out_through_the_bridge() {
     until("serve stopped", || serve.0.try_wait().unwrap().is_some()).await;
     assert!(!extra.exists());
     assert!(!w.data.join("mcp/serve.sock").exists());
+}
+
+/// A regeneration's agent asks as itself, and gets a directory of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_regenerations_agent_asks_through_the_bridge_too() {
+    let w = world().await;
+    let commit = w.push("quodlibetor/tornado");
+    w.set_profile("reach = [\"quodlibetor/tornado\"]");
+    Mock::given(Looking)
+        .respond_with(AllPublic(false))
+        .mount(&w.server)
+        .await;
+    w.serve_until("drafted").await;
+
+    // Nothing starts an agent until it's asked to.
+    let serve = {
+        let started = w.serve_a_hanging_review();
+        let asked = async {
+            let log = w.fake.join("log");
+            until("the dashboard is up", || {
+                std::fs::read_to_string(&log).is_ok_and(|log| log.contains("dashboard listening"))
+            })
+            .await;
+            let revise = "/pr/org/repo/7/runs/1/regenerate";
+            let page = w.dashboard("GET", revise, "");
+            let (_, token) = page.split_once("name=\"csrf\" value=\"").unwrap();
+            let (token, _) = token.split_once('"').unwrap();
+            let form = format!("csrf={token}&instruction=Look+at+tornado.");
+            let said = w.dashboard("POST", revise, &form);
+            assert!(said.starts_with("HTTP/1.1 303"), "{said}");
+        };
+        tokio::join!(started, asked).0
+    };
+    let args = std::fs::read_to_string(w.fake.join("args")).unwrap();
+    assert!(args.contains("--resume") && args.contains("checkout_repo"));
+    let (answers, ..) = ask_bridge(&w, 2, &[call(1, "quodlibetor/tornado")]);
+    let given = content(&answers[0]);
+    assert_eq!(given["commit"], commit, "{given}");
+    let path = Path::new(given["path"].as_str().unwrap());
+    assert!(path.starts_with(w.data.join("extra/2")) && path.join("lib.rs").is_file());
+    let extra = w.data.join("extra/2");
+    assert!(args.lines().any(|arg| Path::new(arg) == extra), "{args}");
+    // The run it revises is over.
+    let over = ask_bridge(&w, 1, &[call(1, "quodlibetor/tornado")]).0;
+    assert_eq!(content(&over[0])["code"], "run_over");
+    drop(serve);
+    let agent = std::fs::read_to_string(w.fake.join("pid")).unwrap();
+    let _ = Command::new("kill").args(["-KILL", agent.trim()]).status();
 }
 
 #[tokio::test(flavor = "multi_thread")]

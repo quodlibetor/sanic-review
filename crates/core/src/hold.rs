@@ -2,7 +2,7 @@
 //! brings its own skills and agents, which load into the review agent and
 //! can run shell commands as you, so its reviews never start by themselves.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, fmt};
 
 use crate::pr::PrKey;
 
@@ -52,6 +52,16 @@ pub enum Finding {
         link: String,
         target: String,
     },
+}
+
+/// The path, for a line that lists them.
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path(path) => f.write_str(path),
+            Self::Link { path, link, .. } => write!(f, "{path} via {link}"),
+        }
+    }
 }
 
 /// What of `touched`, the paths a PR's commits touch, reaches `.claude`,
@@ -158,10 +168,7 @@ impl ClaudeHold {
         let mut paths: Vec<String> = self
             .findings
             .iter()
-            .map(|f| match &f.finding {
-                Finding::Path(path) => path.clone(),
-                Finding::Link { path, link, .. } => format!("{path} via {link}"),
-            })
+            .map(|f| f.finding.to_string())
             .collect();
         if let HeadCheck::Failed(why) = &self.head {
             paths.push(format!("couldn't check the head: {why}"));

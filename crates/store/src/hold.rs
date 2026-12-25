@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use sanic_core::{
     hold::{ClaudeFinding, ClaudeHold, Finding, HeadCheck},
     pr::{PrKey, PrSnapshot, is_login},
+    repo::RepoName,
 };
 
 use crate::{NOW, Store, overview::key_columns};
@@ -122,6 +123,18 @@ impl Store {
             )
             .optional()?
             .is_some())
+    }
+
+    /// The repositories, by the names their PRs were found by, whose PR
+    /// `number` has been seen to reach `.claude`.
+    pub fn repos_reaching_claude(&self, number: u32) -> Result<Vec<RepoName>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT DISTINCT repo FROM claude_holds WHERE number = ?1")?;
+        let repos = stmt
+            .query_map([number], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        repos.iter().map(|repo| RepoName::parse(repo)).collect()
     }
 
     /// Why `key`'s reviews are held for `.claude`, if they are: what its

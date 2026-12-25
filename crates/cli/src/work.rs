@@ -956,6 +956,7 @@ impl Worker {
             key,
             reach,
             private_from_public: settings.profile.private_reach_from_public,
+            head_sha: run.request.head_sha.clone(),
             git_url: settings.git_url.clone(),
             timeout: settings.timeout,
         };

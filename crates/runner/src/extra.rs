@@ -5,16 +5,34 @@
 //! agent can read all of what it's let into, and `references/` holds other
 //! profiles' snapshots. A directory never changes once it's checked out, and
 //! all of a run's go when it ends.
+//!
+//! One is a default branch, or an open PR's head. The first is merged code.
+//! The second is whatever its author pushed, so what it does to `.claude` is
+//! looked into in the mirror, where no agent can read, before it's checked out.
 
 use std::path::{Path, PathBuf};
 
 use color_eyre::eyre::{Result, WrapErr};
-use sanic_core::repo::RepoName;
+use sanic_core::{
+    hold::{Finding, findings},
+    pr::PrKey,
+    repo::RepoName,
+};
 
 use crate::{
     mirror::{Mirrors, remove_worktree},
     snapshot::{DEFAULT_REF, check_commit, check_name, check_out},
 };
+
+/// An open PR's head, as GitHub last had it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Pull {
+    pub key: PrKey,
+    pub head_sha: String,
+    pub base_sha: String,
+    /// The commit its repository's default branch is on.
+    pub trunk_sha: String,
+}
 
 pub struct Extras {
     mirrors: Mirrors,
@@ -66,6 +84,66 @@ impl Extras {
         self.mirrors
             .fetch_commit(git_url, repo, commit, DEFAULT_REF)
             .await
+    }
+
+    /// Fetches `pull` into its repository's mirror, unless it's there.
+    pub async fn fetch_pull(&self, git_url: &str, pull: &Pull) -> Result<()> {
+        let repo = &pull.key.repo;
+        check_name(repo)?;
+        for commit in [&pull.head_sha, &pull.base_sha, &pull.trunk_sha] {
+            check_commit(commit)?;
+        }
+        // Most of it, which doesn't hold up others' checkouts from the
+        // mirror as fetching a PR does.
+        self.mirrors
+            .fetch_commit(git_url, repo, &pull.trunk_sha, DEFAULT_REF)
+            .await?;
+        self.mirrors
+            .fetch_pr(git_url, &pull.key, &pull.head_sha, &pull.base_sha)
+            .await
+    }
+
+    /// What of `pull`, which its mirror has, reaches `.claude`, by the rules
+    /// of the hold on reviews. Its base may be another open PR's branch, which
+    /// nobody has merged, so what the head has beyond the default branch
+    /// counts too.
+    pub async fn claude_findings(&self, git_url: &str, pull: &Pull) -> Result<Vec<Finding>> {
+        let mut found = Vec::new();
+        for base in [&pull.base_sha, &pull.trunk_sha] {
+            let tree = self
+                .mirrors
+                .claude_tree(git_url, &pull.key, &pull.head_sha, base)
+                .await?;
+            for finding in findings(&tree.touched, &tree.links) {
+                if !found.contains(&finding) {
+                    found.push(finding);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Writes `pull`'s diff, as a review's own is, beside its checkout for run
+    /// `run`. Its mirror has it.
+    pub async fn write_diff(&self, run: i64, pull: &Pull) -> Result<PathBuf> {
+        let repo = &pull.key.repo;
+        let diff = self
+            .mirrors
+            .diff(repo, &pull.base_sha, &pull.head_sha)
+            .await?;
+        let mut path = self.path(run, repo, &pull.head_sha).into_os_string();
+        // A diff that's been given out stays as it was when the base changes.
+        path.push(format!(".{}.{}.diff", pull.key.number, pull.base_sha));
+        let path = PathBuf::from(path);
+        if let Some(dir) = path.parent() {
+            tokio::fs::create_dir_all(dir)
+                .await
+                .wrap_err_with(|| format!("creating {}", dir.display()))?;
+        }
+        tokio::fs::write(&path, diff)
+            .await
+            .wrap_err_with(|| format!("writing {}", path.display()))?;
+        Ok(path)
     }
 
     /// Checks `repo` out for run `run` as it is at `commit`, which its mirror

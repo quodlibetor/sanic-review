@@ -21,7 +21,9 @@ this, and keep the trust boundary documented in `docs/DESIGN.md` (Tools,
 Security) when it changes. A review of someone else's PR whose commits touch a
 `.claude` path, or a path a `.claude` symlink leads to, never starts unless
 the user starts it past the warning; every new way of starting a review goes
-through that hold.
+through that hold. An open PR's head that an agent asks for gets the same check
+before it's anywhere the agent can read, and nothing lets one past it but being
+the user's own.
 
 ## Gate
 

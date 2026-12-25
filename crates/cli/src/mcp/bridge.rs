@@ -156,13 +156,21 @@ fn checkout_repo() -> Value {
     json!({
         "name": CHECKOUT_REPO,
         "description": "Checks out the latest default branch of another GitHub repository this \
-            review may read, and answers with the path to read it at, its branch and commit. The \
-            files at a path never change. Call it again for a repository you have to get its \
-            latest commit, at a new path if it moved. It holds files only, with no history.",
+            review may read, or the head of one of its open pull requests, and answers with the \
+            path to read it at and its commit. For a pull request it also gives the author, title \
+            and base, and the path of its diff. The files at a path never change. Call it again \
+            for something you have to get its latest commit, at a new path if it moved. It holds \
+            files only, with no history.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "repo": { "type": "string", "description": "owner/name" }
+                "repo": { "type": "string", "description": "owner/name" },
+                "pr": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "The number of an open pull request in `repo`, for its head \
+                        instead of the default branch"
+                }
             },
             "required": ["repo"],
             "additionalProperties": false
@@ -184,7 +192,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 fn called(answer: Answer) -> Value {
     let (text, refused) = match answer {
         Answer::Given(given) => (given.to_string(), false),
-        Answer::Refused(Refusal { code, message }) => (
+        Answer::Refused(Refusal { code, message, .. }) => (
             json!({ "code": code, "message": message }).to_string(),
             true,
         ),

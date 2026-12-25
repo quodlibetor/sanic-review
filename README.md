@@ -71,7 +71,8 @@ As implemented, not as hoped:
 - **An agent can ask for more repositories, within its profile's reach.**
   Its one tool of sanic-review's own, `checkout_repo`, has the running
   `serve` fetch the default branch of a repository that the profile's
-  `repos` or `reach` covers, for the agent to read. `serve` does the
+  `repos` or `reach` covers, or the head of an open PR there, for the agent to
+  read. A PR that changes `.claude` is refused, unless it's yours. `serve` does the
   fetching and checks each request; the agent never gets the token. So put
   repositories in one profile only if whoever reads a review of one may read
   the others. `agent_github = false` turns the tool off for a profile. A

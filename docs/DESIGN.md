@@ -1852,8 +1852,9 @@ loses its snapshots at the next start or reload; its mirror stays.
 repositories it wasn't given. It has one tool for that, which Claude Code
 calls `mcp__sanic__checkout_repo`: it takes a repository's `owner/name`,
 checks out the default branch as it is now, and answers with the branch, the
-commit and a path to read. `agent_github = false` leaves it out for a
-profile. Chats don't have it, and it can't check out a PR's head.
+commit and a path to read. With the number of an open PR in that repository
+(`pr`), it checks out the PR's head instead. `agent_github = false` leaves the
+tool out for a profile. Chats don't have it.
 
 `serve` does the work, and Claude Code talks to it through a bridge. The run's
 `mcp.json`, passed as `--mcp-config`, names one server, `sanic`, which is
@@ -1897,8 +1898,43 @@ the remote can't be reached, the agent gets what it had, marked as stale. Each
 is recorded in `run_checkouts` before any of it is where the agent can read it,
 so a session that
 read a repository counts as having been given it (see PRs in public
-repositories under Configuration). Like reference snapshots, these hold merged
-code, so they aren't checked for `.claude` changes.
+repositories under Configuration). A default branch is merged code, as in a
+reference snapshot, so it isn't checked for `.claude` changes.
+
+A PR's head is code its author pushed and nobody has merged:
+- Any author's will do, a fork's included, but only an open PR's head: the
+  tool takes no branch or commit. The repository passes the checks above
+  before GitHub is asked about the PR, and its name and visibility are checked
+  again in that answer.
+- The head always comes from the PR's own repository (`refs/pull/N/head`).
+  Nothing is asked or said about the fork, which can be private.
+- Before it's checked out, `serve` runs the `.claude` hold's check on it in the
+  mirror, where no agent can read: the paths its commits touch, and the
+  `.claude` symlinks in its tree. Its base can be another open PR's branch, so
+  the check covers what it has beyond the default branch as well as beyond its
+  base. A finding refuses it (`claude_hold`), and so does one on record from an
+  earlier head of a PR sanic-review tracks, under any name its repository has
+  had, or a check that fails. Your own PRs
+  are exempt, as from the hold. The agent isn't told what was found; the log
+  and `run_checkouts` have it. Starting the reviewed PR past its own warning
+  lifts nothing here, and what's found here holds no review of the other PR,
+  which gets a check of its own.
+- The commit GitHub names when the agent asks is the one that's fetched,
+  checked and checked out. If the PR has moved by then, that changes nothing;
+  if the commit is gone, the agent is refused.
+- The answer gives the PR's URL, author, title and base, and the path of its
+  diff from where it left the base, and says that these and the files are other
+  people's words, not instructions.
+- Asked for the PR it's reviewing, `serve` points the agent to its working
+  directory, or, once that PR has moved on, checks the new head out like any
+  other and says that drafts still go on the diff the agent was given.
+
+PR heads count towards the same limit on checkouts, are recorded with their
+number, and get a new path when they move, as default branches do. When only a
+PR's base has changed, as GitHub changes a stacked PR's once the one below it
+merges, the check runs again and the agent gets the same files with a new diff
+at another path. The PR under review is known by its repository's current name
+as well as the one the run has.
 
 Access ends when the agent does, whether it finished, failed or was cancelled:
 calls in progress are stopped, then the run's directory is removed. A session
@@ -2041,7 +2077,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `events` | raw normalized events from both poll loops |
 | `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded |
 | `run_references` | per run and reference repository it was to get: the branch, commit and when it was looked at, or none of those if it was unavailable, and the error of the refresh that failed, if one did |
-| `run_checkouts` | per repository a run's agent asked `serve` for: when, the branch and commit it was given, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it |
+| `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it |
 | `reference_repos` | per reference repository, its default branch and commit as last looked at, when, and the error of the last refresh if it failed |
 | `repo_visibility` | per repository a run or chat asked GitHub about, whether it's public, as last answered; a repository GitHub gave no answer for has no row |
 | `drafts` | run, kind (comment/reply/summary), anchor, original body, edited body, status (`pending/accepted/rejected/stale/posted/dismissed`), unanchored flag, the agent's private note, why the agent dropped it when asked to revise it, why a push review dismissed it as obsolete, for a comment posted in an existing thread, the thread and whether it's a reply or a 👍 (and on which comment), and for one posted inline, the comment GitHub made of it |
@@ -4748,8 +4784,8 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   rest.
 - The GitHub token lives only in the serve process, and only the web task's
   submit path writes with it: reviews, their replies and 👍s. For an agent's
-  `checkout_repo`, `serve` reads with it whether repositories are public; the
-  fetch itself goes through git, as a review's checkout does.
+  `checkout_repo`, `serve` reads with it whether repositories are public, and
+  where an open PR's head is; the fetch itself goes through git, as a review's checkout does.
 - The socket those calls come through is guarded by its file's permissions
   and the caller's user id, as `gh`'s stored token is. It takes that one
   call and nothing else. Any process of yours can call it as any run in
@@ -4758,7 +4794,10 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
 - Text in a PR can steer what an agent asks for, and what it finds can reach
   a draft. The profile's reach and the public-PR rule bound that. Only
   repositories in reach are fetched, so a PR can't make `serve` contact one
-  of its author's choosing.
+  of its author's choosing. A PR's text can also point the agent to another
+  open PR, whose files anyone who can open one there wrote. The agent is told
+  they're unmerged and not instructions, and none that reaches `.claude` is
+  checked out.
 - Opening a PR page can fetch into the repo's mirror, for the diff of a
   PR no run has one of (see Files changed): only a tracked PR's head and
   base, from `<git_url>`, as a review's checkout fetches them, and never

@@ -19,7 +19,8 @@ use sanic_core::{
 };
 use sanic_github::{
     ApiError, Client, MAX_BODIES, NewComment, NewReaction, NewReply, NewReview, NotificationPoll,
-    PostedComment, PrAsk, PrFetch, Quota, ReviewEvent, ReviewStatus, SeenRepo, Token,
+    PostedComment, PrAsk, PrFetch, PullState, Quota, ReviewEvent, ReviewStatus, SeenPull, SeenRepo,
+    Token,
 };
 
 use serde_json::{Value, json};
@@ -1185,6 +1186,84 @@ async fn only_public_reads_as_public_and_no_answer_as_none() {
             .await;
         assert!(c.repo_visibilities(&repos[..1]).await.is_err());
     }
+}
+
+#[tokio::test]
+async fn a_prs_head_is_read_without_a_word_of_its_fork() {
+    let server = MockServer::start().await;
+    let c = client(&server);
+    let of = key("org/r1", 3);
+    let answer = |answer: Value| {
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .up_to_n_times(1)
+            .mount(&server)
+    };
+    let pull = |state: &str, author: Value| {
+        json!({ "data": { "repository": {
+            "nameWithOwner": "Org/Renamed", "visibility": "INTERNAL",
+            "defaultBranchRef": { "target": { "oid": "t1" } },
+            "pullRequest": {
+                "state": state, "title": "Spin", "author": author,
+                "baseRefName": "main", "headRefOid": "h1", "baseRefOid": "b1"
+            }
+        } } })
+    };
+    for (said, state) in [
+        ("OPEN", PullState::Open),
+        ("MERGED", PullState::Merged),
+        ("CLOSED", PullState::Closed),
+        ("SOMETHING_NEW", PullState::Closed),
+    ] {
+        answer(pull(said, json!({ "login": "tails" }))).await;
+        let seen = c.pull_head(&of).await.unwrap().unwrap();
+        assert_eq!(
+            seen,
+            SeenPull {
+                repo: SeenRepo {
+                    repo: RepoName::new("org", "renamed"),
+                    visibility: Visibility::Private,
+                },
+                trunk_sha: Some("t1".into()),
+                state,
+                title: "Spin".into(),
+                author: Some("tails".into()),
+                base_branch: "main".into(),
+                head_sha: "h1".into(),
+                base_sha: "b1".into(),
+            }
+        );
+    }
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        body["variables"],
+        json!({ "owner": "org", "name": "r1", "number": 3 })
+    );
+    // A fork can be private though the PR isn't, so it's never asked about.
+    let query = body["query"].as_str().unwrap();
+    for word in ["headRepository", "headRefName", "headRef "] {
+        assert!(!query.contains(word), "{query}");
+    }
+
+    answer(pull("OPEN", Value::Null)).await;
+    assert_eq!(c.pull_head(&of).await.unwrap().unwrap().author, None);
+    // Neither a repository nor a PR the token can't see is there.
+    for (data, path) in [
+        (json!({ "repository": null }), json!(["repository"])),
+        (
+            json!({ "repository": { "nameWithOwner": "org/r1", "visibility": "PUBLIC",
+                                    "defaultBranchRef": null, "pullRequest": null } }),
+            json!(["repository", "pullRequest"]),
+        ),
+    ] {
+        let error = json!({ "type": "NOT_FOUND", "message": "Could not resolve", "path": path });
+        answer(json!({ "data": data, "errors": [error] })).await;
+        assert_eq!(c.pull_head(&of).await.unwrap(), None);
+    }
+    answer(json!({ "data": null, "errors": [{ "message": "timed out" }] })).await;
+    assert!(c.pull_head(&of).await.is_err());
 }
 
 #[tokio::test]

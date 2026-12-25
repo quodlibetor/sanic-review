@@ -37,13 +37,28 @@ fn branch_commit(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<BranchComm
 fn references(mut rows: Rows<'_>) -> Result<Vec<Reference>> {
     let mut found = Vec::new();
     while let Some(row) = rows.next()? {
-        found.push(Reference {
-            repo: RepoName::parse(&row.get::<_, String>(0)?)?,
-            at: branch_commit(row, 1)?,
-            error: row.get(4)?,
-        });
+        found.push(reference(row)?);
     }
     Ok(found)
+}
+
+/// One of [`references`]' rows.
+fn reference(row: &Row<'_>) -> Result<Reference> {
+    Ok(Reference {
+        repo: RepoName::parse(&row.get::<_, String>(0)?)?,
+        at: branch_commit(row, 1)?,
+        error: row.get(4)?,
+    })
+}
+
+/// What an agent asked for while it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// The PR whose head it asked for, or `None` for the default branch.
+    pub pr: Option<u32>,
+    /// What it got: for a PR, its head, and the branch it's to be merged
+    /// into.
+    pub reference: Reference,
 }
 
 fn given_read_paths(conn: &Connection, id: i64) -> Result<Option<Vec<PathBuf>>> {
@@ -194,12 +209,18 @@ impl Store {
 
     /// Records that run `id`'s agent is about to be given a checkout it asked
     /// for, before it can read any of it.
-    pub fn record_checkout(&self, id: i64, repo: &RepoName, at: &BranchCommit) -> Result<()> {
+    pub fn record_checkout(
+        &self,
+        id: i64,
+        repo: &RepoName,
+        pr: Option<u32>,
+        at: &BranchCommit,
+    ) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO run_checkouts (run_id, repo, asked_at, branch, commit_sha)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, repo.to_string(), at.looked_at, at.branch, at.commit],
+                "INSERT INTO run_checkouts (run_id, repo, pr, asked_at, branch, commit_sha)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, repo.to_string(), pr, at.looked_at, at.branch, at.commit],
             )
             .wrap_err_with(|| format!("recording what run {id} asked for"))?;
         Ok(())
@@ -211,13 +232,15 @@ impl Store {
         &self,
         id: i64,
         repo: &RepoName,
+        pr: Option<u32>,
         asked_at: &str,
         error: &str,
     ) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO run_checkouts (run_id, repo, asked_at, error) VALUES (?1, ?2, ?3, ?4)",
-                params![id, repo.to_string(), asked_at, error],
+                "INSERT INTO run_checkouts (run_id, repo, pr, asked_at, error)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, repo.to_string(), pr, asked_at, error],
             )
             .wrap_err_with(|| format!("recording what run {id} asked for"))?;
         Ok(())
@@ -225,12 +248,20 @@ impl Store {
 
     /// What run `id`'s agent asked for, in order; one it got nothing of has
     /// no commit.
-    pub fn run_checkouts(&self, id: i64) -> Result<Vec<Reference>> {
+    pub fn run_checkouts(&self, id: i64) -> Result<Vec<Asked>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT repo, branch, commit_sha, asked_at, error FROM run_checkouts
+            "SELECT repo, branch, commit_sha, asked_at, error, pr FROM run_checkouts
              WHERE run_id = ?1 ORDER BY id",
         )?;
-        references(stmt.query([id])?)
+        let mut rows = stmt.query([id])?;
+        let mut asked = Vec::new();
+        while let Some(row) = rows.next()? {
+            asked.push(Asked {
+                pr: row.get(5)?,
+                reference: reference(row)?,
+            });
+        }
+        Ok(asked)
     }
 
     /// What run `id`'s session was given over every run it continues, what
@@ -246,7 +277,7 @@ impl Store {
                     given.read_paths.push(path);
                 }
             }
-            let asked_for = self.run_checkouts(run)?;
+            let asked_for = self.run_checkouts(run)?.into_iter().map(|a| a.reference);
             for reference in self.run_references(run)?.into_iter().chain(asked_for) {
                 // One it couldn't be given is nothing it can quote.
                 if reference.at.is_some() && !given.repos.contains(&reference.repo) {
@@ -440,17 +471,22 @@ mod tests {
         let repo = |name| RepoName::new("quodlibetor", name);
         store.record_given(run, &[], &[]).unwrap();
         store
-            .record_checkout(run, &repo("rings"), &at("c1"))
+            .record_checkout(run, &repo("rings"), None, &at("c1"))
             .unwrap();
         let when = "2026-01-01T00:00:01Z";
         store
-            .record_checkout_error(run, &repo("emeralds"), when, "not_in_reach")
+            .record_checkout_error(run, &repo("emeralds"), Some(3), when, "not_in_reach")
+            .unwrap();
+        store
+            .record_checkout(run, &repo("tails"), Some(8), &at("c2"))
             .unwrap();
         let asked = store.run_checkouts(run).unwrap();
-        assert_eq!(asked[0].at, Some(at("c1")));
-        assert_eq!(asked[1].error.as_deref(), Some("not_in_reach"));
+        let prs: Vec<_> = asked.iter().map(|asked| asked.pr).collect();
+        assert_eq!(prs, [None, Some(3), Some(8)]);
+        assert_eq!(asked[0].reference.at, Some(at("c1")));
+        assert_eq!(asked[1].reference.error.as_deref(), Some("not_in_reach"));
         let given = store.session_given(run).unwrap().unwrap();
-        assert_eq!(given.repos, [repo("rings")]);
+        assert_eq!(given.repos, [repo("rings"), repo("tails")]);
         // Another attempt has a session of its own.
         store.record_given(run, &[], &[]).unwrap();
         assert!(store.run_checkouts(run).unwrap().is_empty());
@@ -530,5 +566,35 @@ mod tests {
         assert_eq!(store.session_given(4).unwrap(), None);
         assert!(store.run_references(4).unwrap().is_empty());
         assert!(store.session_run(4).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_checkout_from_before_prs_could_be_asked_for_is_a_branchs() {
+        let conn = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("ALTER TABLE run_checkouts ADD COLUMN pr"))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", u32::try_from(before).unwrap())
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO prs (repo, number, title, url, author, head_sha, base_sha, is_draft,
+                              review_requested, profile, first_seen_at, updated_at)
+             VALUES ('org/repo', 7, 't', 'u', 'alice', 'h1', 'b1', 0, 0, 'default', 'x', 'x');
+             INSERT INTO runs (id, repo, number, kind, trigger, idem_key, profile, head_sha,
+                               base_sha, status, queued_at)
+             VALUES (4, 'org/repo', 7, 'review', 'requested', 'h1', 'default', 'h1', 'b1',
+                     'succeeded', 'x');
+             INSERT INTO run_checkouts (run_id, repo, asked_at, branch, commit_sha)
+             VALUES (4, 'org/rings', 'x', 'main', 'c1');",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let asked = store.run_checkouts(4).unwrap();
+        assert_eq!(asked[0].pr, None);
+        assert_eq!(asked[0].reference.at.as_ref().unwrap().commit, "c1");
     }
 }

@@ -157,6 +157,22 @@ pub struct SeenRepo {
     pub visibility: Visibility,
 }
 
+impl SeenRepo {
+    /// From GitHub's `nameWithOwner` and `visibility`; `None` for a name that
+    /// isn't one.
+    fn parse(name: &str, visibility: &str) -> Option<Self> {
+        Some(Self {
+            repo: RepoName::parse_strict(name)?,
+            // Only the one value means anyone can read it.
+            visibility: if visibility == "PUBLIC" {
+                Visibility::Public
+            } else {
+                Visibility::Private
+            },
+        })
+    }
+}
+
 /// [`visibility_batch_query`] for one repository, as the schema check reads
 /// it.
 #[cfg(test)]
@@ -186,6 +202,45 @@ pub(crate) fn visibility_batch_query(count: usize) -> String {
         .collect::<Vec<_>>()
         .concat();
     format!("\nquery({variables}) {{\n{reads}}}\n")
+}
+
+/// An open PR's head, for a checkout beside a review. Nothing about the
+/// repository the head came from, which may be a private fork: the PR's own
+/// repository has the commit.
+const PR_HEAD_QUERY: &str = r"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner visibility
+    defaultBranchRef { target { oid } }
+    pullRequest(number: $number) {
+      state title author { login } baseRefName headRefOid baseRefOid
+    }
+  }
+}
+";
+
+/// A PR as GitHub answered for its head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenPull {
+    /// The repository it's in, as it is now.
+    pub repo: SeenRepo,
+    /// The commit that repository's default branch is on.
+    pub trunk_sha: Option<String>,
+    pub state: PullState,
+    pub title: String,
+    /// `None` for a deleted account.
+    pub author: Option<String>,
+    /// The branch it's to be merged into.
+    pub base_branch: String,
+    pub head_sha: String,
+    pub base_sha: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullState {
+    Open,
+    Closed,
+    Merged,
 }
 
 const VIEWER_QUERY: &str = "query { viewer { login } }";
@@ -267,6 +322,7 @@ pub(crate) const QUERIES: &[(&str, &str)] = &[
     ("COUNT_QUERY", COUNT_QUERY),
     ("REPO_COUNT_QUERY", REPO_COUNT_QUERY),
     ("REPO_VISIBILITY_QUERY", REPO_VISIBILITY_QUERY),
+    ("PR_HEAD_QUERY", PR_HEAD_QUERY),
     ("PR_BRIEF_QUERY", PR_BRIEF_QUERY),
     ("SUMMARY_QUERY", SUMMARY_QUERY),
     ("REACTIONS_QUERY", REACTIONS_QUERY),
@@ -708,16 +764,91 @@ impl Client {
                 if errors.iter().any(|e| named(e) == Some(i)) {
                     return None;
                 }
-                // Only the one value means anyone can read it.
-                let visibility = if found.visibility == "PUBLIC" {
-                    Visibility::Public
-                } else {
-                    Visibility::Private
-                };
-                let repo = RepoName::parse_strict(&found.name_with_owner)?;
-                Some(SeenRepo { repo, visibility })
+                SeenRepo::parse(&found.name_with_owner, &found.visibility)
             })
             .collect())
+    }
+
+    /// Where `key`'s head is now, and what its repository is called and who
+    /// can read it. `None` for a PR or repository that doesn't exist or that
+    /// the token can't see.
+    ///
+    /// # Errors
+    ///
+    /// A request that fails, or an error that isn't about access.
+    pub async fn pull_head(&self, key: &PrKey) -> Result<Option<SeenPull>, ApiError> {
+        #[derive(Deserialize)]
+        struct Data {
+            repository: Option<Repository>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Repository {
+            name_with_owner: String,
+            visibility: String,
+            default_branch_ref: Option<Branch>,
+            pull_request: Option<Pull>,
+        }
+        #[derive(Deserialize)]
+        struct Branch {
+            target: Option<Commit>,
+        }
+        #[derive(Deserialize)]
+        struct Commit {
+            oid: String,
+        }
+        #[derive(Deserialize)]
+        struct Author {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Pull {
+            state: String,
+            title: String,
+            author: Option<Author>,
+            base_ref_name: String,
+            head_ref_oid: String,
+            base_ref_oid: String,
+        }
+
+        let what = format!("the head of {}", key.url());
+        let mut variables = serde_json::Map::new();
+        variables.insert("owner".into(), json!(key.repo.owner));
+        variables.insert("name".into(), json!(key.repo.name));
+        variables.insert("number".into(), json!(key.number));
+        let Response { data, errors }: Response<Data> =
+            self.graphql_raw(PR_HEAD_QUERY, variables, &what).await?;
+        let unseen = |e: &GqlError| matches!(e.kind.as_deref(), Some("NOT_FOUND" | "FORBIDDEN"));
+        if let Some(stray) = errors.iter().find(|e| !unseen(e)) {
+            return Err(eyre!("GraphQL errors for {what}: {}", messages(&[stray])).into());
+        }
+        if !errors.is_empty() {
+            return Ok(None);
+        }
+        let data = data.ok_or_else(|| eyre!("GraphQL returned no data for {what}"))?;
+        let Some(found) = data.repository else {
+            return Ok(None);
+        };
+        let repo = SeenRepo::parse(&found.name_with_owner, &found.visibility);
+        let Some((repo, pull)) = repo.zip(found.pull_request) else {
+            return Ok(None);
+        };
+        let trunk = found.default_branch_ref.and_then(|branch| branch.target);
+        Ok(Some(SeenPull {
+            repo,
+            trunk_sha: trunk.map(|commit| commit.oid),
+            state: match pull.state.as_str() {
+                "OPEN" => PullState::Open,
+                "MERGED" => PullState::Merged,
+                _ => PullState::Closed,
+            },
+            title: pull.title,
+            author: pull.author.map(|author| author.login),
+            base_branch: pull.base_ref_name,
+            head_sha: pull.head_ref_oid,
+            base_sha: pull.base_ref_oid,
+        }))
     }
 
     /// A summary of each of `asks` (at most [`MAX_SUMMARIES`]) from `me`'s

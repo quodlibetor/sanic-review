@@ -56,6 +56,9 @@ enum Answer {
 pub struct Refusal {
     code: String,
     message: String,
+    /// More for the run's record, which only you see.
+    #[serde(skip)]
+    detail: Option<String>,
 }
 
 impl Refusal {
@@ -63,6 +66,7 @@ impl Refusal {
         Self {
             code: code.to_owned(),
             message: message.into(),
+            detail: None,
         }
     }
 }

@@ -305,7 +305,8 @@ fn is_bidi(c: char) -> bool {
 }
 
 /// Removes control and bidi characters and collapses whitespace runs.
-fn tidy(text: &str) -> String {
+#[must_use]
+pub fn tidy(text: &str) -> String {
     let spaced: String = text
         .chars()
         .filter_map(|c| {

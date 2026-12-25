@@ -20,10 +20,11 @@ use color_eyre::eyre::eyre;
 use sanic_core::{
     clock::SystemClock,
     config::{Config, Reach},
+    pr::PrKey,
     repo::{RepoName, Visibility},
     run::{BranchCommit, Reference},
 };
-use sanic_github::{ApiError, SeenRepo};
+use sanic_github::{ApiError, PullState, SeenPull, SeenRepo};
 use sanic_runner::{
     prompt::CHECKOUT_REPO,
     review::{ReferenceDir, SnapshotDir},
@@ -45,17 +46,23 @@ use super::{
     read_line, socket_dir,
 };
 use crate::{
-    visibility::{Looked, Visibilities},
+    visibility::{Looked, Lookups, Pulled, Visibilities},
     work::tests::{gated_pr, queued},
 };
 
-/// What each repository is, and whether GitHub is up.
+mod pulls;
+
+/// What each repository and PR is, and whether GitHub is up.
 #[derive(Default)]
 struct GitHub {
     repos: Mutex<HashMap<RepoName, SeenRepo>>,
+    pulls: Mutex<HashMap<PrKey, SeenPull>>,
     down: AtomicBool,
+    limited: AtomicBool,
     /// How many repositories each lookup was for.
     asked: Mutex<Vec<usize>>,
+    /// The PRs looked up.
+    asked_pulls: Mutex<Vec<PrKey>>,
 }
 
 impl GitHub {
@@ -67,17 +74,36 @@ impl GitHub {
         };
         self.repos.lock().unwrap().insert(repo(asked), seen);
     }
+
+    fn up(&self) -> Result<(), ApiError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(ApiError::Other(eyre!("GitHub is down")));
+        }
+        if self.limited.load(Ordering::SeqCst) {
+            let retry_after = Duration::from_secs(90);
+            return Err(ApiError::RateLimited { retry_after });
+        }
+        Ok(())
+    }
 }
 
 impl Visibilities for GitHub {
     fn look<'a>(&'a self, repos: &'a [RepoName]) -> Looked<'a> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(repos.len());
-            if self.down.load(Ordering::SeqCst) {
-                return Err(ApiError::Other(eyre!("GitHub is down")));
-            }
+            self.up()?;
             let known = self.repos.lock().unwrap();
             Ok(repos.iter().map(|repo| known.get(repo).cloned()).collect())
+        })
+    }
+}
+
+impl Lookups for GitHub {
+    fn pull<'a>(&'a self, key: &'a PrKey) -> Pulled<'a> {
+        Box::pin(async move {
+            self.asked_pulls.lock().unwrap().push(key.clone());
+            self.up()?;
+            Ok(self.pulls.lock().unwrap().get(key).cloned())
         })
     }
 }
@@ -103,6 +129,8 @@ impl Drop for World {
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        // Yours may ignore what these add.
+        .args(["-c", "core.excludesFile=/dev/null"])
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -142,7 +170,7 @@ impl World {
             "sanic-review".into(),
             Arc::clone(&store),
             Arc::new(SystemClock),
-            Arc::clone(&github) as Arc<dyn Visibilities>,
+            Arc::clone(&github) as Arc<dyn Lookups>,
         ));
         let endpoint = Endpoint::open(&data).unwrap().unwrap();
         let serving = tokio::spawn(endpoint.serve(Arc::clone(&access)));
@@ -165,6 +193,7 @@ impl World {
             reach: reach(),
             private_from_public,
             git_url: self.dir.path().join("github").display().to_string(),
+            head_sha: "h1".into(),
             timeout: Duration::from_mins(1),
         };
         self.access
@@ -354,6 +383,19 @@ async fn a_public_prs_refusals_are_all_alike() {
 }
 
 #[tokio::test]
+async fn an_agent_is_told_how_long_github_wants_it_to_wait() {
+    let w = World::new(Visibility::Private).await;
+    w.github.is("org/rings", "org/rings", Visibility::Private);
+    w.github.limited.store(true, Ordering::SeqCst);
+    let refused = w.checkout("org/rings").await.unwrap_err();
+    assert_eq!(refused.code, "rate_limited");
+    assert!(refused.message.contains("90 seconds"), "{refused:?}");
+    // Its own repository needs no lookup, and its PRs do.
+    let refused = w.pull("org/repo", 9).await.unwrap_err();
+    assert_eq!(refused.code, "rate_limited");
+}
+
+#[tokio::test]
 async fn a_private_prs_reach_is_its_profiles() {
     let w = World::new(Visibility::Private).await;
     w.github.is("org/closed", "org/closed", Visibility::Private);
@@ -382,6 +424,11 @@ async fn a_private_prs_reach_is_its_profiles() {
         json!({ "repo": "org/x\" }) { evil" }),
         json!({ "repo": "org/closed", "run": 9 }),
         json!({ "repo": 7 }),
+        json!({ "repo": "org/closed", "pr": 0 }),
+        json!({ "repo": "org/closed", "pr": -1 }),
+        json!({ "repo": "org/closed", "pr": "refs/heads/x" }),
+        json!({ "repo": "org/closed", "pr": u32::MAX }),
+        json!({ "repo": "org/closed", "commit": "abc" }),
         json!({}),
         Value::Null,
     ];
@@ -430,6 +477,7 @@ async fn hanging(w: &World) -> std::net::TcpListener {
         reach: reach(),
         private_from_public: false,
         git_url,
+        head_sha: "h1".into(),
         timeout: Duration::from_mins(10),
     };
     w.access.grant(w.run, terms, &[]).await.unwrap();
@@ -506,6 +554,7 @@ async fn grant_slow(w: &World, git_url: String, timeout: Duration) {
         reach: reach(),
         private_from_public: false,
         git_url,
+        head_sha: "h1".into(),
         timeout,
     };
     w.access.grant(w.run, terms, &[]).await.unwrap();
@@ -520,9 +569,12 @@ async fn a_fetch_that_outlasts_its_call_is_there_for_the_next() {
     grant_slow(&w, url, Duration::from_secs(4)).await;
     assert_eq!(w.code("org/rings").await, "still_fetching");
     let asked = || w.store.lock().unwrap().run_checkouts(w.run).unwrap();
-    assert_eq!(asked()[0].error.as_deref(), Some("still_fetching"));
+    assert_eq!(
+        asked()[0].reference.error.as_deref(),
+        Some("still_fetching")
+    );
     // The agent can read none of it yet, so its session wasn't given it.
-    assert_eq!(asked()[0].at, None);
+    assert_eq!(asked()[0].reference.at, None);
     assert!(!w.extra().join("org").exists());
 
     let fetch = held.recv().unwrap();
@@ -548,7 +600,7 @@ async fn a_call_out_of_time_gives_what_the_run_has() {
     assert_eq!(stale["path"], one["path"]);
     assert!(stale["stale"].is_string());
     let asked = w.store.lock().unwrap().run_checkouts(w.run).unwrap();
-    assert_eq!(asked[1].error.as_deref(), Some("stale"));
+    assert_eq!(asked[1].reference.error.as_deref(), Some("stale"));
 }
 
 /// Nothing waits for a fetch then, so nothing else would end it.

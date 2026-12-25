@@ -8,7 +8,7 @@ use sanic_core::{
     pr::PrKey,
     repo::{RepoName, Visibility},
 };
-use sanic_github::{ApiError, Client, MAX_VISIBILITIES, SeenRepo};
+use sanic_github::{ApiError, Client, MAX_VISIBILITIES, SeenPull, SeenRepo};
 use sanic_runner::review::AgentProfile;
 
 /// How long GitHub has to answer one lookup.
@@ -33,6 +33,21 @@ impl Visibilities for Client {
             }
             Ok(found)
         })
+    }
+}
+
+/// What a lookup of a PR's head comes to, `None` for a PR GitHub doesn't show
+/// the token.
+pub type Pulled<'a> = Pin<Box<dyn Future<Output = Result<Option<SeenPull>, ApiError>> + Send + 'a>>;
+
+/// What a running agent's requests are checked against.
+pub trait Lookups: Visibilities {
+    fn pull<'a>(&'a self, key: &'a PrKey) -> Pulled<'a>;
+}
+
+impl Lookups for Client {
+    fn pull<'a>(&'a self, key: &'a PrKey) -> Pulled<'a> {
+        Box::pin(self.pull_head(key))
     }
 }
 

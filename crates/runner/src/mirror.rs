@@ -231,6 +231,17 @@ impl Mirrors {
         Ok(Some(String::from_utf8_lossy(&diff).into_owned()))
     }
 
+    /// [`Mirrors::pr_diff`] for commits the mirror has.
+    pub(crate) async fn diff(&self, repo: &RepoName, base: &str, head: &str) -> Result<String> {
+        let mirror = self.mirror_path(repo);
+        let merge_base = git(&mirror, &["merge-base", base, head])
+            .await
+            .wrap_err_with(|| format!("finding where {head} left {base}"))?;
+        git(&mirror, &DiffArgs::new(merge_base.trim(), head).args())
+            .await
+            .wrap_err_with(|| format!("diffing {head} from {base}"))
+    }
+
     /// Fetches `key`'s head and base into the mirror, as a checkout does
     /// and taking turns with checkouts as they do, unless it has both
     /// already. Reaches the network.
