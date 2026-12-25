@@ -1388,7 +1388,7 @@ html:not(.js) .wnote[data-for="both"] {
   padding-bottom: 0;
 }
 
-.js .list > h2:not(:has(.toggle-archived)) {
+.js .list > h2:not(:has(.toggle-archived, .gclear-all)) {
   margin: 0;
 }
 
@@ -1403,6 +1403,11 @@ html:not(.js) .wnote[data-for="both"] {
 }
 
 .list > h2 .dim {
+  font-weight: normal;
+  font-size: var(--text-md);
+}
+
+.list > h2 .gclear-all {
   font-weight: normal;
   font-size: var(--text-md);
 }

@@ -85,5 +85,5 @@ other, or that together finish one goal.
   group. When it starts a new effort, start a new group, and say so in
   your reply so the user can rename or merge it.
 - Merged and closed pull requests stay in a group, showing how they ended,
-  until the user clears them from its dashboard page. Don't remove them
+  until the user clears them from the dashboard. Don't remove them
   yourself.

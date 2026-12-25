@@ -637,6 +637,49 @@ fn insert_member(tx: &Transaction<'_>, label: LabelId, key: &PrKey) -> Result<Jo
     Ok(Joined::New(moved))
 }
 
+/// Puts `key` back in `label` at `seq`, the place it had. Another member may
+/// have that place since, as a new one takes the first after the last left:
+/// it goes to the next, with those right behind it, so no two share one and
+/// the PR put back comes before what joined after it. `false`, changing
+/// nothing, if the label isn't open or the PR isn't tracked, or it's in an
+/// open label already.
+fn put_at(tx: &Transaction<'_>, label: LabelId, key: &PrKey, seq: i64) -> Result<bool> {
+    let repo = key.repo.to_string();
+    let inserted = tx.execute(
+        &format!(
+            "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq, released)
+             SELECT ?1, ?2, ?3, {NOW}, ?4, 0
+             WHERE EXISTS (SELECT 1 FROM prs WHERE repo = ?2 AND number = ?3)
+                   AND EXISTS (SELECT 1 FROM labels WHERE id = ?1 AND closed_at IS NULL)"
+        ),
+        params![label, repo, key.number, seq],
+    )?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    let behind: Vec<i64> = tx
+        .prepare_cached(
+            "SELECT DISTINCT seq FROM pr_labels
+             WHERE label_id = ?1 AND seq >= ?2 AND NOT (repo = ?3 AND number = ?4)
+             ORDER BY seq",
+        )?
+        .query_map(params![label, seq, repo, key.number], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let in_the_way = behind
+        .iter()
+        .zip(seq..)
+        .take_while(|(taken, place)| *taken == place)
+        .last();
+    if let Some((_, last)) = in_the_way {
+        tx.execute(
+            "UPDATE pr_labels SET seq = seq + 1
+             WHERE label_id = ?1 AND seq BETWEEN ?2 AND ?3 AND NOT (repo = ?4 AND number = ?5)",
+            params![label, seq, last, repo, key.number],
+        )?;
+    }
+    Ok(true)
+}
+
 /// Runs the settle check on each label the `moved` PRs left, returning
 /// those it closed.
 fn settle_left(tx: &Transaction<'_>, moved: &[MovedPr], me: &str) -> Result<Vec<LabelId>> {
@@ -688,21 +731,9 @@ fn put_back_moved(
         if membership(tx, &back.key)?.is_some() {
             continue;
         }
-        let inserted = tx.execute(
-            &format!(
-                "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq, released)
-                 SELECT ?1, ?2, ?3, {NOW}, ?4, 0
-                 WHERE EXISTS (SELECT 1 FROM labels WHERE id = ?1 AND closed_at IS NULL)"
-            ),
-            params![
-                back.from,
-                back.key.repo.to_string(),
-                back.key.number,
-                back.seq
-            ],
-        )?;
+        let inserted = put_at(tx, back.from, &back.key, back.seq)?;
         pin(tx, &back.key, me)?;
-        if inserted == 1 {
+        if inserted {
             put.push(back.key.clone());
         }
     }
@@ -1340,15 +1371,7 @@ impl Store {
                 if closed_by_removal && closed_done {
                     reopen(&tx, label, me)?;
                 }
-                let inserted = tx.execute(
-                    &format!(
-                        "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq, released)
-                         SELECT ?1, ?2, ?3, {NOW}, ?4, 0
-                         WHERE EXISTS (SELECT 1 FROM labels WHERE id = ?1 AND closed_at IS NULL)"
-                    ),
-                    params![label, key.repo.to_string(), key.number, seq],
-                )?;
-                if inserted == 1 {
+                if put_at(&tx, label, key, seq)? {
                     Restored::Back(pin(&tx, key, me)?)
                 } else {
                     Restored::Shut
@@ -1363,73 +1386,72 @@ impl Store {
     /// Takes every member of `label` that a refresh last found merged,
     /// closed or gone out of it at once: Clear merged & closed, on a label
     /// of your own PRs. Their pins have ended already. Returns each with
-    /// its place in paste order, for [`Store::restore_members`]. The label
+    /// its place in paste order, for [`Store::restore_cleared`]. The label
     /// stays open, even if that empties it.
     pub fn clear_finished(&mut self, label: LabelId) -> Result<Vec<(PrKey, i64)>> {
         let tx = self.conn.transaction()?;
-        let rows = tx
-            .prepare_cached(
-                "SELECT m.repo, m.number, m.seq FROM pr_labels m
-                 JOIN prs p ON p.repo = m.repo AND p.number = m.number
-                 WHERE m.label_id = ?1 AND p.closed_as IS NOT NULL
-                 ORDER BY m.seq",
-            )?
-            .query_map([label], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, u32>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut cleared = Vec::with_capacity(rows.len());
-        for (repo, number, seq) in rows {
-            let pr = key(&repo, number)?;
-            tx.execute(
-                "DELETE FROM pr_labels WHERE label_id = ?1 AND repo = ?2 AND number = ?3",
-                params![label, repo, number],
-            )?;
-            unpin_unheld(&tx, &pr)?;
-            cleared.push((pr, seq));
-        }
+        let cleared = take_finished(&tx, label)?;
         tx.commit().wrap_err("clearing merged and closed PRs")?;
         Ok(cleared)
     }
 
-    /// Puts `members` back in `label` at their places in paste order: the
-    /// Undo after [`Store::clear_finished`]. Each is pinned again if it
-    /// qualifies, which a merged or closed PR doesn't. One that has joined
-    /// another open label since stays there, and nothing joins a closed
-    /// label. `false` if the label is gone.
-    pub fn restore_members(
-        &mut self,
-        label: LabelId,
-        members: &[(PrKey, i64)],
-        me: &str,
-    ) -> Result<bool> {
+    /// [`Store::clear_finished`] for every open label of your PRs at once,
+    /// in one transaction: each that had some, newest first, with what it
+    /// lost, for [`Store::restore_cleared`].
+    pub fn clear_all_finished(&mut self) -> Result<Vec<Cleared>> {
         let tx = self.conn.transaction()?;
-        let found: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM labels WHERE id = ?1)",
-            [label],
-            |row| row.get(0),
-        )?;
-        if !found {
-            return Ok(false);
+        let labels: Vec<(LabelId, String)> = tx
+            .prepare_cached(
+                "SELECT id, name FROM labels WHERE closed_at IS NULL AND kind = ?1
+                 ORDER BY created_at DESC, id DESC",
+            )?
+            .query_map([LabelKind::Mine.as_str()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut cleared = Vec::new();
+        for (label, name) in labels {
+            let members = take_finished(&tx, label)?;
+            if !members.is_empty() {
+                cleared.push(Cleared {
+                    label,
+                    name,
+                    members,
+                });
+            }
         }
-        for (key, seq) in members {
-            tx.execute(
-                &format!(
-                    "INSERT OR IGNORE INTO pr_labels (label_id, repo, number, added_at, seq, released)
-                     SELECT ?1, ?2, ?3, {NOW}, ?4, 0
-                     WHERE EXISTS (SELECT 1 FROM prs WHERE repo = ?2 AND number = ?3)
-                           AND EXISTS (SELECT 1 FROM labels WHERE id = ?1 AND closed_at IS NULL)"
-                ),
-                params![label, key.repo.to_string(), key.number, seq],
+        tx.commit()
+            .wrap_err("clearing merged and closed PRs from your groups")?;
+        Ok(cleared)
+    }
+
+    /// Puts what a clear took out back in each label, at its place in paste
+    /// order, all in one transaction: the Undo after [`Store::clear_finished`]
+    /// and [`Store::clear_all_finished`]. Each PR is pinned again if it
+    /// qualifies, which a merged or closed one doesn't. One that has joined
+    /// another open label since stays there, and nothing joins a closed
+    /// label. How many went back to each of `cleared`, in order, or `None`
+    /// for a label that's gone.
+    pub fn restore_cleared(&mut self, cleared: &[Cleared], me: &str) -> Result<Vec<Option<usize>>> {
+        let tx = self.conn.transaction()?;
+        let mut restored = Vec::with_capacity(cleared.len());
+        for Cleared { label, members, .. } in cleared {
+            let found: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM labels WHERE id = ?1)",
+                [label],
+                |row| row.get(0),
             )?;
-            pin(&tx, key, me)?;
+            let mut back = 0;
+            for (key, seq) in members {
+                if put_at(&tx, *label, key, *seq)? {
+                    back += 1;
+                }
+                pin(&tx, key, me)?;
+            }
+            restored.push(found.then_some(back));
         }
-        tx.commit().wrap_err("putting PRs back in their label")?;
-        Ok(true)
+        tx.commit().wrap_err("putting PRs back in their labels")?;
+        Ok(restored)
     }
 
     /// How many queued, unstarted automatic reviews closing or deleting
@@ -1803,6 +1825,46 @@ impl Member {
             Self::Mine(pr) => &pr.title,
         }
     }
+}
+
+/// What Clear merged & closed took out of a label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cleared {
+    pub label: LabelId,
+    pub name: String,
+    /// Each PR with its place in paste order.
+    pub members: Vec<(PrKey, i64)>,
+}
+
+/// Takes the members of `label` a refresh last found merged, closed or gone
+/// out of it, and returns each with its place in paste order.
+fn take_finished(tx: &Transaction<'_>, label: LabelId) -> Result<Vec<(PrKey, i64)>> {
+    let rows = tx
+        .prepare_cached(
+            "SELECT m.repo, m.number, m.seq FROM pr_labels m
+             JOIN prs p ON p.repo = m.repo AND p.number = m.number
+             WHERE m.label_id = ?1 AND p.closed_as IS NOT NULL
+             ORDER BY m.seq",
+        )?
+        .query_map([label], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut cleared = Vec::with_capacity(rows.len());
+    for (repo, number, seq) in rows {
+        let pr = key(&repo, number)?;
+        tx.execute(
+            "DELETE FROM pr_labels WHERE label_id = ?1 AND repo = ?2 AND number = ?3",
+            params![label, repo, number],
+        )?;
+        unpin_unheld(tx, &pr)?;
+        cleared.push((pr, seq));
+    }
+    Ok(cleared)
 }
 
 /// One member of a label, with what its row and its [`Progress`] need.
@@ -3839,14 +3901,110 @@ mod tests {
         assert!(store.label(mine).unwrap().unwrap().is_open());
         assert!(mine_pinned(&store, 1));
 
-        assert!(store.restore_members(mine, &cleared, ME).unwrap());
+        let undo = [Cleared {
+            label: mine,
+            name: "mine".into(),
+            members: cleared,
+        }];
+        assert_eq!(store.restore_cleared(&undo, ME).unwrap(), [Some(2)]);
         assert_eq!(store.member_seq(mine, &key(2)).unwrap(), Some(2));
         assert_eq!(store.member_seq(mine, &key(3)).unwrap(), Some(3));
         // Merged and closed: back, but not polled.
         assert!(!mine_pinned(&store, 2));
         assert_eq!(store.clear_finished(mine).unwrap().len(), 2);
         store.delete_label(mine).unwrap();
-        assert!(!store.restore_members(mine, &cleared, ME).unwrap());
+        assert_eq!(store.restore_cleared(&undo, ME).unwrap(), [None]);
+    }
+
+    /// The place a cleared or removed last member had goes to the next one
+    /// that joins. Put back, it's ahead of that one, and no two share it.
+    #[test]
+    fn members_put_back_share_no_place_with_ones_that_joined_since() {
+        let mut store = Store::open_in_memory().unwrap();
+        let rings = open_mine(&mut store, "rings");
+        for number in 1..=6 {
+            store
+                .record_whole(&snap(number, ME), ME, "default", &[])
+                .unwrap();
+        }
+        let order = |store: &Store| -> Vec<(u32, i64)> {
+            store
+                .label_members(rings, ME, &[])
+                .unwrap()
+                .iter()
+                .map(|m| (m.member.key().number, m.seq))
+                .collect()
+        };
+        for number in 1..=3 {
+            store.add_member(rings, &key(number), ME).unwrap();
+        }
+        for number in [2, 3] {
+            store
+                .mark_closed(&key(number), ClosedAs::Merged, ME)
+                .unwrap();
+        }
+        let undo = store.clear_all_finished().unwrap();
+        store.add_member(rings, &key(4), ME).unwrap();
+        assert_eq!(order(&store), [(1, 1), (4, 2)]);
+        assert_eq!(store.restore_cleared(&undo, ME).unwrap(), [Some(2)]);
+        assert_eq!(order(&store), [(1, 1), (2, 2), (3, 3), (4, 4)]);
+        // Again, it changes nothing.
+        assert_eq!(store.restore_cleared(&undo, ME).unwrap(), [Some(0)]);
+        assert_eq!(order(&store), [(1, 1), (2, 2), (3, 3), (4, 4)]);
+
+        // As for one removed by hand, and one a move took out.
+        store.remove_member(rings, &key(4), ME).unwrap();
+        store.add_member(rings, &key(5), ME).unwrap();
+        store.restore_member(rings, &key(4), 4, false, ME).unwrap();
+        assert_eq!(order(&store), [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]);
+        let MineAdd::Added(added) = store.add_mine(&key(5), &name("chaos"), ME, 1).unwrap() else {
+            panic!("not added");
+        };
+        store.add_member(rings, &key(6), ME).unwrap();
+        store
+            .undo_add(added.label, &added.joined, added.was, &added.undo, ME)
+            .unwrap();
+        assert_eq!(
+            order(&store),
+            [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)]
+        );
+    }
+
+    /// Every group goes back, or none does.
+    #[test]
+    fn an_undo_of_a_clear_that_fails_puts_nothing_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut labels = Vec::new();
+        for (number, group) in [(1, "rings"), (2, "emeralds")] {
+            let label = open_mine(&mut store, group);
+            store
+                .record_whole(&snap(number, ME), ME, "default", &[])
+                .unwrap();
+            store.add_member(label, &key(number), ME).unwrap();
+            store
+                .mark_closed(&key(number), ClosedAs::Merged, ME)
+                .unwrap();
+            labels.push(label);
+        }
+        let undo = store.clear_all_finished().unwrap();
+        assert_eq!(undo.len(), 2);
+        let last = undo[1].label;
+        store
+            .conn
+            .execute_batch(&format!(
+                "CREATE TRIGGER full BEFORE INSERT ON pr_labels WHEN NEW.label_id = {last}
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+            ))
+            .unwrap();
+        assert!(store.restore_cleared(&undo, ME).is_err());
+        for label in &labels {
+            assert_eq!(store.label(*label).unwrap().unwrap().members, 0);
+        }
+        store.conn.execute_batch("DROP TRIGGER full").unwrap();
+        assert_eq!(
+            store.restore_cleared(&undo, ME).unwrap(),
+            [Some(1), Some(1)]
+        );
     }
 
     #[test]

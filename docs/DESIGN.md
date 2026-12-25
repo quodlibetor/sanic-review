@@ -2686,7 +2686,8 @@ fonttools (run through `uv`, which only this task needs) to
     whether it created the group or closed it by settling it, and the PRs
     it moved, each with the group and place it left and whether the move
     closed that group; or a removal's place in the group and whether it
-    closed it. Undo (`/groups/undo/<n>`) reverts exactly that, once: an
+    closed it; or what a clear took out of which groups, each PR's place
+    with it. Undo (`/groups/undo/<n>`) reverts exactly that, once: an
     add's memberships come out, a group it created is deleted unless
     something else has joined it since, one it closed opens again under
     the pin cap, and the moved PRs go back to their places, opening a
@@ -4420,9 +4421,14 @@ fonttools (run through `uv`, which only this task needs) to
     shown only while there are some: one post takes all of them out
     at once (`Store::clear_finished`), leaving the group open, and lands
     here with an Undo, which puts back what that clear took out, each at
-    its place (`Store::restore_members`); the dashboard remembers each
+    its place, all or none, and never two at one place (`Store::restore_cleared`); the dashboard remembers each
     group's last clear until its Undo or a restart, as it does Remove from
-    group's. The counts are waiting for review, needs re-review,
+    group's. The heading of Your PRs has Clear merged & closed from all
+    groups while any has some: one post (`/groups/clear-finished`,
+    `Store::clear_all_finished`) clears every open group of your PRs and
+    lands on the index, whose note names the groups and has one Undo for
+    all of it. A PR that joined another group since stays there, and the
+    note says so. The counts are waiting for review, needs re-review,
     commented, changes requested, approved, draft, and merged or closed
     (`sanic_store::mine_state`: GitHub's review decision, with a draft and
     a settled PR their own states; a push since the latest feedback makes

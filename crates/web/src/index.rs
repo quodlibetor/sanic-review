@@ -1106,6 +1106,7 @@ fn my_list(
         section.list #mine {
             h2 {
                 span.ttl { "Your PRs " span.dim { (count(shown.len(), listed.len())) } }
+                (clear_finished(app, groups, &back))
                 (archived_toggle(query, archived))
             }
             (hidden_banner(query, listed.len() - shown.len(), note.as_deref()))
@@ -1130,6 +1131,27 @@ fn my_list(
                         &html! { span.group-h.act[act] { (heading) " · " (count(prs.len(), all)) } },
                         &html! { @for pr in &prs { (my_row(app, pr, overview, rows, &back)) } },
                     ))
+                }
+            }
+        }
+    }
+}
+
+/// Clear merged & closed for every group of your PRs at once, while any has
+/// some.
+fn clear_finished(app: &App, groups: &GroupRows, back: &str) -> Markup {
+    let finished: usize = groups
+        .of(LabelKind::Mine)
+        .map(|(group, _)| group.finished())
+        .sum();
+    html! {
+        @if finished > 0 {
+            form.gclear-all method="post" action="/groups/clear-finished" data-in-place {
+                (csrf_field(app))
+                input type="hidden" name="back" value=(back);
+                button.linkbtn type="submit"
+                    title="Takes every merged or closed PR out of your groups" {
+                    "Clear merged & closed from all groups " (finished)
                 }
             }
         }

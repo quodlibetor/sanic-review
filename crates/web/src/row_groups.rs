@@ -23,7 +23,7 @@ use sanic_core::{
     pr::PrKey,
 };
 use sanic_store::{
-    AddUndo, AddUndone, LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, MineAdd, MineAdded,
+    AddUndo, AddUndone, Cleared, LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, MineAdd, MineAdded,
     StackLeft, StackToAdd, UndoneAdd,
 };
 use serde::Deserialize;
@@ -31,6 +31,7 @@ use tracing::info;
 
 use crate::{
     App, Error, Intake, Intaken, MAX_INTAKE_PRS, Outcome, PrPath, Shared,
+    cells::plural,
     filter::IndexQuery,
     labels, other_kind_words,
     page::{csrf_field, row_key},
@@ -59,6 +60,7 @@ pub(crate) fn routes() -> Router<Shared> {
             post(remove),
         )
         .route("/groups/undo/{note}", post(undo))
+        .route("/groups/clear-finished", post(clear_finished))
 }
 
 /// What a row's group add or remove did, as the index says it.
@@ -88,6 +90,8 @@ enum Undo {
         /// Whether the removal closed the label.
         closed: bool,
     },
+    /// What a clear took out of groups of your PRs.
+    Cleared(Vec<Cleared>),
 }
 
 /// The open group each row is in, and every open group's name, by kind.
@@ -574,18 +578,118 @@ pub async fn remove(
     Ok(landing(&app, form.back.as_deref(), note))
 }
 
-/// `POST /groups/undo/<note>`: reverts what that note's add or remove did,
+/// `POST /groups/clear-finished`: Clear merged & closed in every open group
+/// of your PRs at once.
+pub async fn clear_finished(
+    State(app): State<Shared>,
+    Form(form): Form<BackForm>,
+) -> Result<Redirect, Error> {
+    let cleared = app.store().clear_all_finished().map_err(Error::internal)?;
+    for group in &cleared {
+        for (key, _) in &group.members {
+            info!(url = %key.url(), group = group.label, "cleared from a group as merged or closed");
+        }
+    }
+    Ok(landing(&app, form.back.as_deref(), cleared_note(cleared)))
+}
+
+/// What a clear took out of which groups, and its Undo.
+fn cleared_note(cleared: Vec<Cleared>) -> RowNote {
+    if cleared.is_empty() {
+        return RowNote {
+            lines: vec!["No merged or closed PRs to clear.".into()],
+            undo: None,
+        };
+    }
+    let prs = cleared.iter().map(|group| group.members.len()).sum();
+    let names: Vec<&str> = cleared.iter().map(|group| group.name.as_str()).collect();
+    RowNote {
+        lines: vec![format!(
+            "Cleared {} from {}.",
+            finished_prs(prs),
+            names.join(", ")
+        )],
+        undo: Some(Undo::Cleared(cleared)),
+    }
+}
+
+/// "2 merged or closed PRs".
+fn finished_prs(n: usize) -> String {
+    plural(
+        u32::try_from(n).unwrap_or(u32::MAX),
+        "merged or closed PR",
+        "merged or closed PRs",
+    )
+}
+
+/// Puts back what a clear took out of each group, and says how much of it:
+/// a PR in another group since stays there, as does all of a group that's
+/// gone or closed.
+fn unclear(app: &App, cleared: &[Cleared]) -> Result<String, Error> {
+    let restored = app
+        .store()
+        .restore_cleared(cleared, &app.me)
+        .map_err(Error::internal)?;
+    let mut prs = 0;
+    let mut names = Vec::new();
+    for (group, back) in cleared.iter().zip(restored) {
+        let back = back.unwrap_or(0);
+        info!(
+            group = group.label,
+            prs = back,
+            "put back in a group by an Undo"
+        );
+        if back > 0 {
+            prs += back;
+            names.push(group.name.clone());
+        }
+    }
+    let all: usize = cleared.iter().map(|group| group.members.len()).sum();
+    let mut line = if prs > 0 {
+        format!("Put {} back in {}.", finished_prs(prs), names.join(", "))
+    } else {
+        String::new()
+    };
+    if prs < all {
+        let _ = write!(
+            line,
+            " Didn't put {} back: in another group since, or the group isn't open.",
+            finished_prs(all - prs)
+        );
+    }
+    Ok(line.trim().to_owned())
+}
+
+/// `POST /groups/undo/<note>`: reverts what that note's add, remove or clear did,
 /// once. A note with no Undo left, or one nothing just did, is refused.
 pub async fn undo(
     State(app): State<Shared>,
     Path(id): Path<u64>,
     Form(form): Form<BackForm>,
 ) -> Result<Redirect, Error> {
-    let undo = app
-        .row_notes()
+    // Held across the write, so two posts can't both undo, and spent only by
+    // an Undo that happens, so one that fails can be tried again.
+    let mut notes = app.row_notes();
+    let undo = notes
         .get_mut(&id)
-        .and_then(|note| note.undo.take())
+        .map(|note| &mut note.undo)
+        .filter(|undo| undo.is_some())
         .ok_or_else(|| Error::Refused("there's nothing to undo".into()))?;
+    let line = match undo {
+        Some(what) => revert(&app, what)?,
+        None => String::new(),
+    };
+    *undo = None;
+    drop(notes);
+    let note = RowNote {
+        lines: vec![line],
+        undo: None,
+    };
+    Ok(landing(&app, form.back.as_deref(), note))
+}
+
+/// Reverts what `undo` says, and says what that did.
+fn revert(app: &App, undo: &Undo) -> Result<String, Error> {
     let line = match undo {
         Undo::Added {
             label,
@@ -593,13 +697,13 @@ pub async fn undo(
             was,
             undo,
         } => {
-            let name = label_name(&app, label)?.unwrap_or_else(|| "the group".into());
+            let name = label_name(app, *label)?.unwrap_or_else(|| "the group".into());
             let AddUndone {
                 label: undone,
                 back,
             } = app
                 .store()
-                .undo_add(label, &keys, was, &undo, &app.me)
+                .undo_add(*label, keys, *was, undo, &app.me)
                 .map_err(Error::internal)?;
             let mut line = match undone {
                 // The PRs it moved went back all the same.
@@ -607,10 +711,10 @@ pub async fn undo(
                 None => return Err(Error::NotFound(format!("group {label} is gone"))),
                 Some(_) if keys.is_empty() => String::new(),
                 Some(_) => {
-                    for key in &keys {
+                    for key in keys {
                         info!(url = %key.url(), group = label, "taken out of a group by an Undo");
                     }
-                    format!("Took {} back out of {name}.", listed(&keys))
+                    format!("Took {} back out of {name}.", listed(keys))
                 }
             };
             if !back.is_empty() {
@@ -648,14 +752,11 @@ pub async fn undo(
             seq,
             closed,
         } => {
-            labels::put_back(&app, label, &key, seq, closed)?;
-            let name = label_name(&app, label)?.unwrap_or_else(|| "the group".into());
+            labels::put_back(app, *label, key, *seq, *closed)?;
+            let name = label_name(app, *label)?.unwrap_or_else(|| "the group".into());
             format!("Put {key} back in {name}.")
         }
+        Undo::Cleared(cleared) => unclear(app, cleared)?,
     };
-    let note = RowNote {
-        lines: vec![line],
-        undo: None,
-    };
-    Ok(landing(&app, form.back.as_deref(), note))
+    Ok(line)
 }

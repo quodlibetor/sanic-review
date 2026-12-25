@@ -431,3 +431,97 @@ async fn merged_and_closed_prs_stay_under_their_group_until_taken_out() {
     let page = f.get("/").await.body;
     assert!(!has(&page, 6), "{page}");
 }
+
+/// One post clears every group of yours, and its one Undo puts each PR back
+/// at its place in its own group.
+#[tokio::test]
+async fn clearing_every_group_at_once_has_one_undo() {
+    let f = fixture(false).await;
+    let empty = f.get("/").await.body;
+    assert!(!empty.contains("/groups/clear-finished"), "{empty}");
+    let spin = f.mine_group();
+    let name = sanic_core::label::LabelName::parse("ring race").unwrap();
+    let rings = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
+        .unwrap()
+        .0;
+    for (n, how) in [(7, None), (8, Some(ClosedAs::Merged))] {
+        f.store()
+            .record_whole_labelled(&yours(n, "Lap"), how, "me", "default", &[], Some(rings))
+            .unwrap();
+    }
+    // A review group keeps its merged PRs.
+    let review = f.new_label("emerald hill", None);
+    f.store()
+        .record_whole_labelled(
+            &quiet_snapshot(91, "Loop de loop"),
+            Some(ClosedAs::Merged),
+            "me",
+            "default",
+            &[],
+            Some(review),
+        )
+        .unwrap();
+    let place = |label, key: &PrKey| f.store().member_seq(label, key).unwrap();
+    let before = [(spin, 5), (spin, 6), (rings, 8)].map(|(g, n)| place(g, &zone(n)));
+    assert!(before.iter().all(Option::is_some));
+
+    let page = f.get("/").await.body;
+    assert!(
+        page.contains("Clear merged &amp; closed from all groups 3"),
+        "{page}"
+    );
+    let cleared = f.post("/groups/clear-finished", &[("back", "/")]).await;
+    assert_eq!(cleared.status, StatusCode::SEE_OTHER, "{}", cleared.body);
+    for (g, n) in [(spin, 5), (spin, 6), (rings, 8)] {
+        assert_eq!(place(g, &zone(n)), None);
+    }
+    assert!(place(rings, &zone(7)).is_some());
+    assert_eq!(f.store().label(review).unwrap().unwrap().members, 1);
+
+    let page = f.get(location(&cleared)).await.body;
+    assert!(
+        page.contains("Cleared 3 merged or closed PRs from ring race, spin dash."),
+        "{page}"
+    );
+    let at = position(&page, "/groups/undo/");
+    let undo = page[at..].split('"').next().unwrap().to_owned();
+    // One that fails puts nothing back, and can be tried again.
+    let db = rusqlite::Connection::open(f.data.path().join("state.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER full BEFORE INSERT ON pr_labels WHEN NEW.label_id = {spin}
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    ))
+    .unwrap();
+    let failed = f.post(&undo, &[("back", "/")]).await;
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    for (g, n) in [(spin, 5), (spin, 6), (rings, 8)] {
+        assert_eq!(place(g, &zone(n)), None);
+    }
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    // One joined another group meanwhile, so it stays there.
+    f.store()
+        .add_mine(
+            &zone(8),
+            &sanic_core::label::LabelName::parse("laps").unwrap(),
+            "me",
+            9,
+        )
+        .unwrap();
+    let back = f.post(&undo, &[("back", "/")]).await;
+    let page = f.get(location(&back)).await.body;
+    assert!(
+        page.contains(
+            "Put 2 merged or closed PRs back in spin dash. Didn't put 1 merged or closed PR back"
+        ),
+        "{page}"
+    );
+    assert_eq!(place(spin, &zone(5)), before[0]);
+    assert_eq!(place(spin, &zone(6)), before[1]);
+    assert_eq!(place(rings, &zone(8)), None);
+    assert_eq!(
+        f.post(&undo, &[("back", "/")]).await.status,
+        StatusCode::CONFLICT
+    );
+}

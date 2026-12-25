@@ -22,8 +22,9 @@ use sanic_core::{
     start::ReviewNow,
 };
 use sanic_store::{
-    ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
-    MemberRow, MineState, Progress, Removal, Renamed, Restored, mine_marks, mine_state, progress,
+    Cleared, ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED,
+    Member, MemberRow, MineState, Progress, Removal, Renamed, Restored, mine_marks, mine_state,
+    progress,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -1550,21 +1551,25 @@ pub async fn unclear_finished(
     Path(id): Path<LabelId>,
 ) -> Result<Redirect, Error> {
     Group::load(&app, id)?;
-    let cleared = app
-        .cleared()
-        .remove(&id)
+    // Held across the write, and spent only once it's done.
+    let mut kept = app.cleared();
+    let members = kept
+        .get(&id)
         .ok_or_else(|| Error::Refused("there's nothing to undo".into()))?;
+    let cleared = Cleared {
+        label: id,
+        name: String::new(),
+        members: members.clone(),
+    };
     let back = app
         .store()
-        .restore_members(id, &cleared, &app.me)
+        .restore_cleared(&[cleared], &app.me)
         .map_err(Error::internal)?;
-    if !back {
-        return Err(Error::NotFound(format!("there's no group {id}")));
-    }
-    for (key, _) in &cleared {
-        info!(url = %key.url(), group = id, "put back in a group by an Undo");
-    }
-    let n = u32::try_from(cleared.len()).unwrap_or(u32::MAX);
+    kept.remove(&id);
+    drop(kept);
+    let back = back[0].ok_or_else(|| Error::NotFound(format!("there's no group {id}")))?;
+    info!(group = id, prs = back, "put back in a group by an Undo");
+    let n = u32::try_from(back).unwrap_or(u32::MAX);
     Ok(redirect(id, &[("restored_all", n.to_string())]))
 }
 
