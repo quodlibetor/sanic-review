@@ -4383,7 +4383,12 @@ fonttools (run through `uv`, which only this task needs) to
     notes and run output: a line says `:memo:`, never what the drafts say.
     The plain text has no Slack markup, which would make Slack paste it in
     place of the HTML and lose the links; the HTML has the name in `<b>`,
-    repos in `<i>`, one `<ul>` per stack and the titles as links. The
+    repos in `<i>` and the titles as links. A stack of several PRs is a
+    `<blockquote>`, a `<br>` between two in a row, since Slack merges two
+    quotes with nothing between them. Slack drops the bullets of a list
+    inside a quote, so a copy with any such stack starts every line, lone
+    PRs' included, with a typed "• "; one with none has a `<ul>` per PR.
+    Paste a batch reads either flavour of it back. The
     button is hidden without the script. Both flavours sit hidden beside
     the actions, here and on the index row, as escaped text that the script
     reads, never as markup; nothing shows them, and the refresh's swap of

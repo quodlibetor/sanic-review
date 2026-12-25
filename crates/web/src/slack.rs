@@ -3,7 +3,7 @@
 //! A review group's PRs read by your review of them, and a group of your
 //! own PRs' by their reviewers' decision.
 
-use maud::html;
+use maud::{Markup, html};
 use sanic_core::{config::SlackEmoji, label::clean_text, pr::PrKey, repo::RepoName};
 use sanic_store::{LabelKind, MineState};
 
@@ -168,6 +168,11 @@ pub(crate) fn render(
         p { b { (name) } @if let Some(counts) = &heading { ": " (counts) } }
     }
     .into_string();
+    let bullets = if blocks.iter().any(|b| b.stacks.iter().any(|s| s.len() > 1)) {
+        Bullets::Typed
+    } else {
+        Bullets::Listed
+    };
     for (n, block) in blocks.iter().enumerate() {
         if n > 0 {
             plain.push('\n');
@@ -175,43 +180,101 @@ pub(crate) fn render(
         plain.push_str(&block.repo.to_string());
         plain.push('\n');
         markup.push_str(&html! { p { i { (block.repo) } } }.into_string());
-        for (i, stack) in block.stacks.iter().enumerate() {
+        let stacks: Vec<Vec<Item>> = block
+            .stacks
+            .iter()
+            .map(|stack| stack.iter().map(|line| Item::of(line, emoji)).collect())
+            .collect();
+        for (i, stack) in stacks.iter().enumerate() {
             if i > 0 {
                 plain.push('\n');
             }
-            let mut items = Vec::new();
-            for line in stack {
-                let title = safe(&line.title);
-                let marks = line.emoji(emoji);
-                let url = line.key.url();
-                // A line is `<emoji>... <title> <url>`; with no title the URL
-                // is also the link's text.
-                plain.push_str(&marks);
-                plain.push(' ');
-                if !title.is_empty() {
-                    plain.push_str(&title);
-                    plain.push(' ');
-                }
-                plain.push_str(&url);
-                plain.push('\n');
-                let text = if title.is_empty() { url.clone() } else { title };
-                items.push((marks, url, text));
+            for item in stack {
+                item.write_plain(&mut plain);
             }
-            markup.push_str(
-                &html! {
-                    ul {
-                        @for (marks, url, text) in &items {
-                            li { (marks) " " a href=(url) { (text) } }
-                        }
-                    }
-                }
-                .into_string(),
-            );
         }
+        markup.push_str(&bullets.stacks(&stacks).into_string());
     }
     SlackCopy {
         plain,
         html: markup,
+    }
+}
+
+/// A line's text, made safe.
+struct Item {
+    marks: String,
+    title: String,
+    url: String,
+}
+
+impl Item {
+    fn of(line: &Line, emoji: &SlackEmoji) -> Self {
+        Self {
+            marks: line.emoji(emoji),
+            title: safe(&line.title),
+            url: line.key.url(),
+        }
+    }
+
+    /// `<emoji>... <title> <url>`.
+    fn write_plain(&self, plain: &mut String) {
+        plain.push_str(&self.marks);
+        plain.push(' ');
+        if !self.title.is_empty() {
+            plain.push_str(&self.title);
+            plain.push(' ');
+        }
+        plain.push_str(&self.url);
+        plain.push('\n');
+    }
+
+    /// Its emoji and linked title; with no title the URL is the link's text.
+    fn linked(&self) -> Markup {
+        let text = if self.title.is_empty() {
+            &self.url
+        } else {
+            &self.title
+        };
+        html! { (self.marks) " " a href=(self.url) { (text) } }
+    }
+}
+
+/// How the HTML bullets its lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bullets {
+    /// A list per PR, for a copy with no stack of several.
+    Listed,
+    /// Each stack of several a quote, and every line starting with a typed
+    /// "• ". Slack pastes a list inside a quote as lines without bullets,
+    /// and real bullets on the lone PRs look out of place beside typed
+    /// ones, so a copy with any such stack uses this throughout.
+    Typed,
+}
+
+impl Bullets {
+    fn stacks(self, stacks: &[Vec<Item>]) -> Markup {
+        // Slack merges two quotes with nothing between them into one.
+        let apart = |i: usize| i > 0 && stacks[i - 1].len() > 1;
+        html! {
+            @for (i, stack) in stacks.iter().enumerate() {
+                @match self {
+                    Self::Listed => ul {
+                        @for item in stack { li { (item.linked()) } }
+                    }
+                    Self::Typed if stack.len() > 1 => {
+                        @if apart(i) { br; }
+                        blockquote {
+                            @for (n, item) in stack.iter().enumerate() {
+                                @if n > 0 { br; }
+                                "• " (item.linked())
+                            }
+                        }
+                    }
+                    Self::Typed => @for item in stack { p { "• " (item.linked()) } }
+                }
+            }
+        }
     }
 }
 
@@ -482,32 +545,20 @@ sanic-hq/ring-api
         let html = concat!(
             "<p><b>SANIC-3368</b>: 3 posted, 1 drafted, 3 in review, 2 left</p>",
             "<p><i>sanic-hq/ring-utils</i></p>",
-            "<ul>",
-            r#"<li>:eyes: <a href="https://github.com/sanic-hq/ring-utils/pull/2512">feat(SANIC-3368): wait for the ring count and emerald copies on 6 new zones</a></li>"#,
-            r#"<li>:eyes: <a href="https://github.com/sanic-hq/ring-utils/pull/2511">feat(SANIC-3368): run the ring count and emerald copies for 6 new zones</a></li>"#,
-            r#"<li>:memo: <a href="https://github.com/sanic-hq/ring-utils/pull/2510">feat(SANIC-3368): wait for the emerald copy on 5 bonus-stage-only zone</a></li>"#,
-            r#"<li>:white_check_mark: <a href="https://github.com/sanic-hq/ring-utils/pull/2509">feat(SANIC-3368): run the emerald copy for 5 bonus-stage-only zones</a></li>"#,
-            "</ul>",
+            "<blockquote>",
+            r#"• :eyes: <a href="https://github.com/sanic-hq/ring-utils/pull/2512">feat(SANIC-3368): wait for the ring count and emerald copies on 6 new zones</a><br>"#,
+            r#"• :eyes: <a href="https://github.com/sanic-hq/ring-utils/pull/2511">feat(SANIC-3368): run the ring count and emerald copies for 6 new zones</a><br>"#,
+            r#"• :memo: <a href="https://github.com/sanic-hq/ring-utils/pull/2510">feat(SANIC-3368): wait for the emerald copy on 5 bonus-stage-only zone</a><br>"#,
+            r#"• :white_check_mark: <a href="https://github.com/sanic-hq/ring-utils/pull/2509">feat(SANIC-3368): run the emerald copy for 5 bonus-stage-only zones</a>"#,
+            "</blockquote>",
             "<p><i>sanic-hq/ring-platform</i></p>",
-            "<ul>",
-            r#"<li>:eyes: <a href="https://github.com/sanic-hq/ring-platform/pull/40777">feat(SANIC-3368): page spin-dash latch alerts for 5 new zones</a></li>"#,
-            "</ul>",
-            "<ul>",
-            r#"<li>:merged: <a href="https://github.com/sanic-hq/ring-platform/pull/40711">feat(SANIC-3617): Page spin-dash latch alerts for CHILI DOG on zone1</a></li>"#,
-            "</ul>",
+            r#"<p>• :eyes: <a href="https://github.com/sanic-hq/ring-platform/pull/40777">feat(SANIC-3368): page spin-dash latch alerts for 5 new zones</a></p>"#,
+            r#"<p>• :merged: <a href="https://github.com/sanic-hq/ring-platform/pull/40711">feat(SANIC-3617): Page spin-dash latch alerts for CHILI DOG on zone1</a></p>"#,
             "<p><i>sanic-hq/ring-api</i></p>",
-            "<ul>",
-            r#"<li>:speech_balloon: <a href="https://github.com/sanic-hq/ring-api/pull/310">feat(SANIC-3368): expose the zone list</a></li>"#,
-            "</ul>",
-            "<ul>",
-            r#"<li>:speech_balloon: <a href="https://github.com/sanic-hq/ring-api/pull/311">feat(SANIC-3368): paginate it</a></li>"#,
-            "</ul>",
-            "<ul>",
-            r#"<li>:hourglass: <a href="https://github.com/sanic-hq/ring-api/pull/312">feat(SANIC-3368): document it</a></li>"#,
-            "</ul>",
-            "<ul>",
-            r#"<li>:hourglass: <a href="https://github.com/sanic-hq/ring-api/pull/313">feat(SANIC-3368): drop the old route</a></li>"#,
-            "</ul>",
+            r#"<p>• :speech_balloon: <a href="https://github.com/sanic-hq/ring-api/pull/310">feat(SANIC-3368): expose the zone list</a></p>"#,
+            r#"<p>• :speech_balloon: <a href="https://github.com/sanic-hq/ring-api/pull/311">feat(SANIC-3368): paginate it</a></p>"#,
+            r#"<p>• :hourglass: <a href="https://github.com/sanic-hq/ring-api/pull/312">feat(SANIC-3368): document it</a></p>"#,
+            r#"<p>• :hourglass: <a href="https://github.com/sanic-hq/ring-api/pull/313">feat(SANIC-3368): drop the old route</a></p>"#,
         );
         assert_eq!(copy.html, html);
         for mine in ["my own", "/mine", "2540", "api/pull/314", "mine/pull"] {
@@ -551,7 +602,97 @@ sanic-hq/ring-api
              :hourglass: five https://github.com/o/b/pull/5\n"
         );
         assert!(!copy.html.contains("o/empty"));
-        assert_eq!(copy.html.matches("<ul>").count(), 3);
+        // One quote, and typed bullets on every line.
+        assert_eq!(copy.html.matches("<blockquote>").count(), 1);
+        assert_eq!(copy.html.matches("• ").count(), 4, "{}", copy.html);
+        assert!(!copy.html.contains("<ul>"), "{}", copy.html);
+        assert!(!copy.plain.contains('•'), "{}", copy.plain);
+    }
+
+    #[test]
+    fn slack_copy_keeps_adjacent_quotes_apart() {
+        use CopyState::Left;
+        let pair = |a, b| vec![line("o/a", a, "x", Left), line("o/a", b, "y", Left)];
+        let blocks = [Block {
+            repo: repo("o/a"),
+            stacks: vec![
+                pair(1, 2),
+                pair(3, 4),
+                vec![line("o/a", 5, "z", Left)],
+                pair(6, 7),
+            ],
+        }];
+        let html = render("g", LabelKind::Review, &blocks, &SlackEmoji::default()).html;
+        assert_eq!(
+            html.matches("</blockquote><br><blockquote>").count(),
+            1,
+            "{html}"
+        );
+        assert!(html.contains("</blockquote><p>• "), "{html}");
+        assert!(html.contains("</p><blockquote>• "), "{html}");
+    }
+
+    /// What Copy for Slack writes reads back in Paste a batch as the PRs it
+    /// lists, in order and with their titles, from either flavour alone and
+    /// from both, whichever bullets and emoji it has.
+    #[test]
+    fn slack_copy_pastes_back() {
+        use CopyState::{Draft, Left, Merged};
+        let stacked = [
+            Block {
+                repo: repo("sanic/zone"),
+                stacks: vec![
+                    vec![
+                        Line {
+                            marks: vec![Draft, Left],
+                            ..line("sanic/zone", 3, "Spin dash, part 3", Left)
+                        },
+                        line("sanic/zone", 1, "Spin dash, part 1", Merged),
+                    ],
+                    vec![
+                        line("sanic/zone", 8, "Loops", Left),
+                        line("sanic/zone", 7, "Springs", Left),
+                    ],
+                    vec![line("sanic/zone", 9, "Collect rings", Left)],
+                ],
+            },
+            Block {
+                repo: repo("sanic/emerald-hill"),
+                stacks: vec![vec![line("sanic/emerald-hill", 4, "Chili dogs", Left)]],
+            },
+        ];
+        let loose = [stacked[1].clone()];
+        let unicode = SlackEmoji {
+            left: "\u{23f3}".into(),
+            draft: "\u{1f6a7}".into(),
+            ..SlackEmoji::default()
+        };
+        for blocks in [&stacked[..], &loose[..]] {
+            for emoji in [&SlackEmoji::default(), &unicode] {
+                let copy = render("spin dash", LabelKind::Review, blocks, emoji);
+                let want: Vec<(PrKey, String)> = blocks
+                    .iter()
+                    .flat_map(|b| b.stacks.iter().flatten())
+                    .map(|l| (l.key.clone(), l.title.clone()))
+                    .collect();
+                for (text, html) in [
+                    (&*copy.plain, None),
+                    ("", Some(&*copy.html)),
+                    (&*copy.plain, Some(&*copy.html)),
+                ] {
+                    let paste = crate::intake::read_paste(text, html).unwrap();
+                    let got: Vec<(PrKey, String)> = paste
+                        .prs
+                        .iter()
+                        .map(|key| (key.clone(), paste.title(key).unwrap_or_default().to_owned()))
+                        .collect();
+                    assert_eq!(got, want, "{text}{html:?}");
+                    assert_eq!(paste.unread, 0);
+                    let heading = paste.heading.unwrap();
+                    assert!(heading.starts_with("spin dash"), "{heading}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -781,7 +922,7 @@ sanic-hq/ring-api
         assert!(copy.plain.contains(":+1: feat(SANIC-3368): page spin-dash"));
         assert!(!copy.plain.contains(":merged:"));
         assert!(!copy.plain.contains(":eyes:"));
-        assert!(copy.html.contains("<li>:tada: <a"));
+        assert!(copy.html.contains("<p>• :tada: <a"));
     }
 
     #[test]

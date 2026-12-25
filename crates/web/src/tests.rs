@@ -15257,7 +15257,7 @@ async fn slack_group_page_panel_has_the_copy_and_nothing_private() {
         panel.contains(r#"<pre class="slack-html" hidden>"#),
         "{panel}"
     );
-    assert!(panel.contains("&lt;ul&gt;&lt;li&gt;"), "{panel}");
+    assert!(panel.contains("&lt;blockquote&gt;• :hourglass:"), "{panel}");
     assert!(!panel.contains("<li>"), "{panel}");
     assert!(!panel.contains("<ul>"), "{panel}");
 
