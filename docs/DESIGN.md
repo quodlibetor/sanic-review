@@ -458,12 +458,12 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # left = ":hourglass:"
 # merged = ":merged:"                  # a custom emoji a workspace may not have
 # closed = ":no_entry_sign:"
-# A group of your own PRs uses approved, merged and closed above, and:
+# draft = ":construction:"             # beside the review status, in any group
+# A group of your own PRs uses approved, merged, closed and draft above, and:
 # waiting = ":hourglass_flowing_sand:"  # open, no approval, change request or feedback standing
 # commented_on = ":speech_balloon:"     # feedback you haven't pushed since
 # needs_rereview = ":large_blue_circle:"  # pushed since the latest feedback
 # changes_requested = ":warning:"
-# draft = ":construction:"
 
 # When several `repos` entries match a PR, the most specific wins:
 # path-scoped, then repo, then org. Between equally specific ones, the
@@ -4370,12 +4370,14 @@ fonttools (run through `uv`, which only this task needs) to
     counts, "SANIC-3368: 3 posted, 1 drafted, 3 in review, 2 left" (zero
     counts left out; merged and closed aren't counted). Then each repo as
     `owner/name`, with its stacks top first and then its loose PRs; a line
-    is `<emoji> <title> <url>`. Within a repo each stack's lines are
+    is `<emoji> <title> <url>`, with several emoji separated by spaces. Within a repo each stack's lines are
     adjacent and stacks (a loose PR is a stack of one) are separated by one
     blank line; repos are separated by a blank line too. The emoji is
     `dashboard.slack_emoji`'s for the PR's state: posted with your stance
     approved, posted otherwise, drafted, running, queued or held,
-    left, merged, closed. Your own PRs are left out, as are the drafts,
+    left, merged, closed. An open draft has `draft`'s emoji before that
+    one; the heading counts it once, by where your review of it is.
+    Your own PRs are left out, as are the drafts,
     notes and run output: a line says `:memo:`, never what the drafts say.
     The plain text has no Slack markup, which would make Slack paste it in
     place of the HTML and lose the links; the HTML has the name in `<b>`,
@@ -4416,7 +4418,12 @@ fonttools (run through `uv`, which only this task needs) to
     commented, 1 changes requested, 1 approved, 1 draft", and each line's
     emoji is `dashboard.slack_emoji`'s `waiting`, `needs_rereview`,
     `commented_on`, `changes_requested`, `approved`, `draft`, `merged` or
-    `closed`. Your own PR's commented is `commented_on`, apart from
+    `closed`. A PR more than one of them holds of has each one's emoji,
+    though the heading and the bar count it once: a draft has `draft` and
+    then its review status, and one pushed since changes were requested has
+    `changes_requested` and then `needs_rereview`, since that verdict
+    stands until the reviewer reviews again (`sanic_store::mine_marks`).
+    Your own PR's commented is `commented_on`, apart from
     `commented`, your stance on someone else's. The help's actions have `X` for `R`.
 - **Keys.** The TUI's, where they make sense in a browser: `?` help, `Tab`
   and Shift-Tab switch tab, `j`/`k` or the arrows move, `g`/`G` jump, `r`

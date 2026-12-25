@@ -322,7 +322,7 @@ pub fn tidy(text: &str) -> String {
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Drops a leading list bullet and `:shortcode:`, and Slack's `*bold*` and
+/// Drops a leading list bullet and any `:shortcode:`s after it, and Slack's `*bold*` and
 /// `_italic_` markers around a run of words.
 fn clean(line: &str) -> String {
     let mut line = line.trim();
@@ -332,7 +332,7 @@ fn clean(line: &str) -> String {
             break;
         }
     }
-    if let Some((name, rest)) = line.strip_prefix(':').and_then(|r| r.split_once(':'))
+    while let Some((name, rest)) = line.strip_prefix(':').and_then(|r| r.split_once(':'))
         && !name.is_empty()
         && name.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'+' | b'-')
@@ -1109,6 +1109,13 @@ _acme/ledger_
         // One title is every title.
         let got = suggest(&paste, &["feat(ABC-1): only"], day());
         assert_eq!(got.prefill, named("ABC-1", Source::KeyInEvery));
+    }
+
+    #[test]
+    fn a_title_loses_every_leading_shortcode() {
+        let line = "• :construction: :eyes: Spin dash https://github.com/sanic/zone/pull/1";
+        let paste = read(line, None).unwrap();
+        assert_eq!(paste.title(&paste.prs[0]), Some("Spin dash"));
     }
 
     #[test]

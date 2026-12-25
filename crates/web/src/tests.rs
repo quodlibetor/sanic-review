@@ -15237,6 +15237,13 @@ async fn slack_group_page_panel_has_the_copy_and_nothing_private() {
         panel.contains(":hourglass: Clean title https://github.com/org/repo/pull/32"),
         "{panel}"
     );
+    // A draft says so beside where its review is.
+    assert!(
+        panel.contains(
+            ":construction: :hourglass: WIP: try things https://github.com/org/repo/pull/10"
+        ),
+        "{panel}"
+    );
     // Defanged.
     assert!(
         panel.contains(":hourglass: here deploy channel now https://github.com/org/repo/pull/31"),

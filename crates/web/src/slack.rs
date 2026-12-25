@@ -7,7 +7,7 @@ use maud::html;
 use sanic_core::{config::SlackEmoji, label::clean_text, pr::PrKey, repo::RepoName};
 use sanic_store::{LabelKind, MineState};
 
-/// Where a PR in the copy stands: one emoji each.
+/// Where a PR in the copy stands, each with its own emoji.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CopyState {
     /// Posted, and your stance is approved.
@@ -32,7 +32,8 @@ pub(crate) enum CopyState {
     NeedsRereview,
     /// Your own PR, with changes requested.
     ChangesRequested,
-    /// Your own PR, a draft.
+    /// A draft, yours or, beside where your review of it is, someone
+    /// else's.
     Draft,
 }
 
@@ -77,7 +78,21 @@ pub(crate) struct Line {
     pub key: PrKey,
     /// As stored: untrusted.
     pub title: String,
+    /// What the heading counts it as.
     pub state: CopyState,
+    /// What its emoji say, in order: `state`, and whatever else holds.
+    pub marks: Vec<CopyState>,
+}
+
+impl Line {
+    /// Its emoji, separated by spaces.
+    fn emoji(&self, emoji: &SlackEmoji) -> String {
+        self.marks
+            .iter()
+            .map(|mark| mark.emoji(emoji))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 /// A repo's PRs: each stack top first, then every loose PR as a stack of one.
@@ -167,11 +182,11 @@ pub(crate) fn render(
             let mut items = Vec::new();
             for line in stack {
                 let title = safe(&line.title);
-                let shortcode = line.state.emoji(emoji);
+                let marks = line.emoji(emoji);
                 let url = line.key.url();
-                // A line is `<emoji> <title> <url>`; with no title the URL
+                // A line is `<emoji>... <title> <url>`; with no title the URL
                 // is also the link's text.
-                plain.push_str(shortcode);
+                plain.push_str(&marks);
                 plain.push(' ');
                 if !title.is_empty() {
                     plain.push_str(&title);
@@ -180,13 +195,13 @@ pub(crate) fn render(
                 plain.push_str(&url);
                 plain.push('\n');
                 let text = if title.is_empty() { url.clone() } else { title };
-                items.push((shortcode, url, text));
+                items.push((marks, url, text));
             }
             markup.push_str(
                 &html! {
                     ul {
-                        @for (shortcode, url, text) in &items {
-                            li { (shortcode) " " a href=(url) { (text) } }
+                        @for (marks, url, text) in &items {
+                            li { (marks) " " a href=(url) { (text) } }
                         }
                     }
                 }
@@ -328,6 +343,7 @@ mod tests {
             key: key(repo, number),
             title: title.into(),
             state,
+            marks: vec![state],
         }
     }
 
@@ -766,6 +782,44 @@ sanic-hq/ring-api
         assert!(!copy.plain.contains(":merged:"));
         assert!(!copy.plain.contains(":eyes:"));
         assert!(copy.html.contains("<li>:tada: <a"));
+    }
+
+    #[test]
+    fn slack_copy_shows_every_mark_and_counts_each_pr_once() {
+        let marked = |number, marks: &[CopyState], state| Line {
+            marks: marks.to_vec(),
+            ..line("sanic/zone", number, "Spin dash", state)
+        };
+        let blocks = [Block {
+            repo: repo("sanic/zone"),
+            stacks: vec![
+                vec![marked(
+                    1,
+                    &[CopyState::Draft, CopyState::Approved],
+                    CopyState::Draft,
+                )],
+                vec![marked(
+                    2,
+                    &[CopyState::ChangesRequested, CopyState::NeedsRereview],
+                    CopyState::NeedsRereview,
+                )],
+            ],
+        }];
+        let copy = render("g", LabelKind::Mine, &blocks, &SlackEmoji::default());
+        assert_eq!(
+            copy.plain,
+            "g: 1 needs re-review, 1 draft\n\
+             sanic/zone\n\
+             :construction: :white_check_mark: Spin dash https://github.com/sanic/zone/pull/1\n\
+             \n\
+             :warning: :large_blue_circle: Spin dash https://github.com/sanic/zone/pull/2\n"
+        );
+        assert!(
+            copy.html
+                .contains("<li>:warning: :large_blue_circle: <a href="),
+            "{}",
+            copy.html
+        );
     }
 
     /// A group of your PRs reads by each PR's review state, under its own

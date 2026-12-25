@@ -264,7 +264,8 @@ pub struct DashboardSettings {
 /// The Slack shortcode Copy for Slack writes for each state of a group's PR;
 /// see `dashboard.slack_emoji`. A group of your own PRs uses `waiting`,
 /// `commented_on`, `needs_rereview`, `changes_requested`, `approved`,
-/// `draft`, `merged` and `closed`.
+/// `draft`, `merged` and `closed`. A PR with several states has the emoji
+/// of each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackEmoji {
     /// Posted, and your stance is approved; or, your own PR, approved.
@@ -286,7 +287,7 @@ pub struct SlackEmoji {
     pub needs_rereview: String,
     /// Your own PR, with changes requested.
     pub changes_requested: String,
-    /// Your own PR, a draft.
+    /// A draft, beside its review status: your own PR, or one you review.
     pub draft: String,
 }
 

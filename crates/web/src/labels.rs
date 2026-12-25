@@ -22,7 +22,7 @@ use sanic_core::{
 };
 use sanic_store::{
     ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
-    MemberRow, MineState, Progress, Removal, Renamed, Restored, mine_state, progress,
+    MemberRow, MineState, Progress, Removal, Renamed, Restored, mine_marks, mine_state, progress,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -868,15 +868,37 @@ fn copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
     }
 }
 
+/// The states `member`'s emoji show, `state` among them: everything your
+/// PR says of itself in a group of yours, and in a group of reviews that
+/// an open one is a draft beside where your review of it is.
+fn copy_marks(group: &Group, member: &MemberRow, state: CopyState) -> Vec<CopyState> {
+    if group.is_mine() {
+        let marks = mine_marks(member);
+        if !marks.is_empty() {
+            return marks.into_iter().map(CopyState::from).collect();
+        }
+    }
+    let draft = matches!(&member.member, Member::Owed(pr) if pr.is_draft);
+    if draft && member.closed_as.is_none() {
+        vec![CopyState::Draft, state]
+    } else {
+        vec![state]
+    }
+}
+
 /// The group as Copy for Slack writes it, with the emoji as configured.
 pub(crate) fn slack_copy(app: &App, group: &Group) -> slack::SlackCopy {
-    let line = |member: &MemberRow| Line {
-        key: member.member.key().clone(),
-        title: match &member.member {
-            Member::Owed(pr) => pr.title.clone(),
-            Member::Mine(pr) => pr.title.clone(),
-        },
-        state: copy_state(app, group, member),
+    let line = |member: &MemberRow| {
+        let state = copy_state(app, group, member);
+        Line {
+            key: member.member.key().clone(),
+            title: match &member.member {
+                Member::Owed(pr) => pr.title.clone(),
+                Member::Mine(pr) => pr.title.clone(),
+            },
+            state,
+            marks: copy_marks(group, member, state),
+        }
     };
     let blocks: Vec<Block> = arrange(group.members.clone())
         .iter()

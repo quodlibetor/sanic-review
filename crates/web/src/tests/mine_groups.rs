@@ -94,7 +94,7 @@ async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() 
         ":hourglass_flowing_sand: Spin dash, part 1",
         ":warning: Spin dash, part 2",
         ":white_check_mark: Spin dash, part 3",
-        ":construction: Spin dash, part 4",
+        ":construction: :hourglass_flowing_sand: Spin dash, part 4",
         ":merged: Collect rings",
         ":no_entry_sign: Chili dogs",
     ] {
