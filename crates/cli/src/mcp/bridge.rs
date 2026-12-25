@@ -1,0 +1,274 @@
+//! `sanic-review mcp-bridge`: the MCP server Claude Code starts for an agent.
+//!
+//! It answers MCP's handshake by itself, whether or not `serve` is up, and
+//! connects to `serve` for each call, so a call after a restart works. It has
+//! no GitHub token and never talks to GitHub.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use color_eyre::eyre::{Result, WrapErr};
+use sanic_runner::prompt::{CHECKOUT_REPO, MCP_SERVER};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncWriteExt, BufReader},
+    net::UnixStream,
+    sync::mpsc,
+    task::{AbortHandle, JoinSet},
+};
+
+use super::{Answer, MAX_LINE, PROTOCOL, Refusal, Request, SocketPath, read_line, socket_dir};
+
+/// The most one message from Claude Code may take. Only a call's arguments
+/// are passed on, held to [`MAX_LINE`].
+const MAX_MESSAGE: usize = 1024 * 1024;
+
+/// MCP's versions this speaks, newest first. What it says is the same in all.
+const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+#[derive(Debug, clap::Args)]
+pub struct BridgeArgs {
+    /// The run whose agent this is for.
+    #[arg(long)]
+    run: i64,
+
+    /// Where `serve` keeps its data.
+    #[arg(long)]
+    data_dir: PathBuf,
+}
+
+/// Speaks MCP on stdin and stdout until stdin closes.
+pub async fn run(args: &BridgeArgs) -> Result<()> {
+    let (answers, mut answers_rx) = mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(answer) = answers_rx.recv().await {
+            let line = format!("{answer}\n");
+            if stdout.write_all(line.as_bytes()).await.is_err() || stdout.flush().await.is_err() {
+                return;
+            }
+        }
+    });
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    // Calls run side by side, since subagents share this. Dropping them drops
+    // their connections, which stops `serve`'s work on them.
+    let mut calls = JoinSet::new();
+    let mut by_id: HashMap<String, AbortHandle> = HashMap::new();
+    while let Some(line) = read_line(&mut stdin, MAX_MESSAGE)
+        .await
+        .wrap_err("reading from Claude Code")?
+    {
+        while calls.try_join_next().is_some() {}
+        by_id.retain(|_, call| !call.is_finished());
+        match message(&line) {
+            Message::Answer(answer) => {
+                let _ = answers.send(answer);
+            }
+            Message::Call {
+                id,
+                tool,
+                arguments,
+            } => {
+                let (answers, data_dir, run) = (answers.clone(), args.data_dir.clone(), args.run);
+                let key = id.to_string();
+                let call = calls.spawn(async move {
+                    let answer = ask(&data_dir, run, tool, arguments).await;
+                    let _ = answers.send(result(&id, &called(answer)));
+                });
+                by_id.insert(key, call);
+            }
+            Message::Cancel(id) => {
+                if let Some(call) = by_id.remove(&id.to_string()) {
+                    call.abort();
+                }
+            }
+            Message::Nothing => {}
+        }
+    }
+    drop((calls, answers));
+    let _ = writer.await;
+    Ok(())
+}
+
+/// What one line from Claude Code comes to.
+#[derive(Debug, PartialEq)]
+enum Message {
+    Answer(Value),
+    Call {
+        id: Value,
+        tool: String,
+        arguments: Value,
+    },
+    /// The call with this id isn't wanted any more.
+    Cancel(Value),
+    Nothing,
+}
+
+fn message(line: &[u8]) -> Message {
+    if line.trim_ascii().is_empty() {
+        return Message::Nothing;
+    }
+    let Ok(message) = serde_json::from_slice::<Value>(line) else {
+        return Message::Answer(error(&Value::Null, -32700, "not JSON"));
+    };
+    let id = &message["id"];
+    let Some(method) = message["method"].as_str() else {
+        return Message::Answer(error(id, -32600, "not a request"));
+    };
+    if id.is_null() {
+        return if method == "notifications/cancelled" {
+            Message::Cancel(message["params"]["requestId"].clone())
+        } else {
+            Message::Nothing
+        };
+    }
+    match method {
+        "initialize" => {
+            let asked = message["params"]["protocolVersion"].as_str();
+            let version = VERSIONS.iter().find(|v| asked == Some(**v));
+            Message::Answer(result(
+                id,
+                &json!({
+                    "protocolVersion": version.unwrap_or(&VERSIONS[0]),
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": MCP_SERVER, "version": env!("CARGO_PKG_VERSION") },
+                }),
+            ))
+        }
+        "ping" => Message::Answer(result(id, &json!({}))),
+        "tools/list" => Message::Answer(result(id, &json!({ "tools": [checkout_repo()] }))),
+        "tools/call" => match message["params"]["name"].as_str() {
+            Some(tool) => Message::Call {
+                id: id.clone(),
+                tool: tool.to_owned(),
+                arguments: message["params"]["arguments"].clone(),
+            },
+            None => Message::Answer(error(id, -32602, "which tool?")),
+        },
+        // Claude Code tries newer methods first, and does without.
+        _ => Message::Answer(error(id, -32601, "no such method")),
+    }
+}
+
+fn checkout_repo() -> Value {
+    json!({
+        "name": CHECKOUT_REPO,
+        "description": "Checks out the latest default branch of another GitHub repository this \
+            review may read, and answers with the path to read it at, its branch and commit. The \
+            files at a path never change. Call it again for a repository you have to get its \
+            latest commit, at a new path if it moved. It holds files only, with no history.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": { "type": "string", "description": "owner/name" }
+            },
+            "required": ["repo"],
+            "additionalProperties": false
+        },
+        "annotations": { "title": "Check out a repository", "readOnlyHint": true }
+    })
+}
+
+fn result(id: &Value, result: &Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn error(id: &Value, code: i32, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// A call's answer as MCP has it. A refusal is a result too, one the agent
+/// reads and acts on; it never fails the run.
+fn called(answer: Answer) -> Value {
+    let (text, refused) = match answer {
+        Answer::Given(given) => (given.to_string(), false),
+        Answer::Refused(Refusal { code, message }) => (
+            json!({ "code": code, "message": message }).to_string(),
+            true,
+        ),
+    };
+    json!({ "content": [{ "type": "text", "text": text }], "isError": refused })
+}
+
+pub(super) async fn ask(data_dir: &Path, run: i64, tool: String, arguments: Value) -> Answer {
+    let request = Request {
+        protocol: PROTOCOL,
+        run,
+        tool,
+        arguments,
+    };
+    let refused = |code, message| Answer::Refused(Refusal::new(code, message));
+    let Ok(mut line) = serde_json::to_vec(&request) else {
+        return refused("invalid_request", "The call couldn't be sent.");
+    };
+    if line.len() >= MAX_LINE {
+        return refused("invalid_arguments", "The call's arguments are too long.");
+    }
+    line.push(b'\n');
+    let answer = async {
+        let at = SocketPath::new(&socket_dir(data_dir))?;
+        let mut stream = UnixStream::connect(&at.path).await?;
+        stream.write_all(&line).await?;
+        let answer = read_line(&mut BufReader::new(stream), MAX_LINE).await?;
+        std::io::Result::Ok(serde_json::from_slice(&answer.unwrap_or_default())?)
+    };
+    answer.await.unwrap_or_else(|_| {
+        refused(
+            "serve_unavailable",
+            "sanic-review's `serve` isn't running, or stopped during the call. Go on without this \
+             tool, or call it again later.",
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(line: &Value) -> Value {
+        match message(line.to_string().as_bytes()) {
+            Message::Answer(answer) => answer,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_handshake_needs_no_serve() {
+        let hello = |version| {
+            let params = json!({ "protocolVersion": version });
+            answer(&json!({ "id": 1, "method": "initialize", "params": params }))
+        };
+        for (asked, spoken) in [("2025-06-18", "2025-06-18"), ("2099-01-01", VERSIONS[0])] {
+            assert_eq!(hello(asked)["result"]["protocolVersion"], spoken);
+        }
+        let tools = answer(&json!({ "id": "a", "method": "tools/list" }));
+        assert_eq!(tools["id"], "a");
+        let tools = tools["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], CHECKOUT_REPO);
+        assert_eq!(
+            answer(&json!({ "id": 2, "method": "ping" }))["result"],
+            json!({})
+        );
+    }
+
+    #[test]
+    fn what_it_doesnt_know_is_an_error_and_a_notification_gets_no_answer() {
+        let unknown = answer(&json!({ "id": 3, "method": "server/discover" }));
+        assert_eq!(unknown["error"]["code"], -32601);
+        assert_eq!(answer(&json!([1]))["error"]["code"], -32600);
+        let Message::Answer(broken) = message(b"{") else {
+            panic!("answered nothing");
+        };
+        assert_eq!(broken["error"]["code"], -32700);
+        let ready = json!({ "method": "notifications/initialized" }).to_string();
+        assert_eq!(message(ready.as_bytes()), Message::Nothing);
+        assert_eq!(message(b" "), Message::Nothing);
+        let params = json!({ "requestId": 4 });
+        let cancel = json!({ "method": "notifications/cancelled", "params": params });
+        let cancel = message(cancel.to_string().as_bytes());
+        assert_eq!(cancel, Message::Cancel(json!(4)));
+    }
+}

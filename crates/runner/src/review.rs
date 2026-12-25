@@ -28,11 +28,11 @@ use serde_json::{Value, json};
 
 use crate::{
     chat, check,
-    claude::{Claude, Ended, Invocation, Outcome},
+    claude::{Claude, Ended, Invocation, Outcome, mcp_failure},
     diff::{DiffIndex, LineMap},
     mirror::{ClaudeTree, Mirrors, Step, Worktree},
     plugin::{self, Plugin},
-    prompt,
+    prompt::{self, CHECKOUT_TOOL, MCP_SERVER},
     snapshot::Snapshot,
 };
 
@@ -57,6 +57,33 @@ pub struct AgentProfile {
     pub private_reach_from_public: bool,
     /// The `reference_repos` [`AgentProfile::narrow`] left out.
     pub withheld: Vec<RepoName>,
+    /// See [`Profile::agent_github`].
+    pub agent_github: bool,
+}
+
+/// How a run's agent asks `serve` for more while it runs.
+#[derive(Debug, Clone)]
+pub struct AgentTools {
+    /// The `sanic-review` to start as the agent's MCP server.
+    pub program: PathBuf,
+    pub data_dir: PathBuf,
+    /// Where what it asks for lands, empty as it starts.
+    pub dir: PathBuf,
+}
+
+impl AgentTools {
+    /// Writes run `run`'s `--mcp-config` in `run_dir`. The agent can read it:
+    /// it holds no secret.
+    async fn write_config(&self, run: i64, run_dir: &Path) -> Result<PathBuf> {
+        let config = json!({ "mcpServers": { MCP_SERVER: {
+            "type": "stdio",
+            "command": self.program,
+            "args": ["mcp-bridge", "--run", run.to_string(), "--data-dir", self.data_dir],
+        }}});
+        let path = run_dir.join("mcp.json");
+        write(&path, &config.to_string()).await?;
+        Ok(path)
+    }
 }
 
 impl AgentProfile {
@@ -85,9 +112,10 @@ impl AgentProfile {
 
     /// Narrows it to what an agent for a PR in `own` may be given, going by
     /// what's `known` of who can read which repository; see
-    /// [`Reach::for_a_pr_in`]. Does nothing if the profile lifts that.
+    /// [`Reach::for_a_pr_in`]. Leaves nothing out if the profile lifts that.
     pub fn narrow(&mut self, own: &RepoName, known: &HashMap<RepoName, Visibility>) {
         if self.private_reach_from_public {
+            self.reach = std::mem::take(&mut self.reach).trusted();
             return;
         }
         self.reach = std::mem::take(&mut self.reach).for_a_pr_in(own, known);
@@ -124,6 +152,7 @@ impl From<&Profile> for AgentProfile {
             reach: profile.whole_reach(),
             private_reach_from_public: profile.private_reach_from_public,
             withheld: Vec::new(),
+            agent_github: profile.agent_github,
         }
     }
 }
@@ -197,6 +226,8 @@ pub struct RunSettings {
     pub references: Vec<ReferenceDir>,
     /// For a push review that resumes a session.
     pub moved: Vec<Moved>,
+    /// Set by its caller for a run whose agent may ask for more.
+    pub tools: Option<AgentTools>,
 }
 
 impl RunSettings {
@@ -209,6 +240,7 @@ impl RunSettings {
             git_url: git_url.to_owned(),
             references: Vec::new(),
             moved: Vec::new(),
+            tools: None,
         }
     }
 
@@ -448,15 +480,13 @@ impl ReviewRunner {
         write(&run_dir.join("system.md"), &system_prompt).await?;
         write(&run_dir.join("prompt.md"), &brief).await?;
 
-        // The run dir holds the diff; the procedure's files, skills,
-        // reference snapshots and `read_paths` are read in place.
-        let add_dirs: Vec<PathBuf> = run_dirs(run, run_dir)
-            .into_iter()
-            .chain(profile.procedure.iter().cloned())
-            .chain(profile.skills.iter().cloned())
-            .chain(settings.snapshot_dirs())
-            .chain(read_paths.iter().map(|p| p.to_path_buf()))
-            .collect();
+        let add_dirs = add_dirs(run, run_dir, settings, &read_paths);
+        let mcp_config = match &settings.tools {
+            Some(tools) => Some(tools.write_config(run.id, run_dir).await?),
+            None => None,
+        };
+        let mcp = mcp_config.as_deref();
+        let mcp = mcp.map(|config| (config, [CHECKOUT_TOOL].as_slice()));
         let schema = schema(run, target, &required);
         let index = DiffIndex::parse(&diff);
         let mut transcripts = vec![run_dir.join("transcript.jsonl")];
@@ -486,9 +516,11 @@ impl ReviewRunner {
                     } else {
                         format!("stderr.{attempt}.log")
                     }),
+                    mcp,
                     resume: session.as_deref(),
                 })
                 .await;
+            warn_without_tools(mcp.is_some(), &transcript, &ctx.url);
             let parse = |outcome| match target {
                 Some(target) => Self::draft_revised(outcome, target, &index, &transcript),
                 None => Self::reviewed(outcome, &index, run, &transcript),
@@ -562,6 +594,46 @@ impl ReviewRunner {
             }
             (None, _, None) => prompt::brief(&run.request, ctx, diff, diff_path),
         }))
+    }
+}
+
+/// The directories besides the worktree that `run`'s agent may read. The run
+/// dir holds the diff; the procedure's files, skills, reference snapshots and
+/// `read_paths` are read in place; and what it asks for lands in one that's
+/// empty as it starts.
+fn add_dirs(
+    run: &QueuedRun,
+    run_dir: &Path,
+    settings: &RunSettings,
+    read_paths: &[&Path],
+) -> Vec<PathBuf> {
+    let profile = &settings.profile;
+    run_dirs(run, run_dir)
+        .into_iter()
+        .chain(profile.procedure.iter().cloned())
+        .chain(profile.skills.iter().cloned())
+        .chain(settings.snapshot_dirs())
+        .chain(read_paths.iter().map(|p| p.to_path_buf()))
+        .chain(settings.tools.iter().map(|tools| tools.dir.clone()))
+        .collect()
+}
+
+/// Warns if the agent of `url`'s review, with this `transcript`, went without
+/// sanic-review's own tools, if it was `told` of them.
+fn warn_without_tools(told: bool, transcript: &Path, url: &str) {
+    if !told {
+        return;
+    }
+    let failed = std::fs::read_to_string(transcript)
+        .ok()
+        .and_then(|stream| mcp_failure(&stream, MCP_SERVER));
+    if let Some(status) = failed {
+        tracing::warn!(
+            url,
+            status,
+            "the agent couldn't use sanic-review's own tools: Claude Code didn't connect to \
+             `sanic-review mcp-bridge`"
+        );
     }
 }
 
@@ -742,6 +814,7 @@ async fn system_prompt(
         &settings.references,
         &profile.withheld,
         read_paths,
+        settings.tools.as_ref().map(|_| &profile.reach),
     );
     Ok((prompt, required))
 }

@@ -483,6 +483,9 @@ pub struct Profile {
     pub reach: Vec<Scope>,
     /// Lets reviews of PRs in public repositories draw on private ones.
     pub private_reach_from_public: bool,
+    /// Whether its agents may ask `serve` for more repositories in its reach
+    /// while they run.
+    pub agent_github: bool,
     pub targets: Vec<Target>,
 }
 
@@ -518,7 +521,7 @@ impl Profile {
         let watched = self.targets.iter().map(|t| &t.scope);
         Reach {
             scopes: watched.chain(&self.reach).cloned().collect(),
-            only: None,
+            readers: Readers::Unknown,
         }
     }
 }
@@ -528,15 +531,49 @@ impl Profile {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reach {
     scopes: Vec<Scope>,
-    /// If set, none but these, whatever `scopes` cover.
-    only: Option<BTreeSet<RepoName>>,
+    readers: Readers,
+}
+
+/// Who can read a review that quotes what a [`Reach`] covers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Readers {
+    /// Not looked into: it's a profile's, for no PR yet.
+    #[default]
+    Unknown,
+    /// Those the profile trusts with all of it.
+    Trusted,
+    /// Anyone, or it isn't known, so it covers none but these.
+    Anyone(BTreeSet<RepoName>),
 }
 
 impl Reach {
     #[must_use]
     pub fn covers(&self, repo: &RepoName) -> bool {
         self.scopes.iter().any(|scope| scope.covers(repo))
-            && self.only.as_ref().is_none_or(|only| only.contains(repo))
+            && match &self.readers {
+                Readers::Unknown | Readers::Trusted => true,
+                Readers::Anyone(only) => only.contains(repo),
+            }
+    }
+
+    /// What it covers, by name: orgs and users, then repositories. `None`
+    /// unless it's been settled, by [`Reach::for_a_pr_in`] or
+    /// [`Reach::trusted`], that whoever reads the review may know them: the
+    /// names can be private too, so an agent isn't told them otherwise.
+    #[must_use]
+    pub fn named(&self) -> Option<(Vec<&str>, Vec<&RepoName>)> {
+        if self.readers != Readers::Trusted {
+            return None;
+        }
+        let (mut orgs, mut repos) = (Vec::new(), Vec::new());
+        for scope in &self.scopes {
+            match scope {
+                Scope::Org(org) if !orgs.contains(&org.as_str()) => orgs.push(org.as_str()),
+                Scope::Repo(repo) if !repos.contains(&repo) => repos.push(repo),
+                Scope::Org(_) | Scope::Repo(_) => {}
+            }
+        }
+        Some((orgs, repos))
     }
 
     /// This, for a PR in `own`, given what's `known` of who can read which
@@ -546,14 +583,24 @@ impl Reach {
     #[must_use]
     pub fn for_a_pr_in(self, own: &RepoName, known: &HashMap<RepoName, Visibility>) -> Self {
         if known.get(own) == Some(&Visibility::Private) {
-            return self;
+            return self.trusted();
         }
         let public = known
             .iter()
             .filter(|(_, found)| **found == Visibility::Public)
             .map(|(repo, _)| repo.clone());
         Self {
-            only: Some(public.chain([own.clone()]).collect()),
+            readers: Readers::Anyone(public.chain([own.clone()]).collect()),
+            ..self
+        }
+    }
+
+    /// This, for a profile that gives private repositories to reviews that
+    /// anyone can read, [`Profile::private_reach_from_public`].
+    #[must_use]
+    pub fn trusted(self) -> Self {
+        Self {
+            readers: Readers::Trusted,
             ..self
         }
     }
@@ -1108,6 +1155,7 @@ fn resolve_profile(
             .collect::<Result<_>>()
             .wrap_err("in `reach`")?,
         private_reach_from_public: raw.private_reach_from_public,
+        agent_github: raw.agent_github.unwrap_or(true),
         targets,
     })
 }
@@ -1348,6 +1396,7 @@ struct RawProfile {
     reach: Vec<String>,
     #[serde(default)]
     private_reach_from_public: bool,
+    agent_github: Option<bool>,
     // Entries are converted by hand so errors can say which shape was meant.
     repos: Vec<toml::Value>,
 }
@@ -1955,7 +2004,7 @@ mod tests {
     fn a_public_prs_reach_is_public_repositories_and_its_own() {
         let config = Config::parse(
             "[profile.p]\nrepos = [{ github = \"org\" }]\n\
-             [profile.lifted]\nprivate_reach_from_public = true\n\
+             [profile.lifted]\nprivate_reach_from_public = true\nagent_github = false\n\
              repos = [{ github = \"elsewhere\" }]\n",
             Path::new("/base"),
             &FakeResolver::new(&[]),
@@ -1963,6 +2012,7 @@ mod tests {
         .unwrap();
         assert!(!config.profiles[0].private_reach_from_public);
         assert!(config.profiles[1].private_reach_from_public);
+        assert!(config.profiles[0].agent_github && !config.profiles[1].agent_github);
         let repo = |name| RepoName::new("org", name);
         let covered = |own: Option<Visibility>| {
             let mut known = HashMap::from([

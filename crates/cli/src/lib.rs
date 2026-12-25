@@ -9,6 +9,7 @@ mod gate;
 mod intake;
 mod labels;
 pub mod logging;
+mod mcp;
 pub mod poll;
 mod references;
 pub mod schedule;
@@ -58,6 +59,10 @@ enum Command {
     /// review.
     #[command(alias = "groups")]
     Labels(labels::LabelsArgs),
+    /// Pass a review agent's tool calls to the running `serve`. Claude Code
+    /// starts it; it's no use by hand.
+    #[command(hide = true)]
+    McpBridge(mcp::bridge::BridgeArgs),
     /// Install the skill that teaches Claude Code agents to group the PRs
     /// they open, under ~/.claude/skills (or `$CLAUDE_CONFIG_DIR/skills`).
     InstallSkill {
@@ -184,6 +189,8 @@ impl Cli {
                 logging::init_stdout();
                 labels::run(&args)
             }
+            // Logs nothing: stdout is Claude Code's.
+            Command::McpBridge(args) => mcp::bridge::run(&args).await,
             Command::InstallSkill { force } => skill::install(force),
         }
     }

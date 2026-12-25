@@ -379,7 +379,7 @@ fn missing(repo: &RepoName, why: &str) -> ReferenceDir {
     }
 }
 
-fn url(repo: &RepoName) -> String {
+pub fn url(repo: &RepoName) -> String {
     format!("https://github.com/{repo}")
 }
 

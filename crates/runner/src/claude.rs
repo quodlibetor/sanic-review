@@ -2,9 +2,9 @@
 //!
 //! The agent is capability-limited rather than trusted: it gets read-only
 //! tools (its profile's, which the config checks against
-//! [`sanic_core::config::SAFE_TOOLS`]), no MCP servers, file access
-//! confined to the directories it's given, and an environment with no
-//! GitHub token.
+//! [`sanic_core::config::SAFE_TOOLS`]), no MCP server but sanic-review's own,
+//! file access confined to the directories it's given, and an environment
+//! with no GitHub token.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -82,6 +82,10 @@ pub struct Invocation<'a> {
     /// Receives the `stream-json` transcript.
     pub transcript: &'a Path,
     pub stderr: &'a Path,
+    /// The MCP servers it gets, as a `--mcp-config` file, and the names of
+    /// the tools of theirs it may use. None if unset: `--strict-mcp-config`
+    /// ignores every other config.
+    pub mcp: Option<(&'a Path, &'a [&'a str])>,
     /// Resumes this session rather than starting a new one.
     pub resume: Option<&'a str>,
 }
@@ -127,6 +131,10 @@ impl Claude {
 
     fn command(&self, inv: &Invocation<'_>) -> Result<Command> {
         let tools = inv.tools.join(",");
+        // `--tools` is for built-in ones, and doesn't hide an MCP server's.
+        let mut allowed: Vec<&str> = inv.tools.iter().map(String::as_str).collect();
+        allowed.extend(inv.mcp.iter().flat_map(|(_, tools)| *tools));
+        let allowed = allowed.join(",");
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(inv.cwd)
             .args(["-p", "--output-format", "stream-json", "--verbose"])
@@ -137,7 +145,7 @@ impl Claude {
             // `--tools` limits which tools exist, `--allowedTools` lets them
             // run without a prompt, and nobody is there to answer one.
             .args(["--tools", &tools])
-            .args(["--allowedTools", &tools])
+            .args(["--allowedTools", &allowed])
             .args(["--permission-prompts", "none"])
             // Confines file tools to `cwd` and `--add-dir`s, so the agent
             // can't read credentials elsewhere in your home directory. It
@@ -146,6 +154,13 @@ impl Claude {
             // `--strict-mcp-config` ignores its `.mcp.json`.
             .arg("--restricted")
             .arg("--strict-mcp-config");
+        if let Some((config, _)) = inv.mcp {
+            // A slow call is waited for: moved to the background, its answer
+            // would need tools the agent doesn't have.
+            cmd.arg("--mcp-config")
+                .arg(config)
+                .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0");
+        }
         if let Some(model) = inv.model {
             cmd.args(["--model", model]);
         }
@@ -231,6 +246,25 @@ impl Claude {
     }
 }
 
+/// Why MCP server `name` can't be used in the session whose messages are
+/// `stream`, if it can't: Claude Code goes on without one that doesn't start.
+#[must_use]
+pub fn mcp_failure(stream: &str, name: &str) -> Option<String> {
+    let init = stream
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|msg| msg["type"] == "system" && msg["subtype"] == "init")?;
+    let servers = init["mcp_servers"].as_array()?;
+    let status = servers
+        .iter()
+        .find(|server| server["name"] == name)
+        .map_or("missing", |server| {
+            server["status"].as_str().unwrap_or("unknown")
+        });
+    // One that's still starting by then is waited for when it's called.
+    (!matches!(status, "connected" | "pending")).then(|| status.to_owned())
+}
+
 /// Whether a session failed before it started because the one to resume
 /// wasn't found: its only result is an error saying so, after no turns,
 /// and `stream`, its messages, never says it had started. That's how
@@ -311,8 +345,46 @@ mod tests {
             effort: Effort::High,
             transcript: Path::new("/t"),
             stderr: Path::new("/e"),
+            mcp: None,
             resume: None,
         }
+    }
+
+    #[test]
+    fn an_mcp_servers_tools_are_allowed_but_not_built_in() {
+        let schema = json!({});
+        let tools = ["Read".to_owned()];
+        let inv = Invocation {
+            tools: &tools,
+            mcp: Some((Path::new("/run/mcp.json"), &["mcp__sanic__checkout_repo"])),
+            ..invocation(&schema, &[])
+        };
+        let claude = Claude::new("claude".into(), Duration::from_secs(1));
+        let cmd = claude.command(&inv).unwrap();
+        let args: Vec<_> = cmd.as_std().get_args().collect();
+        for pair in [
+            ["--tools", "Read"],
+            ["--allowedTools", "Read,mcp__sanic__checkout_repo"],
+            ["--mcp-config", "/run/mcp.json"],
+        ] {
+            assert!(args.windows(2).any(|a| a == pair), "{args:?}");
+        }
+        for flag in ["--restricted", "--strict-mcp-config"] {
+            assert!(args.contains(&OsStr::new(flag)), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn an_mcp_server_that_didnt_connect_is_told_apart() {
+        let init = |servers: Value| {
+            json!({ "type": "system", "subtype": "init", "mcp_servers": servers }).to_string()
+        };
+        let sanic = |status| init(json!([{ "name": "sanic", "status": status }]));
+        assert_eq!(mcp_failure(&sanic("connected"), "sanic"), None);
+        assert_eq!(mcp_failure(&sanic("failed"), "sanic").unwrap(), "failed");
+        assert_eq!(mcp_failure(&init(json!([])), "sanic").unwrap(), "missing");
+        // One that never started, or doesn't say, isn't known to have.
+        assert_eq!(mcp_failure("", "sanic"), None);
     }
 
     #[test]

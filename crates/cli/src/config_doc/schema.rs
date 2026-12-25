@@ -342,13 +342,19 @@ pub const PROFILE: &[Field] = &[
         "reach",
         Kind::List,
         Fallback::Nothing,
-        "repos and orgs agents may reach besides `repos`; nothing uses it yet",
+        "repos and orgs agents may ask for besides those in `repos`",
     ),
     Field::new(
         "private_reach_from_public",
         Kind::Bool,
         Fallback::Nothing,
         "let reviews of public PRs read private repos; anyone can read those",
+    ),
+    Field::new(
+        "agent_github",
+        Kind::Bool,
+        Fallback::Value(|| "true".into()),
+        "let agents check out more repos in reach while they review",
     ),
     Field::new(
         "repos",

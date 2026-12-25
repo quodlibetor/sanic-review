@@ -15,7 +15,7 @@ use sanic_runner::review::AgentProfile;
 const LOOK_LIMIT: Duration = Duration::from_secs(30);
 
 /// What a lookup of some repositories comes to: what each is, or `None` for one GitHub doesn't show the token or can't answer for.
-type Looked<'a> =
+pub type Looked<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<Option<SeenRepo>>, ApiError>> + Send + 'a>>;
 
 /// Looks repositories' visibility up; a trait so tests can fake GitHub.
@@ -43,13 +43,16 @@ pub struct Narrowed {
     pub looked: Vec<(RepoName, Option<Visibility>)>,
     /// Why the lookup failed as a whole, if it did, so all of it is a guess.
     pub failed: Option<ApiError>,
+    /// Whether any repository besides the PR's own went by the answer.
+    /// Otherwise it only decides what the agent is told it can ask for.
+    pub at_stake: bool,
 }
 
 /// Narrows `profile` to what an agent for the PR `key` may be given, if
 /// that's less than its reach: public repositories only, unless the PR's own
 /// is private. `others` are the repositories in play besides that: only they
-/// are looked up, and nothing is with none, or when the profile lifts the
-/// rule. Without an answer the PR's counts as public and any other as private.
+/// are looked up. Nothing is with none, unless the agent can ask for more, or
+/// when the profile lifts the rule. Without an answer the PR's counts as public and any other as private.
 pub async fn narrow(
     profile: &mut AgentProfile,
     key: &PrKey,
@@ -64,7 +67,12 @@ pub async fn narrow(
             repos.push(repo.clone());
         }
     }
-    if profile.private_reach_from_public || repos.len() == 1 {
+    let at_stake = repos.len() > 1;
+    if profile.private_reach_from_public {
+        profile.narrow(own, &HashMap::new());
+        return Narrowed::default();
+    }
+    if !(at_stake || profile.agent_github) {
         return Narrowed::default();
     }
     let found = match github {
@@ -88,7 +96,11 @@ pub async fn narrow(
         .filter_map(|(repo, found)| Some((repo.clone(), (*found)?)))
         .collect();
     profile.narrow(own, &known);
-    Narrowed { looked, failed }
+    Narrowed {
+        looked,
+        failed,
+        at_stake,
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +226,38 @@ pub mod tests {
             assert_eq!(profile.withheld, [repo("open"), repo("closed")]);
             assert!(narrowed.failed.is_some());
         }
+    }
+
+    /// With nothing to give but the PR's own repository, whether the profile's
+    /// others may be named still goes by who can read the review.
+    #[tokio::test]
+    async fn reach_is_named_only_where_its_known_who_reads_the_review() {
+        let named = async |extra: &str, github: Option<&Fake>| {
+            let config = format!(
+                "[profile.p]\nreach = [\"chaos/secret-rings\"]\n{extra}\
+                 repos = [{{ github = \"sanic/own\" }}]\n"
+            );
+            let config = Config::parse(&config, Path::new("/"), &VcsResolver).unwrap();
+            let mut profile = AgentProfile::from(&config.profiles[0]);
+            let others = profile.reference_repos.clone();
+            let key = PrKey {
+                repo: repo("own"),
+                number: 7,
+            };
+            let github = github.map(|github| github as &dyn Visibilities);
+            let narrowed = narrow(&mut profile, &key, &others, github).await;
+            assert!(!narrowed.at_stake);
+            (profile.reach.named().is_some(), narrowed.looked.len())
+        };
+        let (public, private) = (known(Visibility::Public), known(Visibility::Private));
+        let lifted = "private_reach_from_public = true\n";
+        assert_eq!(named("", Some(&public)).await, (false, 1));
+        assert_eq!(named("", Some(&private)).await, (true, 1));
+        assert_eq!(named("", Some(&Fake(None))).await, (false, 1));
+        assert_eq!(named("", None).await, (false, 1));
+        assert_eq!(named(lifted, Some(&public)).await, (true, 0));
+        let off = "agent_github = false\n";
+        assert_eq!(named(off, Some(&private)).await, (false, 0));
     }
 
     #[tokio::test]

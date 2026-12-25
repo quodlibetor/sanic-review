@@ -46,7 +46,7 @@ similar = "3.2"
 # The pure-Rust regex engine, so nothing links against Oniguruma.
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "html", "regex-fancy"] }
 tempfile = "3.27"
-tokio = { version = "1.53", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.53", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = { version = "1.1", features = ["preserve_order"] }
 toml_edit = "0.25"
 tower = { version = "0.5", features = ["util"] }

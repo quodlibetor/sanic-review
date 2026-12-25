@@ -18,7 +18,7 @@ use std::{
 use color_eyre::eyre::{Result, eyre};
 use sanic_core::{
     clock::SystemClock,
-    config::{Config, RunnerSettings},
+    config::{Config, Reach, RunnerSettings},
     hold::findings,
     manual::{ManualReviews, TeamMembers},
     pr::{ClosedAs, PrKey},
@@ -40,6 +40,7 @@ use tokio::{
 use tracing::{Instrument, Span, debug, error, info, info_span, warn};
 
 use crate::gate::{Gate, Replace};
+use crate::mcp::access::{Access, Terms};
 use crate::references::References;
 use crate::visibility::{Narrowed, Visibilities, narrow};
 use sanic_web::RunWait;
@@ -73,6 +74,8 @@ pub struct Worker {
     /// What says which repositories are public.
     visibilities: OnceLock<Arc<dyn Visibilities>>,
     asking: Asking,
+    /// What lets agents ask for more while they run. Without it they can't.
+    access: OnceLock<Arc<Access>>,
 }
 
 /// A worktree path a run is using, until it's dropped.
@@ -297,6 +300,7 @@ impl Worker {
             gate: OnceLock::new(),
             visibilities: OnceLock::new(),
             asking: ASKING,
+            access: OnceLock::new(),
         }
     }
 
@@ -304,6 +308,12 @@ impl Worker {
     /// public. Without, none is known to be. Only the first set counts.
     pub(crate) fn set_visibilities(&self, visibilities: Arc<dyn Visibilities>) {
         let _ = self.visibilities.set(visibilities);
+    }
+
+    /// Has every run from now on let its agent ask for more through `access`,
+    /// if its profile does. Only the first set counts.
+    pub(crate) fn set_access(&self, access: Arc<Access>) {
+        let _ = self.access.set(access);
     }
 
     /// Has every run from now on fetch its PR, and wait for its comments,
@@ -836,6 +846,9 @@ impl Worker {
             self.runner.discard_worktree(&resumed).await;
         }
         self.runner.discard_worktree(&run).await;
+        if let Some(access) = self.access.get() {
+            access.end(run.id).await;
+        }
         let stored = self.store().crash_run(run.id, &panic);
         if let Err(err) = stored {
             warn!(url = %url, "recording the run failed: {err:?}");
@@ -873,6 +886,7 @@ impl Worker {
         };
         let req = &run.request;
         let mut settings = self.run_settings(&req.profile)?;
+        let reach = settings.profile.reach.clone();
         let failed = tokio::select! {
             failed = self.narrow(run, &mut settings.profile) => failed?,
             () = stop.stopped() => return Ok(None),
@@ -918,6 +932,50 @@ impl Worker {
             .collect();
         let read_paths = settings.profile.settle_read_paths();
         self.store().record_given(run.id, &given, &read_paths)?;
+        self.let_ask(run, reach, &mut settings).await;
+        let reviewed = self.review_as(run, &ctx, settings, stop).await;
+        if let Some(access) = self.access.get() {
+            access.end(run.id).await;
+        }
+        reviewed
+    }
+
+    /// Lets `run`'s agent ask for more in its profile's `reach`, as it was
+    /// before it was narrowed, if its profile does. Failing isn't worth the
+    /// review.
+    async fn let_ask(&self, run: &QueuedRun, reach: Reach, settings: &mut RunSettings) {
+        let Some(access) = self.access.get() else {
+            return;
+        };
+        if !settings.profile.agent_github {
+            return;
+        }
+        let key = run.request.key.clone();
+        let url = key.url();
+        let terms = Terms {
+            key,
+            reach,
+            private_from_public: settings.profile.private_reach_from_public,
+            git_url: settings.git_url.clone(),
+            timeout: settings.timeout,
+        };
+        match access.grant(run.id, terms, &settings.references).await {
+            Ok(tools) => settings.tools = Some(tools),
+            Err(err) => {
+                warn!(%url, "the agent can't ask for repositories: {err:?}");
+            }
+        }
+    }
+
+    /// Runs `run`'s agent with `settings`: in the session of the PR's last
+    /// review if it can, and otherwise afresh.
+    async fn review_as(
+        &self,
+        run: &QueuedRun,
+        ctx: &PrContext,
+        mut settings: RunSettings,
+        stop: &Stopper,
+    ) -> Result<Option<Reviewed>> {
         if let Some((resumed, _claim)) = self.resumable(run, &settings)? {
             let from = resumed.resume.as_ref().map(|r| r.run);
             if let Some(from) = from {
@@ -934,7 +992,7 @@ impl Worker {
                 .insert(run.id, resumed.clone());
             let reviewed = self
                 .runner
-                .review(&resumed, &ctx, &settings, stop.stopped())
+                .review(&resumed, ctx, &settings, stop.stopped())
                 .await;
             self.resuming
                 .lock()
@@ -954,7 +1012,7 @@ impl Worker {
             )
         })?;
         self.runner
-            .review(run, &ctx, &settings, stop.stopped())
+            .review(run, ctx, &settings, stop.stopped())
             .await
     }
 
@@ -1003,8 +1061,8 @@ impl Worker {
     /// see [`narrow`]. Goes by the repositories the profile gives it and
     /// those a session it could resume was given. A lookup that fails is
     /// made again, for as long as [`Asking`] says, holding the run's slot as
-    /// the gate does, with its strip saying what it waits for. `true` if it
-    /// got no answer by then.
+    /// the gate does, with its strip saying what it waits for, unless nothing
+    /// it's given goes by the answer. `true` if it got no answer by then.
     async fn narrow(&self, run: &QueuedRun, profile: &mut AgentProfile) -> Result<bool> {
         let key = &run.request.key;
         let mut others = profile.reference_repos.clone();
@@ -1018,7 +1076,11 @@ impl Worker {
         let mut pause = self.asking.first;
         let (narrowed, looked, failed) = loop {
             let mut narrowed = profile.clone();
-            let Narrowed { looked, failed } = narrow(&mut narrowed, key, &others, github).await;
+            let Narrowed {
+                looked,
+                failed,
+                at_stake,
+            } = narrow(&mut narrowed, key, &others, github).await;
             let Some(err) = failed else {
                 break (narrowed, looked, false);
             };
@@ -1028,7 +1090,7 @@ impl Worker {
                 ApiError::RateLimited { retry_after } => pause.max(*retry_after),
                 ApiError::Unauthorized | ApiError::Other(_) => pause,
             };
-            let futile = github.is_none() || matches!(err, ApiError::Unauthorized);
+            let futile = !at_stake || github.is_none() || matches!(err, ApiError::Unauthorized);
             if futile || now + wait > until {
                 warn!(
                     url = %key.url(),
@@ -1525,7 +1587,7 @@ fn log_result(result: &ReviewResult) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use color_eyre::eyre::bail;
     use sanic_core::{
         config::{CheckoutResolver, Vcs},
@@ -1555,7 +1617,7 @@ mod tests {
         Config::parse(&text, Path::new("/"), &NoCheckouts).unwrap()
     }
 
-    fn queued(id: i64) -> QueuedRun {
+    pub(crate) fn queued(id: i64) -> QueuedRun {
         QueuedRun {
             id,
             request: ReviewRequest {
@@ -2930,7 +2992,7 @@ mod tests {
 
     /// The fixture PR at `head`, with one thread of `comments`, bodies and
     /// all.
-    fn gated_pr(head: &str, comments: &[&str]) -> PrSnapshot {
+    pub(crate) fn gated_pr(head: &str, comments: &[&str]) -> PrSnapshot {
         let key = queued(0).request.key;
         PrSnapshot {
             stack: None,

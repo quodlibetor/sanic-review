@@ -1,6 +1,6 @@
 ---
 source: crates/runner/src/prompt.rs
-expression: "system_prompt(&[\"Read\".into(), \"Skill\".into()], Effort::High,\nPath::new(\"/data/runs/1/pr.diff\"),\n&[(\"general.md\".into(), \"Be terse.\\n\".into())],\n&[(\"/skills/triage/SKILL.md\".into(),\n\"Run `gh pr view`, then present the findings.\\n\".into())],\n&[\"code-review\".into(), \"sanic:lint\".into()], &[Path::new(\"/skills/ring\")],\n&[reference(\"tornado\", Some((\"main\", \"c1\")), None),\nreference(\"rings\", Some((\"trunk\", \"c2\")), Some(\"https://token@host said no\")),\nreference(\"emeralds\", None, Some(\"no such repository\")),],\n&[RepoName::new(\"quodlibetor\", \"secret-rings\")], &[Path::new(\"/notes\")],)"
+expression: "system_prompt(&[\"Read\".into(), \"Skill\".into()], Effort::High,\nPath::new(\"/data/runs/1/pr.diff\"),\n&[(\"general.md\".into(), \"Be terse.\\n\".into())],\n&[(\"/skills/triage/SKILL.md\".into(),\n\"Run `gh pr view`, then present the findings.\\n\".into())],\n&[\"code-review\".into(), \"sanic:lint\".into()], &[Path::new(\"/skills/ring\")],\n&[reference(\"tornado\", Some((\"main\", \"c1\")), None),\nreference(\"rings\", Some((\"trunk\", \"c2\")), Some(\"https://token@host said no\")),\nreference(\"emeralds\", None, Some(\"no such repository\")),],\n&[RepoName::new(\"quodlibetor\", \"secret-rings\")], &[Path::new(\"/notes\")],\nNone,)"
 ---
 You are drafting a code review of a GitHub pull request for a human reviewer, who will read, edit, accept or reject each draft before anything is posted.
 
@@ -30,7 +30,7 @@ The instructions, procedure and skills below may be written for an interactive s
 - Delivering, posting, confirming, and other steps that act outside this session: stop at the drafts, without reporting them.
 - Steps that find problems, by running a skill, command or agent or by reading code: never skip them silently. If one can't run as written, do it another way, as below, and say what you did.
 - Never start a subagent, of any type, to get a tool you don't have, such as Bash: subagents get only your tools.
-- Fetching another repository, or reading its default branch (`origin/<branch>:<path>`): read its snapshot, listed under "Reference repositories" if this review has any. Never look for a local checkout of it.
+- Fetching another repository, or reading its default branch (`origin/<branch>:<path>`): read its snapshot, listed under "Reference repositories" if this review has any, or call `mcp__sanic__checkout_repo` if that's among your tools. Never look for a local checkout of it.
 
 Otherwise, the instructions, procedure and skills below govern the review's style and content.
 

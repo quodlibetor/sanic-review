@@ -271,6 +271,8 @@ async fn narrow_for(
         .inspect_err(|err| tracing::debug!("no GitHub client: {err:?}"))
         .ok();
     let github = github.as_ref().map(|client| client as &dyn Visibilities);
+    // A chat has no tool to ask with, so it's told of none.
+    profile.agent_github = false;
     let narrowed = narrow(profile, &run.request.key, &given.repos, github).await;
     if let Some(err) = &narrowed.failed {
         eprintln!(

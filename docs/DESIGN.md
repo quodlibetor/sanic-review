@@ -476,6 +476,7 @@ skip_titles = ["wip*"]                 # added to review_requests.skip_titles
 # other_authors = "list"               # overrides runner.other_authors
 # reach = ["my-org/shared", "my-libs"] # repos and orgs to reach, never watched
 # private_reach_from_public = true     # see PRs in public repositories
+# agent_github = false                 # its agents can't ask for repositories
 repos = [{ github = "my-org" }]
 
 [profile.ring]
@@ -527,9 +528,9 @@ it is on disk, untracked files and anything nested in it included.
 its own; a profile's replaces it, and an empty list gives that profile none.
 
 **Reach.** `reach` names repositories (`owner/name`) and orgs or users that a
-profile's agents may be given besides the ones its `repos` cover. Nothing
-gives them any yet: today it's only checked when the config loads. An entry
-in `reach` doesn't watch, poll or review anything. A profile reaches a
+profile's agents may ask for besides the ones its `repos` cover (see The
+agent's own tools under Runner). An entry in `reach` doesn't watch, poll or
+review anything, and a run isn't given its repositories unasked. A profile reaches a
 repository when an entry of either list covers it (`Profile::reaches`). A
 path-scoped `repos` entry reaches its whole repository, since `paths`
 chooses which PRs match, and an org entry reaches a repository of the org's
@@ -564,7 +565,8 @@ to repeat it. The log names them. `read_paths` aren't narrowed: sanic-review can
 one out of a profile whose public PRs mustn't quote it.
 
 A session keeps what it has read. Each run records the reference
-repositories and `read_paths` it was given, and a session was given what
+repositories and `read_paths` it was given, and the repositories its agent
+asked for and got, and a session was given what
 every run it continues was. When the profile no longer reaches one of those
 repositories, or none of its `read_paths` is or holds one of those paths,
 the session may quote what the profile's runs may no longer read. Paths are
@@ -1543,7 +1545,8 @@ two long.
    and `--allowedTools` with the same list lets them run unprompted.
    `--restricted` confines the built-in file tools to the worktree and
    `--add-dir`s (so Read can't reach `gh`'s stored token), and
-   `--strict-mcp-config` loads no MCP servers. Skill and Agent widen this;
+   `--strict-mcp-config` loads no MCP servers but sanic-review's own (see The
+   agent's own tools below). Skill and Agent widen this;
    see Tools below.
    Skill dirs are passed as `--add-dir`s and listed in the system prompt, so
    the agent can read their `SKILL.md` files directly, and their skills
@@ -1844,6 +1847,81 @@ worktree still exists stay too. Making and removing them happen under the
 mirror's lock; fetching what they need doesn't, and one that's there is had
 without it. A repository no profile names any more
 loses its snapshots at the next start or reload; its mirror stays.
+
+**The agent's own tools.** A review's or regeneration's agent can ask for
+repositories it wasn't given. It has one tool for that, which Claude Code
+calls `mcp__sanic__checkout_repo`: it takes a repository's `owner/name`,
+checks out the default branch as it is now, and answers with the branch, the
+commit and a path to read. `agent_github = false` leaves it out for a
+profile. Chats don't have it, and it can't check out a PR's head.
+
+`serve` does the work, and Claude Code talks to it through a bridge. The run's
+`mcp.json`, passed as `--mcp-config`, names one server, `sanic`, which is
+`sanic-review mcp-bridge --run <id> --data-dir <dir>`. Claude Code starts it
+and speaks MCP with it over stdio; the bridge passes each call to `serve` over
+a Unix socket, `mcp/serve.sock` in the data dir, on a connection of its own.
+So a call made while `serve` is away is answered with an error, and the next
+one can succeed. The bridge has no GitHub token and no say in what's allowed:
+beyond the call itself, it only says which run it's for. `--allowedTools` names
+the tool, so it runs unprompted, and `--strict-mcp-config` keeps every other
+server out.
+
+`serve` decides from its own record of the run, made as the agent starts, and
+checks every call (`mcp/access.rs`):
+- The name must be one GitHub allows, before it's part of a path or a query.
+- The profile must reach the repository, under the name GitHub has for it now
+  too: one that was renamed or transferred out of reach is refused.
+- The PR's repository and the one asked for are looked up on GitHub each time.
+  Unless GitHub says that the PR's is private, or the profile sets
+  `private_reach_from_public`, only public repositories are given. No answer
+  gives nothing.
+- On such a PR, one refusal stands for a repository that's private, out of
+  reach or doesn't exist. The PR's text can come from anyone and the review is
+  public, so the difference would tell its author which private repositories
+  exist. On other PRs the refusals differ, so that the agent can act on them.
+- A run has a limited number of calls and of checkouts, and each call a
+  limited time. A fetch that outlasts its call goes on, up to a limit of its
+  own or until `serve` stops, and answers whichever run asks for that commit
+  next. The agent gets what it had, or is told to ask again later.
+
+A refusal has a code and a sentence for the agent. Git's errors go to the log
+and never to the agent, since they name the URL.
+
+The checkout is a detached worktree of the repository's mirror, at
+`extra/<run id>/<owner>/<name>/<commit>` in the data dir, which is one of the
+run's `--add-dir`s from the start. It belongs to the run, so nothing else
+removes it. Asking again for a branch that hasn't moved gives the path the run
+has, a reference snapshot's included. One that moved gives a new path, and
+says which commit and path the run had; the old files stay as they were. When
+the remote can't be reached, the agent gets what it had, marked as stale. Each
+is recorded in `run_checkouts` before any of it is where the agent can read it,
+so a session that
+read a repository counts as having been given it (see PRs in public
+repositories under Configuration). Like reference snapshots, these hold merged
+code, so they aren't checked for `.claude` changes.
+
+Access ends when the agent does, whether it finished, failed or was cancelled:
+calls in progress are stopped, then the run's directory is removed. A session
+that's resumed later is told that its earlier paths are gone and to ask again.
+`serve` removes what a killed one left as it starts.
+
+`mcp/` is open only to you, the socket too, and `serve` refuses a connection
+from another user. It answers a limited number of connections at once, gives a
+request a limited size and time to arrive, and refuses one that isn't valid
+without affecting others. When the bridge goes away during a call, the call is
+stopped. A lock beside the socket says whose it is: a socket file nobody holds
+is replaced, and a second `serve` on the same data dir runs its agents without
+the tool, with a warning. So does one whose socket path is too long for a
+socket address, except on Linux, which can reach it by a shorter path. If
+Claude Code can't connect to the bridge, the review goes on without the tool
+and the log says so.
+
+The system prompt names what the agent can ask for only once it's settled that
+whoever reads the review may know those names: GitHub says the PR's repository
+is private, or the profile sets `private_reach_from_public`. That's looked up
+even when the profile gives the run nothing but the PR's own repository, though
+then a failed lookup doesn't hold the run up. Otherwise the prompt says only
+that public repositories can be asked for.
 
 **Model.** A profile's `model` overrides `runner.model`, which applies to
 profiles without one. `"auto"` passes no `--model`, so `claude` uses your own
@@ -4655,7 +4733,8 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
 ## Security
 
 - PR content is untrusted and may contain prompt injection. The mitigation is
-  capability-based: the agent can't post, push or reach the network, so the
+  capability-based: the agent can't post or push, and reaches the network
+  only through `serve`'s read-only tool, within its profile's reach, so the
   worst it can do is write a bad draft that you then read. That holds as
   far as its skills are trustworthy, and by default sanic-review trusts
   them: with `Skill` in its tools, a skill's shell commands run as you,
@@ -4668,7 +4747,18 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   hold, under Process model); Tools under Runner says how to narrow the
   rest.
 - The GitHub token lives only in the serve process, and only the web task's
-  submit path writes with it: reviews, their replies and 👍s.
+  submit path writes with it: reviews, their replies and 👍s. For an agent's
+  `checkout_repo`, `serve` reads with it whether repositories are public; the
+  fetch itself goes through git, as a review's checkout does.
+- The socket those calls come through is guarded by its file's permissions
+  and the caller's user id, as `gh`'s stored token is. It takes that one
+  call and nothing else. Any process of yours can call it as any run in
+  progress, a skill's shell commands included, and so have what that run's
+  profile reaches.
+- Text in a PR can steer what an agent asks for, and what it finds can reach
+  a draft. The profile's reach and the public-PR rule bound that. Only
+  repositories in reach are fetched, so a PR can't make `serve` contact one
+  of its author's choosing.
 - Opening a PR page can fetch into the repo's mirror, for the diff of a
   PR no run has one of (see Files changed): only a tracked PR's head and
   base, from `<git_url>`, as a review's checkout fetches them, and never

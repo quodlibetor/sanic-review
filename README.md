@@ -49,7 +49,7 @@ As implemented, not as hoped:
   `claude -p` with only the file-reading tools plus Agent and Skill
   (`runner.tools` narrows that; tools that write, run commands or reach
   the network are refused), `--restricted` to the checkout and the directories you
-  configure, and no MCP servers. Environment variables that look like
+  configure, and no MCP servers but sanic-review's own. Environment variables that look like
   GitHub tokens are removed before it starts. PR text is fenced as data in
   the prompt, but prompt injection is still possible; the mitigation is
   that the worst the agent can do is write a bad draft, which you then
@@ -68,10 +68,18 @@ As implemented, not as hoped:
   given unless `read_paths` covers them, but a skill's shell commands can
   still read them (see above). A poisoned PR could get it to quote a
   file into a draft. Read drafts before posting them.
+- **An agent can ask for more repositories, within its profile's reach.**
+  Its one tool of sanic-review's own, `checkout_repo`, has the running
+  `serve` fetch the default branch of a repository that the profile's
+  `repos` or `reach` covers, for the agent to read. `serve` does the
+  fetching and checks each request; the agent never gets the token. So put
+  repositories in one profile only if whoever reads a review of one may read
+  the others. `agent_github = false` turns the tool off for a profile. A
+  skill's shell commands could use it as any running review.
 - **Reviews of public PRs don't get your private repositories.** When the
-  PR's repository is public, its agent is given only the profile's public
-  ones, unless the profile sets `private_reach_from_public = true`.
-  `read_paths` are given either way.
+  PR's repository is public, its agent is given, and can ask for, only the
+  profile's public ones, unless the profile sets
+  `private_reach_from_public = true`. `read_paths` are given either way.
 - **The dashboard is localhost-only.** It binds `127.0.0.1`, checks the
   `Host` header, and requires a token generated at startup on every
   state-changing request. When the browser says where a request came from

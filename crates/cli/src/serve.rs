@@ -58,6 +58,7 @@ use crate::{
     gate::{Gate, Replace, Summarized, SummaryAsk},
     intake::{self, Added, IntakeAsk, Queue, StoreRequest},
     logging,
+    mcp::{access::Access, endpoint::Endpoint},
     poll::{Fetched, GithubApi, Poller, Priority, Progress, RefreshQueue, Refreshed},
     schedule::{DueTimes, Update, schedule, standing_request},
     sync::{Cause, Syncs},
@@ -225,6 +226,8 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     live.syncs = Syncs::new(&config, github.budget().clone(), Arc::new(SystemClock));
     let live = Arc::new(live);
     worker.set_visibilities(Arc::new(github.clone()));
+    // Before any run starts: it removes what a `serve` that was killed left.
+    let asked = open_to_agents(&worker, &data_dir, &run_store, &github).await;
     worker.set_gate(Gate {
         summaries,
         details: details.clone(),
@@ -360,7 +363,50 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     // stopped: the TUI only gives it back by itself when you quit it.
     drop(ui);
     cancel_running(&worker, ui_kind == Ui::Tui).await;
+    if let Some(asked) = asked {
+        // Waited for, so its socket is gone before this is.
+        asked.abort();
+        let _ = asked.await;
+    }
     result
+}
+
+/// Listens for what running agents ask for, and has `worker` let them.
+/// `None` if this can't, or if another `serve` on the data dir does: reviews
+/// go on without it.
+async fn open_to_agents(
+    worker: &Worker,
+    data_dir: &Path,
+    store: &Arc<Mutex<Store>>,
+    github: &Client,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let program = std::env::current_exe().wrap_err("finding sanic-review's own path");
+    let opened = program.and_then(|program| Ok((program, Endpoint::open(data_dir)?)));
+    let (program, endpoint) = match opened {
+        Ok((program, Some(endpoint))) => (program, endpoint),
+        Ok((_, None)) => {
+            warn!(
+                data_dir = %data_dir.display(),
+                "another `serve` uses this data directory, so this one's agents can't ask for \
+                 more repositories"
+            );
+            return None;
+        }
+        Err(err) => {
+            warn!("agents can't ask for more repositories: {err:?}");
+            return None;
+        }
+    };
+    let access = Arc::new(Access::new(
+        data_dir,
+        program,
+        Arc::clone(store),
+        Arc::new(SystemClock),
+        Arc::new(github.clone()),
+    ));
+    access.sweep().await;
+    worker.set_access(Arc::clone(&access));
+    Some(tokio::spawn(endpoint.serve(access)))
 }
 
 /// Binds the dashboard on `port`, then has `opener`, if any, open it
