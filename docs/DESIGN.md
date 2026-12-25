@@ -2272,7 +2272,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `group_requests` | PRs `sanic-review labels add` asked the running `serve` to add to a group by name: when `serve` took each, and its answer (whether the PR joined, in words), which the command reads and deletes |
 | `views` | last time you looked at each PR in the dashboard. Drives "unseen" |
 | `reactions` | everyone's latest reaction to each comment, as last polled |
-| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, each list's hidden count, and your login as `serve` resolved it, for the commands that write the store without asking GitHub, and `github.ignore_authors` as `serve` last loaded it, for `sanic-review labels list` |
+| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, whether approved PRs are hidden from Your PRs, each list's hidden count, and your login as `serve` resolved it, for the commands that write the store without asking GitHub, and `github.ignore_authors` as `serve` last loaded it, for `sanic-review labels list` |
 
 **Comment bodies.** A comment's body is current when the version held
 (`body_at`, GitHub's `lastEditedAt` for it, else its `created_at`) is at
@@ -2712,6 +2712,21 @@ fonttools (run through `uv`, which only this task needs) to
   status while it hides rows and quiet otherwise, and is absent when it
   has nothing to say. It sits inside the refreshed panes, and is a div
   with no live-region role, so the refresh doesn't announce it again.
+
+  Your PRs can leave out its approved PRs, drafts included: `hide
+  approved` in its heading posts to `/hide-approved`, behind the token and
+  origin checks, and `serve` keeps the choice in `poll_state` until it's
+  taken back, as it does a picked window. They're left out as archived PRs
+  are, before the filter and the counts, and out of Copy for Slack for
+  groups of your PRs, whose bars, "N PRs" and pages still have them. A
+  banner under the heading says how many are hidden, and that hiding is on
+  when none are, with `Show approved`. Copies list a group's archived
+  members and those outside the window, which aren't rows here, so it says
+  how many approved ones of those they leave out too; the page of a group whose copy
+  leaves some out says so. A group that has only such PRs isn't copied, and
+  the notice says why; the clipboard keeps what it had. An approved PR with something to answer is
+  hidden with the rest. Reviews you owe, the TUI, its counts and the top bar's drafts
+  don't change with it.
 
   The recency window's part is a small note at the right end of the tab
   line: `N older PRs are hidden`, from a count-only search per list each

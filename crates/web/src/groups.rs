@@ -189,8 +189,13 @@ pub(crate) fn actions(app: &App, group: &Group, targets: &Targets, back: Option<
             }
         }
         // Read as text by the script: never inserted into the page as markup.
-        pre.slack-plain hidden { (copy.plain) }
-        pre.slack-html hidden { (copy.html) }
+        @if let Some(copy) = copy {
+            pre.slack-plain hidden { (copy.plain) }
+            pre.slack-html hidden { (copy.html) }
+        } @else {
+            // Every PR is approved and hidden: the script says so by its name.
+            span.slack-none hidden { (label.name) }
+        }
     }
 }
 

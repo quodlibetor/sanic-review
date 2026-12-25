@@ -2041,6 +2041,13 @@ pub fn mine_state(row: &MemberRow) -> Option<MineState> {
     })
 }
 
+/// Whether your open PR is approved, a draft or not: what hiding approved
+/// PRs hides.
+#[must_use]
+pub fn is_approved(pr: &MyPr) -> bool {
+    reviewed(pr) == MineState::Approved
+}
+
 /// Where your open PR stands with its reviewers, a draft or not.
 fn reviewed(pr: &MyPr) -> MineState {
     match pr.state.approval {

@@ -602,6 +602,12 @@ and more detail</pre>
 <h2>
 <span class="ttl">Your PRs <span class="dim">1</span>
 </span>
+<form class="happroved" method="post" action="/hide-approved" data-in-place>
+<input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="hide" value="true">
+<input type="hidden" name="back" value="/">
+<button class="linkbtn" type="submit">hide approved</button>
+</form>
 <span class="sp">
 </span>
 </h2>

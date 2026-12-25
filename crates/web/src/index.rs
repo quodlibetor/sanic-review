@@ -6,10 +6,11 @@ use std::{
 };
 
 use axum::{
-    Form,
+    Form, Router,
     extract::{RawQuery, State},
     http::HeaderName,
     response::{IntoResponse, Redirect},
+    routing::post,
 };
 use color_eyre::eyre::Result;
 use maud::{Markup, html};
@@ -23,7 +24,9 @@ use sanic_core::{
     start::{ReviewNow, Why},
     state::{Approval, Block, Checks, Merge, PrState, Urgency},
 };
-use sanic_store::{Decided, LabelKind, List, Member, MemberRow, MyPr, OwedReview, RowFacts};
+use sanic_store::{
+    Decided, LabelKind, List, Member, MemberRow, MyPr, OwedReview, RowFacts, is_approved,
+};
 use serde::Deserialize;
 use tracing::info;
 
@@ -329,6 +332,13 @@ pub fn review_now(key: &PrKey, overview: &Overview, yours: bool) -> ReviewNow {
 /// Tells htmx the address bar's URL once the toolbar's request swaps in.
 const HX_REPLACE_URL: HeaderName = HeaderName::from_static("hx-replace-url");
 
+/// The routes that keep a choice of what the lists show.
+pub(crate) fn choices() -> Router<Shared> {
+    Router::new()
+        .route("/window", post(set_window))
+        .route("/hide-approved", post(set_hide_approved))
+}
+
 pub async fn index(
     State(app): State<Shared>,
     RawQuery(raw): RawQuery,
@@ -336,7 +346,8 @@ pub async fn index(
     let query = IndexQuery::parse(raw.as_deref()).map_err(Error::BadRequest)?;
     let mut overview = Overview::load(&app)?;
     overview.load_facts(&app)?;
-    let listed = Listed::of(&overview, query.archived);
+    let hide_approved = app.store().hide_approved()?;
+    let listed = Listed::of(&overview, query.archived, hide_approved);
     let values: Vec<RowValues> = listed
         .owed
         .iter()
@@ -377,6 +388,8 @@ struct Listed<'a> {
     owed: Vec<Listing<'a, OwedReview, OwedGroup>>,
     /// `None` is archived.
     mine: Vec<Listing<'a, MyPr, Option<MyGroup>>>,
+    /// The approved PRs `mine` leaves out, or `None` while it shows them.
+    approved_hidden: Option<HashSet<&'a PrKey>>,
 }
 
 struct Listing<'a, P, G> {
@@ -386,7 +399,7 @@ struct Listing<'a, P, G> {
 }
 
 impl<'a> Listed<'a> {
-    fn of(overview: &'a Overview, show_archived: bool) -> Self {
+    fn of(overview: &'a Overview, show_archived: bool, hide_approved: bool) -> Self {
         let reviewers = |key: &PrKey| -> Vec<&'a str> {
             overview.facts.get(key).map_or_else(Vec::new, |f| {
                 f.reviewers.iter().map(|r| r.login.as_str()).collect()
@@ -424,10 +437,13 @@ impl<'a> Listed<'a> {
                 Listing { pr, group, values }
             })
             .collect();
-        let mine = overview
+        let (hidden, mine): (Vec<_>, Vec<_>) = overview
             .mine
             .iter()
             .filter(|pr| show_archived || !pr.archived)
+            .partition(|pr| hide_approved && is_approved(pr));
+        let mine = mine
+            .into_iter()
             .map(|pr| {
                 let group = (!pr.archived).then(|| MyGroup::of(pr, overview));
                 let values = RowValues {
@@ -444,7 +460,11 @@ impl<'a> Listed<'a> {
                 Listing { pr, group, values }
             })
             .collect();
-        Self { owed, mine }
+        Self {
+            owed,
+            mine,
+            approved_hidden: hide_approved.then(|| hidden.iter().map(|pr| &pr.key).collect()),
+        }
     }
 }
 
@@ -873,7 +893,7 @@ fn lists(
         div #panes hx-get=(query.href()) hx-trigger=(crate::live::TRIGGER) hx-select="#panes"
             hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled) {
             (owed_list(app, overview, rows, groups, &listed.owed, query))
-            (my_list(app, overview, rows, groups, &listed.mine, query))
+            (my_list(app, overview, rows, groups, listed, query))
             (groups.past_link())
             (rows.names())
         }
@@ -1070,9 +1090,19 @@ fn my_list(
     overview: &Overview,
     rows: &RowGroups,
     groups: &GroupRows,
-    listed: &[Listing<MyPr, Option<MyGroup>>],
+    listed: &Listed,
     query: &IndexQuery,
 ) -> Markup {
+    let approved_hidden = listed.approved_hidden.as_ref();
+    // What copies leave out of groups that no row here would show anyway.
+    let unlisted = approved_hidden.map_or(0, |hidden| {
+        groups
+            .of(LabelKind::Mine)
+            .flat_map(|(group, _)| group.members.iter().filter(|m| group.left_out(m)))
+            .filter(|m| !hidden.contains(m.member.key()))
+            .count()
+    });
+    let listed = &listed.mine[..];
     let shown = shown(listed, query);
     let back = query.href();
     let blocks = group_blocks(
@@ -1100,19 +1130,33 @@ fn my_list(
                 .count(),
         )
     };
-    let archived = overview.mine.iter().filter(|pr| pr.archived).count();
+    let archived = overview
+        .mine
+        .iter()
+        .filter(|pr| pr.archived && !(approved_hidden.is_some() && is_approved(pr)))
+        .count();
     let note = filter::not_applied(&query.filter, Side::Mine, &app.me);
     html! {
         section.list #mine {
             h2 {
                 span.ttl { "Your PRs " span.dim { (count(shown.len(), listed.len())) } }
                 (clear_finished(app, groups, &back))
+                @if approved_hidden.is_none() {
+                    (hide_approved_form(app, true, "hide approved", &back))
+                }
                 (archived_toggle(query, archived))
             }
+            @if let Some(n) = approved_hidden { (approved_banner(app, n.len(), unlisted, &back)) }
             (hidden_banner(query, listed.len() - shown.len(), note.as_deref()))
             @if listed.is_empty() {
                 (blocks)
-                p.dim { "No open PRs of yours." }
+                p.dim {
+                    @if approved_hidden.is_some_and(|hidden| !hidden.is_empty()) {
+                        "No open PRs of yours but the approved ones."
+                    } @else {
+                        "No open PRs of yours."
+                    }
+                }
             } @else {
                 @if !shown.is_empty() { (columns()) }
                 (blocks)
@@ -1135,6 +1179,75 @@ fn my_list(
             }
         }
     }
+}
+
+/// The form that hides approved PRs from Your PRs, or shows them again.
+fn hide_approved_form(app: &App, hide: bool, words: &str, back: &str) -> Markup {
+    html! {
+        form.happroved method="post" action="/hide-approved" data-in-place {
+            (csrf_field(app))
+            input type="hidden" name="hide" value=(hide);
+            input type="hidden" name="back" value=(back);
+            button.linkbtn type="submit" { (words) }
+        }
+    }
+}
+
+/// While approved PRs are hidden, a line that says so, with the way to see
+/// them: there even when there are none, since the next one would be hidden.
+/// `hidden` would be rows here; `unlisted` more are only left out of copies,
+/// members of groups that are archived or outside the window.
+fn approved_banner(app: &App, hidden: usize, unlisted: usize, back: &str) -> Markup {
+    let n = u32::try_from(hidden).unwrap_or(u32::MAX);
+    let more = u32::try_from(unlisted).unwrap_or(u32::MAX);
+    let why = "archived or older than this list goes";
+    html! {
+        div.hidden-banner.quiet[hidden + unlisted == 0] {
+            span.say {
+                @if hidden + unlisted == 0 {
+                    "Approved PRs are hidden, here and in Copy for Slack; there are none now."
+                } @else if hidden == 0 {
+                    "Approved PRs are hidden. None would be listed here now, but Copy for Slack leaves out "
+                    strong { (plural(more, "approved PR", "approved PRs")) }
+                    " from your groups, " (why) "."
+                } @else {
+                    strong {
+                        (plural(n, "approved PR", "approved PRs"))
+                        (if n == 1 { " is hidden" } else { " are hidden" })
+                    }
+                    ", here and in Copy for Slack"
+                    @if more > 0 {
+                        ", which also leaves out " (plural(more, "approved PR", "approved PRs")) " from your groups, " (why)
+                    }
+                    "."
+                }
+            }
+            (hide_approved_form(app, false, "Show approved", back))
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HideApprovedForm {
+    hide: bool,
+    /// The index's URL, to go back to as it was.
+    back: Option<String>,
+}
+
+/// Hides approved PRs from Your PRs and its copies, or shows them, until
+/// told otherwise, then goes back to the index.
+pub async fn set_hide_approved(
+    State(app): State<Shared>,
+    Form(form): Form<HideApprovedForm>,
+) -> Result<Redirect, Error> {
+    app.store().set_hide_approved(form.hide)?;
+    info!(
+        hide = form.hide,
+        "approved PRs hidden or shown from the dashboard"
+    );
+    Ok(Redirect::to(
+        &IndexQuery::from_href(form.back.as_deref()).href(),
+    ))
 }
 
 /// Clear merged & closed for every group of your PRs at once, while any has

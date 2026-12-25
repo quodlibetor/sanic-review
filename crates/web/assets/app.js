@@ -2795,6 +2795,11 @@
   });
   // The text a group's actions carry: an index group row's, or the page's.
   function copyForSlack(row) {
+    const none = row.querySelector(".slack-none");
+    if (none) {
+      say("Nothing copied: every PR in " + none.textContent + " is approved, and Your PRs hides those");
+      return;
+    }
     const plain = row.querySelector(".slack-plain");
     const html = row.querySelector(".slack-html");
     if (!plain || !html || !navigator.clipboard) {

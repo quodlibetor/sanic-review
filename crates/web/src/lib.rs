@@ -766,7 +766,7 @@ impl Dashboard {
             .merge(groups::routes())
             .merge(row_groups::routes())
             .merge(sync::routes())
-            .route("/window", post(index::set_window))
+            .merge(index::choices())
             .route("/settings", get(settings::page))
             .route(
                 "/settings/manual-reviews",

@@ -739,3 +739,130 @@ async fn an_emptied_groups_page_offers_no_undo_that_cant_apply() {
     assert!(body.contains(&restore), "{body}");
     assert!(!body.contains(&unclear), "{body}");
 }
+
+/// A group whose every PR is hidden has no text to copy, only its name for
+/// the notice, on the index and on its page, until they're shown.
+#[tokio::test]
+async fn a_group_of_only_hidden_prs_has_nothing_to_copy() {
+    let f = fixture(false).await;
+    let name = sanic_core::label::LabelName::parse("ring race").unwrap();
+    let label = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
+        .unwrap()
+        .0;
+    let approved = PrSnapshot {
+        review_decision: Some("APPROVED".into()),
+        ..yours(1, "Lap one")
+    };
+    f.store()
+        .record_whole_labelled(&approved, None, "me", "default", &[], Some(label))
+        .unwrap();
+    let none = r#"<span class="slack-none" hidden>ring race</span>"#;
+    for hide in ["true", "false"] {
+        f.post("/hide-approved", &[("hide", hide), ("back", "/")])
+            .await;
+        let index = f.get("/").await.body;
+        let page = f.get(&format!("/labels/{label}")).await.body;
+        for body in [group_row(list_of(&index, "mine"), label), &page] {
+            assert_eq!(body.contains(none), hide == "true", "{body}");
+            assert_eq!(body.contains("slack-plain"), hide == "false", "{body}");
+        }
+    }
+    // One that ended isn't hidden, so then there's something to copy.
+    f.post("/hide-approved", &[("hide", "true"), ("back", "/")])
+        .await;
+    f.store()
+        .record_whole_labelled(
+            &yours(2, "Lap two"),
+            Some(ClosedAs::Merged),
+            "me",
+            "default",
+            &[],
+            Some(label),
+        )
+        .unwrap();
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    assert!(slack_panel(&page).contains("Lap two"), "{page}");
+}
+
+/// Hidden, approved PRs leave Your PRs and the copies of its groups, with a
+/// line saying so, until they're shown again.
+#[tokio::test]
+async fn approved_prs_can_be_hidden_from_your_prs_and_its_copies() {
+    let f = fixture(false).await;
+    let label = f.mine_group();
+    let approved = |number, is_draft| PrSnapshot {
+        review_decision: Some("APPROVED".into()),
+        is_draft,
+        ..yours(number, "Loose and approved")
+    };
+    for snap in [approved(11, false), approved(12, true)] {
+        f.store().record_whole(&snap, "me", "default", &[]).unwrap();
+    }
+    let has = |text: &str, n: u32| text.contains(&format!(r#"data-key="{}""#, zone(n)));
+    let page = f.get("/").await.body;
+    let list = list_of(&page, "mine");
+    assert!([3, 11, 12].iter().all(|n| has(list, *n)), "{list}");
+    assert!(!list.contains("Show approved"), "{list}");
+
+    let hide = |hide| [("hide", hide), ("back", "/?q=o")];
+    let hidden = f.post("/hide-approved", &hide("true")).await;
+    assert_eq!(location(&hidden), "/?q=o");
+    let page = f.get("/").await.body;
+    let list = list_of(&page, "mine");
+    assert!(![3, 11, 12].iter().any(|n| has(list, *n)), "{list}");
+    assert!(has(list, 1) && has(list, 5), "{list}");
+    // These and the fixture's own.
+    assert!(
+        list.contains("<strong>4 approved PRs are hidden</strong>, here and in Copy for Slack."),
+        "{list}"
+    );
+    let copied = slack_panel(group_row(list, label));
+    assert!(!copied.contains("part 3"), "{copied}");
+    assert!(copied.contains("part 2"), "{copied}");
+    assert!(!copied.contains("approved"), "{copied}");
+
+    // An archived member is no row here, but the copy leaves it out too.
+    f.store().set_archived(&zone(3), true, "me").unwrap();
+    let page = f.get("/").await.body;
+    let list = list_of(&page, "mine");
+    assert!(!slack_panel(group_row(list, label)).contains("part 3"));
+    assert!(
+        list.contains(
+            "<strong>3 approved PRs are hidden</strong>, here and in Copy for Slack, which also \
+             leaves out 1 approved PR from your groups, archived or older than this list goes."
+        ),
+        "{list}"
+    );
+    // So it isn't said that there are none while a copy leaves one out.
+    for key in [key(9), zone(11), zone(12)] {
+        f.store().set_archived(&key, true, "me").unwrap();
+    }
+    let page = f.get("/").await.body;
+    let list = list_of(&page, "mine");
+    assert!(
+        list.contains(
+            "None would be listed here now, but Copy for Slack leaves out \
+             <strong>1 approved PR</strong> from your groups, archived or older than this list goes."
+        ),
+        "{list}"
+    );
+    for key in [key(9), zone(3), zone(11), zone(12)] {
+        f.store().set_archived(&key, false, "me").unwrap();
+    }
+
+    // The group's page keeps the row, and says what the copy leaves out.
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    assert!(has(&page, 3), "{page}");
+    assert!(!slack_panel(&page).contains("part 3"), "{page}");
+    assert!(
+        page.contains("Copy for Slack leaves out 1 approved PR: Your PRs hides them."),
+        "{page}"
+    );
+
+    f.post("/hide-approved", &hide("false")).await;
+    let page = f.get("/").await.body;
+    let list = list_of(&page, "mine");
+    assert!([3, 11, 12].iter().all(|n| has(list, *n)), "{list}");
+}

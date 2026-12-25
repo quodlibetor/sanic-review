@@ -23,7 +23,8 @@ use sanic_core::{
 };
 use sanic_store::{
     ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
-    MemberRow, MineState, Progress, Removal, Renamed, Restored, mine_marks, mine_state, progress,
+    MemberRow, MineState, Progress, Removal, Renamed, Restored, is_approved, mine_marks,
+    mine_state, progress,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -108,11 +109,13 @@ pub(crate) struct Group {
     /// The members the poller polls, by a pin or because the lists have
     /// them: none while the group is closed, which pins nothing.
     polled: HashSet<PrKey>,
+    /// Your PRs hides approved PRs, so the copy of a group of them does.
+    hide_approved: bool,
 }
 
 impl Group {
     pub(crate) fn load(app: &App, id: LabelId) -> Result<Self, Error> {
-        let (label, members) = {
+        let (label, members, hide_approved) = {
             let store = app.store();
             let label = store
                 .label(id)
@@ -121,7 +124,9 @@ impl Group {
             let members = store
                 .label_members(id, &app.me, &app.ignore_authors())
                 .map_err(Error::internal)?;
-            (label, members)
+            let hide =
+                label.kind == LabelKind::Mine && store.hide_approved().map_err(Error::internal)?;
+            (label, members, hide)
         };
         let overview = Overview::load_label(app, &members).map_err(Error::internal)?;
         let since = since(app);
@@ -143,6 +148,7 @@ impl Group {
             members,
             overview,
             polled,
+            hide_approved,
         })
     }
 
@@ -210,6 +216,14 @@ impl Group {
                 (name, stacks)
             })
             .collect()
+    }
+
+    /// Whether the copy leaves `member` out: an open, approved PR of yours
+    /// while Your PRs hides those.
+    pub(crate) fn left_out(&self, member: &MemberRow) -> bool {
+        self.hide_approved
+            && member.closed_as.is_none()
+            && matches!(&member.member, Member::Mine(pr) if is_approved(pr))
     }
 
     /// The members one after another, in [`Group::arranged`]'s order.
@@ -320,7 +334,17 @@ fn header(app: &App, group: &Group) -> Markup {
             }
             (head_actions(app, group))
         }
-        div #lb-state { (groups::bar(label.kind, &c, "lb-bar-pop")) }
+        div #lb-state {
+            (groups::bar(label.kind, &c, "lb-bar-pop"))
+            @let left_out = group.members.iter().filter(|m| group.left_out(m)).count();
+            @if left_out > 0 {
+                p.lb-meta {
+                    "Copy for Slack leaves out "
+                    (plural(u32::try_from(left_out).unwrap_or(u32::MAX), "approved PR", "approved PRs"))
+                    ": Your PRs hides them."
+                }
+            }
+        }
     }
 }
 
@@ -941,8 +965,13 @@ fn copy_marks(group: &Group, member: &MemberRow, state: CopyState) -> Vec<CopySt
     }
 }
 
-/// The group as Copy for Slack writes it, with the emoji as configured.
-pub(crate) fn slack_copy(app: &App, group: &Group) -> slack::SlackCopy {
+/// The group as Copy for Slack writes it, with the emoji as configured,
+/// less the approved PRs while Your PRs hides them. `None` when that leaves
+/// out every PR it has, which would copy as a bare heading.
+pub(crate) fn slack_copy(app: &App, group: &Group) -> Option<slack::SlackCopy> {
+    if !group.members.is_empty() && group.members.iter().all(|m| group.left_out(m)) {
+        return None;
+    }
     let line = |member: &MemberRow| {
         let state = copy_state(app, group, member);
         Line {
@@ -962,16 +991,21 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> slack::SlackCopy {
             repo,
             stacks: stacks
                 .iter()
-                .map(|stack| stack.members.iter().map(line).collect())
+                .map(|stack| {
+                    let copied = stack.members.iter().filter(|m| !group.left_out(m));
+                    copied.map(line).collect::<Vec<_>>()
+                })
+                .filter(|stack| !stack.is_empty())
                 .collect(),
         })
+        .filter(|block: &Block| !block.stacks.is_empty())
         .collect();
-    slack::render(
+    Some(slack::render(
         &group.label.name,
         group.label.kind,
         &blocks,
         &app.slack_emoji(),
-    )
+    ))
 }
 
 // Review all left.

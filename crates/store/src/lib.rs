@@ -110,7 +110,7 @@ pub use labels::{
     AddUndo, AddUndone, Cleared, ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins,
     LabelWas, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member, MemberRow, Membership, Merged, MineAdd,
     MineAdded, MineState, MovedPr, Progress, Removal, Renamed, Restored, Reused, StackLeft,
-    StackRow, StackToAdd, UndoneAdd, mine_marks, mine_state, progress,
+    StackRow, StackToAdd, UndoneAdd, is_approved, mine_marks, mine_state, progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
@@ -660,6 +660,16 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the dashboard leaves your approved PRs out of Your PRs and of
+    /// what it copies of them. It doesn't until told to.
+    pub fn hide_approved(&self) -> Result<bool> {
+        Ok(self.poll_state(HIDE_APPROVED_KEY)?.as_deref() == Some("true"))
+    }
+
+    pub fn set_hide_approved(&self, hide: bool) -> Result<()> {
+        self.set_poll_state(HIDE_APPROVED_KEY, if hide { "true" } else { "false" })
+    }
+
     /// Records how many open PRs of `list` a reconcile found quiet for
     /// longer than `window` days. Each window keeps its own count, so going
     /// back to one has its last count until a reconcile counts again.
@@ -681,6 +691,8 @@ impl Store {
 }
 
 const WINDOW_CHOICE_KEY: &str = "window.choice";
+
+const HIDE_APPROVED_KEY: &str = "mine.hide_approved";
 
 /// One of the index's lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1509,6 +1521,16 @@ mod tests {
         assert_eq!(store.window_choice().unwrap(), Some(WindowChoice::All));
         store.set_window_choice(None).unwrap();
         assert_eq!(store.window_choice().unwrap(), None);
+    }
+
+    #[test]
+    fn approved_prs_are_shown_until_hidden() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!store.hide_approved().unwrap());
+        store.set_hide_approved(true).unwrap();
+        assert!(store.hide_approved().unwrap());
+        store.set_hide_approved(false).unwrap();
+        assert!(!store.hide_approved().unwrap());
     }
 
     #[test]
