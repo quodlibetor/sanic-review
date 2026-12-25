@@ -60,6 +60,11 @@ pub struct Claude {
     timeout: Duration,
 }
 
+/// Has a resumed session follow the system prompt it's given. Otherwise
+/// Claude Code goes on with the one it recorded as the session began, and
+/// says nothing of it.
+pub(crate) const OWN_SYSTEM_PROMPT: [&str; 2] = ["--system-prompt-snapshot", "off"];
+
 /// One headless session.
 pub struct Invocation<'a> {
     /// The agent's working directory, and the root of its file access.
@@ -169,6 +174,7 @@ impl Claude {
         // that run sees only its own turns.
         if let Some(session) = inv.resume {
             cmd.args(["--resume", session, "--fork-session"]);
+            cmd.args(OWN_SYSTEM_PROMPT);
         }
         for dir in inv.add_dirs {
             cmd.arg("--add-dir").arg(dir);
@@ -402,6 +408,7 @@ mod tests {
                 .any(|a| a == ["--resume", "sess-9", "--fork-session"]),
             "{args:?}"
         );
+        assert!(args.windows(2).any(|a| a == OWN_SYSTEM_PROMPT), "{args:?}");
         assert!(args.contains(&std::ffi::OsStr::new("-p")), "{args:?}");
         assert!(
             args.contains(&std::ffi::OsStr::new("--restricted")),

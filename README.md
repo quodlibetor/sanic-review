@@ -126,7 +126,7 @@ cargo install --locked --git https://github.com/quodlibetor/sanic-review sanic-r
 
 You need:
 
-- the `claude` CLI (Claude Code) on your `PATH`, logged in;
+- the `claude` CLI (Claude Code) 2.1.267 or later on your `PATH`, logged in;
 - a GitHub token: `GITHUB_TOKEN` if it's set, otherwise whatever
   `gh auth token` prints. Team review requests need the `read:org` scope.
 - `git`, and your usual git credential helper for private repos.

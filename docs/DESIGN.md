@@ -257,8 +257,10 @@ resumes the agent session of a PR's latest run that has one (or of that
 run), so you can ask the reviewer about its review. Claude Code keys
 sessions by directory, so the run's worktree is checked out again at its
 original path, `worktrees/<run id>` in the data dir, at the run's head, and
-`claude --resume` runs there in the foreground. A resumed session doesn't
-keep its system prompt, so the chat's says it's a chat with the reviewer,
+`claude --resume` runs there in the foreground. Its own system prompt takes
+the place of the review's (`--system-prompt-snapshot off`, without which
+Claude Code goes on with the one the session began with, as regenerations and
+push reviews pass too). It says it's a chat with the reviewer,
 who can answer now, that it still mustn't post, run `gh` or reach the
 network, and that drafts change only on the dashboard. It keeps the review's
 limits: `--restricted` and `--strict-mcp-config` (the PR's own

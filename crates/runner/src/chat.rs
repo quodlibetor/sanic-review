@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    claude::{TOKEN_VARS, token_vars},
+    claude::{OWN_SYSTEM_PROMPT, TOKEN_VARS, token_vars},
     prompt::CHAT_ENVIRONMENT,
 };
 
@@ -52,6 +52,8 @@ impl ChatCommand {
         let mut args: Vec<String> = [
             "--resume",
             &self.session_id,
+            OWN_SYSTEM_PROMPT[0],
+            OWN_SYSTEM_PROMPT[1],
             "--restricted",
             "--strict-mcp-config",
             "--tools",
@@ -177,6 +179,8 @@ mod tests {
             [
                 "--resume",
                 "sess-9",
+                "--system-prompt-snapshot",
+                "off",
                 "--restricted",
                 "--strict-mcp-config",
                 "--tools",
@@ -234,7 +238,7 @@ mod tests {
             chat(false).shell_line_unsetting(&["GH_TOKEN".into(), "odd name".into()]),
             format!(
                 "cd /data/worktrees/3 && env -u GH_TOKEN -u 'odd name' '/opt/my claude' \
-                 --resume sess-9 --restricted \
+                 --resume sess-9 --system-prompt-snapshot off --restricted \
                  --strict-mcp-config --tools Read,Grep,Glob,Agent,Skill \
                  --allowedTools Read,Grep,Glob,Agent,Skill \
                  --append-system-prompt {} \
