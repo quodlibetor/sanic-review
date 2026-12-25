@@ -13,6 +13,7 @@ use tracing::info;
 use crate::{
     App, Error, Shared,
     cells::plural,
+    context,
     page::{self, Card, Kind, Tone, csrf_field, keycap},
 };
 
@@ -179,6 +180,26 @@ fn notifications() -> Markup {
 }
 
 /// Says where the settings kept in the config file go.
+/// The repositories profiles name for their agents to read, as last fetched.
+/// The config is where they're changed.
+fn references(app: &App) -> Result<Markup, Error> {
+    let repos = app.store().reference_repos().map_err(Error::internal)?;
+    Ok(html! {
+        h2 #references { "Reference repositories" }
+        p {
+            "Reviews' agents get snapshots of the default branches of the repositories that their "
+            "profile's " code { "repos" } " names. Each is fetched "
+            "as " code { "serve" } " starts, and before a review that gets it. The config file is "
+            "where they're set."
+        }
+        @if repos.is_empty() {
+            p.dim { "None yet." }
+        } @else {
+            ul.runctx { @for repo in &repos { li { (context::snapshot(repo, true)) } } }
+        }
+    })
+}
+
 fn config_note(app: &App) -> Markup {
     html! {
         p.dim {
@@ -238,6 +259,7 @@ pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
         (auto_review_authors(&manual))
         (other_authors(&manual))
         (confirmations(&app))
+        (references(&app)?)
         (notifications())
     };
     Ok(page::layout_in(

@@ -2910,7 +2910,7 @@
     "toggle",
     function (e) {
       const group = e.target;
-      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.fmore[id], details.fdd[id], details#fwindow, details.wmenu[id]")) return;
+      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.fmore[id], details.fdd[id], details#fwindow, details.wmenu[id], details.runctx[id]")) return;
       if (wide.matches && group.matches("details.fdd")) return;
       if (group.open) unfolded.add(group.id);
       else unfolded.delete(group.id);

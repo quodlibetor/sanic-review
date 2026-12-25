@@ -26,7 +26,7 @@ use serde::Deserialize;
 use tracing::{info, warn};
 
 use crate::{
-    App, Error, PrPath, RunWait, Shared, chat, diff,
+    App, Error, PrPath, RunWait, Shared, chat, context, diff,
     files::{self, Layout, View},
     filter::IndexQuery,
     head_diff::{self, HeadDiff},
@@ -450,6 +450,7 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
                     }
                 }
                 @if !h.runs.is_empty() { (run_list(&pr.key, h.runs, h.shown)) }
+                @if let Some(run) = h.shown { (context::section(app, &pr.key, run)) }
             }
         }
     }

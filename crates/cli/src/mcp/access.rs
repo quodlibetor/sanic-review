@@ -254,6 +254,7 @@ impl Access {
             program: self.program.clone(),
             data_dir: self.data_dir.clone(),
             dir,
+            failed: Arc::default(),
         })
     }
 

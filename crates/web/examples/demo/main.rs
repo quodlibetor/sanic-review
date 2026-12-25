@@ -303,6 +303,11 @@ mod tests {
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         assert!(page.contains("saturating_add"), "{page}");
         assert!(page.contains("Asking for a friend"), "{page}");
+        assert!(page.contains("Left out, which the agent wasn't told by name"));
+        let failed = get(&url, "/pr/quodlibetor/s3glob/131").await;
+        assert!(failed.contains("1 not given · no tools"), "{failed}");
+        let settings = get(&url, "/settings").await;
+        assert!(settings.contains("quodlibetor/hedgehogs"), "{settings}");
         let files = get(&url, &format!("/pr/{owner}/{name}/{number}?view=files")).await;
         assert!(files.starts_with("HTTP/1.1 200"), "{files}");
         assert!(files.contains("tests/count.rs"), "{files}");

@@ -971,7 +971,12 @@ impl Worker {
             .map(|r| r.reference.clone())
             .collect();
         let read_paths = settings.profile.settle_read_paths();
-        self.store().record_given(run.id, &given, &read_paths)?;
+        let narrowed = settings.profile.reach.is_narrowed(&run.request.key.repo);
+        {
+            let mut store = self.store();
+            store.record_given(run.id, &given, &read_paths)?;
+            store.record_reach(run.id, narrowed, &settings.profile.withheld)?;
+        }
         self.let_ask(run, reach.clone(), settings).await;
         Ok(())
     }
@@ -1054,19 +1059,29 @@ impl Worker {
     /// before it was narrowed, if its profile does. Failing isn't worth the
     /// review.
     async fn let_ask(&self, run: &QueuedRun, reach: Reach, settings: &mut RunSettings) {
-        let Some(access) = self.access.get() else {
-            return;
-        };
         if !settings.profile.agent_github {
             return;
         }
+        let unoffered = "serve couldn't offer them; its log says why";
+        let Some(access) = self.access.get() else {
+            self.no_tools(run, unoffered);
+            return;
+        };
         let url = run.request.key.url();
         let terms = Terms::of(run, reach, settings);
         match access.grant(run.id, terms, &settings.references).await {
             Ok(tools) => settings.tools = Some(tools),
             Err(err) => {
                 warn!(%url, "the agent can't ask for repositories: {err:?}");
+                self.no_tools(run, unoffered);
             }
+        }
+    }
+
+    /// Records for the PR page `why` `run`'s agent has no tools to ask with.
+    fn no_tools(&self, run: &QueuedRun, why: &str) {
+        if let Err(err) = self.store().record_tools_error(run.id, why) {
+            warn!(url = %run.request.key.url(), "{err:?}");
         }
     }
 
@@ -1120,9 +1135,26 @@ impl Worker {
         let Some(_place) = place else {
             return Ok(None);
         };
-        self.runner
-            .review(run, ctx, &settings, stop.stopped())
-            .await
+        self.run_agent(run, ctx, &settings, stop).await
+    }
+
+    /// Runs `run`'s agent, and records it if that went without the tools it
+    /// was offered. Another attempt's [`Worker::give`] clears that.
+    async fn run_agent(
+        &self,
+        run: &QueuedRun,
+        ctx: &PrContext,
+        settings: &RunSettings,
+        stop: &Stopper,
+    ) -> Result<Option<Reviewed>> {
+        let reviewed = self.runner.review(run, ctx, settings, stop.stopped()).await;
+        if let Some(status) = settings.tools.as_ref().and_then(|t| t.failed.get()) {
+            self.no_tools(
+                run,
+                &format!("Claude Code didn't connect to them ({status})"),
+            );
+        }
+        reviewed
     }
 
     /// Runs `run`'s agent as `resumed`, in the session it resumes.
@@ -1155,10 +1187,7 @@ impl Worker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(run.id, resumed.clone());
-        let reviewed = self
-            .runner
-            .review(resumed, ctx, settings, stop.stopped())
-            .await;
+        let reviewed = self.run_agent(resumed, ctx, settings, stop).await;
         self.resuming
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2654,6 +2683,25 @@ pub(crate) mod tests {
         let store = pushed.store.lock().unwrap();
         let had = store.session_checkouts(pushed.run).unwrap();
         assert_eq!(had[0].at.commit, was);
+    }
+
+    /// The session was gone, so its agent was the second to start.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_reviewed_afresh_says_if_that_agent_went_without_the_tools() {
+        let fails = |_: &crate::mcp::calls::GitHub, worker: &Arc<Worker>, _| {
+            let said = worker.data_dir().parent().unwrap();
+            let said = said.join("fake/answer.jsonl");
+            let init = serde_json::json!({ "type": "system", "subtype": "init",
+                "mcp_servers": [{ "name": "sanic", "status": "failed" }] });
+            let then = std::fs::read_to_string(&said).unwrap();
+            std::fs::write(&said, format!("{init}\n{then}")).unwrap();
+        };
+        let (pushed, _) = push_after_a_checkout_with(None, "", "org/lib", 0, fails).await;
+        let store = pushed.store.lock().unwrap();
+        assert_eq!(store.run(pushed.run).unwrap().unwrap().status, "succeeded");
+        let why = store.run_context(pushed.run).unwrap().tools_error;
+        let expected = "Claude Code didn't connect to them (failed)";
+        assert_eq!(why.as_deref(), Some(expected));
     }
 
     /// GitHub not saying what the session may still have is waited out, and

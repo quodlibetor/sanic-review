@@ -18,11 +18,11 @@ use sanic_core::{
     pr::{BodyState, ClosedAs, Comment, Placement, PrKey, PrSnapshot, Review, ReviewState, Thread},
     repo::RepoName,
     run::{
-        Confidence, DraftComment, InlineComment, ReviewRequest, ReviewResult, ReviewTrigger,
-        Severity, Side, Verdict,
+        BranchCommit, Confidence, DraftComment, InlineComment, Reference, ReviewRequest,
+        ReviewResult, ReviewTrigger, Severity, Side, Verdict,
     },
 };
-use sanic_store::{DraftRow, DraftStatus, LabelKind, List, Store};
+use sanic_store::{Asker, DraftRow, DraftStatus, LabelKind, List, SearchAsked, Store};
 use sha2::{Digest, Sha256};
 
 /// The GitHub login the demo dashboard is for.
@@ -498,6 +498,7 @@ fn showcase(store: &mut Store, s: &mut Seeded) -> Result<()> {
     record(store, s, &pr, &[("count", 4)])?;
     let run = queue(store, &pr)?;
     claim(store, run)?;
+    looked_around(store, run)?;
     store.finish_review(run, &showcase_review())?;
     // The nit is accepted; the rest wait on you.
     for draft in store.draft_rows(run)? {
@@ -702,6 +703,7 @@ fn failed(store: &mut Store, s: &mut Seeded) -> Result<()> {
     record(store, s, &pr, &[("globs", 1)])?;
     let run = queue(store, &pr)?;
     claim(store, run)?;
+    went_without(store, run)?;
     store.fail_run(
         run,
         "claude exited with status 1\nError: the globs went all the way down",
@@ -781,6 +783,104 @@ fn done(store: &mut Store, s: &mut Seeded) -> Result<()> {
     s.pins.posted(run, 44.0);
     s.pins.view(store, &pr.key, 44.0)?;
     Ok(())
+}
+
+/// `name`'s default branch as the demo has it.
+fn main_of(name: &str) -> BranchCommit {
+    BranchCommit {
+        branch: "main".into(),
+        commit: sha(name),
+        looked_at: ago(2.0),
+    }
+}
+
+/// The showcase's agent read around: a snapshot, a session it goes on in,
+/// what it asked for and searched, some of it in a chat, and some refused.
+fn looked_around(store: &mut Store, run: i64) -> Result<()> {
+    let mine = |name: &str| RepoName::new("quodlibetor", name);
+    let (hedgehogs, globs) = (main_of("hedgehogs"), main_of("s3glob"));
+    store.record_reference(&mine("s3glob"), &globs)?;
+    store.record_reference(&mine("hedgehogs"), &hedgehogs)?;
+    store.record_reference_error(&mine("hedgehogs"), "fetching timed out")?;
+    let snapshots = [
+        Reference {
+            repo: mine("s3glob"),
+            at: Some(globs),
+            error: None,
+        },
+        Reference {
+            repo: mine("hedgehogs"),
+            at: Some(hedgehogs),
+            error: Some("fetching timed out".into()),
+        },
+    ];
+    store.record_given(run, &snapshots, &[])?;
+    store.record_reach(run, true, &[mine("secret-rings")])?;
+    let (chat, ()) = store.open_chat(run, run, false, false, |_| Ok(()))?;
+    let chat = Asker {
+        run,
+        chat: Some(chat.id),
+    };
+    let nursery = main_of("nursery");
+    let row = store.record_checkout(run, &mine("nursery"), None, &nursery, None, true)?;
+    store.land_checkout(row)?;
+    let widgets = main_of("widgets");
+    let row = store.record_checkout(run, &mine("widgets"), None, &widgets, None, false)?;
+    store.land_checkout(row)?;
+    let base = sha("flock base");
+    let row = store.record_checkout(
+        chat,
+        &mine("flock"),
+        Some(31),
+        &main_of("flock"),
+        Some(&base),
+        false,
+    )?;
+    store.land_checkout(row)?;
+    let at = ago(1.9);
+    let hold = "claude_hold: .claude/settings.json, .claude/skills/spin/SKILL.md";
+    store.record_checkout_error(run, &mine("flock"), Some(27), &at, hold, false)?;
+    let elsewhere = RepoName::new("eggman", "badniks");
+    store.record_checkout_error(run, &elsewhere, None, &at, "not_in_reach", false)?;
+    let search = |query: &str, given, repos: &[&str], error: Option<&str>| SearchAsked {
+        asked_at: at.clone(),
+        query: query.into(),
+        page: 1,
+        given,
+        repos: repos.iter().copied().map(mine).collect(),
+        error: error.map(Into::into),
+        ..SearchAsked::default()
+    };
+    let mut filtered = search("frobbed_count", 1, &["widgets"], None);
+    filtered.language = Some("rust".into());
+    filtered.dropped = 2;
+    let mut in_chat = search("wait politely", 3, &["flock"], None);
+    in_chat.chat = chat.chat;
+    for asked in [
+        search("frobnicator::count", 4, &["nursery", "widgets"], None),
+        filtered,
+        search("count past NOT three OR", 0, &[], Some("invalid_query")),
+        in_chat,
+    ] {
+        let row = store.record_search(run, &asked)?;
+        store.settle_search(row, &asked)?;
+    }
+    if let Some(chat) = chat.chat {
+        store.close_chat(chat)?;
+    }
+    Ok(())
+}
+
+/// The failed review's agent had next to nothing.
+fn went_without(store: &mut Store, run: i64) -> Result<()> {
+    let lost = Reference {
+        repo: RepoName::new("quodlibetor", "hedgehogs"),
+        at: None,
+        error: Some("fetching timed out".into()),
+    };
+    store.record_given(run, &[lost], &[])?;
+    store.record_reach(run, false, &[])?;
+    store.record_tools_error(run, "Claude Code didn't connect to them (failed)")
 }
 
 const SHOWCASE_BODY: &str = "\

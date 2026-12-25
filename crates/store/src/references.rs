@@ -109,6 +109,23 @@ pub struct SearchAsked {
     pub error: Option<String>,
 }
 
+/// What a run's agent had beyond the PR, and what it went without.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunContext {
+    /// Whether its reach was narrowed to public repositories, since anyone
+    /// may read its review.
+    pub narrowed: bool,
+    /// The repositories its profile names that it didn't get for that.
+    pub withheld: Vec<RepoName>,
+    /// Why its agent couldn't ask for more, if it was meant to be able to.
+    pub tools_error: Option<String>,
+    /// The snapshots it started with, or couldn't.
+    pub references: Vec<Reference>,
+    /// What its agent asked for or got back, and what a chat with it did.
+    pub asked: Vec<Asked>,
+    pub searches: Vec<SearchAsked>,
+}
+
 fn given_read_paths(conn: &Connection, id: i64) -> Result<Option<Vec<PathBuf>>> {
     conn.query_row("SELECT read_paths FROM runs WHERE id = ?1", [id], |row| {
         row.get::<_, Option<String>>(0)
@@ -160,6 +177,15 @@ impl Store {
             params![repo.to_string(), error],
         )?;
         Ok(())
+    }
+
+    /// The default branch of every reference repository, as last looked at.
+    pub fn reference_repos(&self) -> Result<Vec<Reference>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT repo, branch, commit_sha, looked_at, error FROM reference_repos
+             ORDER BY repo",
+        )?;
+        references(stmt.query([])?)
     }
 
     /// Forgets the default branches of repositories other than `keep`.
@@ -215,6 +241,68 @@ impl Store {
         )?;
         tx.commit()
             .wrap_err_with(|| format!("recording what run {id} may read"))
+    }
+
+    /// Records what run `id` goes without as it starts, in place of what an
+    /// earlier attempt at it did: whether its reach was `narrowed`, and which
+    /// of the repositories its profile names were `withheld` for that.
+    pub fn record_reach(&mut self, id: i64, narrowed: bool, withheld: &[RepoName]) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE runs SET reach_narrowed = ?2, tools_error = NULL WHERE id = ?1",
+            params![id, narrowed],
+        )?;
+        tx.execute("DELETE FROM run_withheld WHERE run_id = ?1", [id])?;
+        for repo in withheld {
+            tx.execute(
+                "INSERT OR IGNORE INTO run_withheld (run_id, repo) VALUES (?1, ?2)",
+                params![id, repo.to_string()],
+            )?;
+        }
+        tx.commit()
+            .wrap_err_with(|| format!("recording what run {id} goes without"))
+    }
+
+    /// Records why run `id`'s agent couldn't ask for repositories.
+    pub fn record_tools_error(&self, id: i64, error: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE runs SET tools_error = ?2 WHERE id = ?1",
+                params![id, error],
+            )
+            .wrap_err_with(|| format!("recording that run {id} had no tools"))?;
+        Ok(())
+    }
+
+    /// What run `id`'s agent had beyond the PR, and what it went without.
+    pub fn run_context(&self, id: i64) -> Result<RunContext> {
+        let (narrowed, tools_error) = self
+            .conn
+            .query_row(
+                "SELECT reach_narrowed, tools_error FROM runs WHERE id = ?1",
+                [id],
+                |row| Ok((row.get::<_, Option<bool>>(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let withheld = self
+            .conn
+            .prepare_cached("SELECT repo FROM run_withheld WHERE run_id = ?1 ORDER BY repo")?
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(RunContext {
+            narrowed: narrowed.unwrap_or(false),
+            withheld: withheld
+                .iter()
+                .map(|repo| RepoName::parse(repo))
+                .collect::<Result<_>>()?,
+            tools_error,
+            references: self.run_references(id)?,
+            asked: self.run_checkouts(id)?,
+            searches: self.run_searches(id)?,
+        })
     }
 
     /// Adds `read_paths` to what run `id` was given, for a chat that goes on
@@ -912,6 +1000,24 @@ pub(crate) mod tests {
             .unwrap();
         store.record_given(run, &[], &[]).unwrap();
         assert_eq!(store.session_given(run).unwrap(), Some(Given::default()));
+    }
+
+    #[test]
+    fn what_a_run_goes_without_is_its_last_attempts() {
+        let mut store = store();
+        let id = queue(&mut store, "h1");
+        assert_eq!(store.run_context(id).unwrap(), RunContext::default());
+        let lib = RepoName::new("org", "lib");
+        store
+            .record_reach(id, true, std::slice::from_ref(&lib))
+            .unwrap();
+        store.record_tools_error(id, "failed").unwrap();
+        let context = store.run_context(id).unwrap();
+        assert!(context.narrowed);
+        assert_eq!(context.withheld, [lib]);
+        assert_eq!(context.tools_error.as_deref(), Some("failed"));
+        store.record_reach(id, false, &[]).unwrap();
+        assert_eq!(store.run_context(id).unwrap(), RunContext::default());
     }
 
     #[test]

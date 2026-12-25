@@ -16173,3 +16173,171 @@ async fn a_page_starts_with_the_token_from_before_its_handler_ran() {
         "{quiet}"
     );
 }
+
+/// What an agent or GitHub said goes on the page as text, cut and without
+/// what could disguise it, and only names that GitHub could have are linked.
+#[tokio::test]
+async fn a_runs_context_is_untrusted_text_and_stays_on_its_page() {
+    use sanic_core::run::{BranchCommit, Reference};
+    let f = fixture(false).await;
+    let secret = RepoName::new("org", "secret");
+    let odd = RepoName::new("org", "x\"><script>y");
+    // Nothing to say, so nothing said.
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<div id="runcontext"></div>"#), "{page}");
+    {
+        let mut store = f.dashboard.app.store();
+        // Git's own, which can have a credential in it.
+        let error = "fatal: https://me:t0ken@git.example/".to_owned();
+        let lost = Reference {
+            repo: odd.clone(),
+            at: None,
+            error: Some(error),
+        };
+        store.record_given(f.run, &[lost], &[]).unwrap();
+        store
+            .record_reach(f.run, true, std::slice::from_ref(&secret))
+            .unwrap();
+        let at = BranchCommit {
+            branch: "<b>main".into(),
+            commit: "../../evil".into(),
+            looked_at: "2026-06-12T12:00:00Z".into(),
+        };
+        let row = store.record_checkout(f.run, &secret, Some(3), &at, None, false);
+        store.land_checkout(row.unwrap()).unwrap();
+        let hold = "claude_hold: .claude/<i>.md";
+        store
+            .record_checkout_error(f.run, &secret, Some(4), "2026", hold, false)
+            .unwrap();
+        let odd = format!("<img src=x>\u{202e}{}\nsecond line", "e".repeat(5000));
+        store
+            .record_checkout_error(f.run, &secret, None, "2026", &odd, false)
+            .unwrap();
+        for n in 0..150 {
+            let search = sanic_store::SearchAsked {
+                query: format!("<script>q{n}</script>"),
+                path: Some("javascript:alert(1)".into()),
+                page: 1,
+                ..Default::default()
+            };
+            store.record_search(f.run, &search).unwrap();
+        }
+    }
+    let page = f.get("/pr/org/repo/7").await.body;
+    let start = position(&page, r#"<div id="runcontext""#);
+    let context = &page[start..start + position(&page[start..], "</details>")];
+    for bad in [
+        "<script",
+        "<img",
+        "<b>",
+        "<i>",
+        "\u{202e}",
+        "second line",
+        "t0ken",
+        "evil\"",
+    ] {
+        assert!(!context.contains(bad), "{bad}: {context}");
+    }
+    assert!(context.contains("&lt;script&gt;q0&lt;/script&gt;"));
+    assert!(!context.contains(&"e".repeat(250)));
+    assert!(context.contains("and 50 more") && !context.contains("q149"));
+    let links: Vec<_> = context.split("href=\"").skip(1).collect();
+    assert!(!links.is_empty());
+    for link in links {
+        assert!(link.starts_with("https://github.com/org/secret"), "{link}");
+    }
+    assert!(context.contains(r#"href="https://github.com/org/secret/pull/3""#));
+    assert!(context.contains(".claude/&lt;i&gt;.md"), "{context}");
+
+    // Nothing of it is in what's posted or copied.
+    let accept = format!("/drafts/{}/status", f.drafts[0]);
+    f.post(&accept, &[("status", "accepted")]).await;
+    for path in [
+        format!("/pr/org/repo/7/runs/{}/preview?event=COMMENT", f.run),
+        format!("/labels/{}", f.group()),
+        "/".to_owned(),
+    ] {
+        let page = f.get(&path).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        assert!(!page.body.contains("org/secret"), "{path}: {}", page.body);
+    }
+}
+
+/// It rereads itself while the run's agent, or a chat with it, can ask for
+/// more, without recording a view of the page.
+#[tokio::test]
+async fn a_runs_context_follows_what_can_still_ask() {
+    let f = fixture(false).await;
+    let from = format!("/pr/org/repo/7/runs/{}/beside", f.run);
+    let live = format!(r#"<div id="runcontext" hx-get="{from}""#);
+    let still = f.get(&from).await.body;
+    assert_eq!(still, r#"<div id="runcontext"></div>"#);
+    let chat = {
+        let mut store = f.dashboard.app.store();
+        let opened = store.open_chat(f.run, f.run, false, false, |_| Ok(()));
+        let chat = opened.unwrap().0.id;
+        let search = sanic_store::SearchAsked {
+            chat: Some(chat),
+            query: "spin_dash".into(),
+            page: 1,
+            error: Some("cut_short".into()),
+            ..Default::default()
+        };
+        store.record_search(f.run, &search).unwrap();
+        chat
+    };
+    assert!(f.get("/pr/org/repo/7").await.body.contains(&live));
+    let version = || f.dashboard.app.store().unseen().unwrap();
+    let before = version();
+    let asking = f.get(&from).await.body;
+    assert!(asking.starts_with(&live), "{asking}");
+    assert!(asking.contains("under way") && asking.contains("in a chat"));
+    assert_eq!(version(), before);
+    f.dashboard.app.store().close_chat(chat).unwrap();
+    let over = f.get(&from).await.body;
+    assert!(!over.contains("hx-get"), "{over}");
+    assert!(over.contains("it was cut short"), "{over}");
+    // One that isn't this PR's has none.
+    let other = f.get("/pr/org/repo/8/runs/999/beside").await.body;
+    assert_eq!(other, r#"<div id="runcontext"></div>"#);
+}
+
+/// The agent may have read some of it, so it's said even with nothing else to
+/// say.
+#[tokio::test]
+async fn a_checkout_cut_short_is_context_of_its_own() {
+    let f = fixture(false).await;
+    let from = format!("/pr/org/repo/7/runs/{}/beside", f.run);
+    let at = sanic_core::run::BranchCommit {
+        branch: "main".into(),
+        commit: "c".repeat(40),
+        looked_at: "2026-06-12T12:00:00Z".into(),
+    };
+    let lib = RepoName::new("org", "lib");
+    f.dashboard
+        .app
+        .store()
+        .record_checkout(f.run, &lib, None, &at, None, false)
+        .unwrap();
+    let context = f.get(&from).await.body;
+    assert!(context.contains("Context: 1 cut short<"), "{context}");
+    assert!(context.contains("may have read some of it"), "{context}");
+}
+
+#[tokio::test]
+async fn settings_list_the_reference_repositories() {
+    let f = fixture(false).await;
+    assert!(f.get("/settings").await.body.contains("None yet."));
+    let lib = RepoName::new("org", "lib");
+    f.dashboard
+        .app
+        .store()
+        .record_reference_error(&lib, "fatal: https://me:t0ken@git.example/")
+        .unwrap();
+    let page = f.get("/settings").await.body;
+    assert!(
+        page.contains(r#"href="https://github.com/org/lib""#),
+        "{page}"
+    );
+    assert!(page.contains("log says why") && !page.contains("t0ken"));
+}

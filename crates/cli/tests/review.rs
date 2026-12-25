@@ -1509,3 +1509,51 @@ fn allow(dir: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
 }
+
+/// The PR's page says what a run's agent went without, which the agent
+/// itself isn't told by name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_page_says_what_its_agent_went_without() {
+    let w = world().await;
+    w.push("quodlibetor/tornado");
+    let text = std::fs::read_to_string(&w.config).unwrap();
+    let org = "repos = [{ github = \"org\" }";
+    assert!(text.contains(org));
+    let named = format!("{org}, {{ github = \"quodlibetor/tornado\" }}");
+    std::fs::write(&w.config, text.replace(org, &named)).unwrap();
+    Mock::given(Looking)
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": {
+            "p0": { "nameWithOwner": "org/repo", "visibility": "PUBLIC" },
+            "p1": { "nameWithOwner": "quodlibetor/tornado", "visibility": "PRIVATE" },
+        }})))
+        .mount(&w.server)
+        .await;
+    let output = w.fake.join("output.jsonl");
+    let init = json!({ "type": "system", "subtype": "init",
+        "mcp_servers": [{ "name": "sanic", "status": "failed" }] });
+    let answer = std::fs::read_to_string(&output).unwrap();
+    std::fs::write(&output, format!("{init}\n{answer}")).unwrap();
+
+    let serve = w.serve_a_hanging_review().await;
+    let db = w.data.join("state.db");
+    let context = || Store::open(&db).unwrap().run_context(1).unwrap();
+    assert!(context().narrowed);
+    assert_eq!(context().withheld[0].to_string(), "quodlibetor/tornado");
+    std::fs::remove_file(w.fake.join("hang")).unwrap();
+    until("the review was over", || {
+        Store::open(&db).unwrap().run(1).unwrap().unwrap().status == "succeeded"
+    })
+    .await;
+    let page = w.dashboard("GET", "/pr/org/repo/7", "");
+    assert!(
+        page.contains("public repositories only · no tools"),
+        "{page}"
+    );
+    assert!(page.contains("quodlibetor/tornado"), "{page}");
+    assert!(page.contains("connect to them (failed)"), "{page}");
+    for file in ["system.md", "prompt.md"] {
+        let told = std::fs::read_to_string(w.data.join("runs/1").join(file)).unwrap();
+        assert!(!told.contains("quodlibetor/tornado"), "{file}: {told}");
+    }
+    drop(serve);
+}

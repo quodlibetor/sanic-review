@@ -10,6 +10,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -73,6 +74,9 @@ pub struct AgentTools {
     pub data_dir: PathBuf,
     /// Where what it asks for lands, empty as it starts.
     pub dir: PathBuf,
+    /// Set if Claude Code didn't connect to the bridge, to the status it
+    /// gave, for whoever kept a clone.
+    pub failed: Arc<OnceLock<String>>,
 }
 
 impl AgentTools {
@@ -586,7 +590,7 @@ impl ReviewRunner {
                     resume: session.as_deref(),
                 })
                 .await;
-            warn_without_tools(mcp.is_some(), &transcript, &ctx.url);
+            note_without_tools(settings.tools.as_ref(), &transcript, &ctx.url);
             let parse = |outcome| match target {
                 Some(target) => Self::draft_revised(outcome, target, &index, &transcript),
                 None => Self::reviewed(outcome, &index, run, &transcript),
@@ -687,15 +691,17 @@ fn add_dirs(
 }
 
 /// Warns if the agent of `url`'s review, with this `transcript`, went without
-/// sanic-review's own tools, if it was `told` of them.
-fn warn_without_tools(told: bool, transcript: &Path, url: &str) {
-    if !told {
+/// sanic-review's own tools, if it was told of them by `tools`, which then
+/// has why.
+fn note_without_tools(tools: Option<&AgentTools>, transcript: &Path, url: &str) {
+    let Some(tools) = tools else {
         return;
-    }
+    };
     let failed = std::fs::read_to_string(transcript)
         .ok()
         .and_then(|stream| mcp_failure(&stream, MCP_SERVER));
     if let Some(status) = failed {
+        let _ = tools.failed.set(status.clone());
         tracing::warn!(
             url,
             status,

@@ -12,6 +12,7 @@ mod assets;
 mod batch;
 mod cells;
 mod chat;
+mod context;
 mod diff;
 mod files;
 mod filter;
@@ -773,6 +774,7 @@ impl Dashboard {
                 "/queue/{run}/cancel",
                 get(queue::confirm_cancel).post(queue::cancel),
             )
+            .merge(context::routes())
             .merge(files::routes())
             .merge(labels::routes())
             .merge(groups::routes())

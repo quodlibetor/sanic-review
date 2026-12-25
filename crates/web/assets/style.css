@@ -3160,6 +3160,31 @@ details.prmore summary {
   color: inherit;
 }
 
+/* What the shown run had beyond the PR: a part of its own, which rereads
+   itself, so the fold's own rules don't reach it. */
+.subnav #runcontext:has(details[open]) {
+  flex-basis: 100%;
+}
+
+.runctx h3 {
+  margin: var(--space-8) 0 var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.runctx ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.runctx li,
+.runctx p {
+  margin: var(--space-4) 0;
+  overflow-wrap: anywhere;
+}
+
 /* Your review: in the sidebar, how far you are and the verdict; over the
    files, the same as one line that stays in view. */
 .yourreview .decided {

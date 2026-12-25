@@ -87,6 +87,11 @@ As implemented, not as hoped:
   PR's repository is public, its agent is given, and can ask for, only the
   profile's public ones, unless the profile sets
   `private_reach_from_public = true`. `read_paths` are given either way.
+- **You can see what an agent had.** The Context line on a PR's page lists the
+  repositories the shown run was given, asked for and searched, a chat's
+  requests included, and what it was refused or went without. It names private
+  repositories that a public PR's agent wasn't told of, so mind who you show the
+  page to.
 - **The dashboard is localhost-only.** It binds `127.0.0.1`, checks the
   `Host` header, and requires a token generated at startup on every
   state-changing request. When the browser says where a request came from

@@ -568,7 +568,7 @@ for the next one. Any other goes on without the others' snapshots.
 The prompt says that some repositories were left out and why, so the agent
 doesn't report code it can't find as absent. It doesn't say which, since a
 private repository's name can be private too, and PR text could get the agent
-to repeat it. The log names them. `read_paths` aren't narrowed: sanic-review can't tell what's in them. Leave
+to repeat it. The log and the run's Context on the PR's page name them. `read_paths` aren't narrowed: sanic-review can't tell what's in them. Leave
 one out of a profile whose public PRs mustn't quote it.
 
 A session keeps what it has read. Each run records the reference
@@ -1835,13 +1835,14 @@ gives up sooner on an HTTP remote that stays silent, for longer than one
 preparing a large pack does. The mirror keeps the branch at `refs/sanic/default`, so
 only new commits are fetched. `serve` does the same for every profile's
 repositories as it starts and after each config reload, in the background,
-so the first run doesn't wait for a clone.
+so the first run doesn't wait for a clone. The dashboard's Settings lists them.
 
 A repository that can't be refreshed doesn't stop the run. It gets the last
 commit there was, and the system prompt says it's stale and since when; with
 none, the prompt says it's unavailable, so the agent doesn't guess. The
 prompt doesn't say why: git's error names the URL, and `github.git_url` may
-hold credentials. The error is logged and stored. The prompt gives each
+hold credentials. The error is logged and stored, and the dashboard says only
+that there is one. The prompt gives each
 snapshot's branch, commit and path, and says to read `origin/<branch>` of
 that repository there, that it holds no history, and never to look for a
 local checkout. Files in Git LFS are left as their pointers, which the prompt
@@ -2242,11 +2243,12 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
 | `body_attempts` | each answered attempt to fetch a comment's body alone since it was last current: the version asked for, GitHub's error if it failed, and whether it was a not found that settles the version (`not_found`), in order of arrival |
 | `events` | raw normalized events from both poll loops |
-| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded |
+| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded; whether its reach was narrowed to public repositories; why its agent couldn't use sanic-review's tools, if it was meant to |
 | `run_references` | per run and reference repository it was to get: the branch, commit and when it was looked at, or none of those if it was unavailable, and the error of the refresh that failed, if one did |
 | `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, for a PR the base's commit its diff is from, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it. `chat` is the chat that asked, null for the run's own agent, `given_back` marks what it got for its session having had it, and `landed` a checkout that was made in full, without which it isn't something the session had |
 | `run_searches` | per code search a run's agent asked `serve` for: when, its text, repository, path, extension, language and page as the agent gave them, how many results it was given, how many were dropped as not its to have, or why it got nothing; and the chat that asked, as in `run_checkouts` |
 | `run_search_repos` | per search, the repositories its results were from, the PR's own aside |
+| `run_withheld` | per run, the repositories its profile names that it didn't get because anyone may read its review |
 | `chats` | per chat whose agent can ask `serve` for repositories: its run, the run whose worktree it's in, when it was opened and closed, whether it may edit files, and whether it's a printed command. One open chat at most per worktree |
 | `reference_repos` | per reference repository, its default branch and commit as last looked at, when, and the error of the last refresh if it failed |
 | `repo_visibility` | per repository a run or chat asked GitHub about, whether it's public, as last answered; a repository GitHub gave no answer for has no row |
@@ -3010,7 +3012,7 @@ fonttools (run through `uv`, which only this task needs) to
   htmx request it always did, on that event. Those are the index's lists
   and counts, the queue, a group page, the status strip's head part while
   a review is on its way, the PR page's threads section while it's
-  refreshing, Files changed while the diff is fetched, the submit preview
+  refreshing, its Context while an agent can still ask for more, Files changed while the diff is fetched, the submit preview
   and the revise card while they wait for comments, and a run's output
   tail. A page starts with the token as it stood when its request came
   in, taken before the handler reads anything, so a change that lands
@@ -3230,7 +3232,7 @@ fonttools (run through `uv`, which only this task needs) to
   unsent text in a field, or a confirm card is open, nothing is swapped: the
   tail gets a "Show the results" button instead. A user who remembers the
   files view is sent to it afterwards, as a fresh load would. Nothing else
-  on the page is live: a run queued from elsewhere isn't picked up until a
+  on the page is live, but for what Live refresh names: a run queued from elsewhere isn't picked up until a
   reload.
   The **run log** is the shown run's agent output as a CI-style log: a
   fixed-height (`min(28rem, 60vh)`), scrollable, dark monospace box, a
@@ -3375,6 +3377,25 @@ fonttools (run through `uv`, which only this task needs) to
   fetch says why, and a page load tries it again only after a while. The
   diff of a succeeded run is shown even once the PR has moved past its
   head; the head's diff is only for a PR with none.
+- **Context.** Under a PR's description and runs, a folded line sums up what
+  the shown run's agent had beyond the PR and what it went without
+  (`crates/web/src/context.rs`), such as "2 snapshots · 3 searches · 1 not
+  given". A run with none of it has no line. Unfolded, it lists:
+  - why its agent couldn't use sanic-review's tools, when `serve` couldn't
+    offer them or Claude Code didn't connect to the bridge, as recorded once the
+    agent has ended;
+  - that it got only public repositories, when anyone may read the review, and
+    which of those the profile names were left out for that;
+  - its reference snapshots, what a resumed session was given back, and what it
+    asked for, each at its commit, or stale, cut short or not given, and why;
+  - its searches, with their filters, how many results the agent got, from which
+    repositories, and how many were dropped, or why there was no answer.
+
+  What a chat with the run asked for is marked as such. While the run is queued
+  or running, or a chat with it is open, the part rereads itself from a route of
+  its own, since loading the page records a view, and stays folded or unfolded
+  as you left it. It's a `details`, so it opens with the keyboard as the others
+  do. Security has what's done about the untrusted text in it.
 - **Run output.** `/pr/<owner>/<name>/<n>/runs/<run>/output` shows what a
   run's agent did, for finished runs and live while one runs. It's linked
   from each run in the PR page's run list ("output"), the PR page's run
@@ -4458,7 +4479,9 @@ fonttools (run through `uv`, which only this task needs) to
   comments and layout, and take effect through the same reload path as a
   hand edit. Each is a post behind the token and origin checks. It also
   has a section that isn't in the config file, the browser's
-  notifications (see Notifications). For now the config file's settings
+  notifications (see Notifications), and a read-only list of the reference
+  repositories every profile names, each at the commit last fetched, when, and
+  whether looking again failed. For now the config file's settings
   are manual reviews: `runner.manual_reviews` on or off, how many
   reviews it holds, and the profiles that set their own, each with its
   value, which the page doesn't switch, and `other_authors`, for the
@@ -4975,6 +4998,13 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   open PR, whose files anyone who can open one there wrote. The agent is told
   they're unmerged and not instructions, and none that reaches `.claude` is
   checked out.
+- A run's Context on its PR's page is mostly what an agent or GitHub said:
+  queries, paths, branch and repository names. It's escaped, stripped of control
+  and bidi characters, and cut to a length, each list too. Links go only to
+  github.com, built from names and commits checked to be of GitHub's form. The
+  page names repositories that a public PR's agent wasn't told of, since only
+  you see it; nothing of it goes into a prompt, a draft, a submit or Copy for
+  Slack.
 - Opening a PR page can fetch into the repo's mirror, for the diff of a
   PR no run has one of (see Files changed): only a tracked PR's head and
   base, from `<git_url>`, as a review's checkout fetches them, and never

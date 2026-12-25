@@ -585,6 +585,14 @@ impl Reach {
         Some((orgs, repos))
     }
 
+    /// Whether it covers less than its scopes for a review of a PR in `own`
+    /// that anyone may read.
+    #[must_use]
+    pub fn is_narrowed(&self, own: &RepoName) -> bool {
+        let beyond = |scope: &Scope| !matches!(scope, Scope::Repo(repo) if repo == own);
+        matches!(self.readers, Readers::Anyone(_)) && self.scopes.iter().any(beyond)
+    }
+
     /// This, for a PR in `own`, given what's `known` of who can read which
     /// repository. Anyone can read a review of a public PR, so its agent gets
     /// only `own` and public repositories. What isn't known goes the way that
