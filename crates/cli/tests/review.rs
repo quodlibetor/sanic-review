@@ -71,7 +71,7 @@ fn git_remote(root: &Path) -> (String, String) {
 }
 
 /// A `claude` stand-in that saves its environment and answers with one
-/// anchored and one unanchored comment.
+/// anchored and one unanchored comment, once `hang` is gone.
 fn fake_claude(dir: &Path) -> std::path::PathBuf {
     let result = json!({
         "type": "result", "subtype": "success", "is_error": false, "session_id": "sess-9",
@@ -93,7 +93,8 @@ fn fake_claude(dir: &Path) -> std::path::PathBuf {
         format!(
             "#!/bin/sh\nd='{}'\nenv > \"$d/env\"\nprintf '%s\\n' \"$@\" > \"$d/args\"\n\
              pwd > \"$d/cwd\"\ncat > /dev/null\n\
-             if [ -e \"$d/hang\" ]; then echo $$ > \"$d/pid\"; exec sleep 60; fi\n\
+             if [ -e \"$d/hang\" ]; then echo $$ > \"$d/pid\"; fi\n\
+             n=0; while [ -e \"$d/hang\" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done\n\
              cat \"$d/output.jsonl\"\n",
             dir.display()
         ),
@@ -1161,6 +1162,71 @@ async fn a_regenerations_agent_asks_through_the_bridge_too() {
     drop(serve);
     let agent = std::fs::read_to_string(w.fake.join("pid")).unwrap();
     let _ = Command::new("kill").args(["-KILL", agent.trim()]).status();
+}
+
+/// Both sides of a resumed session, through the real bridge: what the review's
+/// agent asked for is where the regeneration's prompt says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_regenerations_agent_has_what_the_reviews_asked_for() {
+    let w = world().await;
+    let commit = w.push("quodlibetor/tornado");
+    let pushed = w.open("quodlibetor/tornado", 3, "sonic.rs").await;
+    w.set_profile("reach = [\"quodlibetor/tornado\"]");
+    Mock::given(Looking)
+        .respond_with(AllPublic(false))
+        .mount(&w.server)
+        .await;
+    let serve = w.serve_a_hanging_review().await;
+    let asked = [
+        call(1, "quodlibetor/tornado"),
+        call_pr(2, "quodlibetor/tornado", 3),
+    ];
+    let had = ask_bridge(&w, 1, &asked).0;
+    let had = [content(&had[0]), content(&had[1])];
+    std::fs::remove_file(w.fake.join("hang")).unwrap();
+    let db = w.data.join("state.db");
+    let status = |run| Store::open(&db).unwrap().run(run).unwrap().unwrap().status;
+    until("the review was over", || status(1) == "succeeded").await;
+    assert!(!w.data.join("extra/1").exists());
+
+    // The branch moves on before the regeneration.
+    let work = w.dir.path().join("github/work");
+    let was = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "on"]);
+    let latest = w.push("quodlibetor/tornado");
+    git(&work, &["reset", "-q", "--hard", &was]);
+    std::fs::remove_file(w.fake.join("pid")).unwrap();
+    std::fs::write(w.fake.join("hang"), "").unwrap();
+    let revise = "/pr/org/repo/7/runs/1/regenerate";
+    let page = w.dashboard("GET", revise, "");
+    let (_, token) = page.split_once("name=\"csrf\" value=\"").unwrap();
+    let (token, _) = token.split_once('"').unwrap();
+    let form = format!("csrf={token}&instruction=Look+again.");
+    let said = w.dashboard("POST", revise, &form);
+    assert!(said.starts_with("HTTP/1.1 303"), "{said}");
+    until("the regeneration started", || w.fake.join("pid").exists()).await;
+
+    let prompt = std::fs::read_to_string(w.data.join("runs/2/prompt.md")).unwrap();
+    for (had, commit) in had.iter().zip([&commit, &pushed]) {
+        assert_eq!(had["commit"], **commit);
+        for field in ["path", "diff_path"] {
+            let Some(old) = had[field].as_str() else {
+                continue;
+            };
+            let new = old.replace("/extra/1/", "/extra/2/");
+            assert!(prompt.contains(&new), "{new}: {prompt}");
+            assert!(!Path::new(old).exists() && Path::new(&new).exists());
+        }
+        assert!(prompt.contains(had["path"].as_str().unwrap()), "{prompt}");
+    }
+    // Asking again gets what's there now.
+    let again = content(&ask_bridge(&w, 2, &asked[..1]).0[0]);
+    assert_eq!(again["commit"], latest);
+    assert_eq!(again["previous"]["commit"], commit);
+    std::fs::remove_file(w.fake.join("hang")).unwrap();
+    until("the regeneration was over", || status(2) == "succeeded").await;
+    assert!(!w.data.join("extra/2").exists());
+    drop(serve);
 }
 
 #[tokio::test(flavor = "multi_thread")]

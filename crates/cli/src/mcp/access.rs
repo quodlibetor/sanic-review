@@ -32,16 +32,19 @@ use serde_json::{Value, json};
 use tokio::sync::{RwLock, watch};
 use tracing::{info, warn};
 
+use back::Which;
 use search::Searches;
 
 use super::{Refusal, fetches::Fetches};
 use crate::{references, visibility::Lookups};
 
+pub(crate) mod back;
 pub(super) mod search;
 
 /// How many checkouts a run may have made for it. Asking again for one that
-/// hasn't moved isn't one, whether or not it got it the last time.
-pub(super) const MAX_CHECKOUTS: usize = 12;
+/// hasn't moved isn't one, whether or not it got it the last time. Neither is
+/// one its session had before, of which it's given back as many again.
+pub(crate) const MAX_CHECKOUTS: usize = 12;
 
 /// How many calls a run may make, whatever they come to: each asks GitHub or
 /// its git server something.
@@ -301,16 +304,14 @@ impl Access {
             Err(refusal) => {
                 let Refusal { code, detail, .. } = refusal;
                 info!(%url, asked = what, code, detail, "refused an agent a checkout");
-                Some(match detail {
-                    Some(detail) => format!("{code}: {detail}"),
-                    None => code.clone(),
-                })
+                Some(refusal.recorded())
             }
         };
         if let Some(error) = error {
             let store = lock(&self.store);
             let (run, Wanted { repo, pr }) = (grant.run, &asked);
-            if let Err(err) = store.record_checkout_error(run, repo, *pr, &asked_at, &error) {
+            if let Err(err) = store.record_checkout_error(run, repo, *pr, &asked_at, &error, false)
+            {
                 warn!(%url, "recording what an agent asked for failed: {err:?}");
             }
         }
@@ -324,39 +325,61 @@ impl Access {
             repo: allowed.repo.clone(),
             pr: asked.pr,
         };
-        let latest = async {
+        let limit = CALL_LIMIT.min(grant.terms.timeout / 2);
+        self.check_out(grant, &allowed, wanted, Which::Asked, limit)
+            .await
+    }
+
+    /// `wanted`, which `allowed` let in, checked out within `limit`.
+    async fn check_out(
+        &self,
+        grant: &Grant,
+        allowed: &Allowed,
+        wanted: &Wanted,
+        which: Which<'_>,
+        limit: Duration,
+    ) -> Result<Value, Refusal> {
+        let made = async {
             let turns = &grant.turns;
             let turn = lock(turns).entry(wanted.repo.clone()).or_default().clone();
             let _turn = turn.lock().await;
             match wanted.pr {
-                None => self.branch(grant, wanted).await,
-                Some(pr) => self.pull(grant, &allowed, wanted, pr).await,
+                None => self.branch(grant, wanted, which).await,
+                Some(pr) => self.pull(grant, allowed, wanted, pr, which).await,
             }
         };
-        let limit = CALL_LIMIT.min(grant.terms.timeout / 2);
-        match tokio::time::timeout(limit, latest).await {
+        match tokio::time::timeout(limit, made).await {
             Ok(answer) => answer,
             Err(_) => grant.late(wanted),
         }
     }
 
     /// The default branch of `wanted`'s repository.
-    async fn branch(&self, grant: &Grant, wanted: &Wanted) -> Result<Value, Refusal> {
+    async fn branch(
+        &self,
+        grant: &Grant,
+        wanted: &Wanted,
+        which: Which<'_>,
+    ) -> Result<Value, Refusal> {
         let repo = &wanted.repo;
         let looked_at = rfc3339(self.clock.now());
         let git_url = &grant.terms.git_url;
-        let at = match self.snapshots.default_branch(git_url, repo).await {
-            Ok((branch, commit)) => BranchCommit {
-                branch,
-                commit,
-                looked_at,
-            },
-            Err(err) => return grant.stale(wanted, &err),
+        let at = if let Which::Recorded(had) = which {
+            had.at.clone()
+        } else {
+            match self.snapshots.default_branch(git_url, repo).await {
+                Ok((branch, commit)) => BranchCommit {
+                    branch,
+                    commit,
+                    looked_at,
+                },
+                Err(err) => return grant.stale(wanted, &err),
+            }
         };
         if let Some(had) = grant.had_at(wanted, &at.commit, None) {
             return Ok(had.answer());
         }
-        if !grant.may_have(repo, &at.commit) {
+        if which.counts() && !grant.may_have(repo, &at.commit) {
             return Err(limit_reached());
         }
         let fetch = {
@@ -368,25 +391,35 @@ impl Access {
         if let Err(err) = self.fetches.share(key, fetch).await {
             return grant.stale(wanted, &err);
         }
-        self.place(grant, wanted, at, None, json!({})).await
+        self.place(grant, wanted, at, None, json!({}), which).await
     }
 
     /// The head of PR `pr` in the repository `wanted` names, if it's open and
     /// clear of `.claude`. Everything goes by the one commit GitHub names
-    /// here, wherever the PR's head moves meanwhile.
+    /// here, wherever the PR's head moves meanwhile, or by the one on record
+    /// that a session had, which is held to the same checks.
     async fn pull(
         &self,
         grant: &Grant,
         allowed: &Allowed,
         wanted: &Wanted,
         pr: u32,
+        which: Which<'_>,
     ) -> Result<Value, Refusal> {
-        let looked_at = rfc3339(self.clock.now());
+        let mut looked_at = rfc3339(self.clock.now());
         let key = PrKey {
             repo: wanted.repo.clone(),
             number: pr,
         };
-        let seen = self.open_pull(grant, allowed, &key).await?;
+        let mut seen = self.open_pull(grant, allowed, &key).await?;
+        if let Which::Recorded(had) = which {
+            looked_at.clone_from(&had.at.looked_at);
+            seen.head_sha.clone_from(&had.at.commit);
+            seen.base_branch.clone_from(&had.at.branch);
+            if let Some(base) = &had.base {
+                seen.base_sha.clone_from(base);
+            }
+        }
         let about = |mut answer: Value| {
             describe(&mut answer, &key, &seen);
             answer
@@ -417,7 +450,7 @@ impl Access {
         if let Some(had) = grant.had_at(wanted, &seen.head_sha, Some(&seen)) {
             return Ok(about(had.answer()));
         }
-        if !grant.may_have(&wanted.repo, &seen.head_sha) {
+        if which.counts() && !grant.may_have(&wanted.repo, &seen.head_sha) {
             return Err(limit_reached());
         }
         let pull = Pull {
@@ -450,7 +483,7 @@ impl Access {
             commit: seen.head_sha.clone(),
             looked_at,
         };
-        self.place(grant, wanted, at, Some(&pull), about(json!({})))
+        self.place(grant, wanted, at, Some(&pull), about(json!({})), which)
             .await
     }
 
@@ -573,15 +606,24 @@ impl Access {
         at: BranchCommit,
         pull: Option<&Pull>,
         about: Value,
+        which: Which<'_>,
     ) -> Result<Value, Refusal> {
         let repo = &wanted.repo;
         let previous = grant.latest(wanted);
         // Before any of it is where the agent can read it, which it can as it
         // lands.
-        let recorded = lock(&self.store).record_checkout(grant.run, repo, wanted.pr, &at);
-        if let Err(err) = recorded {
-            return grant.stale(wanted, &err);
-        }
+        let recorded = lock(&self.store).record_checkout(
+            grant.run,
+            repo,
+            wanted.pr,
+            &at,
+            pull.map(|pull| &*pull.base_sha),
+            !which.counts(),
+        );
+        let row = match recorded {
+            Ok(row) => row,
+            Err(err) => return grant.stale(wanted, &err),
+        };
         let made = async {
             // The same commit may be there as another PR's, or a branch's.
             let path = match grant.path_of(repo, &at.commit) {
@@ -595,6 +637,8 @@ impl Access {
                 }
                 None => None,
             };
+            // Until then the session has what it had before.
+            lock(&self.store).land_checkout(row)?;
             Ok((path, diff))
         };
         let had = match made.await {
@@ -634,10 +678,20 @@ impl Access {
     /// is the same, and comes after the same question to GitHub: it mustn't
     /// tell whoever wrote the PR's text which private repositories exist.
     async fn allowed(&self, grant: &Grant, asked: &RepoName) -> Result<Allowed, Refusal> {
-        let allowed = |repo: &RepoName, as_public| Allowed {
-            repo: repo.clone(),
-            as_public,
-        };
+        let mut judged = self
+            .allowed_all(grant, std::slice::from_ref(asked))
+            .await
+            .map_err(|err| unanswered(grant, Some(err)))?;
+        judged.pop().unwrap_or_else(|| Err(out_of_reach()))
+    }
+
+    /// [`Access::allowed`] for each of `asked`, in order, by one lookup of
+    /// them all. Fails if GitHub didn't answer it, so none of them is known.
+    async fn allowed_all(
+        &self,
+        grant: &Grant,
+        asked: &[RepoName],
+    ) -> Result<Vec<Result<Allowed, Refusal>>, ApiError> {
         let Terms {
             key,
             reach,
@@ -645,44 +699,27 @@ impl Access {
             ..
         } = &grant.terms;
         let own = &key.repo;
-        if asked == own {
-            return Ok(allowed(own, false));
-        }
-        let covered = reach.covers(asked);
-        if *private_from_public && !covered {
-            return Err(out_of_reach());
-        }
+        let undecided =
+            |repo: &RepoName| repo != own && (!*private_from_public || reach.covers(repo));
         let mut repos = vec![own.clone()];
-        if covered {
-            repos.push(asked.clone());
+        for repo in asked {
+            if reach.covers(repo) && !repos.contains(repo) {
+                repos.push(repo.clone());
+            }
         }
-        let seen = self.look(grant, &repos).await?;
-        // The PR's own can be asked for by the name it has now, too.
-        let own_now = seen[0].as_ref().map(|seen| &seen.repo);
-        if own_now == Some(asked) {
-            return Ok(allowed(own, false));
-        }
-        let private = seen[0].as_ref().map(|seen| seen.visibility) == Some(Visibility::Private);
-        let found = if covered { seen[1].as_ref() } else { None };
-        if found.is_some_and(|found| found.repo == *own || own_now == Some(&found.repo)) {
-            return Ok(allowed(own, false));
-        }
-        // One that was renamed or transferred goes by what it's called now.
-        let within = found.filter(|found| reach.covers(&found.repo));
-        if private || *private_from_public {
-            return match (found, within) {
-                (_, Some(within)) => Ok(allowed(&within.repo, false)),
-                (None, None) if covered => Err(Refusal::new(
-                    "not_found",
-                    "GitHub has no such repository, or sanic-review's token can't read it.",
-                )),
-                _ => Err(out_of_reach()),
-            };
-        }
-        within
-            .filter(|found| found.visibility == Visibility::Public)
-            .map(|found| allowed(&found.repo, true))
-            .ok_or_else(not_available)
+        let seen = if asked.iter().any(undecided) {
+            let late = || eyre!("it didn't answer in time").into();
+            let seen = self.seen(grant, &repos).await;
+            seen.map_err(|err| err.unwrap_or_else(late))?
+        } else {
+            vec![None; repos.len()]
+        };
+        let judged = asked.iter().map(|asked| {
+            let at = repos.iter().position(|repo| repo == asked);
+            let found = at.and_then(|at| seen[at].as_ref());
+            judge(&grant.terms, asked, seen[0].as_ref(), found)
+        });
+        Ok(judged.collect())
     }
 
     /// Asks GitHub what `repos` are, keeping the answer for what goes by the
@@ -692,23 +729,31 @@ impl Access {
         grant: &Grant,
         repos: &[RepoName],
     ) -> Result<Vec<Option<SeenRepo>>, Refusal> {
+        let seen = self.seen(grant, repos).await;
+        seen.map_err(|err| unanswered(grant, err))
+    }
+
+    /// [`Access::look`], with why there's no answer, as [`Access::lookup`]
+    /// gives it.
+    async fn seen(
+        &self,
+        grant: &Grant,
+        repos: &[RepoName],
+    ) -> Result<Vec<Option<SeenRepo>>, Option<ApiError>> {
         let url = grant.terms.key.url();
-        let failed = match self.lookup(self.github.look(repos)).await {
-            Ok(seen) if seen.len() == repos.len() => {
-                let found: Vec<_> = repos
-                    .iter()
-                    .cloned()
-                    .zip(seen.iter().map(|seen| seen.as_ref().map(|s| s.visibility)))
-                    .collect();
-                if let Err(err) = lock(&self.store).record_visibilities(&found) {
-                    warn!(%url, "recording which repositories are public failed: {err:?}");
-                }
-                return Ok(seen);
-            }
-            Ok(_) => Some(eyre!("it answered for other repositories").into()),
-            Err(failed) => failed,
-        };
-        Err(unanswered(grant, failed))
+        let seen = self.lookup(self.github.look(repos)).await?;
+        if seen.len() != repos.len() {
+            return Err(Some(eyre!("it answered for other repositories").into()));
+        }
+        let found: Vec<_> = repos
+            .iter()
+            .cloned()
+            .zip(seen.iter().map(|seen| seen.as_ref().map(|s| s.visibility)))
+            .collect();
+        if let Err(err) = lock(&self.store).record_visibilities(&found) {
+            warn!(%url, "recording which repositories are public failed: {err:?}");
+        }
+        Ok(seen)
     }
 
     /// What `asking` GitHub comes to, unless polling needs what's left of the
@@ -725,6 +770,55 @@ impl Access {
             Err(_) => Err(None),
         }
     }
+}
+
+/// Whether a run on `terms` may have `asked`, by what GitHub says the PR's
+/// repository and that one are, `own_seen` and `found`; see
+/// [`Access::allowed`].
+fn judge(
+    terms: &Terms,
+    asked: &RepoName,
+    own_seen: Option<&SeenRepo>,
+    found: Option<&SeenRepo>,
+) -> Result<Allowed, Refusal> {
+    let allowed = |repo: &RepoName, as_public| Allowed {
+        repo: repo.clone(),
+        as_public,
+    };
+    let own = &terms.key.repo;
+    if asked == own {
+        return Ok(allowed(own, false));
+    }
+    let covered = terms.reach.covers(asked);
+    if terms.private_from_public && !covered {
+        return Err(out_of_reach());
+    }
+    let found = found.filter(|_| covered);
+    // The PR's own can be asked for by the name it has now, too.
+    let own_now = own_seen.map(|seen| &seen.repo);
+    if own_now == Some(asked) {
+        return Ok(allowed(own, false));
+    }
+    let private = own_seen.map(|seen| seen.visibility) == Some(Visibility::Private);
+    if found.is_some_and(|found| found.repo == *own || own_now == Some(&found.repo)) {
+        return Ok(allowed(own, false));
+    }
+    // One that was renamed or transferred goes by what it's called now.
+    let within = found.filter(|found| terms.reach.covers(&found.repo));
+    if private || terms.private_from_public {
+        return match (found, within) {
+            (_, Some(within)) => Ok(allowed(&within.repo, false)),
+            (None, None) if covered => Err(Refusal::new(
+                "not_found",
+                "GitHub has no such repository, or sanic-review's token can't read it.",
+            )),
+            _ => Err(out_of_reach()),
+        };
+    }
+    within
+        .filter(|found| found.visibility == Visibility::Public)
+        .map(|found| allowed(&found.repo, true))
+        .ok_or_else(not_available)
 }
 
 /// The refusal for when GitHub couldn't say, because of `err`, or in time.

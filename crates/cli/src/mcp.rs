@@ -9,7 +9,7 @@
 pub mod access;
 pub mod bridge;
 #[cfg(test)]
-mod calls;
+pub(crate) mod calls;
 pub mod endpoint;
 mod fetches;
 mod turns;
@@ -71,6 +71,15 @@ impl Refusal {
             code: code.to_owned(),
             message: message.into(),
             detail: None,
+        }
+    }
+
+    /// As it goes on the run's record.
+    fn recorded(&self) -> String {
+        let Self { code, detail, .. } = self;
+        match detail {
+            Some(detail) => format!("{code}: {detail}"),
+            None => code.clone(),
         }
     }
 }

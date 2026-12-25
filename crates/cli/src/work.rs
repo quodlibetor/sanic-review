@@ -39,8 +39,11 @@ use tokio::{
 };
 use tracing::{Instrument, Span, debug, error, info, info_span, warn};
 
-use crate::gate::{Gate, Replace};
-use crate::mcp::access::{Access, Terms};
+use crate::gate::{Gate, Replace, Waiting};
+use crate::mcp::access::{
+    Access, Terms,
+    back::{NotBack, none_given_back},
+};
 use crate::references::References;
 use crate::visibility::{Narrowed, Visibilities, narrow};
 use sanic_web::RunWait;
@@ -169,6 +172,35 @@ struct Asking {
     longest: Duration,
     /// How long after the first failure it goes on without an answer.
     limit: Duration,
+}
+
+/// How long `run` has gone on asking, by [`Asking`].
+struct Patience {
+    asking: Asking,
+    until: Option<tokio::time::Instant>,
+    pause: Duration,
+    /// What its strip says meanwhile, until this is dropped.
+    waiting: Option<Waiting>,
+}
+
+impl Patience {
+    fn new(asking: Asking) -> Self {
+        Self {
+            asking,
+            until: None,
+            pause: asking.first,
+            waiting: None,
+        }
+    }
+}
+
+/// What to do about `run`, which failed so as to keep its session.
+fn again(run: &QueuedRun) -> &'static str {
+    if run.revision.is_some() {
+        "regenerate again"
+    } else {
+        "review it again"
+    }
 }
 
 /// Outlasts a rate limit, which GitHub resets by the hour.
@@ -925,6 +957,17 @@ impl Worker {
             references = self.references_for(run, &settings) => references?,
             () = stop.stopped() => return Ok(None),
         };
+        self.give(run, &reach, &mut settings).await?;
+        let reviewed = self.review_as(run, &ctx, &reach, settings, stop).await;
+        if let Some(access) = self.access.get() {
+            access.end(run.id).await;
+        }
+        reviewed
+    }
+
+    /// Records what `run`'s agent starts with, in place of what's on record of
+    /// one before it, and lets it ask for more.
+    async fn give(&self, run: &QueuedRun, reach: &Reach, settings: &mut RunSettings) -> Result<()> {
         let given: Vec<_> = settings
             .references
             .iter()
@@ -932,12 +975,82 @@ impl Worker {
             .collect();
         let read_paths = settings.profile.settle_read_paths();
         self.store().record_given(run.id, &given, &read_paths)?;
-        self.let_ask(run, reach, &mut settings).await;
-        let reviewed = self.review_as(run, &ctx, settings, stop).await;
-        if let Some(access) = self.access.get() {
-            access.end(run.id).await;
+        self.let_ask(run, reach.clone(), settings).await;
+        Ok(())
+    }
+
+    /// Gives `run`'s agent back what the session of the run `from`, which it
+    /// goes on in, had checked out: for a regeneration, the commits it had,
+    /// and for a push review the latest. `Some` if it may no longer have
+    /// some of that, so it can't go on in that session.
+    async fn give_back(
+        &self,
+        run: &QueuedRun,
+        from: i64,
+        settings: &mut RunSettings,
+    ) -> Result<Option<Lost>> {
+        let had = self.store().session_checkouts(from)?;
+        if had.is_empty() {
+            return Ok(None);
         }
-        reviewed
+        let latest = run.revision.is_none();
+        let access = self.access.get().filter(|_| settings.tools.is_some());
+        let Some(access) = access else {
+            settings.given_back = none_given_back(&self.runner.extras(), &had);
+            return Ok(None);
+        };
+        let mut patience = Patience::new(self.asking);
+        loop {
+            let err = match access.give_back(run.id, &had, latest).await {
+                Ok(given) => {
+                    settings.given_back = given;
+                    return Ok(None);
+                }
+                Err(NotBack::Lost(lost)) => return Ok(Some(lost)),
+                Err(NotBack::Unanswered(err)) => err,
+            };
+            if !self.wait_for_github(run, &mut patience, &err).await {
+                // As in [`Worker::keep_session`]: one more try may keep it.
+                return Err(eyre!(
+                    "GitHub couldn't be asked whether the session may still have the \
+                     repositories it checked out; {} once it can",
+                    again(run)
+                ));
+            }
+        }
+    }
+
+    /// Waits before GitHub is asked again about `run`'s repositories, which
+    /// failed for `err`, with the run's strip saying so meanwhile. `false`,
+    /// there and then, if that's no use or there's no patience left for it.
+    async fn wait_for_github(
+        &self,
+        run: &QueuedRun,
+        patience: &mut Patience,
+        err: &ApiError,
+    ) -> bool {
+        let now = tokio::time::Instant::now();
+        let until = *patience.until.get_or_insert(now + patience.asking.limit);
+        let wait = match err {
+            ApiError::RateLimited { retry_after } => patience.pause.max(*retry_after),
+            ApiError::Unauthorized | ApiError::Other(_) => patience.pause,
+        };
+        if matches!(err, ApiError::Unauthorized) || now + wait > until {
+            return false;
+        }
+        warn!(
+            url = %run.request.key.url(),
+            "the review waits, since looking its repositories up on GitHub failed; asking again \
+             in {}s: {err}",
+            wait.as_secs()
+        );
+        if patience.waiting.is_none() {
+            let gate = self.gate.get();
+            patience.waiting = gate.map(|gate| gate.waiting(run.id, RunWait::Visibility));
+        }
+        tokio::time::sleep(wait).await;
+        patience.pause = (patience.pause * 2).min(patience.asking.longest);
+        true
     }
 
     /// Lets `run`'s agent ask for more in its profile's `reach`, as it was
@@ -974,37 +1087,37 @@ impl Worker {
         &self,
         run: &QueuedRun,
         ctx: &PrContext,
+        reach: &Reach,
         mut settings: RunSettings,
         stop: &Stopper,
     ) -> Result<Option<Reviewed>> {
-        if let Some((resumed, _claim)) = self.resumable(run, &settings)? {
-            let from = resumed.resume.as_ref().map(|r| r.run);
-            if let Some(from) = from {
-                let was = self.store().run_references(from)?;
-                settings.moved = Moved::between(&was, &settings.references);
+        if let Some(revision) = &run.revision {
+            let lost = tokio::select! {
+                lost = self.give_back(run, revision.revises, &mut settings) => lost?,
+                () = stop.stopped() => return Ok(None),
+            };
+            if let Some(lost) = lost {
+                return Err(eyre!("{}", Refusal::Lost(lost)));
             }
-            info!(
-                resumed_from = from,
-                "resuming the session of the last review"
-            );
-            self.resuming
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(run.id, resumed.clone());
-            let reviewed = self
-                .runner
-                .review(&resumed, ctx, &settings, stop.stopped())
-                .await;
-            self.resuming
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&run.id);
-            match reviewed? {
+        }
+        if let Some((resumed, claim)) = self.resumable(run, &settings)? {
+            match self
+                .review_resumed(run, &resumed, ctx, &mut settings, stop)
+                .await?
+            {
                 Some(Reviewed::NotResumed { why }) => {
                     info!("not resumed, reviewing afresh: {why}");
                 }
                 reviewed => return Ok(reviewed),
             }
+            drop(claim);
+            // What it was given back is that session's, not a new one's.
+            if let Some(access) = self.access.get() {
+                access.end(run.id).await;
+            }
+            settings.tools = None;
+            settings.given_back.clear();
+            self.give(run, reach, &mut settings).await?;
         }
         let _claim = self.claim(run).ok_or_else(|| {
             eyre!(
@@ -1015,6 +1128,47 @@ impl Worker {
         self.runner
             .review(run, ctx, &settings, stop.stopped())
             .await
+    }
+
+    /// Runs `run`'s agent as `resumed`, in the session it resumes.
+    async fn review_resumed(
+        &self,
+        run: &QueuedRun,
+        resumed: &QueuedRun,
+        ctx: &PrContext,
+        settings: &mut RunSettings,
+        stop: &Stopper,
+    ) -> Result<Option<Reviewed>> {
+        let from = resumed.resume.as_ref().map(|r| r.run);
+        if let Some(from) = from {
+            let was = self.store().run_references(from)?;
+            settings.moved = Moved::between(&was, &settings.references);
+            let lost = tokio::select! {
+                lost = self.give_back(run, from, settings) => lost?,
+                () = stop.stopped() => return Ok(None),
+            };
+            if let Some(lost) = lost {
+                let why = format!("the last review's session can't be: {lost}");
+                return Ok(Some(Reviewed::NotResumed { why }));
+            }
+        }
+        info!(
+            resumed_from = from,
+            "resuming the session of the last review"
+        );
+        self.resuming
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(run.id, resumed.clone());
+        let reviewed = self
+            .runner
+            .review(resumed, ctx, settings, stop.stopped())
+            .await;
+        self.resuming
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&run.id);
+        reviewed
     }
 
     /// The run whose session `run` would continue: the one it revises, or
@@ -1047,14 +1201,10 @@ impl Worker {
         if profile.lost(given.as_ref()).is_none() || self.lost(session)?.is_some() {
             return Ok(());
         }
-        let again = if run.revision.is_some() {
-            "regenerate"
-        } else {
-            "review it"
-        };
         Err(eyre!(
             "GitHub couldn't be asked which repositories are public, and the session read some \
-             that may not be; {again} again once it can"
+             that may not be; {} once it can",
+            again(run)
         ))
     }
 
@@ -1072,9 +1222,7 @@ impl Worker {
             others.extend(given.into_iter().flat_map(|given| given.repos));
         }
         let github = self.visibilities.get().map(AsRef::as_ref);
-        let mut waiting = None;
-        let mut until = None;
-        let mut pause = self.asking.first;
+        let mut patience = Patience::new(self.asking);
         let (narrowed, looked, failed) = loop {
             let mut narrowed = profile.clone();
             let Narrowed {
@@ -1085,14 +1233,8 @@ impl Worker {
             let Some(err) = failed else {
                 break (narrowed, looked, false);
             };
-            let now = tokio::time::Instant::now();
-            let until = *until.get_or_insert(now + self.asking.limit);
-            let wait = match &err {
-                ApiError::RateLimited { retry_after } => pause.max(*retry_after),
-                ApiError::Unauthorized | ApiError::Other(_) => pause,
-            };
-            let futile = !at_stake || github.is_none() || matches!(err, ApiError::Unauthorized);
-            if futile || now + wait > until {
+            let futile = !at_stake || github.is_none();
+            if futile || !self.wait_for_github(run, &mut patience, &err).await {
                 warn!(
                     url = %key.url(),
                     "looking up which repositories are public failed, so any but the PR's own may \
@@ -1100,18 +1242,6 @@ impl Worker {
                 );
                 break (narrowed, looked, true);
             }
-            warn!(
-                url = %key.url(),
-                "the review waits, since looking up which repositories are public failed; asking \
-                 again in {}s: {err}",
-                wait.as_secs()
-            );
-            if waiting.is_none() {
-                let gate = self.gate.get();
-                waiting = gate.map(|gate| gate.waiting(run.id, RunWait::Visibility));
-            }
-            tokio::time::sleep(wait).await;
-            pause = (pause * 2).min(self.asking.longest);
         };
         *profile = narrowed;
         self.store().record_visibilities(&looked)?;
@@ -2281,6 +2411,218 @@ pub(crate) mod tests {
         }
     }
 
+    /// Reviews a push after a review whose agent had checked out `org/lib`,
+    /// which GitHub calls `named` now and which has moved since, after `older`
+    /// others. What the first had, and what's there now.
+    async fn push_after_a_checkout(
+        resumed: Option<&serde_json::Value>,
+        profile: &str,
+        named: &str,
+        older: usize,
+    ) -> (Pushed, [String; 2]) {
+        push_after_a_checkout_with(resumed, profile, named, older, |_, _, _| {}).await
+    }
+
+    /// [`push_after_a_checkout`], once `tweak` has had GitHub, the worker and
+    /// the first review's run.
+    async fn push_after_a_checkout_with(
+        resumed: Option<&serde_json::Value>,
+        profile: &str,
+        named: &str,
+        older: usize,
+        tweak: impl FnOnce(&crate::mcp::calls::GitHub, &Arc<Worker>, i64),
+    ) -> (Pushed, [String; 2]) {
+        let mut commits = None;
+        let before = |dir: &Path, worker: &Arc<Worker>, source| {
+            let work = dir.join("lib");
+            std::fs::create_dir(&work).unwrap();
+            git(&work, &["init", "-q", "-b", "main"]);
+            let bare = dir.join("github/org/lib.git");
+            let made = ["one", "two"].map(|text| {
+                std::fs::write(work.join("lib.rs"), text).unwrap();
+                git(&work, &["add", "."]);
+                git(&work, &["commit", "-q", "-m", text]);
+                git(&work, &["rev-parse", "HEAD"]).trim().to_owned()
+            });
+            git(
+                dir,
+                &["clone", "-q", "--bare", "lib", bare.to_str().unwrap()],
+            );
+            let at = sanic_core::run::BranchCommit {
+                branch: "main".into(),
+                commit: made[0].clone(),
+                looked_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let others = (0..older).map(|n| format!("old-{n}."));
+            for name in others.chain(["lib".to_owned()]) {
+                let repo = RepoName::new("org", &name);
+                let store = worker.store();
+                let row = store.record_checkout(source, &repo, None, &at, None, false);
+                store.land_checkout(row.unwrap()).unwrap();
+            }
+            commits = Some(made);
+            let github = crate::mcp::calls::GitHub::default();
+            github.is("org/repo", "org/repo", Visibility::Private);
+            github.is("org/lib", named, Visibility::Private);
+            tweak(&github, worker, source);
+            worker.set_access(Arc::new(Access::new(
+                worker.data_dir(),
+                "sanic-review".into(),
+                Arc::clone(&worker.store),
+                Arc::new(sanic_core::clock::SystemClock),
+                Arc::new(github),
+                Box::new(|| None),
+            )));
+        };
+        let visible = Arc::new(Fake(Some(answering(Visibility::Private))));
+        let given: Option<&[PathBuf]> = Some(&[]);
+        let pushed =
+            review_a_push_with("p", "p", resumed, profile, given, &[], visible, before).await;
+        (pushed, commits.unwrap())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_review_is_told_where_what_its_session_asked_for_is() {
+        let none = nothing_new();
+        let (pushed, [was, now]) = push_after_a_checkout(Some(&none), "", "org/lib", 0).await;
+        let extra = pushed.dir.path().join("data/extra");
+        let at = |run: i64, commit: &str| extra.join(format!("{run}/org/lib/{commit}"));
+        let brief = briefs(&pushed.fake);
+        for said in [
+            format!("was: {}\n", at(pushed.source, &was).display()),
+            format!("now: {}\n", at(pushed.run, &now).display()),
+        ] {
+            assert!(brief.contains(&said), "{said}{brief}");
+        }
+        let store = pushed.store.lock().unwrap();
+        let had = store.session_checkouts(pushed.run).unwrap();
+        assert_eq!(
+            (had.len(), had[0].run, &had[0].at.commit),
+            (1, pushed.run, &now)
+        );
+        assert!(!extra.join(pushed.run.to_string()).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_review_without_the_tools_is_told_its_checkouts_are_gone() {
+        let none = nothing_new();
+        let off = "agent_github = false\n";
+        let (pushed, [was, _]) = push_after_a_checkout(
+            Some(&none),
+            off,
+            "org/lib",
+            crate::mcp::access::MAX_CHECKOUTS,
+        )
+        .await;
+        let brief = briefs(&pushed.fake);
+        assert!(brief.contains(&format!("org/lib, at {was}")), "{brief}");
+        assert!(brief.contains("now: you don't have it"), "{brief}");
+        // Only so many are named, the latest first.
+        assert!(
+            brief.contains("org/old-1.,") && !brief.contains("org/old-0.,"),
+            "{brief}"
+        );
+        // It's the session's to get back once they're on again.
+        let store = pushed.store.lock().unwrap();
+        let had = store.session_checkouts(pushed.run).unwrap();
+        assert_eq!(had[0].at.commit, was);
+    }
+
+    /// GitHub not saying what the session may still have is waited out, and
+    /// costs the review rather than the session.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_review_waits_to_know_what_its_session_may_still_have() {
+        let none = nothing_new();
+        for (failures, status) in [(2, "succeeded"), (u32::MAX, "failed")] {
+            let (pushed, _) =
+                push_after_a_checkout_with(Some(&none), "", "org/lib", 0, |github, _, _| {
+                    github.fails(failures);
+                })
+                .await;
+            let store = pushed.store.lock().unwrap();
+            let run = store.run(pushed.run).unwrap().unwrap();
+            assert_eq!(run.status, status);
+            assert_eq!(pushed.fake.join("args").exists(), status == "succeeded");
+            assert!(!pushed.dir.path().join("data/extra/2").exists());
+            if status == "failed" {
+                let why = run.error.unwrap();
+                assert!(why.contains("review it again once it can"), "{why}");
+                let key = &queued(0).request.key;
+                let session = store.current_session_run(key).unwrap().unwrap();
+                assert_eq!(session.run.id, pushed.source);
+            }
+        }
+    }
+
+    /// One checkout is there, and GitHub never says what the PR is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_cancelled_as_its_checkouts_come_back_leaves_none() {
+        let none = nothing_new();
+        let (seen, was_there) = std::sync::mpsc::channel();
+        let cancel = |github: &crate::mcp::calls::GitHub, worker: &Arc<Worker>, source: i64| {
+            github.hangs_on_pulls();
+            let at = sanic_core::run::BranchCommit {
+                branch: "main".into(),
+                commit: "d".repeat(40),
+                looked_at: "2026-01-01T00:00:00Z".into(),
+            };
+            // Of another repository than the one that's to land meanwhile.
+            let own = queued(0).request.key.repo;
+            let store = worker.store();
+            let row = store.record_checkout(source, &own, Some(3), &at, None, false);
+            store.land_checkout(row.unwrap()).unwrap();
+            drop(store);
+            let (worker, run) = (Arc::clone(worker), source + 1);
+            let lib = worker.data_dir().join(format!("extra/{run}/org/lib"));
+            std::thread::spawn(move || {
+                let whole = || {
+                    std::fs::read_dir(&lib)
+                        .is_ok_and(|mut at| at.any(|at| at.unwrap().path().join("lib.rs").exists()))
+                };
+                for _ in 0..500 {
+                    if whole() {
+                        worker.store().cancel_run(run).unwrap();
+                        let _ = seen.send(worker.cancel(run));
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+        };
+        let (pushed, _) = push_after_a_checkout_with(Some(&none), "", "org/lib", 0, cancel).await;
+        assert!(was_there.recv().unwrap(), "the run wasn't registered");
+        let data = pushed.dir.path().join("data");
+        assert!(!data.join(format!("extra/{}", pushed.run)).exists());
+        assert!(!pushed.fake.join("started").exists());
+        let store = pushed.store.lock().unwrap();
+        assert_eq!(store.run(pushed.run).unwrap().unwrap().status, "cancelled");
+        let key = &queued(0).request.key;
+        let session = store.current_session_run(key).unwrap().unwrap();
+        assert_eq!(session.run.id, pushed.source);
+    }
+
+    /// Its agent never had what the session that couldn't go on did.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_reviewed_afresh_is_given_nothing_back() {
+        let none = nothing_new();
+        // The session is gone, or what it had is out of reach by the name it
+        // has now.
+        for (resumed, named) in [(None, "org/lib"), (Some(&none), "chaos/lib")] {
+            let (pushed, _) = push_after_a_checkout(resumed, "", named, 0).await;
+            assert_eq!(pushed.fake.join("args").exists(), resumed.is_none());
+            let last = std::fs::read_to_string(pushed.fake.join("started")).unwrap();
+            assert!(!last.contains("--resume") && last.contains("--mcp-config"));
+            let store = pushed.store.lock().unwrap();
+            assert_eq!(store.run(pushed.run).unwrap().unwrap().status, "succeeded");
+            assert!(store.run_checkouts(pushed.run).unwrap().is_empty());
+            let given = store.session_given(pushed.run).unwrap().unwrap();
+            assert!(given.repos.is_empty(), "{given:?}");
+            if resumed.is_some() {
+                assert!(!briefs(&pushed.fake).contains("org/lib"));
+            }
+        }
+    }
+
     /// A lookup that fails isn't a repository that went private: the run
     /// asks again, and with no answer in time it fails rather than leave
     /// the session behind.
@@ -2499,7 +2841,7 @@ pub(crate) mod tests {
     }
 
     struct Pushed {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         store: Arc<Mutex<Store>>,
         fake: PathBuf,
         /// The review whose session the push review may resume.
@@ -2536,10 +2878,6 @@ pub(crate) mod tests {
     }
 
     /// [`review_a_push_after`], with GitHub answering `visible`.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "a full PR snapshot literal, then the scenario"
-    )]
     async fn review_a_push_seen(
         reviewed_under: &str,
         queued_under: &str,
@@ -2548,6 +2886,31 @@ pub(crate) mod tests {
         given: Option<&[PathBuf]>,
         references: &[Reference],
         visible: Arc<dyn Visibilities>,
+    ) -> Pushed {
+        let (under, queued) = (reviewed_under, queued_under);
+        let nothing = |_: &Path, _: &Arc<Worker>, _| {};
+        review_a_push_with(
+            under, queued, resumed, profile, given, references, visible, nothing,
+        )
+        .await
+    }
+
+    /// [`review_a_push_seen`], once `before` has had the tempdir, the worker
+    /// and the first review's run.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "a full PR snapshot literal, then the scenario"
+    )]
+    async fn review_a_push_with(
+        reviewed_under: &str,
+        queued_under: &str,
+        resumed: Option<&serde_json::Value>,
+        profile: &str,
+        given: Option<&[PathBuf]>,
+        references: &[Reference],
+        visible: Arc<dyn Visibilities>,
+        before: impl FnOnce(&Path, &Arc<Worker>, i64),
     ) -> Pushed {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, second) = pushed_twice(&dir.path().join("github"));
@@ -2658,6 +3021,7 @@ pub(crate) mod tests {
         worker.asking = BRIEFLY;
         let worker = Arc::new(worker);
         worker.set_visibilities(visible);
+        before(dir.path(), &worker, source.id);
         let (runs, runs_rx) = mpsc::unbounded_channel();
         runs.send(by_hand(&run)).unwrap();
         drop(runs);
@@ -2665,7 +3029,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         Pushed {
-            _dir: dir,
+            dir,
             store,
             fake,
             source: source.id,

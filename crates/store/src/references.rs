@@ -56,9 +56,28 @@ fn reference(row: &Row<'_>) -> Result<Reference> {
 pub struct Asked {
     /// The PR whose head it asked for, or `None` for the default branch.
     pub pr: Option<u32>,
+    /// The commit of that PR's base its diff is from.
+    pub base: Option<String>,
+    /// Whether it was given it because its session had it before, not for
+    /// asking.
+    pub given_back: bool,
+    /// Whether all of it was there in the end. It may have read some of one
+    /// that wasn't.
+    pub landed: bool,
     /// What it got: for a PR, its head, and the branch it's to be merged
     /// into.
     pub reference: Reference,
+}
+
+/// What a session's agent had checked out, in the last of its runs that did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCheckout {
+    pub run: i64,
+    pub repo: RepoName,
+    /// As in [`Asked`], and so is what follows.
+    pub pr: Option<u32>,
+    pub at: BranchCommit,
+    pub base: Option<String>,
 }
 
 /// A code search an agent made while it ran.
@@ -231,26 +250,49 @@ impl Store {
     }
 
     /// Records that run `id`'s agent is about to be given a checkout it asked
-    /// for, before it can read any of it.
+    /// for, or gets back, before it can read any of it. `base` and
+    /// `given_back` are as in [`Asked`]. Gives the record, for
+    /// [`Store::land_checkout`] once it has all of it.
     pub fn record_checkout(
         &self,
         id: i64,
         repo: &RepoName,
         pr: Option<u32>,
         at: &BranchCommit,
-    ) -> Result<()> {
+        base: Option<&str>,
+        given_back: bool,
+    ) -> Result<i64> {
         self.conn
             .execute(
-                "INSERT INTO run_checkouts (run_id, repo, pr, asked_at, branch, commit_sha)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, repo.to_string(), pr, at.looked_at, at.branch, at.commit],
+                "INSERT INTO run_checkouts (run_id, repo, pr, asked_at, branch, commit_sha,
+                                            base_sha, given_back)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    repo.to_string(),
+                    pr,
+                    at.looked_at,
+                    at.branch,
+                    at.commit,
+                    base,
+                    given_back
+                ],
             )
             .wrap_err_with(|| format!("recording what run {id} asked for"))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Records that the checkout recorded as `row` is whole.
+    pub fn land_checkout(&self, row: i64) -> Result<()> {
+        let landed = self
+            .conn
+            .execute("UPDATE run_checkouts SET landed = 1 WHERE id = ?1", [row])?;
+        ensure!(landed == 1, "checkout {row} isn't on record");
         Ok(())
     }
 
-    /// Records that run `id`'s agent asked for `repo` at `asked_at` and got
-    /// nothing new, because of `error`.
+    /// Records that run `id`'s agent asked for `repo` at `asked_at`, or was
+    /// to get it back then, and got nothing new, because of `error`.
     pub fn record_checkout_error(
         &self,
         id: i64,
@@ -258,12 +300,13 @@ impl Store {
         pr: Option<u32>,
         asked_at: &str,
         error: &str,
+        given_back: bool,
     ) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO run_checkouts (run_id, repo, pr, asked_at, error)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, repo.to_string(), pr, asked_at, error],
+                "INSERT INTO run_checkouts (run_id, repo, pr, asked_at, error, given_back)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, repo.to_string(), pr, asked_at, error, given_back],
             )
             .wrap_err_with(|| format!("recording what run {id} asked for"))?;
         Ok(())
@@ -273,7 +316,9 @@ impl Store {
     /// no commit.
     pub fn run_checkouts(&self, id: i64) -> Result<Vec<Asked>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT repo, branch, commit_sha, asked_at, error, pr FROM run_checkouts
+            "SELECT repo, branch, commit_sha, asked_at, error, pr, base_sha, given_back,
+                    landed
+             FROM run_checkouts
              WHERE run_id = ?1 ORDER BY id",
         )?;
         let mut rows = stmt.query([id])?;
@@ -281,10 +326,41 @@ impl Store {
         while let Some(row) = rows.next()? {
             asked.push(Asked {
                 pr: row.get(5)?,
+                base: row.get(6)?,
+                given_back: row.get(7)?,
+                landed: row.get(8)?,
                 reference: reference(row)?,
             });
         }
         Ok(asked)
+    }
+
+    /// The last commit that run `id`'s session had checked out of each default
+    /// branch and PR its agents asked for, over every run it continues, the
+    /// latest first. One that never landed isn't among them: the agent was
+    /// told that it has the one before, or nothing.
+    pub fn session_checkouts(&self, id: i64) -> Result<Vec<SessionCheckout>> {
+        let mut found: Vec<SessionCheckout> = Vec::new();
+        for run in std::iter::once(id).chain(lineage(&self.conn, id)?) {
+            let asked = self.run_checkouts(run)?.into_iter().rev();
+            for asked in asked.filter(|asked| asked.landed) {
+                let (repo, pr) = (asked.reference.repo, asked.pr);
+                let Some(at) = asked.reference.at else {
+                    continue;
+                };
+                if !found.iter().any(|had| had.repo == repo && had.pr == pr) {
+                    let base = asked.base;
+                    found.push(SessionCheckout {
+                        run,
+                        repo,
+                        pr,
+                        at,
+                        base,
+                    });
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// Records a search run `id`'s agent asks for, before it's made, for
@@ -590,25 +666,84 @@ mod tests {
         let repo = |name| RepoName::new("quodlibetor", name);
         store.record_given(run, &[], &[]).unwrap();
         store
-            .record_checkout(run, &repo("rings"), None, &at("c1"))
+            .record_checkout(run, &repo("rings"), None, &at("c1"), None, false)
             .unwrap();
         let when = "2026-01-01T00:00:01Z";
         store
-            .record_checkout_error(run, &repo("emeralds"), Some(3), when, "not_in_reach")
+            .record_checkout_error(run, &repo("emeralds"), Some(3), when, "not_in_reach", false)
             .unwrap();
         store
-            .record_checkout(run, &repo("tails"), Some(8), &at("c2"))
+            .record_checkout(run, &repo("tails"), Some(8), &at("c2"), Some("b2"), false)
             .unwrap();
         let asked = store.run_checkouts(run).unwrap();
         let prs: Vec<_> = asked.iter().map(|asked| asked.pr).collect();
         assert_eq!(prs, [None, Some(3), Some(8)]);
         assert_eq!(asked[0].reference.at, Some(at("c1")));
+        assert_eq!(asked[2].base.as_deref(), Some("b2"));
         assert_eq!(asked[1].reference.error.as_deref(), Some("not_in_reach"));
         let given = store.session_given(run).unwrap().unwrap();
         assert_eq!(given.repos, [repo("rings"), repo("tails")]);
         // Another attempt has a session of its own.
         store.record_given(run, &[], &[]).unwrap();
         assert!(store.run_checkouts(run).unwrap().is_empty());
+    }
+
+    /// Whatever comes between: a run that failed partway isn't in the chain,
+    /// and one that got something back is the last that had it.
+    #[test]
+    fn a_session_had_the_last_of_each_checkout_over_its_whole_chain() {
+        let mut store = store();
+        let runs = ["h1", "h2", "h3", "h4"].map(|head| queue(&mut store, head));
+        let [first, second, failed, third] = runs;
+        for (from, run) in [(first, second), (second, failed), (second, third)] {
+            store
+                .conn
+                .execute(
+                    "UPDATE runs SET resumed_from = ?1 WHERE id = ?2",
+                    [from, run],
+                )
+                .unwrap();
+        }
+        for run in runs {
+            store.record_given(run, &[], &[]).unwrap();
+        }
+        let repo = |name| RepoName::new("quodlibetor", name);
+        let give = |run, name, pr: Option<u32>, commit, back| {
+            let base = pr.map(|_| "b1");
+            let row = store
+                .record_checkout(run, &repo(name), pr, &at(commit), base, back)
+                .unwrap();
+            store.land_checkout(row).unwrap();
+        };
+        give(first, "rings", None, "c1", false);
+        give(first, "rings", None, "c2", false);
+        give(first, "rings", Some(3), "p1", false);
+        give(first, "tails", None, "t1", false);
+        give(second, "rings", None, "c3", true);
+        // What it couldn't be given back, it had before.
+        store
+            .record_checkout_error(second, &repo("tails"), None, "x", "fetch_failed", true)
+            .unwrap();
+        // Git failed once this was on record, so it still has the last.
+        store
+            .record_checkout(second, &repo("rings"), None, &at("c9"), None, true)
+            .unwrap();
+        give(failed, "rings", None, "c4", true);
+        let had = |id| {
+            let had = store.session_checkouts(id).unwrap().into_iter();
+            let had = had.map(|had| (had.run, had.repo.name, had.pr, had.at.commit, had.base));
+            had.collect::<Vec<_>>()
+        };
+        let base = Some("b1".to_owned());
+        let all = [
+            (second, "rings".to_owned(), None, "c3".to_owned(), None),
+            (first, "tails".into(), None, "t1".into(), None),
+            (first, "rings".into(), Some(3), "p1".into(), base),
+        ];
+        assert_eq!(had(second), all);
+        assert_eq!(had(third), all);
+        assert_eq!(had(first)[2].3, "c2");
+        assert!(store.run_checkouts(second).unwrap()[0].given_back);
     }
 
     /// Part of a file is something it can quote, as a checkout is.
@@ -760,5 +895,6 @@ mod tests {
         let asked = store.run_checkouts(4).unwrap();
         assert_eq!(asked[0].pr, None);
         assert_eq!(asked[0].reference.at.as_ref().unwrap().commit, "c1");
+        assert!(asked[0].landed);
     }
 }

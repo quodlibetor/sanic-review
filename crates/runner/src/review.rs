@@ -30,6 +30,7 @@ use crate::{
     chat, check,
     claude::{Claude, Ended, Invocation, Outcome, mcp_failure},
     diff::{DiffIndex, LineMap},
+    extra::Extras,
     mirror::{ClaudeTree, Mirrors, Step, Worktree},
     plugin::{self, Plugin},
     prompt::{self, MCP_SERVER},
@@ -212,6 +213,36 @@ impl Moved {
     }
 }
 
+/// What a resumed session had checked out, and what its agent has of it now.
+/// The paths it had are gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GivenBack {
+    /// By the name the session had it by.
+    pub repo: RepoName,
+    /// The PR whose head it is, or `None` for the default branch.
+    pub pr: Option<u32>,
+    pub commit: String,
+    pub path: PathBuf,
+    /// A PR's diff, if what its base was is on record.
+    pub diff: Option<PathBuf>,
+    /// Or why it has nothing, for the agent.
+    pub now: Result<BackAt, String>,
+}
+
+/// Where a [`GivenBack`] is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackAt {
+    pub repo: RepoName,
+    pub commit: String,
+    /// `None` if it's the head under review, in the working directory.
+    pub path: Option<PathBuf>,
+    pub diff: Option<PathBuf>,
+    /// A PR's.
+    pub author: Option<String>,
+    /// Whether the one it was to get couldn't be had.
+    pub stale: bool,
+}
+
 /// The config a run uses, taken when it starts so a reload applies from the
 /// next run on.
 #[derive(Debug, Clone)]
@@ -226,6 +257,8 @@ pub struct RunSettings {
     pub references: Vec<ReferenceDir>,
     /// For a push review that resumes a session.
     pub moved: Vec<Moved>,
+    /// For a run that resumes a session: what that had asked for.
+    pub given_back: Vec<GivenBack>,
     /// Set by its caller for a run whose agent may ask for more.
     pub tools: Option<AgentTools>,
 }
@@ -240,6 +273,7 @@ impl RunSettings {
             git_url: git_url.to_owned(),
             references: Vec::new(),
             moved: Vec::new(),
+            given_back: Vec::new(),
             tools: None,
         }
     }
@@ -390,6 +424,12 @@ impl ReviewRunner {
                 progress,
             )
             .await
+    }
+
+    /// The checkouts agents ask for.
+    #[must_use]
+    pub fn extras(&self) -> Extras {
+        Extras::in_data_dir(&self.data_dir)
     }
 
     /// How to resume `run`'s session `session_id` in its worktree, as
@@ -561,7 +601,7 @@ impl ReviewRunner {
         diff: &str,
     ) -> Result<Result<String, Reviewed>> {
         let diff_path = &run_dir.join(DIFF);
-        Ok(Ok(match (&run.revision, target(run)?, &run.resume) {
+        let mut brief = match (&run.revision, target(run)?, &run.resume) {
             (Some(revision), Some(target), _) => {
                 prompt::draft_revision(&revision.instruction, target, ctx)
             }
@@ -592,8 +632,10 @@ impl ReviewRunner {
                     &settings.moved,
                 )
             }
-            (None, _, None) => prompt::brief(&run.request, ctx, diff, diff_path),
-        }))
+            (None, _, None) => return Ok(Ok(prompt::brief(&run.request, ctx, diff, diff_path))),
+        };
+        brief += &prompt::given_back(&settings.given_back);
+        Ok(Ok(brief))
     }
 }
 

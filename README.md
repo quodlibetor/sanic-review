@@ -73,7 +73,9 @@ As implemented, not as hoped:
   search the repositories that the profile's `repos` or `reach` covers, with
   GitHub's code search, so the text it looks for goes to GitHub. `checkout_repo`
   has it fetch the default branch of one, or the head of an open PR there, for
-  the agent to read. A PR that changes `.claude` is refused, unless it's yours. `serve` does the
+  the agent to read. A PR that changes `.claude` is refused, unless it's yours.
+  A push review or regeneration that goes on in an earlier review's session gets
+  back what that one checked out, if it could still ask for it. `serve` does the
   searching and fetching, and checks each request and result; the agent never
   gets the token. So put
   repositories in one profile only if whoever reads a review of one may read

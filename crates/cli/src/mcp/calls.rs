@@ -10,7 +10,7 @@ use std::{
     process::Command,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc,
     },
     time::Duration,
@@ -53,15 +53,20 @@ use crate::{
     work::tests::{gated_pr, queued},
 };
 
+mod back;
 mod pulls;
 mod searches;
 
 /// What each repository and PR is, and whether GitHub is up.
 #[derive(Default)]
-struct GitHub {
+pub(crate) struct GitHub {
     repos: Mutex<HashMap<RepoName, SeenRepo>>,
     pulls: Mutex<HashMap<PrKey, SeenPull>>,
     down: AtomicBool,
+    /// How many more lookups fail.
+    failures: AtomicU32,
+    /// Whether what PRs are is never answered.
+    hangs_on_pulls: AtomicBool,
     limited: AtomicBool,
     /// How many repositories each lookup was for.
     asked: Mutex<Vec<usize>>,
@@ -84,7 +89,7 @@ struct GitHub {
 }
 
 impl GitHub {
-    fn is(&self, asked: &str, named: &str, visibility: Visibility) {
+    pub(crate) fn is(&self, asked: &str, named: &str, visibility: Visibility) {
         let repo = |name| RepoName::parse(name).unwrap();
         let seen = SeenRepo {
             repo: repo(named),
@@ -93,8 +98,20 @@ impl GitHub {
         self.repos.lock().unwrap().insert(repo(asked), seen);
     }
 
+    pub(crate) fn fails(&self, times: u32) {
+        self.failures.store(times, Ordering::SeqCst);
+    }
+
+    pub(crate) fn hangs_on_pulls(&self) {
+        self.hangs_on_pulls.store(true, Ordering::SeqCst);
+    }
+
     fn up(&self) -> Result<(), ApiError> {
-        if self.down.load(Ordering::SeqCst) {
+        let left = |left: u32| left.checked_sub(1);
+        let failing = self
+            .failures
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, left);
+        if failing.is_ok() || self.down.load(Ordering::SeqCst) {
             return Err(ApiError::Other(eyre!("GitHub is down")));
         }
         if self.limited.load(Ordering::SeqCst) {
@@ -120,6 +137,9 @@ impl Lookups for GitHub {
     fn pull<'a>(&'a self, key: &'a PrKey) -> Pulled<'a> {
         Box::pin(async move {
             self.asked_pulls.lock().unwrap().push(key.clone());
+            if self.hangs_on_pulls.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
             self.up()?;
             Ok(self.pulls.lock().unwrap().get(key).cloned())
         })
@@ -276,13 +296,37 @@ impl World {
     }
 
     async fn grant(&self, private_from_public: bool, references: &[ReferenceDir]) {
+        let timeout = Duration::from_mins(1);
+        self.grant_for(timeout, private_from_public, references)
+            .await;
+    }
+
+    /// [`World::grant`], for a run that may take `timeout`.
+    async fn grant_for(
+        &self,
+        timeout: Duration,
+        private_from_public: bool,
+        references: &[ReferenceDir],
+    ) {
+        self.grant_at("h1", timeout, private_from_public, references)
+            .await;
+    }
+
+    /// [`World::grant_for`], for a run that reviews `head`.
+    async fn grant_at(
+        &self,
+        head: &str,
+        timeout: Duration,
+        private_from_public: bool,
+        references: &[ReferenceDir],
+    ) {
         let terms = Terms {
             key: queued(0).request.key,
             reach: reach(),
             private_from_public,
             git_url: self.dir.path().join("github").display().to_string(),
-            head_sha: "h1".into(),
-            timeout: Duration::from_mins(1),
+            head_sha: head.into(),
+            timeout,
         };
         self.access
             .grant(self.run, terms, references)

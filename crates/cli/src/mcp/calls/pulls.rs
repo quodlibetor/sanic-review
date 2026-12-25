@@ -13,7 +13,7 @@ impl World {
     /// a branch, or of its own head. A contents that starts with `->` is a
     /// symlink. Only the PR's own ref has it, as when it's from a fork. Its
     /// head.
-    fn open(&self, repo: &str, pr: u32, on: &str, files: &[(&str, &str)]) -> String {
+    pub(super) fn open(&self, repo: &str, pr: u32, on: &str, files: &[(&str, &str)]) -> String {
         let work = self.dir.path().join("work").join(repo);
         let branch = format!("pr-{pr}");
         let base = git(&work, &["rev-parse", on]);
@@ -69,9 +69,23 @@ impl World {
     }
 
     /// Changes what GitHub says of `repo`'s PR `pr`.
-    fn seen(&self, repo: &str, pr: u32, change: impl FnOnce(&mut SeenPull)) {
+    pub(super) fn seen(&self, repo: &str, pr: u32, change: impl FnOnce(&mut SeenPull)) {
         let mut pulls = self.github.pulls.lock().unwrap();
         change(pulls.get_mut(&pull_key(repo, pr)).unwrap());
+    }
+
+    /// Has a review of `repo`'s PR `pr` held for an earlier head.
+    pub(super) fn hold(&self, repo: &str, pr: u32) {
+        let mut snapshot = gated_pr("h0", &[]);
+        snapshot.key = pull_key(repo, pr);
+        snapshot.url = snapshot.key.url();
+        let mut store = self.store.lock().unwrap();
+        store.record_whole(&snapshot, "me", "p", &[]).unwrap();
+        let found = [Finding::Path(".claude/x.md".into())];
+        let base = &snapshot.base_sha;
+        store
+            .record_check(&snapshot.key, base, "h0", Ok(&found))
+            .unwrap();
     }
 
     /// Why each call that got nothing did, as the run's record has it.
@@ -96,7 +110,7 @@ fn pull_key(repo: &str, number: u32) -> PrKey {
 }
 
 /// A private PR's run, and `org/rings` with a commit.
-async fn rings() -> World {
+pub(super) async fn rings() -> World {
     let w = World::new(Visibility::Private).await;
     w.github.is("org/rings", "org/rings", Visibility::Private);
     w.push("org/rings", "one\n");
@@ -427,23 +441,11 @@ async fn a_renamed_repositorys_prs_are_the_ones_known_by_its_old_name() {
     w.github.is("org/rings", "org/rings", Visibility::Private);
     w.push("org/rings", "one\n");
     w.open("org/rings", 3, "main", &[("lib.rs", "two\n")]);
-    let hold = |repo: &str| {
-        let mut snapshot = gated_pr("h0", &[]);
-        snapshot.key = pull_key(repo, 3);
-        snapshot.url = snapshot.key.url();
-        let mut store = w.store.lock().unwrap();
-        store.record_whole(&snapshot, "me", "p", &[]).unwrap();
-        let found = [Finding::Path(".claude/x.md".into())];
-        let base = &snapshot.base_sha;
-        store
-            .record_check(&snapshot.key, base, "h0", Ok(&found))
-            .unwrap();
-    };
     // Another repository's PR of that number says nothing of this one.
     w.github.is("org/other", "org/other", Visibility::Private);
-    hold("org/other");
+    w.hold("org/other", 3);
     w.pull("org/rings", 3).await.unwrap();
-    hold("org/old");
+    w.hold("org/old", 3);
     w.open("org/rings", 3, "pr-3", &[("lib.rs", "three\n")]);
     let refused = w.pull("org/rings", 3).await.unwrap_err();
     assert_eq!(refused.code, "claude_hold");

@@ -1992,9 +1992,45 @@ before the agent gets any of them. If either fails, it gets nothing. A session c
 given those repositories, as it does ones it checked out.
 
 Access ends when the agent does, whether it finished, failed or was cancelled:
-calls in progress are stopped, then the run's directory is removed. A session
-that's resumed later is told that its earlier paths are gone and to ask again.
-`serve` removes what a killed one left as it starts.
+calls in progress are stopped, then the run's directory is removed. `serve`
+removes what a killed one left as it starts.
+
+**Checkouts in a resumed session.** A session that a push review or regeneration
+resumes still has the paths of what it checked out, which are gone. So before the
+agent starts, `serve` checks those out again in the new run's own directory
+(`mcp/access/back.rs`), and the prompt says where each one was and is, and
+whether it's at the same commit:
+- A push review gets the latest of each default branch and PR. A regeneration
+  gets the commits the session had, and for a PR the diff from the same base.
+- What it had comes from `run_checkouts` over every run the session goes on
+  from, the last commit of each branch and PR. A run that failed isn't among
+  those, since each run resumes a copy of the session, and neither is a
+  checkout that failed after it went on record. The prompt says that any other
+  path is gone.
+- The record only says what to look for. The repository, its visibility and the
+  profile's reach are checked as if the agent asked now, and so are whether a PR
+  is open and what its head does to `.claude`. A regeneration's PR is checked at
+  the commit the session had, with any hold on record since.
+- If one is now out of reach, or may no longer be given for being private, under
+  whatever name it has now, the session can't go on: a push review starts
+  afresh, and a regeneration fails, saying why (see PRs in public repositories
+  under Configuration). Everything the session had is checked for that, by one
+  lookup, before any is checked out, including what won't be given back.
+- If GitHub doesn't answer that lookup, nothing is decided. The run asks again
+  for a while, as it does for the visibility of what a session read, and then
+  fails, so that the session is kept for the next try.
+- Any other that can't be had, because its PR was closed or its commit is gone
+  say, is listed in the prompt with why, and the review goes on. So is each one
+  when the run doesn't have the tools.
+- A run gives back as many as an agent may ask for, the latest first. They don't
+  count towards what its own agent may ask for. They're on the new run's record
+  as given back, so the next run has them to go by.
+- The agent waits for this for a limited time. A fetch that takes longer goes on,
+  and the prompt says to ask again later.
+- Paths hold the run and the commit, and a diff's the base too, so one the
+  session remembers never shows other contents. A push review that ends up
+  starting afresh gets an empty directory and a record without what was given
+  back.
 
 `mcp/` is open only to you, the socket too, and `serve` refuses a connection
 from another user. It answers a limited number of connections at once, gives a
@@ -2132,7 +2168,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `events` | raw normalized events from both poll loops |
 | `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded |
 | `run_references` | per run and reference repository it was to get: the branch, commit and when it was looked at, or none of those if it was unavailable, and the error of the refresh that failed, if one did |
-| `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it |
+| `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, for a PR the base's commit its diff is from, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it. `given_back` marks what the run got for its session having had it, and `landed` a checkout that was made in full, without which it isn't something the session had |
 | `run_searches` | per code search a run's agent asked `serve` for: when, its text, repository, path, extension, language and page as the agent gave them, how many results it was given, how many were dropped as not its to have, or why it got nothing |
 | `run_search_repos` | per search, the repositories its results were from, the PR's own aside |
 | `reference_repos` | per reference repository, its default branch and commit as last looked at, when, and the error of the last refresh if it failed |

@@ -64,6 +64,16 @@ impl Extras {
             .join(commit)
     }
 
+    /// Where run `run` has, or would have, the diff of `repo`'s PR `pr` from
+    /// `base` to `head`. One that's been given out stays as it was when the
+    /// base changes.
+    #[must_use]
+    pub fn diff_path(&self, run: i64, repo: &RepoName, pr: u32, head: &str, base: &str) -> PathBuf {
+        let mut path = self.path(run, repo, head).into_os_string();
+        path.push(format!(".{pr}.{base}.diff"));
+        path.into()
+    }
+
     /// Makes run `run`'s directory, empty: an agent is let into it before
     /// anything is there.
     pub async fn prepare(&self, run: i64) -> Result<PathBuf> {
@@ -131,10 +141,7 @@ impl Extras {
             .mirrors
             .diff(repo, &pull.base_sha, &pull.head_sha)
             .await?;
-        let mut path = self.path(run, repo, &pull.head_sha).into_os_string();
-        // A diff that's been given out stays as it was when the base changes.
-        path.push(format!(".{}.{}.diff", pull.key.number, pull.base_sha));
-        let path = PathBuf::from(path);
+        let path = self.diff_path(run, repo, pull.key.number, &pull.head_sha, &pull.base_sha);
         if let Some(dir) = path.parent() {
             tokio::fs::create_dir_all(dir)
                 .await
