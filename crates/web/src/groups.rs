@@ -284,11 +284,16 @@ pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str) -> Markup {
     }
 }
 
-/// "11 PRs · Quinn · pasted Dec 9", leaving out what the label hasn't.
+/// "11 PRs · Quinn · pasted Dec 9", leaving out what the label hasn't. A
+/// group of your PRs is never pasted, so its date is when it was created.
 fn source_line(label: &Label) -> String {
     let mut parts = vec![plural(label.members, "PR", "PRs")];
     parts.extend(label.source.clone());
-    parts.extend(short_date(&label.created_at).map(|date| format!("pasted {date}")));
+    let how = match label.kind {
+        LabelKind::Review => "pasted",
+        LabelKind::Mine => "created",
+    };
+    parts.extend(short_date(&label.created_at).map(|date| format!("{how} {date}")));
     parts.join(" · ")
 }
 

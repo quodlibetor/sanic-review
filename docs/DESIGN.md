@@ -2874,7 +2874,8 @@ fonttools (run through `uv`, which only this task needs) to
     - The row has the name (a link to the group page; the full name is
       its `title`, and CSS truncates a long one), "(i)", a source line
       ("11 PRs · Quinn · pasted Dec 9", each part
-      left out when absent), "1 not polled" linking to the group page
+      left out when absent; a group of your PRs, which nothing pasted, says
+      "created Dec 9"), "1 not polled" linking to the group page
       while a refresh should poll a member and doesn't, and the segmented
       bar. It has no counts in words and no legend, and no "mine" marker:
       the Your PRs tab already says whose PRs they are, while the group

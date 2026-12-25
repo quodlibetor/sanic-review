@@ -16036,7 +16036,13 @@ async fn a_group_changed_by_the_cli_shows_on_open_pages() {
     let new = sanic_core::label::LabelName::parse("rolling start").unwrap();
     cli.rename_label(added.label, &new).unwrap();
     assert_ne!(change(&f).await, grouped);
-    assert!(f.get("/labels").await.body.contains("rolling start"));
+    let list = f.get("/labels").await.body;
+    assert!(list.contains("rolling start"), "{list}");
+    // Nobody pasted it.
+    assert!(
+        list.contains("1 PR · created ") && !list.contains("pasted"),
+        "{list}"
+    );
 }
 
 /// Writes what a subscriber logs into memory, for a test to read.
