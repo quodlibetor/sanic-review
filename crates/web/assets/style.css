@@ -5750,6 +5750,42 @@ details.more > .menu .linkbtn {
   font-size: var(--text-lg);
 }
 
+/* Your PRs in no group: a row to copy them from, with none under it. Only
+   the script copies. */
+.gloose {
+  margin: var(--space-8) 0;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-lg);
+}
+
+html:not(.js) .gloose {
+  display: none;
+}
+
+.gtick {
+  margin: 0 var(--space-5) 0 0;
+  vertical-align: -1px;
+}
+
+/* What's ticked, over the page's corner while anything is. */
+#ticks {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  display: flex;
+  gap: var(--space-9);
+  align-items: baseline;
+  padding: var(--space-7) 0.9rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  box-shadow: var(--lift);
+}
+
+#ticks[hidden] {
+  display: none;
+}
+
 .ib.grow > .gbar {
   grid-area: bar;
   max-width: 36rem;

@@ -73,6 +73,10 @@
     return row && row.matches("[data-group]") ? row : null;
   }
 
+  // The rows Copy for Slack takes, in page order: the index's groups, in
+  // either tab, and your ungrouped PRs.
+  const copyRows = () => Array.from(document.querySelectorAll("#panes [data-copy]"));
+
   function idOf(row) {
     return row.dataset.key || row.id;
   }
@@ -924,12 +928,20 @@
         break;
       }
       case "C": {
-        // Copy for Slack, on a group's page or its row.
-        const row = groupRow();
-        if (!row) return;
+        // Copy for Slack, on a group's page or its row, or your ungrouped
+        // PRs' row; on the index, it takes the ticked rows from anywhere.
+        const at = page === "index" && currentRow();
+        const row = at && at.matches("[data-copy]") ? at : groupRow();
+        if (!chosen(row).length) return;
         copyForSlack(row);
         break;
       }
+      case "T":
+        // Untick all.
+        if (page !== "index") return;
+        if (!ticks.size) say("T unticks the groups t ticked");
+        else untick();
+        break;
       case "S":
         if (page !== "queue") return;
         openDialog("/queue/clear-stale", true);
@@ -1023,6 +1035,14 @@
         break;
       }
       case "t": {
+        // On the index, ticks the selected group for Copy for Slack.
+        if (page === "index") {
+          const row = currentRow();
+          const box = row && row.matches("[data-copy]") && row.querySelector(".gtick");
+          if (box) setTick(row, !box.checked);
+          else say("t ticks the selected group, to copy it with others");
+          break;
+        }
         // The PR's own review threads, below the drafts.
         const section = page === "pr" && document.getElementById("threads");
         if (!section) {
@@ -2789,33 +2809,130 @@
       b.hidden = false;
     });
   }
+  // The index rows ticked to be copied together, by key. They outlast the
+  // refresh, and leaving the page and coming back in this tab; a row that's
+  // gone loses its tick.
+  const TICKS_KEY = "sanic-review.ticks";
+  const ticks = new Set();
+  function readTicks() {
+    try {
+      const stored = JSON.parse(window.sessionStorage.getItem(TICKS_KEY));
+      if (Array.isArray(stored)) stored.forEach((key) => ticks.add(String(key)));
+    } catch (err) {
+      // Garbled, or no storage: nothing is ticked.
+    }
+  }
+  // The rows a copy from `row`, or from none, takes: it and, on the index,
+  // the ticked.
+  function chosen(row) {
+    if (page !== "index") return row ? [row] : [];
+    return copyRows().filter((r) => r === row || ticks.has(idOf(r)));
+  }
+  // Whether `row` has PRs to copy. A group of only approved PRs that Your PRs
+  // hides carries its name in place of its text.
+  const copyable = (row) => !row.querySelector(".slack-none");
+  const groupsIn = (n) => n + (n === 1 ? " group" : " groups");
+  // Puts the ticks on the rows as they stand, says how many a copy takes
+  // on each row's button, and keeps them for this tab.
+  function drawTicks() {
+    if (page !== "index") return;
+    const all = copyRows();
+    const keys = all.map(idOf);
+    ticks.forEach(function (key) {
+      if (!keys.includes(key)) ticks.delete(key);
+    });
+    all.forEach(function (row) {
+      const box = row.querySelector(".gtick");
+      box.hidden = false;
+      box.checked = ticks.has(idOf(row));
+      const n = chosen(row).filter(copyable).length;
+      const words = row.querySelector("[data-slack-copy]").firstChild;
+      words.textContent = n > 1 ? "Copy " + groupsIn(n) : "Copy for Slack";
+    });
+    const bar = document.getElementById("ticks");
+    bar.hidden = ticks.size === 0;
+    const said = groupsIn(ticks.size) + " ticked";
+    const line = bar.querySelector(".say");
+    // Only when it changes, so a refresh isn't read out again.
+    if (line.textContent !== said) line.textContent = said;
+    try {
+      window.sessionStorage.setItem(TICKS_KEY, JSON.stringify(Array.from(ticks)));
+    } catch (err) {
+      // The ticks last as long as the page.
+    }
+  }
+  function setTick(row, on) {
+    if (on) ticks.add(idOf(row));
+    else ticks.delete(idOf(row));
+    drawTicks();
+  }
+  function untick() {
+    ticks.clear();
+    drawTicks();
+  }
+  document.addEventListener("change", function (e) {
+    if (!e.target.matches || !e.target.matches(".gtick")) return;
+    setTick(e.target.closest("[data-copy]"), e.target.checked);
+  });
+  document.addEventListener("click", function (e) {
+    if (e.target.closest("[data-untick]")) untick();
+    else if (e.target.closest("[data-copy-ticked]")) copyForSlack(null);
+    // A click on a box leaves the keys with the lists.
+    else if (e.detail > 0 && e.target.matches(".gtick")) e.target.blur();
+  });
+  if (page === "index") readTicks();
+  drawTicks();
   showSlackCopy(document);
   document.body.addEventListener("htmx:afterSwap", function () {
     showSlackCopy(document);
+    drawTicks();
   });
-  // The text a group's actions carry: an index group row's, or the page's.
+  // One post of `rows`' text, as the server wrote each: a group's as it is,
+  // your ungrouped PRs' under a heading when there are others. One with
+  // typed bullets has the rest use them too, and a break between two, since
+  // the first may end with a quote and Slack merges two in a row.
+  function slackText(rows) {
+    const text = function (row, name) {
+      const el = row.querySelector(".slack-" + name);
+      return el ? el.textContent : null;
+    };
+    const several = rows.length > 1;
+    const head = (row, name) => (several && text(row, name)) || "";
+    const typed = several && rows.some((row) => text(row, "typed") === null);
+    return {
+      plain: rows.map((row) => head(row, "head-plain") + text(row, "plain")).join("\n"),
+      html: rows
+        .map((row) => head(row, "head-html") + ((typed && text(row, "typed")) || text(row, "html")))
+        .join(typed ? "<br>" : ""),
+    };
+  }
+  // The text the rows' actions carry: `row`'s, a group page's or an index
+  // row's, with the ticked index rows'.
   function copyForSlack(row) {
-    const none = row.querySelector(".slack-none");
-    if (none) {
-      say("Nothing copied: every PR in " + none.textContent + " is approved, and Your PRs hides those");
+    const all = chosen(row);
+    const rows = all.filter(copyable);
+    const names = all.filter((r) => !copyable(r)).map((r) => r.querySelector(".slack-none").textContent);
+    const skipped =
+      names.length > 0 &&
+      "every PR in " + names.join(", ") + " is approved, and Your PRs hides those";
+    if (skipped && !rows.length) {
+      say("Nothing copied: " + skipped);
       return;
     }
-    const plain = row.querySelector(".slack-plain");
-    const html = row.querySelector(".slack-html");
-    if (!plain || !html || !navigator.clipboard) {
+    if (!rows.length || !navigator.clipboard) {
       say("Copy failed");
       return;
     }
-    const text = plain.textContent;
+    const copy = slackText(rows);
     let written;
     try {
       written =
         typeof ClipboardItem === "undefined" || !navigator.clipboard.write
-          ? navigator.clipboard.writeText(text)
+          ? navigator.clipboard.writeText(copy.plain)
           : navigator.clipboard.write([
               new ClipboardItem({
-                "text/plain": new Blob([text], { type: "text/plain" }),
-                "text/html": new Blob([html.textContent], { type: "text/html" }),
+                "text/plain": new Blob([copy.plain], { type: "text/plain" }),
+                "text/html": new Blob([copy.html], { type: "text/html" }),
               }),
             ]);
     } catch (err) {
@@ -2824,7 +2941,8 @@
     }
     written.then(
       function () {
-        say("Copied");
+        const said = all.length > 1 ? "Copied " + groupsIn(rows.length) : "Copied";
+        say(skipped ? said + "; skipped " + groupsIn(names.length) + ": " + skipped : said);
       },
       function () {
         say("Copy failed");
@@ -2833,7 +2951,7 @@
   }
   document.addEventListener("click", function (e) {
     const button = e.target.closest("button[data-slack-copy]");
-    if (button) copyForSlack(button.closest("[data-group], #lb-acts"));
+    if (button) copyForSlack(button.closest("[data-copy], #lb-acts"));
   });
   // Coming back to a page after confirming in its dialog finds it closed,
   // not showing a spent card.

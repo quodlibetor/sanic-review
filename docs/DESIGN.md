@@ -2723,8 +2723,9 @@ fonttools (run through `uv`, which only this task needs) to
   when none are, with `Show approved`. Copies list a group's archived
   members and those outside the window, which aren't rows here, so it says
   how many approved ones of those they leave out too; the page of a group whose copy
-  leaves some out says so. A group that has only such PRs isn't copied, and
-  the notice says why; the clipboard keeps what it had. An approved PR with something to answer is
+  leaves some out says so. A group that has only such PRs isn't copied: copied with
+  others it's left out, and the notice counts the rest and says which was
+  skipped and why; with none left to copy, the clipboard keeps what it had. An approved PR with something to answer is
   hidden with the rest. Reviews you owe, the TUI, its counts and the top bar's drafts
   don't change with it.
 
@@ -2943,6 +2944,24 @@ fonttools (run through `uv`, which only this task needs) to
       its row, and `j`/`k` skip its members. The fold is remembered for
       this browser with the status sections' (the `sanic-review.groups`
       map, by the group's `label-<id>`); groups start unfolded.
+    - **Ticks.** Each group row has a box to tick (`t`), and Copy for Slack
+      from any row, by its button or `C`, takes that row and every ticked
+      one, of either tab, in page order, as one post; the buttons then say
+      how many ("Copy 3 groups"). While any are ticked a bar in the corner
+      says how many, copies just those, and unticks them all (`T`), and
+      `C` with no group selected copies them too. The script keeps the
+      ticks by row, for the tab's session (`sessionStorage`), so a refresh,
+      a copy, or a visit to another page leaves them, and drops one whose
+      row is gone. The server renders each row's text, and the script only
+      joins it: when any row has quoted stacks, those without use their
+      typed-bullet HTML (`SlackCopy::typed`), with a `<br>` between groups.
+    - **Ungrouped PRs.** Under the groups of Your PRs, a row "Ungrouped · 5
+      PRs" copies the PRs that follow it in no group, and ticks like a
+      group's. It takes those the tab lists before the filter, so within
+      the recency window and not archived, whatever the filter hides, in
+      the order of a group of your PRs. Alone they're copied with no
+      heading; with groups, under "Other" and their counts. It has no
+      page, and shows only while there are some and with the script.
     - The rows are inside `#panes`, so the lists' refresh and the
       filter's submits bring them, with no out-of-band swap of their own.
       A More menu open as the lists refresh opens again. Under
@@ -4499,7 +4518,8 @@ fonttools (run through `uv`, which only this task needs) to
   `Enter` opens or folds its warning; see The `.claude` hold), `+` opens the selected row's "group"
   menu (see Groups on rows), and on a group row (see Group rows) `h`/`l`
   and Left/Right fold and unfold it, `d` focuses its "(i)", which shows
-  its counts, `C` copies it for Slack, `R` opens its
+  its counts, `C` copies it for Slack with the ticked ones, `t` ticks it
+  and `T` unticks all, `R` opens its
   Review all left card, `X` clears a group of your PRs of its merged and
   closed PRs (elsewhere `X` still shows or hides archived PRs), and `b`
   opens Paste a batch into it. On a group page `j`/`k`/`g`/`G`/`Enter`

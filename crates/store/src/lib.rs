@@ -110,7 +110,8 @@ pub use labels::{
     AddUndo, AddUndone, Cleared, ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins,
     LabelWas, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member, MemberRow, Membership, Merged, MineAdd,
     MineAdded, MineState, MovedPr, Progress, Removal, Renamed, Restored, Reused, StackLeft,
-    StackRow, StackToAdd, UndoneAdd, is_approved, mine_marks, mine_state, progress,
+    StackRow, StackToAdd, UndoneAdd, is_approved, mine_marks, mine_state, open_marks, open_state,
+    progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,

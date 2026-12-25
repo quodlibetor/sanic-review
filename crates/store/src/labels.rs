@@ -345,6 +345,8 @@ pub struct StackRow {
     pub head_ref: Option<String>,
     pub base_ref: Option<String>,
     pub place: Option<StackPlace>,
+    /// When GitHub last saw it change, RFC 3339.
+    pub updated_at: Option<String>,
 }
 
 impl Stackable for StackRow {
@@ -1548,7 +1550,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT head_ref, base_ref, stack_number, stack_position, stack_size
+                "SELECT head_ref, base_ref, stack_number, stack_position, stack_size,
+                        github_updated_at
                  FROM prs WHERE repo = ?1 AND number = ?2",
                 params![key.repo.to_string(), key.number],
                 |row| {
@@ -1558,6 +1561,7 @@ impl Store {
                         head_ref: row.get(0)?,
                         base_ref: row.get(1)?,
                         place,
+                        updated_at: row.get(5)?,
                     })
                 },
             )
@@ -2036,9 +2040,18 @@ pub fn mine_state(row: &MemberRow) -> Option<MineState> {
     Some(match row.closed_as {
         Some(ClosedAs::Merged) => MineState::Merged,
         Some(ClosedAs::Closed | ClosedAs::Gone) => MineState::Closed,
-        None if pr.is_draft => MineState::Draft,
-        None => reviewed(pr),
+        None => open_state(pr),
     })
+}
+
+/// [`mine_state`] of an open PR of yours.
+#[must_use]
+pub fn open_state(pr: &MyPr) -> MineState {
+    if pr.is_draft {
+        MineState::Draft
+    } else {
+        reviewed(pr)
+    }
 }
 
 /// Whether your open PR is approved, a draft or not: what hiding approved
@@ -2072,6 +2085,12 @@ pub fn mine_marks(row: &MemberRow) -> Vec<MineState> {
     if matches!(state, MineState::Merged | MineState::Closed) {
         return vec![state];
     }
+    open_marks(pr)
+}
+
+/// [`mine_marks`] of an open PR of yours.
+#[must_use]
+pub fn open_marks(pr: &MyPr) -> Vec<MineState> {
     let review = reviewed(pr);
     let mut marks = Vec::new();
     if pr.is_draft {

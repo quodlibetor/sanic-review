@@ -15,7 +15,8 @@ use crate::{
     App, Error, Shared,
     cells::plural,
     labels::{self, Counts, Group, counts, href, segments, short_date},
-    page::{self, Kind, csrf_field, row_key},
+    page::{self, Kind, csrf_field, keycap, row_key},
+    slack::{LooseCopy, SlackCopy},
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -31,6 +32,8 @@ pub(crate) struct GroupRows {
     past: u32,
     /// The index's URL, for the actions that come back to it.
     back: String,
+    /// The copy of the listed PRs of yours in no group, if there are any.
+    pub(crate) loose: Option<LooseCopy>,
 }
 
 impl GroupRows {
@@ -54,7 +57,12 @@ impl GroupRows {
                 Err(err) => return Err(err),
             }
         }
-        Ok(Self { groups, past, back })
+        Ok(Self {
+            groups,
+            past,
+            back,
+            loose: None,
+        })
     }
 
     /// Under the lists, the link to the past groups, while there are some.
@@ -159,7 +167,7 @@ pub(crate) fn actions(app: &App, group: &Group, targets: &Targets, back: Option<
         0
     };
     html! {
-        button.linkbtn type="button" data-slack-copy hidden { "Copy for Slack" (row_key("C")) }
+        (copy_button())
         @if finished > 0 {
             form method="post" action={ (page) "/clear-finished" } data-in-place {
                 (csrf_field(app))
@@ -188,13 +196,73 @@ pub(crate) fn actions(app: &App, group: &Group, targets: &Targets, back: Option<
                 a.linkbtn href={ (page) "/delete" } data-dialog { "Delete" }
             }
         }
-        // Read as text by the script: never inserted into the page as markup.
-        @if let Some(copy) = copy {
-            pre.slack-plain hidden { (copy.plain) }
-            pre.slack-html hidden { (copy.html) }
-        } @else {
-            // Every PR is approved and hidden: the script says so by its name.
-            span.slack-none hidden { (label.name) }
+        @if let Some(copy) = &copy { (copy_text(copy)) }
+        // Every PR is approved and hidden: the script says so by its name.
+        @else { span.slack-none hidden { (label.name) } }
+    }
+}
+
+/// What Copy for Slack copies, read as text by the script: never inserted
+/// into the page as markup.
+fn copy_text(copy: &SlackCopy) -> Markup {
+    html! {
+        pre.slack-plain hidden { (copy.plain) }
+        pre.slack-html hidden { (copy.html) }
+        @if let Some(typed) = &copy.typed { pre.slack-typed hidden { (typed) } }
+    }
+}
+
+/// The box that ticks `name`'s row, so any row's Copy for Slack takes it
+/// too. The script shows it, and keeps it ticked across refreshes.
+fn tick(name: &str) -> Markup {
+    html! {
+        input.gtick type="checkbox" hidden autocomplete="off"
+            title="Copy with others (t)" aria-label={ "Copy " (name) " with others" };
+    }
+}
+
+/// The row of your `listed` PRs in no group, `shown` of which the filter
+/// leaves, for copying them for Slack, alone or with groups. Only the
+/// script can copy, so without it the row is hidden.
+pub(crate) fn loose_row(copy: &LooseCopy, shown: usize, listed: usize) -> Markup {
+    html! {
+        div.ib.grow.gloose data-row data-key="ungrouped" data-copy {
+            span.t {
+                (tick("your ungrouped PRs"))
+                b { "Ungrouped" }
+            }
+            span.m {
+                (plural(u32::try_from(listed).unwrap_or(u32::MAX), "PR", "PRs"))
+                @if shown < listed {
+                    " · " span.gshown { (shown) " of " (listed) " shown" }
+                }
+            }
+            span.a {
+                (copy_button())
+                pre.slack-head-plain hidden { (copy.head_plain) }
+                pre.slack-head-html hidden { (copy.head_html) }
+                (copy_text(&copy.copy))
+            }
+        }
+    }
+}
+
+fn copy_button() -> Markup {
+    html! {
+        button.linkbtn type="button" data-slack-copy hidden {
+            "Copy for Slack" (row_key("C"))
+        }
+    }
+}
+
+/// Below the lists, how many rows are ticked, while any are: the script
+/// fills it in and shows it.
+pub(crate) fn ticks_bar() -> Markup {
+    html! {
+        div #ticks hidden role="status" {
+            span.say {}
+            button.linkbtn type="button" data-copy-ticked { "Copy for Slack" }
+            button.linkbtn type="button" data-untick { "Untick all " (keycap("T")) }
         }
     }
 }
@@ -210,11 +278,12 @@ fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize, back: &st
     html! {
         // No "mine" marker: the Your PRs tab says so. The script tells X's
         // meaning by data-mine.
-        div.ib.grow data-row data-key={ "group:" (id) } data-href=(page) data-group=(id)
+        div.ib.grow data-row data-key={ "group:" (id) } data-href=(page) data-group=(id) data-copy
             data-mine[mine] data-paste=[&targets.paste] data-review-left=[&targets.review_left] {
             // The script folds the group by it, as by h and l.
             button.gfold type="button" aria-expanded="true" aria-label={ "PRs of " (label.name) } {}
             span.t {
+                (tick(&label.name))
                 a href=(page) title=(label.name) { (label.name) }
                 " " (info(label.kind, c, &format!("gpop-{id}")))
             }

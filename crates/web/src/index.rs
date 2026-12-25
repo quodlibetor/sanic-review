@@ -37,7 +37,7 @@ use crate::{
     groups,
     groups::GroupRows,
     hold,
-    labels::{Group, closed_tag},
+    labels::{Group, closed_tag, loose_copy},
     output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref, row_key},
     pr_href,
@@ -363,12 +363,24 @@ pub async fn index(
             .sum()
     });
     let rows = RowGroups::load(&app)?;
-    let groups = GroupRows::load(&app, query.href())?;
+    let mut groups = GroupRows::load(&app, query.href())?;
+    // Whatever the filter leaves: the copy is of what the tab lists.
+    let held_by = groups.holders(LabelKind::Mine);
+    let loose: Vec<&MyPr> = listed
+        .mine
+        .iter()
+        .map(|l| l.pr)
+        .filter(|pr| !pr.archived && !held_by.contains_key(&pr.key))
+        .collect();
+    if !loose.is_empty() {
+        groups.loose = Some(loose_copy(&app, &loose)?);
+    }
     let content = html! {
         (row_groups::note(&app, raw.as_deref(), &query.href()))
         (tabs(&app, &overview.hidden, &listed, &query))
         (filter::toolbar(&query, &values, &app.me, &window_chip(&app, &query)))
         (lists(&app, &overview, &rows, &groups, &listed, &query))
+        (groups::ticks_bar())
     };
     let page = page::layout(
         &app,
@@ -1160,6 +1172,12 @@ fn my_list(
             } @else {
                 @if !shown.is_empty() { (columns()) }
                 (blocks)
+            }
+            @if let Some(copy) = &groups.loose {
+                @let of = |rows: &[&Listing<MyPr, Option<MyGroup>>]| {
+                    rows.iter().filter(|l| !l.pr.archived && loose(l)).count()
+                };
+                (groups::loose_row(copy, of(&shown), of(&listed.iter().collect::<Vec<_>>())))
             }
             @for (which, id, heading, act) in [
                 (Some(MyGroup::NeedsYou), "mine-needs-you", "NEEDS YOU", true),

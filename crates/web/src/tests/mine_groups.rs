@@ -866,3 +866,54 @@ async fn approved_prs_can_be_hidden_from_your_prs_and_its_copies() {
     let list = list_of(&page, "mine");
     assert!([3, 11, 12].iter().all(|n| has(list, *n)), "{list}");
 }
+
+/// Your PRs has a row that copies those in no group: what the tab lists
+/// before the filter, so no archived ones, stacks together.
+#[tokio::test]
+async fn ungrouped_prs_have_a_row_to_copy_them_from() {
+    let f = fixture(false).await;
+    f.mine_group();
+    let stacked = |number, base: &str| PrSnapshot {
+        head_ref: Some(format!("lap-{number}")),
+        base_ref: Some(base.into()),
+        ..yours(number, &format!("Lap {number}"))
+    };
+    let latest = PrSnapshot {
+        updated_at: Some("2099-01-01T00:00:00Z".into()),
+        ..yours(24, "Lap 24")
+    };
+    for snap in [
+        latest,
+        stacked(21, "main"),
+        yours(22, "Shelved"),
+        stacked(23, "lap-21"),
+    ] {
+        f.store().record_whole(&snap, "me", "default", &[]).unwrap();
+    }
+    f.store().set_archived(&zone(22), true, "me").unwrap();
+    for uri in ["/", "/?archived=true", "/?q=spin"] {
+        let page = f.get(uri).await.body;
+        let list = list_of(&page, "mine");
+        let row = &list[position(list, r#"data-key="ungrouped""#)..];
+        let copied = slack_panel(row);
+        assert!(
+            copied.contains(
+                ":hourglass_flowing_sand: Lap 23 https://github.com/sanic/zone/pull/23\n\
+                 :hourglass_flowing_sand: Lap 21 https://github.com/sanic/zone/pull/21\n"
+            ),
+            "{uri}: {copied}"
+        );
+        // The latest work comes first, stored before the rest or not.
+        assert!(
+            position(copied, "Lap 24") < position(copied, "Lap 23"),
+            "{uri}: {copied}"
+        );
+        assert!(copied.contains("blockquote"), "{uri}: {copied}");
+        assert!(!copied.contains("Shelved"), "{uri}: {copied}");
+        assert!(!copied.contains("Spin dash"), "{uri}: {copied}");
+        assert!(
+            row.contains(r#"<pre class="slack-head-plain" hidden>Other: "#),
+            "{uri}: {row}"
+        );
+    }
+}

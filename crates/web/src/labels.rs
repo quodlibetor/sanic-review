@@ -18,13 +18,13 @@ use sanic_core::{
     pr::{ClosedAs, PrKey, is_login},
     repo::RepoName,
     reviewers::Stance,
-    stack::{Stack, arrange},
+    stack::{Stack, StackPlace, Stackable, arrange},
     start::ReviewNow,
 };
 use sanic_store::{
     ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
-    MemberRow, MineState, Progress, Removal, Renamed, Restored, is_approved, mine_marks,
-    mine_state, progress,
+    MemberRow, MineState, MyPr, Progress, Removal, Renamed, Restored, StackRow, is_approved,
+    mine_marks, mine_state, open_marks, open_state, progress,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -1006,6 +1006,69 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> Option<slack::SlackCopy> {
         &blocks,
         &app.slack_emoji(),
     ))
+}
+
+/// One of your open PRs in no group, as stacks are arranged.
+struct Loose<'a> {
+    pr: &'a MyPr,
+    row: StackRow,
+}
+
+impl Stackable for Loose<'_> {
+    fn repo(&self) -> &RepoName {
+        self.row.repo()
+    }
+
+    fn number(&self) -> u32 {
+        self.row.number()
+    }
+
+    fn head_ref(&self) -> Option<&str> {
+        self.row.head_ref()
+    }
+
+    fn base_ref(&self) -> Option<&str> {
+        self.row.base_ref()
+    }
+
+    fn stack(&self) -> Option<StackPlace> {
+        self.row.stack()
+    }
+}
+
+/// `prs`, your open PRs in no group, as Copy for Slack writes them: each
+/// repo's in the order of a group of your PRs.
+pub(crate) fn loose_copy(app: &App, prs: &[&MyPr]) -> Result<slack::LooseCopy, Error> {
+    let mut loose = Vec::with_capacity(prs.len());
+    {
+        let store = app.store();
+        for pr in prs {
+            if let Some(row) = store.stack_row(&pr.key).map_err(Error::pr(&pr.key))? {
+                loose.push(Loose { pr, row });
+            }
+        }
+    }
+    let line = |loose: &Loose| Line {
+        key: loose.pr.key.clone(),
+        title: loose.pr.title.clone(),
+        state: open_state(loose.pr).into(),
+        marks: open_marks(loose.pr)
+            .into_iter()
+            .map(CopyState::from)
+            .collect(),
+    };
+    let blocks: Vec<Block> = arrange(loose)
+        .into_iter()
+        .map(|repo| Block {
+            repo: repo.repo.clone(),
+            stacks: repo
+                .by_work(|_| false, |loose| loose.row.updated_at.as_deref())
+                .iter()
+                .map(|stack| stack.members.iter().map(line).collect())
+                .collect(),
+        })
+        .collect();
+    Ok(slack::render_loose(&blocks, &app.slack_emoji()))
 }
 
 // Review all left.

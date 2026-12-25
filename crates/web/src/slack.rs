@@ -116,7 +116,22 @@ pub(crate) struct SlackCopy {
     pub plain: String,
     /// `text/html`.
     pub html: String,
+    /// `html` with typed bullets, when it has lists: what it's copied as
+    /// beside a group that needs them, so one post has one layout.
+    pub typed: Option<String>,
 }
+
+/// The copy of your PRs in no group. Alone it has no heading; the script
+/// puts one before it when it's copied with groups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LooseCopy {
+    pub head_plain: String,
+    pub head_html: String,
+    pub copy: SlackCopy,
+}
+
+/// What the copy calls your PRs in no group.
+const OTHER: &str = "Other";
 
 /// What the heading says of a group whose name is nothing once made safe.
 const NAMELESS: &str = "Group";
@@ -130,12 +145,39 @@ pub(crate) fn render(
     emoji: &SlackEmoji,
 ) -> SlackCopy {
     let name = safe(name);
-    let name = if name.is_empty() {
-        NAMELESS.to_owned()
-    } else {
-        name
-    };
-    let blocks: Vec<Shown> = blocks
+    let name = if name.is_empty() { NAMELESS } else { &name };
+    let blocks = shown(blocks);
+    let (plain, html) = head(name, heading(&blocks, kind).as_deref());
+    let body = body(&blocks, emoji);
+    SlackCopy {
+        plain: plain + &body.plain,
+        typed: body.typed.map(|typed| format!("{html}{typed}")),
+        html: html + &body.html,
+    }
+}
+
+/// `blocks`, your PRs in no group, as Slack text.
+pub(crate) fn render_loose(blocks: &[Block], emoji: &SlackEmoji) -> LooseCopy {
+    let blocks = shown(blocks);
+    let (head_plain, head_html) = head(OTHER, heading(&blocks, LabelKind::Mine).as_deref());
+    LooseCopy {
+        head_plain,
+        head_html,
+        copy: body(&blocks, emoji),
+    }
+}
+
+/// The heading in both flavours: `name`, made safe already, and its counts.
+fn head(name: &str, counts: Option<&str>) -> (String, String) {
+    let counts = counts.map_or_else(String::new, |counts| format!(": {counts}"));
+    let html = html! { p { b { (name) } (counts) } };
+    (format!("{name}{counts}\n"), html.into_string())
+}
+
+/// `blocks` less your own PRs in a review group, and the stacks and repos
+/// left with none.
+fn shown(blocks: &[Block]) -> Vec<Shown<'_>> {
+    blocks
         .iter()
         .filter_map(|block| {
             let stacks: Vec<Vec<&Line>> = block
@@ -154,32 +196,19 @@ pub(crate) fn render(
                 stacks,
             })
         })
-        .collect();
-    let heading = heading(&blocks, kind);
+        .collect()
+}
 
+/// What goes under the heading: each repo and its stacks.
+fn body(blocks: &[Shown], emoji: &SlackEmoji) -> SlackCopy {
     let mut plain = String::new();
-    plain.push_str(&name);
-    if let Some(counts) = &heading {
-        plain.push_str(": ");
-        plain.push_str(counts);
-    }
-    plain.push('\n');
-    let mut markup = html! {
-        p { b { (name) } @if let Some(counts) = &heading { ": " (counts) } }
-    }
-    .into_string();
-    let bullets = if blocks.iter().any(|b| b.stacks.iter().any(|s| s.len() > 1)) {
-        Bullets::Typed
-    } else {
-        Bullets::Listed
-    };
+    let (mut listed, mut typed) = (String::new(), String::new());
     for (n, block) in blocks.iter().enumerate() {
         if n > 0 {
             plain.push('\n');
         }
         plain.push_str(&block.repo.to_string());
         plain.push('\n');
-        markup.push_str(&html! { p { i { (block.repo) } } }.into_string());
         let stacks: Vec<Vec<Item>> = block
             .stacks
             .iter()
@@ -193,12 +222,18 @@ pub(crate) fn render(
                 item.write_plain(&mut plain);
             }
         }
-        markup.push_str(&bullets.stacks(&stacks).into_string());
+        for (html, bullets) in [(&mut listed, Bullets::Listed), (&mut typed, Bullets::Typed)] {
+            let repo = html! { p { i { (block.repo) } } (bullets.stacks(&stacks)) };
+            html.push_str(&repo.into_string());
+        }
     }
-    SlackCopy {
-        plain,
-        html: markup,
-    }
+    let quoted = blocks.iter().any(|b| b.stacks.iter().any(|s| s.len() > 1));
+    let (html, typed) = if quoted {
+        (typed, None)
+    } else {
+        (listed, Some(typed))
+    };
+    SlackCopy { plain, html, typed }
 }
 
 /// A line's text, made safe.
@@ -1030,5 +1065,43 @@ sanic/emerald-hill
             "{}",
             copy.html
         );
+    }
+
+    /// The copy of your ungrouped PRs has no heading of its own, only one
+    /// to put before it among others, and a group with no quotes carries
+    /// typed bullets for the company of one that has them. The script does
+    /// the joining (`slackText` in `app.js`), which no test runs: this puts
+    /// the parts together by hand, as it's meant to, and reads them back.
+    #[test]
+    fn the_parts_of_a_joint_copy_paste_back_when_put_together() {
+        let emoji = SlackEmoji::default();
+        let zone = |stacks| Block {
+            repo: repo("sanic/zone"),
+            stacks,
+        };
+        let pr = |n, title| line("sanic/zone", n, title, CopyState::Waiting);
+        let stacked = render(
+            "spin dash",
+            LabelKind::Mine,
+            &[zone(vec![vec![pr(2, "Part 2"), pr(1, "Part 1")]])],
+            &emoji,
+        );
+        assert_eq!(stacked.typed, None);
+        let loose = render_loose(&[zone(vec![vec![pr(3, "Rings")]])], &emoji);
+        assert_eq!(loose.head_plain, "Other: 1 waiting\n");
+        assert_eq!(loose.head_html, "<p><b>Other</b>: 1 waiting</p>");
+        assert!(loose.copy.plain.starts_with("sanic/zone\n"), "{loose:?}");
+        assert!(loose.copy.html.contains("<ul><li>"), "{loose:?}");
+        let typed = loose.copy.typed.unwrap();
+        assert!(!typed.contains("<ul>"), "{typed}");
+        assert!(typed.contains("<p>\u{2022} "), "{typed}");
+
+        let plain = [stacked.plain, loose.head_plain + &loose.copy.plain].join("\n");
+        let html = [stacked.html, loose.head_html + &typed].join("<br>");
+        for (text, html) in [(&*plain, None), ("", Some(&*html))] {
+            let paste = crate::intake::read_paste(text, html).unwrap();
+            let got: Vec<u32> = paste.prs.iter().map(|key| key.number).collect();
+            assert_eq!(got, [2, 1, 3], "{text}{html:?}");
+        }
     }
 }

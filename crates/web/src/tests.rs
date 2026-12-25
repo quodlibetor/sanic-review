@@ -945,7 +945,11 @@ async fn an_index_row_opens_the_page_its_title_links_to() {
     assert!(!rows.is_empty(), "{page}");
     // The script opens a row's `data-href` on a click outside its own
     // targets, so it's the title's link, which stays a real link.
-    for row in rows {
+    // The row of your ungrouped PRs is only for copying them.
+    for row in rows
+        .iter()
+        .filter(|r| !r.contains(r#"data-key="ungrouped""#))
+    {
         let (_, rest) = row
             .split_once(r#"data-href=""#)
             .unwrap_or_else(|| panic!("a row without data-href: {row}"));
@@ -14927,6 +14931,9 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         // h/l and Left/Right fold and unfold, remembered by id.
         r#"case "ArrowLeft":"#,
         r#"document.querySelectorAll("details.grp[id], .lgroup[id]")"#,
+        // Ticks are kept by row, and a refresh puts them back.
+        "showSlackCopy(document);\n    drawTicks();",
+        r##"document.querySelectorAll("#panes [data-copy]")"##,
         // b pastes into the selected group; R, C and X act on it.
         r#"openDialog((row && row.dataset.paste) || "/intake", true, row)"#,
         "openDialog(row.dataset.reviewLeft, false, row)",
@@ -15327,7 +15334,11 @@ async fn slack_help_lists_the_copy_key_on_group_pages() {
     let help = help_of(&index);
     let group_keys = &help[position(help, "The selected group")..];
     assert!(
-        group_keys.contains("<th><kbd>C</kbd></th><td>Copy for Slack</td>"),
+        group_keys.contains("<th><kbd>C</kbd></th><td>Copy for Slack, with the ticked groups</td>"),
+        "{index}"
+    );
+    assert!(
+        group_keys.contains("<th><kbd>t/T</kbd></th><td>tick it"),
         "{index}"
     );
 }

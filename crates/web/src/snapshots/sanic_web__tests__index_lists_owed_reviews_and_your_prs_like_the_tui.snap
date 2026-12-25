@@ -619,6 +619,26 @@ and more detail</pre>
 <span>REVIEWED BY · WAITING ON</span>
 <span>PR</span>
 </div>
+<div class="ib grow gloose" data-row data-key="ungrouped" data-copy>
+<span class="t">
+<input class="gtick" type="checkbox" hidden autocomplete="off" title="Copy with others (t)" aria-label="Copy your ungrouped PRs with others">
+<b>Ungrouped</b>
+</span>
+<span class="m">1 PR</span>
+<span class="a">
+<button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
+</span>
+</button>
+<pre class="slack-head-plain" hidden>Other: 1 approved
+</pre>
+<pre class="slack-head-html" hidden>&lt;p&gt;&lt;b&gt;Other&lt;/b&gt;: 1 approved&lt;/p&gt;</pre>
+<pre class="slack-plain" hidden>org/repo
+:white_check_mark: My change https://github.com/org/repo/pull/9
+</pre>
+<pre class="slack-html" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:white_check_mark: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+<pre class="slack-typed" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :white_check_mark: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/p&gt;</pre>
+</span>
+</div>
 <details class="grp" id="mine-ready" open>
 <summary>
 <span class="group-h">READY · 1</span>
@@ -681,6 +701,13 @@ and more detail</pre>
 </datalist>
 <datalist id="open-mine-groups">
 </datalist>
+</div>
+<div id="ticks" hidden role="status">
+<span class="say">
+</span>
+<button class="linkbtn" type="button" data-copy-ticked>Copy for Slack</button>
+<button class="linkbtn" type="button" data-untick>Untick all <span class="k">T</span>
+</button>
 </div>
 </main>
 <div class="overlay" id="help" hidden>
@@ -866,7 +893,13 @@ and more detail</pre>
 <th>
 <kbd>C</kbd>
 </th>
-<td>Copy for Slack</td>
+<td>Copy for Slack, with the ticked groups</td>
+</tr>
+<tr>
+<th>
+<kbd>t/T</kbd>
+</th>
+<td>tick it to copy with others, untick all</td>
 </tr>
 <tr>
 <th>
