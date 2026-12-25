@@ -12,6 +12,7 @@ pub mod bridge;
 mod calls;
 pub mod endpoint;
 mod fetches;
+mod turns;
 
 use std::{
     fs::File,
@@ -27,8 +28,11 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 /// while `serve` runs, so a bridge may be another version than it.
 const PROTOCOL: u32 = 1;
 
-/// The most one request to `serve`, or its answer, may take.
+/// The most one request to `serve` may take.
 const MAX_LINE: usize = 16 * 1024;
+
+/// The most its answer may, which can hold a search's results.
+const MAX_ANSWER: usize = 64 * 1024;
 
 const SOCKET: &str = "serve.sock";
 

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use color_eyre::eyre::{Result, WrapErr, eyre};
+use color_eyre::eyre::{Result, eyre};
 use sanic_core::{
     clock::{Clock, rfc3339},
     config::Reach,
@@ -22,7 +22,7 @@ use sanic_core::{
 use sanic_github::{ApiError, PullState, SeenPull, SeenRepo};
 use sanic_runner::{
     extra::{Extras, Pull},
-    prompt::CHECKOUT_REPO,
+    prompt::{CHECKOUT_REPO, SEARCH_CODE},
     review::{AgentTools, ReferenceDir},
     snapshot::Snapshots,
 };
@@ -32,8 +32,12 @@ use serde_json::{Value, json};
 use tokio::sync::{RwLock, watch};
 use tracing::{info, warn};
 
+use search::Searches;
+
 use super::{Refusal, fetches::Fetches};
 use crate::{references, visibility::Lookups};
+
+pub(super) mod search;
 
 /// How many checkouts a run may have made for it. Asking again for one that
 /// hasn't moved isn't one, whether or not it got it the last time.
@@ -69,6 +73,10 @@ pub struct Terms {
     pub timeout: Duration,
 }
 
+/// How long polling needs what's left of GitHub's limits for, if it does.
+/// Agents' lookups spend from the same ones, code searches aside.
+pub type HeldBack = Box<dyn Fn() -> Option<Duration> + Send + Sync>;
+
 /// Every running agent's grant, and what it takes to serve one.
 pub struct Access {
     data_dir: PathBuf,
@@ -83,6 +91,8 @@ pub struct Access {
     store: Arc<Mutex<Store>>,
     clock: Arc<dyn Clock>,
     github: Arc<dyn Lookups>,
+    held_back: HeldBack,
+    searches: Searches,
     runs: Mutex<HashMap<i64, Arc<Grant>>>,
 }
 
@@ -119,6 +129,8 @@ struct Grant {
     /// checkout.
     turns: Mutex<HashMap<RepoName, Arc<tokio::sync::Mutex<()>>>>,
     calls: AtomicU32,
+    /// How many of those searched GitHub.
+    searches: AtomicU32,
     /// What it's had checked out, or tried to.
     checkouts: Mutex<HashSet<Commit>>,
     /// Set once the run is over, which stops the calls in progress.
@@ -152,6 +164,7 @@ impl Access {
         store: Arc<Mutex<Store>>,
         clock: Arc<dyn Clock>,
         github: Arc<dyn Lookups>,
+        held_back: HeldBack,
     ) -> Self {
         Self {
             data_dir: data_dir.to_owned(),
@@ -163,6 +176,8 @@ impl Access {
             store,
             clock,
             github,
+            held_back,
+            searches: Searches::default(),
             runs: Mutex::default(),
         }
     }
@@ -205,6 +220,7 @@ impl Access {
             had: Mutex::new(had),
             turns: Mutex::default(),
             calls: AtomicU32::new(0),
+            searches: AtomicU32::new(0),
             checkouts: Mutex::default(),
             over: watch::Sender::new(false),
             busy: RwLock::new(()),
@@ -249,11 +265,14 @@ impl Access {
     }
 
     async fn answer(&self, grant: &Grant, tool: &str, arguments: Value) -> Result<Value, Refusal> {
-        if tool != CHECKOUT_REPO {
+        if ![CHECKOUT_REPO, SEARCH_CODE].contains(&tool) {
             return Err(Refusal::new("invalid_request", "There's no such tool."));
         }
         if grant.calls.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
             return Err(limit_reached());
+        }
+        if tool == SEARCH_CODE {
+            return self.search_code(grant, arguments).await;
         }
         let malformed = || {
             Refusal::new(
@@ -443,8 +462,7 @@ impl Access {
         allowed: &Allowed,
         key: &PrKey,
     ) -> Result<SeenPull, Refusal> {
-        let seen = tokio::time::timeout(LOOK_LIMIT, self.github.pull(key)).await;
-        let seen = seen.map_err(|_| None).and_then(|seen| seen.map_err(Some));
+        let seen = self.lookup(self.github.pull(key)).await;
         let seen = seen.map_err(|err| unanswered(grant, err))?;
         let seen = seen.ok_or_else(|| {
             Refusal::new(
@@ -528,8 +546,9 @@ impl Access {
             .into_iter()
             .partition(|repo| *repo == key.repo || repo == now);
         if !others.is_empty() {
-            let looked = tokio::time::timeout(LOOK_LIMIT, self.github.look(&others)).await;
-            let looked = looked.wrap_err("GitHub didn't answer in time")??;
+            let looked = self.lookup(self.github.look(&others)).await;
+            let late = || eyre!("GitHub didn't answer in time").into();
+            let looked = looked.map_err(|err| err.unwrap_or_else(late))?;
             let called = |seen: &Option<SeenRepo>| seen.as_ref().is_some_and(|s| s.repo == *now);
             let renamed = others.into_iter().zip(looked).filter(|(_, s)| called(s));
             same.extend(renamed.map(|(repo, _)| repo));
@@ -674,8 +693,8 @@ impl Access {
         repos: &[RepoName],
     ) -> Result<Vec<Option<SeenRepo>>, Refusal> {
         let url = grant.terms.key.url();
-        let failed = match tokio::time::timeout(LOOK_LIMIT, self.github.look(repos)).await {
-            Ok(Ok(seen)) if seen.len() == repos.len() => {
+        let failed = match self.lookup(self.github.look(repos)).await {
+            Ok(seen) if seen.len() == repos.len() => {
                 let found: Vec<_> = repos
                     .iter()
                     .cloned()
@@ -686,11 +705,25 @@ impl Access {
                 }
                 return Ok(seen);
             }
-            Ok(Ok(_)) => Some(eyre!("it answered for other repositories").into()),
-            Ok(Err(err)) => Some(err),
-            Err(_) => None,
+            Ok(_) => Some(eyre!("it answered for other repositories").into()),
+            Err(failed) => failed,
         };
         Err(unanswered(grant, failed))
+    }
+
+    /// What `asking` GitHub comes to, unless polling needs what's left of the
+    /// limit both spend from. The error is `None` if it took too long.
+    async fn lookup<T>(
+        &self,
+        asking: impl Future<Output = Result<T, ApiError>>,
+    ) -> Result<T, Option<ApiError>> {
+        if let Some(retry_after) = (self.held_back)() {
+            return Err(Some(ApiError::RateLimited { retry_after }));
+        }
+        match tokio::time::timeout(LOOK_LIMIT, asking).await {
+            Ok(answer) => answer.map_err(Some),
+            Err(_) => Err(None),
+        }
     }
 }
 

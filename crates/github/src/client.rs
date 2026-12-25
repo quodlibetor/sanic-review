@@ -166,6 +166,7 @@ impl Client {
         resp.ok_or_else(|| Failed {
             err: eyre!("GitHub returned 404 Not Found for {what}").into(),
             refused: true,
+            status: Some(StatusCode::NOT_FOUND),
         })
     }
 
@@ -178,6 +179,7 @@ impl Client {
         let unanswered = |err: ApiError| Failed {
             err,
             refused: false,
+            status: None,
         };
         let resp = req
             .send()
@@ -195,6 +197,7 @@ impl Client {
         let refused = |err: ApiError| Failed {
             err,
             refused: status.is_client_error(),
+            status: Some(status),
         };
         if status == StatusCode::UNAUTHORIZED {
             return Err(refused(ApiError::Unauthorized));
@@ -221,6 +224,8 @@ pub(crate) struct Failed {
     pub(crate) err: ApiError,
     /// GitHub answered with a client error: it didn't do what was asked.
     pub(crate) refused: bool,
+    /// What it answered with, if it answered.
+    pub(crate) status: Option<StatusCode>,
 }
 
 /// Recognizes GitHub's primary (`x-ratelimit-remaining: 0`) and secondary

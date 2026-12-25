@@ -407,6 +407,18 @@ impl Syncs {
             .map(Duration::from_secs)
     }
 
+    /// How long requests other than polling's own are held back, if they are:
+    /// a rate limit pauses it, or what's left of one is what its next syncs
+    /// take.
+    pub(crate) fn held_back(&self) -> Option<Duration> {
+        let state = self.state();
+        let paused = state
+            .paused_until
+            .map(|until| until.saturating_duration_since(Instant::now()))
+            .filter(|left| !left.is_zero());
+        paused.max(self.over_budget(&state, false))
+    }
+
     /// Asks for a sync, answered at once; see [`sanic_web::Control::sync`].
     pub(crate) fn ask(&self, force: bool) -> SyncAsk {
         let now = Instant::now();
@@ -774,6 +786,21 @@ mod tests {
         syncs.set_paused(Instant::now() + Duration::from_secs(90));
         assert_eq!(syncs.ask(true), SyncAsk::Paused(Duration::from_secs(90)));
         assert_eq!(syncs.status(), SyncStatus::Paused(Duration::from_secs(90)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn others_requests_are_held_back_while_polling_is_or_needs_whats_left() {
+        let (syncs, budget) = syncs();
+        assert_eq!(syncs.held_back(), None);
+        syncs.set_paused(Instant::now() + Duration::from_secs(90));
+        assert_eq!(syncs.held_back(), Some(Duration::from_secs(90)));
+        tokio::time::advance(Duration::from_secs(90)).await;
+        assert_eq!(syncs.held_back(), None);
+        // The reserve is a tenth.
+        graphql(&budget, 500, 4500);
+        assert_eq!(syncs.held_back(), None);
+        graphql(&budget, 499, 4501);
+        assert!(syncs.held_back().is_some());
     }
 
     /// Focus syncs hold back while what's left wouldn't cover the timed

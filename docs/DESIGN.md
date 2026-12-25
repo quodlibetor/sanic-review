@@ -1849,12 +1849,15 @@ without it. A repository no profile names any more
 loses its snapshots at the next start or reload; its mirror stays.
 
 **The agent's own tools.** A review's or regeneration's agent can ask for
-repositories it wasn't given. It has one tool for that, which Claude Code
-calls `mcp__sanic__checkout_repo`: it takes a repository's `owner/name`,
-checks out the default branch as it is now, and answers with the branch, the
-commit and a path to read. With the number of an open PR in that repository
-(`pr`), it checks out the PR's head instead. `agent_github = false` leaves the
-tool out for a profile. Chats don't have it.
+repositories it wasn't given. It has two tools for that:
+- `mcp__sanic__search_code` searches the code of the repositories it could ask
+  for, with GitHub's code search (see Code search below).
+- `mcp__sanic__checkout_repo` takes a repository's `owner/name`, checks out the
+  default branch as it is now, and answers with the branch, the commit and a
+  path to read. With the number of an open PR in that repository (`pr`), it
+  checks out the PR's head instead.
+
+`agent_github = false` leaves both out for a profile. Chats don't have them.
 
 `serve` does the work, and Claude Code talks to it through a bridge. The run's
 `mcp.json`, passed as `--mcp-config`, names one server, `sanic`, which is
@@ -1864,7 +1867,7 @@ a Unix socket, `mcp/serve.sock` in the data dir, on a connection of its own.
 So a call made while `serve` is away is answered with an error, and the next
 one can succeed. The bridge has no GitHub token and no say in what's allowed:
 beyond the call itself, it only says which run it's for. `--allowedTools` names
-the tool, so it runs unprompted, and `--strict-mcp-config` keeps every other
+the tools, so they run unprompted, and `--strict-mcp-config` keeps every other
 server out.
 
 `serve` decides from its own record of the run, made as the agent starts, and
@@ -1880,8 +1883,10 @@ checks every call (`mcp/access.rs`):
   reach or doesn't exist. The PR's text can come from anyone and the review is
   public, so the difference would tell its author which private repositories
   exist. On other PRs the refusals differ, so that the agent can act on them.
-- A run has a limited number of calls and of checkouts, and each call a
-  limited time. A fetch that outlasts its call goes on, up to a limit of its
+- A call that needs a lookup is refused (`rate_limited`) while polling is paused
+  for a rate limit or needs what's left of one, with how long that is.
+- A run has a limited number of calls, of searches and of checkouts, and each
+  call a limited time. A fetch that outlasts its call goes on, up to a limit of its
   own or until `serve` stops, and answers whichever run asks for that commit
   next. The agent gets what it had, or is told to ask again later.
 
@@ -1936,6 +1941,56 @@ merges, the check runs again and the agent gets the same files with a new diff
 at another path. The PR under review is known by its repository's current name
 as well as the one the run has.
 
+**Code search.** `search_code` takes the text to find (`query`) and, each
+optional, a `repo`, `path`, `extension`, `language` and `page`. It answers with
+each file's repository, path, the commit GitHub indexed, a link and the
+fragments around what matched. `serve` builds the query from GitHub's legacy
+syntax, which its REST API takes (`crates/github/src/search.rs`):
+- Only `serve` says where to search. Text with a qualifier such as `repo:` in it
+  is refused (`invalid_query`). GitHub ignores punctuation, so none is sent:
+  words that it joins, or that are in double quotes, go as a phrase, and `OR`
+  and `NOT` as ordinary words. The other fields may hold only characters their
+  values have.
+- The scopes are the PR's repository and what the profile reaches, by the names
+  GitHub has for them now. When only public repositories may be given, orgs
+  aren't searched whole: `serve` lists their public repositories and names
+  those. A withheld repository that was searched could show in GitHub's total,
+  in its word that it ran out of time, or in how full a page is. That list is
+  remembered for a short while, so what's named from memory is looked up again
+  first.
+- Each result is checked too, by the repository GitHub says it's from: that has
+  to be one of the scopes, and, by a lookup made after the search, in reach and
+  public if it must be. One that isn't, or names no repository, is dropped. The
+  number dropped goes on the run's record. The agent isn't told it, or GitHub's
+  total. Whether there may be more pages goes by the results it's given, and
+  that GitHub didn't finish is passed on only when nothing was dropped.
+- `repo` is held to the same checks and refusals as a checkout's.
+- GitHub refuses a query that's too long, its text and scopes counted together,
+  so a long reach is split over a few queries, by what the text leaves room for.
+  Few, since every run shares the limit below. When that isn't enough, or
+  an org has more public repositories than one lookup lists, or GitHub won't
+  search some of it, the answer says that some wasn't searched, not what.
+- Fragments are cut to a length, and results left out when an answer gets too
+  long, which it says. It also says that paths and fragments are other people's
+  words, that only default branches are searched and the index can lag, and to
+  check a repository out before relying on its code.
+
+GitHub limits code searches apart from everything else, to few a minute for the
+token. So all runs share one queue (`mcp/turns.rs`), which keeps under that,
+holds some of it back from any one run, and gives the next turn to the run that
+searched least lately. It waits out a limit GitHub reports, and for longer each
+time a search made after that wait is limited again. A search waits a short while for its turn, then is
+refused with how long is left, or answers with the queries that went. A limit on
+code searches doesn't pause polling. An answer is remembered for a short while
+and given again to a search with the same text and scopes, whichever run makes
+it, after the checks on its results are made again.
+
+Each search is recorded in `run_searches`, refused ones too, before its text
+goes to GitHub, so one that's cut short is on record as well. What came of it,
+and the repositories its results are from (`run_search_repos`), are recorded
+before the agent gets any of them. If either fails, it gets nothing. A session counts as having been
+given those repositories, as it does ones it checked out.
+
 Access ends when the agent does, whether it finished, failed or was cancelled:
 calls in progress are stopped, then the run's directory is removed. A session
 that's resumed later is told that its earlier paths are gone and to ask again.
@@ -1947,9 +2002,9 @@ request a limited size and time to arrive, and refuses one that isn't valid
 without affecting others. When the bridge goes away during a call, the call is
 stopped. A lock beside the socket says whose it is: a socket file nobody holds
 is replaced, and a second `serve` on the same data dir runs its agents without
-the tool, with a warning. So does one whose socket path is too long for a
+the tools, with a warning. So does one whose socket path is too long for a
 socket address, except on Linux, which can reach it by a shorter path. If
-Claude Code can't connect to the bridge, the review goes on without the tool
+Claude Code can't connect to the bridge, the review goes on without the tools
 and the log says so.
 
 The system prompt names what the agent can ask for only once it's settled that
@@ -2078,6 +2133,8 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded |
 | `run_references` | per run and reference repository it was to get: the branch, commit and when it was looked at, or none of those if it was unavailable, and the error of the refresh that failed, if one did |
 | `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it |
+| `run_searches` | per code search a run's agent asked `serve` for: when, its text, repository, path, extension, language and page as the agent gave them, how many results it was given, how many were dropped as not its to have, or why it got nothing |
+| `run_search_repos` | per search, the repositories its results were from, the PR's own aside |
 | `reference_repos` | per reference repository, its default branch and commit as last looked at, when, and the error of the last refresh if it failed |
 | `repo_visibility` | per repository a run or chat asked GitHub about, whether it's public, as last answered; a repository GitHub gave no answer for has no row |
 | `drafts` | run, kind (comment/reply/summary), anchor, original body, edited body, status (`pending/accepted/rejected/stale/posted/dismissed`), unanchored flag, the agent's private note, why the agent dropped it when asked to revise it, why a push review dismissed it as obsolete, for a comment posted in an existing thread, the thread and whether it's a reply or a 👍 (and on which comment), and for one posted inline, the comment GitHub made of it |
@@ -4770,7 +4827,7 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
 
 - PR content is untrusted and may contain prompt injection. The mitigation is
   capability-based: the agent can't post or push, and reaches the network
-  only through `serve`'s read-only tool, within its profile's reach, so the
+  only through `serve`'s read-only tools, within its profile's reach, so the
   worst it can do is write a bad draft that you then read. That holds as
   far as its skills are trustworthy, and by default sanic-review trusts
   them: with `Skill` in its tools, a skill's shell commands run as you,
@@ -4784,13 +4841,18 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   rest.
 - The GitHub token lives only in the serve process, and only the web task's
   submit path writes with it: reviews, their replies and 👍s. For an agent's
-  `checkout_repo`, `serve` reads with it whether repositories are public, and
-  where an open PR's head is; the fetch itself goes through git, as a review's checkout does.
+  tools, `serve` reads with it whether repositories are public, which of an
+  org's are, where an open PR's head is, and what code matches a search. A
+  checkout's fetch itself goes through git, as a review's checkout does.
 - The socket those calls come through is guarded by its file's permissions
-  and the caller's user id, as `gh`'s stored token is. It takes that one
-  call and nothing else. Any process of yours can call it as any run in
+  and the caller's user id, as `gh`'s stored token is. It takes those
+  two tools' calls and nothing else. Any process of yours can call it as any run in
   progress, a skill's shell commands included, and so have what that run's
   profile reaches.
+- What an agent searches for leaves for GitHub, with the token's name on it.
+  It's the agent's own text, so it can quote anything the agent has read, a
+  private repository's code or a `read_paths` file included. It goes nowhere
+  else, and only reads, but a PR's text can choose it.
 - Text in a PR can steer what an agent asks for, and what it finds can reach
   a draft. The profile's reach and the public-PR rule bound that. Only
   repositories in reach are fetched, so a PR can't make `serve` contact one

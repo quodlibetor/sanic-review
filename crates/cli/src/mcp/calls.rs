@@ -24,9 +24,12 @@ use sanic_core::{
     repo::{RepoName, Visibility},
     run::{BranchCommit, Reference},
 };
-use sanic_github::{ApiError, PullState, SeenPull, SeenRepo};
+use sanic_github::{
+    ApiError, CodeHit, CodePage, CodeScope, CodeText, PublicRepos, PullState, Quota, SeenPull,
+    SeenRepo,
+};
 use sanic_runner::{
-    prompt::CHECKOUT_REPO,
+    prompt::{CHECKOUT_REPO, SEARCH_CODE},
     review::{ReferenceDir, SnapshotDir},
     vcs::VcsResolver,
 };
@@ -46,11 +49,12 @@ use super::{
     read_line, socket_dir,
 };
 use crate::{
-    visibility::{Looked, Lookups, Pulled, Visibilities},
+    visibility::{Listed, Looked, Lookups, Pulled, Searched, Visibilities},
     work::tests::{gated_pr, queued},
 };
 
 mod pulls;
+mod searches;
 
 /// What each repository and PR is, and whether GitHub is up.
 #[derive(Default)]
@@ -63,6 +67,20 @@ struct GitHub {
     asked: Mutex<Vec<usize>>,
     /// The PRs looked up.
     asked_pulls: Mutex<Vec<PrKey>>,
+    /// The code there is, whether or not a search's scopes cover it.
+    code: Mutex<Vec<CodeHit>>,
+    /// Whether searches come back unfinished.
+    unfinished: AtomicBool,
+    /// Whether searches, and only those, are limited.
+    search_limited: AtomicBool,
+    /// Whether searches are refused.
+    refuses: AtomicBool,
+    /// Whether searches are never answered.
+    hangs: AtomicBool,
+    /// The scopes and page of each search.
+    searched: Mutex<Vec<(Vec<CodeScope>, u32)>>,
+    /// How long polling holds lookups back.
+    held_back: Mutex<Option<Duration>>,
 }
 
 impl GitHub {
@@ -105,6 +123,72 @@ impl Lookups for GitHub {
             self.up()?;
             Ok(self.pulls.lock().unwrap().get(key).cloned())
         })
+    }
+
+    fn public_repos<'a>(&'a self, owner: &'a str) -> Listed<'a> {
+        Box::pin(async move {
+            self.up()?;
+            let known = self.repos.lock().unwrap();
+            let public = |seen: &&SeenRepo| {
+                seen.repo.owner == owner && seen.visibility == Visibility::Public
+            };
+            let mut repos: Vec<_> = known
+                .values()
+                .filter(public)
+                .map(|s| s.repo.clone())
+                .collect();
+            repos.sort();
+            Ok(PublicRepos { repos, more: false })
+        })
+    }
+
+    /// Whatever the scopes: that `serve` checks what comes back is the point.
+    fn search<'a>(
+        &'a self,
+        text: &'a CodeText,
+        scopes: &'a [CodeScope],
+        page: u32,
+    ) -> Searched<'a> {
+        Box::pin(async move {
+            self.searched.lock().unwrap().push((scopes.to_vec(), page));
+            self.up()?;
+            if self.search_limited.load(Ordering::SeqCst) {
+                let retry_after = Duration::from_mins(2);
+                return Err(ApiError::RateLimited { retry_after });
+            }
+            if self.hangs.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            // As the real one does with one that's too long.
+            if self.refuses.load(Ordering::SeqCst) || text.length(scopes) > 1000 {
+                return Ok(None);
+            }
+            let hits = self.code.lock().unwrap().clone();
+            // One it finds none of the scopes for, it says it didn't finish.
+            let known = |scope: &CodeScope| match scope {
+                CodeScope::Repo(repo) => {
+                    let known = self.repos.lock().unwrap();
+                    known.values().any(|seen| seen.repo == *repo)
+                }
+                CodeScope::Owner(_) => true,
+            };
+            if !scopes.iter().any(known) {
+                return Ok(Some(CodePage {
+                    hits: Vec::new(),
+                    total: 0,
+                    incomplete: true,
+                }));
+            }
+            Ok(Some(CodePage {
+                total: hits.len() as u64,
+                hits,
+                incomplete: self.unfinished.load(Ordering::SeqCst),
+            }))
+        })
+    }
+
+    fn searches_left(&self) -> Option<Quota> {
+        None
     }
 }
 
@@ -171,6 +255,10 @@ impl World {
             Arc::clone(&store),
             Arc::new(SystemClock),
             Arc::clone(&github) as Arc<dyn Lookups>,
+            {
+                let github = Arc::clone(&github);
+                Box::new(move || *github.held_back.lock().unwrap())
+            },
         ));
         let endpoint = Endpoint::open(&data).unwrap().unwrap();
         let serving = tokio::spawn(endpoint.serve(Arc::clone(&access)));
@@ -220,7 +308,15 @@ impl World {
     }
 
     async fn call(&self, arguments: Value) -> Result<Value, Refusal> {
-        match ask(&self.data, self.run, CHECKOUT_REPO.into(), arguments).await {
+        self.ask(CHECKOUT_REPO, arguments).await
+    }
+
+    async fn search(&self, arguments: Value) -> Result<Value, Refusal> {
+        self.ask(SEARCH_CODE, arguments).await
+    }
+
+    async fn ask(&self, tool: &str, arguments: Value) -> Result<Value, Refusal> {
+        match ask(&self.data, self.run, tool.into(), arguments).await {
             Answer::Given(given) => Ok(given),
             Answer::Refused(refusal) => Err(refusal),
         }
@@ -704,7 +800,13 @@ async fn a_call_without_a_serve_says_so_and_works_once_theres_one() {
         tokio::task::yield_now().await;
     }
     assert_eq!(w.code("elsewhere/x").await, "serve_unavailable");
-    let endpoint = Endpoint::open(&w.data).unwrap().unwrap();
+    // The lock beside it goes after the socket does.
+    let endpoint = loop {
+        if let Some(endpoint) = Endpoint::open(&w.data).unwrap() {
+            break endpoint;
+        }
+        tokio::task::yield_now().await;
+    };
     let serving = tokio::spawn(endpoint.serve(Arc::clone(&w.access)));
     assert_eq!(w.code("elsewhere/x").await, "not_in_reach");
     serving.abort();

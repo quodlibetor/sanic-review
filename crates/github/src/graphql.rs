@@ -173,6 +173,27 @@ impl SeenRepo {
     }
 }
 
+/// An owner's public repositories, those pushed to last first.
+const PUBLIC_REPOS_QUERY: &str = r"
+query($owner: String!) {
+  repositoryOwner(login: $owner) {
+    repositories(first: 100, privacy: PUBLIC, isArchived: false, ownerAffiliations: OWNER,
+                 orderBy: { field: PUSHED_AT, direction: DESC }) {
+      nodes { nameWithOwner visibility }
+      pageInfo { hasNextPage }
+    }
+  }
+}
+";
+
+/// [`Client::public_repos`]' answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublicRepos {
+    pub repos: Vec<RepoName>,
+    /// Whether there are more, pushed to less lately.
+    pub more: bool,
+}
+
 /// [`visibility_batch_query`] for one repository, as the schema check reads
 /// it.
 #[cfg(test)]
@@ -322,6 +343,7 @@ pub(crate) const QUERIES: &[(&str, &str)] = &[
     ("COUNT_QUERY", COUNT_QUERY),
     ("REPO_COUNT_QUERY", REPO_COUNT_QUERY),
     ("REPO_VISIBILITY_QUERY", REPO_VISIBILITY_QUERY),
+    ("PUBLIC_REPOS_QUERY", PUBLIC_REPOS_QUERY),
     ("PR_HEAD_QUERY", PR_HEAD_QUERY),
     ("PR_BRIEF_QUERY", PR_BRIEF_QUERY),
     ("SUMMARY_QUERY", SUMMARY_QUERY),
@@ -767,6 +789,67 @@ impl Client {
                 SeenRepo::parse(&found.name_with_owner, &found.visibility)
             })
             .collect())
+    }
+
+    /// The public repositories of the org or user `owner`, none for one that
+    /// doesn't exist.
+    ///
+    /// # Errors
+    ///
+    /// A request that fails, or an error that isn't about access.
+    pub async fn public_repos(&self, owner: &str) -> Result<PublicRepos, ApiError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Data {
+            repository_owner: Option<Owner>,
+        }
+        #[derive(Deserialize)]
+        struct Owner {
+            repositories: Repositories,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Repositories {
+            nodes: Vec<Option<Repository>>,
+            page_info: More,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Repository {
+            name_with_owner: String,
+            visibility: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct More {
+            has_next_page: bool,
+        }
+
+        let what = "an owner's public repositories";
+        let variables = json!({ "owner": owner });
+        let Response { data, errors }: Response<Data> = self
+            .graphql_raw(PUBLIC_REPOS_QUERY, variables, what)
+            .await?;
+        let unseen = |e: &GqlError| matches!(e.kind.as_deref(), Some("NOT_FOUND" | "FORBIDDEN"));
+        if let Some(stray) = errors.iter().find(|e| !unseen(e)) {
+            return Err(eyre!("GraphQL errors for {what}: {}", messages(&[stray])).into());
+        }
+        let Some(owner) = data.and_then(|data| data.repository_owner) else {
+            return Ok(PublicRepos::default());
+        };
+        let found = owner.repositories;
+        let seen = |repo: Repository| SeenRepo::parse(&repo.name_with_owner, &repo.visibility);
+        Ok(PublicRepos {
+            repos: found
+                .nodes
+                .into_iter()
+                .flatten()
+                .filter_map(seen)
+                .filter(|seen| seen.visibility == Visibility::Public)
+                .map(|seen| seen.repo)
+                .collect(),
+            more: found.page_info.has_next_page,
+        })
     }
 
     /// Where `key`'s head is now, and what its repository is called and who

@@ -8,7 +8,10 @@ use sanic_core::{
     pr::PrKey,
     repo::{RepoName, Visibility},
 };
-use sanic_github::{ApiError, Client, MAX_VISIBILITIES, SeenPull, SeenRepo};
+use sanic_github::{
+    ApiError, CODE_SEARCH, Client, CodePage, CodeScope, CodeText, MAX_VISIBILITIES, PublicRepos,
+    Quota, SeenPull, SeenRepo,
+};
 use sanic_runner::review::AgentProfile;
 
 /// How long GitHub has to answer one lookup.
@@ -40,14 +43,48 @@ impl Visibilities for Client {
 /// the token.
 pub type Pulled<'a> = Pin<Box<dyn Future<Output = Result<Option<SeenPull>, ApiError>> + Send + 'a>>;
 
-/// What a running agent's requests are checked against.
+/// What a lookup of an owner's public repositories comes to.
+pub type Listed<'a> = Pin<Box<dyn Future<Output = Result<PublicRepos, ApiError>> + Send + 'a>>;
+
+/// What a code search comes to, `None` for one GitHub won't run.
+pub type Searched<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<CodePage>, ApiError>> + Send + 'a>>;
+
+/// What a running agent's requests are checked against, and code search.
 pub trait Lookups: Visibilities {
     fn pull<'a>(&'a self, key: &'a PrKey) -> Pulled<'a>;
+
+    /// The public repositories of an org or user.
+    fn public_repos<'a>(&'a self, owner: &'a str) -> Listed<'a>;
+
+    /// A page of what matches `text` in `scopes`.
+    fn search<'a>(&'a self, text: &'a CodeText, scopes: &'a [CodeScope], page: u32)
+    -> Searched<'a>;
+
+    /// What's left of the limit on code searches, as last answered.
+    fn searches_left(&self) -> Option<Quota>;
 }
 
 impl Lookups for Client {
     fn pull<'a>(&'a self, key: &'a PrKey) -> Pulled<'a> {
         Box::pin(self.pull_head(key))
+    }
+
+    fn public_repos<'a>(&'a self, owner: &'a str) -> Listed<'a> {
+        Box::pin(self.public_repos(owner))
+    }
+
+    fn search<'a>(
+        &'a self,
+        text: &'a CodeText,
+        scopes: &'a [CodeScope],
+        page: u32,
+    ) -> Searched<'a> {
+        Box::pin(self.search_code(text, scopes, page))
+    }
+
+    fn searches_left(&self) -> Option<Quota> {
+        self.budget().quota(CODE_SEARCH)
     }
 }
 

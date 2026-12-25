@@ -69,14 +69,16 @@ As implemented, not as hoped:
   still read them (see above). A poisoned PR could get it to quote a
   file into a draft. Read drafts before posting them.
 - **An agent can ask for more repositories, within its profile's reach.**
-  Its one tool of sanic-review's own, `checkout_repo`, has the running
-  `serve` fetch the default branch of a repository that the profile's
-  `repos` or `reach` covers, or the head of an open PR there, for the agent to
-  read. A PR that changes `.claude` is refused, unless it's yours. `serve` does the
-  fetching and checks each request; the agent never gets the token. So put
+  It has two tools of sanic-review's own. `search_code` has the running `serve`
+  search the repositories that the profile's `repos` or `reach` covers, with
+  GitHub's code search, so the text it looks for goes to GitHub. `checkout_repo`
+  has it fetch the default branch of one, or the head of an open PR there, for
+  the agent to read. A PR that changes `.claude` is refused, unless it's yours. `serve` does the
+  searching and fetching, and checks each request and result; the agent never
+  gets the token. So put
   repositories in one profile only if whoever reads a review of one may read
-  the others. `agent_github = false` turns the tool off for a profile. A
-  skill's shell commands could use it as any running review.
+  the others. `agent_github = false` turns the tools off for a profile. A
+  skill's shell commands could use them as any running review.
 - **Reviews of public PRs don't get your private repositories.** When the
   PR's repository is public, its agent is given, and can ask for, only the
   profile's public ones, unless the profile sets

@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-use color_eyre::eyre::{Result, WrapErr};
+use color_eyre::eyre::{Result, WrapErr, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Rows, TransactionBehavior, params};
 use sanic_core::{
     repo::{RepoName, Visibility},
@@ -59,6 +59,28 @@ pub struct Asked {
     /// What it got: for a PR, its head, and the branch it's to be merged
     /// into.
     pub reference: Reference,
+}
+
+/// A code search an agent made while it ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchAsked {
+    pub asked_at: String,
+    /// What it asked for, as it did, whether or not that could be searched
+    /// for.
+    pub query: String,
+    pub repo: Option<String>,
+    pub path: Option<String>,
+    pub extension: Option<String>,
+    pub language: Option<String>,
+    pub page: u32,
+    /// How many results it was given.
+    pub given: usize,
+    /// How many GitHub gave that it may not have. It isn't told.
+    pub dropped: usize,
+    /// The repositories the results are from, but for the PR's own.
+    pub repos: Vec<RepoName>,
+    /// Why it got nothing.
+    pub error: Option<String>,
 }
 
 fn given_read_paths(conn: &Connection, id: i64) -> Result<Option<Vec<PathBuf>>> {
@@ -145,6 +167,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM run_references WHERE run_id = ?1", [id])?;
         tx.execute("DELETE FROM run_checkouts WHERE run_id = ?1", [id])?;
+        tx.execute("DELETE FROM run_searches WHERE run_id = ?1", [id])?;
         for reference in references {
             let at = reference.at.as_ref();
             tx.execute(
@@ -264,8 +287,99 @@ impl Store {
         Ok(asked)
     }
 
+    /// Records a search run `id`'s agent asks for, before it's made, for
+    /// [`Store::settle_search`] to say what came of it.
+    pub fn record_search(&self, id: i64, search: &SearchAsked) -> Result<i64> {
+        self.conn
+            .execute(
+                "INSERT INTO run_searches (run_id, asked_at, query, repo, path, extension,
+                                           language, page, error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    id,
+                    search.asked_at,
+                    search.query,
+                    search.repo,
+                    search.path,
+                    search.extension,
+                    search.language,
+                    search.page,
+                    search.error
+                ],
+            )
+            .wrap_err_with(|| format!("recording what run {id} searches for"))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Records what came of the search recorded as `row`, before the agent
+    /// gets any of it.
+    pub fn settle_search(&mut self, row: i64, search: &SearchAsked) -> Result<()> {
+        let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let settled = tx.execute(
+            "UPDATE run_searches SET given = ?2, dropped = ?3, error = ?4 WHERE id = ?1",
+            params![
+                row,
+                count(search.given),
+                count(search.dropped),
+                search.error
+            ],
+        )?;
+        ensure!(settled == 1, "search {row} isn't on record");
+        for repo in &search.repos {
+            tx.execute(
+                "INSERT OR IGNORE INTO run_search_repos (search_id, repo) VALUES (?1, ?2)",
+                params![row, repo.to_string()],
+            )?;
+        }
+        tx.commit()
+            .wrap_err_with(|| format!("recording what search {row} found"))
+    }
+
+    /// The searches run `id`'s agent made, in order.
+    pub fn run_searches(&self, id: i64) -> Result<Vec<SearchAsked>> {
+        let count = |n: i64| usize::try_from(n).unwrap_or(0);
+        let mut found = self
+            .conn
+            .prepare_cached(
+                "SELECT id, asked_at, query, repo, path, extension, language, page, given,
+                        dropped, error
+                 FROM run_searches WHERE run_id = ?1 ORDER BY id",
+            )?
+            .query_map([id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    SearchAsked {
+                        asked_at: row.get(1)?,
+                        query: row.get(2)?,
+                        repo: row.get(3)?,
+                        path: row.get(4)?,
+                        extension: row.get(5)?,
+                        language: row.get(6)?,
+                        page: row.get(7)?,
+                        given: count(row.get(8)?),
+                        dropped: count(row.get(9)?),
+                        repos: Vec::new(),
+                        error: row.get(10)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut repos = self.conn.prepare_cached(
+            "SELECT repo FROM run_search_repos WHERE search_id = ?1 ORDER BY repo",
+        )?;
+        for (row, search) in &mut found {
+            for repo in repos.query_map([*row], |row| row.get::<_, String>(0))? {
+                search.repos.push(RepoName::parse(&repo?)?);
+            }
+        }
+        Ok(found.into_iter().map(|(_, search)| search).collect())
+    }
+
     /// What run `id`'s session was given over every run it continues, what
-    /// their agents asked for included, or `None` if any of them has no record of it.
+    /// their agents asked for and found by searching included, or `None` if any of them has no record of it.
     pub fn session_given(&self, id: i64) -> Result<Option<Given>> {
         let mut given = Given::default();
         for run in std::iter::once(id).chain(lineage(&self.conn, id)?) {
@@ -282,6 +396,11 @@ impl Store {
                 // One it couldn't be given is nothing it can quote.
                 if reference.at.is_some() && !given.repos.contains(&reference.repo) {
                     given.repos.push(reference.repo);
+                }
+            }
+            for repo in self.run_searches(run)?.into_iter().flat_map(|s| s.repos) {
+                if !given.repos.contains(&repo) {
+                    given.repos.push(repo);
                 }
             }
         }
@@ -490,6 +609,51 @@ mod tests {
         // Another attempt has a session of its own.
         store.record_given(run, &[], &[]).unwrap();
         assert!(store.run_checkouts(run).unwrap().is_empty());
+    }
+
+    /// Part of a file is something it can quote, as a checkout is.
+    #[test]
+    fn what_a_search_found_was_given_to_its_session() {
+        let mut store = store();
+        let run = queue(&mut store, "h1");
+        let repo = |name| RepoName::new("quodlibetor", name);
+        store.record_given(run, &[], &[]).unwrap();
+        let found = SearchAsked {
+            asked_at: "2026-01-01T00:00:01Z".into(),
+            query: "spin_dash".into(),
+            path: Some("src".into()),
+            page: 2,
+            given: 3,
+            dropped: 1,
+            repos: vec![repo("rings"), repo("tails")],
+            ..SearchAsked::default()
+        };
+        let refused = SearchAsked {
+            query: "repo:x".into(),
+            repo: Some("quodlibetor/emeralds".into()),
+            page: 1,
+            error: Some("invalid_query".into()),
+            ..SearchAsked::default()
+        };
+        let began = SearchAsked {
+            given: 0,
+            dropped: 0,
+            repos: Vec::new(),
+            error: Some("cut_short".into()),
+            ..found.clone()
+        };
+        let row = store.record_search(run, &began).unwrap();
+        assert_eq!(store.run_searches(run).unwrap(), [began]);
+        store.settle_search(row, &found).unwrap();
+        store.record_search(run, &refused).unwrap();
+        assert!(store.settle_search(row + 9, &found).is_err());
+        assert_eq!(store.run_searches(run).unwrap(), [found, refused]);
+        let given = store.session_given(run).unwrap().unwrap();
+        assert_eq!(given.repos, [repo("rings"), repo("tails")]);
+        // Another attempt has a session of its own.
+        store.record_given(run, &[], &[]).unwrap();
+        assert!(store.run_searches(run).unwrap().is_empty());
+        assert!(store.session_given(run).unwrap().unwrap().repos.is_empty());
     }
 
     #[test]

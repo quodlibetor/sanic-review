@@ -556,6 +556,15 @@ impl Reach {
             }
     }
 
+    /// Every org, user and repository it's made of, whoever may know of them:
+    /// for finding what it covers, never for telling an agent, which
+    /// [`Reach::named`] is for. Whether one it leads to is covered is
+    /// [`Reach::covers`]'s to say.
+    #[must_use]
+    pub fn scopes(&self) -> &[Scope] {
+        &self.scopes
+    }
+
     /// What it covers, by name: orgs and users, then repositories. `None`
     /// unless it's been settled, by [`Reach::for_a_pr_in`] or
     /// [`Reach::trusted`], that whoever reads the review may know them: the

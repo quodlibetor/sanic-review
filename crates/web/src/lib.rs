@@ -87,6 +87,7 @@ pub use crate::batch::{
     PreviewRow, Previewed, Sibling, other_kind_words,
 };
 use crate::guard::Csrf;
+pub use crate::links::source_url;
 pub use crate::live::Watches;
 pub use crate::row_groups::added_words;
 

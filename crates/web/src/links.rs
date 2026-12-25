@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use sanic_core::{pr::PrKey, run::Side};
+use sanic_core::{pr::PrKey, repo::RepoName, run::Side};
 use sha2::{Digest, Sha256};
 
 /// GitHub's anchor for `path` in a PR's Files changed view: `diff-` and
@@ -77,12 +77,14 @@ impl At<'_> {
 /// `path` at `head` on GitHub, as source even for Markdown (`plain=1`,
 /// or GitHub renders it, without its lines).
 fn blob_file(key: &PrKey, head: &str, path: &str) -> String {
+    format!("{}?plain=1", source_url(&key.repo, head, path))
+}
+
+/// The file `path` of `repo` at the commit or branch `at` on GitHub.
+#[must_use]
+pub fn source_url(repo: &RepoName, at: &str, path: &str) -> String {
     let path: Vec<String> = path.split('/').map(percent_encode).collect();
-    format!(
-        "https://github.com/{}/blob/{head}/{}?plain=1",
-        key.repo,
-        path.join("/")
-    )
+    format!("https://github.com/{repo}/blob/{at}/{}", path.join("/"))
 }
 
 /// `lines` of `path` in the file at `head` on GitHub; see [`blob_file`].
@@ -112,8 +114,6 @@ fn percent_encode(segment: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sanic_core::repo::RepoName;
-
     use super::*;
 
     const LIB: &str = "diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759";

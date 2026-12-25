@@ -352,7 +352,9 @@ impl Client {
             .send_answered(req, &what)
             .await
             .map_err(|failed| match failed {
-                Failed { err, refused: true } => PostError::Refused(err),
+                Failed {
+                    err, refused: true, ..
+                } => PostError::Refused(err),
                 Failed { err, .. } => PostError::Unknown(err),
             })?;
         // GitHub took it, but without its page it's as good as unanswered.

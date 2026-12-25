@@ -32,7 +32,7 @@ use crate::{
     diff::{DiffIndex, LineMap},
     mirror::{ClaudeTree, Mirrors, Step, Worktree},
     plugin::{self, Plugin},
-    prompt::{self, CHECKOUT_TOOL, MCP_SERVER},
+    prompt::{self, MCP_SERVER},
     snapshot::Snapshot,
 };
 
@@ -486,7 +486,7 @@ impl ReviewRunner {
             None => None,
         };
         let mcp = mcp_config.as_deref();
-        let mcp = mcp.map(|config| (config, [CHECKOUT_TOOL].as_slice()));
+        let mcp = mcp.map(|config| (config, prompt::TOOLS));
         let schema = schema(run, target, &required);
         let index = DiffIndex::parse(&diff);
         let mut transcripts = vec![run_dir.join("transcript.jsonl")];

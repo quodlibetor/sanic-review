@@ -84,6 +84,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0051_repo_visibility.sql"),
     include_str!("migrations/0052_run_checkouts.sql"),
     include_str!("migrations/0053_run_checkouts_pr.sql"),
+    include_str!("migrations/0054_run_searches.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -111,7 +112,7 @@ pub use overview::{
 };
 pub use pinned::{MAX_PINNED, Pinned};
 pub use posted::{Posted, draft_span};
-pub use references::Asked;
+pub use references::{Asked, SearchAsked};
 pub use runs::{
     Cancelled, Direction, Draft, Moved, QueueEntry, Refusal, Regeneration, RunCounts, RunRecord,
     SessionRun, Stale,

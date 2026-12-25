@@ -354,7 +354,7 @@ pub const PROFILE: &[Field] = &[
         "agent_github",
         Kind::Bool,
         Fallback::Value(|| "true".into()),
-        "let agents check out more repos in reach while they review",
+        "let agents search and check out more repos in reach",
     ),
     Field::new(
         "repos",

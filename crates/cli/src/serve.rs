@@ -227,7 +227,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let live = Arc::new(live);
     worker.set_visibilities(Arc::new(github.clone()));
     // Before any run starts: it removes what a `serve` that was killed left.
-    let asked = open_to_agents(&worker, &data_dir, &run_store, &github).await;
+    let asked = open_to_agents(&worker, &data_dir, &run_store, &github, &live.syncs).await;
     worker.set_gate(Gate {
         summaries,
         details: details.clone(),
@@ -379,6 +379,7 @@ async fn open_to_agents(
     data_dir: &Path,
     store: &Arc<Mutex<Store>>,
     github: &Client,
+    syncs: &Syncs,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let program = std::env::current_exe().wrap_err("finding sanic-review's own path");
     let opened = program.and_then(|program| Ok((program, Endpoint::open(data_dir)?)));
@@ -403,6 +404,10 @@ async fn open_to_agents(
         Arc::clone(store),
         Arc::new(SystemClock),
         Arc::new(github.clone()),
+        {
+            let syncs = syncs.clone();
+            Box::new(move || syncs.held_back())
+        },
     ));
     access.sweep().await;
     worker.set_access(Arc::clone(&access));

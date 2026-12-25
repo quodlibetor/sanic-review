@@ -18,9 +18,9 @@ use sanic_core::{
     state::{awaiting, is_unanswered},
 };
 use sanic_github::{
-    ApiError, Client, MAX_BODIES, NewComment, NewReaction, NewReply, NewReview, NotificationPoll,
-    PostedComment, PrAsk, PrFetch, PullState, Quota, ReviewEvent, ReviewStatus, SeenPull, SeenRepo,
-    Token,
+    ApiError, CODE_SEARCH, Client, CodeHit, CodePage, CodeScope, CodeText, MAX_BODIES, NewComment,
+    NewReaction, NewReply, NewReview, NotificationPoll, PostedComment, PrAsk, PrFetch, PublicRepos,
+    PullState, Quota, ReviewEvent, ReviewStatus, SeenPull, SeenRepo, Token,
 };
 
 use serde_json::{Value, json};
@@ -1186,6 +1186,125 @@ async fn only_public_reads_as_public_and_no_answer_as_none() {
             .await;
         assert!(c.repo_visibilities(&repos[..1]).await.is_err());
     }
+}
+
+#[tokio::test]
+async fn code_is_searched_within_its_scopes_and_fragments_come_with_it() {
+    let server = MockServer::start().await;
+    let c = client(&server);
+    let text = CodeText::new("spin dash", None, Some("rs"), None).unwrap();
+    let rings = RepoName::new("sanic", "rings");
+    let scopes = [
+        CodeScope::Repo(rings.clone()),
+        CodeScope::Owner("tails".into()),
+    ];
+    let sha = "a".repeat(40);
+    Mock::given(method("GET"))
+        .and(path("/search/code"))
+        .and(query_param("q", "spin dash extension:rs repo:sanic/rings user:tails"))
+        .and(query_param("page", "2"))
+        .and(header("accept", "application/vnd.github.text-match+json"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-ratelimit-resource", "code_search")
+                .insert_header("x-ratelimit-limit", "10")
+                .insert_header("x-ratelimit-remaining", "9")
+                .insert_header("x-ratelimit-used", "1")
+                .insert_header("x-ratelimit-reset", "1800000000")
+                .set_body_json(json!({
+                    "total_count": 41, "incomplete_results": true, "items": [
+                        {
+                            "name": "lib.rs", "path": "src/lib.rs", "sha": "b10b", "score": 1.0,
+                            "url": "https://api.github.com/x",
+                            "html_url": format!("https://github.com/Sanic/Rings/blob/{sha}/src/lib.rs"),
+                            "repository": { "full_name": "Sanic/Rings", "private": true },
+                            "text_matches": [
+                                { "object_type": "FileContent", "property": "path",
+                                  "fragment": "src/lib.rs", "matches": [] },
+                                { "object_type": "FileContent", "property": "content",
+                                  "fragment": "fn spin_dash()", "matches": [] }
+                            ]
+                        },
+                        {
+                            "name": "x", "path": "x", "html_url": "https://github.com/x",
+                            "repository": { "full_name": "not one" }
+                        }
+                    ]
+                })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let page = c.search_code(&text, &scopes, 2).await.unwrap().unwrap();
+    let hit = |repo, path: &str, commit, fragments| CodeHit {
+        repo,
+        path: path.into(),
+        commit,
+        fragments,
+    };
+    assert_eq!(
+        page,
+        CodePage {
+            hits: vec![
+                hit(
+                    Some(rings),
+                    "src/lib.rs",
+                    Some(sha),
+                    vec!["fn spin_dash()".into()]
+                ),
+                hit(None, "x", None, vec![]),
+            ],
+            total: 41,
+            incomplete: true,
+        }
+    );
+    assert_eq!(c.budget().quota(CODE_SEARCH).unwrap().remaining, 9);
+
+    // Without scopes it would be all of GitHub.
+    assert!(c.search_code(&text, &[], 2).await.is_err());
+    // A query GitHub won't take isn't a failure, and anything else is.
+    for (page, status) in [(3, 422), (4, 503), (5, 400)] {
+        Mock::given(path("/search/code"))
+            .and(query_param("page", page.to_string()))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+    }
+    assert_eq!(c.search_code(&text, &scopes, 3).await.unwrap(), None);
+    assert!(c.search_code(&text, &scopes, 4).await.is_err());
+    assert_eq!(c.search_code(&text, &scopes, 5).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_owners_public_repositories_are_only_those_said_to_be() {
+    let server = MockServer::start().await;
+    let c = client(&server);
+    let answer = |answer: Value| {
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .up_to_n_times(1)
+            .mount(&server)
+    };
+    answer(json!({ "data": { "repositoryOwner": { "repositories": {
+        "nodes": [
+            { "nameWithOwner": "Sanic/Rings", "visibility": "PUBLIC" },
+            null,
+            { "nameWithOwner": "sanic/emeralds", "visibility": "INTERNAL" }
+        ],
+        "pageInfo": { "hasNextPage": true }
+    } } } }))
+    .await;
+    let found = c.public_repos("sanic").await.unwrap();
+    assert_eq!(found.repos, [RepoName::new("sanic", "rings")]);
+    assert!(found.more);
+    answer(json!({ "data": { "repositoryOwner": null } })).await;
+    assert_eq!(
+        c.public_repos("nobody").await.unwrap(),
+        PublicRepos::default()
+    );
+    answer(json!({ "data": null, "errors": [{ "message": "timed out" }] })).await;
+    assert!(c.public_repos("sanic").await.is_err());
 }
 
 #[tokio::test]

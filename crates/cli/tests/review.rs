@@ -20,7 +20,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use wiremock::{
     Match, Mock, MockServer, Request, ResponseTemplate,
-    matchers::{body_partial_json, method, path},
+    matchers::{body_partial_json, method, path, query_param},
 };
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -970,11 +970,46 @@ fn content(answer: &serde_json::Value) -> serde_json::Value {
     serde_json::from_str(text).unwrap()
 }
 
+/// GitHub's code search finds `lib.rs` of `quodlibetor/tornado` at `commit`, and
+/// of a repository it wasn't asked to look in.
+async fn code_to_find(w: &World, commit: &str) {
+    let item = |repo: &str| {
+        json!({
+            "path": "lib.rs",
+            "html_url": format!("https://github.com/{repo}/blob/{commit}/lib.rs"),
+            "repository": { "full_name": repo },
+            "text_matches": [{ "property": "content", "fragment": format!("spin of {repo}") }]
+        })
+    };
+    Mock::given(method("GET"))
+        .and(path("/search/code"))
+        .and(query_param("q", "spin repo:quodlibetor/tornado user:org"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "total_count": 2, "incomplete_results": false,
+            "items": [item("chaos/emeralds"), item("quodlibetor/tornado")]
+        })))
+        .mount(&w.server)
+        .await;
+}
+
+/// The one repository a search of [`code_to_find`] gives the agent.
+fn only_what_was_found(answer: &serde_json::Value) -> String {
+    let found = content(answer);
+    assert_eq!(found["results"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(
+        found["results"][0]["fragments"][0],
+        "spin of quodlibetor/tornado"
+    );
+    assert!(!answer.to_string().contains("emeralds"));
+    found["results"][0]["repo"].as_str().unwrap().to_owned()
+}
+
 /// The real bridge against the real `serve`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_running_agent_checks_a_repository_out_through_the_bridge() {
+async fn a_running_agent_finds_and_checks_a_repository_out_through_the_bridge() {
     let w = world().await;
     let commit = w.push("quodlibetor/tornado");
+    code_to_find(&w, &commit).await;
     let head = w.open("quodlibetor/tornado", 3, "sonic.rs").await;
     w.open("quodlibetor/tornado", 4, ".claude/skills/x/SKILL.md")
         .await;
@@ -994,6 +1029,8 @@ async fn a_running_agent_checks_a_repository_out_through_the_bridge() {
         let value = value.to_str().unwrap();
         assert!(args.windows(2).any(|a| a == [flag, value]), "{args:?}");
     }
+    let tools = "mcp__sanic__search_code,mcp__sanic__checkout_repo";
+    assert!(args.iter().any(|arg| arg.ends_with(tools)), "{args:?}");
 
     let hello = json!({ "id": 1, "method": "initialize", "params": {} });
     let requests = [
@@ -1003,11 +1040,16 @@ async fn a_running_agent_checks_a_repository_out_through_the_bridge() {
         call(4, "elsewhere/rings"),
         call_pr(5, "quodlibetor/tornado", 3),
         call_pr(6, "quodlibetor/tornado", 4),
+        json!({ "id": 7, "method": "tools/call", "params":
+                { "name": "search_code", "arguments": { "query": "spin" } } }),
     ];
     let (answers, said, mut bridge) = ask_bridge(&w, 1, &requests);
     assert!(!said.contains("t0ken"));
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "sanic");
-    assert_eq!(answers[1]["result"]["tools"][0]["name"], "checkout_repo");
+    let tools = answers[1]["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
+    assert_eq!(names, ["search_code", "checkout_repo"]);
+    let found = only_what_was_found(&answers[6]);
     let given = content(&answers[2]);
     assert_eq!(given["commit"], commit, "{given}");
     let path = Path::new(given["path"].as_str().unwrap());
@@ -1036,6 +1078,13 @@ async fn a_running_agent_checks_a_repository_out_through_the_bridge() {
             .count(),
         2
     );
+
+    let searched = store.run_searches(1).unwrap();
+    assert_eq!((searched[0].given, searched[0].dropped), (1, 1));
+
+    // What a search finds is what a checkout takes.
+    let again = ask_bridge(&w, 1, &[call(1, &found)]).0;
+    assert_eq!(content(&again[0])["path"], given["path"]);
 
     // Killed, it leaves the checkout and its socket. The next one removes the
     // first and takes over the second.
