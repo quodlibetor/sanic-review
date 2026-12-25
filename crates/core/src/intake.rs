@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    config::is_emoji,
     pr::{PrKey, is_owner, is_repo_name},
     repo::RepoName,
 };
@@ -322,8 +323,8 @@ pub fn tidy(text: &str) -> String {
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Drops a leading list bullet and any `:shortcode:`s after it, and Slack's `*bold*` and
-/// `_italic_` markers around a run of words.
+/// Drops a leading list bullet and any `:shortcode:`s and emoji after it, and
+/// Slack's `*bold*` and `_italic_` markers around a run of words.
 fn clean(line: &str) -> String {
     let mut line = line.trim();
     for bullet in ['-', '*', '•'] {
@@ -332,12 +333,7 @@ fn clean(line: &str) -> String {
             break;
         }
     }
-    while let Some((name, rest)) = line.strip_prefix(':').and_then(|r| r.split_once(':'))
-        && !name.is_empty()
-        && name.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'+' | b'-')
-        })
-    {
+    while let Some(rest) = after_emoji(line) {
         line = rest.trim_start();
     }
     let mut words: Vec<String> = line.split(' ').map(str::to_owned).collect();
@@ -356,6 +352,21 @@ fn clean(line: &str) -> String {
         }
     }
     words.join(" ")
+}
+
+/// What follows the `:shortcode:` or the emoji, a word of its own, that
+/// `line` starts with.
+fn after_emoji(line: &str) -> Option<&str> {
+    if let Some((name, rest)) = line.strip_prefix(':').and_then(|r| r.split_once(':'))
+        && !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'+' | b'-')
+        })
+    {
+        return Some(rest);
+    }
+    let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+    is_emoji(word).then_some(rest)
 }
 
 /// A tidied line without its links and references or the marks around them,
@@ -1112,10 +1123,12 @@ _acme/ledger_
     }
 
     #[test]
-    fn a_title_loses_every_leading_shortcode() {
-        let line = "• :construction: :eyes: Spin dash https://github.com/sanic/zone/pull/1";
-        let paste = read(line, None).unwrap();
-        assert_eq!(paste.title(&paste.prs[0]), Some("Spin dash"));
+    fn a_title_loses_every_leading_emoji() {
+        for marks in [":construction: :eyes:", "🚧 👀", "⚠️ :eyes:", "👍🏽"] {
+            let line = format!("• {marks} Spin dash https://github.com/sanic/zone/pull/1");
+            let paste = read(&line, None).unwrap();
+            assert_eq!(paste.title(&paste.prs[0]), Some("Spin dash"), "{marks}");
+        }
     }
 
     #[test]

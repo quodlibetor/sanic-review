@@ -447,9 +447,11 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # confirm_local_actions = true         # ask before actions that change only our own state
 
 # Copy for Slack's emoji per state. Optional; each value must be a Slack
-# shortcode (`:` then lowercase letters, digits, `_`, `+` or `-`, then `:`),
-# and an unknown key is refused when the config loads. The config editor
-# shows this table as set by hand in the file and doesn't edit it.
+# shortcode (`:` then lowercase letters, digits, `_`, `+` or `-`, then `:`)
+# or one Unicode emoji ("👀"), but not a flag spelled with tag characters, as
+# England's, Scotland's and Wales's are. Anything else, and an unknown key,
+# is refused when the config loads. The config editor shows this table as
+# set by hand in the file and doesn't edit it.
 # [dashboard.slack_emoji]
 # approved = ":white_check_mark:"      # posted, your stance approved
 # commented = ":speech_balloon:"       # posted, commented or changes requested
@@ -5122,8 +5124,9 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   stripped, the HTML is escaped (and the page shows it as text, never
   markup), and broadcast mentions are defanged, so pasting it
   can't ping a channel under your name. `dashboard.slack_emoji` values are
-  held to the shortcode shape when the config loads, so they can't carry
-  markup or a mention.
+  held to the shortcode shape, or to one Unicode emoji (no flag spelled
+  with tag characters, which are invisible by themselves), when the config
+  loads, so they can't carry text, markup or a mention.
 - Every agent, whether a review, a regeneration or a chat, runs without
   any environment variable whose name looks like a GitHub credential,
   ignoring case: any that names GitHub or starts `GH_` and also names a

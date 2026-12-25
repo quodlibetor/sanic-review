@@ -17,6 +17,7 @@ use color_eyre::{
     eyre::{Result, WrapErr, bail, eyre},
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use icu_properties::{CodePointSetData, props::Emoji};
 use indexmap::IndexMap;
 use serde::Deserialize;
 
@@ -261,8 +262,8 @@ pub struct DashboardSettings {
     pub slack_emoji: SlackEmoji,
 }
 
-/// The Slack shortcode Copy for Slack writes for each state of a group's PR;
-/// see `dashboard.slack_emoji`. A group of your own PRs uses `waiting`,
+/// The Slack shortcode or Unicode emoji Copy for Slack writes for each state
+/// of a group's PR; see `dashboard.slack_emoji`. A group of your own PRs uses `waiting`,
 /// `commented_on`, `needs_rereview`, `changes_requested`, `approved`,
 /// `draft`, `merged` and `closed`. A PR with several states has the emoji
 /// of each.
@@ -338,8 +339,11 @@ impl SlackEmoji {
         ];
         for (key, value, slot) in slots {
             let Some(value) = value else { continue };
-            if !is_shortcode(&value) {
-                bail!("`dashboard.slack_emoji.{key}` must be a Slack shortcode such as `:eyes:`");
+            if !is_shortcode(&value) && !is_emoji(&value) {
+                bail!(
+                    "`dashboard.slack_emoji.{key}` must be a Slack shortcode such as `:eyes:`, \
+                     or one emoji such as `\u{1f440}`"
+                );
             }
             *slot = value;
         }
@@ -358,6 +362,38 @@ fn is_shortcode(text: &str) -> bool {
                     .chars()
                     .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '+' | '-'))
         })
+}
+
+/// Exactly one Unicode emoji and nothing else, so no text, space, control
+/// or bidi character: a character with the Emoji property, alone, with a
+/// skin tone or with the selector that shows it as an emoji; a few of those
+/// joined into one ("👩‍🚀"); a flag's two letters; or a keycap. Digits, `#`
+/// and `*`, which have the property too, count only as keycaps. A flag
+/// spelled with tag characters, as Scotland's, is refused: they're invisible
+/// by themselves and can spell anything.
+pub(crate) fn is_emoji(text: &str) -> bool {
+    /// The most emoji Unicode joins into one: a couple and what's between.
+    const MOST_JOINED: usize = 4;
+    const JOINER: char = '\u{200d}';
+    const SHOWN_AS_EMOJI: char = '\u{fe0f}';
+    let regional = |c: char| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c);
+    let skin_tone = |c: char| ('\u{1f3fb}'..='\u{1f3ff}').contains(&c);
+    let base =
+        |c: char| !c.is_ascii() && !regional(c) && CodePointSetData::new::<Emoji>().contains(c);
+    let one = |part: &str| {
+        let chars: Vec<char> = part.chars().collect();
+        match chars[..] {
+            [c] => base(c),
+            [c, end] => base(c) && (end == SHOWN_AS_EMOJI || skin_tone(end)),
+            _ => false,
+        }
+    };
+    let chars: Vec<char> = text.chars().collect();
+    match chars[..] {
+        [a, b] if regional(a) && regional(b) => true,
+        ['0'..='9' | '#' | '*', SHOWN_AS_EMOJI, '\u{20e3}'] => true,
+        _ => text.split(JOINER).count() <= MOST_JOINED && text.split(JOINER).all(one),
+    }
 }
 
 /// Which editing keys a text field takes.
@@ -1781,11 +1817,45 @@ mod tests {
             );
         }
 
-        for good in [":+1:", ":white-check_mark2:", ":a:"] {
-            let text = format!(
-                "[dashboard.slack_emoji]\ndrafted = {}\n{EXAMPLE}",
-                toml_string(good)
-            );
+        for bad in [
+            "x",
+            "7",
+            "#",
+            "👀 ",
+            "👀👀",
+            "👀x",
+            "👀\u{202e}",
+            "\u{202e}",
+            "\u{fe0f}",
+            "\u{200d}",
+            "👀\u{200d}",
+            "👀\u{200d}x",
+            "👀\u{200d}👀\u{200d}👀\u{200d}👀\u{200d}👀",
+            "🇯",
+            "<!here>",
+            "@here",
+            "é",
+        ] {
+            let text = format!("[dashboard.slack_emoji]\nclosed = \"{bad}\"\n{EXAMPLE}");
+            assert!(parse(&text).is_err(), "{bad:?}");
+        }
+
+        for good in [
+            ":+1:",
+            ":white-check_mark2:",
+            ":a:",
+            "👀",
+            "✅",
+            "⚠️",
+            "👍🏽",
+            "🇯🇵",
+            "1️⃣",
+            "👩‍🚀",
+            "👩🏽‍❤️‍💋‍👨🏽",
+            "🏳️‍🌈",
+            "⚠",
+        ] {
+            let text = format!("[dashboard.slack_emoji]\ndrafted = \"{good}\"\n{EXAMPLE}");
             assert_eq!(parse(&text).unwrap().dashboard.slack_emoji.drafted, good);
         }
     }

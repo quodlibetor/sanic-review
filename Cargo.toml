@@ -31,6 +31,7 @@ html5ever = "0.40.1"
 http-body-util = "0.1"
 notify = "9.0"
 ratatui = "0.30"
+icu_properties = "2"
 indexmap = { version = "2.14", features = ["serde"] }
 insta = "1.48"
 maud = { version = "0.27", features = ["axum"] }
