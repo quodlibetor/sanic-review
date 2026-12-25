@@ -15,7 +15,7 @@ doesn't need to be asked first.
 ```sh
 sanic-review labels list                     # every open group and its pull requests
 sanic-review labels add <PR> "<group>"       # add a pull request and its stack
-sanic-review labels remove <PR> "<group>"    # take one pull request out of a group
+sanic-review labels remove <PR>              # take one pull request out of its group
 sanic-review labels rename "<old>" "<new>"   # rename a group, or merge it into another
 sanic-review labels ungroup "<group>"        # ungroup a group whose work is done
 ```

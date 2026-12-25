@@ -61,11 +61,13 @@ enum LabelsCommand {
         pr: String,
         group: String,
     },
-    /// Take a PR out of a group.
+    /// Take a PR out of its group.
     Remove {
         /// A GitHub URL or owner/repo#123.
         pr: String,
-        group: String,
+        /// The group to take it out of, failing if it isn't in it;
+        /// defaults to the one it's in.
+        group: Option<String>,
     },
     /// Rename a group. Renaming to the name of another group of the same
     /// kind merges the two.
@@ -117,7 +119,7 @@ fn run_on(store: &mut Store, command: &LabelsCommand, waits: Waits) -> Result<St
     match command {
         LabelsCommand::List { closed } => list(store, *closed),
         LabelsCommand::Add { pr, group } => add(store, &pr_key(pr)?, group, waits),
-        LabelsCommand::Remove { pr, group } => remove(store, &pr_key(pr)?, group),
+        LabelsCommand::Remove { pr, group } => remove(store, &pr_key(pr)?, group.as_deref()),
         LabelsCommand::Rename { old, new } => rename(store, old, new),
         LabelsCommand::Ungroup { group } => ungroup(store, group),
     }
@@ -313,16 +315,27 @@ fn ask_serve(store: &Store, key: &PrKey, group: &str, waits: Waits) -> Result<St
     }
 }
 
-fn remove(store: &mut Store, key: &PrKey, group: &str) -> Result<String> {
-    let label = named(store, group)?;
+/// Takes `key` out of `group`, or without one out of the open group it's
+/// in.
+fn remove(store: &mut Store, key: &PrKey, group: Option<&str>) -> Result<String> {
+    let (id, name) = match group {
+        Some(group) => {
+            let label = named(store, group)?;
+            (label.id, label.name)
+        }
+        None => match store.membership(key)? {
+            Some(member) => (member.label, member.name),
+            None => bail!("{} is in no group", key.url()),
+        },
+    };
     let me = store.viewer()?.unwrap_or_default();
     let removal = store
-        .remove_member(label.id, key, &me)
-        .wrap_err_with(|| format!("removing {} from \"{}\"", key.url(), label.name))?;
+        .remove_member(id, key, &me)
+        .wrap_err_with(|| format!("removing {} from \"{name}\"", key.url()))?;
     match removal {
-        Removal::NotAMember => bail!("{} isn't in \"{}\"", key.url(), label.name),
+        Removal::NotAMember => bail!("{} isn't in \"{name}\"", key.url()),
         Removal::Removed { label_closed } => {
-            let mut out = format!("Removed {} from \"{}\".\n", key.url(), label.name);
+            let mut out = format!("Removed {} from \"{name}\".\n", key.url());
             if label_closed {
                 out.push_str("That finished it: every PR left in it is settled.\n");
             }
@@ -661,7 +674,7 @@ mod tests {
 
         let remove = |pr: &str| LabelsCommand::Remove {
             pr: pr.into(),
-            group: "gold rings".into(),
+            group: Some("gold rings".into()),
         };
         let out = cmd(&mut store, &remove("sanic/zone#3")).unwrap();
         assert_eq!(
@@ -670,6 +683,23 @@ mod tests {
         );
         let err = cmd(&mut store, &remove("sanic/zone#3")).unwrap_err();
         assert!(err.to_string().contains("isn't in \"gold rings\""), "{err}");
+
+        // Without the group: the one it's in, or an error if it's in none.
+        let from_its_group = LabelsCommand::Remove {
+            pr: "sanic/zone#1".into(),
+            group: None,
+        };
+        let out = cmd(&mut store, &from_its_group).unwrap();
+        assert_eq!(
+            out,
+            "Removed https://github.com/sanic/zone/pull/1 from \"gold rings\".\n"
+        );
+        let err = cmd(&mut store, &from_its_group).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "https://github.com/sanic/zone/pull/1 is in no group"
+        );
+        cmd(&mut store, &add_cmd("sanic/zone#1", "gold rings")).unwrap();
 
         let ungroup = LabelsCommand::Ungroup {
             group: "gold rings".into(),

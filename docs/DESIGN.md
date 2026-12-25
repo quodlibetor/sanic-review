@@ -300,8 +300,10 @@ now on the dashboard start the same.
 `sanic-review labels` (also `groups`) lists and changes groups (see Group
 kinds under GitHub ingestion) from the command line, for you and for
 agents, as pr-roundup's `tags` does: `list` (`--closed` for the closed
-ones), `add <PR> <group>`, `remove <PR> <group>`, `rename <old> <new>`,
-and `ungroup <group>`. A PR is a URL or `owner/repo#123`.
+ones), `add <PR> <group>`, `remove <PR> [<group>]`, `rename <old> <new>`,
+and `ungroup <group>`. A PR is a URL or `owner/repo#123`. `remove` without
+a group takes the PR out of the one open group it's in; with one, it fails
+if the PR isn't in it.
 A PR is in one group at most, so `add` of a PR in another group moves it
 (see One group per PR). Renaming an open group to the name of another
 open group of the same kind merges the two (`Store::merge_label`): the
