@@ -16009,6 +16009,36 @@ async fn a_commit_from_another_connection_moves_the_token() {
     assert_eq!(change(&f).await, after);
 }
 
+/// A group `sanic-review labels` changes in the store itself moves the
+/// token, and the parts that reread on it show the change: the index's
+/// lists, the group's page and the list of groups.
+#[tokio::test]
+async fn a_group_changed_by_the_cli_shows_on_open_pages() {
+    let f = fixture(false).await;
+    let before = change(&f).await;
+    let mut cli = Store::open(&f.data.path().join("state.db")).unwrap();
+    let name = sanic_core::label::LabelName::parse("spin dash").unwrap();
+    let sanic_store::MineAdd::Added(added) = cli.add_mine(&key(9), &name, "me", 1).unwrap() else {
+        panic!("not added");
+    };
+    let grouped = change(&f).await;
+    assert_ne!(grouped, before);
+    for (uri, part) in [
+        ("/", "panes"),
+        (&*format!("/labels/{}", added.label), "group"),
+        ("/labels", "groups"),
+    ] {
+        let page = f.get(uri).await.body;
+        let part = &page[position(&page, &format!(r#"id="{part}" hx-get="{uri}""#))..];
+        assert!(part.contains(crate::live::TRIGGER), "{page}");
+        assert!(page.contains("spin dash"), "{page}");
+    }
+    let new = sanic_core::label::LabelName::parse("rolling start").unwrap();
+    cli.rename_label(added.label, &new).unwrap();
+    assert_ne!(change(&f).await, grouped);
+    assert!(f.get("/labels").await.body.contains("rolling start"));
+}
+
 /// Writes what a subscriber logs into memory, for a test to read.
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);

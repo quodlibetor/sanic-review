@@ -312,8 +312,8 @@ take any name, open or not, and merges with nothing. There's no reopening
 from the command line: a past group is history. Everything but adding
 someone else's PR writes the store directly, as `archive` does, so it
 works without `serve`, which needs only to have run once to record your
-login; a running `serve`'s pages read the change when they're next
-loaded. `add` of your own PR, one the store tracks, creates or reuses a
+login; a running `serve` notices the commit by its change token, and its
+open pages reread (see Live refresh). `add` of your own PR, one the store tracks, creates or reuses a
 group of your PRs and adds it with the rest of its GitHub stack the store
 tracks that's yours and open, as pr-roundup's `set` does (a stack member
 in a group other than the one the PR is in stays there; see One group per
@@ -3020,7 +3020,7 @@ fonttools (run through `uv`, which only this task needs) to
   the page only compares: when it differs from the one the tab holds, the
   tab fires a change event, and each part that rereads itself sends the
   htmx request it always did, on that event. Those are the index's lists
-  and counts, the queue, a group page, the status strip's head part while
+  and counts, the queue, a group page, the list of groups, the status strip's head part while
   a review is on its way, the PR page's threads section while it's
   refreshing, its Context while an agent can still ask for more, Files changed while the diff is fetched, the submit preview
   and the revise card while they wait for comments, and a run's output

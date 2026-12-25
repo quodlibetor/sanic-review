@@ -1,8 +1,8 @@
 //! `sanic-review labels` (or `groups`): groups of PRs from the command
 //! line, for people and agents, as pr-roundup's `tags` are. Everything but
 //! adding someone else's PR writes the store directly, as `archive` does,
-//! so it works whether or not `serve` runs; a running `serve`'s dashboard
-//! reads the change on its next page. Adding someone else's PR asks the
+//! so it works whether or not `serve` runs; the open pages of a running
+//! `serve`'s dashboard reread as it commits. Adding someone else's PR asks the
 //! running `serve`, whose intake reads it from GitHub, queues its review
 //! and applies the `.claude` hold, as a paste does; without `serve` it
 //! fails and nothing is added.

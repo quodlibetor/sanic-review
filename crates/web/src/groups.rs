@@ -317,22 +317,30 @@ async fn list(State(app): State<Shared>, Query(query): Query<ListQuery>) -> Resu
         )
     };
     let title = if closed { "Past groups" } else { "Groups" };
+    let here = if closed {
+        "/labels?closed=1"
+    } else {
+        "/labels"
+    };
     let content = html! {
         h1 { (title) }
-        @if labels.is_empty() {
-            p.dim {
-                @if closed { "No group is finished or ungrouped." } @else { "No group is open." }
+        div #groups hx-get=(here) hx-trigger=(crate::live::TRIGGER) hx-select="#groups"
+            hx-swap="outerHTML" {
+            @if labels.is_empty() {
+                p.dim {
+                    @if closed { "No group is finished or ungrouped." } @else { "No group is open." }
+                }
+            } @else {
+                ul.group-list {
+                    @for label in &labels { (list_item(label)) }
+                }
             }
-        } @else {
-            ul.group-list {
-                @for label in &labels { (list_item(label)) }
-            }
-        }
-        p {
-            @if closed {
-                a href="/labels" { "Open groups" }
-            } @else if others > 0 {
-                a href="/labels?closed=1" { (others) " past" }
+            p {
+                @if closed {
+                    a href="/labels" { "Open groups" }
+                } @else if others > 0 {
+                    a href="/labels?closed=1" { (others) " past" }
+                }
             }
         }
     };
