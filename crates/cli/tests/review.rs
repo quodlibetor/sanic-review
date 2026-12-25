@@ -814,6 +814,13 @@ impl World {
         let pid = self.fake.join("pid");
         let _ = std::fs::remove_file(&pid);
         std::fs::write(self.fake.join("hang"), "").unwrap();
+        let serve = self.serve();
+        until("the review started", || pid.exists()).await;
+        serve
+    }
+
+    /// Starts `serve`, which logs to `fake/log`.
+    fn serve(&self) -> Running {
         let serve = Command::new(env!("CARGO_BIN_EXE_sanic-review"))
             .args(["serve", "--port", "0", "--config"])
             .arg(&self.config)
@@ -824,9 +831,38 @@ impl World {
             .stdout(std::fs::File::create(self.fake.join("log")).unwrap())
             .spawn()
             .unwrap();
-        let serve = Running(serve);
-        until("the review started", || pid.exists()).await;
-        serve
+        Running(serve)
+    }
+
+    /// Has whatever checks out from `repo`'s mirror wait until this is
+    /// dropped.
+    fn busy_mirror(&self, repo: &str) -> std::fs::File {
+        let lock = self.data.join(format!("mirrors/{repo}.git.lock"));
+        let lock = std::fs::File::options().write(true).open(lock).unwrap();
+        lock.lock().unwrap();
+        lock
+    }
+
+    /// Keeps run 1's worktree from being removed until this is dropped.
+    fn stuck_worktree(&self) -> Stuck {
+        let dir = self.data.join("worktrees/1/stuck");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("file"), "").unwrap();
+        allow(&dir, 0o500);
+        Stuck(dir)
+    }
+
+    /// Runs `sanic-review chat 1` with `args`.
+    fn chat(&self, args: &[&str]) -> Command {
+        let mut chat = Command::new(env!("CARGO_BIN_EXE_sanic-review"));
+        chat.args(["chat", "1", "--config"])
+            .arg(&self.config)
+            .arg("--data-dir")
+            .arg(&self.data)
+            .args(args)
+            .env("GITHUB_TOKEN", "t0ken")
+            .stdin(Stdio::null());
+        chat
     }
 
     /// Asks the dashboard of the `serve` that [`World::serve_a_hanging_review`]
@@ -912,17 +948,25 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Starts the MCP server that `run`'s `mcp.json` names, as Claude Code does,
-/// and sends it `requests`, which each have an `id`; its answers by that, and
-/// all it said.
+/// [`ask_server`], of `run`'s own.
 fn ask_bridge(
     w: &World,
     run: i64,
     requests: &[serde_json::Value],
 ) -> (Vec<serde_json::Value>, String, Running) {
+    ask_server(&w.data.join(format!("runs/{run}/mcp.json")), requests)
+}
+
+/// Starts the MCP server that the `--mcp-config` file `config` names, as
+/// Claude Code does, and sends it `requests`, which each have an `id`; its
+/// answers by that, and all it said.
+fn ask_server(
+    config: &Path,
+    requests: &[serde_json::Value],
+) -> (Vec<serde_json::Value>, String, Running) {
     use std::io::Write as _;
 
-    let config = std::fs::read_to_string(w.data.join(format!("runs/{run}/mcp.json"))).unwrap();
+    let config = std::fs::read_to_string(config).unwrap();
     assert!(!config.contains("t0ken"));
     let config: serde_json::Value = serde_json::from_str(&config).unwrap();
     let server = &config["mcpServers"]["sanic"];
@@ -1202,8 +1246,18 @@ async fn a_regenerations_agent_has_what_the_reviews_asked_for() {
     let (_, token) = page.split_once("name=\"csrf\" value=\"").unwrap();
     let (token, _) = token.split_once('"').unwrap();
     let form = format!("csrf={token}&instruction=Look+again.");
+    let busy = w.busy_mirror("quodlibetor/tornado");
     let said = w.dashboard("POST", revise, &form);
     assert!(said.starts_with("HTTP/1.1 303"), "{said}");
+    // It has the session's worktree path from before it gets anything back.
+    let place = w.data.join("worktrees/1.lock");
+    until("the regeneration took its place", || place.exists()).await;
+    let chat = w.chat(&["--print-command"]).output().unwrap();
+    let said = String::from_utf8(chat.stderr).unwrap();
+    assert!(said.contains("a review or regeneration that"), "{said}");
+    let cleanup = w.chat(&["--cleanup"]).output().unwrap();
+    assert!(!cleanup.status.success());
+    drop(busy);
     until("the regeneration started", || w.fake.join("pid").exists()).await;
 
     let prompt = std::fs::read_to_string(w.data.join("runs/2/prompt.md")).unwrap();
@@ -1243,4 +1297,215 @@ async fn a_profile_can_keep_its_agents_from_asking() {
             .any(|arg| arg.contains("mcp__sanic") && arg.contains("Read,"))
     );
     assert!(!w.data.join("runs/1/mcp.json").exists());
+}
+
+/// How many tools the server that `config` names lists, and its answer to a
+/// checkout.
+fn list_and_ask(config: &Path) -> (usize, serde_json::Value) {
+    let asked = [
+        json!({ "id": 1, "method": "tools/list" }),
+        call(2, "quodlibetor/tornado"),
+    ];
+    let (answers, said, _bridge) = ask_server(config, &asked);
+    assert!(!said.contains("t0ken"), "{said}");
+    let tools = answers[0]["result"]["tools"].as_array().unwrap().len();
+    (tools, content(&answers[1]))
+}
+
+/// A chat's own agent, through the real bridge, as `serve` comes and goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_asks_through_the_bridge_whenever_theres_a_serve() {
+    let w = world().await;
+    let commit = w.push("quodlibetor/tornado");
+    w.set_profile("reach = [\"quodlibetor/tornado\"]");
+    Mock::given(Looking)
+        .respond_with(AllPublic(false))
+        .mount(&w.server)
+        .await;
+    let serve = w.serve_a_hanging_review().await;
+    let had = ask_bridge(&w, 1, &[call(1, "quodlibetor/tornado")]).0;
+    let had = content(&had[0]);
+    std::fs::remove_file(w.fake.join("hang")).unwrap();
+    let db = w.data.join("state.db");
+    let done = || Store::open(&db).unwrap().run(1).unwrap().unwrap().status == "succeeded";
+    until("the review was over", done).await;
+    drop(serve);
+
+    // It starts, and gets what the review had, with no `serve`.
+    let printed = w.chat(&["--print-command"]).output().unwrap();
+    assert!(printed.status.success(), "{printed:?}");
+    let line = String::from_utf8(printed.stdout).unwrap();
+    let config = w.data.join("runs/1/chat.json");
+    let extra = w.data.join("runs/1/chat");
+    let named = [
+        format!("--mcp-config {}", config.display()),
+        format!("--add-dir {}", w.data.join("runs/1").display()),
+        "mcp__sanic__search_code,mcp__sanic__checkout_repo".into(),
+        extra.join("given-back.md").display().to_string(),
+    ];
+    for part in &named {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    let told = std::fs::read_to_string(extra.join("given-back.md")).unwrap();
+    let old = had["path"].as_str().unwrap();
+    let new = old.replace("/extra/1/", "/runs/1/chat/");
+    assert!(told.contains(old) && told.contains(&new), "{told}");
+    assert!(Path::new(&new).join("lib.rs").is_file());
+
+    let (tools, gone) = list_and_ask(&config);
+    assert_eq!((tools, &gone["code"]), (2, &json!("serve_unavailable")));
+    let why = gone["message"].as_str().unwrap();
+    assert!(why.contains("Ask the reviewer to start"), "{why}");
+
+    // Each `serve` leaves an open chat's files where they are, and knows them.
+    for _ in 0..2 {
+        let _serve = w.serve();
+        let up = || std::fs::read_to_string(w.fake.join("log"));
+        until("the dashboard is up", || {
+            up().is_ok_and(|log| log.contains("dashboard listening"))
+        })
+        .await;
+        until("the socket is there", || {
+            list_and_ask(&config).1["code"] != "serve_unavailable"
+        })
+        .await;
+        let given = list_and_ask(&config).1;
+        assert_eq!(
+            (&given["path"], &given["commit"]),
+            (&json!(new), &json!(commit))
+        );
+        // What the dashboard has you paste is what that printed.
+        let page = w.dashboard("GET", "/pr/org/repo/7", "");
+        let tools = named[..3].iter().all(|part| page.contains(part.as_str()));
+        assert!(tools, "{page}");
+    }
+    let _serve = w.serve();
+    until("the socket is there", || {
+        list_and_ask(&config).1["code"] != "serve_unavailable"
+    })
+    .await;
+    // One whose files can't be removed is over all the same.
+    let stuck = w.stuck_worktree();
+    let cleanup = w.chat(&["--cleanup"]).output().unwrap();
+    let said = String::from_utf8(cleanup.stderr).unwrap();
+    assert!(
+        !cleanup.status.success() && said.contains("couldn't remove"),
+        "{said}"
+    );
+    assert_eq!(list_and_ask(&config).1["code"], "chat_over");
+    assert_eq!(Store::open(&db).unwrap().open_chats().unwrap().len(), 1);
+    drop(stuck);
+    assert!(w.chat(&["--cleanup"]).status().unwrap().success());
+    assert!(Store::open(&db).unwrap().open_chats().unwrap().is_empty());
+    assert!(!extra.exists() && !w.data.join("worktrees/1").exists());
+    until("the chat was over", || {
+        list_and_ask(&config).1["code"] == "chat_over"
+    })
+    .await;
+}
+
+/// Interrupted at any point before its agent starts, a chat leaves nothing in
+/// the way of the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_interrupted_as_it_gets_ready_leaves_nothing() {
+    let w = world().await;
+    w.push("quodlibetor/tornado");
+    w.set_profile("reach = [\"quodlibetor/tornado\"]");
+    Mock::given(Looking)
+        .respond_with(AllPublic(false))
+        .mount(&w.server)
+        .await;
+    let serve = w.serve_a_hanging_review().await;
+    ask_bridge(&w, 1, &[call(1, "quodlibetor/tornado")]);
+    std::fs::remove_file(w.fake.join("hang")).unwrap();
+    let db = w.data.join("state.db");
+    let done = || Store::open(&db).unwrap().run(1).unwrap().unwrap().status == "succeeded";
+    until("the review was over", done).await;
+    drop(serve);
+
+    let worktree = w.data.join("worktrees/1");
+    let open = || !Store::open(&db).unwrap().open_chats().unwrap().is_empty();
+    // As it checks the worktree out, and as it gets back what its session had.
+    for (repo, there) in [("org/repo", false), ("quodlibetor/tornado", true)] {
+        let busy = w.busy_mirror(repo);
+        let mut chat = Running(w.chat(&["--print-command"]).spawn().unwrap());
+        until("the chat was getting ready", || {
+            open() && worktree.join(".git").exists() == there
+        })
+        .await;
+        let id = chat.0.id().to_string();
+        let killed = Command::new("kill").args(["-INT", &id]).status();
+        assert!(killed.unwrap().success());
+        until("the chat ended", || chat.0.try_wait().unwrap().is_some()).await;
+        assert!(!worktree.exists() && !w.data.join("runs/1/chat").exists());
+        assert!(!open());
+        drop(busy);
+    }
+    assert!(w.chat(&["--print-command"]).status().unwrap().success());
+    assert!(w.chat(&["--cleanup"]).status().unwrap().success());
+}
+
+/// It has only searches, and `serve` holds it to that. Nothing takes an open
+/// chat's place or its files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_may_edit_checks_nothing_out_and_keeps_its_place() {
+    let w = world().await;
+    w.set_profile("reach = [\"quodlibetor/tornado\"]");
+    w.serve_until("drafted").await;
+    let config = w.data.join("runs/1/chat.json");
+    let serve = w.serve();
+    std::fs::write(w.fake.join("hang"), "").unwrap();
+    let _ = std::fs::remove_file(w.fake.join("pid"));
+    let mut chat = Running(w.chat(&["--allow-edits"]).spawn().unwrap());
+    until("the chat started", || w.fake.join("pid").exists()).await;
+    let args = std::fs::read_to_string(w.fake.join("args")).unwrap();
+    assert!(
+        args.contains("Edit,Write,mcp__sanic__search_code\n"),
+        "{args}"
+    );
+    assert!(!args.contains("--add-dir"), "{args}");
+    let up = || list_and_ask(&config).1["code"] != "serve_unavailable";
+    until("the socket is there", up).await;
+    let (tools, refused) = list_and_ask(&config);
+    assert_eq!((tools, &refused["code"]), (1, &json!("not_in_this_chat")));
+
+    let second = w.chat(&[]).output().unwrap();
+    assert!(
+        String::from_utf8(second.stderr)
+            .unwrap()
+            .contains("may be open")
+    );
+    let cleanup = w.chat(&["--cleanup"]).output().unwrap();
+    assert!(
+        String::from_utf8(cleanup.stderr)
+            .unwrap()
+            .contains("still open")
+    );
+    // What it can't remove as it ends stays on record for `serve`.
+    let stuck = w.stuck_worktree();
+    std::fs::remove_file(w.fake.join("hang")).unwrap();
+    until("the chat ended", || chat.0.try_wait().unwrap().is_some()).await;
+    assert!(!w.data.join("runs/1/chat").exists() && w.data.join("worktrees/1").exists());
+    assert_eq!(list_and_ask(&config).1["code"], "chat_over");
+    let open = || Store::open(&w.data.join("state.db")).unwrap().open_chats();
+    assert_eq!(open().unwrap().len(), 1);
+    drop(stuck);
+    drop(serve);
+    let _serve = w.serve();
+    until("`serve` removed it", || open().unwrap().is_empty()).await;
+    assert!(!w.data.join("worktrees/1").exists());
+}
+
+/// A directory whose files can't be removed, until this is dropped.
+struct Stuck(std::path::PathBuf);
+
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        allow(&self.0, 0o700);
+    }
+}
+
+fn allow(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
 }

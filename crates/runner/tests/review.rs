@@ -162,6 +162,7 @@ fn profile(instructions: Vec<PathBuf>) -> AgentProfile {
         reach: Reach::default(),
         private_reach_from_public: false,
         withheld: vec![],
+        gone: vec![],
         agent_github: true,
     }
 }

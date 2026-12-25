@@ -21,6 +21,9 @@ use sanic_core::config::Effort;
 use serde_json::Value;
 use tokio::{io::AsyncWriteExt, process::Command};
 
+/// Has Claude Code wait for a slow MCP call, rather than go on without it.
+pub(crate) const NO_BACKGROUND: (&str, &str) = ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0");
+
 /// The environment variables `gh` and GitHub's tooling read a token from,
 /// which a command to paste unsets whether or not they're set here.
 pub const TOKEN_VARS: &[&str] = &[
@@ -164,7 +167,7 @@ impl Claude {
             // would need tools the agent doesn't have.
             cmd.arg("--mcp-config")
                 .arg(config)
-                .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0");
+                .env(NO_BACKGROUND.0, NO_BACKGROUND.1);
         }
         if let Some(model) = inv.model {
             cmd.args(["--model", model]);

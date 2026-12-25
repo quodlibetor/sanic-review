@@ -4,7 +4,7 @@
 //! It keeps the review's limits: `--restricted` and `--strict-mcp-config`,
 //! so the PR's own `.claude/settings.json` and `.mcp.json` don't load, the
 //! profile's tools, or a fixed set when edits are allowed, and no GitHub
-//! token.
+//! token. It can ask `serve` for repositories as the review could.
 
 use std::{
     path::{Path, PathBuf},
@@ -12,8 +12,9 @@ use std::{
 };
 
 use crate::{
-    claude::{OWN_SYSTEM_PROMPT, TOKEN_VARS, token_vars},
-    prompt::CHAT_ENVIRONMENT,
+    claude::{NO_BACKGROUND, OWN_SYSTEM_PROMPT, TOKEN_VARS, token_vars},
+    extra::{Extras, Owner},
+    prompt::{self, ChatAsks},
 };
 
 /// The tools a chat with `--allow-edits` gets, whatever the profile's are:
@@ -40,6 +41,42 @@ pub struct ChatCommand {
     /// [`EDIT_TOOLS`] in place of `tools`. Only the worktree is given
     /// then, so nothing outside it can be edited.
     pub allow_edits: bool,
+    /// How it asks `serve` for more, if it can.
+    pub asks: Option<ChatTools>,
+}
+
+/// What a chat needs to ask `serve` for more. They're named before they're
+/// there, so that the dashboard can show the command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatTools {
+    /// Its `--mcp-config`.
+    pub config: PathBuf,
+    /// Where what it asks for lands, in its run's directory.
+    pub dir: PathBuf,
+    /// Where what runs ask for lands, until they end.
+    pub runs_had: PathBuf,
+}
+
+impl ChatTools {
+    /// Those of a chat with run `run`.
+    #[must_use]
+    pub fn of(data_dir: &Path, run: i64) -> Self {
+        let extras = Extras::in_data_dir(data_dir);
+        Self {
+            config: data_dir
+                .join("runs")
+                .join(run.to_string())
+                .join("chat.json"),
+            dir: extras.dir(Owner::Chat(run)),
+            runs_had: extras.root().to_owned(),
+        }
+    }
+
+    /// The file that says where what its session had checked out is now.
+    #[must_use]
+    pub fn given_back(&self) -> PathBuf {
+        self.dir.join("given-back.md")
+    }
 }
 
 impl ChatCommand {
@@ -49,6 +86,16 @@ impl ChatCommand {
         } else {
             self.tools.join(",")
         };
+        let asks = match &self.asks {
+            None => ChatAsks::Nothing,
+            Some(_) if self.allow_edits => ChatAsks::Searches,
+            Some(tools) => ChatAsks::Everything {
+                given_back: tools.given_back(),
+                gone: tools.runs_had.clone(),
+            },
+        };
+        let mut allowed = vec![&*tools];
+        allowed.extend(asks.tools());
         let mut args: Vec<String> = [
             "--resume",
             &self.session_id,
@@ -59,13 +106,17 @@ impl ChatCommand {
             "--tools",
             &tools,
             "--allowedTools",
-            &tools,
+            &allowed.join(","),
             // The review's system prompt isn't kept with its session.
             "--append-system-prompt",
-            CHAT_ENVIRONMENT,
+            &prompt::chat_environment(&asks),
         ]
         .map(String::from)
         .into();
+        if let Some(tools) = &self.asks {
+            args.push("--mcp-config".into());
+            args.push(tools.config.display().to_string());
+        }
         if !self.allow_edits {
             for dir in &self.add_dirs {
                 args.push("--add-dir".into());
@@ -87,6 +138,9 @@ impl ChatCommand {
         for var in token_vars() {
             cmd.env_remove(var);
         }
+        if self.asks.is_some() {
+            cmd.env(NO_BACKGROUND.0, NO_BACKGROUND.1);
+        }
         cmd
     }
 
@@ -102,6 +156,9 @@ impl ChatCommand {
         for var in vars {
             words.push("-u".into());
             words.push(quote(var));
+        }
+        if self.asks.is_some() {
+            words.push(format!("{}={}", NO_BACKGROUND.0, NO_BACKGROUND.1));
         }
         words.push(quote(&self.program.display().to_string()));
         words.extend(self.args().iter().map(|a| quote(a)));
@@ -164,6 +221,77 @@ mod tests {
                 .map(String::from)
                 .into(),
             allow_edits,
+            asks: None,
+        }
+    }
+
+    fn asking(allow_edits: bool) -> ChatCommand {
+        ChatCommand {
+            asks: Some(ChatTools::of(Path::new("/data"), 3)),
+            ..chat(allow_edits)
+        }
+    }
+
+    fn args(chat: &ChatCommand) -> Vec<String> {
+        let command = chat.command();
+        let args = command.get_args();
+        args.map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    /// A tool that isn't in `--allowedTools` would have you asked about every
+    /// call.
+    #[test]
+    fn a_chat_that_can_ask_names_the_tools_it_has() {
+        let has = |args: &[String], pair: [&str; 2]| args.windows(2).any(|a| a == pair);
+        let asks = args(&asking(false));
+        let tools = "Read,Grep,Glob,Agent,Skill,mcp__sanic__search_code,mcp__sanic__checkout_repo";
+        for pair in [
+            ["--allowedTools", tools],
+            ["--tools", "Read,Grep,Glob,Agent,Skill"],
+            ["--mcp-config", "/data/runs/3/chat.json"],
+            ["--add-dir", "/data/runs/3"],
+        ] {
+            assert!(has(&asks, pair), "{pair:?}: {asks:?}");
+        }
+        // Each directory more is one more that Claude Code asks you to trust.
+        let dirs = |args: &[String]| args.iter().filter(|arg| *arg == "--add-dir").count();
+        assert_eq!(dirs(&asks), dirs(&args(&chat(false))));
+        assert!(asking(false).asks.unwrap().dir.starts_with("/data/runs/3"));
+        let edits = args(&asking(true));
+        let tools = "Read,Grep,Glob,Edit,Write,mcp__sanic__search_code";
+        assert!(has(&edits, ["--allowedTools", tools]), "{edits:?}");
+        assert!(!edits.contains(&"--add-dir".to_owned()), "{edits:?}");
+        for (command, waits) in [
+            (asking(false), true),
+            (asking(true), true),
+            (chat(false), false),
+        ] {
+            let (name, value) = NO_BACKGROUND;
+            let set = command
+                .command()
+                .get_envs()
+                .any(|(n, v)| n == name && v.is_some());
+            let pasted = command
+                .shell_line()
+                .contains(&format!(" {name}={value} '/opt/my claude'"));
+            assert_eq!((set, pasted), (waits, waits));
+        }
+    }
+
+    #[test]
+    fn what_a_chat_is_told_fits_on_a_line_and_matches_its_tools() {
+        let everything = ChatAsks::Everything {
+            given_back: "/data/runs/3/chat/given-back.md".into(),
+            gone: "/data/extra".into(),
+        };
+        for asks in [ChatAsks::Nothing, ChatAsks::Searches, everything] {
+            let told = prompt::chat_environment(&asks);
+            assert!(!told.contains(['\n', '\'']), "{told}");
+            let whole = matches!(asks, ChatAsks::Everything { .. });
+            assert_eq!(told.contains("given-back.md"), whole);
+            // A regeneration in its session said where things were then.
+            assert_eq!(told.contains("Everything under `/data/extra`"), whole);
+            assert_eq!(told.contains("serve_unavailable"), !asks.tools().is_empty());
         }
     }
 
@@ -188,7 +316,7 @@ mod tests {
                 "--allowedTools",
                 "Read,Grep,Glob,Agent,Skill",
                 "--append-system-prompt",
-                CHAT_ENVIRONMENT,
+                &*prompt::chat_environment(&ChatAsks::Nothing),
                 "--add-dir",
                 "/data/runs/3",
                 "--add-dir",
@@ -244,9 +372,8 @@ mod tests {
                  --append-system-prompt {} \
                  --add-dir /data/runs/3 --add-dir '/src/lib'\\''s' \
                  --plugin-dir /data/runs/3/plugin",
-                quote(CHAT_ENVIRONMENT)
+                quote(&prompt::chat_environment(&ChatAsks::Nothing))
             )
         );
-        assert!(!CHAT_ENVIRONMENT.contains(['\n', '\'']));
     }
 }

@@ -179,6 +179,7 @@ impl Access {
         let asked_at = rfc3339(self.clock.now());
         let url = grant.terms.key.url();
         let mut record = SearchAsked {
+            chat: grant.by.chat,
             asked_at,
             query: asked.query.clone(),
             repo: asked.repo.clone(),
@@ -198,7 +199,7 @@ impl Access {
             )
         };
         // Before any of its text leaves for GitHub.
-        let row = lock(&self.store).record_search(grant.run, &record);
+        let row = lock(&self.store).record_search(grant.by.run, &record);
         let row = row.map_err(|err| unrecorded(&err))?;
         let searched = self.searched(grant, &asked, page).await;
         record.error = None;
@@ -230,6 +231,8 @@ impl Access {
     #[cfg(test)]
     pub(in crate::mcp) fn used_up_searches(&self, run: i64) {
         lock(&self.runs)[&run]
+            .grant
+            .kept
             .searches
             .store(MAX_SEARCHES, Ordering::SeqCst);
     }
@@ -299,14 +302,14 @@ impl Access {
         counted: &mut bool,
     ) -> Result<Option<Found>, Refusal> {
         let limited = |retry_after| unanswered(grant, Some(ApiError::RateLimited { retry_after }));
-        if !*counted && grant.searches.load(Ordering::SeqCst) >= MAX_SEARCHES {
+        if !*counted && grant.kept.searches.load(Ordering::SeqCst) >= MAX_SEARCHES {
             return Err(limit_reached());
         }
-        let turn = self.searches.turns.take(grant.run, by, || self.spent());
+        let turn = self.searches.turns.take(grant.by, by, || self.spent());
         let sent = turn.await.map_err(limited)?;
         if !*counted {
             // Others of its searches may have gone while this waited.
-            if grant.searches.fetch_add(1, Ordering::SeqCst) >= MAX_SEARCHES {
+            if grant.kept.searches.fetch_add(1, Ordering::SeqCst) >= MAX_SEARCHES {
                 return Err(limit_reached());
             }
             *counted = true;

@@ -2,14 +2,15 @@
 //!
 //! Claude Code starts `sanic-review mcp-bridge` ([`bridge`]), which speaks MCP
 //! with it and passes each call to `serve` over a Unix socket only you can
-//! open ([`endpoint`]). `serve` decides what a call may have by the run's own
-//! record ([`access`]): the bridge says only which run it's for. See "The
+//! open ([`endpoint`]). `serve` decides what a call may have by its own record
+//! ([`access`]): the bridge says only which run or chat it's for ([`chats`]). See "The
 //! agent's own tools" in `docs/DESIGN.md`.
 
 pub mod access;
 pub mod bridge;
 #[cfg(test)]
 pub(crate) mod calls;
+pub mod chats;
 pub mod endpoint;
 mod fetches;
 mod turns;
@@ -26,7 +27,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 
 /// Raised when what the two sides say changes: the binary can be replaced
 /// while `serve` runs, so a bridge may be another version than it.
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 
 /// The most one request to `serve` may take.
 const MAX_LINE: usize = 16 * 1024;
@@ -36,11 +37,20 @@ const MAX_ANSWER: usize = 64 * 1024;
 
 const SOCKET: &str = "serve.sock";
 
+/// Whose agent a call is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Caller {
+    Run(i64),
+    /// The chat with this id, which isn't its run's.
+    Chat(i64),
+}
+
 /// One tool call, a line of JSON.
 #[derive(Debug, Serialize, Deserialize)]
 struct Request {
     protocol: u32,
-    run: i64,
+    caller: Caller,
     tool: String,
     arguments: Value,
 }

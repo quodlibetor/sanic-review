@@ -42,7 +42,7 @@ use tokio::{
 };
 
 use super::{
-    Answer, MAX_LINE, Refusal, SOCKET, SocketPath,
+    Answer, Caller, MAX_LINE, Refusal, SOCKET, SocketPath,
     access::{Access, Terms},
     bridge::ask,
     endpoint::Endpoint,
@@ -54,6 +54,7 @@ use crate::{
 };
 
 mod back;
+mod chats;
 mod pulls;
 mod searches;
 
@@ -222,6 +223,8 @@ struct World {
     access: Arc<Access>,
     serving: tokio::task::JoinHandle<()>,
     run: i64,
+    /// The chat that asks, rather than the run.
+    chat: Option<i64>,
 }
 
 impl Drop for World {
@@ -245,9 +248,23 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+fn access(data: &Path, store: &Arc<Mutex<Store>>, github: &Arc<GitHub>) -> Arc<Access> {
+    let held_back = Arc::clone(github);
+    Arc::new(Access::new(
+        data,
+        "sanic-review".into(),
+        Arc::clone(store),
+        Arc::new(SystemClock),
+        Arc::clone(github) as Arc<dyn Lookups>,
+        Box::new(move || *held_back.held_back.lock().unwrap()),
+    ))
+}
+
+const PROFILE: &str =
+    "[profile.p]\nreach = [\"quodlibetor/tornado\"]\nrepos = [{ github = \"org\" }]\n";
+
 fn reach() -> Reach {
-    let text = "[profile.p]\nreach = [\"quodlibetor/tornado\"]\nrepos = [{ github = \"org\" }]\n";
-    let config = Config::parse(text, Path::new("/"), &VcsResolver).unwrap();
+    let config = Config::parse(PROFILE, Path::new("/"), &VcsResolver).unwrap();
     config.profiles[0].whole_reach()
 }
 
@@ -269,17 +286,7 @@ impl World {
         let store = Arc::new(Mutex::new(store));
         let github = Arc::new(GitHub::default());
         github.is("org/repo", "org/repo", own);
-        let access = Arc::new(Access::new(
-            &data,
-            "sanic-review".into(),
-            Arc::clone(&store),
-            Arc::new(SystemClock),
-            Arc::clone(&github) as Arc<dyn Lookups>,
-            {
-                let github = Arc::clone(&github);
-                Box::new(move || *github.held_back.lock().unwrap())
-            },
-        ));
+        let access = access(&data, &store, &github);
         let endpoint = Endpoint::open(&data).unwrap().unwrap();
         let serving = tokio::spawn(endpoint.serve(Arc::clone(&access)));
         let world = Self {
@@ -290,6 +297,7 @@ impl World {
             access,
             serving,
             run,
+            chat: None,
         };
         world.grant(false, &[]).await;
         world
@@ -360,7 +368,7 @@ impl World {
     }
 
     async fn ask(&self, tool: &str, arguments: Value) -> Result<Value, Refusal> {
-        match ask(&self.data, self.run, tool.into(), arguments).await {
+        match ask(&self.data, self.caller(), tool.into(), arguments).await {
             Answer::Given(given) => Ok(given),
             Answer::Refused(refusal) => Err(refusal),
         }
@@ -377,6 +385,10 @@ impl World {
     async fn connect(&self) -> UnixStream {
         let path = socket_dir(&self.data).join(SOCKET);
         UnixStream::connect(path).await.unwrap()
+    }
+
+    fn caller(&self) -> Caller {
+        self.chat.map_or(Caller::Run(self.run), Caller::Chat)
     }
 
     fn extra(&self) -> PathBuf {
@@ -805,7 +817,7 @@ async fn what_isnt_a_request_is_refused_and_the_next_one_answered() {
         let answer: Value = serde_json::from_slice(&answer.unwrap().unwrap()).unwrap();
         answer["refused"]["code"].clone()
     };
-    for line in ["{", "[]", "7", "{\"protocol\":1}", "\u{0}"] {
+    for line in ["{", "[]", "7", "{\"protocol\":2}", "\u{0}"] {
         let answer = send(format!("{line}\n").into_bytes()).await;
         let expected = if line.contains("protocol") {
             "invalid_request"
@@ -829,9 +841,15 @@ async fn what_isnt_a_request_is_refused_and_the_next_one_answered() {
         let answer = read_line(&mut BufReader::new(stream), MAX_LINE).await;
         assert!(!matches!(answer, Ok(Some(_))), "{answer:?}");
     }
-    let tool = ask(&w.data, w.run, "rm".into(), json!({})).await;
+    let tool = ask(&w.data, w.caller(), "rm".into(), json!({})).await;
     assert!(matches!(tool, Answer::Refused(refusal) if refusal.code == "invalid_request"));
-    let run = ask(&w.data, w.run + 1, CHECKOUT_REPO.into(), json!({})).await;
+    let run = ask(
+        &w.data,
+        Caller::Run(w.run + 1),
+        CHECKOUT_REPO.into(),
+        json!({}),
+    )
+    .await;
     assert!(matches!(run, Answer::Refused(refusal) if refusal.code == "run_over"));
     assert_eq!(w.code("elsewhere/x").await, "not_in_reach");
 }

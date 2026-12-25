@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use sanic_store::Asker;
 use tokio::{sync::Notify, time::Instant};
 
 /// How long GitHub counts a search for.
@@ -16,7 +17,7 @@ const WINDOW: Duration = Duration::from_mins(1);
 /// don't reach it as evenly as they leave.
 const MOST: usize = 9;
 
-/// How many of those one run may have, so there are some for the next.
+/// How many of those one run or chat may have, so there are some for the next.
 const MOST_OF_A_RUN: usize = 6;
 
 /// The longest a limit that GitHub keeps answering with holds searches back.
@@ -31,8 +32,8 @@ pub struct Turns {
 
 #[derive(Default)]
 struct State {
-    /// When each search of the last window went, and for which run.
-    sent: VecDeque<(Instant, i64)>,
+    /// When each search of the last window went, and for whom.
+    sent: VecDeque<(Instant, Asker)>,
     waiting: Vec<Waiter>,
     tickets: u64,
     /// Until when GitHub's own limit holds all of them back.
@@ -44,7 +45,7 @@ struct State {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Waiter {
     ticket: u64,
-    run: i64,
+    by: Asker,
 }
 
 /// Gives up a waiter's place however its wait ends.
@@ -58,15 +59,15 @@ impl Drop for Place<'_> {
 }
 
 impl State {
-    /// When `run` may search next, as far as the limits go.
-    fn free(&self, run: i64, now: Instant) -> Instant {
+    /// When `asker` may search next, as far as the limits go.
+    fn free(&self, asker: Asker, now: Instant) -> Instant {
         // When the last `most` of those are down to one fewer.
         let room = |sent: Vec<Instant>, most: usize| {
             let oldest = sent.len().checked_sub(most)?;
             Some(sent[oldest] + WINDOW)
         };
         let all = self.sent.iter().map(|(at, _)| *at).collect();
-        let own = self.sent.iter().filter(|(_, by)| *by == run);
+        let own = self.sent.iter().filter(|(_, by)| *by == asker);
         [
             self.paused,
             room(all, MOST),
@@ -77,13 +78,14 @@ impl State {
         .fold(now, Instant::max)
     }
 
-    /// Which waiter goes next of those that could now: one whose run has gone
-    /// least lately, then the one that has waited longest.
+    /// Which waiter goes next of those that could now: a chat's, since you're
+    /// there, then one whose run or chat has gone least lately, then the one
+    /// that has waited longest.
     fn next(&self, now: Instant) -> Option<Waiter> {
-        let could = |waiter: &&Waiter| self.free(waiter.run, now) <= now;
+        let could = |waiter: &&Waiter| self.free(waiter.by, now) <= now;
         let order = |waiter: &&Waiter| {
-            let last = self.sent.iter().rposition(|(_, run)| *run == waiter.run);
-            (last, waiter.ticket)
+            let last = self.sent.iter().rposition(|(_, by)| *by == waiter.by);
+            (waiter.by.chat.is_none(), last, waiter.ticket)
         };
         self.waiting.iter().filter(could).min_by_key(order).copied()
     }
@@ -94,7 +96,7 @@ impl Turns {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for `run`'s turn to search, until `by` at most, and takes it.
+    /// Waits for `asker`'s turn to search, until `by` at most, and takes it.
     /// `spent` says how long GitHub's limit is used up for, if it is. Gives
     /// when it was taken, for [`Turns::limited`] and [`Turns::answered`].
     ///
@@ -103,15 +105,16 @@ impl Turns {
     /// How long until it may be worth asking again, if there's none by then.
     pub async fn take(
         &self,
-        run: i64,
+        asker: impl Into<Asker>,
         by: Instant,
         spent: impl Fn() -> Option<Duration>,
     ) -> Result<Instant, Duration> {
+        let asker = asker.into();
         let place = {
             let mut state = self.state();
             state.tickets += 1;
             let ticket = state.tickets;
-            let waiter = Waiter { ticket, run };
+            let waiter = Waiter { ticket, by: asker };
             state.waiting.push(waiter);
             Place(self, waiter)
         };
@@ -131,14 +134,14 @@ impl Turns {
                     state.sent.pop_front();
                 }
                 let spent = spent().map_or(now, |left| now + left.min(WINDOW));
-                let free = state.free(run, now).max(spent);
+                let free = state.free(asker, now).max(spent);
                 if free <= now && state.next(now) == Some(place.1) {
-                    state.sent.push_back((now, run));
+                    state.sent.push_back((now, asker));
                     return Ok(now);
                 }
                 free
             };
-            // One another run goes before is told when that has gone.
+            // One another goes before is told when that has gone.
             let until = if free > now { free } else { by };
             if free > by || now >= by {
                 return Err((free - now).max(Duration::from_secs(1)));
@@ -194,7 +197,11 @@ mod tests {
 
     const SOON: Duration = Duration::from_secs(5);
 
-    async fn take(turns: &Turns, run: i64, wait: Duration) -> Result<Instant, Duration> {
+    async fn take(
+        turns: &Turns,
+        run: impl Into<Asker>,
+        wait: Duration,
+    ) -> Result<Instant, Duration> {
         turns.take(run, Instant::now() + wait, || None).await
     }
 
@@ -238,11 +245,39 @@ mod tests {
         assert_eq!(*order.lock().unwrap(), [3, 1, 2, 2]);
     }
 
+    /// Its run's own searches don't count as its, and it waits for no run.
+    #[tokio::test(start_paused = true)]
+    async fn a_chat_goes_ahead_of_runs() {
+        let turns = Arc::new(Turns::default());
+        let chat = Asker {
+            run: 1,
+            chat: Some(1),
+        };
+        for run in [1, 1, 1, 1, 1, 1, 2, 2] {
+            take(&turns, run, SOON).await.unwrap();
+        }
+        take(&turns, chat, SOON).await.unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut waiting = Vec::new();
+        for asker in [3.into(), chat] {
+            let (turns, order) = (Arc::clone(&turns), Arc::clone(&order));
+            waiting.push(tokio::spawn(async move {
+                take(&turns, asker, WINDOW * 2).await.unwrap();
+                order.lock().unwrap().push(asker);
+            }));
+            tokio::task::yield_now().await;
+        }
+        for waited in waiting {
+            waited.await.unwrap();
+        }
+        assert_eq!(*order.lock().unwrap(), [chat, 3.into()]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_wait_thats_given_up_leaves_its_place() {
         let turns = Turns::default();
         for _ in 0..MOST {
-            turns.state().sent.push_back((Instant::now(), 9));
+            turns.state().sent.push_back((Instant::now(), 9.into()));
         }
         let gone = tokio::time::timeout(SOON, take(&turns, 1, WINDOW * 2)).await;
         assert!(gone.is_err());

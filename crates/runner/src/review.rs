@@ -27,7 +27,8 @@ use sanic_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    chat, check,
+    chat::{self, ChatTools},
+    check,
     claude::{Claude, Ended, Invocation, Outcome, mcp_failure},
     diff::{DiffIndex, LineMap},
     extra::Extras,
@@ -58,6 +59,8 @@ pub struct AgentProfile {
     pub private_reach_from_public: bool,
     /// The `reference_repos` [`AgentProfile::narrow`] left out.
     pub withheld: Vec<RepoName>,
+    /// Those only its session has read that go by a name out of reach now.
+    pub gone: Vec<RepoName>,
     /// See [`Profile::agent_github`].
     pub agent_github: bool,
 }
@@ -73,17 +76,34 @@ pub struct AgentTools {
 }
 
 impl AgentTools {
-    /// Writes run `run`'s `--mcp-config` in `run_dir`. The agent can read it:
-    /// it holds no secret.
+    /// Writes run `run`'s `--mcp-config` in `run_dir`.
     async fn write_config(&self, run: i64, run_dir: &Path) -> Result<PathBuf> {
+        let path = run_dir.join("mcp.json");
+        self.write_bridge(&["--run", &run.to_string()], &path)
+            .await?;
+        Ok(path)
+    }
+
+    /// Writes the `--mcp-config` of chat `chat` at `path`, for one that may
+    /// only search if it may edit files. `serve` holds it to that itself.
+    pub async fn write_chat_config(&self, chat: i64, allow_edits: bool, path: &Path) -> Result<()> {
+        let chat = chat.to_string();
+        let args = ["--chat", &chat, "--search-only"];
+        self.write_bridge(&args[..if allow_edits { 3 } else { 2 }], path)
+            .await
+    }
+
+    /// The agent can read what this writes: it holds no secret.
+    async fn write_bridge(&self, whose: &[&str], path: &Path) -> Result<()> {
+        let mut args = vec![json!("mcp-bridge")];
+        args.extend(whose.iter().map(|arg| json!(arg)));
+        args.extend([json!("--data-dir"), json!(self.data_dir)]);
         let config = json!({ "mcpServers": { MCP_SERVER: {
             "type": "stdio",
             "command": self.program,
-            "args": ["mcp-bridge", "--run", run.to_string(), "--data-dir", self.data_dir],
+            "args": args,
         }}});
-        let path = run_dir.join("mcp.json");
-        write(&path, &config.to_string()).await?;
-        Ok(path)
+        write(path, &config.to_string()).await
     }
 }
 
@@ -98,7 +118,8 @@ impl AgentProfile {
         let Some(given) = given else {
             return Some(Lost::Unrecorded);
         };
-        let repos = given.repos.iter().filter(|repo| !self.reach.covers(repo));
+        let out = |repo: &&RepoName| !self.reach.covers(repo) || self.gone.contains(repo);
+        let repos = given.repos.iter().filter(out);
         let dirs: Vec<PathBuf> = resolved(&self.read_paths).collect();
         let paths = given
             .read_paths
@@ -153,6 +174,7 @@ impl From<&Profile> for AgentProfile {
             reach: profile.whole_reach(),
             private_reach_from_public: profile.private_reach_from_public,
             withheld: Vec::new(),
+            gone: Vec::new(),
             agent_github: profile.agent_github,
         }
     }
@@ -457,6 +479,10 @@ impl ReviewRunner {
             .filter(|dir| dir.is_dir()),
             tools: settings.profile.tools.clone(),
             allow_edits,
+            asks: settings
+                .profile
+                .agent_github
+                .then(|| ChatTools::of(&self.data_dir, run.id)),
         }
     }
 

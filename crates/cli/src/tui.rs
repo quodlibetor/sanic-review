@@ -210,7 +210,12 @@ fn chat(terminal: &mut DefaultTerminal, shared: &Shared, key: &PrKey) -> Result<
     shared.syncs.tui_gone();
     restore();
     let outcome = shared.runtime.block_on(async {
-        let chat = chat::Chat::prepare(&paths, &chat::Target::Pr(key.clone()), false).await?;
+        let chat = chat::Chat::prepare(
+            &paths,
+            &chat::Target::Pr(key.clone()),
+            chat::Kind::default(),
+        )
+        .await?;
         chat.run().await
     });
     shared.chatting.store(false, Ordering::SeqCst);

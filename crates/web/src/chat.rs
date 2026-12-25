@@ -18,7 +18,7 @@ use crate::{App, hold};
 /// `sanic-review chat <args>` against `serve`'s own config and data, run
 /// by the binary `serve` is, so the pasted command agrees with it.
 fn cli(app: &App, args: &str) -> String {
-    let program = std::env::current_exe().map_or_else(
+    let program = sanic_runner::program::own().map_or_else(
         |_| "sanic-review".to_owned(),
         |exe| quote(&exe.display().to_string()),
     );

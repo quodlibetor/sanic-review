@@ -38,7 +38,7 @@ use sanic_core::{
     trigger::Trigger,
 };
 use sanic_github::{ApiError, Client, MAX_SUMMARIES, Token};
-use sanic_runner::{mirror::Mirrors, review::RunSettings, vcs::VcsResolver};
+use sanic_runner::{mirror::Mirrors, place::Place, review::RunSettings, vcs::VcsResolver};
 use sanic_store::{
     Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, Store,
 };
@@ -375,13 +375,13 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 /// `None` if this can't, or if another `serve` on the data dir does: reviews
 /// go on without it.
 async fn open_to_agents(
-    worker: &Worker,
+    worker: &Arc<Worker>,
     data_dir: &Path,
     store: &Arc<Mutex<Store>>,
     github: &Client,
     syncs: &Syncs,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    let program = std::env::current_exe().wrap_err("finding sanic-review's own path");
+    let program = sanic_runner::program::own();
     let opened = program.and_then(|program| Ok((program, Endpoint::open(data_dir)?)));
     let (program, endpoint) = match opened {
         Ok((program, Some(endpoint))) => (program, endpoint),
@@ -410,8 +410,21 @@ async fn open_to_agents(
         },
     ));
     access.sweep().await;
+    access.sweep_chats().await;
+    {
+        // The worker holds `access`, so not the other way around too.
+        let worker = Arc::downgrade(worker);
+        access.let_chats_ask(Box::new(move |profile| {
+            let worker = worker
+                .upgrade()
+                .ok_or_else(|| eyre!("`serve` is stopping"))?;
+            worker.run_settings(profile)
+        }));
+    }
     worker.set_access(Arc::clone(&access));
-    Some(tokio::spawn(endpoint.serve(access)))
+    Some(tokio::spawn(async move {
+        tokio::join!(endpoint.serve(Arc::clone(&access)), access.tend_chats());
+    }))
 }
 
 /// Binds the dashboard on `port`, then has `opener`, if any, open it
@@ -1060,7 +1073,11 @@ fn regenerate(
     (source, draft): (i64, Option<i64>),
     instruction: &str,
 ) -> Result<Result<i64, Refusal>> {
-    let in_use = |review| sanic_runner::chat::worktree_path(data_dir, review).exists();
+    // Someone who has the path may not have put anything there yet.
+    let in_use = |review| {
+        sanic_runner::chat::worktree_path(data_dir, review).exists()
+            || !matches!(Place::take(data_dir, review), Ok(Some(_)))
+    };
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
     let queued = match draft {
         Some(draft) => store.queue_draft_regeneration(source, draft, instruction, in_use)?,

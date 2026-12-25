@@ -79,8 +79,10 @@ As implemented, not as hoped:
   searching and fetching, and checks each request and result; the agent never
   gets the token. So put
   repositories in one profile only if whoever reads a review of one may read
-  the others. `agent_github = false` turns the tools off for a profile. A
-  skill's shell commands could use them as any running review.
+  the others. A `sanic-review chat` has the tools too while `serve` runs, but
+  with `--allow-edits` it can only search. `agent_github = false` turns the
+  tools off for a profile. A skill's shell commands could use them as any
+  running review or open chat.
 - **Reviews of public PRs don't get your private repositories.** When the
   PR's repository is public, its agent is given, and can ask for, only the
   profile's public ones, unless the profile sets

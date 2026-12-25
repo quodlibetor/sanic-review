@@ -9,7 +9,10 @@ use std::path::Path;
 
 use common::{commit, git};
 use sanic_core::repo::RepoName;
-use sanic_runner::{extra::Extras, snapshot::Snapshots};
+use sanic_runner::{
+    extra::{Extras, Owner},
+    snapshot::Snapshots,
+};
 use tempfile::TempDir;
 
 /// `quodlibetor/tornado` under `dir`, with one commit; its git URL's base and
@@ -34,11 +37,11 @@ async fn a_runs_checkouts_are_its_own_and_go_together() {
     let repo = RepoName::new("quodlibetor", "tornado");
     let data = dir.path().join("data");
     let extras = Extras::in_data_dir(&data);
-    assert!(extras.prepare(1).await.unwrap().is_dir());
+    assert!(extras.prepare(Owner::Run(1)).await.unwrap().is_dir());
     extras.fetch(&url, &repo, &sha).await.unwrap();
-    for run in [1, 2] {
-        let path = extras.check_out(run, &repo, &sha).await.unwrap();
-        assert_eq!(path, extras.path(run, &repo, &sha));
+    for owner in [Owner::Run(1), Owner::Chat(1)] {
+        let path = extras.check_out(owner, &repo, &sha).await.unwrap();
+        assert_eq!(path, extras.path(owner, &repo, &sha));
         assert_eq!(
             std::fs::read_to_string(path.join("lib.rs")).unwrap(),
             "one\n"
@@ -47,21 +50,21 @@ async fn a_runs_checkouts_are_its_own_and_go_together() {
     // Neither a link nor the shared snapshot, which it can coexist with.
     let snapshots = Snapshots::in_data_dir(&data);
     let shared = snapshots.get(&url, &repo, &sha).await.unwrap();
-    assert!(!extras.path(1, &repo, &sha).is_symlink());
+    assert!(!extras.path(Owner::Run(1), &repo, &sha).is_symlink());
 
     // What a checkout that was killed left goes too, its entry included.
-    std::fs::remove_file(extras.path(1, &repo, &sha).join(".git")).unwrap();
-    extras.remove(1).await;
-    assert_eq!(extras.runs(), [2]);
+    std::fs::remove_file(extras.path(Owner::Run(1), &repo, &sha).join(".git")).unwrap();
+    extras.remove(Owner::Run(1)).await;
+    assert_eq!(extras.owners(), [Owner::Chat(1)]);
     assert!(shared.path().join("lib.rs").is_file());
     let mirror = data.join("mirrors/quodlibetor/tornado.git");
     let entries = git(&mirror, &["worktree", "list"]);
     assert!(!entries.contains("extra/1/"), "{entries}");
-    assert!(entries.contains("extra/2/"), "{entries}");
+    assert!(entries.contains("runs/1/chat/"), "{entries}");
 
     assert!(
         extras
-            .prepare(2)
+            .prepare(Owner::Chat(1))
             .await
             .unwrap()
             .read_dir()
@@ -69,8 +72,8 @@ async fn a_runs_checkouts_are_its_own_and_go_together() {
             .next()
             .is_none()
     );
-    extras.check_out(2, &repo, &sha).await.unwrap();
-    extras.remove(7).await;
+    extras.check_out(Owner::Chat(1), &repo, &sha).await.unwrap();
+    extras.remove(Owner::Run(7)).await;
 }
 
 /// Another checkout that's killed after this one's fetch leaves an entry that
@@ -94,7 +97,7 @@ async fn an_entry_left_since_the_fetch_doesnt_fail_the_checkout() {
     ] {
         std::fs::write(entry.join(file), text).unwrap();
     }
-    extras.check_out(1, &repo, &sha).await.unwrap();
+    extras.check_out(Owner::Run(1), &repo, &sha).await.unwrap();
     assert!(!entry.exists());
 }
 
@@ -105,10 +108,15 @@ async fn only_a_plain_name_and_a_full_commit_are_checked_out() {
     let extras = Extras::in_data_dir(&dir.path().join("data"));
     let up = RepoName::new("..", "tornado");
     assert!(extras.fetch(&url, &up, &sha).await.is_err());
-    assert!(extras.check_out(1, &up, &sha).await.is_err());
+    assert!(extras.check_out(Owner::Run(1), &up, &sha).await.is_err());
     let repo = RepoName::new("quodlibetor", "tornado");
     for commit in ["HEAD", "--upload-pack=x", &sha[..8]] {
         assert!(extras.fetch(&url, &repo, commit).await.is_err());
-        assert!(extras.check_out(1, &repo, commit).await.is_err());
+        assert!(
+            extras
+                .check_out(Owner::Run(1), &repo, commit)
+                .await
+                .is_err()
+        );
     }
 }

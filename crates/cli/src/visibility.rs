@@ -103,8 +103,12 @@ pub struct Narrowed {
 /// Narrows `profile` to what an agent for the PR `key` may be given, if
 /// that's less than its reach: public repositories only, unless the PR's own
 /// is private. `others` are the repositories in play besides that: only they
-/// are looked up. Nothing is with none, unless the agent can ask for more, or
-/// when the profile lifts the rule. Without an answer the PR's counts as public and any other as private.
+/// are looked up. Nothing is with none, unless the agent can ask for more.
+/// Without an answer the PR's counts as public and any other as private.
+///
+/// One of `others` that the profile doesn't name itself, so that only a
+/// session has read, is `gone` if it goes by a name out of reach now. A
+/// profile that lifts the rule looks only those up.
 pub async fn narrow(
     profile: &mut AgentProfile,
     key: &PrKey,
@@ -119,11 +123,22 @@ pub async fn narrow(
             repos.push(repo.clone());
         }
     }
-    let at_stake = repos.len() > 1;
-    if profile.private_reach_from_public {
+    let read_only_before = |repo: &RepoName| repo != own && !profile.reference_repos.contains(repo);
+    let read_before: Vec<_> = repos
+        .iter()
+        .filter(|r| read_only_before(r))
+        .cloned()
+        .collect();
+    let reach = profile.reach.clone();
+    let lifted = profile.private_reach_from_public;
+    if lifted {
         profile.narrow(own, &HashMap::new());
-        return Narrowed::default();
+        if read_before.is_empty() {
+            return Narrowed::default();
+        }
+        repos.clone_from(&read_before);
     }
+    let at_stake = lifted || repos.len() > 1;
     if !(at_stake || profile.agent_github) {
         return Narrowed::default();
     }
@@ -141,8 +156,27 @@ pub async fn narrow(
     let mut found = found.into_iter();
     let looked: Vec<_> = repos
         .into_iter()
-        .map(|repo| (repo, found.next().flatten().map(|seen| seen.visibility)))
+        .map(|repo| (repo, found.next().flatten()))
         .collect();
+    profile.gone = looked
+        .iter()
+        .filter(|(repo, seen)| {
+            let elsewhere = seen.as_ref().is_some_and(|seen| !reach.covers(&seen.repo));
+            read_before.contains(repo) && (elsewhere || failed.is_some())
+        })
+        .map(|(repo, _)| repo.clone())
+        .collect();
+    let looked: Vec<_> = looked
+        .into_iter()
+        .map(|(repo, seen)| (repo, seen.map(|seen| seen.visibility)))
+        .collect();
+    if lifted {
+        return Narrowed {
+            looked,
+            failed,
+            at_stake,
+        };
+    }
     let known: HashMap<_, _> = looked
         .iter()
         .filter_map(|(repo, found)| Some((repo.clone(), (*found)?)))
@@ -310,6 +344,63 @@ pub mod tests {
         assert_eq!(named(lifted, Some(&public)).await, (true, 0));
         let off = "agent_github = false\n";
         assert_eq!(named(off, Some(&private)).await, (false, 0));
+    }
+
+    /// Says that `sanic/read` is `chaos/read` now.
+    struct Transferred;
+
+    impl Visibilities for Transferred {
+        fn look<'a>(&'a self, repos: &'a [RepoName]) -> Looked<'a> {
+            Box::pin(async move {
+                let seen = |asked: &RepoName| {
+                    let moved = *asked == repo("read");
+                    Some(SeenRepo {
+                        repo: if moved {
+                            RepoName::new("chaos", "read")
+                        } else {
+                            asked.clone()
+                        },
+                        visibility: Visibility::Private,
+                    })
+                };
+                Ok(repos.iter().map(seen).collect())
+            })
+        }
+    }
+
+    /// Not all a session read is given back, where it's checked too: what a
+    /// search found isn't, nor anything where agents can't ask.
+    #[tokio::test]
+    async fn what_a_session_read_is_lost_once_its_name_is_out_of_reach() {
+        use sanic_core::run::{Given, Lost};
+
+        let lifted = "private_reach_from_public = true\n";
+        let off = "agent_github = false\n";
+        for rule in ["", lifted, off, &format!("{lifted}{off}")] {
+            let toml = format!(
+                "[profile.p]\nreach = [\"sanic\"]\n{rule}\
+                 repos = [{{ github = \"sanic/own\" }}]\n"
+            );
+            let config = Config::parse(&toml, Path::new("/"), &VcsResolver).unwrap();
+            let key = PrKey {
+                repo: repo("own"),
+                number: 7,
+            };
+            let lost = async |read: &str, github: &dyn Visibilities| {
+                let mut profile = AgentProfile::from(&config.profiles[0]);
+                let given = Given {
+                    repos: vec![repo(read)],
+                    read_paths: vec![],
+                };
+                narrow(&mut profile, &key, &given.repos, Some(github)).await;
+                profile.lost(Some(&given))
+            };
+            let gone = Some(Lost::Dirs(vec!["sanic/read".into()]));
+            assert_eq!(lost("read", &Transferred).await, gone, "{rule}");
+            assert_eq!(lost("kept", &Transferred).await, None, "{rule}");
+            // Not known isn't kept.
+            assert_eq!(lost("read", &Fake(None)).await, gone, "{rule}");
+        }
     }
 
     #[tokio::test]

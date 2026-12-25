@@ -9,7 +9,7 @@ use std::{path::PathBuf, pin::Pin, task::Poll, time::Duration};
 use sanic_core::{repo::RepoName, run::Lost};
 use sanic_github::ApiError;
 use sanic_runner::{
-    extra::Extras,
+    extra::{Extras, Owner},
     review::{BackAt, GivenBack},
 };
 use sanic_store::SessionCheckout;
@@ -54,16 +54,38 @@ impl Access {
         had: &[SessionCheckout],
         latest: bool,
     ) -> Result<Vec<GivenBack>, NotBack> {
-        let Some(grant) = lock(&self.runs).get(&run).cloned() else {
-            return Ok(none_given_back(&self.extras, had));
+        let Some(running) = lock(&self.runs).get(&run).cloned() else {
+            return Ok(none_given_back(&self.extras, had, NO_TOOLS));
         };
-        let grant = &*grant;
+        let back = self.back(&running.grant, had, latest, false).await;
+        match back.map_err(NotBack::Unanswered)? {
+            (given, None) => Ok(given),
+            (_, Some(lost)) => Err(NotBack::Lost(lost)),
+        }
+    }
+
+    /// [`Access::give_back`] for `grant`, with what it may no longer have at
+    /// all. That ends it there and then, unless it's to `go_on` with the rest.
+    pub(super) async fn back(
+        &self,
+        grant: &Grant,
+        had: &[SessionCheckout],
+        latest: bool,
+        go_on: bool,
+    ) -> Result<(Vec<GivenBack>, Option<Lost>), ApiError> {
         // All of them before any is where the agent could read it, those that
         // it won't get back included.
         let repos: Vec<_> = had.iter().map(|had| had.repo.clone()).collect();
-        let allowed = self.allowed_all(grant, &repos).await;
-        let mut allowed = allowed.map_err(NotBack::Unanswered)?;
-        still_allowed(had, allowed.iter().map(|allowed| allowed.as_ref().err()))?;
+        let mut allowed = self.allowed_all(grant, &repos).await?;
+        let mut lost = Vec::new();
+        note_lost(
+            &mut lost,
+            had,
+            allowed.iter().map(|allowed| allowed.as_ref().err()),
+        );
+        if !lost.is_empty() && !go_on {
+            return Ok((Vec::new(), Some(Lost::Dirs(lost))));
+        }
         let had = &had[..had.len().min(MAX_CHECKOUTS)];
         allowed.truncate(had.len());
         let until = Instant::now() + BACK_LIMIT.min(grant.terms.timeout / 2);
@@ -84,14 +106,17 @@ impl Access {
         });
         let given = all(given.collect()).await;
         // One can be renamed or made private meanwhile.
-        still_allowed(had, given.iter().map(|given| given.as_ref().err()))?;
-        let back = had.iter().zip(given);
-        Ok(back
-            .map(|(had, given)| {
-                let now = given.map(|given| at(&had.repo, &given));
-                given_back(&self.extras, had, now.map_err(|refusal| refusal.message))
-            })
-            .collect())
+        note_lost(
+            &mut lost,
+            had,
+            given.iter().map(|given| given.as_ref().err()),
+        );
+        let back = had.iter().zip(given).map(|(had, given)| {
+            let now = given.map(|given| at(&had.repo, &given));
+            given_back(&self.extras, had, now.map_err(|refusal| refusal.message))
+        });
+        let lost = (!lost.is_empty()).then_some(Lost::Dirs(lost));
+        Ok((back.collect(), lost))
     }
 
     async fn one_back(
@@ -133,8 +158,7 @@ impl Access {
         let Some(error) = error else { return };
         let now = rfc3339(self.clock.now());
         let store = lock(&self.store);
-        let recorded =
-            store.record_checkout_error(grant.run, &had.repo, had.pr, &now, &error, true);
+        let recorded = store.record_checkout_error(grant.by, &had.repo, had.pr, &now, &error, true);
         if let Err(err) = recorded {
             warn!(%url, "recording what a session wasn't given back failed: {err:?}");
         }
@@ -150,23 +174,25 @@ pub enum NotBack {
     Unanswered(ApiError),
 }
 
+/// Why a run without the tools isn't given anything back.
+pub const NO_TOOLS: &str = "This run can't get other repositories.";
+
 /// What a session `had`, as much of it as is ever given back, for an agent
-/// that can't be given any.
-pub fn none_given_back(extras: &Extras, had: &[SessionCheckout]) -> Vec<GivenBack> {
-    let why = "This run can't get other repositories.";
+/// that can't be given any, which `why` tells it.
+pub fn none_given_back(extras: &Extras, had: &[SessionCheckout], why: &str) -> Vec<GivenBack> {
     had.iter()
         .take(MAX_CHECKOUTS)
         .map(|had| given_back(extras, had, Err(why.to_owned())))
         .collect()
 }
 
-/// Fails if any of `refused`, one for each of `had`, is for something the
-/// run's profile doesn't reach, or that may be private.
-fn still_allowed<'a>(
+/// Adds to `lost` each of `had` that its refusal, among `refused`, says the
+/// profile doesn't reach, or may be private.
+fn note_lost<'a>(
+    lost: &mut Vec<String>,
     had: &[SessionCheckout],
     refused: impl Iterator<Item = Option<&'a Refusal>>,
-) -> Result<(), NotBack> {
-    let mut lost = Vec::new();
+) {
     for (had, refused) in had.iter().zip(refused) {
         let gone = refused.is_some_and(|r| ["not_in_reach", "not_available"].contains(&&*r.code));
         let repo = had.repo.to_string();
@@ -174,24 +200,22 @@ fn still_allowed<'a>(
             lost.push(repo);
         }
     }
-    if lost.is_empty() {
-        Ok(())
-    } else {
-        Err(NotBack::Lost(Lost::Dirs(lost)))
-    }
 }
 
 fn given_back(extras: &Extras, had: &SessionCheckout, now: Result<BackAt, String>) -> GivenBack {
-    let SessionCheckout {
-        run, repo, pr, at, ..
-    } = had;
+    let SessionCheckout { repo, pr, at, .. } = had;
+    let owner = if had.in_chat {
+        Owner::Chat(had.run)
+    } else {
+        Owner::Run(had.run)
+    };
     let diff = pr.zip(had.base.as_ref());
     GivenBack {
         repo: repo.clone(),
         pr: *pr,
         commit: at.commit.clone(),
-        path: extras.path(*run, repo, &at.commit),
-        diff: diff.map(|(pr, base)| extras.diff_path(*run, repo, pr, &at.commit, base)),
+        path: extras.path(owner, repo, &at.commit),
+        diff: diff.map(|(pr, base)| extras.diff_path(owner, repo, pr, &at.commit, base)),
         now,
     }
 }

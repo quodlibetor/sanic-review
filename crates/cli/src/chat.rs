@@ -5,13 +5,19 @@
 //! again at the path the review used, `<data-dir>/worktrees/<run id>`. It's
 //! removed when the chat ends, however it ends.
 //!
+//! The agent asks `serve` for repositories and code searches as a review's
+//! does. `serve` needn't be running for the chat to start, or to get back what
+//! its session had checked out, which is done here.
+//!
 //! Each step before and after the agent's session says what it's doing on
 //! stderr, since checking out a large repo can take a while; stdout carries
 //! only what `--print-command` and `--cleanup` print.
 
 use std::{
+    fs::File,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use color_eyre::{
@@ -23,18 +29,25 @@ use sanic_core::{
     config::{Config, default_config_path, default_data_dir},
     hold::{CLAUDE_HOLD_WHY, ClaudeHold},
     pr::PrKey,
-    run::QueuedRun,
+    run::{Lost, QueuedRun},
 };
 use sanic_github::{Client, Token};
 use sanic_runner::{
-    chat::ChatCommand,
-    mirror::{Step, Worktree},
-    review::{AgentProfile, ReferenceDir, ReviewRunner, RunSettings},
+    chat::{ChatCommand, ChatTools},
+    extra::{Extras, Owner},
+    mirror::Step,
+    place::Place,
+    program, prompt,
+    review::{AgentProfile, AgentTools, GivenBack, ReferenceDir, ReviewRunner, RunSettings},
     vcs::VcsResolver,
 };
-use sanic_store::{SessionRun, Store};
+use sanic_store::{OpenChat, SessionCheckout, SessionRun, Store};
 
 use crate::{
+    mcp::{
+        access::{Access, Terms, back::none_given_back},
+        chats,
+    },
     references::References,
     visibility::{Visibilities, narrow},
 };
@@ -46,16 +59,18 @@ pub struct ChatArgs {
     target: String,
 
     /// Let the agent edit files (Edit, Write), in the worktree only. The
-    /// worktree, edits included, is thrown away when the chat ends.
+    /// worktree, edits included, is thrown away when the chat ends. It can
+    /// still search code on GitHub, but not check other repositories out.
     #[arg(long)]
     allow_edits: bool,
 
-    /// Print the command to run instead of running it. The worktree stays
-    /// until `sanic-review chat --cleanup <run id>`.
+    /// Print the command to run instead of running it. The worktree, and
+    /// what the agent checks out, stay until `sanic-review chat --cleanup <run id>`.
     #[arg(long, conflicts_with = "cleanup")]
     print_command: bool,
 
-    /// Remove the worktree a `--print-command` chat of this run left.
+    /// Remove what a `--print-command` chat of this run left. Refuses while
+    /// it's open.
     #[arg(long)]
     cleanup: bool,
 
@@ -113,7 +128,11 @@ pub async fn run(args: ChatArgs) -> Result<()> {
         println!("removed {}", removed.display());
         return Ok(());
     }
-    let chat = Chat::prepare(&paths, &target, args.allow_edits).await?;
+    let kind = Kind {
+        allow_edits: args.allow_edits,
+        printed: args.print_command,
+    };
+    let chat = Chat::prepare(&paths, &target, kind).await?;
     if args.print_command {
         println!("{}", chat.command.shell_line());
         eprintln!(
@@ -125,32 +144,75 @@ pub async fn run(args: ChatArgs) -> Result<()> {
     chat.run().await
 }
 
+/// What sort of chat to start.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Kind {
+    pub allow_edits: bool,
+    /// Whether it's only printed, for you to run.
+    pub printed: bool,
+}
+
 /// A chat ready to start: the worktree is checked out.
 pub struct Chat {
     session: SessionRun,
-    worktree: Worktree,
+    /// If its profile lets agents ask for repositories.
+    asking: Option<Asking>,
     /// Held, so they stay while the chat does.
     _references: Vec<ReferenceDir>,
     pub command: ChatCommand,
+    place: Placed,
 }
 
 impl Chat {
     /// Finds `target`'s session and checks its worktree out again. Refuses
-    /// while that worktree exists, since another chat has it, or a run
-    /// that resumed a session there. A run gets its session when it
-    /// finishes, so it's never still running itself.
-    pub async fn prepare(paths: &Paths, target: &Target, allow_edits: bool) -> Result<Self> {
+    /// while someone has that path, or something is there: another chat, or a
+    /// run that resumed a session there. A run gets its session when it
+    /// finishes, so it's never still running itself. Interrupted, it leaves
+    /// nothing behind.
+    pub async fn prepare(paths: &Paths, target: &Target, kind: Kind) -> Result<Self> {
         let config = Config::load(&paths.config, &VcsResolver)?;
         let session = find(paths, target)?;
-        let run = &session.run;
-        if let Some(warning) = claude_warning(paths, &run.request.key)? {
+        if let Some(warning) = claude_warning(paths, &session.run.request.key)? {
             eprintln!("{warning}");
         }
-        let runner = ReviewRunner::new(&paths.data_dir);
-        let dir = runner.worktree_path(run);
-        if dir.exists() {
-            return Err(in_use(&dir, run.id));
+        let place = Placed::take(paths, &session.run).await?;
+        let mut asking = None;
+        let ready = tokio::select! {
+            ready = Self::ready(paths, &config, &session, kind, &mut asking) => ready,
+            interrupted = tokio::signal::ctrl_c() => {
+                Err(interrupted.err().map_or_else(|| eyre!("interrupted"), Report::from))
+            }
+        };
+        match ready {
+            Ok((command, references)) => Ok(Self {
+                session,
+                asking,
+                _references: references,
+                command,
+                place,
+            }),
+            Err(err) => {
+                eprintln!("removing {}", place.path.display());
+                place.clear(asking).await;
+                Err(err)
+            }
         }
+    }
+
+    /// Everything that takes a while: the worktree, the snapshots its review
+    /// had, and in `opened`, as soon as it's on record, what lets its agent
+    /// ask for more. Its caller has the place, and clears that if this fails
+    /// or is dropped.
+    async fn ready(
+        paths: &Paths,
+        config: &Config,
+        session: &SessionRun,
+        kind: Kind,
+        opened: &mut Option<Asking>,
+    ) -> Result<(ChatCommand, Vec<ReferenceDir>)> {
+        let allow_edits = kind.allow_edits;
+        let run = &session.run;
+        let runner = ReviewRunner::new(&paths.data_dir);
         let profile = config
             .profiles
             .iter()
@@ -166,9 +228,14 @@ impl Chat {
             &config.runner,
             &config.github.git_url,
         );
-        narrow_for(paths, run, &config, &mut settings.profile).await?;
-        if let Some(warning) = lost_warning(paths, run.id, &settings.profile)? {
-            eprintln!("{warning}");
+        // `serve` narrows what the chat asks for itself, for each call.
+        let terms = Terms::of(run, settings.profile.reach.clone(), &settings);
+        let github = github(config);
+        narrow_for(paths, run, github.as_ref(), &mut settings.profile).await?;
+        let given = Store::open(&paths.data_dir.join("state.db"))?.session_given(run.id)?;
+        let lost = settings.profile.lost(given.as_ref());
+        if let Some(lost) = &lost {
+            warn_lost(run.id, lost);
         }
         // Edits reach every directory a chat has, so it gets none then.
         if !allow_edits {
@@ -179,8 +246,17 @@ impl Chat {
                 .add_given_read_paths(run.id, &read_paths)?;
             settings.references = references(paths, run.id, &settings).await?;
         }
+        let command = runner.chat_command(run, &session.session_id, &settings, allow_edits);
+        if command.asks.is_some() {
+            // First, so that what's checked out next is cleaned up whatever
+            // becomes of this process.
+            *opened = Some(
+                Asking::open(paths, run, kind).wrap_err("letting the chat ask for repositories")?,
+            );
+        }
         let req = &run.request;
-        let worktree = runner
+        let dir = runner.worktree_path(run);
+        runner
             .chat_worktree(run, &settings.git_url, |step| match step {
                 Step::Waiting => eprintln!(
                     "waiting for the {} mirror, which a review or another chat is checking out from",
@@ -195,15 +271,14 @@ impl Chat {
             })
             .await
             .wrap_err_with(|| format!("checking out run {}'s worktree", run.id))?
-            // Someone else's by now: getting this far can take a while.
             .ok_or_else(|| in_use(&dir, run.id))?;
-        let command = runner.chat_command(run, &session.session_id, &settings, allow_edits);
-        Ok(Self {
-            session,
-            worktree,
-            _references: settings.references,
-            command,
-        })
+        if let (Some(tools), Some(asking)) = (&command.asks, &*opened) {
+            asking
+                .ready(tools, terms, github, lost.as_ref())
+                .await
+                .wrap_err("letting the chat ask for repositories")?;
+        }
+        Ok((command, settings.references))
     }
 
     /// Runs the chat in the foreground, then removes the worktree. Ctrl-C
@@ -221,15 +296,272 @@ impl Chat {
                 .wrap_err_with(|| format!("waiting for `{program}`")),
             Err(err) => Err(err).wrap_err_with(|| format!("starting `{program}`")),
         };
+        eprintln!("removing {}", self.place.path.display());
+        self.place.clear(self.asking).await;
         ignore_interrupts.abort();
-        eprintln!("removing {}", self.worktree.path().display());
-        self.worktree.remove().await;
         let status = status?;
         if !status.success() {
             tracing::debug!(%status, "the chat ended");
         }
         Ok(())
     }
+}
+
+/// A chat's hold on its worktree path, where nothing was when it took it, so
+/// all that's there now is its own.
+struct Placed {
+    runner: ReviewRunner,
+    run: QueuedRun,
+    path: PathBuf,
+    _held: Place,
+}
+
+impl Placed {
+    /// Takes `run`'s worktree path, if it's free.
+    async fn take(paths: &Paths, run: &QueuedRun) -> Result<Self> {
+        let runner = ReviewRunner::new(&paths.data_dir);
+        let path = runner.worktree_path(run);
+        // `serve` has one for a moment as it cleans up after another chat.
+        let held = Place::within(&paths.data_dir, run.worktree_run(), PLACE_LIMIT).await?;
+        let held = held
+            .filter(|_| !path.exists())
+            .ok_or_else(|| in_use(&path, run.id))?;
+        Ok(Self {
+            runner,
+            run: run.clone(),
+            path,
+            _held: held,
+        })
+    }
+
+    /// Removes everything the chat made, and then its record, before it lets
+    /// go of the path.
+    async fn clear(self, asking: Option<Asking>) {
+        let ended = match asking {
+            Some(asking) => Some(asking.end().await),
+            None => None,
+        };
+        self.runner.discard_worktree(&self.run).await;
+        if self.path.exists() {
+            eprintln!("couldn't remove {}", self.path.display());
+        }
+        if let Some(ended) = ended {
+            ended.close(&self.path);
+        }
+    }
+}
+
+/// How long a chat waits for a worktree path that someone else has.
+const PLACE_LIMIT: Duration = Duration::from_secs(2);
+
+/// How long a chat that ended waits for `serve` to be done with its files.
+const LAST_USE: Duration = Duration::from_secs(10);
+
+/// A chat whose agent can ask `serve` for repositories, from its record there.
+struct Asking {
+    data_dir: PathBuf,
+    store: Arc<Mutex<Store>>,
+    chat: OpenChat,
+    /// Held for as long as its agent may ask.
+    _lock: Option<File>,
+}
+
+impl Asking {
+    /// Records a chat with `run`, whose worktree path it has.
+    fn open(paths: &Paths, run: &QueuedRun, kind: Kind) -> Result<Self> {
+        let data_dir = &paths.data_dir;
+        let mut store = Store::open(&data_dir.join("state.db"))?;
+        let Kind {
+            allow_edits,
+            printed,
+        } = kind;
+        let made = |chat: &OpenChat| chats::make(data_dir, chat);
+        let (chat, lock) =
+            store.open_chat(run.id, run.worktree_run(), allow_edits, printed, made)?;
+        Ok(Self {
+            data_dir: data_dir.clone(),
+            store: Arc::new(Mutex::new(store)),
+            chat,
+            _lock: lock,
+        })
+    }
+
+    /// Writes what the agent starts with, for `tools` to lead to: how to ask,
+    /// and what its session had checked out, by `terms`. `warned` is what
+    /// you've been told already that it may quote.
+    async fn ready(
+        &self,
+        tools: &ChatTools,
+        terms: Terms,
+        github: Option<Client>,
+        warned: Option<&Lost>,
+    ) -> Result<()> {
+        let Self {
+            data_dir,
+            store,
+            chat,
+            ..
+        } = self;
+        if let Some(dir) = tools.config.parent() {
+            std::fs::create_dir_all(dir).wrap_err_with(|| format!("creating {}", dir.display()))?;
+        }
+        AgentTools {
+            program: program::own()?,
+            data_dir: data_dir.clone(),
+            dir: tools.dir.clone(),
+        }
+        .write_chat_config(chat.id, chat.allow_edits, &tools.config)
+        .await?;
+        let extras = Extras::in_data_dir(data_dir);
+        extras.prepare(Owner::Chat(chat.run)).await?;
+        if chat.allow_edits {
+            return Ok(());
+        }
+        let had = lock(store).session_checkouts(chat.run)?;
+        let given = if had.is_empty() {
+            Vec::new()
+        } else {
+            self.give_back(&extras, terms, github, &had, warned).await?
+        };
+        let told = if given.is_empty() {
+            "You had nothing checked out with `checkout_repo` before this chat.\n".to_owned()
+        } else {
+            prompt::given_back(&given)
+        };
+        let path = tools.given_back();
+        std::fs::write(&path, told).wrap_err_with(|| format!("writing {}", path.display()))
+    }
+
+    /// Checks what the session `had` out again, as far as it may be.
+    async fn give_back(
+        &self,
+        extras: &Extras,
+        terms: Terms,
+        github: Option<Client>,
+        had: &[SessionCheckout],
+        warned: Option<&Lost>,
+    ) -> Result<Vec<GivenBack>> {
+        for had in had {
+            let pr = had.pr.map_or_else(String::new, |pr| format!(" PR #{pr}"));
+            eprintln!("getting {}{pr} as the session had it", had.repo);
+        }
+        let unknown = "GitHub couldn't be asked whether you may still have it. `checkout_repo` \
+                       can try again.";
+        let Some(github) = github else {
+            eprintln!("going on without them: there's no GitHub token to ask with");
+            return Ok(none_given_back(extras, had, unknown));
+        };
+        let access = Access::new(
+            &self.data_dir,
+            program::own()?,
+            Arc::clone(&self.store),
+            Arc::new(SystemClock),
+            Arc::new(github),
+            Box::new(|| None),
+        );
+        let (given, lost) = match access.give_chat_back(&self.chat, terms, had).await {
+            Ok(back) => back,
+            Err(err) => {
+                eprintln!("going on without them: GitHub couldn't be asked about them: {err}");
+                return Ok(none_given_back(extras, had, unknown));
+            }
+        };
+        for GivenBack { repo, now, .. } in &given {
+            if let Err(why) = now {
+                eprintln!("going on without {repo}: {why}");
+            }
+        }
+        if let Some(lost) = lost
+            && !told_of(&lost, warned)
+        {
+            warn_lost(self.chat.run, &lost);
+        }
+        Ok(given)
+    }
+
+    /// Ends the chat's access, and removes what it was given once `serve` is
+    /// done with it. It stays on record until that's closed.
+    async fn end(self) -> Ended {
+        let Self {
+            data_dir,
+            store,
+            chat,
+            _lock: lock,
+        } = self;
+        if let Err(err) = chats::end(&data_dir, chat.id) {
+            eprintln!("ending the chat's access failed: {err:#}");
+        }
+        drop(lock);
+        let unused = chats::unused(&data_dir, chat.id, LAST_USE).await;
+        let unused = unused.unwrap_or_else(|err| {
+            tracing::debug!("waiting for the chat's last call failed: {err:?}");
+            None
+        });
+        let extras = Extras::in_data_dir(&data_dir);
+        extras.remove(Owner::Chat(chat.run)).await;
+        Ended {
+            extra: extras.dir(Owner::Chat(chat.run)),
+            data_dir,
+            store,
+            chat: chat.id,
+            _unused: unused,
+        }
+    }
+}
+
+/// A chat that's over but still on record, in case what's left of it isn't
+/// removed after all: `serve` finds it there.
+struct Ended {
+    data_dir: PathBuf,
+    store: Arc<Mutex<Store>>,
+    chat: i64,
+    /// Where its checkouts were.
+    extra: PathBuf,
+    /// Keeps its files from being used again.
+    _unused: Option<File>,
+}
+
+impl Ended {
+    /// Closes its record, unless there's still something in its `worktree` or
+    /// of its checkouts for `serve` to remove.
+    fn close(self, worktree: &Path) {
+        if worktree.exists() || self.extra.exists() {
+            eprintln!("`serve` will try again to remove what the chat left");
+            return;
+        }
+        if let Err(err) = lock(&self.store).close_chat(self.chat) {
+            eprintln!("closing the chat failed: {err:#}");
+        }
+        chats::forget(&self.data_dir, self.chat);
+    }
+}
+
+/// Whether `warned` named all that's `lost`.
+fn told_of(lost: &Lost, warned: Option<&Lost>) -> bool {
+    match (lost, warned) {
+        (Lost::Dirs(lost), Some(Lost::Dirs(warned))) => {
+            lost.iter().all(|name| warned.contains(name))
+        }
+        _ => false,
+    }
+}
+
+/// Says that run `id`'s session may quote what's `lost`. A chat isn't refused
+/// for that: only you read it.
+fn warn_lost(id: i64, lost: &Lost) {
+    eprintln!("warning: mind what you copy out of run {id}'s session: {lost}");
+}
+
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// GitHub as `serve` would ask it, if there's a token.
+fn github(config: &Config) -> Option<Client> {
+    Token::discover()
+        .and_then(|token| Client::new(&config.github.api_url, token))
+        .inspect_err(|err| tracing::debug!("no GitHub client: {err:?}"))
+        .ok()
 }
 
 /// Why a chat with run `id` can't have its worktree, `dir`.
@@ -261,19 +593,17 @@ fn find(paths: &Paths, target: &Target) -> Result<SessionRun> {
 async fn narrow_for(
     paths: &Paths,
     run: &QueuedRun,
-    config: &Config,
+    github: Option<&Client>,
     profile: &mut AgentProfile,
 ) -> Result<()> {
     let db = paths.data_dir.join("state.db");
     let given = Store::open(&db)?.session_given(run.id)?.unwrap_or_default();
-    let github = Token::discover().and_then(|token| Client::new(&config.github.api_url, token));
-    let github = github
-        .inspect_err(|err| tracing::debug!("no GitHub client: {err:?}"))
-        .ok();
-    let github = github.as_ref().map(|client| client as &dyn Visibilities);
-    // A chat has no tool to ask with, so it's told of none.
-    profile.agent_github = false;
+    let github = github.map(|client| client as &dyn Visibilities);
+    // A chat isn't told what it could ask for, so nothing is looked up only
+    // for that.
+    let asks = std::mem::replace(&mut profile.agent_github, false);
     let narrowed = narrow(profile, &run.request.key, &given.repos, github).await;
+    profile.agent_github = asks;
     if let Some(err) = &narrowed.failed {
         eprintln!(
             "couldn't ask GitHub which repositories are public, so private ones can't be told \
@@ -318,15 +648,6 @@ async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Ve
     Ok(dirs)
 }
 
-/// What to say before a chat with run `id`, whose session may quote what
-/// `profile` no longer has. It isn't refused: only you read it.
-fn lost_warning(paths: &Paths, id: i64, profile: &AgentProfile) -> Result<Option<String>> {
-    let given = Store::open(&paths.data_dir.join("state.db"))?.session_given(id)?;
-    Ok(profile
-        .lost(given.as_ref())
-        .map(|lost| format!("warning: mind what you copy out of run {id}'s session: {lost}")))
-}
-
 /// What to say before a chat of `key`, if it has a `.claude` hold.
 fn claude_warning(paths: &Paths, key: &PrKey) -> Result<Option<String>> {
     let store = Store::open(&paths.data_dir.join("state.db"))?;
@@ -342,14 +663,63 @@ fn claude_warning(paths: &Paths, key: &PrKey) -> Result<Option<String>> {
         }))
 }
 
-/// Removes the worktree a printed chat command left. Returns its path.
+/// Removes what a printed chat command left: its worktree, whose path this
+/// returns, and what it asked for. Refuses while the chat is open, or a run
+/// has the path.
 pub async fn cleanup(paths: &Paths, target: &Target) -> Result<PathBuf> {
     let session = find(paths, target)?;
+    let run = session.run.worktree_run();
     let runner = ReviewRunner::new(&paths.data_dir);
     let dir = runner.worktree_path(&session.run);
+    let limit = Duration::from_secs(2);
+    let Some(_place) = Place::within(&paths.data_dir, run, limit).await? else {
+        bail!(
+            "a chat of run {} is still open, or a review or regeneration that resumed its session \
+             is running; leave it first",
+            session.run.id
+        );
+    };
+    let store = Store::open(&paths.data_dir.join("state.db"))?;
+    let mut over = Vec::new();
+    for chat in store.open_chats()? {
+        if chat.worktree_run != run {
+            continue;
+        }
+        // Its bridge runs for as long as its `claude`.
+        let Some(unused) = chats::unused(&paths.data_dir, chat.id, limit).await? else {
+            bail!("a chat of run {} is still open; leave it first", chat.run);
+        };
+        over.push((chat, unused));
+    }
+    let extras = Extras::in_data_dir(&paths.data_dir);
+    let mut left = vec![dir.clone()];
+    for (chat, _) in &over {
+        chats::end(&paths.data_dir, chat.id)?;
+        extras.remove(Owner::Chat(chat.run)).await;
+        left.push(extras.dir(Owner::Chat(chat.run)));
+    }
     runner.discard_worktree(&session.run).await;
-    if dir.exists() {
-        bail!("couldn't remove {}", dir.display());
+    // Still on record then, for the next time.
+    if let Some(left) = left.iter().find(|left| left.exists()) {
+        bail!("couldn't remove {}", left.display());
+    }
+    for (chat, _unused) in over {
+        store.close_chat(chat.id)?;
+        chats::forget(&paths.data_dir, chat.id);
     }
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_repository_is_told_of_by_its_whole_name() {
+        let dirs = |names: &[&str]| Lost::Dirs(names.iter().map(ToString::to_string).collect());
+        let warned = dirs(&["org/rings-internal"]);
+        assert!(!told_of(&dirs(&["org/rings"]), Some(&warned)));
+        assert!(told_of(&dirs(&["org/rings-internal"]), Some(&warned)));
+        assert!(!told_of(&dirs(&["org/rings"]), None));
+    }
 }

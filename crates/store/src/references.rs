@@ -14,6 +14,7 @@ use sanic_core::{
 
 use crate::{
     Store,
+    chats::Asker,
     runs::{lineage, worktree_run},
 };
 
@@ -54,6 +55,8 @@ fn reference(row: &Row<'_>) -> Result<Reference> {
 /// What an agent asked for while it ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
+    /// The chat it asked in, or `None` for the run's own agent.
+    pub chat: Option<i64>,
     /// The PR whose head it asked for, or `None` for the default branch.
     pub pr: Option<u32>,
     /// The commit of that PR's base its diff is from.
@@ -73,6 +76,8 @@ pub struct Asked {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionCheckout {
     pub run: i64,
+    /// Whether a chat with that run had it, not the run's own agent.
+    pub in_chat: bool,
     pub repo: RepoName,
     /// As in [`Asked`], and so is what follows.
     pub pr: Option<u32>,
@@ -83,6 +88,8 @@ pub struct SessionCheckout {
 /// A code search an agent made while it ran.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchAsked {
+    /// As in [`Asked`].
+    pub chat: Option<i64>,
     pub asked_at: String,
     /// What it asked for, as it did, whether or not that could be searched
     /// for.
@@ -249,24 +256,25 @@ impl Store {
         references(stmt.query([id])?)
     }
 
-    /// Records that run `id`'s agent is about to be given a checkout it asked
+    /// Records that `by`'s agent is about to be given a checkout it asked
     /// for, or gets back, before it can read any of it. `base` and
     /// `given_back` are as in [`Asked`]. Gives the record, for
     /// [`Store::land_checkout`] once it has all of it.
     pub fn record_checkout(
         &self,
-        id: i64,
+        by: impl Into<Asker>,
         repo: &RepoName,
         pr: Option<u32>,
         at: &BranchCommit,
         base: Option<&str>,
         given_back: bool,
     ) -> Result<i64> {
+        let Asker { run: id, chat } = by.into();
         self.conn
             .execute(
                 "INSERT INTO run_checkouts (run_id, repo, pr, asked_at, branch, commit_sha,
-                                            base_sha, given_back)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                            base_sha, given_back, chat)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     id,
                     repo.to_string(),
@@ -275,7 +283,8 @@ impl Store {
                     at.branch,
                     at.commit,
                     base,
-                    given_back
+                    given_back,
+                    chat
                 ],
             )
             .wrap_err_with(|| format!("recording what run {id} asked for"))?;
@@ -291,22 +300,24 @@ impl Store {
         Ok(())
     }
 
-    /// Records that run `id`'s agent asked for `repo` at `asked_at`, or was
+    /// Records that `by`'s agent asked for `repo` at `asked_at`, or was
     /// to get it back then, and got nothing new, because of `error`.
     pub fn record_checkout_error(
         &self,
-        id: i64,
+        by: impl Into<Asker>,
         repo: &RepoName,
         pr: Option<u32>,
         asked_at: &str,
         error: &str,
         given_back: bool,
     ) -> Result<()> {
+        let Asker { run: id, chat } = by.into();
         self.conn
             .execute(
-                "INSERT INTO run_checkouts (run_id, repo, pr, asked_at, error, given_back)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, repo.to_string(), pr, asked_at, error, given_back],
+                "INSERT INTO run_checkouts (run_id, repo, pr, asked_at, error, given_back,
+                                            chat)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, repo.to_string(), pr, asked_at, error, given_back, chat],
             )
             .wrap_err_with(|| format!("recording what run {id} asked for"))?;
         Ok(())
@@ -317,7 +328,7 @@ impl Store {
     pub fn run_checkouts(&self, id: i64) -> Result<Vec<Asked>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT repo, branch, commit_sha, asked_at, error, pr, base_sha, given_back,
-                    landed
+                    landed, chat
              FROM run_checkouts
              WHERE run_id = ?1 ORDER BY id",
         )?;
@@ -329,6 +340,7 @@ impl Store {
                 base: row.get(6)?,
                 given_back: row.get(7)?,
                 landed: row.get(8)?,
+                chat: row.get(9)?,
                 reference: reference(row)?,
             });
         }
@@ -338,12 +350,20 @@ impl Store {
     /// The last commit that run `id`'s session had checked out of each default
     /// branch and PR its agents asked for, over every run it continues, the
     /// latest first. One that never landed isn't among them: the agent was
-    /// told that it has the one before, or nothing.
+    /// told that it has the one before, or nothing. Neither is what a chat got
+    /// in one of those once the next went on from it: that's a copy.
     pub fn session_checkouts(&self, id: i64) -> Result<Vec<SessionCheckout>> {
         let mut found: Vec<SessionCheckout> = Vec::new();
+        let mut next = None;
         for run in std::iter::once(id).chain(lineage(&self.conn, id)?) {
+            let later = match next.replace(run) {
+                Some(next) => self.chats_since(run, next)?,
+                None => HashSet::new(),
+            };
             let asked = self.run_checkouts(run)?.into_iter().rev();
-            for asked in asked.filter(|asked| asked.landed) {
+            let copied = |asked: &Asked| asked.chat.is_none_or(|chat| !later.contains(&chat));
+            for asked in asked.filter(|asked| asked.landed && copied(asked)) {
+                let in_chat = asked.chat.is_some();
                 let (repo, pr) = (asked.reference.repo, asked.pr);
                 let Some(at) = asked.reference.at else {
                     continue;
@@ -352,6 +372,7 @@ impl Store {
                     let base = asked.base;
                     found.push(SessionCheckout {
                         run,
+                        in_chat,
                         repo,
                         pr,
                         at,
@@ -363,14 +384,25 @@ impl Store {
         Ok(found)
     }
 
+    /// The chats with `run` that were opened once `next`, which goes on in a
+    /// copy of its session, had started.
+    fn chats_since(&self, run: i64, next: i64) -> Result<HashSet<i64>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM chats WHERE run_id = ?1
+             AND opened_at >= (SELECT started_at FROM runs WHERE id = ?2)",
+        )?;
+        let chats = stmt.query_map([run, next], |row| row.get(0))?;
+        Ok(chats.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Records a search run `id`'s agent asks for, before it's made, for
     /// [`Store::settle_search`] to say what came of it.
     pub fn record_search(&self, id: i64, search: &SearchAsked) -> Result<i64> {
         self.conn
             .execute(
                 "INSERT INTO run_searches (run_id, asked_at, query, repo, path, extension,
-                                           language, page, error)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                           language, page, error, chat)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     id,
                     search.asked_at,
@@ -380,7 +412,8 @@ impl Store {
                     search.extension,
                     search.language,
                     search.page,
-                    search.error
+                    search.error,
+                    search.chat
                 ],
             )
             .wrap_err_with(|| format!("recording what run {id} searches for"))?;
@@ -421,7 +454,7 @@ impl Store {
             .conn
             .prepare_cached(
                 "SELECT id, asked_at, query, repo, path, extension, language, page, given,
-                        dropped, error
+                        dropped, error, chat
                  FROM run_searches WHERE run_id = ?1 ORDER BY id",
             )?
             .query_map([id], |row| {
@@ -439,6 +472,7 @@ impl Store {
                         dropped: count(row.get(9)?),
                         repos: Vec::new(),
                         error: row.get(10)?,
+                        chat: row.get(11)?,
                     },
                 ))
             })?
@@ -543,7 +577,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use sanic_core::run::{ReviewRequest, ReviewTrigger};
 
     use super::*;
@@ -565,7 +599,7 @@ mod tests {
         }
     }
 
-    fn queue(store: &mut Store, head: &str) -> i64 {
+    pub fn queue(store: &mut Store, head: &str) -> i64 {
         let request = ReviewRequest {
             key: snapshot().key,
             author: "alice".into(),
@@ -606,7 +640,7 @@ mod tests {
     }
 
     /// A store holding the PR the runs are of.
-    fn store() -> Store {
+    pub fn store() -> Store {
         let mut store = Store::open_in_memory().unwrap();
         store
             .record_whole(&snapshot(), "me", "default", &[])
@@ -690,6 +724,64 @@ mod tests {
 
     /// Whatever comes between: a run that failed partway isn't in the chain,
     /// and one that got something back is the last that had it.
+    #[test]
+    fn a_later_session_has_what_a_chat_got_before_it_began() {
+        let mut store = store();
+        let [first, second] = ["h1", "h2"].map(|head| queue(&mut store, head));
+        let resume = "UPDATE runs SET resumed_from = ?1, started_at = '2030-01-01T00:00:00.000Z'
+                      WHERE id = ?2";
+        store.conn.execute(resume, [first, second]).unwrap();
+        for run in [first, second] {
+            store.record_given(run, &[], &[]).unwrap();
+        }
+        let repo = |name| RepoName::new("quodlibetor", name);
+        let mut chat = |name, commit, opened| {
+            let opened_now = store.open_chat(first, first, false, false, |_| Ok(()));
+            let (chat, ()) = opened_now.unwrap();
+            let open = "UPDATE chats SET opened_at = ?2 WHERE id = ?1";
+            store.conn.execute(open, params![chat.id, opened]).unwrap();
+            let by = Asker {
+                run: first,
+                chat: Some(chat.id),
+            };
+            let row = store.record_checkout(by, &repo(name), None, &at(commit), None, false);
+            store.land_checkout(row.unwrap()).unwrap();
+            let search = SearchAsked {
+                chat: Some(chat.id),
+                repos: vec![repo("emeralds")],
+                ..SearchAsked::default()
+            };
+            let row = store.record_search(first, &search).unwrap();
+            store.settle_search(row, &search).unwrap();
+            assert_eq!(store.run_searches(first).unwrap().last(), Some(&search));
+        };
+        chat("rings", "c1", "2029-01-01T00:00:00.000Z");
+        chat("rings", "c2", "2031-01-01T00:00:00.000Z");
+        chat("tails", "t1", "2031-01-01T00:00:00.000Z");
+        let had = |id| {
+            let had = store.session_checkouts(id).unwrap().into_iter();
+            had.map(|had| (had.in_chat, had.repo.name, had.at.commit))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(had(second), [(true, "rings".into(), "c1".into())]);
+        // The next chat goes on in the run's own session.
+        assert_eq!(
+            had(first),
+            [
+                (true, "tails".into(), "t1".into()),
+                (true, "rings".into(), "c2".into())
+            ]
+        );
+        // Whichever it was, what it may quote is counted.
+        for run in [first, second] {
+            let given = store.session_given(run).unwrap().unwrap();
+            assert_eq!(
+                given.repos,
+                [repo("rings"), repo("tails"), repo("emeralds")]
+            );
+        }
+    }
+
     #[test]
     fn a_session_had_the_last_of_each_checkout_over_its_whole_chain() {
         let mut store = store();

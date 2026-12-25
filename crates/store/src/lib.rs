@@ -1,6 +1,7 @@
 //! SQLite schema, migrations and queries.
 
 mod bodies;
+mod chats;
 mod dashboard;
 mod group_requests;
 mod hold;
@@ -87,6 +88,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0054_run_searches.sql"),
     include_str!("migrations/0055_run_checkouts_given_back.sql"),
     include_str!("migrations/0056_run_checkouts_landed.sql"),
+    include_str!("migrations/0057_chats.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -97,6 +99,7 @@ const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 pub use bodies::{
     BodyAnswer, BodyWait, HunkAnswer, MAX_BODY_TRIES, RetryAfter, WantedBody, WantedHunk,
 };
+pub use chats::{Asker, OpenChat};
 pub use dashboard::{
     DraftRow, DraftStatus, EndCursor, Ended, EndedRun, OnGithub, PendingReview, PostedDraft,
     PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,

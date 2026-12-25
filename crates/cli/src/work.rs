@@ -6,7 +6,7 @@
 
 use std::{
     any::Any,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock,
@@ -29,6 +29,7 @@ use sanic_core::{
     skip::SkipRules,
 };
 use sanic_github::ApiError;
+use sanic_runner::place::Place;
 use sanic_runner::review::{
     AgentProfile, Moved, ReferenceDir, ReviewRunner, Reviewed, RunSettings,
 };
@@ -40,9 +41,12 @@ use tokio::{
 use tracing::{Instrument, Span, debug, error, info, info_span, warn};
 
 use crate::gate::{Gate, Replace, Waiting};
-use crate::mcp::access::{
-    Access, Terms,
-    back::{NotBack, none_given_back},
+use crate::mcp::{
+    access::{
+        Access, Terms,
+        back::{NO_TOOLS, NotBack, none_given_back},
+    },
+    chats,
 };
 use crate::references::References;
 use crate::visibility::{Narrowed, Visibilities, narrow};
@@ -60,10 +64,6 @@ pub struct Worker {
     /// The review each PR has running, so a newer head can stop it, and
     /// apart from those, its running regeneration.
     active: Mutex<HashMap<ActiveKey, Active>>,
-    /// The worktree paths runs are using, so two never check out at one:
-    /// a review that resumes a session shares its path with the run it
-    /// resumes, and so with that run's regenerations.
-    worktrees: Mutex<HashSet<PathBuf>>,
     /// Each run's resumed form while it tries resuming a session, so a
     /// crash then discards the worktree at that session's path, not only
     /// the one at the run's own.
@@ -79,21 +79,6 @@ pub struct Worker {
     asking: Asking,
     /// What lets agents ask for more while they run. Without it they can't.
     access: OnceLock<Arc<Access>>,
-}
-
-/// A worktree path a run is using, until it's dropped.
-struct Claim<'a> {
-    worktrees: &'a Mutex<HashSet<PathBuf>>,
-    path: PathBuf,
-}
-
-impl Drop for Claim<'_> {
-    fn drop(&mut self) {
-        self.worktrees
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.path);
-    }
 }
 
 /// A PR, and whether the run is a regeneration: one can run beside a
@@ -202,6 +187,9 @@ fn again(run: &QueuedRun) -> &'static str {
         "review it again"
     }
 }
+
+/// How long a run waits for a worktree path that someone else has.
+const PLACE_LIMIT: Duration = Duration::from_secs(10);
 
 /// Outlasts a rate limit, which GitHub resets by the hour.
 const ASKING: Asking = Asking {
@@ -326,7 +314,6 @@ impl Worker {
             settings: RwLock::new(Settings::new(config)),
             limit: Arc::new(Semaphore::new(config.runner.max_concurrent)),
             active: Mutex::default(),
-            worktrees: Mutex::default(),
             resuming: Mutex::default(),
             stopping: AtomicBool::new(false),
             gate: OnceLock::new(),
@@ -874,10 +861,20 @@ impl Worker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&run.id);
-        if let Some(resumed) = resumed {
-            self.runner.discard_worktree(&resumed).await;
+        for run in resumed.iter().chain([&run]) {
+            // The task had it until now. Whoever takes it since lets go once
+            // they find what it left there.
+            match Place::within(&self.data_dir, run.worktree_run(), PLACE_LIMIT).await {
+                Ok(Some(_place)) => self.runner.discard_worktree(run).await,
+                Ok(None) => warn!(
+                    url = %url,
+                    "{} may be left behind: something else has it. `sanic-review chat --cleanup` \
+                     removes it",
+                    self.runner.worktree_path(run).display()
+                ),
+                Err(err) => warn!(url = %url, "cleaning up after the review failed: {err:?}"),
+            }
         }
-        self.runner.discard_worktree(&run).await;
         if let Some(access) = self.access.get() {
             access.end(run.id).await;
         }
@@ -996,7 +993,7 @@ impl Worker {
         let latest = run.revision.is_none();
         let access = self.access.get().filter(|_| settings.tools.is_some());
         let Some(access) = access else {
-            settings.given_back = none_given_back(&self.runner.extras(), &had);
+            settings.given_back = none_given_back(&self.runner.extras(), &had, NO_TOOLS);
             return Ok(None);
         };
         let mut patience = Patience::new(self.asking);
@@ -1063,16 +1060,8 @@ impl Worker {
         if !settings.profile.agent_github {
             return;
         }
-        let key = run.request.key.clone();
-        let url = key.url();
-        let terms = Terms {
-            key,
-            reach,
-            private_from_public: settings.profile.private_reach_from_public,
-            head_sha: run.request.head_sha.clone(),
-            git_url: settings.git_url.clone(),
-            timeout: settings.timeout,
-        };
+        let url = run.request.key.url();
+        let terms = Terms::of(run, reach, settings);
         match access.grant(run.id, terms, &settings.references).await {
             Ok(tools) => settings.tools = Some(tools),
             Err(err) => {
@@ -1091,7 +1080,13 @@ impl Worker {
         mut settings: RunSettings,
         stop: &Stopper,
     ) -> Result<Option<Reviewed>> {
+        let mut place = None;
         if let Some(revision) = &run.revision {
+            // Before anything slow: a chat takes the same path.
+            place = self.place(run, stop).await?;
+            if place.is_none() {
+                return Ok(None);
+            }
             let lost = tokio::select! {
                 lost = self.give_back(run, revision.revises, &mut settings) => lost?,
                 () = stop.stopped() => return Ok(None),
@@ -1100,7 +1095,7 @@ impl Worker {
                 return Err(eyre!("{}", Refusal::Lost(lost)));
             }
         }
-        if let Some((resumed, claim)) = self.resumable(run, &settings)? {
+        if let Some((resumed, theirs)) = self.resumable(run, &settings)? {
             match self
                 .review_resumed(run, &resumed, ctx, &mut settings, stop)
                 .await?
@@ -1110,7 +1105,7 @@ impl Worker {
                 }
                 reviewed => return Ok(reviewed),
             }
-            drop(claim);
+            drop(theirs);
             // What it was given back is that session's, not a new one's.
             if let Some(access) = self.access.get() {
                 access.end(run.id).await;
@@ -1119,12 +1114,12 @@ impl Worker {
             settings.given_back.clear();
             self.give(run, reach, &mut settings).await?;
         }
-        let _claim = self.claim(run).ok_or_else(|| {
-            eyre!(
-                "{} is in use by another run",
-                self.runner.worktree_path(run).display()
-            )
-        })?;
+        if place.is_none() {
+            place = self.place(run, stop).await?;
+        }
+        let Some(_place) = place else {
+            return Ok(None);
+        };
         self.runner
             .review(run, ctx, &settings, stop.stopped())
             .await
@@ -1457,7 +1452,7 @@ impl Worker {
     }
 
     /// For a push review, `run` resuming the session of the PR's current
-    /// run, and its claim on that session's worktree path:
+    /// run, and that session's worktree path, which it has from then on:
     /// `None` if there's no such session, it reviewed under another
     /// profile, it was given what `settings`' profile no longer has, or its
     /// path is in use, by another run, one queued to start there, or a chat.
@@ -1465,7 +1460,7 @@ impl Worker {
         &self,
         run: &QueuedRun,
         settings: &RunSettings,
-    ) -> Result<Option<(QueuedRun, Claim<'_>)>> {
+    ) -> Result<Option<(QueuedRun, Place)>> {
         if run.revision.is_some() || !matches!(run.request.trigger, ReviewTrigger::Push { .. }) {
             return Ok(None);
         }
@@ -1515,25 +1510,37 @@ impl Worker {
             lineage: std::iter::once(session.run.id).chain(lineage).collect(),
             ..run.clone()
         };
-        if self.runner.worktree_path(&resumed).exists() {
+        let place = Place::take(&self.data_dir, worktree)?;
+        let place = place.filter(|_| !self.runner.worktree_path(&resumed).exists());
+        if place.is_some() {
+            chats::end_before(&self.data_dir, &self.store(), worktree)?;
+        } else {
             debug!("not resumed: the session's worktree is in use");
-            return Ok(None);
         }
-        Ok(self.claim(&resumed).map(|claim| (resumed, claim)))
+        Ok(place.map(|place| (resumed, place)))
     }
 
-    /// Claims the worktree path `run` checks out at, unless another run
-    /// has.
-    fn claim(&self, run: &QueuedRun) -> Option<Claim<'_>> {
+    /// Takes the worktree path `run` checks out at. A regeneration's is its
+    /// session's, where a chat can be. `None` if `stop` fired.
+    async fn place(&self, run: &QueuedRun, stop: &Stopper) -> Result<Option<Place>> {
         let path = self.runner.worktree_path(run);
-        let mut claimed = self
-            .worktrees
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        claimed.insert(path.clone()).then(|| Claim {
-            worktrees: &self.worktrees,
-            path,
-        })
+        // Long enough for what a chat that crashed left to be cleaned up.
+        let place = tokio::select! {
+            place = Place::within(&self.data_dir, run.worktree_run(), PLACE_LIMIT) => place?,
+            () = stop.stopped() => return Ok(None),
+        };
+        let place = place
+            .filter(|_| run.revision.is_none() || !path.exists())
+            .ok_or_else(|| {
+                eyre!(
+                    "{} is in use, most likely by a chat with the review's agent; end that and \
+                     {}",
+                    path.display(),
+                    again(run)
+                )
+            })?;
+        chats::end_before(&self.data_dir, &self.store(), run.worktree_run())?;
+        Ok(Some(place))
     }
 }
 
@@ -1929,6 +1936,26 @@ pub(crate) mod tests {
         assert_eq!(record.error.as_deref(), Some("boom"));
     }
 
+    /// A chat that's refused the path holds it for a moment, to see that
+    /// something's there.
+    #[tokio::test]
+    async fn a_crashed_runs_worktree_goes_once_nobody_has_its_place() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (store, run) = store_with_queued_review();
+        assert!(store.claim_run(run.id).unwrap());
+        let store = Arc::new(Mutex::new(store));
+        let worker = Worker::new(data.path(), store, &config(1, "p"), "me");
+        let left = worker.runner.worktree_path(&run);
+        std::fs::create_dir_all(&left).unwrap();
+        let place = Place::take(data.path(), run.worktree_run()).unwrap();
+        let let_go = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(place);
+        };
+        tokio::join!(worker.crashed(run.clone(), "boom".into()), let_go);
+        assert!(!left.exists());
+    }
+
     #[tokio::test]
     async fn automatic_runs_stay_queued_while_manual_reviews_are_on() {
         let data = tempfile::TempDir::new().unwrap();
@@ -2082,6 +2109,16 @@ pub(crate) mod tests {
     /// Stops a running review either by cancelling it or by shutting down,
     /// and returns its status and whether its worktree survived.
     async fn stop_running_review(cancel: bool) -> (String, bool) {
+        stop_review(cancel, false).await
+    }
+
+    /// [`stop_running_review`], or if it's `waiting`, one whose worktree path
+    /// someone else has.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a full PR snapshot literal, then the scenario"
+    )]
+    async fn stop_review(cancel: bool, waiting: bool) -> (String, bool) {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, _) = pushed_twice(&dir.path().join("github"));
         let fake = dir.path().join("fake");
@@ -2160,11 +2197,14 @@ pub(crate) mod tests {
         let worker = Arc::new(Worker::new(&data, Arc::clone(&store), &config, "me"));
         let (runs, runs_rx) = mpsc::unbounded_channel();
         let working = tokio::spawn(Arc::clone(&worker).work(runs_rx));
+        let _place = waiting.then(|| stop_as_it_waits(&worker, run.id, run.id, cancel));
         runs.send(by_hand(&run)).unwrap();
-        while !fake.join("started").exists() {
+        while !waiting && !fake.join("started").exists() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        if cancel {
+        if waiting {
+            // It's stopped meanwhile.
+        } else if cancel {
             store.lock().unwrap().cancel_run(run.id).unwrap();
             assert!(worker.cancel(run.id), "the run wasn't registered");
         } else {
@@ -2186,6 +2226,12 @@ pub(crate) mod tests {
         let (status, worktree) = stop_running_review(true).await;
         assert_eq!(status, "cancelled");
         assert!(!worktree, "the worktree was left behind");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_review_stopped_as_it_waits_for_its_place_isnt_a_failure() {
+        assert_eq!(stop_review(true, true).await.0, "cancelled");
+        assert_eq!(stop_review(false, true).await.0, "queued");
     }
 
     /// The same stop by shutdown instead, so the two can't be confused: a
@@ -2225,15 +2271,27 @@ pub(crate) mod tests {
 
     /// [`regenerate_given`], of a run given `references` too, with GitHub
     /// answering `visible`. Why it failed, if it did.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "a full PR snapshot literal, then the scenario"
-    )]
     async fn regenerate_with(
         given: Option<&[PathBuf]>,
         references: &[Reference],
         visible: Option<HashMap<RepoName, Visibility>>,
         status: &str,
+    ) -> String {
+        regenerate_after(given, references, visible, status, |_, _| {}).await
+    }
+
+    /// [`regenerate_with`], once `tweak` has had the worker and the
+    /// regeneration.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a full PR snapshot literal, then the scenario"
+    )]
+    async fn regenerate_after(
+        given: Option<&[PathBuf]>,
+        references: &[Reference],
+        visible: Option<HashMap<RepoName, Visibility>>,
+        status: &str,
+        tweak: impl FnOnce(&Arc<Worker>, &QueuedRun),
     ) -> String {
         let dir = tempfile::TempDir::new().unwrap();
         let (base, first, _) = pushed_twice(&dir.path().join("github"));
@@ -2319,6 +2377,7 @@ pub(crate) mod tests {
         worker.asking = BRIEFLY;
         let worker = Arc::new(worker);
         worker.set_visibilities(Arc::new(Fake(visible)));
+        tweak(&worker, &run);
         let (runs, runs_rx) = mpsc::unbounded_channel();
         runs.send(by_hand(&run)).unwrap();
         drop(runs);
@@ -2329,9 +2388,9 @@ pub(crate) mod tests {
         let store = store.lock().unwrap();
         let ended = store.run(run.id).unwrap().unwrap();
         assert_eq!(ended.status, status);
-        if status == "failed" {
+        if status != "succeeded" {
             assert!(!fake.join("started").exists(), "the agent ran");
-            return ended.error.unwrap();
+            return ended.error.unwrap_or_default();
         }
         assert_eq!(store.drafts(run.id).unwrap()[0].body, "fine");
         // The source run and its drafts are as they were.
@@ -2341,6 +2400,75 @@ pub(crate) mod tests {
         let sent = briefs(&fake);
         assert!(sent.contains("Be terser."), "{sent}");
         String::new()
+    }
+
+    /// Stops the only run once it waits for the place of `worktree_run`, which
+    /// is had until what this gives is dropped.
+    fn stop_as_it_waits(worker: &Arc<Worker>, run: i64, worktree_run: i64, cancel: bool) -> Place {
+        let place = Place::take(worker.data_dir(), worktree_run).unwrap();
+        let worker = Arc::clone(worker);
+        std::thread::spawn(move || {
+            let status = || worker.store().run(run).unwrap().unwrap().status;
+            while status() != "running" {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Nothing says that it has got to the place.
+            std::thread::sleep(Duration::from_secs(1));
+            if cancel {
+                worker.store().cancel_run(run).unwrap();
+                worker.cancel(run);
+            } else {
+                worker.cancel_all();
+            }
+        });
+        place.unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_regeneration_stopped_as_it_waits_for_its_place_says_so() {
+        let shut_down = "cancelled when serve stopped";
+        for (cancel, status, why) in [(true, "cancelled", ""), (false, "failed", shut_down)] {
+            let mut place = None;
+            let said = regenerate_after(Some(&[]), &[], None, status, |worker, run| {
+                place = Some(stop_as_it_waits(worker, run.id, run.worktree_run(), cancel));
+            })
+            .await;
+            assert!(place.is_some() && said.starts_with(why), "{said}");
+        }
+    }
+
+    /// The printed command of a chat with `run`, whose worktree has gone.
+    fn printed_chat(worker: &Worker, run: i64) -> sanic_store::OpenChat {
+        let made = |chat: &sanic_store::OpenChat| chats::make(worker.data_dir(), chat);
+        let opened = worker.store().open_chat(run, run, false, true, made);
+        opened.unwrap().0
+    }
+
+    /// What it puts at its session's worktree path isn't the chat's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_in_a_chats_old_worktree_doesnt_open_the_chat_again() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (store, run) = store_with_queued_review();
+        let worker = Worker::new(
+            data.path(),
+            Arc::new(Mutex::new(store)),
+            &config(1, "p"),
+            "me",
+        );
+        let chat = printed_chat(&worker, run.id);
+        assert!(!chats::ended(data.path(), chat.id));
+        let place = worker.place(&run, &Stopper::default()).await.unwrap();
+        assert!(place.is_some() && chats::ended(data.path(), chat.id));
+
+        let mut ended = None;
+        let none = nothing_new();
+        let (pushed, _) = push_after_a_checkout_with(Some(&none), "", "org/lib", 0, |_, w, run| {
+            ended = Some((Arc::clone(w), printed_chat(w, run)));
+        })
+        .await;
+        assert!(pushed.fake.join("args").exists(), "it wasn't resumed");
+        let (worker, chat) = ended.unwrap();
+        assert!(chats::ended(worker.data_dir(), chat.id));
     }
 
     /// Gives up on GitHub soon enough for a test.

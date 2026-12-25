@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use color_eyre::eyre::{Result, WrapErr};
+use color_eyre::eyre::{Result, WrapErr, bail};
 use sanic_runner::prompt::{CHECKOUT_REPO, MCP_SERVER, SEARCH_CODE};
 use serde_json::{Value, json};
 use tokio::{
@@ -20,7 +20,8 @@ use tokio::{
 };
 
 use super::{
-    Answer, MAX_ANSWER, MAX_LINE, PROTOCOL, Refusal, Request, SocketPath, read_line, socket_dir,
+    Answer, Caller, MAX_ANSWER, MAX_LINE, PROTOCOL, Refusal, Request, SocketPath, chats::in_use,
+    read_line, socket_dir,
 };
 
 /// The most one message from Claude Code may take. Only a call's arguments
@@ -33,8 +34,16 @@ const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 #[derive(Debug, clap::Args)]
 pub struct BridgeArgs {
     /// The run whose agent this is for.
+    #[arg(long, required_unless_present = "chat", conflicts_with = "chat")]
+    run: Option<i64>,
+
+    /// The chat whose agent this is for.
     #[arg(long)]
-    run: i64,
+    chat: Option<i64>,
+
+    /// Offer searches only, all that a chat which may edit files gets.
+    #[arg(long, requires = "chat")]
+    search_only: bool,
 
     /// Where `serve` keeps its data.
     #[arg(long)]
@@ -43,6 +52,13 @@ pub struct BridgeArgs {
 
 /// Speaks MCP on stdin and stdout until stdin closes.
 pub async fn run(args: &BridgeArgs) -> Result<()> {
+    let caller = match (args.chat, args.run) {
+        (Some(chat), _) => Caller::Chat(chat),
+        (None, Some(run)) => Caller::Run(run),
+        (None, None) => bail!("which run or chat is it for?"),
+    };
+    // It runs as long as the chat's `claude`, so what that reads stays too.
+    let _files = args.chat.and_then(|chat| in_use(&args.data_dir, chat));
     let (answers, mut answers_rx) = mpsc::unbounded_channel::<Value>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -64,7 +80,7 @@ pub async fn run(args: &BridgeArgs) -> Result<()> {
     {
         while calls.try_join_next().is_some() {}
         by_id.retain(|_, call| !call.is_finished());
-        match message(&line) {
+        match message(&line, args.search_only) {
             Message::Answer(answer) => {
                 let _ = answers.send(answer);
             }
@@ -73,10 +89,10 @@ pub async fn run(args: &BridgeArgs) -> Result<()> {
                 tool,
                 arguments,
             } => {
-                let (answers, data_dir, run) = (answers.clone(), args.data_dir.clone(), args.run);
+                let (answers, data_dir) = (answers.clone(), args.data_dir.clone());
                 let key = id.to_string();
                 let call = calls.spawn(async move {
-                    let answer = ask(&data_dir, run, tool, arguments).await;
+                    let answer = ask(&data_dir, caller, tool, arguments).await;
                     let _ = answers.send(result(&id, &called(answer)));
                 });
                 by_id.insert(key, call);
@@ -108,7 +124,7 @@ enum Message {
     Nothing,
 }
 
-fn message(line: &[u8]) -> Message {
+fn message(line: &[u8], search_only: bool) -> Message {
     if line.trim_ascii().is_empty() {
         return Message::Nothing;
     }
@@ -141,7 +157,10 @@ fn message(line: &[u8]) -> Message {
         }
         "ping" => Message::Answer(result(id, &json!({}))),
         "tools/list" => {
-            let tools = [search_code(), checkout_repo()];
+            let mut tools = vec![search_code()];
+            if !search_only {
+                tools.push(checkout_repo());
+            }
             Message::Answer(result(id, &json!({ "tools": tools })))
         }
         "tools/call" => match message["params"]["name"].as_str() {
@@ -240,10 +259,10 @@ fn called(answer: Answer) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": refused })
 }
 
-pub(super) async fn ask(data_dir: &Path, run: i64, tool: String, arguments: Value) -> Answer {
+pub(super) async fn ask(data_dir: &Path, caller: Caller, tool: String, arguments: Value) -> Answer {
     let request = Request {
         protocol: PROTOCOL,
-        run,
+        caller,
         tool,
         arguments,
     };
@@ -265,8 +284,17 @@ pub(super) async fn ask(data_dir: &Path, run: i64, tool: String, arguments: Valu
     answer.await.unwrap_or_else(|_| {
         refused(
             "serve_unavailable",
-            "sanic-review's `serve` isn't running, or stopped during the call. Go on without this \
-             tool, or call it again later.",
+            match caller {
+                Caller::Run(_) => {
+                    "sanic-review's `serve` isn't running, or stopped during the call. Go on \
+                     without this tool, or call it again later."
+                }
+                Caller::Chat(_) => {
+                    "sanic-review's `serve` isn't running, or stopped during the call. Ask the \
+                     reviewer to start `sanic-review serve`, and then call this again: the chat \
+                     needn't start over. What you have stays readable."
+                }
+            },
         )
     })
 }
@@ -276,7 +304,7 @@ mod tests {
     use super::*;
 
     fn answer(line: &Value) -> Value {
-        match message(line.to_string().as_bytes()) {
+        match message(line.to_string().as_bytes(), false) {
             Message::Answer(answer) => answer,
             other => panic!("{other:?}"),
         }
@@ -296,6 +324,12 @@ mod tests {
         let tools = tools["result"]["tools"].as_array().unwrap();
         let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
         assert_eq!(names, [SEARCH_CODE, CHECKOUT_REPO]);
+        let list = json!({ "id": "a", "method": "tools/list" }).to_string();
+        let Message::Answer(searches) = message(list.as_bytes(), true) else {
+            panic!("listed nothing");
+        };
+        let tools = searches["result"]["tools"].as_array().unwrap();
+        assert_eq!((tools.len(), &tools[0]["name"]), (1, &json!(SEARCH_CODE)));
         assert_eq!(
             answer(&json!({ "id": 2, "method": "ping" }))["result"],
             json!({})
@@ -307,16 +341,16 @@ mod tests {
         let unknown = answer(&json!({ "id": 3, "method": "server/discover" }));
         assert_eq!(unknown["error"]["code"], -32601);
         assert_eq!(answer(&json!([1]))["error"]["code"], -32600);
-        let Message::Answer(broken) = message(b"{") else {
+        let Message::Answer(broken) = message(b"{", false) else {
             panic!("answered nothing");
         };
         assert_eq!(broken["error"]["code"], -32700);
         let ready = json!({ "method": "notifications/initialized" }).to_string();
-        assert_eq!(message(ready.as_bytes()), Message::Nothing);
-        assert_eq!(message(b" "), Message::Nothing);
+        assert_eq!(message(ready.as_bytes(), false), Message::Nothing);
+        assert_eq!(message(b" ", false), Message::Nothing);
         let params = json!({ "requestId": 4 });
         let cancel = json!({ "method": "notifications/cancelled", "params": params });
-        let cancel = message(cancel.to_string().as_bytes());
+        let cancel = message(cancel.to_string().as_bytes(), false);
         assert_eq!(cancel, Message::Cancel(json!(4)));
     }
 }

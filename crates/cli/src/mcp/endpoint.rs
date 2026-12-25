@@ -144,14 +144,14 @@ async fn answer(stream: UnixStream, access: &Access) -> std::io::Result<()> {
     };
     let answer = match parse(&line) {
         Ok(Request {
-            run,
+            caller,
             tool,
             arguments,
             ..
         }) => {
             let mut more = [0];
             tokio::select! {
-                answer = access.call(run, &tool, arguments) => answer,
+                answer = access.call(caller, &tool, arguments) => answer,
                 // Its end, or something after its one request.
                 _ = from.read(&mut more) => return Ok(()),
             }
@@ -172,7 +172,8 @@ fn parse(line: &[u8]) -> Result<Request, Refusal> {
         return Err(Refusal::new(
             "serve_unavailable",
             "sanic-review was updated since its `serve` or this session started, so they can't \
-             talk to each other. Go on without this tool.",
+             talk to each other. Go on without this tool, or in a chat, ask the reviewer to restart \
+             `serve` and start the chat again.",
         ));
     }
     serde_json::from_value(request).map_err(|_| malformed())
