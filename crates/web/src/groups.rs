@@ -23,15 +23,18 @@ pub(crate) fn routes() -> Router<Shared> {
 }
 
 /// The open groups the index shows as rows, newest first, each with its
-/// counts.
+/// counts: all but the empty groups of your PRs, which stay open for the
+/// next PR to join, and are listed at `/labels`.
 pub(crate) struct GroupRows {
     groups: Vec<(Group, Counts)>,
     /// How many groups are finished or ungrouped.
     past: u32,
+    /// The index's URL, for the actions that come back to it.
+    back: String,
 }
 
 impl GroupRows {
-    pub(crate) fn load(app: &App) -> Result<Self, Error> {
+    pub(crate) fn load(app: &App, back: String) -> Result<Self, Error> {
         let (open, past) = {
             let store = app.store();
             (
@@ -40,7 +43,7 @@ impl GroupRows {
             )
         };
         let mut groups = Vec::with_capacity(open.len());
-        for label in &open {
+        for label in open.iter().filter(|label| !is_empty(label)) {
             match Group::load(app, label.id) {
                 Ok(group) => {
                     let c = counts(&group);
@@ -51,7 +54,7 @@ impl GroupRows {
                 Err(err) => return Err(err),
             }
         }
-        Ok(Self { groups, past })
+        Ok(Self { groups, past, back })
     }
 
     /// Under the lists, the link to the past groups, while there are some.
@@ -70,6 +73,10 @@ impl GroupRows {
             .filter(move |(g, _)| g.label.kind == kind)
     }
 
+    pub(crate) fn back(&self) -> &str {
+        &self.back
+    }
+
     /// The group of `kind` each of its members is in, which takes the
     /// member's row out of the tab's status sections and under it.
     pub(crate) fn holders(&self, kind: LabelKind) -> HashMap<PrKey, LabelId> {
@@ -83,6 +90,11 @@ impl GroupRows {
     }
 }
 
+/// Whether `label` is a group of your PRs with none in it.
+fn is_empty(label: &Label) -> bool {
+    label.kind == LabelKind::Mine && label.members == 0
+}
+
 /// A group in a tab: its row, then the rows of its members the tab shows
 /// (`rows`, in the group page's order). The script folds it by the
 /// `folded` class, remembered by its id; without the script it's open.
@@ -93,11 +105,12 @@ pub(crate) fn block(
     c: &Counts,
     rows: &[Markup],
     listed: usize,
+    back: &str,
 ) -> Markup {
     let id = group.label.id;
     html! {
         div.lgroup #(format!("label-{id}")) {
-            (row(app, group, c, rows.len(), listed))
+            (row(app, group, c, rows.len(), listed, back))
             div.lmembers { @for row in rows { (row) } }
         }
     }
@@ -134,8 +147,9 @@ impl Targets {
 /// A group's actions, the same on its index row and its page: Copy for
 /// Slack, then Review all left or Clear merged & closed, Paste into group,
 /// and More. Each key works where the keys show: on the selected row, or
-/// on the page. Copy for Slack reads the hidden text that comes after.
-pub(crate) fn actions(app: &App, group: &Group, targets: &Targets) -> Markup {
+/// on the page. Copy for Slack reads the hidden text that comes after. The
+/// clear comes back to the index at `back`, if given, or else to the page.
+pub(crate) fn actions(app: &App, group: &Group, targets: &Targets, back: Option<&str>) -> Markup {
     let label = &group.label;
     let page = href(label.id);
     let copy = labels::slack_copy(app, group);
@@ -149,6 +163,7 @@ pub(crate) fn actions(app: &App, group: &Group, targets: &Targets) -> Markup {
         @if finished > 0 {
             form method="post" action={ (page) "/clear-finished" } data-in-place {
                 (csrf_field(app))
+                @if let Some(back) = back { input type="hidden" name="back" value=(back); }
                 button.linkbtn.gclear type="submit"
                     title="Takes every merged or closed PR out of the group" {
                     "Clear merged & closed " (finished) (row_key("X"))
@@ -181,7 +196,7 @@ pub(crate) fn actions(app: &App, group: &Group, targets: &Targets) -> Markup {
 
 /// A group's row: its name and "(i)", how many of its PRs the tab shows
 /// when that's not all, its source and its bar; then its actions.
-fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize) -> Markup {
+fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize, back: &str) -> Markup {
     let label = &group.label;
     let id = label.id;
     let page = href(id);
@@ -208,7 +223,7 @@ fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize) -> Markup
                 }
             }
             span.gbar { (bar(label.kind, c, &format!("gbar-{id}"))) }
-            span.a { (actions(app, group, &targets)) }
+            span.a { (actions(app, group, &targets, Some(back))) }
         }
     }
 }
@@ -321,6 +336,8 @@ async fn list(State(app): State<Shared>, Query(query): Query<ListQuery>) -> Resu
             store.closed_label_count().map_err(Error::internal)?,
         )
     };
+    let (empty, full): (Vec<&Label>, Vec<&Label>) =
+        labels.iter().partition(|label| !closed && is_empty(label));
     let title = if closed { "Past groups" } else { "Groups" };
     let here = if closed {
         "/labels?closed=1"
@@ -335,10 +352,14 @@ async fn list(State(app): State<Shared>, Query(query): Query<ListQuery>) -> Resu
                 p.dim {
                     @if closed { "No group is finished or ungrouped." } @else { "No group is open." }
                 }
-            } @else {
-                ul.group-list {
-                    @for label in &labels { (list_item(label)) }
-                }
+            }
+            @if !full.is_empty() {
+                ul.group-list { @for label in &full { (list_item(label)) } }
+            }
+            @if !empty.is_empty() {
+                h2.group-h { "Empty" }
+                p.dim { "Groups of your PRs with none in them. Each comes back to the index with the next PR you add." }
+                ul.group-list { @for label in &empty { (list_item(label)) } }
             }
             p {
                 @if closed {

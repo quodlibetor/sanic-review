@@ -300,7 +300,7 @@
   }
 
   // On the index, an element of a group's row (its actions included), whose
-  // actions land with a push, so Back comes back to the index.
+  // actions that lead away land with a push, so Back comes back to the index.
   function fromGroupRow(el) {
     return page === "index" && Boolean(el && el.closest && el.closest("[data-group]"));
   }
@@ -429,7 +429,9 @@
     }
     const article = to.pathname === here.pathname && form.closest("article[id]");
     if (article) to.hash = article.id;
-    if (fromGroupRow(form) || form.closest(".cf[data-from-row]")) here.assign(to.href);
+    // One that comes back to the index, like a clear, has nowhere to go Back to.
+    const away = to.pathname !== here.pathname;
+    if (away && (fromGroupRow(form) || form.closest(".cf[data-from-row]"))) here.assign(to.href);
     else here.replace(to.href);
   }
 

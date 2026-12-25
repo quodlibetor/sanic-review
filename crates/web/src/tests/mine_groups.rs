@@ -525,3 +525,217 @@ async fn clearing_every_group_at_once_has_one_undo() {
         StatusCode::CONFLICT
     );
 }
+
+/// A group of yours with no PRs is off the index but still open: its name
+/// is offered, `/labels` lists it apart, its Undo is in reach, and a PR
+/// brings it back.
+#[tokio::test]
+async fn an_empty_group_of_your_prs_leaves_the_index_but_stays_open() {
+    let f = fixture(false).await;
+    let name = sanic_core::label::LabelName::parse("ring race").unwrap();
+    let label = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
+        .unwrap()
+        .0;
+    let id = format!(r#"id="label-{label}""#);
+    for n in [1, 2] {
+        f.store()
+            .record_whole_labelled(
+                &yours(n, "Lap"),
+                (n == 2).then_some(ClosedAs::Merged),
+                "me",
+                "default",
+                &[],
+                Some(label),
+            )
+            .unwrap();
+    }
+    f.new_label("emerald hill", None);
+    let clear = format!("/labels/{label}/clear-finished");
+
+    // Cleared from its index row, it comes back to the index with an Undo.
+    let cleared = f.post(&clear, &[("back", "/?q=lap")]).await;
+    assert!(location(&cleared).starts_with("/?q=lap&did="));
+    let page = f.get(location(&cleared)).await.body;
+    assert!(
+        page.contains("Cleared 1 merged or closed PR from ring race."),
+        "{page}"
+    );
+    assert!(page.contains("/groups/undo/"), "{page}");
+    assert!(page.contains(&id), "{page}");
+
+    // The last PR removed on the group's page empties it.
+    f.post(&format!("/labels/{label}/pr/sanic/zone/1/remove"), &[])
+        .await;
+    assert!(f.store().label(label).unwrap().unwrap().is_open());
+    let page = f.get("/").await.body;
+    assert!(!page.contains(&id), "{page}");
+    assert!(page.contains(r#"<option value="ring race">"#), "{page}");
+
+    let list = f.get("/labels").await.body;
+    let empty = position(&list, ">Empty</h2>");
+    assert!(position(&list, ">emerald hill</a>") < empty, "{list}");
+    assert!(position(&list, ">ring race</a>") > empty, "{list}");
+
+    // Its page, reached from there, still has the Undo.
+    let restore = format!("/labels/{label}/pr/sanic/zone/1/restore");
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    assert!(page.contains(&restore), "{page}");
+    f.post(&restore, &[]).await;
+    let page = f.get("/").await.body;
+    assert!(page.contains(&id), "{page}");
+    let list = f.get("/labels").await.body;
+    assert!(!list.contains(">Empty</h2>"), "{list}");
+}
+
+/// The Undo of whatever emptied a group is on its page, wherever that was
+/// done, and only there or on the index until it's spent.
+#[tokio::test]
+async fn an_emptied_groups_page_offers_the_undo_of_what_emptied_it() {
+    let f = fixture(false).await;
+    let group = |name: &str| {
+        let name = sanic_core::label::LabelName::parse(name).unwrap();
+        f.store()
+            .create_or_reuse_label(&name, None, LabelKind::Mine)
+            .unwrap()
+            .0
+    };
+    let (laps, spin) = (group("ring race"), group("spin dash"));
+    let join = |n: u32, label: i64| {
+        f.store()
+            .record_whole_labelled(
+                &yours(n, "Lap"),
+                (n > 1).then_some(ClosedAs::Merged),
+                "me",
+                "default",
+                &[],
+                Some(label),
+            )
+            .unwrap();
+    };
+    for (n, label) in [(1, laps), (2, laps), (3, spin)] {
+        join(n, label);
+    }
+    let holds = |label, n| f.store().member_seq(label, &zone(n)).unwrap().is_some();
+    let undo_of = |page: &str| {
+        let at = position(page, "/groups/undo/");
+        page[at..].split('"').next().unwrap().to_owned()
+    };
+    let page = format!("/labels/{laps}");
+    let unclear = format!("{page}/clear-finished/undo");
+    let restore = |n: u32| format!("{page}/pr/sanic/zone/{n}/restore");
+
+    // An older clear on the group's own page, then the last PR removed from
+    // its row on the index.
+    f.post(&format!("{page}/clear-finished"), &[]).await;
+    let gone = f
+        .post(
+            &format!("/pr/sanic/zone/1/groups/{laps}/remove"),
+            &[("back", "/")],
+        )
+        .await;
+    let index_undo = undo_of(&f.get(location(&gone)).await.body);
+    let body = f.get(&page).await.body;
+    assert!(
+        body.contains("Removed sanic/zone#1 from the group."),
+        "{body}"
+    );
+    assert!(body.contains(&restore(1)), "{body}");
+    assert!(!body.contains(&unclear), "{body}");
+    // Spent on the page, it's gone from the index's note.
+    f.post(&restore(1), &[]).await;
+    assert!(holds(laps, 1));
+    let note = f.get(location(&gone)).await.body;
+    assert!(!note.contains("/groups/undo/"), "{note}");
+    let again = f.post(&index_undo, &[("back", "/")]).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert!(!f.get(&page).await.body.contains(&restore(1)));
+
+    // Emptied by its index row's clear, after that older removal and clear.
+    f.post(&unclear, &[]).await;
+    f.post(&format!("{page}/pr/sanic/zone/1/remove"), &[]).await;
+    let cleared = f
+        .post(&format!("{page}/clear-finished"), &[("back", "/")])
+        .await;
+    let index_undo = undo_of(&f.get(location(&cleared)).await.body);
+    let body = f.get(&page).await.body;
+    assert!(
+        body.contains("Cleared 1 merged or closed PR from the group."),
+        "{body}"
+    );
+    assert!(body.contains(&unclear), "{body}");
+    assert!(!body.contains(&restore(1)), "{body}");
+    // Spent on the index, it's gone from the page, which has the older one.
+    f.post(&index_undo, &[("back", "/")]).await;
+    assert!(holds(laps, 2));
+    assert_eq!(f.post(&unclear, &[]).await.status, StatusCode::CONFLICT);
+
+    // Emptied by the clear of every group: its Undo is of all of them.
+    let all = f.post("/groups/clear-finished", &[("back", "/")]).await;
+    assert!(!holds(laps, 2) && !holds(spin, 3));
+    let body = f.get(&page).await.body;
+    assert!(
+        body.contains(
+            "Cleared 1 merged or closed PR from the group, in one clear with spin dash. \
+             Undo puts back what it took out of all of them."
+        ),
+        "{body}"
+    );
+    let back = f.post(&unclear, &[]).await;
+    assert!(holds(laps, 2) && holds(spin, 3));
+    let body = f.get(location(&back)).await.body;
+    assert!(
+        body.contains("Put 1 PR back in the group, and 1 PR in the others it was cleared with."),
+        "{body}"
+    );
+    let note = f.get(location(&all)).await.body;
+    assert!(!note.contains("/groups/undo/"), "{note}");
+}
+
+/// What has joined another group since, or been put back by hand, can't go
+/// back, so an emptied group's page doesn't offer to.
+#[tokio::test]
+async fn an_emptied_groups_page_offers_no_undo_that_cant_apply() {
+    let f = fixture(false).await;
+    let group = |name: &str| {
+        let name = sanic_core::label::LabelName::parse(name).unwrap();
+        f.store()
+            .create_or_reuse_label(&name, None, LabelKind::Mine)
+            .unwrap()
+            .0
+    };
+    let (laps, spin) = (group("ring race"), group("spin dash"));
+    for n in [1, 2] {
+        f.store()
+            .record_whole_labelled(
+                &yours(n, "Lap"),
+                (n == 2).then_some(ClosedAs::Merged),
+                "me",
+                "default",
+                &[],
+                Some(laps),
+            )
+            .unwrap();
+    }
+    let page = format!("/labels/{laps}");
+    let restore = format!("{page}/pr/sanic/zone/1/restore");
+    let unclear = format!("{page}/clear-finished/undo");
+    f.post(&format!("{page}/pr/sanic/zone/1/remove"), &[]).await;
+    f.store().add_member(spin, &zone(1), "me").unwrap();
+    f.post(&format!("{page}/clear-finished"), &[]).await;
+
+    let body = f.get(&page).await.body;
+    assert!(!body.contains(&restore), "{body}");
+    assert!(body.contains(&unclear), "{body}");
+    // Nor once what was cleared is elsewhere too.
+    f.store().add_member(spin, &zone(2), "me").unwrap();
+    let body = f.get(&page).await.body;
+    assert!(!body.contains(&restore), "{body}");
+    assert!(!body.contains(&unclear), "{body}");
+    // The removal's applies again once the PR is in no group.
+    f.store().remove_member(spin, &zone(1), "me").unwrap();
+    let body = f.get(&page).await.body;
+    assert!(body.contains(&restore), "{body}");
+    assert!(!body.contains(&unclear), "{body}");
+}

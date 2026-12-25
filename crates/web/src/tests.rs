@@ -14943,7 +14943,7 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         r#"return page === "index" && Boolean(el && el.closest && el.closest("[data-group]"));"#,
         "openDialog(link.href, Date.now() - shown >= SETTLE_MS, link)",
         r#"if (fromGroupRow(row)) card.dataset.fromRow = "";"#,
-        r#"if (fromGroupRow(form) || form.closest(".cf[data-from-row]")) here.assign(to.href);"#,
+        r#"if (away && (fromGroupRow(form) || form.closest(".cf[data-from-row]"))) here.assign(to.href);"#,
         // Settling hands a group its served class back; its fold is put back.
         "applyGroups();\n    draw(false);",
         // The refresh refocuses the bar by its data-pop, and moving rows

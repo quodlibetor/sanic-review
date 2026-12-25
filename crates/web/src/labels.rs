@@ -22,9 +22,8 @@ use sanic_core::{
     start::ReviewNow,
 };
 use sanic_store::{
-    Cleared, ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED,
-    Member, MemberRow, MineState, Progress, Removal, Renamed, Restored, mine_marks, mine_state,
-    progress,
+    ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
+    MemberRow, MineState, Progress, Removal, Renamed, Restored, mine_marks, mine_state, progress,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -37,6 +36,7 @@ use crate::{
     page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref, row_key},
     pr_href,
     review_now::{COST, RESUME},
+    row_groups::{self, BackForm, Offer, Taken},
     slack::{self, Block, CopyState, Line},
     status::{Shape, Tag, Tone as TagTone},
 };
@@ -237,9 +237,8 @@ pub struct Note {
     /// those wait for their `.claude` check.
     started: Option<u32>,
     after: Option<u32>,
-    /// A PR just removed, where it was, and whether that closed the group.
+    /// A PR just removed.
     removed: Option<String>,
-    closed: Option<String>,
     /// A PR just put back.
     restored: Option<String>,
     /// Ungrouped by hand, which offers its Undo.
@@ -254,6 +253,8 @@ pub struct Note {
     /// Clear merged & closed: how many it took out, or its Undo put back.
     cleared: Option<u32>,
     restored_all: Option<u32>,
+    /// How many that Undo put back in other groups the same clear emptied.
+    restored_elsewhere: Option<u32>,
 }
 
 pub async fn page(
@@ -262,9 +263,10 @@ pub async fn page(
     Query(note): Query<Note>,
 ) -> Result<Markup, Error> {
     let group = Group::load(&app, id)?;
+    let offer = offered(&app, &group, &note)?;
     let content = html! {
         (header(&app, &group))
-        (note_line(&app, &group, &note))
+        (note_line(&app, &group, &note, offer.as_ref()))
         (body(&app, &group))
     };
     Ok(page::layout_in(
@@ -329,14 +331,36 @@ fn head_actions(app: &App, group: &Group) -> Markup {
     html! {
         div #lb-acts .lb-buttons data-mine[group.is_mine()] data-paste=[&targets.paste]
             data-review-left=[&targets.review_left] {
-            (groups::actions(app, group, &targets))
+            (groups::actions(app, group, &targets, None))
         }
     }
 }
 
+/// The removal or clear whose Undo the group's page offers: what the
+/// redirect says just happened, or in an emptied group, whose row is off
+/// the index, the latest that can still go back, wherever it was sent from
+/// and however you came to the page.
+fn offered(app: &App, group: &Group, note: &Note) -> Result<Option<Offer>, Error> {
+    let id = group.label.id;
+    if group.is_mine() && group.label.is_open() && group.members.is_empty() {
+        return row_groups::offer(app, id, &Taken::Any);
+    }
+    let removed = note
+        .removed
+        .as_deref()
+        .and_then(|text| PrKey::parse_ref(text).ok());
+    if let Some(key) = removed {
+        return row_groups::offer(app, id, &Taken::Pr(&key));
+    }
+    if note.cleared.is_some_and(|n| n > 0) {
+        return row_groups::offer(app, id, &Taken::Finished);
+    }
+    Ok(None)
+}
+
 /// The line under the header for what has just happened, with the Undo that
 /// goes with it.
-fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
+fn note_line(app: &App, group: &Group, note: &Note, offer: Option<&Offer>) -> Markup {
     let id = group.label.id;
     let parse = |text: &Option<String>| {
         text.as_deref()
@@ -344,11 +368,16 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
             // Only a member's, so a made-up URL can't put words about any PR in the page.
             .filter(|key| group.members.iter().any(|m| m.member.key() == key))
     };
-    let cleared = note.cleared.filter(|_| app.cleared().contains_key(&id));
-    let said: Option<Markup> = if let Some(n) = note.cleared.filter(|_| cleared.is_none()) {
+    let said: Option<Markup> = if let Some(n) = note.cleared.filter(|_| offer.is_none()) {
         Some(html! { "Cleared " (plural(n, "merged or closed PR", "merged or closed PRs")) "." })
     } else if let Some(n) = note.restored_all {
-        Some(html! { "Put " (plural(n, "PR", "PRs")) " back in the group." })
+        Some(html! {
+            "Put " (plural(n, "PR", "PRs")) " back in the group"
+            @if let Some(others) = note.restored_elsewhere {
+                ", and " (plural(others, "PR", "PRs")) " in the others it was cleared with"
+            }
+            "."
+        })
     } else if let Some(started) = note.started {
         let after = note.after.unwrap_or(0).min(started);
         Some(html! {
@@ -386,12 +415,6 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
     // Only one `ungroup` just did, and only while it stays ungrouped.
     let ungrouped =
         note.ungrouped.is_some() && !group.label.is_open() && app.ungrouped().contains(&id);
-    let undo = note
-        .removed
-        .as_deref()
-        .and_then(|text| PrKey::parse_ref(text).ok())
-        // Only one `remove` just did here, so a made-up link offers no Undo.
-        .filter(|key| app.removed().contains_key(&(id, key.clone())));
     html! {
         @if let Some(said) = said {
             div.note.lb-note role="status" { (said) }
@@ -405,25 +428,41 @@ fn note_line(app: &App, group: &Group, note: &Note) -> Markup {
                 }
             }
         }
-        @if let Some(n) = cleared {
-            div.note.lb-note role="status" {
-                "Cleared " (plural(n, "merged or closed PR", "merged or closed PRs")) " from the group. "
-                form method="post" action={ (href(id)) "/clear-finished/undo" } data-in-place {
-                    (csrf_field(app))
-                    button.btn type="submit" { "Undo" }
+        @if let Some(offer) = offer { (offer_line(app, id, offer)) }
+    }
+}
+
+/// What was taken out of the group `id`, with its Undo.
+fn offer_line(app: &App, id: LabelId, offer: &Offer) -> Markup {
+    let action = match offer {
+        Offer::Removed { key, .. } => format!(
+            "{}/pr/{}/{}/{}/restore",
+            href(id),
+            key.repo.owner,
+            key.repo.name,
+            key.number
+        ),
+        Offer::Cleared { .. } => format!("{}/clear-finished/undo", href(id)),
+    };
+    html! {
+        div.note.lb-note role="status" {
+            @match offer {
+                Offer::Removed { key, closed } => {
+                    "Removed " (key) " from the group."
+                    @if *closed { " That finished the group: every PR left is settled." }
+                }
+                Offer::Cleared { here, others } => {
+                    "Cleared " (plural(*here, "merged or closed PR", "merged or closed PRs")) " from the group"
+                    @if others.is_empty() { "." }
+                    @else {
+                        ", in one clear with " (others.join(", ")) ". Undo puts back what it took out of all of them."
+                    }
                 }
             }
-        }
-        @if let Some(key) = undo {
-            @let action = format!("{}/pr/{}/{}/{}/restore", href(id), key.repo.owner, key.repo.name, key.number);
-            div.note.lb-note role="status" {
-                "Removed " (key) " from the group."
-                @if note.closed.is_some() { " That finished the group: every PR left is settled." }
-                " "
-                form method="post" action=(action) data-in-place {
-                    (csrf_field(app))
-                    button.btn type="submit" { "Undo" }
-                }
+            " "
+            form method="post" action=(action) data-in-place {
+                (csrf_field(app))
+                button.btn type="submit" { "Undo" }
             }
         }
     }
@@ -1487,18 +1526,9 @@ pub async fn remove(
     let key = path.key()?;
     let id = path.id;
     let (seq, label_closed) = take_out(&app, id, &key)?;
-    let mut removed = app.removed();
-    // Bounded: a long session of removals forgets the oldest Undo.
-    if removed.len() >= MOST_KEYS {
-        removed.clear();
-    }
-    removed.insert((id, key.clone()), (seq, label_closed));
-    drop(removed);
-    let mut query = vec![("removed", key.to_string())];
-    if label_closed {
-        query.push(("closed", "1".into()));
-    }
-    Ok(redirect(id, &query))
+    let name = row_groups::label_name(&app, id)?;
+    row_groups::removed(&app, id, name, key.clone(), (seq, label_closed));
+    Ok(redirect(id, &[("removed", key.to_string())]))
 }
 
 pub async fn restore(
@@ -1508,20 +1538,21 @@ pub async fn restore(
     let key = path.key()?;
     let id = path.id;
     Group::load(&app, id)?;
-    // Only what `remove` just took out, at the place it had.
-    let (seq, closed) = app.removed().remove(&(id, key.clone())).ok_or_else(|| {
+    // Only what a removal just took out, at the place it had.
+    row_groups::undo_taken(&app, id, &Taken::Pr(&key))?.ok_or_else(|| {
         Error::Refused(format!("{} wasn't just removed from group {id}", key.url()))
     })?;
-    put_back(&app, id, &key, seq, closed)?;
     Ok(redirect(id, &[("restored", key.to_string())]))
 }
 
 /// `POST /labels/<id>/clear-finished`: takes every member a refresh last
 /// found merged, closed or gone out of a group of your PRs at once, and
-/// keeps them for the Undo.
+/// keeps them for the Undo. From the group's row on the index, it comes
+/// back there, to a note with the Undo, as the row may be gone.
 pub async fn clear_finished(
     State(app): State<Shared>,
     Path(id): Path<LabelId>,
+    Form(form): Form<BackForm>,
 ) -> Result<Redirect, Error> {
     let group = Group::load(&app, id)?;
     if !group.is_mine() {
@@ -1533,44 +1564,28 @@ pub async fn clear_finished(
     for (key, _) in &cleared {
         info!(url = %key.url(), group = id, "cleared from a group as merged or closed");
     }
-    let n = u32::try_from(cleared.len()).unwrap_or(u32::MAX);
-    let mut kept = app.cleared();
-    // Bounded: a long session forgets the oldest Undo.
-    if kept.len() >= MOST_KEYS {
-        kept.clear();
+    if let Some(back) = &form.back {
+        return Ok(row_groups::cleared(&app, back, &group.label, cleared));
     }
-    kept.insert(id, cleared);
-    drop(kept);
+    let n = u32::try_from(cleared.len()).unwrap_or(u32::MAX);
+    row_groups::keep_cleared(&app, &group.label, cleared);
     Ok(redirect(id, &[("cleared", n.to_string())]))
 }
 
-/// `POST /labels/<id>/clear-finished/undo`: puts back what the group's
-/// last Clear merged & closed took out, once.
+/// `POST /labels/<id>/clear-finished/undo`: puts back what the latest clear
+/// of the group took out, once: of every group, when it cleared them all.
 pub async fn unclear_finished(
     State(app): State<Shared>,
     Path(id): Path<LabelId>,
 ) -> Result<Redirect, Error> {
     Group::load(&app, id)?;
-    // Held across the write, and spent only once it's done.
-    let mut kept = app.cleared();
-    let members = kept
-        .get(&id)
+    let back = row_groups::undo_taken(&app, id, &Taken::Finished)?
         .ok_or_else(|| Error::Refused("there's nothing to undo".into()))?;
-    let cleared = Cleared {
-        label: id,
-        name: String::new(),
-        members: members.clone(),
-    };
-    let back = app
-        .store()
-        .restore_cleared(&[cleared], &app.me)
-        .map_err(Error::internal)?;
-    kept.remove(&id);
-    drop(kept);
-    let back = back[0].ok_or_else(|| Error::NotFound(format!("there's no group {id}")))?;
-    info!(group = id, prs = back, "put back in a group by an Undo");
-    let n = u32::try_from(back).unwrap_or(u32::MAX);
-    Ok(redirect(id, &[("restored_all", n.to_string())]))
+    let mut query = vec![("restored_all", back.here.to_string())];
+    if back.elsewhere > 0 {
+        query.push(("restored_elsewhere", back.elsewhere.to_string()));
+    }
+    Ok(redirect(id, &query))
 }
 
 pub async fn poll_again(

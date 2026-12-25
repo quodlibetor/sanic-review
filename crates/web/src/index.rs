@@ -352,7 +352,7 @@ pub async fn index(
             .sum()
     });
     let rows = RowGroups::load(&app)?;
-    let groups = GroupRows::load(&app)?;
+    let groups = GroupRows::load(&app, query.href())?;
     let content = html! {
         (row_groups::note(&app, raw.as_deref(), &query.href()))
         (tabs(&app, &overview.hidden, &listed, &query))
@@ -1191,7 +1191,7 @@ fn group_blocks<'l, 'a, P: Keyed, G>(
                 .iter()
                 .filter(|m| ended(m) || listed_keys.contains(m.member.key()))
                 .count();
-            (groups::block(app, group, c, &members, all))
+            (groups::block(app, group, c, &members, all, groups.back()))
         }
     }
 }

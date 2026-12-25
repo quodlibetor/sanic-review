@@ -9,7 +9,11 @@
 //! does, which queues nothing. Neither asks first; the index says what it
 //! did, with an Undo.
 
-use std::{collections::HashMap, fmt::Write as _, sync::atomic::Ordering};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write as _,
+    sync::atomic::Ordering,
+};
 
 use axum::{
     Form, Router,
@@ -23,8 +27,8 @@ use sanic_core::{
     pr::PrKey,
 };
 use sanic_store::{
-    AddUndo, AddUndone, Cleared, LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, MineAdd, MineAdded,
-    StackLeft, StackToAdd, UndoneAdd,
+    AddUndo, AddUndone, Cleared, Label, LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, MineAdd,
+    MineAdded, StackLeft, StackToAdd, UndoneAdd,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -39,7 +43,7 @@ use crate::{
     pr_href,
 };
 
-/// The most notes kept for their Undo; past it the oldest are forgotten.
+/// The most notes kept for their Undo; past it the oldest is forgotten.
 const MOST_NOTES: usize = 200;
 
 /// The id of the list of open group names a "group" menu's box of `kind`'s
@@ -217,24 +221,190 @@ fn did(raw: Option<&str>) -> Option<u64> {
         .and_then(|(_, value)| value.trim().parse().ok())
 }
 
+/// Keeps `note`, with its Undo, under the number this returns.
+fn keep(app: &App, note: RowNote) -> u64 {
+    // Numbered under the lock, so a later note always has a higher one.
+    let mut notes = app.row_notes();
+    let id = app.next_note.fetch_add(1, Ordering::Relaxed);
+    // Bounded: a long session forgets the oldest Undo.
+    if notes.len() >= MOST_NOTES {
+        notes.pop_first();
+    }
+    notes.insert(id, note);
+    id
+}
+
+/// Which removal or clear of a group's an Undo on its page is of.
+pub(crate) enum Taken<'a> {
+    Any,
+    /// This PR's removal.
+    Pr(&'a PrKey),
+    /// A clear of its merged and closed PRs.
+    Finished,
+}
+
+/// An Undo a group's page offers.
+pub(crate) enum Offer {
+    Removed {
+        key: PrKey,
+        closed: bool,
+    },
+    Cleared {
+        /// How many PRs the clear took out of the group.
+        here: u32,
+        /// The other groups it cleared, which the Undo puts back too.
+        others: Vec<String>,
+    },
+}
+
+/// How many PRs an Undo on a group's page put back in it, and in others.
+pub(crate) struct Back {
+    pub(crate) here: usize,
+    pub(crate) elsewhere: usize,
+}
+
+impl Undo {
+    /// The PRs this took out of `label`, when it's the kind `which` asks for.
+    fn took<'a>(&'a self, label: LabelId, which: &Taken<'_>) -> Vec<&'a PrKey> {
+        match (self, which) {
+            (
+                Self::Removed {
+                    label: from, key, ..
+                },
+                Taken::Any,
+            ) if *from == label => vec![key],
+            (
+                Self::Removed {
+                    label: from, key, ..
+                },
+                Taken::Pr(pr),
+            ) if *from == label && key == *pr => {
+                vec![key]
+            }
+            (Self::Cleared(cleared), Taken::Any | Taken::Finished) => cleared
+                .iter()
+                .filter(|group| group.label == label)
+                .flat_map(|group| group.members.iter().map(|(key, _)| key))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The latest removal or clear of `label` that `which` asks for and that
+/// still has its Undo, among `notes`, and whether that can put anything
+/// back: not a PR that's in an open group now. One that can goes before a
+/// later one that can't.
+fn latest_taken(
+    app: &App,
+    notes: &BTreeMap<u64, RowNote>,
+    label: LabelId,
+    which: &Taken<'_>,
+) -> Result<Option<(u64, bool)>, Error> {
+    let taken: Vec<(u64, Vec<&PrKey>)> = notes
+        .iter()
+        .rev()
+        .filter_map(|(id, note)| Some((*id, note.undo.as_ref()?.took(label, which))))
+        .filter(|(_, keys)| !keys.is_empty())
+        .collect();
+    let Some((latest, _)) = taken.first() else {
+        return Ok(None);
+    };
+    let grouped = app.store().open_memberships().map_err(Error::internal)?;
+    let applies = taken
+        .iter()
+        .find(|(_, keys)| keys.iter().any(|key| !grouped.contains_key(key)));
+    Ok(Some(
+        applies.map_or((*latest, false), |(id, _)| (*id, true)),
+    ))
+}
+
+/// The Undo `label`'s page can offer of what `which` asks for, if one can
+/// still put something back.
+pub(crate) fn offer(app: &App, label: LabelId, which: &Taken<'_>) -> Result<Option<Offer>, Error> {
+    let notes = app.row_notes();
+    let Some((id, true)) = latest_taken(app, &notes, label, which)? else {
+        return Ok(None);
+    };
+    Ok(match notes.get(&id).and_then(|note| note.undo.as_ref()) {
+        Some(Undo::Removed { key, closed, .. }) => Some(Offer::Removed {
+            key: key.clone(),
+            closed: *closed,
+        }),
+        Some(Undo::Cleared(cleared)) => {
+            let (here, others): (Vec<_>, Vec<_>) =
+                cleared.iter().partition(|group| group.label == label);
+            let here = here.iter().map(|group| group.members.len()).sum::<usize>();
+            Some(Offer::Cleared {
+                here: u32::try_from(here).unwrap_or(u32::MAX),
+                others: others.iter().map(|group| group.name.clone()).collect(),
+            })
+        }
+        _ => None,
+    })
+}
+
+/// Undoes the latest removal or clear of `label` that `which` asks for, as
+/// its page offers, and spends that Undo there and on the index. `None` if
+/// there's none left. One that fails, or is refused, isn't spent.
+pub(crate) fn undo_taken(
+    app: &App,
+    label: LabelId,
+    which: &Taken<'_>,
+) -> Result<Option<Back>, Error> {
+    let mut notes = app.row_notes();
+    let Some((id, _)) = latest_taken(app, &notes, label, which)? else {
+        return Ok(None);
+    };
+    let Some(undo) = notes.get_mut(&id).map(|note| &mut note.undo) else {
+        return Ok(None);
+    };
+    let back = match undo {
+        Some(Undo::Removed {
+            label,
+            key,
+            seq,
+            closed,
+        }) => {
+            labels::put_back(app, *label, key, *seq, *closed)?;
+            Back {
+                here: 1,
+                elsewhere: 0,
+            }
+        }
+        Some(Undo::Cleared(cleared)) => {
+            let restored = restore(app, cleared)?;
+            let (here, elsewhere): (Vec<_>, Vec<_>) = cleared
+                .iter()
+                .zip(restored)
+                .partition(|(group, _)| group.label == label);
+            let sum = |groups: Vec<(&Cleared, usize)>| groups.iter().map(|(_, n)| n).sum();
+            Back {
+                here: sum(here),
+                elsewhere: sum(elsewhere),
+            }
+        }
+        _ => return Ok(None),
+    };
+    *undo = None;
+    Ok(Some(back))
+}
+
 /// Keeps `note` for the index to show, and returns the index's URL at
 /// `back` (or unfiltered) that shows it.
 fn landing(app: &App, back: Option<&str>, note: RowNote) -> Redirect {
-    let id = app.next_note.fetch_add(1, Ordering::Relaxed);
-    let mut notes = app.row_notes();
-    // Bounded: a long session of adds forgets the oldest Undo.
-    if notes.len() >= MOST_NOTES {
-        notes.clear();
-    }
-    notes.insert(id, note);
-    drop(notes);
+    shown(back, keep(app, note))
+}
+
+/// The index's URL at `back` (or unfiltered) that shows the note `id`.
+fn shown(back: Option<&str>, id: u64) -> Redirect {
     let href = IndexQuery::from_href(back).href();
     let sep = if href.contains('?') { '&' } else { '?' };
     Redirect::to(&format!("{href}{sep}did={id}"))
 }
 
 /// The name `label` has now, for words about it.
-fn label_name(app: &App, label: LabelId) -> Result<Option<String>, Error> {
+pub(crate) fn label_name(app: &App, label: LabelId) -> Result<Option<String>, Error> {
     Ok(app
         .store()
         .label(label)
@@ -542,7 +712,7 @@ pub struct RowGroupPath {
 
 #[derive(Debug, Deserialize)]
 pub struct BackForm {
-    back: Option<String>,
+    pub(crate) back: Option<String>,
 }
 
 /// `POST /pr/<owner>/<name>/<number>/groups/<id>/remove`: takes the PR,
@@ -561,21 +731,38 @@ pub async fn remove(
     .key()?;
     let label = path.id;
     let (seq, closed) = labels::take_out(&app, label, &key)?;
-    let name = label_name(&app, label)?.unwrap_or_else(|| "the group".into());
+    let name = label_name(&app, label)?;
+    let id = removed(&app, label, name, key, (seq, closed));
+    Ok(shown(form.back.as_deref(), id))
+}
+
+/// Keeps the Undo of `key`'s removal from `label`, called `name`, by what
+/// [`labels::take_out`] returned, for the index and the group's page.
+pub(crate) fn removed(
+    app: &App,
+    label: LabelId,
+    name: Option<String>,
+    key: PrKey,
+    (seq, closed): (i64, bool),
+) -> u64 {
+    let name = name.unwrap_or_else(|| "the group".into());
     let mut line = format!("Removed {key} from {name}.");
     if closed {
         line.push_str(" That finished it: every PR left in it is settled.");
     }
-    let note = RowNote {
-        lines: vec![line],
-        undo: Some(Undo::Removed {
-            label,
-            key,
-            seq,
-            closed,
-        }),
+    let undo = Undo::Removed {
+        label,
+        key,
+        seq,
+        closed,
     };
-    Ok(landing(&app, form.back.as_deref(), note))
+    keep(
+        app,
+        RowNote {
+            lines: vec![line],
+            undo: Some(undo),
+        },
+    )
 }
 
 /// `POST /groups/clear-finished`: Clear merged & closed in every open group
@@ -591,6 +778,32 @@ pub async fn clear_finished(
         }
     }
     Ok(landing(&app, form.back.as_deref(), cleared_note(cleared)))
+}
+
+/// Comes back to the index at `back` from Clear merged & closed on a
+/// group's row there, with a note that says what it took out.
+pub(crate) fn cleared(
+    app: &App,
+    back: &str,
+    label: &Label,
+    members: Vec<(PrKey, i64)>,
+) -> Redirect {
+    shown(Some(back), keep_cleared(app, label, members))
+}
+
+/// Keeps the Undo of a clear that took `members` out of `label`, for the
+/// index and the group's page.
+pub(crate) fn keep_cleared(app: &App, label: &Label, members: Vec<(PrKey, i64)>) -> u64 {
+    let groups = if members.is_empty() {
+        Vec::new()
+    } else {
+        vec![Cleared {
+            label: label.id,
+            name: label.name.clone(),
+            members,
+        }]
+    };
+    keep(app, cleared_note(groups))
 }
 
 /// What a clear took out of which groups, and its Undo.
@@ -622,28 +835,36 @@ fn finished_prs(n: usize) -> String {
     )
 }
 
-/// Puts back what a clear took out of each group, and says how much of it:
-/// a PR in another group since stays there, as does all of a group that's
-/// gone or closed.
-fn unclear(app: &App, cleared: &[Cleared]) -> Result<String, Error> {
+/// Puts back what a clear took out of each group, all of them or none, and
+/// returns how many PRs went back to each.
+fn restore(app: &App, cleared: &[Cleared]) -> Result<Vec<usize>, Error> {
     let restored = app
         .store()
         .restore_cleared(cleared, &app.me)
         .map_err(Error::internal)?;
-    let mut prs = 0;
-    let mut names = Vec::new();
-    for (group, back) in cleared.iter().zip(restored) {
-        let back = back.unwrap_or(0);
-        info!(
-            group = group.label,
-            prs = back,
-            "put back in a group by an Undo"
-        );
-        if back > 0 {
-            prs += back;
-            names.push(group.name.clone());
-        }
-    }
+    Ok(cleared
+        .iter()
+        .zip(restored)
+        .map(|(group, back)| {
+            let prs = back.unwrap_or(0);
+            info!(group = group.label, prs, "put back in a group by an Undo");
+            prs
+        })
+        .collect())
+}
+
+/// Puts back what a clear took out of each group, and says how much of it:
+/// a PR in another group since stays there, as does all of a group that's
+/// gone or closed.
+fn unclear(app: &App, cleared: &[Cleared]) -> Result<String, Error> {
+    let restored = restore(app, cleared)?;
+    let prs = restored.iter().sum();
+    let names: Vec<&str> = cleared
+        .iter()
+        .zip(&restored)
+        .filter(|(_, back)| **back > 0)
+        .map(|(group, _)| group.name.as_str())
+        .collect();
     let all: usize = cleared.iter().map(|group| group.members.len()).sum();
     let mut line = if prs > 0 {
         format!("Put {} back in {}.", finished_prs(prs), names.join(", "))

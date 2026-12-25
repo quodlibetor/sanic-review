@@ -51,7 +51,7 @@ mod threads;
 mod transcript;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     future::Future,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
@@ -555,17 +555,13 @@ struct App {
     /// Drafts GitHub has that the store failed to mark posted, so they're
     /// never sent again while `serve` runs.
     taken: Mutex<HashSet<i64>>,
-    /// Members just removed from a group, with their place in it and
-    /// whether that closed it: all the Undo after Remove may put back.
-    removed: Mutex<HashMap<(sanic_store::LabelId, PrKey), (i64, bool)>>,
-    /// The members each group's last Clear merged & closed took out, with
-    /// their places in it: all its Undo may put back.
-    cleared: Mutex<HashMap<sanic_store::LabelId, Vec<(PrKey, i64)>>>,
     /// The groups just ungrouped by hand, for their Undo.
     ungrouped: Mutex<HashSet<sanic_store::LabelId>>,
-    /// What an index row's group add or remove just did, by the number its
-    /// redirect names, with the Undo that goes with it.
-    row_notes: Mutex<HashMap<u64, row_groups::RowNote>>,
+    /// What a group add, remove or clear just did, wherever it was sent
+    /// from, by a number that grows and that the index's redirect names,
+    /// with the Undo that goes with it: one record, so an Undo spent on the
+    /// index isn't offered on the group's page, nor the other way round.
+    row_notes: Mutex<BTreeMap<u64, row_groups::RowNote>>,
     /// The number the next of those gets.
     next_note: std::sync::atomic::AtomicU64,
     /// Fetches for diffs at PR heads, on their way or failed; see
@@ -613,21 +609,13 @@ impl App {
         self.taken.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn removed(&self) -> MutexGuard<'_, HashMap<(sanic_store::LabelId, PrKey), (i64, bool)>> {
-        self.removed.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn cleared(&self) -> MutexGuard<'_, HashMap<sanic_store::LabelId, Vec<(PrKey, i64)>>> {
-        self.cleared.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn ungrouped(&self) -> MutexGuard<'_, HashSet<sanic_store::LabelId>> {
         self.ungrouped
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn row_notes(&self) -> MutexGuard<'_, HashMap<u64, row_groups::RowNote>> {
+    fn row_notes(&self) -> MutexGuard<'_, BTreeMap<u64, row_groups::RowNote>> {
         self.row_notes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -695,10 +683,8 @@ impl Dashboard {
                 previewed: Mutex::new(HashMap::new()),
                 posting: tokio::sync::Mutex::new(HashSet::new()),
                 taken: Mutex::new(HashSet::new()),
-                removed: Mutex::new(HashMap::new()),
-                cleared: Mutex::new(HashMap::new()),
                 ungrouped: Mutex::new(HashSet::new()),
-                row_notes: Mutex::new(HashMap::new()),
+                row_notes: Mutex::new(BTreeMap::new()),
                 next_note: std::sync::atomic::AtomicU64::new(1),
                 fetches: Mutex::new(HashMap::new()),
             }),

@@ -2854,7 +2854,10 @@ fonttools (run through `uv`, which only this task needs) to
     the tab lists under it, indented, in the group page's order (repos in
     paste order, stacks top first, then loose PRs); those PRs show only
     there, not in a status section too, and the PRs in no group of the
-    tab's kind follow in the status sections as before. In a group of your
+    tab's kind follow in the status sections as before. A group of your PRs
+    with none in it, every one cleared or removed, has no row: it stays
+    open, so the pickers and `labels list` still offer its name, the next
+    PR added brings its row back, and `/labels` lists it. In a group of your
     PRs its merged and closed members have a row too, and one GitHub no
     longer shows, led by how it ended, until cleared or removed: they
     count in "N of M shown", not in the tab's count or the filter's, and a
@@ -2910,10 +2913,10 @@ fonttools (run through `uv`, which only this task needs) to
       Review all left (`R`, review groups with PRs left; its card always
       asks, and leaves out a PR whose changes reach `.claude`, as the group
       page's does) or Clear merged & closed (`X`, groups of your PRs with
-      some to clear; it lands on the group page, whose note has the Undo),
+      some to clear; it comes back to the index, whose note has the Undo),
       Paste into group (`b`, Paste a batch with the group preset, as
       `/intake?group=<id>`), and More: Rename, Ungroup and Delete, the group
-      page's cards. Started from an index row, `X`'s clear, Review all
+      page's cards. Started from an index row, Review all
       left (`R`), Rename and Ungroup all land on the group page (Ungroup's
       with its Undo), and Delete on `/labels`; each adds that page to the
       browser's history, so Back returns to the index. (An action's
@@ -2936,7 +2939,9 @@ fonttools (run through `uv`, which only this task needs) to
     ones ("Past groups"), most recently ended first, with "finished: every
     PR settled" or "ungrouped by you" and the date. They're history: the
     list has no form, and nothing reopens them. Any other `closed` value
-    is a 400. A group of your PRs is marked "mine" in both lists. The group page's crumb "Groups" links to `/labels`, and so
+    is a 400. A group of your PRs is marked "mine" in both lists, and those
+    with no PRs come after the other open ones, under "Empty", each a link
+    to its page to rename or delete it. The group page's crumb "Groups" links to `/labels`, and so
     does deleting a group.
 - **Top bar.** Every page's: home, where the page is, the counts as
   `ai: R←Q · drafts: N`, and a link to Settings. `R` is the running runs
@@ -4420,11 +4425,24 @@ fonttools (run through `uv`, which only this task needs) to
     count of members a refresh last found merged, closed or gone, and
     shown only while there are some: one post takes all of them out
     at once (`Store::clear_finished`), leaving the group open, and lands
-    here with an Undo, which puts back what that clear took out, each at
-    its place, all or none, and never two at one place (`Store::restore_cleared`); the dashboard remembers each
-    group's last clear until its Undo or a restart, as it does Remove from
-    group's. The heading of Your PRs has Clear merged & closed from all
-    groups while any has some: one post (`/groups/clear-finished`,
+    here, or on the index when sent from its row there, with an Undo,
+    which puts back what that clear took out, each at its place, all or
+    none (`Store::restore_cleared`). A PR that joined since and has one of
+    those places goes behind the one put back, so no two share a place; the
+    same goes for a removal's Undo.
+
+    The index and the group page keep these Undos in one record, in memory
+    until a restart, so one spent in either place is gone from the other,
+    and one that fails can be tried again. The row of a group that's empty
+    is off the index, so its page offers one Undo however you came to it:
+    that of the latest removal or clear, wherever it was sent from, that
+    can still put something back. One whose PRs are all in open groups now
+    isn't offered. After Clear merged & closed from all groups, that Undo
+    is the whole clear's, as on the index: the page names the other groups
+    and says it puts back what was taken out of all of them.
+
+    The heading of Your PRs has Clear merged & closed from all groups while
+    any has some: one post (`/groups/clear-finished`,
     `Store::clear_all_finished`) clears every open group of your PRs and
     lands on the index, whose note names the groups and has one Undo for
     all of it. A PR that joined another group since stays there, and the
