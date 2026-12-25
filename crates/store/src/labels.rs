@@ -292,8 +292,28 @@ pub struct MineAdded {
     pub joined: Vec<PrKey>,
     /// Those of them that left another group, and what that changed.
     pub undo: AddUndo,
+    /// The rest of the stack, left in the other groups they're in.
+    pub left: Vec<StackLeft>,
     /// Members left unpinned by [`MAX_MINE_PINNED`].
     pub over_cap: u32,
+}
+
+/// What adding a PR to a group does with the rest of its GitHub stack:
+/// see [`Store::stack_to_add`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StackToAdd {
+    /// Those that go with it, bottom first.
+    pub add: Vec<PrKey>,
+    pub left: Vec<StackLeft>,
+}
+
+/// A member of a PR's stack in a group of its own, which adding the PR to
+/// another leaves there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackLeft {
+    pub key: PrKey,
+    /// The name of the open group it's in.
+    pub group: String,
 }
 
 /// A label.
@@ -910,20 +930,32 @@ impl Store {
         membership(&self.conn, key)
     }
 
-    /// The other tracked PRs in `key`'s GitHub stack, as last polled,
-    /// bottom first: those not found merged, closed or gone, not archived,
-    /// and of `kind` for `me` (by `me` for [`LabelKind::Mine`], by others
-    /// for [`LabelKind::Review`]). Empty when it's in no stack.
-    pub fn stack_siblings(&self, key: &PrKey, kind: LabelKind, me: &str) -> Result<Vec<PrKey>> {
-        stack_siblings(&self.conn, key, kind, me)
+    /// The other tracked PRs in `key`'s GitHub stack, as last polled, that
+    /// adding `key` to the group named `name` concerns: those not found
+    /// merged, closed or gone, not archived, and of `kind` for `me` (by
+    /// `me` for [`LabelKind::Mine`], by others for [`LabelKind::Review`]).
+    /// A member in no group, in the one `key` is in now, or in `name`
+    /// already goes with it. One in another group stays there, so a stack
+    /// split between groups stays split. Both are empty when `key` is in
+    /// no stack.
+    pub fn stack_to_add(
+        &self,
+        key: &PrKey,
+        name: &LabelName,
+        kind: LabelKind,
+        me: &str,
+    ) -> Result<StackToAdd> {
+        let into = self.label_named(name)?.map(|label| label.id);
+        stack_to_add(&self.conn, key, into, kind, me)
     }
 
     /// Adds your PR `key`, and up to `most - 1` of your other open PRs of
     /// its GitHub stack the store tracks, to the group of your PRs named
     /// `name`, in one transaction: an open group of that name, ignoring
-    /// case, is reused, and otherwise a new one is created. A PR in another
-    /// group moves, and a group of reviews it leaves closes if only settled
-    /// members are left. A group of reviews of that name refuses it.
+    /// case, is reused, and otherwise a new one is created. The PR moves
+    /// from another group, with the stack members in that one or in none;
+    /// the others stay, as [`Store::stack_to_add`] says, and a
+    /// group of reviews it leaves closes if only settled members are left. A group of reviews of that name refuses it.
     /// Nothing is queued: `labels add` and the index's "+ group" add your
     /// PRs here, never through intake.
     pub fn add_mine(
@@ -971,12 +1003,9 @@ impl Store {
                 (tx.last_insert_rowid(), LabelWas::New)
             }
         };
+        let stack = stack_to_add(&tx, key, Some(label), LabelKind::Mine, me)?;
         let mut keys = vec![key.clone()];
-        keys.extend(
-            stack_siblings(&tx, key, LabelKind::Mine, me)?
-                .into_iter()
-                .take(most.saturating_sub(1)),
-        );
+        keys.extend(stack.add.into_iter().take(most.saturating_sub(1)));
         let mut joined = Vec::new();
         let mut moved = Vec::new();
         let mut over_cap = 0;
@@ -1008,6 +1037,7 @@ impl Store {
                 // A group of your PRs never closes by itself.
                 closed: false,
             },
+            left: stack.left,
             over_cap,
         }))
     }
@@ -1647,7 +1677,33 @@ impl Store {
     }
 }
 
-/// [`Store::stack_siblings`], on the connection or in a transaction.
+/// [`Store::stack_to_add`], on the connection or in a transaction, `into`
+/// being the group added to if it's open already.
+fn stack_to_add(
+    conn: &rusqlite::Connection,
+    key: &PrKey,
+    into: Option<LabelId>,
+    kind: LabelKind,
+    me: &str,
+) -> Result<StackToAdd> {
+    let current = membership(conn, key)?.map(|m| m.label);
+    let mut stack = StackToAdd::default();
+    for sibling in stack_siblings(conn, key, kind, me)? {
+        match membership(conn, &sibling)? {
+            Some(other) if ![into, current].contains(&Some(other.label)) => {
+                stack.left.push(StackLeft {
+                    key: sibling,
+                    group: other.name,
+                });
+            }
+            _ => stack.add.push(sibling),
+        }
+    }
+    Ok(stack)
+}
+
+/// The other tracked PRs in `key`'s GitHub stack, bottom first: those not
+/// found merged, closed or gone, not archived, and of `kind` for `me`.
 fn stack_siblings(
     conn: &rusqlite::Connection,
     key: &PrKey,
@@ -3205,8 +3261,7 @@ mod tests {
         store.set_archived(&key(13), true, ME).unwrap();
 
         let numbers = |of| -> Vec<u32> {
-            store
-                .stack_siblings(&key(of), LabelKind::Review, ME)
+            stack_siblings(&store.conn, &key(of), LabelKind::Review, ME)
                 .unwrap()
                 .iter()
                 .map(|k| k.number)
@@ -3775,15 +3830,49 @@ mod tests {
             .record_whole(&in_stack(3, 3, ME), ME, "default", &[])
             .unwrap();
         assert_eq!(
-            store.stack_siblings(&key(1), LabelKind::Mine, ME).unwrap(),
+            stack_siblings(&store.conn, &key(1), LabelKind::Mine, ME).unwrap(),
             [key(3)]
         );
         assert_eq!(
-            store
-                .stack_siblings(&key(1), LabelKind::Review, ME)
-                .unwrap(),
+            stack_siblings(&store.conn, &key(1), LabelKind::Review, ME).unwrap(),
             [key(2)]
         );
+    }
+
+    #[test]
+    fn a_stack_split_between_groups_stays_split() {
+        let mut store = Store::open_in_memory().unwrap();
+        for number in 1..=4 {
+            let snap = PrSnapshot {
+                author: ME.into(),
+                ..stacked(number, 7, number)
+            };
+            store.record_whole(&snap, ME, "default", &[]).unwrap();
+        }
+        let rings = open_mine(&mut store, "rings");
+        let emeralds = open_mine(&mut store, "emeralds");
+        store.add_member(rings, &key(1), ME).unwrap();
+        store.add_member(rings, &key(2), ME).unwrap();
+        store.add_member(emeralds, &key(3), ME).unwrap();
+
+        // 2 shares 1's group and 4 is in none, so both go; 3 has its own.
+        let MineAdd::Added(added) = store.add_mine(&key(1), &name("chaos"), ME, 10).unwrap() else {
+            panic!("not added");
+        };
+        assert_eq!(added.joined, [key(1), key(2), key(4)]);
+        let left = StackLeft {
+            key: key(3),
+            group: "emeralds".into(),
+        };
+        assert_eq!(added.left, [left]);
+        assert!(store.member_seq(emeralds, &key(3)).unwrap().is_some());
+
+        // The ones in the group added to aren't left behind.
+        let stack = store
+            .stack_to_add(&key(3), &name("Chaos"), LabelKind::Mine, ME)
+            .unwrap();
+        assert_eq!(stack.add, [key(1), key(2), key(4)]);
+        assert!(stack.left.is_empty());
     }
 
     #[test]

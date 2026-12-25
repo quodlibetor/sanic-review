@@ -462,6 +462,40 @@ async fn plus_group_adds_your_own_pr_and_your_stack_without_intake() {
     assert!(f.serve.intakes.lock().unwrap().is_empty());
 }
 
+/// Someone else's PR goes to intake without the stack members that are in
+/// groups of their own, and the note says where they are.
+#[tokio::test]
+async fn plus_group_leaves_others_stack_members_in_their_own_groups() {
+    let f = fixture(false).await;
+    f.stack_of_three();
+    let chaos = sanic_core::label::LabelName::parse("chaos").unwrap();
+    let (chaos, _) = f
+        .store()
+        .create_or_reuse_label(&chaos, None, sanic_store::LabelKind::Review)
+        .unwrap();
+    f.store().add_member(chaos, &key(31), "me").unwrap();
+    let speed = f.new_label("sanic-speed", None);
+    f.intake_joins(speed, &[key(32)], false);
+    let added = f
+        .post("/pr/org/repo/32/groups", &[("name", "sanic-speed")])
+        .await;
+    let asked: Vec<_> = f
+        .serve
+        .intakes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(keys, ..)| keys.clone())
+        .collect();
+    assert_eq!(asked, [vec![key(32)]]);
+    let page = f.get(location(&added)).await.body;
+    let note = note_of(&page).unwrap();
+    assert!(
+        note.contains("Left org/repo#31 of its stack in chaos."),
+        "{note}"
+    );
+}
+
 /// "group" on your PR in a group of yours moves it, and its stack, to
 /// the group named, and Undo puts them back where they were. A closed
 /// group's name makes a fresh group.
@@ -531,12 +565,17 @@ async fn plus_group_moves_your_pr_and_undo_puts_it_back() {
     );
     assert!(note.contains("Didn't put org/repo#34 back"), "{note}");
 
-    // With the group the add made gone, the moved PRs still go back.
+    // With the group the add made gone, the moved PR still goes back. Its
+    // stack member in a group of its own never left it.
     let moved = f
         .post("/pr/org/repo/35/groups", &[("name", "emeralds")])
         .await;
     let page = f.get(location(&moved)).await.body;
     let note = note_of(&page).unwrap();
+    assert!(
+        note.contains("Left org/repo#34 of its stack in chaos."),
+        "{note}"
+    );
     let start = note.find("/groups/undo/").unwrap();
     let undo_uri = note[start..start + note[start..].find('"').unwrap()].to_owned();
     let emeralds = sanic_core::label::LabelName::parse("emeralds").unwrap();
@@ -547,11 +586,7 @@ async fn plus_group_moves_your_pr_and_undo_puts_it_back() {
     assert_eq!(f.store().member_seq(rings, &key(35)).unwrap(), Some(2));
     let page = f.get(location(&undone)).await.body;
     let note = note_of(&page).unwrap();
-    // Its stack moved with it: org/repo#34 goes back to chaos.
-    assert!(
-        note.contains("is gone. Put org/repo#35, org/repo#34 back"),
-        "{note}"
-    );
+    assert!(note.contains("is gone. Put org/repo#35 back"), "{note}");
     assert_eq!(
         f.store().membership(&key(34)).unwrap().map(|m| m.label),
         Some(since)

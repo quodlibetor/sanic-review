@@ -14,7 +14,7 @@ doesn't need to be asked first.
 
 ```sh
 sanic-review labels list                     # every open group and its pull requests
-sanic-review labels add <PR> "<group>"       # add a pull request and its stack, moving them
+sanic-review labels add <PR> "<group>"       # add a pull request and its stack
 sanic-review labels remove <PR> "<group>"    # take one pull request out of a group
 sanic-review labels rename "<old>" "<new>"   # rename a group, or merge it into another
 sanic-review labels ungroup "<group>"        # ungroup a group whose work is done
@@ -24,7 +24,10 @@ sanic-review labels ungroup "<group>"        # ungroup a group whose work is don
 `owner/repo#123`. `add` also adds the rest of the pull request's GitHub
 stack that sanic-review tracks, so adding one pull request of a stack is
 enough. A pull request is in one group at most: `add` of one that is in
-another group moves it, with its stack, out of that group. Ungrouping a
+another group moves it out of that group, along with the members of its
+stack that are in the same group. Members of its stack in a different group
+stay there, and `add` says which; add each of those by itself to move it.
+Ungrouping a
 group lets its pull requests go and keeps the group only as history; its
 name is then free for a new group. A group of other people's pull requests
 is also ungrouped by itself, as finished, once every pull request in it is

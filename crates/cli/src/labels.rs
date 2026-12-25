@@ -50,7 +50,9 @@ enum LabelsCommand {
     },
     /// Add a PR, and the rest of its GitHub stack that sanic-review tracks,
     /// to a group, creating the group if no open group has the name. A PR
-    /// is in one group at most: one in another group moves. Your own PRs go
+    /// is in one group at most: one in another group moves, with the
+    /// members of its stack in that group too; members in any other group
+    /// stay there. Your own PRs go
     /// in a group of your PRs, and others' in a group of reviews; a group
     /// holds one kind. Adding someone else's PR asks the running `serve`,
     /// which queues its review as a paste would.
@@ -232,6 +234,14 @@ fn add_mine(store: &mut Store, key: &PrKey, name: &LabelName, me: &str) -> Resul
                 let _ = writeln!(out, "Added {} to \"{shown}\".", pr.url());
             }
         }
+    }
+    for left in &added.left {
+        let _ = writeln!(
+            out,
+            "Left {} of its stack in \"{}\".",
+            left.key.url(),
+            left.group
+        );
     }
     for from in &added.undo.finished {
         if let Some(name) = added

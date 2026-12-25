@@ -313,8 +313,9 @@ works without `serve`, which needs only to have run once to record your
 login; a running `serve`'s pages read the change when they're next
 loaded. `add` of your own PR, one the store tracks, creates or reuses a
 group of your PRs and adds it with the rest of its GitHub stack the store
-tracks that's yours and open, as pr-roundup's `set` does, in one
-transaction (`Store::add_mine`, which the index's "group" on Your PRs
+tracks that's yours and open, as pr-roundup's `set` does (a stack member
+in a group other than the one the PR is in stays there; see One group per
+PR), in one transaction (`Store::add_mine`, which the index's "group" on Your PRs
 calls too).
 
 `add` of anyone else's PR, or of one the store doesn't track, asks the
@@ -326,8 +327,8 @@ and the `.claude` hold. The command writes a row to `group_requests`, as
 often as `start_requests`, marks each row taken (in the same transaction
 that reads it), and hands it to `Control::intake` as the index's "group"
 does: the kind check against an existing group of that name, the PR's
-tracked stack of its own kind, one batch under that one name. It writes
-back whether the PR joined the group and what came of it in the index
+tracked stack of its own kind (less members in other groups), one batch
+under that one name. It writes back whether the PR joined the group and what came of it in the index
 note's words, which the command prints, failing if it wasn't added. A row
 `serve` hasn't taken within a few seconds is withdrawn by the command,
 which fails saying `serve` isn't running, so nothing it asked for happens
@@ -780,6 +781,11 @@ against stored state, never from notification payloads.
   join a group: a paste, the index's "group", `labels add` (and the
   `serve` request it makes for someone else's PR) and a merge. The kind
   check comes first, so a PR never moves into a group of the other kind.
+  Adding one PR by the index's "group" or `labels add` takes along the
+  members of its GitHub stack that are in no group, or in the one the PR
+  is in now (`Store::stack_to_add`). A member in any other group stays in
+  it, so a stack split between groups on purpose stays split, and the
+  answer names it and its group.
   The move, the pins and their cap happen in one transaction; the group
   the PR left gets the settle check, as after Remove from group, so a
   review group left with only settled members closes. Closing a group
@@ -2643,7 +2649,8 @@ fonttools (run through `uv`, which only this task needs) to
     the tab it was sent from.
     - **Someone else's PR**, and the rest of its GitHub stack that the
       store tracks, by others and not merged, closed, gone or archived
-      (same stack number, as last polled), go to `Control::intake` as one
+      (same stack number, as last polled), but for members in groups of
+      their own (see One group per PR), go to `Control::intake` as one
       batch under that one name, with no source, as pr-roundup's `set`
       tags a stack. So intake decides everything as it does for a paste:
       an open group of that name, ignoring case, is reused, any other
@@ -2653,7 +2660,7 @@ fonttools (run through `uv`, which only this task needs) to
       `.claude` hold. Adding a PR to a group is consent to queue its
       review, as for a paste.
     - **Your own PR**, and the rest of its stack the store tracks that's
-      yours and open, join a group of your PRs through `Store::add_mine`,
+      yours and open, with the same exception, join a group of your PRs through `Store::add_mine`,
       as `sanic-review labels add` does: no intake, no `serve`, nothing
       queued. An open group of that name is reused, any other name
       creates one, members in another group of yours move, and the
@@ -2667,7 +2674,8 @@ fonttools (run through `uv`, which only this task needs) to
     queued 2 reviews (2 held: manual reviews)."; for your own PR, without
     the reviews, and saying when the group is new), including how many
     are not polled for the group cap, the PRs that moved and from where
-    ("Moved org/repo#4 from sanic-speed"), and a group that closed, and an
+    ("Moved org/repo#4 from sanic-speed"), the stack members left in their
+    own groups ("Left org/repo#6 of its stack in rings."), and a group that closed, and an
     Undo. The dashboard keeps, in memory and by a number the redirect
     names (`?did=`), what the action changed: the memberships an add made
     (siblings included, but none the PR or a sibling already had),

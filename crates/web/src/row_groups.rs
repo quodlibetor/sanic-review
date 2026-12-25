@@ -1,7 +1,7 @@
 //! Groups from the index's rows: each row's "group" menu, whose box adds
 //! the PR, and the rest of its GitHub stack the store tracks, to a group
-//! by name, moving those in another group, and whose "Remove from" takes
-//! the PR out of its open group. Someone else's PR goes through
+//! by name, leaving the stack members that have another group, and whose
+//! "Remove from" takes the PR out of its open group. Someone else's PR goes through
 //! [`Control::intake`](crate::Control::intake), as a pasted batch does, so
 //! the group cap, auto-close, and review queueing under the manual reviews
 //! and `.claude` holds are decided in one place. Your own goes to a group of your PRs through
@@ -24,7 +24,7 @@ use sanic_core::{
 };
 use sanic_store::{
     AddUndo, AddUndone, LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, MineAdd, MineAdded,
-    UndoneAdd,
+    StackLeft, StackToAdd, UndoneAdd,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -266,7 +266,7 @@ pub async fn add(
 ) -> Result<Redirect, Error> {
     let key = path.key()?;
     let name = LabelName::parse(&form.name).map_err(|why| Error::BadRequest(why.to_string()))?;
-    let siblings = {
+    let StackToAdd { add, left } = {
         let store = app.store();
         let Some(pr) = store.pr_summary(&key).map_err(Error::pr(&key))? else {
             return Err(Error::NotFound(format!("{} isn't tracked", key.url())));
@@ -290,11 +290,11 @@ pub async fn add(
             return Ok(landing(&app, form.back.as_deref(), note));
         }
         store
-            .stack_siblings(&key, kind, &app.me)
+            .stack_to_add(&key, &name, kind, &app.me)
             .map_err(Error::pr(&key))?
     };
     let mut keys = vec![key.clone()];
-    keys.extend(siblings.into_iter().take(MAX_INTAKE_PRS - 1));
+    keys.extend(add.into_iter().take(MAX_INTAKE_PRS - 1));
     info!(
         url = %key.url(),
         stack = keys.len() - 1,
@@ -312,7 +312,7 @@ pub async fn add(
     };
     let label = done.label;
     let shown = label_name(&app, label)?.unwrap_or_else(|| name.to_string());
-    let note = added_note(&done, label, &key, &shown);
+    let note = added_note(&done, label, &key, &shown, &left);
     Ok(landing(&app, form.back.as_deref(), note))
 }
 
@@ -370,13 +370,13 @@ fn mine_note(key: &PrKey, added: MineAdded) -> RowNote {
         was,
         joined,
         undo,
+        left,
         over_cap,
     } = added;
     if joined.is_empty() && was == LabelWas::Open {
-        return RowNote {
-            lines: vec![format!("{key} is already in {name}.")],
-            undo: None,
-        };
+        let mut lines = vec![format!("{key} is already in {name}.")];
+        lines.extend(left_lines(&left));
+        return RowNote { lines, undo: None };
     }
     let stack: Vec<PrKey> = joined.iter().filter(|k| *k != key).cloned().collect();
     let what = match (joined.contains(key), stack.is_empty()) {
@@ -393,6 +393,7 @@ fn mine_note(key: &PrKey, added: MineAdded) -> RowNote {
         (None, _) => format!("{key} is already in {name}."),
     }];
     lines.extend(moved_lines(&undo.moved, &undo.finished));
+    lines.extend(left_lines(&left));
     if over_cap > 0 {
         lines.push(format!(
             "{over_cap} not polled: over the {MAX_MINE_PINNED}-PR cap of groups of your PRs"
@@ -409,10 +410,32 @@ fn mine_note(key: &PrKey, added: MineAdded) -> RowNote {
     }
 }
 
+/// The stack members an add left in groups of their own, a line a group.
+fn left_lines(left: &[StackLeft]) -> Vec<String> {
+    let mut groups: Vec<(&str, Vec<PrKey>)> = Vec::new();
+    for StackLeft { key, group } in left {
+        match groups.iter_mut().find(|(name, _)| name == group) {
+            Some((_, keys)) => keys.push(key.clone()),
+            None => groups.push((group, vec![key.clone()])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(name, keys)| format!("Left {} of its stack in {name}.", listed(&keys)))
+        .collect()
+}
+
 /// What adding `key` to `label` did, and its Undo if it changed anything.
-fn added_note(done: &Intaken, label: LabelId, key: &PrKey, name: &str) -> RowNote {
+fn added_note(
+    done: &Intaken,
+    label: LabelId,
+    key: &PrKey,
+    name: &str,
+    left: &[StackLeft],
+) -> RowNote {
     let added = Added::of(done);
-    let lines = added.lines(done, key, name);
+    let mut lines = added.lines(done, key, name);
+    lines.extend(left_lines(left));
     if !added.changed() {
         return RowNote { lines, undo: None };
     }
@@ -470,10 +493,11 @@ impl Added {
 }
 
 /// What adding `key`, and the rest of its stack, to the group named
-/// `name`, came to in words, from intake's answer; and whether `key` is
-/// in the group now. For `sanic-review labels add`, which has no Undo.
+/// `name`, came to in words, from intake's answer and the members `left`
+/// in groups of their own; and whether `key` is in the group now. For
+/// `sanic-review labels add`, which has no Undo.
 #[must_use]
-pub fn added_words(done: &Intaken, key: &PrKey, name: &str) -> (bool, String) {
+pub fn added_words(done: &Intaken, key: &PrKey, name: &str, left: &[StackLeft]) -> (bool, String) {
     let outcome = done
         .outcomes
         .iter()
@@ -496,7 +520,11 @@ pub fn added_words(done: &Intaken, key: &PrKey, name: &str) -> (bool, String) {
                 key.url()
             ),
         ),
-        _ => (true, Added::of(done).lines(done, key, name).join(" ")),
+        _ => {
+            let mut lines = Added::of(done).lines(done, key, name);
+            lines.extend(left_lines(left));
+            (true, lines.join(" "))
+        }
     }
 }
 

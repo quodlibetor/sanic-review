@@ -1315,8 +1315,9 @@ async fn answer_group_request(
 }
 
 /// Adds `request`'s PR, and the rest of its GitHub stack the store tracks
-/// of its kind, to its group through intake, as the index's "+ group"
-/// does. Returns whether the PR is in the group now, and what came of it.
+/// of its kind, but for members in groups of their own, to its group
+/// through intake, as the index's "+ group" does. Returns whether the PR is
+/// in the group now, and what came of it.
 async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result<(bool, String)> {
     let key = &request.key;
     let name = match LabelName::parse(&request.label) {
@@ -1324,7 +1325,7 @@ async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result
         Err(why) => return Ok((false, why.to_string())),
     };
     let me = control.worker.me();
-    let keys = {
+    let (keys, left) = {
         let store = control.store.lock().unwrap_or_else(PoisonError::into_inner);
         match store.pr_summary(key)? {
             Some(pr) => {
@@ -1332,17 +1333,13 @@ async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result
                 if let Some(label) = store.label_named(&name)?.filter(|l| l.kind != kind) {
                     return Ok((false, other_kind_words(key, &label.name, label.kind)));
                 }
+                let stack = store.stack_to_add(key, &name, kind, me)?;
                 let mut keys = vec![key.clone()];
-                keys.extend(
-                    store
-                        .stack_siblings(key, kind, me)?
-                        .into_iter()
-                        .take(MAX_INTAKE_PRS - 1),
-                );
-                keys
+                keys.extend(stack.add.into_iter().take(MAX_INTAKE_PRS - 1));
+                (keys, stack.left)
             }
             // Intake reads it from GitHub, and decides its kind there.
-            None => vec![key.clone()],
+            None => (vec![key.clone()], Vec::new()),
         }
     };
     let done = match control.add_batch(keys, name.clone(), None).await? {
@@ -1365,7 +1362,7 @@ async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result
         .unwrap_or_else(PoisonError::into_inner)
         .label(label)?
         .map_or_else(|| name.to_string(), |label| label.name);
-    Ok(added_words(&done, key, &shown))
+    Ok(added_words(&done, key, &shown, &left))
 }
 
 fn archive(key: &PrKey, archived: bool, store: &Mutex<Store>, me: &str, data_dir: &Path) {
