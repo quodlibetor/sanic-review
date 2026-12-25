@@ -103,7 +103,7 @@ pub(crate) struct Group {
     pub(crate) label: Label,
     /// In paste order.
     pub(crate) members: Vec<MemberRow>,
-    overview: Overview,
+    pub(crate) overview: Overview,
     /// The members the poller polls, by a pin or because the lists have
     /// them: none while the group is closed, which pins nothing.
     polled: HashSet<PrKey>,
@@ -211,13 +211,12 @@ impl Group {
             .collect()
     }
 
-    /// The members' keys in [`Group::arranged`]'s order.
-    pub(crate) fn arranged_keys(&self) -> Vec<PrKey> {
+    /// The members one after another, in [`Group::arranged`]'s order.
+    pub(crate) fn in_order(&self) -> Vec<MemberRow> {
         self.arranged()
             .into_iter()
             .flat_map(|(_, stacks)| stacks)
             .flat_map(|stack| stack.members)
-            .map(|member| member.member.key().clone())
             .collect()
     }
 
@@ -773,7 +772,7 @@ fn my_stance(app: &App, group: &Group, member: &MemberRow) -> Option<Stance> {
 }
 
 /// The fixed tag of a member a refresh found merged, closed or gone.
-fn closed_tag(how: ClosedAs) -> Tag {
+pub(crate) fn closed_tag(how: ClosedAs) -> Tag {
     let word = match how {
         ClosedAs::Merged => "Merged",
         ClosedAs::Closed => "Closed",

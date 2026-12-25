@@ -33,7 +33,9 @@ use crate::{
     filter::{self, IndexQuery, RowValues, Side, count},
     groups,
     groups::GroupRows,
-    hold, output,
+    hold,
+    labels::{Group, closed_tag},
+    output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref, row_key},
     pr_href,
     row_groups::{self, RowGroups},
@@ -956,6 +958,7 @@ fn owed_list(
         listed,
         &shown,
         |l| owed_row(app, l.pr, l.group, overview, rows, &back),
+        |_, _| None,
         app,
     );
     // A PR in a group shows under it, not in a status section.
@@ -1078,6 +1081,7 @@ fn my_list(
         listed,
         &shown,
         |l| my_row(app, l.pr, overview, rows, &back),
+        |group, member| finished_row(app, group, member, rows, query),
         app,
     );
     let held_by = groups.holders(LabelKind::Mine);
@@ -1136,13 +1140,16 @@ fn my_list(
 /// rows of its members the filter leaves, in the group page's order. Every
 /// open group shows its row, even with none of its PRs shown, so its
 /// actions stay in reach; "N of M shown" counts against the members the
-/// tab lists before the filter, as the section headings do.
+/// tab lists before the filter, as the section headings do, and in a group
+/// of your PRs the merged and closed ones too: `finished` is such a
+/// member's row, or `None` while the filter hides it.
 fn group_blocks<'l, 'a, P: Keyed, G>(
     groups: &GroupRows,
     kind: LabelKind,
     listed: &'l [Listing<'a, P, G>],
     shown: &[&'l Listing<'a, P, G>],
     row: impl Fn(&Listing<'a, P, G>) -> Markup,
+    finished: impl Fn(&Group, &MemberRow) -> Option<Markup>,
     app: &App,
 ) -> Markup {
     let shown_by: HashMap<&PrKey, &Listing<P, G>> =
@@ -1150,9 +1157,18 @@ fn group_blocks<'l, 'a, P: Keyed, G>(
     let listed_keys: HashSet<&PrKey> = listed.iter().map(|l| l.pr.key()).collect();
     html! {
         @for (group, c) in groups.of(kind) {
-            @let keys = group.arranged_keys();
-            @let members: Vec<Markup> = keys.iter().filter_map(|k| shown_by.get(k)).map(|l| row(l)).collect();
-            @let all = keys.iter().filter(|k| listed_keys.contains(k)).count();
+            @let in_order = group.in_order();
+            @let ended = |m: &MemberRow| group.is_mine() && m.closed_as.is_some();
+            @let members: Vec<Markup> = in_order
+                .iter()
+                .filter_map(|m| {
+                    if ended(m) { finished(group, m) } else { shown_by.get(m.member.key()).map(|l| row(l)) }
+                })
+                .collect();
+            @let all = in_order
+                .iter()
+                .filter(|m| ended(m) || listed_keys.contains(m.member.key()))
+                .count();
             (groups::block(app, group, c, &members, all))
         }
     }
@@ -1584,6 +1600,44 @@ fn my_row(app: &App, pr: &MyPr, overview: &Overview, rows: &RowGroups, back: &st
             }
         }
     }
+}
+
+/// The row of a merged or closed member of a group of your PRs, or one
+/// GitHub no longer shows: how it ended, and its "group" menu. `None` while
+/// `query`'s filter hides it. It has no status or state to pick by, only
+/// its repo, its reviewers and its words.
+fn finished_row(
+    app: &App,
+    group: &Group,
+    member: &MemberRow,
+    rows: &RowGroups,
+    query: &IndexQuery,
+) -> Option<Markup> {
+    let how = member.closed_as?;
+    let key = member.member.key();
+    let overview = &group.overview;
+    let values = RowValues {
+        list: Side::Mine,
+        statuses: Vec::new(),
+        author: None,
+        reviewers: overview.facts.get(key).map_or_else(Vec::new, |f| {
+            f.reviewers.iter().map(|r| r.login.as_str()).collect()
+        }),
+        repo: key.repo.to_string(),
+        states: Vec::new(),
+        title: member.member.title(),
+        reference: key.to_string(),
+        pending: 0,
+    };
+    query.filter.matches(&values).then(|| {
+        html! {
+            div.ib data-row data-key=(key) data-href=(pr_href(key)) {
+                (unseen(overview, key))
+                (closed_cells(app, &member.member, overview, &closed_tag(how)))
+                span.a { (rows.group_menu(app, key, LabelKind::Mine, &query.href())) }
+            }
+        }
+    })
 }
 
 /// A row's cells: the lead, the status (reviewed by, and what the PR asks

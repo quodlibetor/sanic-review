@@ -1795,6 +1795,14 @@ impl Member {
             Self::Mine(pr) => &pr.key,
         }
     }
+
+    #[must_use]
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Owed(pr) => &pr.title,
+            Self::Mine(pr) => &pr.title,
+        }
+    }
 }
 
 /// One member of a label, with what its row and its [`Progress`] need.

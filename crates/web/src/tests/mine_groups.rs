@@ -269,9 +269,9 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
         row.contains(&format!(r#"data-paste="/intake?group={mine}""#)),
         "{row}"
     );
-    // Its open PRs are its members; the merged and closed aren't listed.
+    // All its PRs are its members, the merged and closed with them.
     let block = group_block(yours, mine);
-    for n in 1..=4 {
+    for n in 1..=6 {
         assert!(
             block.contains(&format!(r#"data-key="{}""#, zone(n))),
             "{n}: {block}"
@@ -374,5 +374,60 @@ async fn a_group_of_your_prs_lists_its_latest_work_first() {
     let index = f.get("/").await.body;
     let mine = &index[position(&index, r#"id="mine""#)..];
     let members = &mine[position(mine, "lmembers")..];
-    laps(members, &[3, 2]);
+    laps(members, &[4, 3, 2, 1]);
+}
+
+/// A merged or closed PR of yours stays under its group on the index, by
+/// how it ended, until it's removed or cleared.
+#[tokio::test]
+async fn merged_and_closed_prs_stay_under_their_group_until_taken_out() {
+    let f = fixture(false).await;
+    let count = |page: &str| {
+        let list = list_of(page, "mine");
+        let at = position(list, r#"Your PRs <span class="dim">"#);
+        let count = list[at..].split(['>', '<']).nth(2).unwrap();
+        count.parse::<usize>().unwrap()
+    };
+    let others = count(&f.get("/").await.body);
+    let label = f.mine_group();
+    let page = f.get("/").await.body;
+    let block = group_block(list_of(&page, "mine"), label);
+    let row = |n: u32| {
+        let at = position(block, &format!(r#"data-key="{}""#, zone(n)));
+        let rest = &block[at..];
+        &rest[..rest[1..]
+            .find("data-key=")
+            .map_or(rest.len(), |end| end + 1)]
+    };
+    assert!(row(5).contains("Merged"), "{}", row(5));
+    assert!(row(6).contains("Closed"), "{}", row(6));
+    for n in [5, 6] {
+        assert!(!row(n).contains("data-review-now"), "{}", row(n));
+        assert!(!row(n).contains("/archive"), "{}", row(n));
+    }
+    // They're not open PRs, so the tab doesn't count them.
+    assert_eq!(count(&page), others + 4);
+
+    // The words pick them; a status they can't have hides them. The copy the
+    // group's row carries keeps them all, so look at the rows.
+    let has = |text: &str, n: u32| text.contains(&format!(r#"data-key="{}""#, zone(n)));
+    let words = f.get("/?q=chili").await.body;
+    let block = group_block(list_of(&words, "mine"), label);
+    assert!(has(block, 6), "{block}");
+    assert!(!has(block, 5), "{block}");
+    assert!(block.contains("1 of 6 shown"), "{block}");
+    let ready = f.get("/?status=ready").await.body;
+    let block = group_block(list_of(&ready, "mine"), label);
+    assert!(!has(block, 6), "{block}");
+
+    let gone = f
+        .post(&format!("/pr/sanic/zone/5/groups/{label}/remove"), &[])
+        .await;
+    assert_eq!(gone.status, StatusCode::SEE_OTHER, "{}", gone.body);
+    let page = f.get("/").await.body;
+    assert!(!has(&page, 5), "{page}");
+    f.post(&format!("/labels/{label}/clear-finished"), &[])
+        .await;
+    let page = f.get("/").await.body;
+    assert!(!has(&page, 6), "{page}");
 }

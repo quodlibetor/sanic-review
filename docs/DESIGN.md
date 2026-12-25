@@ -2853,7 +2853,11 @@ fonttools (run through `uv`, which only this task needs) to
     the tab lists under it, indented, in the group page's order (repos in
     paste order, stacks top first, then loose PRs); those PRs show only
     there, not in a status section too, and the PRs in no group of the
-    tab's kind follow in the status sections as before. A PR of yours in a
+    tab's kind follow in the status sections as before. In a group of your
+    PRs its merged and closed members have a row too, and one GitHub no
+    longer shows, led by how it ended, until cleared or removed: they
+    count in "N of M shown", not in the tab's count or the filter's, and a
+    status or state picked in the filter hides them. A PR of yours in a
     review group stays in Your PRs, ungrouped there, with "Remove from"
     its group in its "group" menu. A
     group is one outlined box with rounded corners: its row is the title
