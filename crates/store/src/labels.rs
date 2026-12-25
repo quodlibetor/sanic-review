@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use color_eyre::eyre::{Result, WrapErr};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use sanic_core::{
     label::{LabelName, clean_source},
     manual::ManualReviews,
@@ -263,6 +263,16 @@ pub enum UndoneAdd {
     Deleted,
     /// The add closed it, every member being settled: it's open again.
     Reopened,
+}
+
+/// A PR as just read from GitHub.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadPr<'a> {
+    pub snapshot: &'a PrSnapshot,
+    /// How it ended, if it has.
+    pub closed: Option<ClosedAs>,
+    /// The profile that covers it.
+    pub profile: &'a str,
 }
 
 /// What [`Store::add_mine`] did.
@@ -982,6 +992,12 @@ impl Store {
         stack_to_add(&self.conn, key, into, kind, me)
     }
 
+    /// [`Store::stack_to_add`] for `key` where it is: the members that join
+    /// its group, whatever that's called by now, or that are in it already.
+    pub fn rest_of_stack(&self, key: &PrKey, kind: LabelKind, me: &str) -> Result<StackToAdd> {
+        stack_to_add(&self.conn, key, None, kind, me)
+    }
+
     /// Adds your PR `key`, and up to `most - 1` of your other open PRs of
     /// its GitHub stack the store tracks, to the group of your PRs named
     /// `name`, in one transaction: an open group of that name, ignoring
@@ -999,80 +1015,42 @@ impl Store {
         most: usize,
     ) -> Result<MineAdd> {
         let tx = self.conn.transaction()?;
-        let author: Option<String> = tx
-            .query_row(
-                "SELECT author FROM prs WHERE repo = ?1 AND number = ?2",
-                params![key.repo.to_string(), key.number],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(author) = author else {
-            return Ok(MineAdd::NotTracked);
-        };
-        if LabelKind::of(&author, me) != LabelKind::Mine {
-            return Ok(MineAdd::NotYours);
+        let added = add_mine(&tx, key, name, me, most)?;
+        if matches!(added, MineAdd::Added(_)) {
+            tx.commit()
+                .wrap_err_with(|| format!("adding {} to a group of your PRs", key.url()))?;
         }
-        let found = tx
-            .query_row(
-                &format!(
-                    "SELECT {LABEL_COLUMNS} FROM labels b
-                     WHERE b.name_key = ?1 AND b.closed_at IS NULL"
-                ),
-                [name.key()],
-                label_row,
-            )
-            .optional()?;
-        let (label, was) = match found {
-            Some(label) if label.kind != LabelKind::Mine => return Ok(MineAdd::OtherKind(label)),
-            Some(label) => (label.id, LabelWas::Open),
-            None => {
-                tx.execute(
-                    &format!(
-                        "INSERT INTO labels (name, name_key, created_at, kind)
-                         VALUES (?1, ?2, {NOW}, ?3)"
-                    ),
-                    params![name.as_str(), name.key(), LabelKind::Mine.as_str()],
-                )?;
-                (tx.last_insert_rowid(), LabelWas::New)
+        Ok(added)
+    }
+
+    /// [`Store::add_mine`] of a PR just `read` from GitHub by a command,
+    /// which records it first, as [`Store::record_labelled_summary`] does,
+    /// unless the store tracks it: a `serve` may have recorded it since the
+    /// command looked, with a baseline that's to stay. All in one
+    /// transaction, and nothing is written unless it's added.
+    pub fn record_and_add_mine(
+        &mut self,
+        read: &ReadPr<'_>,
+        name: &LabelName,
+        me: &str,
+        most: usize,
+    ) -> Result<MineAdd> {
+        let key = &read.snapshot.key;
+        // Immediate: it writes by what it reads first, and waits its turn
+        // rather than fail when `serve` writes in between.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if self.pr_summary(key)?.is_none() {
+            if read.closed.is_none() {
+                self.forget_closed(key)?;
             }
-        };
-        let stack = stack_to_add(&tx, key, Some(label), LabelKind::Mine, me)?;
-        let mut keys = vec![key.clone()];
-        keys.extend(stack.add.into_iter().take(most.saturating_sub(1)));
-        let mut joined = Vec::new();
-        let mut moved = Vec::new();
-        let mut over_cap = 0;
-        for pr in keys {
-            let fresh = insert_member(&tx, label, &pr)?;
-            if pin(&tx, &pr, me)? == LabelPin::OverCap {
-                over_cap += 1;
-            }
-            if let Joined::New(left) = fresh {
-                joined.push(pr);
-                moved.extend(left);
-            }
+            record(&tx, read, me, &[], crate::Fetched::Summary)?;
         }
-        let finished = settle_left(&tx, &moved, me)?;
-        let name: String =
-            tx.query_row("SELECT name FROM labels WHERE id = ?1", [label], |row| {
-                row.get(0)
-            })?;
-        tx.commit()
-            .wrap_err_with(|| format!("adding {} to a group of your PRs", key.url()))?;
-        Ok(MineAdd::Added(MineAdded {
-            label,
-            name,
-            was,
-            joined,
-            undo: AddUndo {
-                moved,
-                finished,
-                // A group of your PRs never closes by itself.
-                closed: false,
-            },
-            left: stack.left,
-            over_cap,
-        }))
+        let added = add_mine(&tx, key, name, me, most)?;
+        if matches!(added, MineAdd::Added(_)) {
+            tx.commit()
+                .wrap_err_with(|| format!("adding {} to a group of your PRs", key.url()))?;
+        }
+        Ok(added)
     }
 
     /// The Undo of adding `keys` to `label`: takes them out again, puts
@@ -1214,21 +1192,12 @@ impl Store {
         fetched: crate::Fetched,
     ) -> Result<LabelPin> {
         let tx = self.conn.transaction()?;
-        crate::write_snapshot(&tx, snapshot, me, profile, fetched)?;
-        crate::hold::skip_own(&tx, snapshot, me)?;
-        crate::log_triggers(&tx, snapshot, triggers)?;
-        if let Some(how) = closed {
-            tx.execute(
-                "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL,
-                     mine_pinned_at = NULL, closed_as = ?3
-                 WHERE repo = ?1 AND number = ?2",
-                params![
-                    snapshot.key.repo.to_string(),
-                    snapshot.key.number,
-                    how.as_str()
-                ],
-            )?;
-        }
+        let read = ReadPr {
+            snapshot,
+            closed,
+            profile,
+        };
+        record(&tx, &read, me, triggers, fetched)?;
         if let Some(label) = label {
             insert_member(&tx, label, &snapshot.key)?;
         }
@@ -1267,12 +1236,7 @@ impl Store {
                 params![key.repo.to_string(), key.number],
             )?;
         }
-        tx.execute(
-            "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL,
-                     mine_pinned_at = NULL, closed_as = ?3
-             WHERE repo = ?1 AND number = ?2",
-            params![key.repo.to_string(), key.number, how.as_str()],
-        )?;
+        end(&tx, key, how)?;
         insert_member(&tx, label, key)?;
         let pinned = pin(&tx, key, me)?;
         tx.commit()
@@ -1704,6 +1668,118 @@ impl Store {
             None => Ok(Vec::new()),
         }
     }
+}
+
+/// [`Store::add_mine`], in a transaction, which the caller commits only if
+/// it's added.
+fn add_mine(
+    tx: &Transaction<'_>,
+    key: &PrKey,
+    name: &LabelName,
+    me: &str,
+    most: usize,
+) -> Result<MineAdd> {
+    let author: Option<String> = tx
+        .query_row(
+            "SELECT author FROM prs WHERE repo = ?1 AND number = ?2",
+            params![key.repo.to_string(), key.number],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(author) = author else {
+        return Ok(MineAdd::NotTracked);
+    };
+    if LabelKind::of(&author, me) != LabelKind::Mine {
+        return Ok(MineAdd::NotYours);
+    }
+    let found = tx
+        .query_row(
+            &format!(
+                "SELECT {LABEL_COLUMNS} FROM labels b
+                 WHERE b.name_key = ?1 AND b.closed_at IS NULL"
+            ),
+            [name.key()],
+            label_row,
+        )
+        .optional()?;
+    let (label, was) = match found {
+        Some(label) if label.kind != LabelKind::Mine => return Ok(MineAdd::OtherKind(label)),
+        Some(label) => (label.id, LabelWas::Open),
+        None => {
+            tx.execute(
+                &format!(
+                    "INSERT INTO labels (name, name_key, created_at, kind)
+                     VALUES (?1, ?2, {NOW}, ?3)"
+                ),
+                params![name.as_str(), name.key(), LabelKind::Mine.as_str()],
+            )?;
+            (tx.last_insert_rowid(), LabelWas::New)
+        }
+    };
+    let stack = stack_to_add(tx, key, Some(label), LabelKind::Mine, me)?;
+    let mut keys = vec![key.clone()];
+    keys.extend(stack.add.into_iter().take(most.saturating_sub(1)));
+    let mut joined = Vec::new();
+    let mut moved = Vec::new();
+    let mut over_cap = 0;
+    for pr in keys {
+        let fresh = insert_member(tx, label, &pr)?;
+        if pin(tx, &pr, me)? == LabelPin::OverCap {
+            over_cap += 1;
+        }
+        if let Joined::New(left) = fresh {
+            joined.push(pr);
+            moved.extend(left);
+        }
+    }
+    let finished = settle_left(tx, &moved, me)?;
+    let name: String = tx.query_row("SELECT name FROM labels WHERE id = ?1", [label], |row| {
+        row.get(0)
+    })?;
+    Ok(MineAdd::Added(MineAdded {
+        label,
+        name,
+        was,
+        joined,
+        undo: AddUndo {
+            moved,
+            finished,
+            // A group of your PRs never closes by itself.
+            closed: false,
+        },
+        left: stack.left,
+        over_cap,
+    }))
+}
+
+/// Writes `read` as just fetched, `fetched` saying how much of it was, and
+/// how it ended if it has.
+fn record(
+    tx: &Transaction<'_>,
+    read: &ReadPr<'_>,
+    me: &str,
+    triggers: &[Trigger],
+    fetched: crate::Fetched,
+) -> Result<()> {
+    let snapshot = read.snapshot;
+    crate::write_snapshot(tx, snapshot, me, read.profile, fetched)?;
+    crate::hold::skip_own(tx, snapshot, me)?;
+    crate::log_triggers(tx, snapshot, triggers)?;
+    if let Some(how) = read.closed {
+        end(tx, &snapshot.key, how)?;
+    }
+    Ok(())
+}
+
+/// Marks `key` not open, and how it ended.
+fn end(tx: &Transaction<'_>, key: &PrKey, how: ClosedAs) -> Result<()> {
+    tx.execute(
+        "UPDATE prs SET open = 0, pinned_at = NULL, label_pinned_at = NULL,
+             mine_pinned_at = NULL, closed_as = ?3
+         WHERE repo = ?1 AND number = ?2",
+        params![key.repo.to_string(), key.number, how.as_str()],
+    )?;
+    Ok(())
 }
 
 /// [`Store::stack_to_add`], on the connection or in a transaction, `into`
@@ -3940,6 +4016,55 @@ mod tests {
         assert_eq!(store.clear_finished(mine).unwrap().len(), 2);
         store.delete_label(mine).unwrap();
         assert_eq!(store.restore_cleared(&undo, ME).unwrap(), [None]);
+    }
+
+    /// What `serve` recorded since the command looked stays, and a name taken
+    /// by a group of the other kind since leaves nothing written.
+    #[test]
+    fn record_and_add_mine_decides_by_what_the_store_has_when_it_writes() {
+        let mut store = Store::open_in_memory().unwrap();
+        let stale = PrSnapshot {
+            title: "As the command read it".into(),
+            head_sha: "old".into(),
+            ..snap(1, ME)
+        };
+        let read = ReadPr {
+            snapshot: &stale,
+            closed: None,
+            profile: "default",
+        };
+        open(&mut store, "chaos");
+        let refused = store
+            .record_and_add_mine(&read, &name("chaos"), ME, 9)
+            .unwrap();
+        assert!(matches!(refused, MineAdd::OtherKind(_)), "{refused:?}");
+        assert!(store.pr_summary(&key(1)).unwrap().is_none());
+
+        store.record_whole(&snap(1, ME), ME, "serve", &[]).unwrap();
+        let before = store.known(&key(1)).unwrap();
+        let added = store
+            .record_and_add_mine(&read, &name("rings"), ME, 9)
+            .unwrap();
+        assert!(matches!(added, MineAdd::Added(_)), "{added:?}");
+        assert_eq!(store.known(&key(1)).unwrap(), before);
+        let now = store.pr_summary(&key(1)).unwrap().unwrap();
+        assert_eq!(
+            (now.profile.as_str(), now.title),
+            ("serve", snap(1, ME).title)
+        );
+
+        // One nothing recorded is.
+        let fresh = snap(2, ME);
+        let read = ReadPr {
+            snapshot: &fresh,
+            closed: Some(ClosedAs::Merged),
+            profile: "default",
+        };
+        store
+            .record_and_add_mine(&read, &name("rings"), ME, 9)
+            .unwrap();
+        assert_eq!(store.closed_as(&key(2)).unwrap(), Some(ClosedAs::Merged));
+        assert!(store.membership(&key(2)).unwrap().is_some());
     }
 
     /// The place a cleared or removed last member had goes to the next one

@@ -41,9 +41,10 @@ pull request asks the running `sanic-review serve` to queue a review of it,
 so do that only when the user asks.
 
 The user's own pull requests are added whether or not `serve` is running,
-once it has run at least once. A pull request sanic-review hasn't seen yet
-(one you just opened) needs `serve` running to read it from GitHub; if
-`add` says `serve` isn't running, tell the user rather than retrying.
+once it has run at least once, including one you just opened that
+sanic-review hasn't seen yet. If `add` says `serve` isn't running, the pull
+request is someone else's or couldn't be read from GitHub: tell the user
+rather than retrying.
 
 ## Choosing a group
 

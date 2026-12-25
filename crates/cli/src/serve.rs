@@ -40,11 +40,11 @@ use sanic_core::{
 use sanic_github::{ApiError, Client, MAX_SUMMARIES, Token};
 use sanic_runner::{mirror::Mirrors, place::Place, review::RunSettings, vcs::VcsResolver};
 use sanic_store::{
-    Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, Store,
+    Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, StackToAdd, Store,
 };
 use sanic_web::{
-    Dashboard, INTAKE_LIMIT, Intake, IntakeRefusal, MAX_INTAKE_PRS, Previewed, RunWait, SyncAsk,
-    SyncStatus, Tracked, added_words, other_kind_words,
+    Dashboard, INTAKE_LIMIT, Intake, IntakeRefusal, Intaken, MAX_INTAKE_PRS, Previewed, RunWait,
+    SyncAsk, SyncStatus, Tracked, added_words, other_kind_words,
 };
 use tokio::{
     sync::{Semaphore, mpsc, oneshot, watch},
@@ -56,7 +56,7 @@ use crate::{
     ServeArgs, Stdout, Ui, config_edit,
     details::DetailQueue,
     gate::{Gate, Replace, Summarized, SummaryAsk},
-    intake::{self, Added, IntakeAsk, Queue, StoreRequest},
+    intake::{self, Added, IntakeAsk, Queue, StoreRequest, Target},
     logging,
     mcp::{access::Access, endpoint::Endpoint},
     poll::{Fetched, GithubApi, Poller, Priority, Progress, RefreshQueue, Refreshed},
@@ -1006,13 +1006,29 @@ impl DashboardControl {
         label: LabelName,
         source: Option<String>,
     ) -> Result<Intake> {
+        self.add_batch_to(keys, Target::Named(label), false, source)
+            .await?
+            .ok_or_else(|| eyre!("the group isn't open"))
+    }
+
+    /// [`DashboardControl::add_batch`] to a group by name or id, with the
+    /// first PR's `stack` or not, as [`StoreRequest`] has them. `None`,
+    /// with nothing written, if the group of that id isn't open.
+    async fn add_batch_to(
+        &self,
+        keys: Vec<PrKey>,
+        into: Target,
+        stack: bool,
+        source: Option<String>,
+    ) -> Result<Option<Intake>> {
         let keys = match intake::bounded(keys) {
             Ok(bounded) => bounded,
-            Err(refused) => return Ok(Intake::Refused(refused)),
+            Err(refused) => return Ok(Some(Intake::Refused(refused))),
         };
         let request = StoreRequest {
             keys,
-            label,
+            into,
+            stack,
             source,
             queue: Queue {
                 store: Arc::clone(&self.store),
@@ -1029,7 +1045,8 @@ impl DashboardControl {
             .await?
         {
             Added::Done(done) => done,
-            Added::RateLimited(wait) => return Ok(Intake::RateLimited(wait)),
+            Added::RateLimited(wait) => return Ok(Some(Intake::RateLimited(wait))),
+            Added::Shut => return Ok(None),
         };
         info!(
             group = done.label,
@@ -1038,7 +1055,7 @@ impl DashboardControl {
             held = done.held,
             "intake"
         );
-        Ok(Intake::Done(done))
+        Ok(Some(Intake::Done(done)))
     }
 }
 
@@ -1325,7 +1342,7 @@ async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result
         Err(why) => return Ok((false, why.to_string())),
     };
     let me = control.worker.me();
-    let (keys, left) = {
+    let (keys, mut left, tracked) = {
         let store = control.store.lock().unwrap_or_else(PoisonError::into_inner);
         match store.pr_summary(key)? {
             Some(pr) => {
@@ -1336,13 +1353,18 @@ async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result
                 let stack = store.stack_to_add(key, &name, kind, me)?;
                 let mut keys = vec![key.clone()];
                 keys.extend(stack.add.into_iter().take(MAX_INTAKE_PRS - 1));
-                (keys, stack.left)
+                (keys, stack.left, true)
             }
-            // Intake reads it from GitHub, and decides its kind there.
-            None => (vec![key.clone()], Vec::new()),
+            // Intake reads it from GitHub, and decides its kind there. Only
+            // then is its stack known, which intake brings.
+            None => (vec![key.clone()], Vec::new(), false),
         }
     };
-    let done = match control.add_batch(keys, name.clone(), None).await? {
+    let added = control
+        .add_batch_to(keys, Target::Named(name.clone()), !tracked, None)
+        .await?
+        .ok_or_else(|| eyre!("the group isn't open"))?;
+    let mut done = match added {
         Intake::Done(done) => done,
         Intake::RateLimited(wait) => {
             return Ok((
@@ -1355,6 +1377,14 @@ async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result
         }
         Intake::Refused(why) => return Ok((false, why.to_string())),
     };
+    let mut missed = None;
+    if !tracked {
+        let stack = rest_of_stack(control, &done, key)?;
+        left = stack.left;
+        if !stack.add.is_empty() {
+            (done, missed) = add_rest(control, done, key, stack.add).await;
+        }
+    }
     let label = done.label;
     let shown = control
         .store
@@ -1362,7 +1392,59 @@ async fn group_add(control: &DashboardControl, request: &GroupRequest) -> Result
         .unwrap_or_else(PoisonError::into_inner)
         .label(label)?
         .map_or_else(|| name.to_string(), |label| label.name);
-    Ok(added_words(&done, key, &shown, &left))
+    let (added, mut words) = added_words(&done, key, &shown, &left);
+    if let Some(why) = missed {
+        words = format!("{words} The rest of its stack wasn't added: {why}.");
+    }
+    Ok((added, words))
+}
+
+/// What's left of the stack of `key` once intake has read and added it as
+/// `done` says: the members to read from GitHub before they can join its
+/// group, and those that stay in another. None if it didn't join.
+fn rest_of_stack(control: &DashboardControl, done: &Intaken, key: &PrKey) -> Result<StackToAdd> {
+    let me = control.worker.me();
+    let joined = done
+        .outcomes
+        .iter()
+        .any(|(k, outcome)| k == key && outcome.labelled());
+    let store = control.store.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(pr) = store.pr_summary(key)?.filter(|_| joined) else {
+        return Ok(StackToAdd::default());
+    };
+    let mut stack = store.rest_of_stack(key, LabelKind::of(&pr.author, me), me)?;
+    stack.add.truncate(MAX_INTAKE_PRS - 1);
+    // Those the store answered for joined with it.
+    stack
+        .add
+        .retain(|sibling| !done.outcomes.iter().any(|(k, _)| k == sibling));
+    Ok(stack)
+}
+
+/// Adds `rest`, of the stack of `key`, to the group that `done` just added
+/// `key` to, by its id: it may be renamed or ungrouped meanwhile. `key` is
+/// in it whatever comes of this, so a failure is only said.
+async fn add_rest(
+    control: &DashboardControl,
+    done: Intaken,
+    key: &PrKey,
+    rest: Vec<PrKey>,
+) -> (Intaken, Option<String>) {
+    let into = Target::Open(done.label);
+    let why = match control.add_batch_to(rest, into, false, None).await {
+        Ok(Some(Intake::Done(more))) => return (done.then(more), None),
+        Ok(None) => "the group is no longer open".into(),
+        Ok(Some(Intake::RateLimited(wait))) => format!(
+            "GitHub rate limits the token; try again in {}s",
+            wait.as_secs()
+        ),
+        Ok(Some(Intake::Refused(why))) => why.to_string(),
+        Err(err) => {
+            warn!(url = %key.url(), "adding the rest of the PR's stack to its group failed: {err:?}");
+            err.to_string()
+        }
+    };
+    (done, Some(why))
 }
 
 fn archive(key: &PrKey, archived: bool, store: &Mutex<Store>, me: &str, data_dir: &Path) {
@@ -5439,7 +5521,8 @@ mod tests {
             let (reply, stored) = oneshot::channel();
             let request = StoreRequest {
                 keys: vec![pr],
-                label: sanic_core::label::LabelName::parse("Batch").unwrap(),
+                into: Target::Named(LabelName::parse("Batch").unwrap()),
+                stack: false,
                 source: None,
                 queue: crate::intake::tests::idle_queue(),
             };
@@ -6062,6 +6145,115 @@ mod tests {
         let labels = rig.view().labels(false).unwrap();
         assert_eq!(labels.len(), 1);
         assert_eq!(labels[0].members, 1);
+    }
+
+    /// A PR the store doesn't track brings its stack too, once intake has
+    /// read which it's in: yours, or someone else's. A member in a group of
+    /// its own stays there, and the answer says so.
+    #[tokio::test(start_paused = true)]
+    async fn labels_add_of_an_unseen_pr_brings_its_stack() {
+        use sanic_core::stack::{GitHubStack, StackPlace};
+
+        use crate::intake::tests::Rig;
+        use crate::poll::tests::FakeGithub;
+
+        let (mut rig, _runs_rx) = Rig::new(FakeGithub::default(), "");
+        let member = |number: u32, author: &str, stack: u32, position: u32| {
+            let key = rig.pr("org/other", number, author);
+            rig.edit(&key, |snap| {
+                snap.stack = Some(GitHubStack {
+                    place: StackPlace {
+                        number: stack,
+                        position,
+                        size: 3,
+                    },
+                    members: Vec::new(),
+                });
+            });
+            let snap = rig.github().prs.borrow()[&key].clone();
+            (key, snap)
+        };
+        let [stays, mut joins, yours] = [1, 2, 3].map(|n| member(n, "me", 7, n));
+        // Outside the recency window, so it's read from GitHub again.
+        joins.1.updated_at = Some("2001-06-23T00:00:00Z".into());
+        let [below, theirs] = [4, 5].map(|n| member(n, "alice", 8, n));
+        {
+            let mut store = rig.run_store.lock().unwrap();
+            for (_, snap) in [&stays, &joins, &below] {
+                store.record_whole(snap, "me", "p", &[]).unwrap();
+            }
+            let rings = LabelName::parse("rings").unwrap();
+            store.add_mine(&stays.0, &rings, "me", 1).unwrap();
+        }
+        let mut polling = Polling::new(&rig.poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (intakes, mut intakes_rx) = mpsc::unbounded_channel();
+        let (limits, mut limits_rx) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let config = rig.poller.config_arc();
+        let control = DashboardControl {
+            intakes,
+            runs: rig.runs.clone(),
+            skips: rig.skips.subscribe(),
+            manual: rig.manual.subscribe(),
+            ..idle_control(polling.dir.path(), &rig.run_store, &config, limits)
+        };
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(30),
+            poll_forever(
+                &mut rig.poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes_rx,
+                    previews: &mut limits_rx,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let ask = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let request = |key: &PrKey, label: &str| GroupRequest {
+                id: 0,
+                key: key.clone(),
+                label: label.into(),
+            };
+            let mine = group_add(&control, &request(&yours.0, "spin dash")).await;
+            let others = group_add(&control, &request(&theirs.0, "chili dogs")).await;
+            (mine.unwrap(), others.unwrap())
+        };
+        let (_, (mine, others)) = tokio::join!(polling_forever, ask);
+        assert!(mine.0 && others.0, "{mine:?} {others:?}");
+        assert!(
+            mine.1
+                .contains("org/other#3 and its stack (org/other#2) to spin dash"),
+            "{mine:?}"
+        );
+        assert!(
+            mine.1.contains("Left org/other#1 of its stack in rings."),
+            "{mine:?}"
+        );
+        assert!(
+            others
+                .1
+                .contains("org/other#5 and its stack (org/other#4) to chili dogs"),
+            "{others:?}"
+        );
+        let store = rig.view();
+        let group = |key: &PrKey| store.membership(key).unwrap().unwrap().name;
+        assert_eq!(group(&stays.0), "rings");
+        assert_eq!(group(&joins.0), "spin dash");
+        assert_eq!(group(&yours.0), "spin dash");
+        assert_eq!(group(&below.0), "chili dogs");
     }
 
     /// The dashboard's calls reach the poll loop, which serves them, and

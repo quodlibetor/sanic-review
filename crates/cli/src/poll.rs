@@ -339,6 +339,83 @@ pub(crate) async fn read_briefs<G: GithubApi>(
     Ok(briefs)
 }
 
+/// GitHub's summary of each of `keys`, in order, [`MAX_SUMMARIES`] to
+/// a request. A request whose answer can't be
+/// told apart PR by PR (an error naming none of them, such as GitHub's
+/// timeout) is asked again one PR at a time, so it costs no PR more
+/// than its own failure would alone. Once a rate limit or a rejected
+/// token stops one PR, every later PR that still needed GitHub fails
+/// with it and nothing more is sent; a merged, closed or gone one the
+/// same answer already settled stands. Writes nothing.
+pub(crate) async fn read_summaries<G: GithubApi>(
+    github: &G,
+    config: &Config,
+    me: &str,
+    keys: &[PrKey],
+) -> Vec<Result<PrFetch, ApiError>> {
+    let asks: Vec<PrAsk> = keys
+        .iter()
+        .map(|key| PrAsk {
+            key: key.clone(),
+            with_files: config.needs_files(&key.repo),
+        })
+        .collect();
+    let mut fetched: Vec<Result<PrFetch, ApiError>> = Vec::with_capacity(keys.len());
+    let mut halted: Option<Halt> = None;
+    for chunk in asks.chunks(MAX_SUMMARIES) {
+        match github.summaries(chunk, me).await {
+            // Answers can only be matched to PRs one for one; any
+            // other count fails every PR asked, so none is credited
+            // with another's answer.
+            Ok(answers) if answers.len() != chunk.len() => {
+                for ask in chunk {
+                    let wrong = eyre!(
+                        "GitHub answered {} PRs for the {} asked for with PR {}",
+                        answers.len(),
+                        chunk.len(),
+                        ask.key.url()
+                    );
+                    answer(&mut fetched, &mut halted, Err(wrong.into()));
+                }
+            }
+            Ok(answers) => {
+                for one in answers {
+                    answer(&mut fetched, &mut halted, one);
+                }
+            }
+            Err(err) if err.halt().is_none() && chunk.len() > 1 => {
+                tracing::info!(
+                    "reading {} PRs at once failed, reading them one at a time: {err}",
+                    chunk.len()
+                );
+                for ask in chunk {
+                    let one = match halted {
+                        Some(halt) => Err(halt.into()),
+                        None => read_one(github, me, ask).await,
+                    };
+                    answer(&mut fetched, &mut halted, one);
+                }
+            }
+            Err(err) => answer(&mut fetched, &mut halted, Err(err)),
+        }
+        // A halt stops the rest of its chunk, and every chunk after it.
+        if let Some(halt) = halted {
+            fetched.resize_with(fetched.len().max(keys.len()), || Err(halt.into()));
+            break;
+        }
+    }
+    fetched
+}
+
+/// [`read_summaries`] for `ask` alone.
+async fn read_one<G: GithubApi>(github: &G, me: &str, ask: &PrAsk) -> Result<PrFetch, ApiError> {
+    github
+        .summaries(std::slice::from_ref(ask), me)
+        .await?
+        .pop()
+        .ok_or_else(|| eyre!("GitHub left PR {} out of its answer", ask.key.url()))?
+}
+
 /// Where the recency window starts as of `clock`, for `store` and
 /// `config`: the window picked on the dashboard, else the config's.
 pub(crate) fn window_start_in(
@@ -647,76 +724,9 @@ impl<G: GithubApi> Poller<G> {
         self.settle(key, fetched?, &asked_at)
     }
 
-    /// GitHub's summary of each of `keys`, in order, [`MAX_SUMMARIES`] to
-    /// a request. A request whose answer can't be
-    /// told apart PR by PR (an error naming none of them, such as GitHub's
-    /// timeout) is asked again one PR at a time, so it costs no PR more
-    /// than its own failure would alone. Once a rate limit or a rejected
-    /// token stops one PR, every later PR that still needed GitHub fails
-    /// with it and nothing more is sent; a merged, closed or gone one the
-    /// same answer already settled stands.
+    /// [`read_summaries`] with the poller's own config and login.
     async fn summaries(&self, keys: &[PrKey]) -> Vec<Result<PrFetch, ApiError>> {
-        let asks: Vec<PrAsk> = keys
-            .iter()
-            .map(|key| PrAsk {
-                key: key.clone(),
-                with_files: self.config.needs_files(&key.repo),
-            })
-            .collect();
-        let mut fetched: Vec<Result<PrFetch, ApiError>> = Vec::with_capacity(keys.len());
-        let mut halted: Option<Halt> = None;
-        for chunk in asks.chunks(MAX_SUMMARIES) {
-            match self.github.summaries(chunk, &self.me).await {
-                // Answers can only be matched to PRs one for one; any
-                // other count fails every PR asked, so none is credited
-                // with another's answer.
-                Ok(answers) if answers.len() != chunk.len() => {
-                    for ask in chunk {
-                        let wrong = eyre!(
-                            "GitHub answered {} PRs for the {} asked for with PR {}",
-                            answers.len(),
-                            chunk.len(),
-                            ask.key.url()
-                        );
-                        answer(&mut fetched, &mut halted, Err(wrong.into()));
-                    }
-                }
-                Ok(answers) => {
-                    for one in answers {
-                        answer(&mut fetched, &mut halted, one);
-                    }
-                }
-                Err(err) if err.halt().is_none() && chunk.len() > 1 => {
-                    tracing::info!(
-                        "reading {} PRs at once failed, reading them one at a time: {err}",
-                        chunk.len()
-                    );
-                    for ask in chunk {
-                        let one = match halted {
-                            Some(halt) => Err(halt.into()),
-                            None => self.read_one(ask).await,
-                        };
-                        answer(&mut fetched, &mut halted, one);
-                    }
-                }
-                Err(err) => answer(&mut fetched, &mut halted, Err(err)),
-            }
-            // A halt stops the rest of its chunk, and every chunk after it.
-            if let Some(halt) = halted {
-                fetched.resize_with(fetched.len().max(keys.len()), || Err(halt.into()));
-                break;
-            }
-        }
-        fetched
-    }
-
-    /// [`Poller::summaries`] for `ask` alone.
-    async fn read_one(&self, ask: &PrAsk) -> Result<PrFetch, ApiError> {
-        self.github
-            .summaries(std::slice::from_ref(ask), &self.me)
-            .await?
-            .pop()
-            .ok_or_else(|| eyre!("GitHub left PR {} out of its answer", ask.key.url()))?
+        read_summaries(&self.github, &self.config, &self.me, keys).await
     }
 
     /// Records how `fetched`, GitHub's answer for `key`, stands, as

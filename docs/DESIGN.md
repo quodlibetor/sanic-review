@@ -313,7 +313,7 @@ from the command line: a past group is history. Everything but adding
 someone else's PR writes the store directly, as `archive` does, so it
 works without `serve`, which needs only to have run once to record your
 login; a running `serve` notices the commit by its change token, and its
-open pages reread (see Live refresh). `add` of your own PR, one the store tracks, creates or reuses a
+open pages reread (see Live refresh). `add` of your own PR creates or reuses a
 group of your PRs and adds it with the rest of its GitHub stack the store
 tracks that's yours and open, as pr-roundup's `set` does (a stack member
 in a group other than the one the PR is in stays there; see One group per
@@ -330,16 +330,39 @@ often as `start_requests`, marks each row taken (in the same transaction
 that reads it), and hands it to `Control::intake` as the index's "group"
 does: the kind check against an existing group of that name, the PR's
 tracked stack of its own kind (less members in other groups), one batch
-under that one name. It writes back whether the PR joined the group and what came of it in the index
+under that one name. Which stack a PR the store doesn't track is in shows
+only once intake has read it. Intake then brings the members the store
+answers for, the polled ones, by the same rule and in the same batch, so
+the reviews are queued bottom first as for a tracked PR. A member outside
+the recency window has to be read from GitHub first, which the PR doesn't
+wait for: those go in a second batch, their reviews queued after the
+others. That one is for the group by its id, so it follows a rename; if
+the group is no longer open, or the batch fails, the PR stays as it is and
+the answer says why those weren't added. It writes back whether the PR joined the group and what came of it in the index
 note's words, which the command prints, failing if it wasn't added. A row
 `serve` hasn't taken within a few seconds is withdrawn by the command,
 which fails saying `serve` isn't running, so nothing it asked for happens
 later by surprise; `serve` takes no row older than that wait
 (`GROUP_REQUEST_TAKE`), so a request left by a command killed while
 waiting is never acted on, and clears such rows once they're twice as
-old. One `serve` took and hasn't answered within intake's own limit
-fails saying so; `serve` carries out the rows it takes side by side, so
-one waits on no other's GitHub reads. A table rather than a request to the dashboard
+old. One `serve` took and hasn't answered within intake's own limit, for
+each of the two batches, fails saying so; `serve` carries out the rows it takes side by side, so
+one waits on no other's GitHub reads.
+
+A PR the store doesn't track may be yours, just opened, and an agent that
+groups it as it opens it shouldn't need `serve` for that. So when `serve`
+doesn't take the request for one, the command reads the PR from GitHub
+itself, with the token and the config `serve` would use. If it's yours and
+a profile covers it, the command records it as a poll would and adds it as
+it adds a tracked one; recording a PR of yours raises no trigger, so no
+review is queued. Recording it and adding it are one transaction
+(`Store::record_and_add_mine`), which looks again whether the store tracks
+the PR and which kind of group has the name, as a `serve` may have started
+while GitHub was read: what `serve` recorded stays. Someone else's fails as
+one the store tracks does. One
+that isn't added, whatever the reason, leaves nothing written.
+
+A table rather than a request to the dashboard
 keeps to the rule above that there's no network listener but the
 dashboard, which takes only the browser's requests behind its CSRF check,
 and it needs neither the port nor a token.

@@ -5,30 +5,40 @@
 //! `serve`'s dashboard reread as it commits. Adding someone else's PR asks the
 //! running `serve`, whose intake reads it from GitHub, queues its review
 //! and applies the `.claude` hold, as a paste does; without `serve` it
-//! fails and nothing is added.
+//! fails and nothing is added. A PR the store doesn't track may be either,
+//! so `serve` is asked first, and when it isn't running the PR is read
+//! from GitHub here: yours is recorded and added, and someone else's fails
+//! as before, with nothing written.
 
 use std::{
     fmt::Write as _,
     io::Write as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use clap::Subcommand;
 use color_eyre::{
     Section,
-    eyre::{Result, WrapErr, bail, eyre},
+    eyre::{Report, Result, WrapErr, bail, eyre},
 };
 use sanic_core::{
-    config::default_data_dir,
+    config::{Config, default_config_path, default_data_dir},
     label::LabelName,
     pr::{ClosedAs, PrKey, is_login},
 };
+use sanic_github::{Client, PrFetch, Token};
+use sanic_runner::vcs::VcsResolver;
 use sanic_store::{
     GroupRequestState, Label, LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, Member, Merged,
-    MineAdd, Removal, Renamed, Store, mine_state,
+    MineAdd, ReadPr, Removal, Renamed, Store, mine_state,
 };
 use sanic_web::{MAX_INTAKE_PRS, other_kind_words};
+
+use crate::{
+    intake::closed_as,
+    poll::{GithubApi, profile_for, read_summaries},
+};
 
 #[derive(Debug, clap::Args)]
 pub struct LabelsArgs {
@@ -38,6 +48,11 @@ pub struct LabelsArgs {
     /// Where the database lives; defaults to ~/.local/share/sanic-review.
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
+
+    /// Config file; defaults to ~/.config/sanic-review/config.toml. Read
+    /// only when a PR has to be read from GitHub.
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -55,7 +70,8 @@ enum LabelsCommand {
     /// stay there. Your own PRs go
     /// in a group of your PRs, and others' in a group of reviews; a group
     /// holds one kind. Adding someone else's PR asks the running `serve`,
-    /// which queues its review as a paste would.
+    /// which queues its review as a paste would. A PR of yours needs no
+    /// `serve`, even one sanic-review hasn't seen yet.
     Add {
         /// A GitHub URL or owner/repo#123.
         pr: String,
@@ -85,7 +101,8 @@ pub(crate) struct Waits {
     /// seconds.
     pub take: Duration,
     /// For `serve` to answer once it has taken it: its GitHub reads, at
-    /// most as long as a paste's, and a margin.
+    /// most as long as two pastes', a PR it doesn't track being read before
+    /// the rest of its stack, and a margin.
     pub answer: Duration,
     pub poll: Duration,
 }
@@ -94,19 +111,43 @@ impl Default for Waits {
     fn default() -> Self {
         Self {
             take: sanic_store::GROUP_REQUEST_TAKE,
-            answer: sanic_web::INTAKE_LIMIT + Duration::from_secs(30),
+            answer: 2 * sanic_web::INTAKE_LIMIT + Duration::from_secs(30),
             poll: Duration::from_millis(200),
         }
     }
 }
 
-pub fn run(args: &LabelsArgs) -> Result<()> {
+/// How to read PRs from GitHub without `serve`: with your token, under
+/// the config that says which repos are covered.
+pub(crate) struct Reader<G> {
+    pub github: G,
+    pub config: Config,
+}
+
+impl Reader<Client> {
+    /// The config at `path`, or the default one, and the token `serve`
+    /// would use.
+    fn open(path: Option<&Path>) -> Result<Self> {
+        let path = match path {
+            Some(path) => path.to_owned(),
+            None => default_config_path()?,
+        };
+        let config = Config::load(&std::path::absolute(path)?, &VcsResolver)?;
+        let github = Client::new(&config.github.api_url, Token::discover()?)?;
+        Ok(Self { github, config })
+    }
+}
+
+pub async fn run(args: &LabelsArgs) -> Result<()> {
     let data_dir = match &args.data_dir {
         Some(dir) => dir.clone(),
         None => default_data_dir()?,
     };
     let mut store = Store::open(&data_dir.join("state.db"))?;
-    let out = run_on(&mut store, &args.command, Waits::default())?;
+    let out = run_on(&mut store, &args.command, Waits::default(), || {
+        Reader::open(args.config.as_deref())
+    })
+    .await?;
     // Output piped into `head` is closed early, which isn't an error.
     match std::io::stdout().lock().write_all(out.as_bytes()) {
         Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(error.into()),
@@ -114,11 +155,17 @@ pub fn run(args: &LabelsArgs) -> Result<()> {
     }
 }
 
-/// Carries out `command` on `store`, returning what to print.
-fn run_on(store: &mut Store, command: &LabelsCommand, waits: Waits) -> Result<String> {
+/// Carries out `command` on `store`, returning what to print. `reader` is
+/// called only if GitHub has to be read.
+async fn run_on<G: GithubApi>(
+    store: &mut Store,
+    command: &LabelsCommand,
+    waits: Waits,
+    reader: impl FnOnce() -> Result<Reader<G>>,
+) -> Result<String> {
     match command {
         LabelsCommand::List { closed } => list(store, *closed),
-        LabelsCommand::Add { pr, group } => add(store, &pr_key(pr)?, group, waits),
+        LabelsCommand::Add { pr, group } => add(store, &pr_key(pr)?, group, waits, reader).await,
         LabelsCommand::Remove { pr, group } => remove(store, &pr_key(pr)?, group.as_deref()),
         LabelsCommand::Rename { old, new } => rename(store, old, new),
         LabelsCommand::Ungroup { group } => ungroup(store, group),
@@ -193,21 +240,97 @@ fn list(store: &Store, closed: bool) -> Result<String> {
 }
 
 /// Adds `key` and its tracked stack to `group`: your own PR here, someone
-/// else's through `serve`.
-fn add(store: &mut Store, key: &PrKey, group: &str, waits: Waits) -> Result<String> {
+/// else's through `serve`. One the store doesn't track is `serve`'s to
+/// read, or if it isn't running [`add_unseen`]'s.
+async fn add<G: GithubApi>(
+    store: &mut Store,
+    key: &PrKey,
+    group: &str,
+    waits: Waits,
+    reader: impl FnOnce() -> Result<Reader<G>>,
+) -> Result<String> {
     let name = LabelName::parse(group).map_err(|why| eyre!("{why}"))?;
     let me = me(store)?;
-    match store.pr_summary(key)? {
-        Some(pr) if is_login(&pr.author, &me) => add_mine(store, key, &name, &me),
-        // Someone else's, or not tracked, so not known to be yours.
-        _ => ask_serve(store, key, group, waits),
+    let tracked = match store.pr_summary(key)? {
+        Some(pr) if is_login(&pr.author, &me) => return add_mine(store, key, &name, &me),
+        tracked => tracked.is_some(),
+    };
+    match ask_serve(store, key, group, waits)? {
+        Asked::Added(answer) => Ok(answer),
+        Asked::NotRunning if tracked => Err(needs_serve(key)),
+        Asked::NotRunning => add_unseen(store, key, &name, &me, reader).await,
     }
+}
+
+/// That `key`, someone else's PR, wasn't added for want of `serve`.
+fn needs_serve(key: &PrKey) -> Report {
+    eyre!(
+        "serve isn't running, so {} wasn't added: adding someone else's PR \
+         asks serve to read it from GitHub and queue its review",
+        key.url()
+    )
+    .suggestion("start `sanic-review serve` and try again")
+}
+
+/// Adds `key`, which the store doesn't track, as read from GitHub here:
+/// recorded and added if it's yours and a profile covers it. Anything
+/// else fails with nothing written. It queues no review, as adding a
+/// tracked PR of yours doesn't.
+async fn add_unseen<G: GithubApi>(
+    store: &mut Store,
+    key: &PrKey,
+    name: &LabelName,
+    me: &str,
+    reader: impl FnOnce() -> Result<Reader<G>>,
+) -> Result<String> {
+    let reading = || {
+        format!(
+            "serve isn't running and {} couldn't be read from GitHub without it, so it wasn't added",
+            key.url()
+        )
+    };
+    let Reader { github, config } = reader().wrap_err_with(reading)?;
+    let fetched = read_summaries(&github, &config, me, std::slice::from_ref(key))
+        .await
+        .pop()
+        .ok_or_else(|| eyre!("GitHub left the PR out of its answer"))
+        .wrap_err_with(reading)?;
+    let (snapshot, closed) = match fetched.wrap_err_with(reading)? {
+        PrFetch::Open(snapshot) => (snapshot, None),
+        PrFetch::Closed { merged, snapshot } => (snapshot, Some(closed_as(merged))),
+        PrFetch::NotVisible => bail!(
+            "GitHub doesn't show {} to your token, so it wasn't added",
+            key.url()
+        ),
+    };
+    if !is_login(&snapshot.author, me) {
+        return Err(needs_serve(key));
+    }
+    let Some(profile) = profile_for(&config, &snapshot, closed.is_some()) else {
+        bail!(
+            "no profile in your config covers {}, so it wasn't added",
+            key.url()
+        );
+    };
+    let read = ReadPr {
+        snapshot: &snapshot,
+        closed,
+        profile: &profile,
+    };
+    let added = store.record_and_add_mine(&read, name, me, MAX_INTAKE_PRS)?;
+    mine_words(key, added)
 }
 
 /// Adds your PR `key`, and your other open PRs of its GitHub stack the
 /// store tracks, to the group of your PRs `name`, creating it if need be.
 fn add_mine(store: &mut Store, key: &PrKey, name: &LabelName, me: &str) -> Result<String> {
-    let added = match store.add_mine(key, name, me, MAX_INTAKE_PRS)? {
+    let added = store.add_mine(key, name, me, MAX_INTAKE_PRS)?;
+    mine_words(key, added)
+}
+
+/// What adding your PR `key` came to, or why it wasn't added.
+fn mine_words(key: &PrKey, added: MineAdd) -> Result<String> {
+    let added = match added {
         MineAdd::Added(added) => added,
         MineAdd::OtherKind(label) => bail!("{}", other_kind_words(key, &label.name, label.kind)),
         MineAdd::NotTracked | MineAdd::NotYours => {
@@ -269,10 +392,18 @@ fn add_mine(store: &mut Store, key: &PrKey, name: &LabelName, me: &str) -> Resul
     Ok(out)
 }
 
+/// What came of asking `serve` to add a PR.
+enum Asked {
+    /// It joined the group, in `serve`'s words.
+    Added(String),
+    /// `serve` didn't take the request, which is withdrawn.
+    NotRunning,
+}
+
 /// Asks the running `serve` to add `key` to `group` through intake, and
 /// waits for its answer. A request `serve` doesn't take in time is
 /// withdrawn, so it can't happen later.
-fn ask_serve(store: &Store, key: &PrKey, group: &str, waits: Waits) -> Result<String> {
+fn ask_serve(store: &Store, key: &PrKey, group: &str, waits: Waits) -> Result<Asked> {
     let id = store.request_group_add(key, group)?;
     let asked = Instant::now();
     let mut taken = None;
@@ -281,7 +412,7 @@ fn ask_serve(store: &Store, key: &PrKey, group: &str, waits: Waits) -> Result<St
             GroupRequestState::Answered {
                 added: true,
                 answer,
-            } => return Ok(answer + "\n"),
+            } => return Ok(Asked::Added(answer + "\n")),
             GroupRequestState::Answered {
                 added: false,
                 answer,
@@ -291,12 +422,7 @@ fn ask_serve(store: &Store, key: &PrKey, group: &str, waits: Waits) -> Result<St
             }
             GroupRequestState::Waiting if asked.elapsed() >= waits.take => {
                 if store.withdraw_group_request(id)? {
-                    return Err(eyre!(
-                        "serve isn't running, so {} wasn't added: adding someone else's PR \
-                         asks serve to read it from GitHub and queue its review",
-                        key.url()
-                    )
-                    .suggestion("start `sanic-review serve` and try again"));
+                    return Ok(Asked::NotRunning);
                 }
             }
             GroupRequestState::Taken => {
@@ -410,6 +536,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::poll::tests::FakeGithub;
 
     const ME: &str = "quodlibetor";
 
@@ -465,8 +592,54 @@ mod tests {
         }
     }
 
+    /// Runs `command`, which must not need GitHub.
     fn cmd(store: &mut Store, command: &LabelsCommand) -> Result<String> {
-        run_on(store, command, quick())
+        cmd_waiting(store, command, quick())
+    }
+
+    fn cmd_waiting(store: &mut Store, command: &LabelsCommand, waits: Waits) -> Result<String> {
+        block_on(run_on(
+            store,
+            command,
+            waits,
+            || -> Result<Reader<FakeGithub>> { panic!("GitHub isn't to be read") },
+        ))
+    }
+
+    /// Runs `command` with no `serve`, GitHub having `prs`, each open
+    /// unless given how it ended.
+    fn cmd_reading(
+        store: &mut Store,
+        command: &LabelsCommand,
+        prs: &[(PrSnapshot, Option<bool>)],
+    ) -> Result<String> {
+        let github = FakeGithub::default();
+        for (snap, merged) in prs {
+            github
+                .prs
+                .borrow_mut()
+                .insert(snap.key.clone(), snap.clone());
+            if let Some(merged) = merged {
+                github.closed.borrow_mut().insert(snap.key.clone(), *merged);
+            }
+        }
+        let config = Config::parse(
+            "[profile.default]\nrepos = [{ github = \"sanic\" }]",
+            Path::new("/"),
+            &VcsResolver,
+        )
+        .unwrap();
+        block_on(run_on(store, command, quick(), || {
+            Ok(Reader { github, config })
+        }))
+    }
+
+    fn block_on<T>(work: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(work)
     }
 
     fn add_cmd(pr: &str, group: &str) -> LabelsCommand {
@@ -630,11 +803,94 @@ mod tests {
             take: Duration::from_secs(5),
             ..quick()
         };
-        let out = run_on(&mut store, &add_cmd("sanic/zone#2", "chili dogs"), waits).unwrap();
+        let out = cmd_waiting(&mut store, &add_cmd("sanic/zone#2", "chili dogs"), waits).unwrap();
         assert_eq!(out, "Added sanic/zone#2 to chili dogs.\n");
-        let err = run_on(&mut store, &add_cmd("sanic/zone#2", "rings"), waits).unwrap_err();
+        let err = cmd_waiting(&mut store, &add_cmd("sanic/zone#2", "rings"), waits).unwrap_err();
         assert_eq!(err.to_string(), "No profile covers it.");
         serve.join().unwrap();
+    }
+
+    #[test]
+    fn add_reads_your_unseen_pr_from_github_without_serve() {
+        let mut store = store();
+        let out = cmd_reading(
+            &mut store,
+            &add_cmd("sanic/zone#1", "spin dash"),
+            &[(snap(1, "Quodlibetor"), None)],
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "Created \"spin dash\", a group of your PRs.\n\
+             Added https://github.com/sanic/zone/pull/1 to \"spin dash\".\n"
+        );
+        let pr = store.pr_summary(&key(1)).unwrap().unwrap();
+        assert_eq!(pr.profile, "default");
+        assert_eq!(pr.title, "Spin dash 1");
+        assert_eq!(store.mine_pinned_count().unwrap(), 1);
+        // The request serve never took is gone, and no review is queued.
+        assert!(store.take_group_requests().unwrap().is_empty());
+        assert!(store.queued_review(&key(1)).unwrap().is_none());
+
+        // One already merged is kept with how it ended.
+        cmd_reading(
+            &mut store,
+            &add_cmd("sanic/zone#2", "spin dash"),
+            &[(snap(2, ME), Some(true))],
+        )
+        .unwrap();
+        let listed = cmd(&mut store, &LabelsCommand::List { closed: false }).unwrap();
+        assert!(
+            listed.contains("https://github.com/sanic/zone/pull/2  merged"),
+            "{listed}"
+        );
+    }
+
+    /// Neither the PR nor its group is recorded unless it's added.
+    #[test]
+    fn add_of_an_unseen_pr_it_cant_add_writes_nothing() {
+        let mut store = store();
+        let elsewhere = PrSnapshot {
+            key: PrKey {
+                repo: RepoName::new("eggman", "base"),
+                number: 1,
+            },
+            ..snap(1, ME)
+        };
+        for (pr, prs, why) in [
+            (
+                "sanic/zone#2",
+                vec![(snap(2, "tails"), None)],
+                "serve isn't running",
+            ),
+            ("eggman/base#1", vec![(elsewhere, None)], "no profile"),
+            ("sanic/zone#3", vec![], "doesn't show"),
+        ] {
+            let err = cmd_reading(&mut store, &add_cmd(pr, "chili dogs"), &prs).unwrap_err();
+            assert!(err.to_string().contains(why), "{err}");
+            let key = pr_key(pr).unwrap();
+            assert!(err.to_string().contains(&key.url()), "{err}");
+            assert!(store.pr_summary(&key).unwrap().is_none());
+        }
+        assert!(store.labels(false).unwrap().is_empty());
+        assert!(store.take_group_requests().unwrap().is_empty());
+
+        // Nor is yours, when the name is a group of reviews'.
+        store
+            .create_or_reuse_label(
+                &LabelName::parse("chili dogs").unwrap(),
+                None,
+                LabelKind::Review,
+            )
+            .unwrap();
+        let err = cmd_reading(
+            &mut store,
+            &add_cmd("sanic/zone#1", "chili dogs"),
+            &[(snap(1, ME), None)],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("is your own PR"), "{err}");
+        assert!(store.pr_summary(&key(1)).unwrap().is_none());
     }
 
     #[test]

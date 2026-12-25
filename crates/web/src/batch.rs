@@ -206,6 +206,21 @@ pub struct Intaken {
 }
 
 impl Intaken {
+    /// This batch's and then `more`'s, into the same label, as one.
+    #[must_use]
+    pub fn then(mut self, more: Self) -> Self {
+        self.outcomes.extend(more.outcomes);
+        self.added += more.added;
+        self.queued += more.queued;
+        self.held += more.held;
+        self.over_cap += more.over_cap;
+        self.closed = more.closed;
+        self.joined.extend(more.joined);
+        self.moved.extend(more.moved);
+        self.finished.extend(more.finished);
+        self
+    }
+
     /// What the batch changed beyond the label's new memberships, for its
     /// Undo.
     #[must_use]

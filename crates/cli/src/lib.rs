@@ -187,7 +187,7 @@ impl Cli {
             }
             Command::Labels(args) => {
                 logging::init_stdout();
-                labels::run(&args)
+                labels::run(&args).await
             }
             // Logs nothing: stdout is Claude Code's.
             Command::McpBridge(args) => mcp::bridge::run(&args).await,

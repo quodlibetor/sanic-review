@@ -478,7 +478,8 @@ async fn gather<G: GithubApi>(
     Ok(sources)
 }
 
-fn closed_as(merged: bool) -> ClosedAs {
+/// How GitHub says a PR that isn't open ended.
+pub(crate) fn closed_as(merged: bool) -> ClosedAs {
     if merged {
         ClosedAs::Merged
     } else {
@@ -727,13 +728,25 @@ fn add_siblings(siblings: &mut Vec<Sibling>, snapshot: &PrSnapshot, pasted: &Has
     }
 }
 
+/// The group a batch joins.
+#[derive(Debug, Clone)]
+pub(crate) enum Target {
+    /// The open one of this name, or a new one.
+    Named(LabelName),
+    /// This one, whatever it's called by now, if it's still open.
+    Open(LabelId),
+}
+
 /// What the store phase of an intake was asked for.
 #[derive(Debug)]
 pub(crate) struct StoreRequest {
     /// Deduplicated, in paste order.
     pub keys: Vec<PrKey>,
-    /// The group the PRs join, by name.
-    pub label: LabelName,
+    pub into: Target,
+    /// Whether the rest of the first PR's GitHub stack joins too, as far as
+    /// the store answers for it, once the PR is read and its stack known.
+    /// No member is read from GitHub, so nothing waits for that.
+    pub stack: bool,
     pub source: Option<String>,
     /// Where the reviews are queued once the batch is written.
     pub queue: Queue,
@@ -768,12 +781,24 @@ pub(crate) struct StoredBatch {
     pub summarized: Vec<PrKey>,
 }
 
+/// How the store phase ended.
+#[derive(Debug)]
+enum Stored {
+    Batch(StoredBatch),
+    /// See [`Added::Shut`].
+    Shut,
+    /// Nobody waits for the answer; nothing was written.
+    Abandoned,
+}
+
 /// How a batch ended.
 #[derive(Debug)]
 pub(crate) enum Added {
     Done(Intaken),
     /// GitHub rate limits the token for this long. Nothing was written.
     RateLimited(Duration),
+    /// The group to join, asked for by id, isn't open. Nothing was written.
+    Shut,
 }
 
 /// Writes the batch and then queues its reviews, as one unit: once the
@@ -786,15 +811,15 @@ async fn add_batch<G: GithubApi>(
     request: &StoreRequest,
     abandoned: impl Fn() -> bool,
     decided: impl FnOnce(&Mutex<Store>),
-) -> Result<Option<(Intaken, Vec<PrKey>)>, ApiError> {
-    let Some(mut batch) = store_batch(poller, request, abandoned).await? else {
-        return Ok(None);
+) -> Result<Option<(Added, Vec<PrKey>)>, ApiError> {
+    let mut batch = match store_batch(poller, request, abandoned).await? {
+        Stored::Batch(batch) => batch,
+        Stored::Shut => return Ok(Some((Added::Shut, Vec::new()))),
+        Stored::Abandoned => return Ok(None),
     };
     let summarized = std::mem::take(&mut batch.summarized);
-    Ok(Some((
-        queue_batch(&request.queue, batch, decided)?,
-        summarized,
-    )))
+    let done = queue_batch(&request.queue, batch, decided)?;
+    Ok(Some((Added::Done(done), summarized)))
 }
 
 /// Stores `peeked`, a summary Add fetched, in `label`, for `me`, as
@@ -829,13 +854,25 @@ struct Opened {
     created: bool,
 }
 
-/// Creates or reuses the open label `request` names. A new one is of the
-/// kind of the first visible PR, as `kinds` has the batch's.
+/// Creates or reuses the open label `request` names, or finds the one it
+/// has the id of, `None` if that isn't open. A new one is of the kind of
+/// the first visible PR, as `kinds` has the batch's.
 fn open_label(
     store: &mut Store,
     request: &StoreRequest,
     kinds: &[Option<LabelKind>],
-) -> Result<Opened> {
+) -> Result<Option<Opened>> {
+    let name = match &request.into {
+        Target::Named(name) => name,
+        Target::Open(id) => {
+            let label = store.label(*id)?.filter(sanic_store::Label::is_open);
+            return Ok(label.map(|label| Opened {
+                label: label.id,
+                kind: label.kind,
+                created: false,
+            }));
+        }
+    };
     let first = kinds
         .iter()
         .flatten()
@@ -843,15 +880,13 @@ fn open_label(
         .copied()
         .unwrap_or(LabelKind::Review);
     let source = request.source.as_deref().and_then(clean_source);
-    let kind = store
-        .label_named(&request.label)?
-        .map_or(first, |label| label.kind);
-    let (label, how) = store.create_or_reuse_label(&request.label, source.as_deref(), kind)?;
-    Ok(Opened {
+    let kind = store.label_named(name)?.map_or(first, |label| label.kind);
+    let (label, how) = store.create_or_reuse_label(name, source.as_deref(), kind)?;
+    Ok(Some(Opened {
         label,
         kind,
         created: how == sanic_store::Reused::New,
-    })
+    }))
 }
 
 impl Source {
@@ -890,7 +925,7 @@ fn kinds_of(
 /// Fetches what `request` needs and then writes it: the label, each PR and
 /// its membership, and last the auto-close check, of the label and of those
 /// its PRs left. Nothing is written if a fetch fails, or if `abandoned`
-/// says nobody waits for the answer. `None` if abandoned.
+/// says nobody waits for the answer.
 ///
 /// A label holds one [`LabelKind`]: a new one takes the kind of the first
 /// visible PR in the batch, and a PR of the other kind isn't stored, and is
@@ -900,20 +935,24 @@ async fn store_batch<G: GithubApi>(
     poller: &mut Poller<G>,
     request: &StoreRequest,
     abandoned: impl Fn() -> bool,
-) -> Result<Option<StoredBatch>, ApiError> {
+) -> Result<Stored, ApiError> {
     let me = poller.me().to_owned();
+    let since = poller.window_start()?;
     let sources = gather(poller, &request.keys).await?;
     // Nothing awaits between this check and the writes.
     if abandoned() {
-        return Ok(None);
+        return Ok(Stored::Abandoned);
     }
     let store = poller.store_mut();
     let kinds = kinds_of(store, &request.keys, &sources, &me)?;
-    let Opened {
+    let Some(Opened {
         label,
         kind: label_kind,
         created,
-    } = open_label(store, request, &kinds)?;
+    }) = open_label(store, request, &kinds)?
+    else {
+        return Ok(Stored::Shut);
+    };
     // The memberships this batch may make, and the labels they'd leave,
     // checked again once it's written.
     let mut fresh = Vec::new();
@@ -931,35 +970,20 @@ async fn store_batch<G: GithubApi>(
             entries.push((key.clone(), Written::Hidden(Outcome::OtherKind(label_kind))));
             continue;
         }
-        let written = match source {
-            Source::Stored => {
-                if store.add_member(label, key, &me)?.is_some() {
-                    Written::Stored
-                } else {
-                    Written::Hidden(Outcome::NotVisible)
-                }
-            }
-            Source::Fetched(Peeked::Gone, _) => Written::Hidden(Outcome::NotVisible),
-            Source::Closed { profile: None, .. } | Source::Fetched(_, None) => {
-                Written::Hidden(Outcome::NoProfile)
-            }
-            Source::Closed {
-                how,
-                snapshot,
-                profile: Some(profile),
-            } => {
-                // A closed PR's triggers are history; only its brief is read.
-                store.record_labelled_closed(&snapshot, how, &me, &profile, label)?;
-                Written::Stored
-            }
-            Source::Fetched(peeked, Some(profile)) => {
-                if record_fetched(store, peeked, (&me, &profile), label)? {
-                    summarized.push(key.clone());
-                }
-                Written::Stored
-            }
-        };
+        let (written, open) = write_one(store, key, source, (label, &me))?;
+        if open {
+            summarized.push(key.clone());
+        }
         entries.push((key.clone(), written));
+    }
+    if request.stack
+        && let [(key, Written::Stored), ..] = &entries[..]
+    {
+        for sibling in stored_stack(store, key, (label_kind, &me), since.as_deref())? {
+            fresh.push((sibling.clone(), store.membership(&sibling)?));
+            store.add_member(label, &sibling, &me)?;
+            entries.push((sibling, Written::Stored));
+        }
     }
     let mut joined = Vec::with_capacity(fresh.len());
     let mut moved = Vec::new();
@@ -984,7 +1008,7 @@ async fn store_batch<G: GithubApi>(
         }
     }
     let closed = store.close_if_settled(label, &me)?;
-    Ok(Some(StoredBatch {
+    Ok(Stored::Batch(StoredBatch {
         label,
         closed,
         created,
@@ -994,6 +1018,62 @@ async fn store_batch<G: GithubApi>(
         entries,
         summarized,
     }))
+}
+
+/// Writes `key`, as `source` found it, in `label` for `me`. Returns how that
+/// left it, and whether it's an open PR just fetched, its comments' bodies
+/// still to fetch.
+fn write_one(
+    store: &mut Store,
+    key: &PrKey,
+    source: Source,
+    (label, me): (LabelId, &str),
+) -> Result<(Written, bool)> {
+    Ok(match source {
+        Source::Stored => {
+            if store.add_member(label, key, me)?.is_some() {
+                (Written::Stored, false)
+            } else {
+                (Written::Hidden(Outcome::NotVisible), false)
+            }
+        }
+        Source::Fetched(Peeked::Gone, _) => (Written::Hidden(Outcome::NotVisible), false),
+        Source::Closed { profile: None, .. } | Source::Fetched(_, None) => {
+            (Written::Hidden(Outcome::NoProfile), false)
+        }
+        Source::Closed {
+            how,
+            snapshot,
+            profile: Some(profile),
+        } => {
+            // A closed PR's triggers are history; only its brief is read.
+            store.record_labelled_closed(&snapshot, how, me, &profile, label)?;
+            (Written::Stored, false)
+        }
+        Source::Fetched(peeked, Some(profile)) => {
+            let open = record_fetched(store, peeked, (me, &profile), label)?;
+            (Written::Stored, open)
+        }
+    })
+}
+
+/// The rest of the stack of `key`, just stored in its group, that joins it
+/// without a read from GitHub, as a batch naming them would find them.
+fn stored_stack(
+    store: &Store,
+    key: &PrKey,
+    (kind, me): (LabelKind, &str),
+    since: Option<&str>,
+) -> Result<Vec<PrKey>, ApiError> {
+    let mut stack = store.rest_of_stack(key, kind, me)?.add;
+    stack.truncate(MAX_INTAKE_PRS - 1);
+    let mut stored = Vec::with_capacity(stack.len());
+    for sibling in stack {
+        if answered_by_store(store, &sibling, since, false)? {
+            stored.push(sibling);
+        }
+    }
+    Ok(stored)
 }
 
 /// What the dashboard asks the poller of an intake, with where to say
@@ -1024,10 +1104,10 @@ pub(crate) async fn serve<G: GithubApi>(
     match ask {
         IntakeAsk::Store { request, reply } => {
             match add_batch(poller, &request, || reply.is_closed(), |_| {}).await {
-                Ok(Some((done, summarized))) => {
+                Ok(Some((added, summarized))) => {
                     // The reviews are queued whether or not anyone is left
                     // to hear it.
-                    let _ = reply.send(Ok(Added::Done(done)));
+                    let _ = reply.send(Ok(added));
                     Ok((None, summarized))
                 }
                 Ok(None) => {
@@ -1367,7 +1447,8 @@ pub(crate) mod tests {
         ) -> Result<StoreRequest, sanic_web::IntakeRefusal> {
             Ok(StoreRequest {
                 keys: bounded(keys.to_vec())?,
-                label: name(label),
+                into: Target::Named(name(label)),
+                stack: false,
                 source: Some("Quinn's Slack post".into()),
                 queue: self.queue(),
             })
@@ -1384,6 +1465,7 @@ pub(crate) mod tests {
             match answer.await.unwrap().unwrap() {
                 Added::Done(done) => Intake::Done(done),
                 Added::RateLimited(wait) => Intake::RateLimited(wait),
+                Added::Shut => panic!("the group isn't open"),
             }
         }
 
@@ -1399,11 +1481,11 @@ pub(crate) mod tests {
                 Ok(request) => request,
                 Err(refused) => return Intake::Refused(refused),
             };
-            let (done, _) = add_batch(&mut self.poller, &request, || false, decided)
+            let (added, _) = add_batch(&mut self.poller, &request, || false, decided)
                 .await
                 .unwrap()
                 .unwrap();
-            Intake::Done(done)
+            Intake::Done(batch_of(added))
         }
 
         /// Everything the batch's `Intaken` says, as one value: the outcome
@@ -1431,6 +1513,13 @@ pub(crate) mod tests {
 
     pub(crate) fn name(text: &str) -> LabelName {
         LabelName::parse(text).unwrap()
+    }
+
+    fn batch_of(added: Added) -> Intaken {
+        match added {
+            Added::Done(done) => done,
+            other => panic!("{other:?}"),
+        }
     }
 
     pub(crate) fn done(intake: Intake) -> Intaken {
@@ -2268,6 +2357,82 @@ pub(crate) mod tests {
         );
     }
 
+    /// A PR nothing knew brings the members of its stack the store answers
+    /// for, and their reviews are queued as a paste of them all would be:
+    /// the bottom first.
+    #[tokio::test]
+    async fn an_unseen_prs_stack_joins_with_it_and_is_queued_bottom_first() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let prs = [10, 11, 12].map(|number| rig.pr("org/other", number, "alice"));
+        for (key, position) in prs.iter().zip(1..) {
+            rig.edit(key, |snap| {
+                snap.stack = Some(GitHubStack {
+                    place: sanic_core::stack::StackPlace {
+                        number: 7,
+                        position,
+                        size: 3,
+                    },
+                    members: vec![],
+                });
+            });
+        }
+        for key in &prs[..2] {
+            let snap = rig.github().prs.borrow()[key].clone();
+            let mut store = rig.run_store.lock().unwrap();
+            store.record_whole(&snap, ME, "p", &[]).unwrap();
+        }
+        let request = StoreRequest {
+            stack: true,
+            ..rig.request(&prs[2..], "Stack").unwrap()
+        };
+        let (added, _) = add_batch(&mut rig.poller, &request, || false, |_| {})
+            .await
+            .unwrap()
+            .unwrap();
+        let done = batch_of(added);
+        assert_eq!((done.added, done.queued), (3, 3));
+        assert_eq!(done.joined.len(), 3);
+        assert_eq!(
+            rig.queue_order(),
+            [10, 11, 12].map(|n| ("org/other".to_owned(), n))
+        );
+    }
+
+    /// A batch for a group by id joins it under the name it has now, and
+    /// writes nothing once it's ungrouped, not even a group of its name.
+    #[tokio::test]
+    async fn a_batch_for_a_group_by_id_follows_a_rename_and_not_an_ungroup() {
+        let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
+        let [first, second, third] = [1, 2, 3].map(|number| rig.pr("org/other", number, "alice"));
+        let group = done(rig.intake(std::slice::from_ref(&first), "rings").await).label;
+        let by_id = |rig: &Rig, key: &PrKey| StoreRequest {
+            into: Target::Open(group),
+            ..rig.request(std::slice::from_ref(key), "rings").unwrap()
+        };
+        rig.view().rename_label(group, &name("emeralds")).unwrap();
+        let request = by_id(&rig, &second);
+        let (added, _) = add_batch(&mut rig.poller, &request, || false, |_| {})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch_of(added).label, group);
+        assert_eq!(
+            rig.view().membership(&second).unwrap().unwrap().name,
+            "emeralds"
+        );
+
+        rig.view().close_label(group).unwrap();
+        let request = by_id(&rig, &third);
+        let (added, _) = add_batch(&mut rig.poller, &request, || false, |_| {})
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(added, Added::Shut), "{added:?}");
+        let store = rig.view();
+        assert!(store.labels(false).unwrap().is_empty());
+        assert!(store.pr_summary(&third).unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn intake_skips_a_head_already_reviewed() {
         let (mut rig, _runs) = Rig::new(FakeGithub::default(), "");
@@ -2693,7 +2858,8 @@ pub(crate) mod tests {
         drop(answer);
         let request = StoreRequest {
             keys: vec![pr.clone()],
-            label: name("Batch"),
+            into: Target::Named(name("Batch")),
+            stack: false,
             source: None,
             queue: rig.queue(),
         };
@@ -2717,7 +2883,7 @@ pub(crate) mod tests {
         let mut answer = Some(answer);
         // The reply goes away once the batch is written, as when the
         // dashboard's future is dropped or `INTAKE_LIMIT` fires.
-        let (done, _) = add_batch(
+        let (added, _) = add_batch(
             &mut rig.poller,
             &request,
             || reply.is_closed(),
@@ -2726,6 +2892,7 @@ pub(crate) mod tests {
         .await
         .unwrap()
         .unwrap();
+        let done = batch_of(added);
         assert!(reply.is_closed());
         assert!(reply.send(Ok(Added::Done(done.clone()))).is_err());
 

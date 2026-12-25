@@ -109,7 +109,7 @@ pub use group_requests::{GROUP_REQUEST_TAKE, GroupRequest, GroupRequestState};
 pub use labels::{
     AddUndo, AddUndone, Cleared, ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins,
     LabelWas, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member, MemberRow, Membership, Merged, MineAdd,
-    MineAdded, MineState, MovedPr, Progress, Removal, Renamed, Restored, Reused, StackLeft,
+    MineAdded, MineState, MovedPr, Progress, ReadPr, Removal, Renamed, Restored, Reused, StackLeft,
     StackRow, StackToAdd, UndoneAdd, is_approved, mine_marks, mine_state, open_marks, open_state,
     progress,
 };
