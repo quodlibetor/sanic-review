@@ -9,7 +9,7 @@ use axum::{
 };
 use maud::{Markup, html};
 use sanic_core::{
-    hold::ClaudeHold,
+    hold::{ClaudeHold, Shown},
     pr::{PrKey, is_login},
     skip::Skip,
     start::{ReviewNow, Why},
@@ -76,7 +76,7 @@ pub async fn confirm(State(app): State<Shared>, Path(path): Path<PrPath>) -> Res
         }
     };
     let (heading, extra, cost, go) = match &now {
-        ReviewNow::Start(why) => start(&app, &pr, why, owed, hold.is_some()),
+        ReviewNow::Start(why) => start(&app, &pr, why, owed, hold),
         ReviewNow::Coming(coming) => {
             let run = runs
                 .first()
@@ -208,12 +208,19 @@ fn nothing_on_its_way(why: &Why) -> &'static str {
     }
 }
 
-/// Starting a review of `pr`, which you owe (`owed`), for `why`. With
-/// `claude_held` its card is always shown: the PR's own `.claude` would be
+/// Starting a review of `pr`, which you owe (`owed`), for `why`. With a
+/// `.claude` `hold` its card is always shown: the PR's own `.claude` would be
 /// loaded by the agent, and that is a question of security, not friction.
-fn start(app: &App, pr: &PrPage, why: &Why, owed: Option<&OwedReview>, claude_held: bool) -> Parts {
+fn start(
+    app: &App,
+    pr: &PrPage,
+    why: &Why,
+    owed: Option<&OwedReview>,
+    hold: Option<&ClaudeHold>,
+) -> Parts {
     let latest = owed.and_then(|o| o.latest_run.as_ref());
-    let direct = if claude_held {
+    let shown = hold.and_then(|hold| serde_json::to_string(&Shown::of(Some(hold))).ok());
+    let direct = if hold.is_some() {
         None
     } else {
         page::direct(app, || started(pr, why, latest))
@@ -231,6 +238,9 @@ fn start(app: &App, pr: &PrPage, why: &Why, owed: Option<&OwedReview>, claude_he
             // Tells the post it was sent without the card, so it can refuse
             // if a `.claude` hold has appeared since.
             @if direct.is_some() { input type="hidden" name="direct" value="true"; }
+            // What the card's warning has, so that what's found since is
+            // never started past.
+            @if let Some(shown) = &shown { input type="hidden" name="shown" value=(shown); }
             button.btn.go type="submit" { (label) (keycap("y")) }
         };
         page::confirm_form(
@@ -403,9 +413,9 @@ pub(crate) fn start_unseen(app: &App, key: &PrKey) -> Result<bool, Error> {
     let claude_held = overview
         .owed_review(&pr.key)
         .is_none_or(|o| o.claude_hold.is_some());
-    // Its current head's own check too: `claude_hold` reports a check only
+    // Its current head's own check too: `claude_hold` reports a missing one only
     // for a queued review or a pin, so a PR owed by a request with neither
-    // shows none for a head that failed its check or was never checked.
+    // shows none for a head that was never checked.
     // Fails closed.
     let head_held = !app
         .store()
@@ -415,7 +425,7 @@ pub(crate) fn start_unseen(app: &App, key: &PrKey) -> Result<bool, Error> {
         return Ok(false);
     }
     info!(url = %pr.key.url(), "review requested from the top bar on adding it");
-    app.control.review_now(pr.key);
+    app.control.review_now(pr.key, Shown::default());
     Ok(true)
 }
 
@@ -430,6 +440,9 @@ pub struct ReviewNowForm {
     /// Sent from a card that wasn't shown; see [`page::direct`].
     #[serde(default)]
     direct: bool,
+    /// What of a `.claude` hold the card showed ([`Shown`], as JSON).
+    #[serde(default)]
+    shown: String,
 }
 
 /// Starts the review the card offered, decided again: the card may be
@@ -442,12 +455,15 @@ pub async fn start_now(
 ) -> Result<Redirect, Error> {
     let (pr, now, overview) = load(&app, &path)?;
     let url = pr.key.url();
-    let claude_held = overview
+    let hold = overview
         .owed_review(&pr.key)
-        .is_some_and(|o| o.claude_hold.is_some());
+        .and_then(|o| o.claude_hold.as_ref());
+    // One that can't be read showed nothing.
+    let shown: Shown = serde_json::from_str(&form.shown).unwrap_or_default();
+    let unseen = !shown.covers(&Shown::of(hold)) || (form.direct && hold.is_some());
     let refused = match now {
         // The card said nothing of a `.claude` hold that has come since.
-        ReviewNow::Start(_) if form.direct && claude_held => Some(format!(
+        ReviewNow::Start(_) if unseen => Some(format!(
             "{url} has `.claude` changes the agent would load: open Review now on it to see \
              the warning"
         )),
@@ -469,7 +485,7 @@ pub async fn start_now(
     }
     info!(url = %url, "review requested from the dashboard");
     let href = pr_href(&pr.key);
-    app.control.review_now(pr.key);
+    app.control.review_now(pr.key, shown);
     Ok(Redirect::to(&if form.next == "index" {
         IndexQuery::from_href(form.back.as_deref()).href()
     } else {

@@ -44,6 +44,7 @@ use sanic_runner::{
 use sanic_store::{OpenChat, SessionCheckout, SessionRun, Store};
 
 use crate::{
+    consent,
     mcp::{
         access::{Access, Terms, back::none_given_back},
         chats,
@@ -52,6 +53,7 @@ use crate::{
     visibility::{Visibilities, narrow},
 };
 
+#[allow(clippy::struct_excessive_bools, reason = "each is a flag")]
 #[derive(Debug, clap::Args)]
 pub struct ChatArgs {
     /// The PR, as its github.com URL (its latest run with a session), or a
@@ -68,6 +70,11 @@ pub struct ChatArgs {
     /// what the agent checks out, stay until `sanic-review chat --cleanup <run id>`.
     #[arg(long, conflicts_with = "cleanup")]
     print_command: bool,
+
+    /// If the PR is held for its `.claude` changes, start past the warning that
+    /// this prints without asking.
+    #[arg(long, conflicts_with = "cleanup")]
+    past_hold: bool,
 
     /// Remove what a `--print-command` chat of this run left. Refuses while
     /// it's open.
@@ -131,6 +138,7 @@ pub async fn run(args: ChatArgs) -> Result<()> {
     let kind = Kind {
         allow_edits: args.allow_edits,
         printed: args.print_command,
+        past_hold: args.past_hold,
     };
     let chat = Chat::prepare(&paths, &target, kind).await?;
     if args.print_command {
@@ -150,6 +158,9 @@ pub struct Kind {
     pub allow_edits: bool,
     /// Whether it's only printed, for you to run.
     pub printed: bool,
+    /// Whether to start past a `.claude` warning without asking you. One that's
+    /// only printed never asks: you run it, or don't.
+    pub past_hold: bool,
 }
 
 /// A chat ready to start: the worktree is checked out.
@@ -174,6 +185,9 @@ impl Chat {
         let session = find(paths, target)?;
         if let Some(warning) = claude_warning(paths, &session.run.request.key)? {
             eprintln!("{warning}");
+            if !kind.printed {
+                consent::past_hold(kind.past_hold, "Start the chat anyway?")?;
+            }
         }
         let place = Placed::take(paths, &session.run).await?;
         let mut asking = None;
@@ -377,6 +391,7 @@ impl Asking {
         let Kind {
             allow_edits,
             printed,
+            past_hold: _,
         } = kind;
         let made = |chat: &OpenChat| chats::make(data_dir, chat);
         let (chat, lock) =

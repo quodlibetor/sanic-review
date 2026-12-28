@@ -332,6 +332,7 @@ impl World {
             key: queued(0).request.key,
             reach: reach(),
             private_from_public,
+            trusted_bases: vec![],
             git_url: self.dir.path().join("github").display().to_string(),
             head_sha: head.into(),
             timeout,
@@ -340,6 +341,20 @@ impl World {
             .grant(self.run, terms, references)
             .await
             .unwrap();
+    }
+
+    /// Starts the run over, under a profile that trusts `bases`.
+    async fn trust(&self, bases: &[&str]) {
+        let terms = Terms {
+            key: queued(0).request.key,
+            reach: reach(),
+            private_from_public: false,
+            trusted_bases: bases.iter().map(ToString::to_string).collect(),
+            git_url: self.dir.path().join("github").display().to_string(),
+            head_sha: "h1".into(),
+            timeout: Duration::from_mins(1),
+        };
+        self.access.grant(self.run, terms, &[]).await.unwrap();
     }
 
     /// Moves `repo`'s default branch on, making it at first.
@@ -628,6 +643,7 @@ async fn hanging(w: &World) -> std::net::TcpListener {
         key: queued(0).request.key,
         reach: reach(),
         private_from_public: false,
+        trusted_bases: vec![],
         git_url,
         head_sha: "h1".into(),
         timeout: Duration::from_mins(10),
@@ -705,6 +721,7 @@ async fn grant_slow(w: &World, git_url: String, timeout: Duration) {
         key: queued(0).request.key,
         reach: reach(),
         private_from_public: false,
+        trusted_bases: vec![],
         git_url,
         head_sha: "h1".into(),
         timeout,

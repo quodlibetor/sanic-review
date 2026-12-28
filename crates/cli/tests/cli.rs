@@ -7,6 +7,7 @@ use std::process::Command;
 
 use sanic_core::{
     config::Effort,
+    hold::{Finding, Shown},
     pr::{PrKey, PrSnapshot},
     repo::RepoName,
 };
@@ -99,7 +100,10 @@ fn pr_commands_update_the_store() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         store.take_start_requests().unwrap(),
-        [(key.clone(), None), (key.clone(), Some(Effort::Xhigh))]
+        [
+            (key.clone(), None, Shown::default()),
+            (key.clone(), Some(Effort::Xhigh), Shown::default())
+        ]
     );
     let output = sanic_review()
         .args(["review", &key.url(), "--effort", "huge", "--data-dir"])
@@ -108,6 +112,29 @@ fn pr_commands_update_the_store() {
         .unwrap();
     assert!(!output.status.success(), "{output:?}");
     assert!(store.take_start_requests().unwrap().is_empty());
+
+    // What holds it for `.claude` is warned of, and with nobody to ask, it's
+    // asked for past that only if you said so beforehand.
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    store.record_check(&key, "b1", "h1", Ok(&found)).unwrap();
+    let warning = "is held for .claude (.claude/skills/x/SKILL.md)";
+    let output = run("review", &key.url());
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains(warning), "{stderr}");
+    assert!(stderr.contains("--past-hold"), "{stderr}");
+    assert!(store.take_start_requests().unwrap().is_empty());
+    let output = sanic_review()
+        .args(["review", &key.url(), "--past-hold", "--data-dir"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains(warning), "{stderr}");
+    let shown = Shown::of(store.claude_hold(&key).unwrap().as_ref());
+    assert_eq!(shown.found.len(), 1);
+    assert_eq!(store.take_start_requests().unwrap(), [(key, None, shown)]);
 
     let output = run("archive", "https://github.com/org/repo/pull/8");
     assert!(!output.status.success());

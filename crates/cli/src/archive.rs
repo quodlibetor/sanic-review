@@ -11,9 +11,12 @@ use color_eyre::{
 };
 use sanic_core::{
     config::{Effort, default_data_dir},
+    hold::{CLAUDE_HOLD_WHY, Shown},
     pr::PrKey,
 };
 use sanic_store::Store;
+
+use crate::consent;
 
 #[derive(Debug, clap::Args)]
 pub struct PrArgs {
@@ -35,6 +38,11 @@ pub struct ReviewArgs {
     #[arg(long, value_parser = PossibleValuesParser::new(Effort::NAMES)
         .try_map(|s| s.parse::<Effort>().map_err(|e| e.to_string())))]
     effort: Option<Effort>,
+
+    /// If the PR is held for its `.claude` changes, start past the warning that
+    /// this prints without asking.
+    #[arg(long)]
+    past_hold: bool,
 }
 
 impl PrArgs {
@@ -64,14 +72,25 @@ fn not_tracked(key: &PrKey) -> color_eyre::Report {
 
 /// Asks the running `serve` to review the PR now: its held review under
 /// manual reviews, or else a full review of its current head. `serve`
-/// picks the request up within a few seconds, or when it next starts.
+/// picks the request up within a few seconds, or when it next starts. If it's
+/// held for `.claude`, this warns of what for and asks you first, and it's started
+/// past that alone.
 pub fn review(args: &ReviewArgs) -> Result<()> {
     let (key, store) = args.pr.open()?;
     if store.pr_summary(&key)?.is_none() {
         return Err(not_tracked(&key));
     }
+    let hold = store.claude_hold(&key)?;
+    if let Some(hold) = hold.as_ref().filter(|hold| hold.warns()) {
+        let found = hold.paths().join("; ");
+        eprintln!(
+            "warning: {} is held for .claude ({found}). {CLAUDE_HOLD_WHY}",
+            key.url()
+        );
+        consent::past_hold(args.past_hold, "Start its review anyway?")?;
+    }
     store
-        .request_start(&key, args.effort)
+        .request_start(&key, args.effort, &Shown::of(hold.as_ref()))
         .wrap_err_with(|| format!("asking for a review of {}", key.url()))?;
     println!("asked serve to review {}", key.url());
     Ok(())

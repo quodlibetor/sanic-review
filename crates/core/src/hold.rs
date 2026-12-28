@@ -2,7 +2,12 @@
 //! brings its own skills and agents, which load into the review agent and
 //! can run shell commands as you, so its reviews never start by themselves.
 
-use std::{collections::HashSet, fmt};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt,
+};
+
+use serde::{Deserialize, Serialize};
 
 use crate::pr::PrKey;
 
@@ -52,6 +57,21 @@ pub enum Finding {
         link: String,
         target: String,
     },
+    /// From the branch the PR is to be merged into, not in its own changes: the
+    /// default branch doesn't have it, as when the PR is stacked on another.
+    Beneath(Box<Finding>),
+}
+
+impl Finding {
+    /// The path that's reached and the link that leads to it, or nothing: the
+    /// checkout has the same there, whichever branch it's from.
+    fn reached(&self) -> (String, String) {
+        match self {
+            Self::Path(path) => (path.clone(), String::new()),
+            Self::Link { path, link, .. } => (path.clone(), link.clone()),
+            Self::Beneath(finding) => finding.reached(),
+        }
+    }
 }
 
 /// The path, for a line that lists them.
@@ -60,6 +80,7 @@ impl fmt::Display for Finding {
         match self {
             Self::Path(path) => f.write_str(path),
             Self::Link { path, link, .. } => write!(f, "{path} via {link}"),
+            Self::Beneath(finding) => write!(f, "{finding}, from its base branch"),
         }
     }
 }
@@ -118,6 +139,12 @@ pub struct ClaudeFinding {
     pub head_sha: String,
 }
 
+impl ClaudeFinding {
+    fn is_beneath(&self) -> bool {
+        matches!(self.finding, Finding::Beneath(_))
+    }
+}
+
 /// How far a head's check for `.claude` changes has got.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadCheck {
@@ -132,11 +159,15 @@ pub enum HeadCheck {
 
 /// Why a PR's reviews are held for `.claude`: what its changes reach,
 /// which is sticky, since once a head shows it, it stays, whatever later
-/// heads do; and whether its current head is checked yet.
+/// heads do; what's beneath its current head; and whether that is checked
+/// yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeHold {
-    /// In the order they were first seen.
+    /// Its own in the order they were first seen, then those from beneath it.
     pub findings: Vec<ClaudeFinding>,
+    /// The branch it's to be merged into, which the latter come from, if that's
+    /// on record.
+    pub base: Option<String>,
     /// The check of its queued review's head, or with no review queued,
     /// of its current head.
     pub head: HeadCheck,
@@ -152,6 +183,18 @@ impl ClaudeHold {
     #[must_use]
     pub fn warns(&self) -> bool {
         !self.findings.is_empty() || matches!(self.head, HeadCheck::Failed(_))
+    }
+
+    /// Whether something was found, and none of it in the PR's own changes.
+    #[must_use]
+    pub fn only_beneath(&self) -> bool {
+        !self.findings.is_empty() && self.findings.iter().all(ClaudeFinding::is_beneath)
+    }
+
+    /// Whether something was found that isn't in the PR's own changes.
+    #[must_use]
+    pub fn any_beneath(&self) -> bool {
+        self.findings.iter().any(ClaudeFinding::is_beneath)
     }
 
     /// Whether, short of a warning, a queued review waits for its head's
@@ -174,6 +217,33 @@ impl ClaudeHold {
             paths.push(format!("couldn't check the head: {why}"));
         }
         paths
+    }
+}
+
+/// What holds a PR's review for `.claude`, as a warning showed it to you before
+/// you started one, or as it is now. The default is no warning at all.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    /// Each path that's reached, with the link that leads to it or nothing.
+    pub found: BTreeSet<(String, String)>,
+    /// That the head's check failed, so what else there is isn't known.
+    pub failed: bool,
+}
+
+impl Shown {
+    /// What a warning of `hold` shows.
+    #[must_use]
+    pub fn of(hold: Option<&ClaudeHold>) -> Self {
+        hold.map_or_else(Self::default, |hold| Self {
+            found: hold.findings.iter().map(|f| f.finding.reached()).collect(),
+            failed: matches!(hold.head, HeadCheck::Failed(_)),
+        })
+    }
+
+    /// Whether you were shown all of `now`.
+    #[must_use]
+    pub fn covers(&self, now: &Self) -> bool {
+        now.found.is_subset(&self.found) && (self.failed || !now.failed)
     }
 }
 

@@ -608,6 +608,48 @@ async fn every_path_the_prs_commits_touch_is_found_however_they_end() {
 }
 
 #[tokio::test]
+async fn with_no_commit_in_common_its_what_the_heads_checkout_has_otherwise() {
+    let root = TempDir::new().unwrap();
+    let github_repo = root.path().join("org/repo.git");
+    std::fs::create_dir_all(&github_repo).unwrap();
+    git(&github_repo, &["init", "-q", "--bare"]);
+    let work = root.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    for name in ["same", "changed", "only-in-base"] {
+        commit(&work, name, "base\n");
+    }
+    let base = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["checkout", "-q", "--orphan", "pr"]);
+    git(&work, &["rm", "-q", "--cached", "only-in-base"]);
+    // In its history, and not in its checkout.
+    commit(&work, "undone", "x\n");
+    git(&work, &["rm", "-q", "undone"]);
+    commit(&work, "changed", "head\n");
+    commit(&work, "added", "head\n");
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let github_arg = github_repo.to_string_lossy();
+    git(
+        &work,
+        &["push", "-q", &github_arg, "main", "pr:refs/pull/7/head"],
+    );
+
+    let data = TempDir::new().unwrap();
+    let mirrors = Mirrors::new(data.path().join("mirrors"));
+    let url = root.path().to_string_lossy();
+    let tree = mirrors.claude_tree(&url, &key(), &head, &base).await;
+    assert_eq!(tree.unwrap().touched, ["added", "changed"]);
+    // Any other failure is one.
+    let gone = "0".repeat(40);
+    assert!(
+        mirrors
+            .claude_tree(&url, &key(), &head, &gone)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn a_prs_diff_is_read_from_the_mirror_as_a_checkout_diffs_it() {
     let remote = remote();
     let data = TempDir::new().unwrap();

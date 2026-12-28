@@ -357,6 +357,12 @@ pub const PROFILE: &[Field] = &[
         "let agents search and check out more repos in reach",
     ),
     Field::new(
+        "trusted_bases",
+        Kind::List,
+        Fallback::Nothing,
+        "branches whose `.claude` may run commands as you, as default branches' may",
+    ),
+    Field::new(
         "repos",
         Kind::Repos,
         Fallback::Required,

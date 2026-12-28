@@ -15,11 +15,11 @@ use std::{
     time::Duration,
 };
 
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::{Report, Result, eyre};
 use sanic_core::{
     clock::SystemClock,
-    config::{Config, Reach, RunnerSettings},
-    hold::findings,
+    config::{Config, Profile, Reach, RunnerSettings},
+    hold::HeadCheck,
     manual::{ManualReviews, TeamMembers},
     pr::{ClosedAs, PrKey},
     run::{
@@ -29,6 +29,7 @@ use sanic_core::{
     skip::SkipRules,
 };
 use sanic_github::ApiError;
+use sanic_runner::extra::ClaudeReach;
 use sanic_runner::place::Place;
 use sanic_runner::review::{
     AgentProfile, Moved, ReferenceDir, ReviewRunner, Reviewed, RunSettings,
@@ -104,6 +105,8 @@ enum Stop {
     HeadMoved,
     /// Its PR is under another profile now, so intake decides afresh.
     ProfileMoved,
+    /// Its head has to be checked for `.claude` again before it begins.
+    Recheck,
     Shutdown,
     Cancelled,
 }
@@ -220,6 +223,56 @@ impl Settings {
             manual_reviews: config.manual_reviews(),
             git_url: config.github.git_url.clone(),
         }
+    }
+}
+
+/// The base of `run`'s PR as last recorded, or the run's own if that's of
+/// another head by now.
+fn base_now(store: &Store, run: &QueuedRun) -> Result<String> {
+    let req = &run.request;
+    let now = store.review_request(&req.key)?;
+    let now = now.filter(|now| now.head_sha == req.head_sha);
+    Ok(now.map_or_else(|| req.base_sha.clone(), |now| now.base_sha))
+}
+
+/// Records what a check of `key`'s head on its base found, or why it failed.
+fn record_reach(
+    store: &mut Store,
+    key: &PrKey,
+    (base, head): (&str, &str),
+    reach: Result<ClaudeReach>,
+) {
+    let failed = |what: &str, err: &Report| {
+        warn!(url = %key.url(), "{what} for `.claude` changes failed: {err:?}");
+        format!("{err:#}")
+    };
+    let mut own = Vec::new();
+    let found = match reach {
+        Ok(reach) => {
+            own = reach.own;
+            let beneath = reach.beneath.map_err(|err| {
+                let err = failed("checking beneath a PR", &err);
+                format!("only its own changes could be, not what's beneath it: {err}")
+            });
+            beneath.map(|beneath| [&*own, &*beneath].concat())
+        }
+        Err(err) => Err(failed("checking a PR", &err)),
+    };
+    // What was found counts, whatever else failed.
+    let recorded = store
+        .record_own_findings(key, base, head, &own)
+        .and_then(|()| {
+            let found = found.as_deref().map_err(String::as_str);
+            store.record_check(key, base, head, found)
+        });
+    match (recorded, &found) {
+        (Err(err), _) => {
+            warn!(url = %key.url(), "recording the `.claude` check failed: {err:?}");
+        }
+        (Ok(()), Ok(found)) => {
+            info!(head, found = found.len(), "checked for `.claude` changes");
+        }
+        (Ok(()), Err(_)) => {}
     }
 }
 
@@ -411,36 +464,67 @@ impl Worker {
 
     /// Checks `key`'s `head` on `base` for `.claude` changes, in the
     /// mirror: every path the PR's commits touch, and where the `.claude`
-    /// symlinks in its tree lead. Records what reaches `.claude`, or why
-    /// checking failed.
+    /// symlinks in its tree lead. So are the commits beneath it that the default
+    /// branch doesn't have, unless its base branch has them and is one the PR's
+    /// profile trusts. Records what reaches `.claude`, and why checking failed
+    /// if it did.
     pub async fn check_head(&self, key: &PrKey, base: &str, head: &str) {
+        loop {
+            let trusted = self.trusted_base(&self.store(), key);
+            let reach = self.look_into(key, base, head, trusted.as_deref()).await;
+            let mut store = self.store();
+            // A check goes by what's trusted as it's recorded, so nothing starts
+            // by one that went by another word.
+            if self.trusted_base(&store, key) == trusted {
+                record_reach(&mut store, key, (base, head), reach);
+                return;
+            }
+        }
+    }
+
+    /// The branch `key` is to be merged into, if its profile trusts it. Any
+    /// doubt is a no.
+    fn trusted_base(&self, store: &Store, key: &PrKey) -> Option<String> {
+        let into = store.merges_into(key).unwrap_or_else(|err| {
+            warn!(url = %key.url(), "reading the PR's base branch failed: {err:?}");
+            None
+        })?;
+        let settings = self.settings.read().unwrap_or_else(PoisonError::into_inner);
+        let profile = settings.profiles.get(&into.profile)?;
+        profile.trusted_base(&into.branch?).map(str::to_owned)
+    }
+
+    /// Records the branches the config trusts, and has the queued reviews that
+    /// it makes a difference to checked again. For `serve`'s start and each
+    /// reload, once it goes by that config.
+    pub fn trust_bases(&self, config: &Config) -> Result<()> {
+        let trusts = |profile: &Profile| {
+            let name = profile.name.clone();
+            let bases = profile.trusted_bases.clone();
+            bases.into_iter().map(move |base| (name.clone(), base))
+        };
+        let trusted = config.profiles.iter().flat_map(trusts).collect();
+        self.store().trust_bases(&self.me, &trusted)
+    }
+
+    /// What of `key`'s `head` on `base` reaches `.claude`, for
+    /// [`Worker::check_head`].
+    async fn look_into(
+        &self,
+        key: &PrKey,
+        base: &str,
+        head: &str,
+        trusted: Option<&str>,
+    ) -> Result<ClaudeReach> {
         let git_url = self
             .settings
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .git_url
             .clone();
-        let found = self
-            .runner
-            .claude_tree(&git_url, key, head, base)
+        self.runner
+            .claude_findings(&git_url, key, head, base, trusted)
             .await
-            .map(|tree| findings(&tree.touched, &tree.links))
-            .map_err(|err| {
-                warn!(url = %key.url(), "checking for `.claude` changes failed: {err:?}");
-                format!("{err:#}")
-            });
-        let recorded =
-            self.store()
-                .record_check(key, base, head, found.as_deref().map_err(String::as_str));
-        match (recorded, &found) {
-            (Err(err), _) => {
-                warn!(url = %key.url(), "recording the `.claude` check failed: {err:?}");
-            }
-            (Ok(()), Ok(found)) => {
-                info!(head, found = found.len(), "checked for `.claude` changes");
-            }
-            (Ok(()), Err(_)) => {}
-        }
     }
 
     pub fn run_settings(&self, profile: &str) -> Result<RunSettings> {
@@ -573,10 +657,24 @@ impl Worker {
             );
             return false;
         }
-        match self.store().claim_run(job.run.id) {
+        let claimed = {
+            let store = self.store();
+            // Its base may have changed since it was sent here, so that it waits
+            // to be checked again. A regeneration keeps its own.
+            let may = if job.run.revision.is_some() || job.automatic {
+                Ok(true)
+            } else {
+                store.may_start(&job.run)
+            };
+            may.and_then(|may| Ok(may && store.claim_run(job.run.id)?))
+        };
+        match claimed {
             Ok(true) => true,
             Ok(false) => {
-                debug!(run = job.run.id, "superseded before it started");
+                debug!(
+                    run = job.run.id,
+                    "superseded, or to be checked again, before it started"
+                );
                 false
             }
             Err(err) => {
@@ -747,6 +845,11 @@ impl Worker {
                 }
                 Some(Stop::HeadMoved) => self.store().supersede_run(run.id),
                 Some(Stop::ProfileMoved) => self.back_to_intake(run),
+                Some(Stop::Recheck) => {
+                    let mut store = self.store();
+                    let base = base_now(&store, run)?;
+                    store.back_to_check(run.id, &base)
+                }
             },
             Ok(Some(Reviewed::Review {
                 result,
@@ -913,6 +1016,9 @@ impl Worker {
         let Some(run) = &self.under_current_profile(run, stop)? else {
             return Ok(None);
         };
+        if self.sent_back(run, stop)? {
+            return Ok(None);
+        }
         let req = &run.request;
         let mut settings = self.run_settings(&req.profile)?;
         let reach = settings.profile.reach.clone();
@@ -1342,6 +1448,29 @@ impl Worker {
         let mut run = run.clone();
         run.request.profile = now;
         Ok(Some(run))
+    }
+
+    /// Stops `run`, which hasn't begun, if its PR's base changed since its head
+    /// was checked, or whether you trust that did: it's queued again where it
+    /// was, to be checked. A regeneration goes on at the base it revises.
+    fn sent_back(&self, run: &QueuedRun, stop: &Stopper) -> Result<bool> {
+        if run.revision.is_some() {
+            return Ok(false);
+        }
+        let store = self.store();
+        let req = &run.request;
+        if base_now(&store, run)? == req.base_sha
+            && store.head_check(&req.key, &req.base_sha, &req.head_sha)? != HeadCheck::Pending
+            && store.was_shown(run)?
+        {
+            return Ok(false);
+        }
+        info!(
+            "the PR's base, or what's found of its `.claude`, changed while its review waited; \
+             checking it again"
+        );
+        stop.stop(Stop::Recheck);
+        Ok(true)
     }
 
     /// `run`'s PR as the brief reads it, once the gate lets it through;
@@ -2149,6 +2278,283 @@ pub(crate) mod tests {
         (base, first, second)
     }
 
+    /// `org/repo`, whose PR 7 is to be merged into `lower`, by its last push.
+    struct Stacked {
+        root: tempfile::TempDir,
+        snapshot: PrSnapshot,
+        /// The profile's `trusted_bases`.
+        trusted: Vec<&'static str>,
+        checks: std::cell::Cell<u32>,
+    }
+
+    impl Stacked {
+        /// The default branch has some of `.claude`, `lower` more on top of
+        /// that, and the PR has `file` on top of that.
+        fn new(file: &str) -> Self {
+            let root = tempfile::TempDir::new().unwrap();
+            let (remote, work) = (
+                root.path().join("github/org/repo.git"),
+                root.path().join("w"),
+            );
+            for dir in [&remote, &work] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+            git(&work, &["init", "-q", "-b", "main"]);
+            let mut stacked = Self {
+                root,
+                snapshot: gated_pr("h", &[]),
+                trusted: vec![],
+                checks: std::cell::Cell::new(0),
+            };
+            stacked.snapshot.key.number = 7;
+            stacked.commit("README");
+            stacked.commit(".claude/merged.md");
+            stacked.push("main");
+            let base = stacked.commit(".claude/lower.md");
+            stacked.push("HEAD:refs/heads/lower");
+            let head = stacked.commit(file);
+            stacked.push("HEAD:refs/pull/7/head");
+            (stacked.snapshot.base_sha, stacked.snapshot.head_sha) = (base, head);
+            stacked.snapshot.base_ref = Some("lower".into());
+            stacked
+        }
+
+        fn commit(&self, file: &str) -> String {
+            let work = self.root.path().join("w");
+            let path = work.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, file).unwrap();
+            git(&work, &["add", "-f", "."]);
+            git(&work, &["commit", "-q", "-m", file]);
+            git(&work, &["rev-parse", "HEAD"])
+        }
+
+        fn push(&self, what: &str) {
+            let remote = self.root.path().join("github/org/repo.git");
+            let work = self.root.path().join("w");
+            git(&work, &["push", "-q", remote.to_str().unwrap(), what]);
+        }
+
+        fn config(&self, trusted: &[&str]) -> Config {
+            let github = self.root.path().join("github").display().to_string();
+            let text = format!(
+                "[github]\ngit_url = {github:?}\n[profile.p]\ntrusted_bases = {trusted:?}\n\
+                 repos = [{{ github = \"org\" }}]\n"
+            );
+            Config::parse(&text, Path::new("/"), &NoCheckouts).unwrap()
+        }
+
+        /// A new store that has the PR, and a worker on it with a data dir of
+        /// its own.
+        fn worker(&self) -> (Worker, Arc<Mutex<Store>>) {
+            let mut store = Store::open_in_memory().unwrap();
+            store.record_whole(&self.snapshot, "me", "p", &[]).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            self.checks.set(self.checks.get() + 1);
+            let data = self.root.path().join(self.checks.get().to_string());
+            let config = self.config(&self.trusted);
+            let worker = Worker::new(&data, Arc::clone(&store), &config, "me");
+            worker.trust_bases(&config).unwrap();
+            (worker, store)
+        }
+
+        /// Why a new store holds the PR's review once its head's checked, and
+        /// what of the PR it names.
+        async fn check(&self) -> (Option<&'static str>, Vec<String>) {
+            let PrSnapshot {
+                key,
+                base_sha,
+                head_sha,
+                ..
+            } = &self.snapshot;
+            let (worker, store) = self.worker();
+            worker.check_head(key, base_sha, head_sha).await;
+            let store = store.lock().unwrap();
+            let why = store.claude_holds_run(key, base_sha, head_sha).unwrap();
+            let found = store.claude_hold(key).unwrap();
+            let named = found.into_iter().flat_map(|hold| hold.findings);
+            (why, named.map(|f| f.finding.to_string()).collect())
+        }
+    }
+
+    const BENEATH: &str = "its base branch has `.claude` changes that the default branch doesn't";
+    const FAILED: &str = "checking its head for `.claude` changes failed";
+
+    #[tokio::test]
+    async fn claude_that_the_default_branch_lacks_holds_a_pr_unless_its_base_is_trusted() {
+        let mut pr = Stacked::new("lib.rs");
+        let lower = vec![".claude/lower.md, from its base branch".to_owned()];
+        for trusted in [vec![], vec!["develop"], vec!["Lower", "low", "x/lower"]] {
+            pr.trusted = trusted;
+            assert_eq!(pr.check().await, (Some(BENEATH), lower.clone()));
+        }
+        pr.trusted = vec!["develop", "lower"];
+        assert_eq!(pr.check().await, (None, vec![]));
+
+        // On the default branch, it needs no trust.
+        pr.trusted = vec![];
+        pr.push(&format!("{}:refs/heads/main", pr.snapshot.base_sha));
+        assert_eq!(pr.check().await, (None, vec![]));
+    }
+
+    /// Once by the branch as GitHub has it now, and never by a fork's.
+    #[tokio::test]
+    async fn a_trusted_base_vouches_only_for_what_it_has_now_in_the_prs_repository() {
+        let mut pr = Stacked::new("lib.rs");
+        pr.trusted = vec!["lower"];
+        // What the PR's base had is gone from the branch.
+        pr.push("+HEAD~2:refs/heads/lower");
+        assert_eq!(pr.check().await.0, Some(BENEATH));
+
+        // Its base is a branch named otherwise, stacked on the trusted one.
+        pr.snapshot.base_ref = Some("middle".into());
+        pr.push("HEAD~1:refs/heads/middle");
+        assert_eq!(pr.check().await.0, Some(BENEATH));
+
+        pr.snapshot.base_ref = Some("lower".into());
+        pr.push(":refs/heads/lower");
+        let (repo, fork) = ("github/org/repo.git", "github/tails/repo.git");
+        let (repo, fork) = (pr.root.path().join(repo), pr.root.path().join(fork));
+        std::fs::create_dir_all(&fork).unwrap();
+        git(&fork, &["init", "-q", "--bare", "-b", "main"]);
+        let work = pr.root.path().join("w");
+        let theirs = "HEAD:refs/heads/lower";
+        git(&work, &["push", "-q", fork.to_str().unwrap(), theirs]);
+        // Nor by one whose name only ends that way.
+        let other = "HEAD:refs/heads/x/refs/heads/lower";
+        git(&work, &["push", "-q", repo.to_str().unwrap(), other]);
+        assert_eq!(pr.check().await, (Some(FAILED), vec![]));
+    }
+
+    /// A check made while the setting changes goes by what it is at the end.
+    #[tokio::test]
+    async fn a_check_goes_by_the_trust_there_is_when_its_recorded() {
+        let mut pr = Stacked::new("lib.rs");
+        for (was, now, why) in [
+            (vec!["lower"], vec![], Some(BENEATH)),
+            (vec![], vec!["lower"], None),
+        ] {
+            pr.trusted = was;
+            let (worker, store) = pr.worker();
+            let (key, base, head) = (
+                &pr.snapshot.key,
+                &pr.snapshot.base_sha,
+                &pr.snapshot.head_sha,
+            );
+            let change = async { worker.configure(&pr.config(&now)) };
+            tokio::join!(worker.check_head(key, base, head), change);
+            let store = store.lock().unwrap();
+            assert_eq!(store.claude_holds_run(key, base, head).unwrap(), why);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queued_review_is_checked_again_once_the_trust_in_its_base_changes() {
+        let pr = Stacked::new("lib.rs");
+        let (worker, store) = pr.worker();
+        let (key, base, head) = (
+            &pr.snapshot.key,
+            &pr.snapshot.base_sha,
+            &pr.snapshot.head_sha,
+        );
+        let queued = {
+            let mut store = store.lock().unwrap();
+            let request = store.review_request(key).unwrap().unwrap();
+            store.queue_review(&request).unwrap().unwrap()
+        };
+        worker.check_head(key, base, head).await;
+        for (trusted, before, why) in [
+            (vec!["develop"], HeadCheck::Done, Some(BENEATH)),
+            (vec!["lower"], HeadCheck::Pending, None),
+            (vec!["lower", "develop"], HeadCheck::Done, None),
+            (vec![], HeadCheck::Pending, Some(BENEATH)),
+        ] {
+            let config = pr.config(&trusted);
+            worker.configure(&config);
+            worker.trust_bases(&config).unwrap();
+            {
+                let mut store = store.lock().unwrap();
+                assert_eq!(store.head_check(key, base, head).unwrap(), before);
+                let sent = store.take_rechecks().unwrap();
+                let sent: Vec<_> = sent.iter().map(|run| run.id).collect();
+                let again = before == HeadCheck::Pending;
+                assert_eq!(sent, again.then_some(queued.id).as_slice(), "{trusted:?}");
+                assert!(!again || store.claim_next(|_, _| false).unwrap().is_none());
+                assert!(store.take_rechecks().unwrap().is_empty());
+            }
+            worker.check_head(key, base, head).await;
+            let store = store.lock().unwrap();
+            assert_eq!(store.claude_holds_run(key, base, head).unwrap(), why);
+        }
+    }
+
+    /// One that waits for a slot, or for the summary of its PR, when its base
+    /// changes doesn't start on the check it had.
+    #[tokio::test]
+    async fn a_review_whose_base_changes_before_it_begins_is_checked_again_first() {
+        for by_hand in [false, true] {
+            let (worker, store, run, mut poller) = gated(by_hand, &[]);
+            let key = &run.request.key;
+            let move_base = |base: &str| {
+                let mut snapshot = gated_pr("h1", &[]);
+                snapshot.base_sha = base.into();
+                let mut store = store.lock().unwrap();
+                store.record_summary(&snapshot, "me", "p", &[]).unwrap();
+            };
+            let clean = |base: &str| {
+                let mut store = store.lock().unwrap();
+                store.record_check(key, base, "h1", Ok(&[])).unwrap();
+            };
+            clean("b1");
+            move_base("b2");
+            let job = |automatic| Job {
+                run: run.clone(),
+                automatic,
+            };
+            if by_hand {
+                assert!(!worker.claim_started(&job(false)));
+                clean("b2");
+                assert!(!worker.claim_started(&job(false)), "it's of the old base");
+            }
+            clean("b2");
+            let run = store.lock().unwrap().queued_review(key).unwrap().unwrap();
+            assert_eq!(run.request.base_sha, "b2");
+            assert!(store.lock().unwrap().claim_run(run.id).unwrap());
+
+            let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+            let executing =
+                Arc::clone(&worker).execute(run.clone(), Arc::new(Stopper::default()), permit);
+            tokio::join!(
+                executing,
+                summarize(&mut poller, || move_base("b3"), FETCHED)
+            );
+            let mut store = store.lock().unwrap();
+            let again = store.take_rechecks().unwrap();
+            assert_eq!(again.len(), 1);
+            assert_eq!((again[0].id, &*again[0].request.base_sha), (run.id, "b3"));
+            assert_eq!(store.starts_after_check(run.id).unwrap(), by_hand);
+            assert!(store.claim_next(|_, _| false).unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prs_own_claude_changes_are_named_when_whats_beneath_cant_be_checked() {
+        for (file, why, named) in [
+            ("lib.rs", FAILED, vec![]),
+            (
+                ".claude/own.md",
+                "its changes reach `.claude`",
+                vec![".claude/own.md".to_owned()],
+            ),
+        ] {
+            let pr = Stacked::new(file);
+            let remote = pr.root.path().join("github/org/repo.git");
+            git(&remote, &["symbolic-ref", "HEAD", "refs/heads/gone"]);
+            assert_eq!(pr.check().await, (Some(why), named));
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_newer_head_stops_the_running_review_of_an_older_one() {
         newer_head_stops_older(1, 1).await;
@@ -2230,16 +2636,21 @@ pub(crate) mod tests {
         let run = store
             .lock()
             .unwrap()
-            .queue_review(&sanic_core::run::ReviewRequest {
-                key,
-                author: "alice".into(),
-                profile: "p".into(),
-                head_sha: first,
-                base_sha: base,
-                trigger: sanic_core::run::ReviewTrigger::Requested,
-            })
+            .queue_review_by_hand(
+                &sanic_core::run::ReviewRequest {
+                    key,
+                    author: "alice".into(),
+                    profile: "p".into(),
+                    head_sha: first,
+                    base_sha: base,
+                    trigger: sanic_core::run::ReviewTrigger::Requested,
+                },
+                None,
+            )
             .unwrap()
             .unwrap();
+        let nothing = sanic_core::hold::Shown::default();
+        assert!(store.lock().unwrap().start_past(&run, &nothing).unwrap());
 
         let data = dir.path().join("data");
         let worker = Arc::new(Worker::new(&data, Arc::clone(&store), &config, "me"));
@@ -3239,7 +3650,8 @@ pub(crate) mod tests {
         request.trigger = ReviewTrigger::Push { from_sha: first };
         request.profile = queued_under.into();
         let run = store.queue_review(&request).unwrap().unwrap();
-        assert!(store.mark_by_hand(run.id).unwrap());
+        let nothing = sanic_core::hold::Shown::default();
+        assert!(store.start_past(&run, &nothing).unwrap());
         let store = Arc::new(Mutex::new(store));
 
         let data = dir.path().join("data");
@@ -3529,8 +3941,10 @@ pub(crate) mod tests {
             }),
             threads_complete: false,
         };
-        // Its runs start by hand, so it needs no `.claude` check.
         store.record_whole(&snapshot, "me", "p", &[]).unwrap();
+        for head in [&first, &second] {
+            store.record_check(&key, &base, head, Ok(&[])).unwrap();
+        }
         let store = Arc::new(Mutex::new(store));
         let request = |head: &str| sanic_core::run::ReviewRequest {
             key: key.clone(),
@@ -3541,12 +3955,12 @@ pub(crate) mod tests {
             trigger: sanic_core::run::ReviewTrigger::Requested,
         };
         let queue = |head: &str| {
-            store
-                .lock()
-                .unwrap()
-                .queue_review(&request(head))
-                .unwrap()
-                .unwrap()
+            let mut store = store.lock().unwrap();
+            let run = store.queue_review_by_hand(&request(head), None);
+            let run = run.unwrap().unwrap();
+            let nothing = sanic_core::hold::Shown::default();
+            assert!(store.start_past(&run, &nothing).unwrap());
+            run
         };
 
         let data = dir.path().join("data");
@@ -3665,6 +4079,13 @@ pub(crate) mod tests {
         } else {
             store.queue_review(&request).unwrap().unwrap()
         };
+        store
+            .record_check(&request.key, "b1", "h1", Ok(&[]))
+            .unwrap();
+        if by_hand {
+            let nothing = sanic_core::hold::Shown::default();
+            assert!(store.start_past(&run, &nothing).unwrap());
+        }
         let store = Arc::new(Mutex::new(store));
         let worker = Arc::new(Worker::new(
             Path::new("/data"),
@@ -3727,6 +4148,23 @@ pub(crate) mod tests {
         assert!(stop.reason().is_none());
         assert!(poller.replaced.try_recv().is_err());
         assert!(poller.details.try_recv().is_err(), "nothing to wait for");
+    }
+
+    /// Its warning said only that the check failed. Made again as the run waits
+    /// for its PR, that finds what you weren't shown.
+    #[tokio::test]
+    async fn a_run_waiting_to_begin_goes_back_for_what_you_werent_shown() {
+        let (worker, store, run, _poller) = gated(true, &[]);
+        let key = &run.request.key;
+        assert!(store.lock().unwrap().claim_run(run.id).unwrap());
+        let stop = Stopper::default();
+        assert!(!worker.sent_back(&run, &stop).unwrap());
+        let found = [sanic_core::hold::Finding::Path(".claude/x.md".into())];
+        let check = Ok(&found[..]);
+        let recorded = store.lock().unwrap().record_check(key, "b1", "h1", check);
+        recorded.unwrap();
+        assert!(worker.sent_back(&run, &stop).unwrap());
+        assert_eq!(stop.reason(), Some(Stop::Recheck));
     }
 
     /// A run of a PR that moved while it waited is superseded; one you
@@ -3840,7 +4278,7 @@ pub(crate) mod tests {
             let store = store.lock().unwrap();
             let high = sanic_core::config::Effort::High;
             assert!(store.set_effort(run.id, high).unwrap());
-            assert!(store.mark_asked_for(run.id).unwrap());
+            assert!(store.mark_by_hand(run.id).unwrap());
             assert!(store.claim_run(run.id).unwrap());
         }
         to_q(&store);

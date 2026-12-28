@@ -321,7 +321,7 @@ async fn a_pr_that_reaches_claude_is_never_checked_out() {
         (3, "sub/.Claude/skills/x.md"),
         (4, ".claude/x.md"),
         (6, "tools/a via .claude"),
-        (8, "sub/.Claude/skills/x.md"),
+        (8, "sub/.Claude/skills/x.md, from its base branch"),
         (9, ".claude, tools/a via .claude"),
     ] {
         let refused = w.pull("org/rings", pr).await.unwrap_err();
@@ -462,20 +462,72 @@ async fn a_pr_that_cant_be_checked_for_claude_is_refused() {
         w.pull("org/rings", 3).await.unwrap_err().code,
         "claude_hold"
     );
-    // Nor by a branch it shares no history with.
+    assert!(w.has_nothing());
+}
+
+/// By the run's own profile, whoever else asks at the same time.
+#[tokio::test]
+async fn claude_changes_a_trusted_base_has_dont_refuse_a_pr() {
+    let w = rings().await;
     let work = w.dir.path().join("work/org/rings");
-    git(&work, &["checkout", "-q", "--orphan", "other"]);
+    let bare = w.dir.path().join("github/org/rings.git");
+    let push = |what: &str| git(&work, &["push", "-q", bare.to_str().unwrap(), what]);
+    w.open("org/rings", 3, "main", &[(".claude/x.md", "x")]);
+    push("pr-3:refs/heads/develop");
+    w.open("org/rings", 4, "pr-3", &[("lib.rs", "two\n")]);
+    w.seen("org/rings", 4, |seen| seen.base_branch = "develop".into());
+    w.open("org/rings", 5, "pr-4", &[("lib.rs", "three\n")]);
+    for trusted in [&[][..], &["dev", "main"]] {
+        w.trust(trusted).await;
+        let refused = w.pull("org/rings", 4).await.unwrap_err();
+        assert_eq!(refused.code, "claude_hold");
+    }
+
+    w.trust(&["develop"]).await;
+    w.pull("org/rings", 4).await.unwrap();
+    // Stacked on one onto it, whose branch isn't named.
+    let refused = w.pull("org/rings", 5).await.unwrap_err();
+    assert_eq!(refused.code, "claude_hold");
+    // Its own changes to `.claude` are nobody's to vouch for.
+    w.open("org/rings", 6, "pr-3", &[(".claude/y.md", "y")]);
+    w.seen("org/rings", 6, |seen| seen.base_branch = "develop".into());
+    let refused = w.pull("org/rings", 6).await.unwrap_err();
+    assert_eq!(refused.code, "claude_hold");
+    assert_eq!(w.errors().last().unwrap(), "claude_hold: .claude/y.md");
+}
+
+/// A default branch that was started over, say, which older PRs aren't from.
+#[tokio::test]
+async fn a_pr_with_no_commit_in_common_with_the_default_branch_is_looked_into() {
+    let w = rings().await;
+    w.open("org/rings", 3, "main", &[("lib.rs", "two\n")]);
+    w.open("org/rings", 4, "main", &[(".claude/x.md", "x")]);
+    w.open("org/rings", 5, "pr-4", &[("lib.rs", "three\n")]);
+    let work = w.dir.path().join("work/org/rings");
+    git(&work, &["checkout", "-q", "--orphan", "other", "pr-5"]);
     git(&work, &["commit", "-q", "-m", "other"]);
     let bare = w.dir.path().join("github/org/rings.git");
     git(&work, &["push", "-q", bare.to_str().unwrap(), "other"]);
     let other = git(&work, &["rev-parse", "HEAD"]);
-    w.seen("org/rings", 3, |seen| seen.trunk_sha = Some(other));
+    for pr in [3, 5] {
+        w.seen("org/rings", pr, |seen| seen.trunk_sha = Some(other.clone()));
+    }
+    w.pull("org/rings", 3).await.unwrap();
+    // The new one has the file as it's beneath the PR.
+    w.pull("org/rings", 5).await.unwrap();
+
+    git(&work, &["rm", "-q", "-r", ".claude"]);
+    git(&work, &["commit", "-q", "-m", "without"]);
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "other"]);
+    let other = git(&work, &["rev-parse", "HEAD"]);
+    w.open("org/rings", 5, "pr-5", &[("lib.rs", "four\n")]);
+    w.seen("org/rings", 5, |seen| seen.trunk_sha = Some(other));
+    let refused = w.pull("org/rings", 5).await.unwrap_err();
+    assert_eq!(refused.code, "claude_hold");
     assert_eq!(
-        w.pull("org/rings", 3).await.unwrap_err().code,
-        "claude_hold"
+        w.errors(),
+        ["claude_hold: .claude/x.md, from its base branch"]
     );
-    assert_eq!(w.errors()[1], "claude_hold: checking it failed");
-    assert!(w.has_nothing());
 }
 
 /// What's checked is what's checked out, wherever the PR's head goes after

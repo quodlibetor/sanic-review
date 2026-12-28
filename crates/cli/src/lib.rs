@@ -4,6 +4,7 @@ mod archive;
 mod chat;
 mod config_doc;
 mod config_edit;
+mod consent;
 mod details;
 mod gate;
 mod import;

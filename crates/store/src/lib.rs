@@ -91,6 +91,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0056_run_checkouts_landed.sql"),
     include_str!("migrations/0057_chats.sql"),
     include_str!("migrations/0058_run_context.sql"),
+    include_str!("migrations/0059_claude_beneath.sql"),
+    include_str!("migrations/0060_run_recheck.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -107,6 +109,7 @@ pub use dashboard::{
     PrPage, ReviewRun, Reviewer, SentReview, ThreadChoice,
 };
 pub use group_requests::{GROUP_REQUEST_TAKE, GroupRequest, GroupRequestState};
+pub use hold::{MergesInto, Release};
 pub use labels::{
     AddUndo, AddUndone, Cleared, ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins,
     LabelWas, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member, MemberRow, Membership, Merged, MineAdd,
@@ -792,6 +795,7 @@ fn write_snapshot(
 ) -> Result<()> {
     let repo = snap.key.repo.to_string();
     let number = snap.key.number;
+    let was = hold::merges_into(tx, &snap.key)?;
     tx.execute(
         &format!(
             "INSERT INTO prs (repo, number, title, url, author, head_sha, base_sha, is_draft,
@@ -853,6 +857,7 @@ fn write_snapshot(
         ),
         params![repo, number, snap.head_sha, snap.base_sha],
     )?;
+    hold::follow_base(tx, snap, was.as_ref())?;
     write_threads(tx, snap, fetched)?;
     pinned::unpin_if_reviewed(tx, &snap.key, me)?;
     // As last polled: submitted or discarded, it's gone.

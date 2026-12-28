@@ -71,6 +71,7 @@ use color_eyre::eyre::{self, Result, WrapErr};
 use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
     config::{Config, SlackEmoji, Unloadable},
+    hold::Shown,
     label::LabelName,
     manual::ManualReviews,
     pr::PrKey,
@@ -268,8 +269,9 @@ pub(crate) fn span(d: Duration) -> String {
 /// `sanic-review archive` does.
 pub trait Control: Send + Sync {
     /// Start a review of `key` now: its held run, or a full review of its
-    /// head as last polled.
-    fn review_now(&self, key: PrKey);
+    /// head as last polled. It isn't started if it's held for more of
+    /// `.claude` than you were `shown`.
+    fn review_now(&self, key: PrKey, shown: Shown);
 
     /// Review all left's version of [`Control::review_now`], with the same
     /// decision. A head still being checked for `.claude` changes starts

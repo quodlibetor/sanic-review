@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::{Report, Result, eyre};
 use sanic_core::{
     clock::{Clock, rfc3339},
     config::Reach,
@@ -72,6 +72,8 @@ pub struct Terms {
     pub reach: Reach,
     /// The profile's `private_reach_from_public`.
     pub private_from_public: bool,
+    /// The profile's `trusted_bases`.
+    pub trusted_bases: Vec<String>,
     pub git_url: String,
     /// How long a run may take. A call gets no more than a part of it.
     pub timeout: Duration,
@@ -90,8 +92,9 @@ pub struct Access {
     snapshots: Snapshots,
     /// Each commit being fetched.
     fetches: Fetches<Commit, ()>,
-    /// Each PR's head being fetched and checked.
-    pulls: Fetches<Pull, Checked>,
+    /// Each PR's head being fetched and checked, with the branch it's to be
+    /// merged into if whoever asks trusts that.
+    pulls: Fetches<(Pull, Option<String>), Checked>,
     store: Arc<Mutex<Store>>,
     clock: Arc<dyn Clock>,
     github: Arc<dyn Lookups>,
@@ -491,18 +494,31 @@ impl Access {
                 .ok_or_else(|| claude_hold("the repository has no default branch"))?,
             key: key.clone(),
         };
+        let trusts = grant.terms.trusted_bases.contains(&seen.base_branch);
+        let trusted = trusts.then(|| seen.base_branch.clone());
         let check = {
             let (extras, git_url) = (Arc::clone(&self.extras), grant.terms.git_url.clone());
-            let pull = pull.clone();
+            let (pull, trusted) = (pull.clone(), trusted.clone());
             async move {
                 extras.fetch_pull(&git_url, &pull).await?;
-                let found = extras.claude_findings(&git_url, &pull).await;
-                Ok(found
+                let (key, head, base) = (&pull.key, &pull.head_sha, &pull.base_sha);
+                let reach = async {
+                    let mut found = extras.claude_findings(&git_url, key, head, base).await?;
+                    // Its own are enough to refuse it by.
+                    if found.is_empty() {
+                        found = extras
+                            .claude_beneath(&git_url, &pull, &[], trusted.as_deref())
+                            .await?;
+                    }
+                    Ok::<_, Report>(found)
+                };
+                Ok(reach
+                    .await
                     .map(|found| found.iter().map(ToString::to_string).collect())
                     .map_err(|err| format!("{err:?}")))
             }
         };
-        let checked = match self.pulls.share(pull.clone(), check).await {
+        let checked = match self.pulls.share((pull.clone(), trusted), check).await {
             Ok(checked) => checked,
             Err(err) => return grant.stale(wanted, &err),
         };

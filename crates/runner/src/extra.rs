@@ -28,7 +28,7 @@ use sanic_core::{
 
 use crate::{
     mirror::{Mirrors, remove_worktree},
-    snapshot::{DEFAULT_REF, check_commit, check_name, check_out},
+    snapshot::{DEFAULT_REF, branch_tip, check_commit, check_name, check_out},
 };
 
 /// An open PR's head, as GitHub last had it.
@@ -39,6 +39,16 @@ pub struct Pull {
     pub base_sha: String,
     /// The commit its repository's default branch is on.
     pub trunk_sha: String,
+}
+
+/// What of a PR reaches `.claude`.
+#[derive(Debug)]
+pub struct ClaudeReach {
+    /// In its own changes.
+    pub own: Vec<Finding>,
+    /// From beneath it, each a [`Finding::Beneath`], or why that couldn't be
+    /// told.
+    pub beneath: Result<Vec<Finding>>,
 }
 
 /// Whose checkouts they are.
@@ -155,24 +165,51 @@ impl Extras {
             .await
     }
 
-    /// What of `pull`, which its mirror has, reaches `.claude`, by the rules
-    /// of the hold on reviews. Its base may be another open PR's branch, which
-    /// nobody has merged, so what the head has beyond the default branch
-    /// counts too.
-    pub async fn claude_findings(&self, git_url: &str, pull: &Pull) -> Result<Vec<Finding>> {
-        let mut found = Vec::new();
-        for base in [&pull.base_sha, &pull.trunk_sha] {
-            let tree = self
-                .mirrors
-                .claude_tree(git_url, &pull.key, &pull.head_sha, base)
-                .await?;
-            for finding in findings(&tree.touched, &tree.links) {
-                if !found.contains(&finding) {
-                    found.push(finding);
-                }
-            }
+    /// What of `key`'s `head` reaches `.claude` beyond `base`, by the rules of
+    /// the hold on reviews: on the PR's own base, what's in its own changes.
+    /// Fetches both into the mirror unless they're there.
+    pub async fn claude_findings(
+        &self,
+        git_url: &str,
+        key: &PrKey,
+        head: &str,
+        base: &str,
+    ) -> Result<Vec<Finding>> {
+        check_name(&key.repo)?;
+        check_commit(head)?;
+        check_commit(base)?;
+        let tree = self.mirrors.claude_tree(git_url, key, head, base).await?;
+        Ok(findings(&tree.touched, &tree.links))
+    }
+
+    /// What reaches `.claude` from beneath `pull`, whose `own` changes reach
+    /// that much: what's in its head and beyond the default branch, which the
+    /// branch it's to be merged into brings. If that's one the user trusts,
+    /// its name is `trusted`, and it's what's beyond that branch too, as it is
+    /// now in the PR's own repository.
+    pub async fn claude_beneath(
+        &self,
+        git_url: &str,
+        pull: &Pull,
+        own: &[Finding],
+        trusted: Option<&str>,
+    ) -> Result<Vec<Finding>> {
+        let (key, head) = (&pull.key, &pull.head_sha);
+        let mut found = self
+            .claude_findings(git_url, key, head, &pull.trunk_sha)
+            .await?;
+        found.retain(|finding| !own.contains(finding));
+        if !found.is_empty()
+            && let Some(branch) = trusted
+        {
+            // The PR's fetch made it.
+            let mirror = self.mirrors.mirror_path(&key.repo);
+            let tip = branch_tip(&mirror, git_url, &key.repo, branch).await?;
+            let beyond = self.claude_findings(git_url, key, head, &tip).await?;
+            found.retain(|finding| beyond.contains(finding));
         }
-        Ok(found)
+        let beneath = |finding| Finding::Beneath(Box::new(finding));
+        Ok(found.into_iter().map(beneath).collect())
     }
 
     /// Writes `pull`'s diff, as a review's own is, beside its checkout for

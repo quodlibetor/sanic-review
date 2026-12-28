@@ -29,7 +29,7 @@ use sanic_core::{
         Config, DEFAULT_API_URL, Effort, Keys, SlackEmoji, Unloadable, default_config_path,
         default_data_dir,
     },
-    hold::HeadCheck,
+    hold::{HeadCheck, Shown},
     label::LabelName,
     manual::{ManualReviews, TeamMembers},
     pr::{PrKey, TeamRef, is_login},
@@ -40,7 +40,8 @@ use sanic_core::{
 use sanic_github::{ApiError, Client, MAX_SUMMARIES, Token};
 use sanic_runner::{mirror::Mirrors, place::Place, review::RunSettings, vcs::VcsResolver};
 use sanic_store::{
-    Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, StackToAdd, Store,
+    Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, Release,
+    StackToAdd, Store,
 };
 use sanic_web::{
     Dashboard, INTAKE_LIMIT, Intake, IntakeRefusal, Intaken, MAX_INTAKE_PRS, Previewed, RunWait,
@@ -178,7 +179,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         info!(config = %config_path.display(), "--manual-reviews: turned `runner.manual_reviews` on");
     }
     let db_path = data_dir.join("state.db");
-    let store = Store::open(&db_path)?;
+    let mut store = Store::open(&db_path)?;
     // The scheduler and worker share a second connection, so the poller
     // never waits on them.
     let run_store = Arc::new(Mutex::new(Store::open(&db_path)?));
@@ -189,6 +190,8 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         .wrap_err("identifying the GitHub user")?;
     info!(user = %me, config = %config_path.display(), "watching GitHub");
     store.set_viewer(&me)?;
+    // Before any review it would let start.
+    store.recheck(&me)?;
     store.set_ignore_authors(&config.github.ignore_authors)?;
 
     let mut watcher = ConfigWatcher::new(&config_path)?;
@@ -206,6 +209,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         &runs,
     )?;
     let worker = Arc::new(Worker::new(&data_dir, Arc::clone(&run_store), &config, &me));
+    worker.trust_bases(&config)?;
     // What a run asks the poller for before it starts, and the review it
     // queues in its place if the PR moved on.
     let (summaries, summaries_rx) = mpsc::unbounded_channel();
@@ -744,9 +748,9 @@ struct DashboardControl {
 }
 
 impl sanic_web::Control for DashboardControl {
-    fn review_now(&self, key: PrKey) {
+    fn review_now(&self, key: PrKey, shown: Shown) {
         // Only fails once `serve` is stopping.
-        let _ = self.requests.send(Request::Rerun(key));
+        let _ = self.requests.send(Request::Rerun(key, shown));
     }
 
     fn review_when_checked(&self, key: PrKey) {
@@ -1235,9 +1239,11 @@ async fn handle_requests(
     loop {
         tokio::select! {
             request = requests.recv(), if open => match request {
-                Some(Request::Rerun(key)) => review_now(&key, None, false, &store, &starter),
+                Some(Request::Rerun(key, shown)) => {
+                    review_now(&key, None, Start::Past(&shown), &store, &starter);
+                }
                 Some(Request::RerunWhenChecked(key)) => {
-                    review_now(&key, None, true, &store, &starter);
+                    review_now(&key, None, Start::WhenChecked, &store, &starter);
                 }
                 Some(Request::Archive { key, archived }) => {
                     archive(&key, archived, &store, worker.me(), worker.data_dir());
@@ -1259,14 +1265,15 @@ async fn handle_requests(
                 replace_moved(replace, &store, &starter, worker.me());
             }
             _ = poll.tick() => {
+                send_rechecks(&store, &starter.runs);
                 let taken = store
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .take_start_requests();
                 match taken {
                     Ok(requests) => {
-                        for (key, effort) in requests {
-                            review_now(&key, effort, false, &store, &starter);
+                        for (key, effort, shown) in requests {
+                            review_now(&key, effort, Start::Past(&shown), &store, &starter);
                         }
                     }
                     Err(err) => warn!("reading `sanic-review review` requests failed: {err:?}"),
@@ -1492,6 +1499,16 @@ fn save_layout(sizes: Sizes, store: &Mutex<Store>) {
     }
 }
 
+/// How a review is started by hand.
+#[derive(Debug, Clone, Copy)]
+enum Start<'a> {
+    /// Past the `.claude` warning, which showed you this.
+    Past(&'a Shown),
+    /// As Review all left does, which shows no warning: also flagged to start
+    /// once its head's `.claude` check finds nothing.
+    WhenChecked,
+}
+
 /// Starts a review of `key` now: its queued review if manual reviews hold
 /// the profile that was queued under, or its PR has a `.claude` hold;
 /// otherwise a review of its current head is queued, as the scheduler
@@ -1500,45 +1517,44 @@ fn save_layout(sizes: Sizes, store: &Mutex<Store>) {
 /// `effort`, the review runs at that rather than its profile's, as does a
 /// queued one that isn't held.
 ///
-/// With `when_checked` (Review all left) the run is also flagged to start
-/// once its head's `.claude` check finds nothing. A head that's checked and
-/// clean starts at once, but one whose check found something or failed
-/// stays queued and held, where `review_now` would start it past its
-/// warning: the card that asked was drawn before that.
+/// Whatever the `.claude` hold has that `how` says you weren't shown keeps it
+/// queued and held: the card that asked was drawn before that.
 fn review_now(
     key: &PrKey,
     effort: Option<Effort>,
-    when_checked: bool,
+    how: Start<'_>,
     store: &Mutex<Store>,
     starter: &Starter,
 ) {
     let _span = info_span!("review_now", url = %key.url()).entered();
     let mut queued_at = None;
-    let run = {
-        let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        let manual = starter.manual.borrow().clone();
-        let queued = store
-            .queued_review(key)
-            .and_then(|run| match (run, effort) {
-                (Some(mut run), Some(effort)) => {
-                    if store.set_effort(run.id, effort)? {
-                        run.effort = Some(effort);
-                        queued_at = Some(effort);
-                    }
-                    Ok(Some(run))
+    // Held throughout, so what's decided is of the hold as it is.
+    let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    let manual = starter.manual.borrow().clone();
+    let queued = store
+        .queued_review(key)
+        .and_then(|run| match (run, effort) {
+            (Some(mut run), Some(effort)) => {
+                if store.set_effort(run.id, effort)? {
+                    run.effort = Some(effort);
+                    queued_at = Some(effort);
                 }
-                (run, _) => Ok(run),
-            });
-        // Marked, so a stale sweep doesn't drop it while it waits for a slot,
-        // and so it stays yours if its PR changes profile meanwhile.
-        let held = queued.and_then(|queued| match queued {
-            Some(run) if held_why(&manual, &store, &run).is_some() => {
-                Ok(store.mark_by_hand(run.id)?.then_some(run))
+                Ok(Some(run))
             }
-            Some(run) => store.mark_asked_for(run.id).map(|_| None),
-            None => Ok(None),
+            (run, _) => Ok(run),
         });
-        held.and_then(|held| match held {
+    // Marked, so a stale sweep doesn't drop it while it waits for a slot,
+    // and so it stays yours if its PR changes profile meanwhile. One that
+    // nothing holds waits its turn.
+    let held = queued.and_then(|queued| match queued {
+        Some(run) => {
+            let held = held_why(&manual, &store, &run).is_some();
+            Ok((store.mark_by_hand(run.id)? && held).then_some(run))
+        }
+        None => Ok(None),
+    });
+    let run = held
+        .and_then(|held| match held {
             Some(run) => Ok(Some(run)),
             None => store.review_request(key).and_then(|req| match req {
                 Some(req) => {
@@ -1548,55 +1564,49 @@ fn review_now(
                 None => Ok(None),
             }),
         })
-        .and_then(|run| match run {
-            Some(run) if when_checked => {
+        .and_then(|run| {
+            if let (Some(run), Start::WhenChecked) = (&run, how) {
                 store.mark_start_after_check(run.id)?;
-                Ok(Some(run))
             }
-            run => Ok(run),
-        })
-    };
-    // Fails closed: a hold that can't be read keeps the run held.
-    let withheld = |run: &QueuedRun| {
-        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        let req = &run.request;
-        !store
-            .claude_holds_run(&req.key, &req.base_sha, &req.head_sha)
-            .is_ok_and(|why| why.is_none())
-    };
-    let pending = |run: &QueuedRun| {
-        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-        store
-            .head_check(key, &run.request.base_sha, &run.request.head_sha)
-            .is_ok_and(|check| check == HeadCheck::Pending)
+            Ok(run)
+        });
+    let nothing = Shown::default();
+    let shown = match how {
+        Start::Past(shown) => shown,
+        Start::WhenChecked => &nothing,
     };
     match run {
         // You can't have seen what it holds for yet. A failed check can
         // be started past, under its warning.
-        Ok(Some(run)) if pending(&run) => {
+        Ok(Some(run))
+            if store
+                .head_check(key, &run.request.base_sha, &run.request.head_sha)
+                .is_ok_and(|check| check == HeadCheck::Pending) =>
+        {
             info!(
                 head = %run.request.head_sha,
                 "not started yet: its head is still being checked for `.claude` changes; \
                  start it again once that's done"
             );
-            through_holds(store, &run);
             let _ = starter.checks.send(run);
         }
-        Ok(Some(run)) if when_checked && withheld(&run) => {
-            info!(
+        // Fails closed: a hold that can't be read keeps the run held.
+        Ok(Some(run)) => match store.start_past(&run, shown) {
+            Ok(true) => {
+                info!(
+                    head = %run.request.head_sha,
+                    effort = run.effort.map_or("the profile's", Effort::name),
+                    "review started by hand"
+                );
+                let _ = starter.start.send(run);
+            }
+            Ok(false) => info!(
                 head = %run.request.head_sha,
-                "not started: its `.claude` check found something or failed, so it stays held; \
-                 start it from its own Review now card"
-            );
-        }
-        Ok(Some(run)) => {
-            info!(
-                head = %run.request.head_sha,
-                effort = run.effort.map_or("the profile's", Effort::name),
-                "review started by hand"
-            );
-            let _ = starter.start.send(run);
-        }
+                "not started: its `.claude` check failed or found something you hadn't been \
+                 shown, so it stays held; start it from its own Review now card"
+            ),
+            Err(err) => warn!(url = %key.url(), "starting the review failed: {err:?}"),
+        },
         Ok(None) => match (effort, queued_at) {
             (_, Some(effort)) => info!(
                 effort = effort.name(),
@@ -1617,18 +1627,6 @@ fn review_now(
     }
 }
 
-/// Marks `run`, which [`review_now`] didn't send to the worker since its
-/// head is still being checked, as going through the holds once it is.
-fn through_holds(store: &Mutex<Store>, run: &QueuedRun) {
-    let through = store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .through_holds(run.id);
-    if let Err(err) = through {
-        warn!(url = %run.request.key.url(), "marking the review as held again failed: {err:?}");
-    }
-}
-
 /// Queues the review a run the gate superseded asks for in its place.
 /// One for a run started by hand goes through [`review_now`] as Review
 /// all left's does: past the manual reviews hold you released, but
@@ -1637,7 +1635,9 @@ fn through_holds(store: &Mutex<Store>, run: &QueuedRun) {
 /// intake queues one, under every skip and hold.
 fn replace_moved(replace: Replace, store: &Mutex<Store>, starter: &Starter, me: &str) {
     match replace {
-        Replace::ByHand { key, effort } => review_now(&key, effort, true, store, starter),
+        Replace::ByHand { key, effort } => {
+            review_now(&key, effort, Start::WhenChecked, store, starter);
+        }
         Replace::Automatic(key) => {
             let _span = info_span!("replace", url = %key.url()).entered();
             let request = {
@@ -1779,7 +1779,15 @@ async fn hold(inputs: Inputs, jobs: mpsc::UnboundedSender<Job>) {
                     let req = &run.request;
                     let check = store.head_check(&req.key, &req.base_sha, &req.head_sha);
                     let why = held_why(&holding, &store, &run);
-                    let after_check = why.is_some() && starts_after_check(&store, &run);
+                    // One you started goes first, held otherwise or not.
+                    let after_check = match store.released_by_check(&run) {
+                        Ok(Release::AfterCheck) => why.is_some(),
+                        Ok(release) => release == Release::Started,
+                        Err(err) => {
+                            warn!(url = %req.key.url(), "reading its hold failed: {err:?}");
+                            false
+                        }
+                    };
                     (why, !check.is_ok_and(|c| c == HeadCheck::Done), after_check)
                 };
                 if after_check {
@@ -1787,7 +1795,7 @@ async fn hold(inputs: Inputs, jobs: mpsc::UnboundedSender<Job>) {
                         url = %run.request.key.url(),
                         run = run.id,
                         head = %run.request.head_sha,
-                        "started after its `.claude` check found nothing, as Review all left asked"
+                        "started after its `.claude` check found nothing new, as you asked"
                     );
                     send(run, false);
                     continue;
@@ -1823,18 +1831,22 @@ async fn hold(inputs: Inputs, jobs: mpsc::UnboundedSender<Job>) {
     }
 }
 
-/// Whether Review all left asked for `run` to start once its head's
-/// `.claude` check finds nothing, and that has happened: the check is done
-/// and the PR has no findings. Nothing else releases a held run.
-fn starts_after_check(store: &Store, run: &QueuedRun) -> bool {
-    let req = &run.request;
-    store.starts_after_check(run.id).unwrap_or(false)
-        && store
-            .head_check(&req.key, &req.base_sha, &req.head_sha)
-            .is_ok_and(|check| check == HeadCheck::Done)
-        && store
-            .claude_holds_run(&req.key, &req.base_sha, &req.head_sha)
-            .is_ok_and(|why| why.is_none())
+/// Hands the queued reviews that have to be checked again to `runs`, as if they
+/// were just queued: the hold sends them on to the checker.
+fn send_rechecks(store: &Mutex<Store>, runs: &mpsc::UnboundedSender<QueuedRun>) {
+    let taken = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take_rechecks();
+    match taken {
+        Ok(taken) => {
+            for run in taken {
+                info!(url = %run.request.key.url(), run = run.id, "checking it for `.claude` again");
+                let _ = runs.send(run);
+            }
+        }
+        Err(err) => warn!("reading which reviews to check again failed: {err:?}"),
+    }
 }
 
 /// Why an automatic `run` is held, if it is: `manual` holds its profile
@@ -2698,6 +2710,12 @@ fn reload<G: GithubApi>(poller: &mut Poller<G>, path: &Path, worker: &Worker, li
             // The worker first: a review manual reviews held, and
             // turning them off releases, asks it whether they still hold.
             worker.configure(&config);
+            if let Err(err) = worker.trust_bases(&config) {
+                warn!(
+                    "`trusted_bases` counts for new checks, but queued reviews couldn't be sent to \
+                     be checked again: {err:?}"
+                );
+            }
             worker.prepare_references();
             live.publish(&config);
             live.config.send_replace(Arc::clone(&config));
@@ -2997,8 +3015,8 @@ mod tests {
             archived: true,
         };
         let sent = vec![
-            Request::Rerun(key.clone()),
-            Request::Rerun(key.clone()),
+            Request::Rerun(key.clone(), Shown::default()),
+            Request::Rerun(key.clone(), Shown::default()),
             archive,
         ];
         assert_eq!(
@@ -3045,7 +3063,12 @@ mod tests {
             .unwrap();
         let store = Arc::new(Mutex::new(store));
 
-        let started = handle(&store, ManualReviews::default(), vec![Request::Rerun(key)]).await;
+        let started = handle(
+            &store,
+            ManualReviews::default(),
+            vec![Request::Rerun(key, Shown::default())],
+        )
+        .await;
         let [run] = &started[..] else {
             panic!("{started:?}")
         };
@@ -3081,7 +3104,9 @@ mod tests {
             .unwrap()
             .unwrap();
         // What `sanic-review review --effort high <url>` writes.
-        store.request_start(&key, Some(Effort::High)).unwrap();
+        store
+            .request_start(&key, Some(Effort::High), &Shown::default())
+            .unwrap();
         let store = Arc::new(Mutex::new(store));
 
         // The CLI's request starts the held run, at its effort; `r` then
@@ -3101,7 +3126,7 @@ mod tests {
             handle(
                 &store,
                 ManualReviews::runner(true),
-                vec![Request::Rerun(key)]
+                vec![Request::Rerun(key, Shown::default())]
             )
             .await
             .is_empty()
@@ -3112,7 +3137,9 @@ mod tests {
     async fn a_requested_effort_reaches_a_new_run_and_an_unheld_queued_one() {
         let key = key();
         let store = store_with_pr(&key);
-        store.request_start(&key, Some(Effort::Max)).unwrap();
+        store
+            .request_start(&key, Some(Effort::Max), &Shown::default())
+            .unwrap();
         let store = Arc::new(Mutex::new(store));
         let started = handle(&store, ManualReviews::runner(false), vec![]).await;
         assert_eq!(started.len(), 1);
@@ -3128,7 +3155,9 @@ mod tests {
                 .unwrap();
             let req = store.review_request(&other).unwrap().unwrap();
             let queued = store.queue_review(&req).unwrap().unwrap();
-            store.request_start(&other, Some(Effort::Low)).unwrap();
+            store
+                .request_start(&other, Some(Effort::Low), &Shown::default())
+                .unwrap();
             queued
         };
         assert!(
@@ -3220,7 +3249,12 @@ mod tests {
             overrides: vec![("p".into(), true)],
             ..ManualReviews::default()
         };
-        let started = handle(&store, held, vec![Request::Rerun(key.clone())]).await;
+        let started = handle(
+            &store,
+            held,
+            vec![Request::Rerun(key.clone(), Shown::default())],
+        )
+        .await;
         assert_eq!(started, std::slice::from_ref(&queued));
         // Its profile's own lets it run by itself, with the runner's on:
         // it's waiting for a slot, and its head's review is already queued.
@@ -3230,7 +3264,7 @@ mod tests {
             ..ManualReviews::default()
         };
         assert!(
-            handle(&store, runs, vec![Request::Rerun(key)])
+            handle(&store, runs, vec![Request::Rerun(key, Shown::default())])
                 .await
                 .is_empty()
         );
@@ -3256,12 +3290,21 @@ mod tests {
         };
         // Only `q` holds: the run isn't held, so there's nothing to start.
         assert!(
-            handle(&store, holding("q"), vec![Request::Rerun(key.clone())])
-                .await
-                .is_empty()
+            handle(
+                &store,
+                holding("q"),
+                vec![Request::Rerun(key.clone(), Shown::default())]
+            )
+            .await
+            .is_empty()
         );
         // Only `p` holds: it's held, and `r` starts it.
-        let started = handle(&store, holding("p"), vec![Request::Rerun(key)]).await;
+        let started = handle(
+            &store,
+            holding("p"),
+            vec![Request::Rerun(key, Shown::default())],
+        )
+        .await;
         assert_eq!(started, std::slice::from_ref(&queued));
     }
 
@@ -3442,9 +3485,14 @@ mod tests {
             .unwrap()
             .unwrap();
         let store = Arc::new(Mutex::new(store));
-        let rerun = || vec![Request::Rerun(key.clone())];
+        let failed = Shown {
+            failed: true,
+            ..Shown::default()
+        };
+        let rerun = |shown: &Shown| vec![Request::Rerun(key.clone(), shown.clone())];
+        let nothing = Shown::default();
         assert!(
-            handle(&store, ManualReviews::default(), rerun())
+            handle(&store, ManualReviews::default(), rerun(&failed))
                 .await
                 .is_empty()
         );
@@ -3453,8 +3501,14 @@ mod tests {
             .unwrap()
             .record_check(&key, "b1", "h1", Err("boom"))
             .unwrap();
+        // Its card said only that it was being checked.
+        assert!(
+            handle(&store, ManualReviews::default(), rerun(&nothing))
+                .await
+                .is_empty()
+        );
         assert_eq!(
-            handle(&store, ManualReviews::default(), rerun()).await,
+            handle(&store, ManualReviews::default(), rerun(&failed)).await,
             [queued]
         );
     }
@@ -3530,9 +3584,15 @@ mod tests {
             .queue_review(&store.review_request(&key).unwrap().unwrap())
             .unwrap()
             .unwrap();
+        let shown = Shown::of(store.claude_hold(&key).unwrap().as_ref());
         let store = Arc::new(Mutex::new(store));
-        let started = handle(&store, ManualReviews::default(), vec![Request::Rerun(key)]).await;
-        assert_eq!(started, [queued]);
+        // Not from a card drawn before what's found was.
+        for (shown, starts) in [(Shown::default(), false), (shown, true)] {
+            let rerun = vec![Request::Rerun(key.clone(), shown)];
+            let started = handle(&store, ManualReviews::default(), rerun).await;
+            assert_eq!(!started.is_empty(), starts);
+            assert!(started.iter().all(|run| run.id == queued.id));
+        }
     }
 
     #[test]
@@ -4129,12 +4189,24 @@ mod tests {
             skips: watch::channel(SkipRules::default()).1,
         };
 
-        review_now(&unchecked, None, false, &store, &starter);
+        review_now(
+            &unchecked,
+            None,
+            Start::Past(&Shown::default()),
+            &store,
+            &starter,
+        );
         assert!(begun.try_recv().is_err(), "started before its check");
         let sent = checking.try_recv().expect("sent to the checker");
         assert_eq!(sent.request.key, unchecked);
 
-        review_now(&checked, None, false, &store, &starter);
+        review_now(
+            &checked,
+            None,
+            Start::Past(&Shown::default()),
+            &store,
+            &starter,
+        );
         assert_eq!(begun.try_recv().unwrap().request.key, checked);
         assert!(checking.try_recv().is_err());
     }
@@ -4535,6 +4607,39 @@ mod tests {
         assert_eq!(fetched.unwrap(), commit);
     }
 
+    #[tokio::test]
+    async fn a_reload_has_queued_reviews_onto_a_newly_trusted_branch_checked_again() {
+        use crate::poll::tests::{FakeGithub, poller};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = pr_snapshot(&key());
+        snap.author = "alice".into();
+        snap.base_ref = Some("develop".into());
+        store.record_whole(&snap, "me", "p", &[]).unwrap();
+        let request = store.review_request(&snap.key).unwrap().unwrap();
+        let run = store.queue_review(&request).unwrap().unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let mut poller = poller(FakeGithub::default());
+        let worker = Worker::new(dir.path(), Arc::clone(&store), poller.config(), "me");
+        let live = Live::new(&poller.config_arc(), None);
+        let config_path = dir.path().join("config.toml");
+        let mut reloads = |trusted: &str| {
+            let text = format!(
+                "[profile.p]\nrepos = [{{ github = \"org\" }}]\ntrusted_bases = [{trusted}]\n"
+            );
+            std::fs::write(&config_path, text).unwrap();
+            assert!(reload(&mut poller, &config_path, &worker, &live));
+            let again = store.lock().unwrap().take_rechecks().unwrap();
+            again.iter().map(|run| run.id).collect::<Vec<_>>()
+        };
+        assert!(reloads("").is_empty());
+        assert!(reloads("\"next\"").is_empty());
+        assert_eq!(reloads("\"develop\""), [run.id]);
+        assert!(reloads("\"develop\"").is_empty());
+        assert_eq!(reloads(""), [run.id]);
+    }
+
     /// The dashboard's regenerations are refused for a session the profile
     /// may no longer resume, unless the PR has moved on, which has its own
     /// refusal.
@@ -4904,7 +5009,13 @@ mod tests {
             None
         );
 
-        review_now(&key, None, false, &pipeline.store, &hand);
+        review_now(
+            &key,
+            None,
+            Start::Past(&Shown::default()),
+            &pipeline.store,
+            &hand,
+        );
         let run = started.try_recv().expect("a run was started");
         {
             let store = pipeline.store.lock().unwrap();
@@ -5256,7 +5367,13 @@ mod tests {
             };
             replace_moved(replace, &rig.run_store, &starter, "me");
         } else {
-            review_now(&pr, None, when_checked, &rig.run_store, &starter);
+            let nothing = Shown::default();
+            let how = if when_checked {
+                Start::WhenChecked
+            } else {
+                Start::Past(&nothing)
+            };
+            review_now(&pr, None, how, &rig.run_store, &starter);
         }
         let sent = checking.try_recv().expect("sent to the checker");
         assert_eq!(sent.id, queued.id);
@@ -5285,6 +5402,39 @@ mod tests {
             .unwrap()
             .unwrap();
         rig.runs.send(queued).unwrap();
+    }
+
+    /// A review you started that waits for a slot when its PR's base changes is
+    /// checked on that by itself, and then starts first, though manual reviews
+    /// hold reviews.
+    #[tokio::test(start_paused = true)]
+    async fn a_started_review_whose_base_changes_starts_once_checked_again() {
+        use crate::intake::tests::{Rig, done};
+        use crate::poll::tests::FakeGithub;
+
+        let (mut rig, runs_rx) = Rig::new(FakeGithub::default(), "");
+        rig.manual.send_replace(ManualReviews::runner(true));
+        let pr = rig.pr("org/other", 1, "alice");
+        let mut holding = Holding::start(&rig, runs_rx);
+        done(rig.intake(std::slice::from_ref(&pr), "Batch").await);
+        let run = holding.checks.recv().await.unwrap();
+        checked(&rig, &run, Ok(&[]));
+        assert!(holding.hands_nothing_on().await);
+        {
+            let mut store = rig.run_store.lock().unwrap();
+            assert!(store.start_past(&run, &Shown::default()).unwrap());
+            store.back_to_check(run.id, "b9").unwrap();
+        }
+
+        send_rechecks(&rig.run_store, &rig.runs);
+        let again = holding.checks.recv().await.unwrap();
+        assert_eq!((again.id, &*again.request.base_sha), (run.id, "b9"));
+        assert!(holding.hands_nothing_on().await);
+        checked(&rig, &again, Ok(&[]));
+        let job = holding.jobs.recv().await.unwrap();
+        assert_eq!((job.run.id, job.automatic), (run.id, false));
+        assert!(rig.run_store.lock().unwrap().may_start(&job.run).unwrap());
+        holding.gate.abort();
     }
 
     /// A review Review all left flagged starts, past manual reviews, once
@@ -5405,10 +5555,14 @@ mod tests {
             skips: watch::channel(SkipRules::default()).1,
         };
 
-        review_now(&unflagged, None, false, &store, &starter);
+        let failed = Shown {
+            failed: true,
+            ..Shown::default()
+        };
+        review_now(&unflagged, None, Start::Past(&failed), &store, &starter);
         assert_eq!(begun.try_recv().unwrap().request.key, unflagged);
 
-        review_now(&flagged, None, true, &store, &starter);
+        review_now(&flagged, None, Start::WhenChecked, &store, &starter);
         assert!(begun.try_recv().is_err(), "started past a failed check");
         assert!(checking.try_recv().is_err());
         let store = store.lock().unwrap();
@@ -5420,6 +5574,63 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// Neither shows you what a check has found by the time it's asked for, so
+    /// a check made again lets the run go only if it finds nothing.
+    #[tokio::test]
+    async fn what_a_flagged_run_was_withheld_for_still_holds_it_once_checked_again() {
+        let reach = Finding::Path(".claude/skills/x/SKILL.md".into());
+        let beneath = Finding::Beneath(Box::new(reach));
+        for (replaced, rebased, found) in [
+            (false, false, true),
+            (false, true, true),
+            (true, false, true),
+            (true, true, true),
+            (false, true, false),
+        ] {
+            let pr = key();
+            let mut snap = pr_snapshot(&pr);
+            snap.base_ref = Some("lower".into());
+            let mut store = Store::open_in_memory().unwrap();
+            store.record_whole(&snap, "me", "p", &[]).unwrap();
+            let check = Ok(std::slice::from_ref(&beneath));
+            store.record_check(&pr, "b1", "h1", check).unwrap();
+            let store = Mutex::new(store);
+            let (start, mut begun) = mpsc::unbounded_channel();
+            let starter = Starter {
+                manual: watch::channel(ManualReviews::default()).1,
+                start,
+                checks: mpsc::unbounded_channel().0,
+                runs: mpsc::unbounded_channel().0,
+                skips: watch::channel(SkipRules::default()).1,
+            };
+            if replaced {
+                let replace = Replace::ByHand {
+                    key: pr.clone(),
+                    effort: None,
+                };
+                replace_moved(replace, &store, &starter, "me");
+            } else {
+                review_now(&pr, None, Start::WhenChecked, &store, &starter);
+            }
+            assert!(begun.try_recv().is_err());
+
+            let mut store = store.lock().unwrap();
+            if rebased {
+                snap.base_sha = "b2".into();
+                store.record_whole(&snap, "me", "p", &[]).unwrap();
+            } else {
+                let trust = [("p".to_owned(), "lower".to_owned())].into();
+                store.trust_bases("me", &trust).unwrap();
+            }
+            let run = store.take_rechecks().unwrap().remove(0);
+            let again = if found { check } else { Ok(&[][..]) };
+            let base = &run.request.base_sha;
+            store.record_check(&pr, base, "h1", again).unwrap();
+            let may = store.may_start(&run).unwrap();
+            assert_eq!(may, !found, "replaced: {replaced}, rebased: {rebased}");
+        }
     }
 
     /// A hold the store can't read keeps a flagged run held, as `held_why`
@@ -5456,7 +5667,7 @@ mod tests {
             runs: mpsc::unbounded_channel().0,
             skips: watch::channel(SkipRules::default()).1,
         };
-        review_now(&pr, None, true, &store, &starter);
+        review_now(&pr, None, Start::WhenChecked, &store, &starter);
         assert!(begun.try_recv().is_err(), "started with an unreadable hold");
     }
 
@@ -5473,7 +5684,7 @@ mod tests {
             runs: mpsc::unbounded_channel().0,
             skips: watch::channel(SkipRules::default()).1,
         };
-        review_now(&pr, None, true, &store, &starter);
+        review_now(&pr, None, Start::WhenChecked, &store, &starter);
         let run = begun.try_recv().unwrap();
         assert!(store.lock().unwrap().starts_after_check(run.id).unwrap());
     }

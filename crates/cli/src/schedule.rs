@@ -293,15 +293,15 @@ fn nothing_exempts(store: &Store, request: &ReviewRequest) -> bool {
 }
 
 /// Whether a review of `request` would be held once queued, or isn't
-/// queued: `manual` holds or lists its profile and author, or its PR's
-/// changes already reach `.claude`. A head not checked yet isn't: its
+/// queued: `manual` holds or lists its profile and author, or something of
+/// its PR is known to reach `.claude`. A head not checked yet isn't: its
 /// check may find nothing, and then it starts by itself. Held if the
 /// store can't say.
 fn will_hold(manual: &ManualReviews, store: &Store, request: &ReviewRequest) -> bool {
     if manual.holds(&request.profile, &request.author) || list_only(manual, store, request) {
         return true;
     }
-    match store.has_claude_findings(&request.key) {
+    match store.reaches_claude(&request.key, &request.base_sha, &request.head_sha) {
         Ok(found) => found,
         Err(err) => {
             warn!(

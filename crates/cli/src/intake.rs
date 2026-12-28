@@ -182,7 +182,7 @@ pub(crate) fn outcome(facts: &Facts, slots: &mut CapSlots) -> Outcome {
 }
 
 /// Why a review of `key` would be held once queued: manual reviews hold its
-/// profile and author, or its changes reach `.claude`. A head not checked
+/// profile and author, or something of it reaches `.claude`. A head not checked
 /// yet isn't held for it: its check may find nothing.
 fn held_for(
     manual: &ManualReviews,
@@ -194,7 +194,9 @@ fn held_for(
     if manual.holds(profile, author) {
         return Ok(Some(Held::Manual));
     }
-    Ok(store.has_claude_findings(key)?.then_some(Held::Claude))
+    let hold = store.claude_hold(key)?;
+    let found = hold.is_some_and(|hold| !hold.findings.is_empty());
+    Ok(found.then_some(Held::Claude))
 }
 
 /// What the store says of reviews of `head`: whether one is queued or

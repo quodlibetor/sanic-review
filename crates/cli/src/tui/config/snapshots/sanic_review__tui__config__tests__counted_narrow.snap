@@ -3,14 +3,14 @@ source: crates/cli/src/tui/config/tests.rs
 expression: narrow.backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /hom┐"
-"│ # skills the procedure requires; unset, the `/ │"
-"│ # finders = []                       (default) │"
 "│ # repos and orgs agents may ask for besides th │"
 "│ # reach = []                         (default) │"
 "│ # let reviews of public PRs read private repos │"
 "│ # private_reach_from_public = false  (default) │"
 "│ # let agents search and check out more repos i │"
 "│ # agent_github = true                (default) │"
+"│ # branches whose `.claude` may run commands as │"
+"│ # trusted_bases = []                 (default) │"
 "│ # what this profile reviews; the most specific │"
 "│ repos = [                                      │"
 "│   { github = "org" },        32 repos · 30 PRs │"

@@ -21,6 +21,7 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
     config::{CheckoutResolver, Config, SlackEmoji, Unloadable, Vcs},
+    hold::Shown,
     pr::PrKey,
     repo::RepoName,
 };
@@ -116,7 +117,7 @@ struct DemoServe {
 }
 
 impl Control for DemoServe {
-    fn review_now(&self, _: PrKey) {}
+    fn review_now(&self, _: PrKey, _: Shown) {}
 
     fn review_when_checked(&self, _: PrKey) {}
 

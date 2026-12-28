@@ -18,9 +18,15 @@ skills and agents Claude Code loads (your `skills`, linked into each run's
 `--add-dir` checkout) run as the user and could reach credentials stored
 on disk. Never link a PR checkout's skills into the plugin. Don't add code paths that weaken the rest of
 this, and keep the trust boundary documented in `docs/DESIGN.md` (Tools,
-Security) when it changes. A review of someone else's PR whose commits touch a
-`.claude` path, or a path a `.claude` symlink leads to, never starts unless
-the user starts it past the warning; every new way of starting a review goes
+Security) when it changes. A review of someone else's PR whose head has a
+`.claude` path, or a path a `.claude` symlink leads to, from its own commits or
+its base branch's that the default branch doesn't have, never starts unless
+the user starts it past the warning, and then only past what that warning
+showed: asking for a review isn't being shown one. Only the user's word that a base branch is
+trusted (`trusted_bases`) lifts that, for what's on that branch; never infer it.
+Printing the warning isn't enough: a command asks, or is told `--past-hold`.
+A check counts only for the base and the trust it was made with, except that
+one that found nothing still does under more trust, and every new way of starting a review goes
 through that hold. An open PR's head that an agent asks for gets the same check
 before it's anywhere the agent can read, and nothing lets one past it but being
 the user's own.

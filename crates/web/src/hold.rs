@@ -35,6 +35,29 @@ pub fn folded_warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
     }
 }
 
+/// What was `found`, for a PR to be merged into `base`.
+fn finding(found: &Finding, base: Option<&str>) -> Markup {
+    html! {
+        @match found {
+            Finding::Path(path) => { code { (path) } }
+            Finding::Link { path, link, target } => {
+                code { (path) } ", under " code { (target) } ", where "
+                code { (link) } " leads"
+            }
+            Finding::Beneath(found) => {
+                (finding(found, base)) ", from " (from(base)) ", not in this PR's own changes"
+            }
+        }
+    }
+}
+
+/// `base`, a PR's base branch, if that's on record.
+fn from(base: Option<&str>) -> Markup {
+    html! {
+        @if let Some(base) = base { code { (base) } } @else { "its base branch" }
+    }
+}
+
 fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
     if !hold.warns() {
         // Only a queued review waits for the check: with nothing queued,
@@ -54,6 +77,9 @@ fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
             strong {
                 @if hold.findings.is_empty() {
                     "Held: this PR's changes to " code { ".claude" } " couldn't be checked."
+                } @else if hold.only_beneath() {
+                    "Held: this PR's base branch, " (from(hold.base.as_deref())) ", has "
+                    code { ".claude" } " changes that the default branch doesn't."
                 } @else {
                     "Held: this PR changes " code { ".claude" } "."
                 }
@@ -64,13 +90,7 @@ fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
             ul tabindex="0" aria-label="What reaches .claude" {
                 @for found in &hold.findings {
                     li {
-                        @match &found.finding {
-                            Finding::Path(path) => { code { (path) } }
-                            Finding::Link { path, link, target } => {
-                                code { (path) } ", under " code { (target) } ", where "
-                                code { (link) } " leads"
-                            }
-                        }
+                        (finding(&found.finding, hold.base.as_deref()))
                         span.dim {
                             " · first at " code { (short(&found.head_sha)) }
                             @if &found.source != key {
@@ -82,10 +102,29 @@ fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
                 @if let HeadCheck::Failed(why) = &hold.head {
                     li {
                         "Checking its current head failed, and is tried again when "
-                        code { "serve" } " next starts or a review of a new head is queued: " (why)
+                        @if hold.queued { code { "serve" } " next starts or " }
+                        "a review of a new head is queued: " (why)
                     }
                 }
             }
+            @if hold.any_beneath() {
+                (trusting(hold.base.as_deref()))
+            }
+        }
+    }
+}
+
+/// How to stop the hold for what `base` has, and what that means.
+fn trusting(base: Option<&str>) -> Markup {
+    html! {
+        p {
+            "If you trust " (from(base)) ", add its name to " code { "trusted_bases" }
+            " in this PR's profile. Then whatever is under " code { ".claude" }
+            " on that branch, whoever pushed it, loads into the reviews of PRs onto it and can "
+            "run commands as you, and no review is held for it. That goes for the branch of that "
+            "name in every repository the profile has, and in those its agents can ask for: a PR "
+            "onto it that one asks to read is checked out for it. Changes to " code { ".claude" }
+            " that aren't on that branch still hold a PR."
         }
     }
 }

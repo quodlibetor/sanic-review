@@ -3,8 +3,6 @@ source: crates/cli/src/tui/config/tests.rs
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────┐"
-"│ # auto_fix = false                                                 (default) │"
-"│ # how hard the agent thinks on this profile's PRs                            │"
 "│ # effort = "medium"                                     (from runner.effort) │"
 "│ # skills the procedure requires; unset, the `/name`s it writes               │"
 "│ # finders = []                                                     (default) │"
@@ -14,6 +12,8 @@ expression: draw(&editor).backend()
 "│ # private_reach_from_public = false                                (default) │"
 "│ # let agents search and check out more repos in reach                        │"
 "│ # agent_github = true                                              (default) │"
+"│ # branches whose `.claude` may run commands as you, as default branches' may │"
+"│ # trusted_bases = []                                               (default) │"
 "│ # what this profile reviews; the most specific entry wins                    │"
 "│ repos = [                                                                    │"
 "│   { github = "org" },                                  counting… · counting… │"

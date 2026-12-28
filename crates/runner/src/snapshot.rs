@@ -76,17 +76,7 @@ impl Snapshots {
     /// `repo`'s default branch and the commit it's on now, as its remote
     /// says. Reaches the network, but costs no API rate limit.
     pub async fn default_branch(&self, git_url: &str, repo: &RepoName) -> Result<(String, String)> {
-        check_name(repo)?;
-        tokio::fs::create_dir_all(&self.root)
-            .await
-            .wrap_err_with(|| format!("creating {}", self.root.display()))?;
-        let url = repo_url(git_url, repo);
-        let args = ["ls-remote", "--symref", "--", &url, "HEAD"];
-        let answer = git_within(LOOK_LIMIT, git_command(&self.root, &args), &args)
-            .await
-            .wrap_err_with(|| format!("asking {url} for its default branch"))?;
-        parse_head(&String::from_utf8_lossy(&answer))
-            .ok_or_else(|| eyre!("{url} has no default branch"))
+        default_branch(&self.root, git_url, repo).await
     }
 
     /// `repo` as it is at `commit`, fetched and checked out unless it's
@@ -232,6 +222,49 @@ fn lock_path(snapshot: &Path) -> PathBuf {
     let mut path = snapshot.as_os_str().to_owned();
     path.push(".lock");
     PathBuf::from(path)
+}
+
+/// [`Snapshots::default_branch`], asked from `dir`, which this makes if it's
+/// missing.
+pub(crate) async fn default_branch(
+    dir: &Path,
+    git_url: &str,
+    repo: &RepoName,
+) -> Result<(String, String)> {
+    check_name(repo)?;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .wrap_err_with(|| format!("creating {}", dir.display()))?;
+    let url = repo_url(git_url, repo);
+    let args = ["ls-remote", "--symref", "--", &url, "HEAD"];
+    let answer = git_within(LOOK_LIMIT, git_command(dir, &args), &args)
+        .await
+        .wrap_err_with(|| format!("asking {url} for its default branch"))?;
+    parse_head(&String::from_utf8_lossy(&answer))
+        .ok_or_else(|| eyre!("{url} has no default branch"))
+}
+
+/// The commit that `branch` of `repo` is on now, asked from `dir`.
+pub(crate) async fn branch_tip(
+    dir: &Path,
+    git_url: &str,
+    repo: &RepoName,
+    branch: &str,
+) -> Result<String> {
+    check_name(repo)?;
+    let url = repo_url(git_url, repo);
+    let name = format!("refs/heads/{branch}");
+    let args = ["ls-remote", "--", &url, &name];
+    let answer = git_within(LOOK_LIMIT, git_command(dir, &args), &args)
+        .await
+        .wrap_err_with(|| format!("asking {url} for its branch {branch}"))?;
+    // Git lists any whose name ends that way.
+    String::from_utf8_lossy(&answer)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(commit, found)| *found == name && is_full_sha(commit))
+        .map(|(commit, _)| commit.to_owned())
+        .ok_or_else(|| eyre!("{url} has no branch {branch}"))
 }
 
 /// Refuses a name that would lead out of the directory it's a part of: a

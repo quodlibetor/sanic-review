@@ -32,11 +32,11 @@ use crate::{
     check,
     claude::{Claude, Ended, Invocation, Outcome, mcp_failure},
     diff::{DiffIndex, LineMap},
-    extra::Extras,
-    mirror::{ClaudeTree, Mirrors, Step, Worktree},
+    extra::{ClaudeReach, Extras, Pull},
+    mirror::{Mirrors, Step, Worktree},
     plugin::{self, Plugin},
     prompt::{self, MCP_SERVER},
-    snapshot::Snapshot,
+    snapshot::{Snapshot, default_branch},
 };
 
 /// What a run needs from its profile.
@@ -64,6 +64,8 @@ pub struct AgentProfile {
     pub gone: Vec<RepoName>,
     /// See [`Profile::agent_github`].
     pub agent_github: bool,
+    /// See [`Profile::trusted_bases`].
+    pub trusted_bases: Vec<String>,
 }
 
 /// How a run's agent asks `serve` for more while it runs.
@@ -112,6 +114,15 @@ impl AgentTools {
 }
 
 impl AgentProfile {
+    /// `base`, the branch a PR is to be merged into, if the user trusts it.
+    #[must_use]
+    pub fn trusted_base<'a>(&self, base: &'a str) -> Option<&'a str> {
+        self.trusted_bases
+            .iter()
+            .any(|trusted| trusted == base)
+            .then_some(base)
+    }
+
     /// What a session given `given` may quote that this profile's reviews
     /// may no longer read, if anything: a repository out of its reach, or a
     /// path that none of its `read_paths` is or holds. Those are compared as
@@ -180,6 +191,7 @@ impl From<&Profile> for AgentProfile {
             withheld: Vec::new(),
             gone: Vec::new(),
             agent_github: profile.agent_github,
+            trusted_bases: profile.trusted_bases.clone(),
         }
     }
 }
@@ -398,18 +410,41 @@ impl ReviewRunner {
         result.transpose()
     }
 
-    /// What `key`'s `.claude` check of `head_sha` on `base_sha` reads; see
-    /// [`Mirrors::claude_tree`].
-    pub async fn claude_tree(
+    /// What of `key`'s `head_sha` on `base_sha` reaches `.claude`, and what of
+    /// what's beneath it does, by the default branch as it is now and
+    /// `trusted`, the branch it's to be merged into if the user trusts that; see
+    /// [`Extras::claude_beneath`]. Fetches what that needs into the mirror.
+    pub async fn claude_findings(
         &self,
         git_url: &str,
         key: &PrKey,
         head_sha: &str,
         base_sha: &str,
-    ) -> Result<ClaudeTree> {
-        self.mirrors
-            .claude_tree(git_url, key, head_sha, base_sha)
-            .await
+        trusted: Option<&str>,
+    ) -> Result<ClaudeReach> {
+        let extras = Extras::in_data_dir(&self.data_dir);
+        let fetch = async {
+            let (_, trunk_sha) = default_branch(&self.data_dir, git_url, &key.repo).await?;
+            let pull = Pull {
+                key: key.clone(),
+                head_sha: head_sha.to_owned(),
+                base_sha: base_sha.to_owned(),
+                trunk_sha,
+            };
+            extras.fetch_pull(git_url, &pull).await?;
+            Ok(pull)
+        };
+        // Its own changes don't need the default branch, and are looked into
+        // whatever becomes of that.
+        let fetched = fetch.await;
+        let own = extras
+            .claude_findings(git_url, key, head_sha, base_sha)
+            .await?;
+        let beneath = match fetched {
+            Ok(pull) => extras.claude_beneath(git_url, &pull, &own, trusted).await,
+            Err(err) => Err(err),
+        };
+        Ok(ClaudeReach { own, beneath })
     }
 
     /// Removes `run`'s worktree when [`ReviewRunner::review`] didn't get to,

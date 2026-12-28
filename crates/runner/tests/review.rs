@@ -164,6 +164,7 @@ fn profile(instructions: Vec<PathBuf>) -> AgentProfile {
         withheld: vec![],
         gone: vec![],
         agent_github: true,
+        trusted_bases: vec![],
     }
 }
 

@@ -15,7 +15,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
-use sanic_core::hold::Finding;
+use sanic_core::hold::{Finding, Shown};
 use sanic_core::{
     clock::{Clock, RecencyWindow, WindowChoice},
     config::{CheckoutResolver, Config, Effort, SlackEmoji, Unloadable, Vcs},
@@ -65,6 +65,8 @@ struct FakeServe {
     sync_status: Mutex<Option<crate::SyncStatus>>,
     started: Mutex<Vec<PrKey>>,
     /// The PRs Review all left asked to start once checked, in order.
+    /// What each of `started` was past.
+    started_past: Mutex<Vec<Shown>>,
     started_when_checked: Mutex<Vec<PrKey>>,
     /// The PRs asked to be refreshed from GitHub, in order.
     refreshed: Mutex<Vec<PrKey>>,
@@ -128,7 +130,8 @@ struct FakeServe {
 type IntakeCall = (Vec<PrKey>, sanic_core::label::LabelName, Option<String>);
 
 impl Control for FakeServe {
-    fn review_now(&self, key: PrKey) {
+    fn review_now(&self, key: PrKey, shown: Shown) {
+        self.started_past.lock().unwrap().push(shown);
         self.started.lock().unwrap().push(key);
     }
 
@@ -1950,6 +1953,41 @@ async fn a_claude_hold_is_warned_of_wherever_an_agent_could_start() {
     assert!(warned(&ask, "sub/.claude/agents/y.md"), "{ask}");
     // An unflagged PR's pages say nothing of it.
     assert!(!f.get("/pr/org/repo/10").await.body.contains("claudehold"));
+}
+
+#[tokio::test]
+async fn a_hold_for_what_a_prs_base_has_names_the_branch_and_the_setting() {
+    let f = fixture(false).await;
+    let mut snap = fixture_prs().swap_remove(0);
+    snap.base_ref = Some("develop".into());
+    let found = [Finding::Beneath(Box::new(Finding::Path(
+        ".claude/skills/x/SKILL.md".into(),
+    )))];
+    f.store().record_whole(&snap, "me", "default", &[]).unwrap();
+    f.store()
+        .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&found))
+        .unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(
+        page.contains(
+            "Held: this PR's base branch, <code>develop</code>, has <code>.claude</code> changes"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            "<li><code>.claude/skills/x/SKILL.md</code>, from <code>develop</code>, not in this"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("If you trust <code>develop</code>, add its name to <code>trusted_bases"),
+        "{page}"
+    );
+    assert!(
+        page.contains("and in those its agents can ask for"),
+        "{page}"
+    );
 }
 
 /// The top bar's pending draft count on the page at `uri`.
@@ -8639,10 +8677,29 @@ async fn review_now_with_a_claude_hold_always_asks_whatever_local_actions_say() 
     assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
     assert!(reply.body.contains("to see the warning"), "{}", reply.body);
     assert!(f.serve.started.lock().unwrap().is_empty());
-    // One from the card that warned is as it ever was.
-    let reply = f.post(uri, &[]).await;
+    // Nor does one from a card that showed less than is found by now.
+    let mut shown = hidden_value(&ask, "shown");
+    let snap = fixture_prs().swap_remove(1);
+    let more = [Finding::Path(".claude/agents/y.md".into())];
+    f.store()
+        .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&more))
+        .unwrap();
+    for older in ["", "{}", &shown] {
+        let reply = f.post(uri, &[("shown", older)]).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+        assert!(reply.body.contains("to see the warning"), "{}", reply.body);
+    }
+    assert!(f.serve.started.lock().unwrap().is_empty());
+    // One from the card that warned of it all starts it, past just that.
+    let ask = f.get(uri).await.body;
+    shown = hidden_value(&ask, "shown");
+    let reply = f.post(uri, &[("shown", &shown)]).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     assert_eq!(*f.serve.started.lock().unwrap(), [key(8)]);
+    let hold = f.store().claude_hold(&key(8)).unwrap();
+    let past = f.serve.started_past.lock().unwrap();
+    assert_eq!(*past, [Shown::of(hold.as_ref())]);
+    assert_eq!(past[0].found.len(), 2);
 }
 
 #[tokio::test]
@@ -9726,7 +9783,8 @@ async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
     assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
     assert!(f.serve.started.lock().unwrap().is_empty());
     // A post from the card that warned starts it.
-    let reply = f.post(uri, &[]).await;
+    let shown = hidden_value(&ask, "shown");
+    let reply = f.post(uri, &[("shown", &shown)]).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     assert_eq!(*f.serve.started.lock().unwrap(), [key(52)]);
 }

@@ -165,7 +165,8 @@ including those already waiting for a free slot.
 
 **The `.claude` hold** keeps a PR's reviews from ever starting by
 themselves once any head of it that sanic-review has checked reached a
-`.claude` directory. With Skill or Agent in a review's tools, such a
+`.claude` directory, or while its base branch brings one that you haven't
+trusted. With Skill or Agent in a review's tools, such a
 PR's own skills and agents would load into the agent and could run
 shell commands as you (see Tools under Runner); the hold is how
 sanic-review keeps that from happening unattended. It's only for
@@ -184,12 +185,50 @@ reviews of other people's PRs: your own are never checked or held.
   following links to links and matching paths in any case; one that
   leads outside the repository can't be changed by the PR and doesn't
   count.
+  If the head has no commit in common with what it's compared with, its
+  commits can't be told from others', so it's each path that a checkout of
+  the head has and the other side lacks or has otherwise.
+- **What's beneath the PR.** The branch a PR is to be merged into can bring
+  `.claude` too: another open PR's branch, say, which nobody has looked at. So
+  the head is compared with the default branch as well, as it is at the check
+  (`git ls-remote`), whatever the base is. What reaches `.claude` beyond that and
+  isn't in the PR's own changes holds its reviews, and every warning says which
+  branch it comes from (`Extras::claude_beneath`). sanic-review doesn't guess
+  from a branch's name or PRs whether anyone has looked at what's on it.
+  - **`trusted_bases`**, a profile's list of exact branch names, empty by
+    default, is how you say that you trust one, `develop` say. For a PR to be
+    merged into it, only what's beyond that branch too, as GitHub has it at the
+    check, holds then. So a PR stacked on another one onto `develop` is still
+    held for the lower one's changes: its base isn't `develop`.
+  - Trusting a branch means that whatever is under `.claude` on it, whoever
+    pushed it and when, can load into reviews of PRs onto it and run commands as
+    you, with nothing held or asked. Name only branches whose pushes you'd let
+    run on your machine.
+  - A name counts in every repository whose PRs the profile's reviews are of or
+    its agents ask for, and always as the PR's own repository has it: a fork's
+    branch of that name is never asked about. The default branch is always
+    trusted, and needs no entry.
+  - If the default branch can't be had, or the trusted one is gone or can't be,
+    the check of what's beneath fails, which holds the PR, and the PR's own
+    changes are recorded and named all the same.
+
+  This holds more than it needs to:
+  - PRs onto a long-lived branch with `.claude` changes that the default branch
+    doesn't have, until you trust it.
+  - A PR whose lower one was merged as other commits (squashed or rebased),
+    until its own are rebased. Onto the default branch those count as its own,
+    and stick.
+
+  It takes what the default branch's history has as looked at, not only what's
+  on its tip: a PR started from a commit that a merge brought there and a later
+  one undid isn't held for it.
 - **Checking a head.** A head is checked on its base, by their SHAs, so
   a new head, a retarget or a base that moved is checked again. The
-  check is lazy: it runs when a review of that head is queued, or queued
-  again when `serve` starts, so PRs that only involve you cost nothing.
-  A checker task takes one at a time, fetches the head and base into the
-  repository's mirror, as a review would, and reads what the commits
+  check is lazy: it runs when a review of that head is queued, queued
+  again when `serve` starts, or sent back to be checked (below), so PRs that
+  only involve you cost nothing.
+  A checker task takes one at a time, fetches the head, its base and the
+  default branch into the repository's mirror, as a review would, and reads what the commits
   touch (`git log`) and the head's symlinks (`git ls-tree`) there, not
   from GitHub's API. When a check is done, it hands the PR's queued
   review back to be held or started. A head is also checked when a PR
@@ -204,21 +243,66 @@ reviews of other people's PRs: your own are never checked or held.
   yet; the refusal asks for the check. If the fetch or `git` fails, the
   check is marked failed, with why, and the review stays held under a
   warning that says so; a hand start runs it. The check is tried again
-  when a review of that head is next queued, or `serve` next starts.
-- **Sticky.** What a head shows is recorded with the head that first
-  showed it, for good: a later push that reverts the change leaves the
-  hold. A record also names the PR whose changes it's in, the held PR
+  when a review of that head is next queued, or `serve` next starts. A check
+  from a version that didn't look beneath the PR counts as not made.
+- **Sticky.** What a head's own changes show is recorded with the head that
+  first showed it, for good: a later push that reverts the change leaves the
+  hold. What's beneath a PR isn't its author's to revert, so it holds only the
+  head on the base it was found beneath (`claude_beneath`), and each check
+  replaces what the last one found there. `serve` also checks a queued review
+  held for that again when it next starts, since the default branch may have it
+  by then. A record also names the PR whose changes it's in, the held PR
   itself for now, so a paired PR in another repository can hold it too
   once pairing exists.
+- **Checked again.** A queued review goes by its PR's base, not the one it was
+  queued with. When a refresh finds another under the same head, as when the
+  lower PR merges and GitHub retargets this one, the review takes it in the same
+  transaction (`hold::follow_base`) and needs a new check before it starts. The
+  same goes when `trusted_bases` changes for its PR's base: that counts from the
+  next check, and once `serve` reloads the config, or starts with it, it sends
+  the queued reviews of PRs onto that branch to be checked again
+  (`Store::trust_bases`). A check that was under way then starts over, and one
+  made for a branch you trusted doesn't count once the PR goes elsewhere.
+  - Only a check that could come to something else goes: every one, once you trust
+    a branch no longer, but only those that found something beneath the PR once
+    you do. What they found beneath goes too then, and so does the warning on a PR
+    with no review queued: nothing checks its head until one is, and that's before
+    it starts. Such a check stays on record as made by another trust, so that
+    nothing says the commit never was checked.
+  - The review keeps its place in the queue and its effort. One you started
+    keeps that too: it waits for the check, then starts first, past manual
+    reviews, unless the check fails or finds something under `.claude` that you
+    weren't shown when you started it. A restart of `serve` ends that: the review
+    is held for what's found like any other, until you start it again.
+  - `serve` picks these up (`runs.recheck`) as it does `sanic-review review`'s
+    requests. A review the worker has taken, but whose agent hasn't begun, goes
+    back to the queue for it (`Worker::sent_back`). One whose agent runs
+    carries on.
 - **Effect.** A held PR's reviews are queued as usual and held as manual
   reviews hold theirs, on any trigger, whatever `manual_reviews` says:
   the worker never takes them from the queue, turning manual reviews off
   doesn't start them, and they don't count among the reviews it would
   start. Starting one by hand (`r`, Review now, `sanic-review review`)
-  runs it.
+  runs it, past what its warning showed you.
+- **What you were shown.** Every start by hand carries what the warning had:
+  the paths, and whether the check had failed (`hold::Shown`). The Review now
+  card posts it, the TUI takes it from what its card is drawn from, and
+  `sanic-review review` from the warning it prints. That command prints and asks
+  before it writes its request, and so does `sanic-review chat`, or the TUI's `c`,
+  before it starts one. Without a terminal to ask in, both refuse, unless
+  `--past-hold` says yes beforehand. `serve` compares it with
+  the hold as it is (`Store::start_past`), and only if there's nothing more
+  records the start and what was shown (`runs.started_past`) and sends the run
+  to the worker. So a card drawn before a check finished starts nothing that it
+  didn't warn of: the dashboard says to open it again, and the log says why.
+  Asking alone isn't a start: Review all left and a moved run's replacement show
+  no warning, so they start only what has nothing to warn of. The worker compares
+  again as it takes the run, and before the agent begins, which sends the run
+  back to be checked. The status line counts a run you started as queued, unless
+  it's held for something you weren't shown.
 - **Review all left.** A run that Review all left started
-  (`runs.start_after_check`, set only by that card's post; intake never
-  sets it) is released past manual reviews once its head's check is done
+  (`runs.start_after_check`, set by that card's post and for a review you
+  started that has to be checked again; intake never sets it) is released past manual reviews once its head's check is done
   and the PR has no findings: `serve`'s hold task starts it, as a hand
   start, when the checker hands it back, and again at startup for a check
   that finished while `serve` was down. Findings and a failed check
@@ -226,8 +310,10 @@ reviews of other people's PRs: your own are never checked or held.
   own Review now card. `held_why` is unchanged for every other run.
 - **Warning.** On the dashboard, the PR's index row, its page, its Review
   now card, its Agent… card and its chat section each show a red box that
-  lists what reaches `.claude` (each path, or the link it's under), the
-  head that first showed each, a failed check and why it all matters.
+  lists what reaches `.claude` (each path, or the link it's under, and the
+  branch it comes from if it isn't the PR's own change), the
+  head that first showed each, a failed check and why it all matters. For
+  another branch's it names `trusted_bases` and says what trusting it means.
   A long list scrolls under the headline and why, takes the focus to
   scroll by keyboard, and shades each side there's more to scroll to.
   On the index row it's folded when the row's lead is the hold's chip
@@ -243,11 +329,12 @@ reviews of other people's PRs: your own are never checked or held.
   never starts without it in front of you.
   The Review now card says the review is held for its `.claude` changes.
   The TUI adds a red line under the PR's row, and one on its `r` card,
-  saying the same, and `sanic-review chat` prints the warning before it
-  starts. While a queued
+  saying the same, and `sanic-review chat` prints the warning and asks before it
+  starts, or only prints it with `--print-command`, which starts nothing. While a queued
   review only waits for its head's check, they say so quietly instead.
   A PR with no review queued says nothing of a check that hasn't run,
-  since nothing checks its head and nothing waits for it; one added by
+  since nothing checks its head and nothing waits for it, but warns of one that
+  failed, so that starting a review again shows it first; one added by
   URL or pinned by a label reports its current head's check, so a failed
   check warns and an unchecked head still keeps its Review now card from
   starting without asking.
@@ -527,6 +614,7 @@ skip_titles = ["wip*"]                 # added to review_requests.skip_titles
 # reach = ["my-org/shared", "my-libs"] # repos and orgs to reach, never watched
 # private_reach_from_public = true     # see PRs in public repositories
 # agent_github = false                 # its agents can't ask for repositories
+# trusted_bases = ["develop"]          # its .claude may run as you: see The .claude hold
 repos = [{ github = "my-org" }]
 
 [profile.ring]
@@ -1431,6 +1519,9 @@ refresh found decides:
   the new profile's skips and holds decide. A regeneration fails, as below.
   The profile is the one last recorded, so a PR that matches none any more
   keeps the one it had, and its run fails if that's no longer configured.
+- The same head on another base, or one that isn't checked for `.claude` any
+  more: the run goes back to its place in the queue to be checked (see The
+  `.claude` hold). A regeneration goes on at the base it revises.
 - Another head, for a run you started or released by hand: the run is
   `superseded` with no drafts, and a review of the new head is started
   in its place as Review all left starts one (`review_now` flagged to
@@ -1850,9 +1941,10 @@ sanic-review trusts your skills, and with them the PR author's:
   the file tools to the worktree and `--add-dir`s. A skill set to run in
   a forked context runs as a subagent too.
 
-The `.claude` hold (see Process model) keeps a PR that changes `.claude`
-from being reviewed until you've looked: its reviews start only by hand,
-under a warning. Beyond that, to narrow this, drop `Skill`, `Agent` or
+The `.claude` hold (see Process model) keeps a PR that changes `.claude`, or
+whose base branch does, from being reviewed until you've looked: its reviews
+start only by hand, under a warning. What the default branch or one of your
+`trusted_bases` has isn't held for, and loads as yours would. Beyond that, to narrow this, drop `Skill`, `Agent` or
 both from `runner.tools` or a profile's `tools`; `procedure` still
 works without them, since it's inlined, and so do `skills`, which the
 agent reads with Read. Listing
@@ -1989,9 +2081,10 @@ A PR's head is code its author pushed and nobody has merged:
   Nothing is asked or said about the fork, which can be private.
 - Before it's checked out, `serve` runs the `.claude` hold's check on it in the
   mirror, where no agent can read: the paths its commits touch, and the
-  `.claude` symlinks in its tree. Its base can be another open PR's branch, so
-  the check covers what it has beyond the default branch as well as beyond its
-  base. A finding refuses it (`claude_hold`), and so does one on record from an
+  `.claude` symlinks in its tree, beyond its base and beyond the default branch,
+  by the same rule and the same code
+  (`Extras::claude_findings`, `Extras::claude_beneath`). The `trusted_bases` are
+  those of the profile of the review or chat that asks. A finding refuses it (`claude_hold`), and so does one on record from an
   earlier head of a PR sanic-review tracks, under any name its repository has
   had, or a check that fails. Your own PRs
   are exempt, as from the hold. The agent isn't told what was found; the log
@@ -2303,7 +2396,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
 | `body_attempts` | each answered attempt to fetch a comment's body alone since it was last current: the version asked for, GitHub's error if it failed, and whether it was a not found that settles the version (`not_found`), in order of arrival |
 | `events` | raw normalized events from both poll loops |
-| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded; whether its reach was narrowed to public repositories; why its agent couldn't use sanic-review's tools, if it was meant to |
+| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), whether its check is to be made again (`recheck`) and, if you started it, what you were shown then of what holds it for `.claude` (`started_past`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded; whether its reach was narrowed to public repositories; why its agent couldn't use sanic-review's tools, if it was meant to |
 | `run_references` | per run and reference repository it was to get: the branch, commit and when it was looked at, or none of those if it was unavailable, and the error of the refresh that failed, if one did |
 | `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, for a PR the base's commit its diff is from, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it. `chat` is the chat that asked, null for the run's own agent, `given_back` marks what it got for its session having had it, and `landed` a checkout that was made in full, without which it isn't something the session had. One that failed, or took too long, once it had begun says so in `error`, and a row after it has what the agent got instead |
 | `run_searches` | per code search a run's agent asked `serve` for: when, its text, repository, path, extension, language and page as the agent gave them, how many results it was given, how many were dropped as not its to have, or why it got nothing; and the chat that asked, as in `run_checkouts` |
@@ -2318,7 +2411,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `closed_prs` | PRs a refresh found closed or not visible, and when |
 | `labels` | local groups of PRs: name, its lowercase key (unique among open labels), its kind (`review` or `mine`; see Group kinds), the suggestion it came from, when it was created and, if closed, when and why (`done` when every member was settled, or `you`) |
 | `pr_labels` | the PRs in each label: when each was added, its place in paste order (`seq`), and whether the label released it by closing. A PR has at most one row not released (see One group per PR); deleting a label drops its rows |
-| `start_requests` | PRs `sanic-review review` asked the running `serve` to review now, each with the effort it asked for, if any |
+| `start_requests` | PRs `sanic-review review` asked the running `serve` to review now, each with the effort it asked for, if any, and what it warned of (`shown`) |
 | `group_requests` | PRs `sanic-review labels add` asked the running `serve` to add to a group by name: when `serve` took each, and its answer (whether the PR joined, in words), which the command reads and deletes |
 | `views` | last time you looked at each PR in the dashboard. Drives "unseen" |
 | `reactions` | everyone's latest reaction to each comment, as last polled |
@@ -5118,8 +5211,10 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   whatever branch its checkout has out. The PR's own `.claude/skills`
   and `.claude/agents`, and those of each `--add-dir`, reference snapshots included, didn't load under `--restricted` in practice, but that isn't documented. Whether subagents keep
   `--restricted`'s file confinement isn't documented either. A PR whose
-  changes touch `.claude` is never reviewed unattended (the `.claude`
-  hold, under Process model); Tools under Runner says how to narrow the
+  changes touch `.claude`, or whose base branch has changes to it that the
+  default branch doesn't, is never reviewed unattended (the `.claude`
+  hold, under Process model), unless that branch is one of your
+  `trusted_bases`, anyone who can push to which can then run commands as you; Tools under Runner says how to narrow the
   rest.
 - The GitHub token lives only in the serve process, and only the web task's
   submit path writes with it: reviews, their replies and 👍s. For an agent's

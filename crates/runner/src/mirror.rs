@@ -356,7 +356,9 @@ impl Mirrors {
     /// What `key`'s `head_sha` on `base_sha` needs for its `.claude`
     /// check, from the mirror, fetching the head and base as a checkout
     /// does: every path any of the PR's commits touches, and the symlinks
-    /// with a `.claude` component in the head's tree.
+    /// with a `.claude` component in the head's tree. With no commit in common
+    /// there's no telling which commits are the PR's, so it's each path that a
+    /// checkout of the head has and the base doesn't, or has otherwise.
     pub async fn claude_tree(
         &self,
         git_url: &str,
@@ -369,14 +371,12 @@ impl Mirrors {
         let mirror = self
             .fetch(git_url, key, head_sha, base_sha, &mut progress)
             .await?;
-        let merge_base = git(&mirror, &["merge-base", base_sha, head_sha])
-            .await?
-            .trim()
-            .to_owned();
+        let touched = match merge_base(&mirror, base_sha, head_sha).await? {
+            Some(merge_base) => touched(&mirror, &merge_base, head_sha).await,
+            None => differing(&mirror, base_sha, head_sha).await,
+        };
         Ok(ClaudeTree {
-            touched: touched(&mirror, &merge_base, head_sha)
-                .await
-                .wrap_err_with(|| format!("listing what {} touches", key.url()))?,
+            touched: touched.wrap_err_with(|| format!("listing what {} touches", key.url()))?,
             links: claude_links(&mirror, head_sha)
                 .await
                 .wrap_err_with(|| format!("reading the symlinks of {} at {head_sha}", key.url()))?,
@@ -800,12 +800,45 @@ async fn touched(mirror: &Path, merge_base: &str, head: &str) -> Result<Vec<Stri
         ],
     )
     .await?;
+    Ok(paths(&out))
+}
+
+/// Each path in `head`'s tree that `base`'s doesn't have, or has otherwise.
+async fn differing(mirror: &Path, base: &str, head: &str) -> Result<Vec<String>> {
+    let args = [
+        "diff",
+        "--no-renames",
+        "--name-only",
+        "--diff-filter=d",
+        "-z",
+        base,
+        head,
+    ];
+    Ok(paths(&git_bytes(mirror, &args).await?))
+}
+
+/// The paths git listed, each once.
+fn paths(out: &[u8]) -> Vec<String> {
     let mut seen = HashSet::new();
-    Ok(out
-        .split(|&b| b == 0 || b == b'\n')
+    out.split(|&b| b == 0 || b == b'\n')
         .filter(|path| !path.is_empty() && seen.insert(*path))
         .map(|path| String::from_utf8_lossy(path).into_owned())
-        .collect())
+        .collect()
+}
+
+/// The merge base of `base` and `head`, `None` if they have no commit in common.
+async fn merge_base(mirror: &Path, base: &str, head: &str) -> Result<Option<String>> {
+    let args = ["merge-base", base, head];
+    let output = Command::from(git_command(mirror, &args)).output().await;
+    // Any other failure has another status.
+    if output
+        .as_ref()
+        .is_ok_and(|out| out.status.code() == Some(1))
+    {
+        return Ok(None);
+    }
+    let stdout = git_stdout(&args, output)?;
+    Ok(Some(String::from_utf8_lossy(&stdout).trim().to_owned()))
 }
 
 /// The symlinks in `head`'s tree with a `.claude` component, the directory

@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use sanic_core::{pr::PrKey, repo::RepoName, skip::SkipRules};
+use sanic_core::{hold::Finding, pr::PrKey, repo::RepoName, skip::SkipRules};
 use sanic_store::Store;
 use serde_json::json;
 use tempfile::TempDir;
@@ -45,7 +45,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn git_remote(root: &Path) -> (String, String) {
     let github_repo = root.join("org/repo.git");
     std::fs::create_dir_all(&github_repo).unwrap();
-    git(&github_repo, &["init", "-q", "--bare"]);
+    git(&github_repo, &["init", "-q", "--bare", "-b", "main"]);
     let work = root.join("work");
     std::fs::create_dir(&work).unwrap();
     git(&work, &["init", "-q", "-b", "main"]);
@@ -568,6 +568,49 @@ async fn chat_resumes_the_session_in_the_reviews_worktree() {
     assert!(worktree.join("lib.rs").exists());
     assert!(chat(&["--cleanup", "1"]).status.success());
     assert!(!worktree.exists());
+}
+
+/// Seeing the warning as it starts would be too late.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_starts_past_a_claude_warning_only_if_you_say_so() {
+    let w = world().await;
+    w.serve_until("drafted").await;
+    let key = PrKey::parse_url("https://github.com/org/repo/pull/7").unwrap();
+    let mut store = Store::open(&w.data.join("state.db")).unwrap();
+    let reviewed = store.review_runs(&key).unwrap().remove(0);
+    let page = store.pr_page(&key).unwrap().unwrap();
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    store
+        .record_check(&key, &page.base_sha, &reviewed.head_sha, Ok(&found))
+        .unwrap();
+    let chat = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_sanic-review"))
+            .args(["chat", &key.url()])
+            .args(extra)
+            .arg("--config")
+            .arg(&w.config)
+            .arg("--data-dir")
+            .arg(&w.data)
+            .env("GITHUB_TOKEN", "t0ken")
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("is held for .claude"), "{stderr}");
+        (output.status.success(), stderr)
+    };
+    let started = w.fake.join("cwd");
+    std::fs::remove_file(&started).unwrap();
+    let (went, said) = chat(&[]);
+    assert!(!went && said.contains("--past-hold"), "{said}");
+    assert!(!started.exists() && !w.data.join("worktrees/1").exists());
+
+    let (went, said) = chat(&["--past-hold"]);
+    assert!(went && started.exists(), "{said}");
+    // It starts nothing, so it has nothing to ask.
+    let (went, said) = chat(&["--print-command"]);
+    assert!(went, "{said}");
 }
 
 #[allow(

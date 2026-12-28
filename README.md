@@ -58,7 +58,9 @@ As implemented, not as hoped:
   limits, and the PR's own `.claude/skills` and `.claude/agents` load
   with yours. A PR that has ever changed anything under a `.claude`
   directory is never reviewed by itself: it's held, with a warning, until
-  you start it. Drop `Skill` and `Agent` from `runner.tools` unless you
+  you start it. So is one whose base branch has `.claude` changes that the
+  default branch doesn't, unless you name that branch in the profile's
+  `trusted_bases`, which lets whoever can push to it run commands as you. Drop `Skill` and `Agent` from `runner.tools` unless you
   trust every skill the agent can find; see Tools in
   [docs/DESIGN.md](docs/DESIGN.md#runner).
 - **The agent can read what you let it read.** It's given the

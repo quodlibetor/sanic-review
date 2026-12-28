@@ -40,7 +40,7 @@ use ratatui::{
 use sanic_core::{
     clock::{Clock, window_start},
     config::{CheckoutResolver, Keys, Unloadable},
-    hold::ClaudeHold,
+    hold::{ClaudeHold, Shown},
     manual::ManualReviews,
     pr::PrKey,
     reviewers::REQUEST_CLEARED_LEAD,
@@ -951,8 +951,8 @@ pub enum Flow {
 /// What the UI asks `serve` to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// You confirmed a rerun of this PR's review.
-    Rerun(PrKey),
+    /// You confirmed a rerun of this PR's review, past what the card warned of.
+    Rerun(PrKey, Shown),
     /// Review all left asked for this PR's review: as `Rerun`, but a head
     /// still being checked for `.claude` changes starts once that finds
     /// nothing, and a head whose check found something or failed isn't
@@ -1113,7 +1113,7 @@ impl App {
             self.overlay = None;
             return match key.code {
                 KeyCode::Char('c') if ctrl => self.quit(),
-                KeyCode::Char('y') if starts => Flow::Request(Request::Rerun(pr)),
+                KeyCode::Char('y') if starts => self.rerun(pr),
                 // Anything else is a no, so a stray key can't spend tokens.
                 _ => Flow::Continue,
             };
@@ -1208,6 +1208,14 @@ impl App {
         } else {
             Flow::Request(Request::SaveLayout(self.sizes))
         }
+    }
+
+    /// Asks for the review `r`'s card offered of `key`, past what it warned of:
+    /// the card is drawn from the same overview.
+    fn rerun(&self, key: PrKey) -> Flow {
+        let owed = self.overview.owed.iter().find(|owed| owed.key == key);
+        let shown = Shown::of(owed.and_then(|owed| owed.claude_hold.as_ref()));
+        Flow::Request(Request::Rerun(key, shown))
     }
 
     /// `r`'s card for the selected PR, of either list: asking to start a
@@ -1960,7 +1968,15 @@ fn owed_now(pr: &OwedReview, overview: &Overview) -> ReviewNow {
 fn claude_line(hold: Option<&ClaudeHold>, now: &ReviewNow) -> Option<Line<'static>> {
     let hold = hold?;
     let warn = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
-    if !hold.findings.is_empty() {
+    if hold.only_beneath() {
+        let base = hold.base.as_deref().unwrap_or("its base branch");
+        Some(Line::styled(
+            format!(
+                " ⚠ {base} changes .claude: its skills can run commands as you. See trusted_bases."
+            ),
+            warn,
+        ))
+    } else if !hold.findings.is_empty() {
         Some(Line::styled(
             " ⚠ It changes .claude: its skills can run commands as you.",
             warn,
@@ -2491,7 +2507,7 @@ mod tests {
         press(&mut app, KeyCode::Char('r'));
         assert_eq!(
             app.handle_key(key(KeyCode::Char('y'))),
-            Flow::Request(Request::Rerun(pr("org/web", 79)))
+            Flow::Request(Request::Rerun(pr("org/web", 79), Shown::default()))
         );
         assert_eq!(app.overlay, None);
 
@@ -3056,7 +3072,7 @@ mod tests {
         );
         assert_eq!(
             app.handle_key(key(KeyCode::Char('y'))),
-            Flow::Request(Request::Rerun(pr("org/web", 82)))
+            Flow::Request(Request::Rerun(pr("org/web", 82), Shown::default()))
         );
     }
 
@@ -3153,7 +3169,7 @@ mod tests {
         insta::assert_snapshot!(draw(&mut app, 80, 24).backend());
         assert_eq!(
             app.handle_key(key(KeyCode::Char('y'))),
-            Flow::Request(Request::Rerun(pr("org/api", 490)))
+            Flow::Request(Request::Rerun(pr("org/api", 490), Shown::default()))
         );
     }
 
@@ -3206,6 +3222,7 @@ mod tests {
             owed: vec![OwedReview {
                 latest_run,
                 claude_hold: Some(ClaudeHold {
+                    base: None,
                     findings: Vec::new(),
                     head: HeadCheck::Pending,
                     queued,
@@ -3233,6 +3250,7 @@ mod tests {
             owed: vec![OwedReview {
                 latest_run: Some(latest("queued", None)),
                 claude_hold: Some(ClaudeHold {
+                    base: None,
                     findings: vec![ClaudeFinding {
                         finding: Finding::Path("tools/.claude/agents/a.md".into()),
                         source: held.clone(),
@@ -3267,11 +3285,37 @@ mod tests {
             screen.contains("⚠ It changes .claude: its skills can run commands as you."),
             "{screen}"
         );
+        // It starts past that, and nothing else.
+        let shown = Shown {
+            found: [("tools/.claude/agents/a.md".into(), String::new())].into(),
+            failed: false,
+        };
+        assert_eq!(
+            app.handle_key(key(KeyCode::Char('y'))),
+            Flow::Request(Request::Rerun(held.clone(), shown))
+        );
+        press(&mut app, KeyCode::Char('r'));
+
+        let beneath = Finding::Beneath(Box::new(Finding::Path(".claude/a.md".into())));
+        let stacked = ClaudeHold {
+            findings: vec![ClaudeFinding {
+                finding: beneath,
+                source: held.clone(),
+                head_sha: "h1".into(),
+            }],
+            base: Some("develop".into()),
+            head: HeadCheck::Done,
+            queued: true,
+        };
+        let line = claude_line(Some(&stacked), &ReviewNow::Start(Why::Held)).unwrap();
+        let line = line.to_string();
+        assert!(line.contains("develop changes .claude"), "{line}");
 
         press(&mut app, KeyCode::Esc);
         // Only waiting for its head's check, it's on its way by itself.
         let mut overview = app.loaded.clone();
         overview.owed[0].claude_hold = Some(ClaudeHold {
+            base: None,
             findings: Vec::new(),
             head: HeadCheck::Pending,
             queued: true,
@@ -3457,7 +3501,7 @@ mod tests {
         insta::assert_snapshot!(draw(&mut manual, 80, 24).backend());
         assert_eq!(
             manual.handle_key(key(KeyCode::Char('y'))),
-            Flow::Request(Request::Rerun(pr("org/web", 77)))
+            Flow::Request(Request::Rerun(pr("org/web", 77), Shown::default()))
         );
         // A queued revision isn't held: it's started by hand.
         let mut revision = manual.loaded.clone();

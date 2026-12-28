@@ -523,6 +523,10 @@ pub struct Profile {
     /// Whether its agents may ask `serve` for more repositories in its reach
     /// while they run.
     pub agent_github: bool,
+    /// The branches, besides each repository's default one, whose `.claude`
+    /// doesn't hold a PR that is to be merged into them. By exact name, in the
+    /// PR's own repository, whichever that is.
+    pub trusted_bases: Vec<String>,
     pub targets: Vec<Target>,
 }
 
@@ -1218,8 +1222,43 @@ fn resolve_profile(
             .wrap_err("in `reach`")?,
         private_reach_from_public: raw.private_reach_from_public,
         agent_github: raw.agent_github.unwrap_or(true),
+        trusted_bases: raw
+            .trusted_bases
+            .into_iter()
+            .map(check_branch)
+            .collect::<Result<_>>()
+            .wrap_err("in `trusted_bases`")?,
         targets,
     })
+}
+
+/// `name`, if a branch can have it: by git's own rules, so a pattern, which
+/// would match nothing, isn't taken for one.
+fn check_branch(name: String) -> Result<String> {
+    if name.contains(['*', '?', '[']) {
+        return Err(eyre!(
+            "`{name}` is a pattern, which `trusted_bases` doesn't take"
+        ))
+        .suggestion("name each branch you trust");
+    }
+    if let Some(short) = name.strip_prefix("refs/heads/") {
+        return Err(eyre!("`{name}` isn't a branch's name")).suggestion(format!("use \"{short}\""));
+    }
+    let part = |part: &str| {
+        !(part.is_empty() || part.starts_with('.') || part.strip_suffix(".lock").is_some())
+    };
+    let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '~' | '^' | ':' | '\\');
+    if name.contains(odd)
+        || name.contains("..")
+        || name.contains("@{")
+        || name.starts_with('-')
+        || name.ends_with('.')
+        || matches!(&*name, "@" | "HEAD")
+        || !name.split('/').all(part)
+    {
+        bail!("`{name}` isn't a branch's name");
+    }
+    Ok(name)
 }
 
 /// `default` when unset, after checking them; see [`check_tools`].
@@ -1459,6 +1498,8 @@ struct RawProfile {
     #[serde(default)]
     private_reach_from_public: bool,
     agent_github: Option<bool>,
+    #[serde(default)]
+    trusted_bases: Vec<String>,
     // Entries are converted by hand so errors can say which shape was meant.
     repos: Vec<toml::Value>,
 }
@@ -2094,6 +2135,42 @@ mod tests {
                 .unwrap()
                 .allows(&TeamRef::new("o", "t"))
         );
+    }
+
+    #[test]
+    fn trusted_bases_are_exact_branch_names() {
+        let trusted = |names: &str| {
+            let text = format!("[profile.p]\nrepos = [{{ github = \"org\" }}]\n{names}\n");
+            parse(&text).map(|mut config| config.profiles.remove(0).trusted_bases)
+        };
+        assert!(trusted("").unwrap().is_empty());
+        let named = trusted("trusted_bases = [\"develop\", \"release/1.x\"]").unwrap();
+        assert_eq!(named, ["develop", "release/1.x"]);
+        for bad in [
+            "",
+            " ",
+            "release/*",
+            "rel?",
+            "[ab]",
+            "a b",
+            "/develop",
+            "develop/",
+            "a//b",
+            "a..b",
+            "-develop",
+            "refs/heads/develop",
+            "HEAD",
+            "@",
+            "a@{1}",
+            "a.lock",
+            ".a",
+            "a:b",
+            "a.",
+        ] {
+            let err = trusted(&format!("trusted_bases = [{bad:?}]")).unwrap_err();
+            let err = format!("{err:?}");
+            assert!(err.contains("trusted_bases"), "{bad}: {err}");
+        }
     }
 
     #[test]
