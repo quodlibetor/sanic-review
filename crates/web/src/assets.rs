@@ -37,7 +37,10 @@ pub async fn favicon_ico() -> Redirect {
 mod tests {
     use std::{collections::BTreeSet, fs, path::Path};
 
+    use sanic_store::LabelKind;
+
     use super::*;
+    use crate::labels::segments;
 
     /// The code points in `emoji.txt`, which the font was subset to.
     fn covered() -> BTreeSet<char> {
@@ -106,14 +109,8 @@ mod tests {
     /// WCAG 2 contrast ratio.
     fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
         let luminance = |c: [f64; 3]| {
-            let lin = |v: f64| {
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+            let [r, g, b] = linear(c);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
         };
         let (hi, lo) = (
             luminance(a).max(luminance(b)),
@@ -324,18 +321,139 @@ mod tests {
         }
     }
 
+    /// `c` in linear light.
+    fn linear(c: [f64; 3]) -> [f64; 3] {
+        c.map(|v| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    }
+
+    fn times(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+        m.map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum())
+    }
+
+    /// How far apart two colours look, as `OKLab`'s distance times 100, to an
+    /// eye that sees them through `sight`.
+    fn apart(a: [f64; 3], b: [f64; 3], sight: [[f64; 3]; 3]) -> f64 {
+        let lab = |c| {
+            let seen = times(sight, linear(c)).map(|v| v.clamp(0.0, 1.0));
+            let cones = times(
+                [
+                    [0.412_221_470_8, 0.536_332_536_3, 0.051_445_992_9],
+                    [0.211_903_498_2, 0.680_699_545_1, 0.107_396_956_6],
+                    [0.088_302_461_9, 0.281_718_837_6, 0.629_978_700_5],
+                ],
+                seen,
+            );
+            times(
+                [
+                    [0.210_454_255_3, 0.793_617_785, -0.004_072_046_8],
+                    [1.977_998_495_1, -2.428_592_205, 0.450_593_709_9],
+                    [0.025_904_037_1, 0.782_771_766_2, -0.808_675_766],
+                ],
+                cones.map(f64::cbrt),
+            )
+        };
+        let sum: f64 = lab(a)
+            .iter()
+            .zip(lab(b))
+            .map(|(a, b)| (a - b).powi(2))
+            .sum();
+        100.0 * sum.sqrt()
+    }
+
+    const FULL: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    /// Red-green colour blindness of both kinds, at its fullest (Machado et
+    /// al., 2009).
+    const RED_GREEN: [[[f64; 3]; 3]; 2] = [
+        [
+            [0.152_286, 1.052_583, -0.204_868],
+            [0.114_503, 0.786_281, 0.099_216],
+            [-0.003_882, -0.048_116, 1.051_998],
+        ],
+        [
+            [0.367_322, 0.860_646, -0.227_968],
+            [0.280_085, 0.672_501, 0.047_413],
+            [-0.011_820, 0.042_940, 0.968_881],
+        ],
+    ];
+
+    /// The colours of the full segments of a group of `kind`. Any two of them
+    /// can touch, as those between them may have no PRs.
+    fn bar_pairs(kind: LabelKind) -> Vec<(String, String)> {
+        let fills: Vec<String> = segments(kind)
+            .iter()
+            .filter(|s| s.is_filled())
+            .map(|s| format!("--bar-{}", s.class))
+            .collect();
+        let mut pairs = Vec::new();
+        for (i, a) in fills.iter().enumerate() {
+            pairs.extend(fills[i + 1..].iter().map(|b| (a.clone(), b.clone())));
+        }
+        pairs
+    }
+
     #[test]
-    fn dark_bar_neighbours_are_told_apart() {
-        // The filled segments that come one after the other in a group's bar,
-        // by lightness, so not by hue alone. Those that only meet when the
-        // ones between them have no PRs may differ by hue.
+    fn a_bars_segments_are_told_apart_wherever_they_touch() {
+        let mut close = Vec::new();
+        for (kind, dark) in [
+            (LabelKind::Review, false),
+            (LabelKind::Review, true),
+            (LabelKind::Mine, false),
+            (LabelKind::Mine, true),
+        ] {
+            for (a, b) in bar_pairs(kind) {
+                let (x, y) = (themed(&a, dark), themed(&b, dark));
+                let full = apart(x, y, FULL);
+                let red_green = RED_GREEN
+                    .map(|sight| apart(x, y, sight))
+                    .into_iter()
+                    .fold(f64::INFINITY, f64::min);
+                // The gap between two segments and the counts in words carry
+                // what's left to a colour-blind eye.
+                if full < 12.0 || red_green < 6.0 {
+                    close.push(format!(
+                        "{a} beside {b}, dark {dark}: {full:.1}, {red_green:.1}"
+                    ));
+                }
+            }
+        }
+        assert!(close.is_empty(), "too alike:\n{}", close.join("\n"));
+    }
+
+    #[test]
+    fn a_dark_bars_middle_colours_differ_in_lightness() {
+        // The fills that aren't near white or full, which hue alone would
+        // part. Held and closed are the pair left to hue.
         for (a, b) in [
-            ("--bar-answer-bg", "--bar-held-bg"),
-            ("--bar-held-bg", "--bar-post-bg"),
-            ("--bar-post-bg", "--tag-mergeable-bg"),
+            ("--bar-run", "--bar-held"),
+            ("--bar-run", "--bar-good"),
+            ("--bar-run", "--bar-closed"),
+            ("--bar-held", "--bar-good"),
+            ("--bar-closed", "--bar-good"),
+            ("--bar-good", "--bar-mergeable"),
         ] {
             let ratio = contrast(themed(a, true), themed(b, true));
             assert!(ratio >= 1.5, "{a} beside {b}: {ratio:.2}");
+        }
+    }
+
+    #[test]
+    fn a_bars_segments_stand_out_from_the_page() {
+        for kind in [LabelKind::Review, LabelKind::Mine] {
+            for segment in segments(kind).iter().filter(|s| s.is_filled()) {
+                let fill = format!("--bar-{}", segment.class);
+                for dark in [false, true] {
+                    for surface in ["--bg", "--card"] {
+                        let ratio = contrast(themed(&fill, dark), themed(surface, dark));
+                        assert!(ratio >= 2.0, "{fill} on {surface}, dark {dark}: {ratio:.2}");
+                    }
+                }
+            }
         }
     }
 

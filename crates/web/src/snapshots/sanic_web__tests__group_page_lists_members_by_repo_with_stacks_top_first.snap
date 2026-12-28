@@ -92,7 +92,7 @@ expression: "readable(&f, &shown)"
 <table>
 <tr>
 <td>
-<i class="lb-sw lb-drafted">
+<i class="lb-sw lb-need">
 </i>
 </td>
 <td>
@@ -108,7 +108,7 @@ expression: "readable(&f, &shown)"
 </tr>
 <tr>
 <td>
-<i class="lb-sw lb-yours">
+<i class="lb-sw lb-dashed">
 </i>
 </td>
 <td>
@@ -159,12 +159,12 @@ org/other
 <div id="lb-state">
 <span class="lbb" tabindex="-1" data-pop="lb-bar-pop">
 <span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 1 drafted, 0 running or queued, 0 held, 6 left, 0 merged, 0 closed, 1 yours">
-<svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-<rect class="lb-bseg lb-drafted" x="0" y="0" width="1" height="1">
+<svg viewBox="0 0 800 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-need" x="4" y="0" width="92" height="10">
 </rect>
-<rect class="lb-bseg lb-left" x="1" y="0" width="6" height="1">
+<rect class="lb-bseg lb-left" x="104" y="1" width="592" height="8">
 </rect>
-<rect class="lb-bseg lb-yours" x="7" y="0" width="1" height="1">
+<rect class="lb-bseg lb-dashed" x="704" y="1" width="92" height="8">
 </rect>
 </svg>
 </span>
@@ -173,7 +173,7 @@ org/other
 <table>
 <tr>
 <td>
-<i class="lb-sw lb-drafted">
+<i class="lb-sw lb-need">
 </i>
 </td>
 <td>
@@ -189,7 +189,7 @@ org/other
 </tr>
 <tr>
 <td>
-<i class="lb-sw lb-yours">
+<i class="lb-sw lb-dashed">
 </i>
 </td>
 <td>

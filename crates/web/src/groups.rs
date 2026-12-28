@@ -363,28 +363,48 @@ fn bar_label(kind: LabelKind, c: &Counts) -> String {
         .join(", ")
 }
 
+/// How wide one PR is in a bar's own units, so that a gap can be a whole
+/// number of them.
+const PR_UNITS: u32 = 100;
+
+/// How many insets would fill a bar.
+const INSETS: u32 = 224;
+
 /// The bar: one segment per state with members, as wide as they are many.
 /// An SVG, since the page's CSP allows no inline `style` to size a flex
 /// item; every number in it is an integer. Hovered, or tapped, which
 /// focuses it, it shows the counts' popover, `id`; its `aria-label` has
 /// every count, so the popover is hidden from a screen reader here.
 pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str) -> Markup {
+    let total: u32 = segments(kind).iter().map(|s| (s.count)(c)).sum();
+    // How far a part stands in from each end, so the gap between two is twice
+    // it: a pixel or so at the widths bars have, and never most of a single
+    // PR's part.
+    let inset = (total * PR_UNITS).div_ceil(INSETS).min(PR_UNITS / 4);
     let mut at = 0;
     let mut rects = Vec::new();
     for segment in segments(kind) {
         let n = (segment.count)(c);
         if n > 0 {
-            rects.push((segment.class, at, n));
-            at += n;
+            // An outline is drawn half outside its edge, so it stands in.
+            let (y, height) = if segment.is_filled() { (0, 10) } else { (1, 8) };
+            rects.push((
+                segment.class,
+                at + inset,
+                n * PR_UNITS - 2 * inset,
+                y,
+                height,
+            ));
+            at += n * PR_UNITS;
         }
     }
     html! {
         span.lbb tabindex="-1" data-pop=(id) {
             span.lb-bar role="img" aria-label=(bar_label(kind, c)) {
-                svg viewBox={ "0 0 " (at.max(1)) " 1" } preserveAspectRatio="none"
+                svg viewBox={ "0 0 " (at.max(1)) " 10" } preserveAspectRatio="none"
                     aria-hidden="true" focusable="false" {
-                    @for (class, x, width) in rects {
-                        rect.lb-bseg.(format!("lb-{class}")) x=(x) y="0" width=(width) height="1" {}
+                    @for (class, x, width, y, height) in rects {
+                        rect.lb-bseg.(format!("lb-{class}")) x=(x) y=(y) width=(width) height=(height) {}
                     }
                 }
             }

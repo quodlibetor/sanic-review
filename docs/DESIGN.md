@@ -3190,7 +3190,10 @@ fonttools (run through `uv`, which only this task needs) to
       no tab to say so, has the marker, and the table of groups says "yours"
       in its Kind column.
     - The bar has one segment per state with members, as wide as it is
-      many; left is outlined and yours dashed, so it reads without colour,
+      many, with a gap between two, so neighbours part without relying on
+      their colours. A full colour asks for you or is settled or under way;
+      an outline waits (left in ink, as it asks for you, a PR that waits on
+      its reviewers in grey), and yours or a draft is dashed;
       and its `aria-label` spells out every count, zeroes included. It is
       an SVG, since the CSP allows no inline `style` to size a flex item,
       and everything in it is an integer. Counts, order and words come from
@@ -3198,13 +3201,13 @@ fonttools (run through `uv`, which only this task needs) to
       two can't differ. A group of your PRs counts by its reviewers'
       decision (`labels::MINE_SEGMENTS`: waiting, needs re-review,
       commented, changes requested, approved, ready to merge, draft,
-      merged, closed, coloured as the review states that read alike).
-      Ready to merge is a full green, apart from the softer one of posted
-      and approved; merged and closed have their tags' colours. In the dark
-      theme the green, amber and blue segments, whose tags have near-black
-      fills, have brighter ones of their own (`--bar-*`), as do the
-      popover's swatches, so neighbours are told apart without a word on
-      them. The bar and
+      merged, closed). A segment means what a tag of its colour does:
+      changes requested is red and commented ink, as on your PRs' rows. The
+      fills are the bar's own (`--bar-*`), in both themes, as are the
+      popover's swatches: a tag's tint has its word on it, and without one
+      it disappears into the page. Any two segments can touch, since those
+      between them may be absent, so a test holds every pair apart, to a
+      colour-blind eye too. The bar and
       "(i)" after the name open the counts' popover (see Group page,
       Counts).
     - The filter and the recency window apply to the members, as to any

@@ -573,37 +573,38 @@ impl Counts {
     }
 }
 
-/// A group of your PRs' states, as [`SEGMENTS`] are a review group's,
-/// coloured as the review states that read alike.
+/// A group of your PRs' states, as [`SEGMENTS`] are a review group's. Both
+/// are coloured by what a state means, as its tag is (see
+/// [`crate::status::Tone`]): a segment asks for you, waits or is settled.
 pub(crate) const MINE_SEGMENTS: [Segment; 9] = [
     Segment {
-        class: "left",
+        class: "wait",
         word: "waiting for review",
         count: |c| c.waiting,
     },
     Segment {
-        class: "rereview",
+        class: "wait",
         word: "needs re-review",
         count: |c| c.rereview,
     },
     Segment {
-        class: "active",
+        class: "need",
         word: "commented",
         count: |c| c.commented,
     },
     Segment {
-        class: "held",
+        class: "bad",
         word: "changes requested",
         count: |c| c.changes,
     },
     Segment {
-        class: "posted",
+        class: "good",
         word: "approved",
         count: |c| c.approved,
     },
     READY,
     Segment {
-        class: "yours",
+        class: "dashed",
         word: "draft",
         count: |c| c.draft,
     },
@@ -645,20 +646,27 @@ pub(crate) struct Segment {
     pub(crate) count: fn(&Counts) -> u32,
 }
 
+impl Segment {
+    /// Whether it's a full colour, or else an outline.
+    pub(crate) fn is_filled(&self) -> bool {
+        !matches!(self.class, "left" | "wait" | "dashed")
+    }
+}
+
 pub(crate) const SEGMENTS: [Segment; 9] = [
     Segment {
-        class: "posted",
+        class: "good",
         word: "posted",
         count: |c| c.posted,
     },
     READY,
     Segment {
-        class: "drafted",
+        class: "need",
         word: "drafted",
         count: |c| c.drafted,
     },
     Segment {
-        class: "active",
+        class: "run",
         word: "running or queued",
         count: |c| c.active,
     },
@@ -675,7 +683,7 @@ pub(crate) const SEGMENTS: [Segment; 9] = [
     MERGED,
     CLOSED,
     Segment {
-        class: "yours",
+        class: "dashed",
         word: "yours",
         count: |c| c.yours,
     },

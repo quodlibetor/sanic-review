@@ -30,8 +30,8 @@ expression: "readable(&f, &shown)"
 <span class="gbar">
 <span class="lbb" tabindex="-1" data-pop="gbar-2">
 <span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 2 left, 0 merged, 0 closed, 0 yours">
-<svg viewBox="0 0 2 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-<rect class="lb-bseg lb-left" x="0" y="0" width="2" height="1">
+<svg viewBox="0 0 200 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-left" x="1" y="1" width="198" height="8">
 </rect>
 </svg>
 </span>
@@ -237,8 +237,8 @@ org/repo
 <span class="gbar">
 <span class="lbb" tabindex="-1" data-pop="gbar-1">
 <span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 1 left, 0 merged, 0 closed, 0 yours">
-<svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-<rect class="lb-bseg lb-left" x="0" y="0" width="1" height="1">
+<svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-left" x="1" y="1" width="98" height="8">
 </rect>
 </svg>
 </span>

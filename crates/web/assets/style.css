@@ -135,14 +135,16 @@
   --tag-closed-bg: #dba9b1;
   --tag-closed-fg: #4a1a24;
   --tag-closed-line: #b9808a;
-  /* A group's bar and its swatches: the tags' colours, but where the dark
-     theme's tag fills are too dark to tell apart without their words. */
-  --bar-post-bg: var(--tag-good-bg);
-  --bar-post-line: var(--tag-good-line);
-  --bar-held-bg: var(--tag-held-bg);
-  --bar-held-line: var(--tag-held-line);
-  --bar-answer-bg: var(--tag-run-bg);
-  --bar-answer-line: var(--tag-run-line);
+  /* A group's bar and its swatches: the tags' meanings in full colours, as a
+     tint without its word disappears into the page. */
+  --bar-need: #1d1c1a;
+  --bar-bad: #cf3a24;
+  --bar-held: #c08a12;
+  --bar-run: #5b9bf0;
+  --bar-good: #58a871;
+  --bar-mergeable: #1a7f37;
+  --bar-merged: #8250df;
+  --bar-closed: #d3a0a9;
   color-scheme: light dark;
   accent-color: var(--accent);
 }
@@ -205,12 +207,14 @@
     --tag-closed-bg: #6e4049;
     --tag-closed-fg: #f6dde1;
     --tag-closed-line: #94606a;
-    --bar-post-bg: #28603e;
-    --bar-post-line: #3f8a5c;
-    --bar-held-bg: #a27b26;
-    --bar-held-line: #cfa03e;
-    --bar-answer-bg: #35598f;
-    --bar-answer-line: #5b86c4;
+    --bar-need: #ebe8e1;
+    --bar-bad: #f28573;
+    --bar-held: #b7810f;
+    --bar-run: #7fb6ee;
+    --bar-good: #367341;
+    --bar-mergeable: #62dd74;
+    --bar-merged: #8957e5;
+    --bar-closed: #aa7583;
   }
 }
 
@@ -5717,65 +5721,68 @@ details.more > .menu .linkbtn {
   display: inline;
 }
 
-/* A state's colours, for its swatch in the counts' popover. */
-.lb-posted {
-  background: var(--bar-post-bg);
-  border-color: var(--bar-post-line);
+/* A state's colour, in a group's bar and as its swatch. */
+.lb-need {
+  fill: var(--bar-need);
+  background: var(--bar-need);
 }
 
-.lb-drafted {
-  background: var(--tag-need-bg);
-  border-color: var(--tag-need-line);
-  color: var(--tag-need-fg);
-}
-
-.lb-active {
-  background: var(--bar-answer-bg);
-  border-color: var(--bar-answer-line);
+.lb-bad {
+  fill: var(--bar-bad);
+  background: var(--bar-bad);
 }
 
 .lb-held {
-  background: var(--bar-held-bg);
-  border-color: var(--bar-held-line);
+  fill: var(--bar-held);
+  background: var(--bar-held);
 }
 
-/* Ready to merge without you: a full green, where posted is a softer one. */
+.lb-run {
+  fill: var(--bar-run);
+  background: var(--bar-run);
+}
+
+.lb-good {
+  fill: var(--bar-good);
+  background: var(--bar-good);
+}
+
 .lb-mergeable {
-  background: var(--tag-mergeable-bg);
-  border-color: var(--tag-mergeable-line);
-  color: var(--tag-mergeable-fg);
+  fill: var(--bar-mergeable);
+  background: var(--bar-mergeable);
 }
 
 .lb-merged {
-  background: var(--tag-merged-bg);
-  border-color: var(--tag-merged-line);
-  color: var(--tag-merged-fg);
+  fill: var(--bar-merged);
+  background: var(--bar-merged);
 }
 
 .lb-closed {
-  background: var(--tag-closed-bg);
-  border-color: var(--tag-closed-line);
-  color: var(--tag-closed-fg);
+  fill: var(--bar-closed);
+  background: var(--bar-closed);
 }
 
-/* Left asks for you, so it's the ink colour, outlined. */
+/* Not full: left asks for you, so it's outlined in ink; what waits on
+   someone is outlined in grey; yours and a draft are dashed. So these read
+   without colour. */
+.lb-left,
+.lb-wait,
+.lb-dashed {
+  fill: var(--card);
+  stroke: var(--dim);
+  background: var(--card);
+  border-color: var(--dim);
+  border-style: solid;
+}
+
 .lb-left {
-  background: var(--card);
+  stroke: var(--fg);
   border-color: var(--fg);
-  color: var(--fg);
 }
 
-.lb-yours {
-  background: var(--card);
+.lb-dashed {
+  stroke-dasharray: 3 2;
   border-style: dashed;
-  color: var(--fg-2);
-}
-
-/* Needs re-review waits on reviewers, in the quiet tag's colours. */
-.lb-rereview {
-  background: var(--tag-wait-bg);
-  border-color: var(--tag-wait-line);
-  color: var(--tag-wait-fg);
 }
 
 .lb-repo > h2 {
@@ -5862,20 +5869,19 @@ details.more > .menu .linkbtn {
   }
 }
 
-/* A state's swatch, coloured as its part of a group's bar. */
+/* A state's swatch, as its part of a group's bar. */
 .lb-sw {
   display: inline-block;
   width: 0.7rem;
   height: 0.7rem;
   box-sizing: border-box;
-  border-width: 1px;
-  border-style: solid;
+  border-width: 0;
   border-radius: var(--radius-xs);
   vertical-align: -1px;
 }
 
-.lb-sw.lb-yours {
-  border-style: dashed;
+.lb-sw:is(.lb-left, .lb-wait, .lb-dashed) {
+  border-width: 1.5px;
 }
 
 .lb-name {
@@ -6051,15 +6057,12 @@ html:not(.js) .gloose {
   margin-top: var(--space-8);
 }
 
-/* The bar is an SVG whose widths are the counts, stretched to the line. */
+/* The bar is an SVG whose widths are the counts, stretched to the line. Each
+   part stands in from its ends, so the page shows between two that touch. */
 .lb-bar {
   display: block;
-  height: 0.6rem;
+  height: 0.55rem;
   margin: var(--space-3) 0;
-  border-radius: var(--radius-xs);
-  background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--line);
-  overflow: hidden;
 }
 
 .lb-bar svg {
@@ -6069,60 +6072,8 @@ html:not(.js) .gloose {
 }
 
 .lb-bseg {
-  stroke-width: 1px;
+  stroke-width: 1.5px;
   vector-effect: non-scaling-stroke;
-}
-
-.lb-bar .lb-posted {
-  fill: var(--bar-post-bg);
-  stroke: var(--bar-post-line);
-}
-
-.lb-bar .lb-drafted {
-  fill: var(--tag-need-bg);
-  stroke: var(--tag-need-line);
-}
-
-.lb-bar .lb-active {
-  fill: var(--bar-answer-bg);
-  stroke: var(--bar-answer-line);
-}
-
-.lb-bar .lb-held {
-  fill: var(--bar-held-bg);
-  stroke: var(--bar-held-line);
-}
-
-.lb-bar .lb-mergeable {
-  fill: var(--tag-mergeable-bg);
-  stroke: var(--tag-mergeable-line);
-}
-
-.lb-bar .lb-merged {
-  fill: var(--tag-merged-bg);
-  stroke: var(--tag-merged-line);
-}
-
-.lb-bar .lb-closed {
-  fill: var(--tag-closed-bg);
-  stroke: var(--tag-closed-line);
-}
-
-/* Left is outlined and yours dashed, so the bar reads without colour. */
-.lb-bar .lb-left {
-  fill: var(--card);
-  stroke: var(--fg);
-}
-
-.lb-bar .lb-yours {
-  fill: var(--card);
-  stroke: var(--fg-2);
-  stroke-dasharray: 3 2;
-}
-
-.lb-bar .lb-rereview {
-  fill: var(--tag-wait-bg);
-  stroke: var(--tag-wait-line);
 }
 
 .groups-past {

@@ -15250,7 +15250,7 @@ async fn the_counts_popover_lists_only_states_with_prs_then_the_sentence() {
     );
     assert_eq!(pop_counts(row, &format!("gbar-{label}")), (rows, sentence));
     // Each listed state has its swatch; a row has no counts in words.
-    assert!(row.contains(r#"<i class="lb-sw lb-posted"></i>"#), "{row}");
+    assert!(row.contains(r#"<i class="lb-sw lb-good"></i>"#), "{row}");
     assert!(!row.contains("lb-sw lb-held"), "{row}");
     // "(i)" is in the tab order, the bar only takes a tap.
     assert!(
