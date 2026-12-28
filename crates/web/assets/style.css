@@ -3232,14 +3232,40 @@ details.prmore summary {
   white-space: nowrap;
 }
 
+/* With no room beside the drafts, the sidebar goes under them, but for your
+   review, which goes over them. Its box goes, so that each section is the
+   column's own: a sticky one stays only within what it's in. */
 @media (max-width: 1000px) {
   .prcols {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .prside {
-    position: static;
-    max-height: none;
+    display: contents;
+  }
+
+  .sidesec:has(> .yourreview) {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    order: -1;
+    padding: 0.45rem 0;
+    background: var(--bg);
+  }
+
+  /* So a draft picked by key, a section a link goes to and a control the
+     focus reaches stop under it. */
+  .prmain :is(.dc, [id], a, button, input, select, textarea, summary) {
+    scroll-margin-top: 7.5rem;
+  }
+}
+
+/* Your review takes a few lines on a phone. */
+@media (max-width: 640px) {
+  .prmain :is(.dc, [id], a, button, input, select, textarea, summary) {
+    scroll-margin-top: 11rem;
   }
 }
 
@@ -3461,6 +3487,52 @@ details.prmore summary {
   width: auto;
   min-height: 0;
   margin: 0;
+}
+
+/* The sidebar's, as the files view's line: what it leaves out is in words
+   on the drafts or in the preview. */
+@media (max-width: 1000px) {
+  .sidesec > .yourreview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-5) var(--space-10);
+  }
+
+  .sidesec > .yourreview > :is(h3, .decided, .progress, .nopost),
+  .sidesec > .yourreview .vcard :is(br, .about) {
+    display: none;
+  }
+
+  .sidesec > .yourreview :is(.tally, #accept-all) {
+    margin: 0;
+  }
+
+  .sidesec > .yourreview .verdict {
+    flex-flow: row wrap;
+    margin: 0 0 0 auto;
+    gap: var(--space-4);
+  }
+
+  .sidesec > .yourreview .vcard {
+    align-items: center;
+    padding: var(--space-2) var(--space-7);
+    font-size: var(--text-md);
+  }
+
+  .sidesec > .yourreview .vcard b {
+    font-weight: 500;
+  }
+
+  .sidesec > .yourreview .vcard input {
+    margin: 0;
+  }
+
+  .sidesec > .yourreview #preview {
+    width: auto;
+    min-height: 30px;
+    margin: 0;
+  }
 }
 
 #accept-note {

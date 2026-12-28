@@ -506,6 +506,22 @@ mod tests {
     }
 
     #[test]
+    fn your_review_stays_over_the_drafts_on_a_narrow_window() {
+        // The sidebar's box goes, or its first section would stick only
+        // within it, at the page's end.
+        assert!(STYLE.contains("  .prside {\n    display: contents;\n  }"));
+        assert!(STYLE.contains(
+            "  .sidesec:has(> .yourreview) {\n    position: sticky;\n    top: 0;\n    z-index: 5;\n    order: -1;"
+        ));
+        // Never the verdict or its button, whatever else the line leaves out.
+        for part in [".verdict", "#preview", ".tally", "#accept-all"] {
+            assert!(!STYLE.contains(&format!(
+                ".sidesec > .yourreview {part} {{\n    display: none"
+            )));
+        }
+    }
+
+    #[test]
     fn a_groups_members_keep_the_lists_columns() {
         // They set their rows, never the columns.
         for rule in STYLE.split("\n}").filter(|rule| rule.contains(".ib.gm {")) {

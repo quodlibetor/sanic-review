@@ -3605,7 +3605,12 @@ fonttools (run through `uv`, which only this task needs) to
   underlined in the accent colour, with the run's draft and file counts;
   they show only when there's a diff to show (see below for a run that
   hasn't succeeded). Under Review, the main column
-  and a sidebar, which stays in view while it fits the window. The sidebar
+  and a sidebar, which stays in view while it fits the window. On a
+  narrow window the sidebar's sections go under the drafts, except Your
+  review, which is one line over them that stays in view, as it is over
+  the files: the tally, Accept all, the verdict and Preview and submit.
+  Under everything else, the verdict would be out of reach while you
+  decide. The sidebar
   has, in order: Your review (how many drafts are decided, "D of T
   decided" and how many are left, a bar of accepted and rejected, the
   tally, Accept all, the verdict as three cards (Comment, Approve, Request
