@@ -52,8 +52,11 @@ fn a_build_with_critique_says_so() {
 #[test]
 fn a_default_build_has_nothing_of_critique() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/critique/ask.rs");
-    assert!(std::fs::read_to_string(source).unwrap().contains(ASKED));
-    assert!(!binary_has(ASKED) && !binary_has("sanic-review-critique"));
+    let source = std::fs::read_to_string(source).unwrap();
+    for said in [ASKED, "notice where something was"] {
+        assert!(source.contains(said) && !binary_has(said), "{said}");
+    }
+    assert!(!binary_has("sanic-review-critique"));
     let help = sanic_review().arg("--help").output().unwrap();
     assert!(!String::from_utf8(help.stdout).unwrap().contains("critique"));
     let version = sanic_review().arg("--version").output().unwrap();

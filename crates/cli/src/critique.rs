@@ -12,7 +12,11 @@ mod report;
 mod review;
 mod session;
 
-use std::{io::Write as _, path::PathBuf, sync::Arc};
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use clap::{CommandFactory as _, error::ErrorKind};
 use color_eyre::{
@@ -38,6 +42,11 @@ pub struct CritiqueArgs {
     /// to ask. One after another.
     #[arg(required = true, value_parser = Target::parse)]
     targets: Vec<Target>,
+
+    /// Tell the agents of new reviews at the start that they'll be asked.
+    /// Without this, they learn once the review is over.
+    #[arg(long)]
+    aware: bool,
 
     /// Print a line of JSON for each target rather than text to read.
     #[arg(long)]
@@ -149,11 +158,36 @@ impl Stop {
     }
 }
 
+/// The config as it was at the start, and what was asked for in place of the
+/// profiles' own.
+struct Settings {
+    text: String,
+    path: PathBuf,
+    model: Option<String>,
+    effort: Option<Effort>,
+}
+
+impl Settings {
+    /// With the file `more` after every profile's own instructions.
+    fn load(&self, more: Option<&Path>) -> Result<Arc<Config>> {
+        let mut config = Config::parse_file(&self.text, &self.path, &VcsResolver)?;
+        for profile in &mut config.profiles {
+            if let Some(model) = &self.model {
+                profile.model = (!is_auto_model(model)).then(|| model.clone());
+            }
+            profile.effort = self.effort.unwrap_or(profile.effort);
+            profile.instructions.extend(more.map(Path::to_owned));
+        }
+        Ok(Arc::new(config))
+    }
+}
+
 /// Where things are, and what's used throughout.
 struct Setup {
-    /// With what was asked for in place of the profiles' own.
+    settings: Settings,
     config: Arc<Config>,
-    /// What that was.
+    aware: bool,
+    /// What was asked for in place of the profiles' own.
     overrides: Vec<&'static str>,
     /// `None` without a PR to review.
     viewer: Option<Viewer>,
@@ -167,12 +201,13 @@ struct Setup {
 /// Critiques each target in turn, and gives the exit code.
 pub async fn run(args: CritiqueArgs) -> Result<i32> {
     let overrides = args.overrides();
+    let aware = args.aware.then_some("aware");
+    let no_serve = args.no_serve.then_some("no-serve");
+    let flags: Vec<_> = aware.iter().chain(&overrides).chain(&no_serve).collect();
+    let flags: Vec<_> = flags.iter().map(|name| format!("--{name}")).collect();
     if let Some(run) = args.targets.iter().find(|t| matches!(t, Target::Run(_)))
-        && (args.no_serve || !overrides.is_empty())
+        && !flags.is_empty()
     {
-        let none = args.no_serve.then_some(&"no-serve");
-        let flags = overrides.iter().chain(none);
-        let flags: Vec<_> = flags.map(|name| format!("--{name}")).collect();
         let why = format!(
             "{} can't be used with run {}: its review is already done",
             flags.join(" and "),
@@ -193,13 +228,14 @@ pub async fn run(args: CritiqueArgs) -> Result<i32> {
     let config = absolute(args.config, default_config_path())?;
     let data_dir = absolute(args.data_dir, usual)?;
     let critiques_dir = absolute(args.critiques_dir, beside)?;
-    let mut config = Config::load(&config, &VcsResolver)?;
-    for profile in &mut config.profiles {
-        if let Some(model) = &args.model {
-            profile.model = (!is_auto_model(model)).then(|| model.clone());
-        }
-        profile.effort = args.effort.unwrap_or(profile.effort);
-    }
+    let (_, text) = Config::load_with_text(&config, &VcsResolver)?;
+    let settings = Settings {
+        text,
+        path: config,
+        model: args.model.clone(),
+        effort: args.effort,
+    };
+    let config = settings.load(None)?;
     let anew = args.targets.iter().any(|t| matches!(t, Target::Pr(_)));
     let setup = Setup {
         viewer: if anew {
@@ -207,7 +243,9 @@ pub async fn run(args: CritiqueArgs) -> Result<i32> {
         } else {
             None
         },
-        config: Arc::new(config),
+        config,
+        settings,
+        aware: args.aware,
         overrides,
         critiques: Critiques::open(&critiques_dir, &data_dir)?,
         data_dir,
@@ -301,19 +339,27 @@ impl Setup {
     /// Reviews `key`, and asks its agent.
     async fn anew(&self, key: &PrKey, critique: &mut Critique) -> Result<(), Failure> {
         critique.pr = Some(key.url());
-        critique.aware = Some(false);
+        critique.aware = Some(self.aware);
         critique.overrides.clone_from(&self.overrides);
         let viewer = self.viewer.as_ref();
         let viewer = viewer.ok_or_else(|| eyre!("GitHub wasn't asked who you are"))?;
         let dir = self.critiques.next()?;
         dir.share_mirrors()?;
         critique.dir = Some(dir.path.clone());
+        let config = if self.aware {
+            let file = dir.path.join("critique.md");
+            std::fs::write(&file, ask::AWARE)
+                .wrap_err_with(|| format!("writing {}", file.display()))?;
+            self.settings.load(Some(&file))?
+        } else {
+            Arc::clone(&self.config)
+        };
         let serve = Serve {
             data_dir: &self.data_dir,
             none: self.no_serve,
         };
         let dirs = (dir.path.as_path(), serve);
-        let reviewed = new::review(key, viewer, &self.config, dirs, &self.stop, critique).await;
+        let reviewed = new::review(key, viewer, &config, dirs, &self.stop, critique).await;
         let asked = match reviewed {
             Ok(review) => self.ask(review, critique).await,
             Err(refused @ Failure::Refused(_)) => {

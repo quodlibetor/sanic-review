@@ -247,6 +247,31 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// Told beforehand, the PR's agent has that after its profile's instructions, and
+/// otherwise the same `args` and `brief`.
+async fn differs_only_by_being_told(w: &World, args: &str, brief: &str) {
+    let (code, said) = w.critique(&[PR, "--aware"]).await;
+    assert_eq!((code, &said[0]["aware"]), (Some(0), &json!(true)));
+    let dir = w.critiques().join("2");
+    let (told, their_brief) = w.called(&dir);
+    assert_eq!(their_brief, brief);
+    let (before, rest) = told
+        .split_once("\n\n# Instructions from DATA/critique.md\n\n")
+        .unwrap();
+    assert!(before.ends_with("Mind the rings."), "{before}");
+    let (section, after) = rest.split_once("\n\n# ").unwrap();
+    assert!(section.starts_with("After this review, you'll be asked"));
+    assert!(
+        section.trim_end().ends_with("their private notes."),
+        "{section}"
+    );
+    assert_eq!(format!("{before}\n\n# {after}"), args);
+    assert_eq!(
+        names(&dir),
+        ["critique.json", "mirrors", "question", "runs"]
+    );
+}
+
 /// Its review is what `serve` gives an agent, and nothing it leaves could be
 /// posted.
 #[tokio::test(flavor = "multi_thread")]
@@ -290,7 +315,7 @@ async fn a_critiques_review_is_called_as_serves_is() {
         assert!(args.contains(given), "{given}:\n{args}");
     }
     assert!(brief.contains("Faster than sound?"), "{brief}");
-    let before = w.server.received_requests().await.unwrap().len();
+    let seen = w.server.received_requests().await.unwrap().len();
 
     let everyday = names(&w.data);
     let (code, said) = w.critique(&[PR]).await;
@@ -330,11 +355,13 @@ async fn a_critiques_review_is_called_as_serves_is() {
     );
     assert_eq!(names(&w.critiques()), ["1", "mirrors", "numbers.lock"]);
     assert_eq!(names(&w.data), everyday);
+
+    differs_only_by_being_told(&w, &args, &brief).await;
     let store = Store::open(&w.data.join("state.db")).unwrap();
     assert_eq!(store.review_runs(&key()).unwrap().len(), 1);
     let requests = w.server.received_requests().await.unwrap();
-    assert!(requests.len() > before);
-    for request in &requests[before..] {
+    assert!(requests.len() > seen);
+    for request in &requests[seen..] {
         let body = String::from_utf8_lossy(&request.body);
         let reads = request.method == "GET"
             || (request.url.path() == "/graphql" && !body.contains("mutation"));
@@ -362,10 +389,17 @@ async fn a_pr_is_critiqued_again_at_the_same_head_as_asked() {
     }
 
     // A run's review is done, so nothing can be asked of it.
-    let output = w.critique_command(&[PR, "1", "--effort", "low"]).output();
-    let output = output.unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("already done"));
+    for flags in [&["--effort", "low"][..], &["--model", "m"], &["--aware"]] {
+        let args = [&[PR, "1"], flags].concat();
+        let output = w.critique_command(&args).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        let why = format!("{} can't be used with run 1", flags[0]);
+        assert!(
+            said.contains(&why) && said.contains("already done"),
+            "{said}"
+        );
+    }
     assert_eq!(names(&w.critiques()), ["1", "2", "mirrors", "numbers.lock"]);
 }
 

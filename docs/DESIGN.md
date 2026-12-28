@@ -5610,7 +5610,7 @@ for improving sanic-review, usually run by an agent working on that, and no
 release has it.
 
 ```
-sanic-review critique <PR url | run id>... [--json]
+sanic-review critique <PR url | run id>... [--aware] [--json]
                       [--model NAME] [--effort LEVEL] [--no-serve]
                       [--config PATH] [--data-dir PATH] [--critiques-dir PATH]
 ```
@@ -5618,8 +5618,8 @@ sanic-review critique <PR url | run id>... [--json]
 A PR is reviewed anew and its agent asked; a run id's review is done, and only
 its agent is asked. Targets are taken one after another, and one that fails
 doesn't stop the rest. `--model` and `--effort` replace the profile's for new
-reviews, and the result's `overrides` says so. With a run id among the targets
-they're refused as wrong arguments.
+reviews, and the result's `overrides` says so. With a run id among the targets,
+they and `--aware` are refused as wrong arguments.
 It exits with 0 if every target was critiqued, having nothing to report
 included, 1 if any wasn't, 2 if the arguments were wrong, and 130 when
 interrupted. Results go to stdout and the log to stderr.
@@ -5658,6 +5658,12 @@ command knows of critiques, and a test compares what an agent gets with what
   is about to ask. It keeps the same reserve of the API limit, but not what
   `serve`'s next syncs will cost, which only `serve` has measured. Below that
   it starts no review.
+
+**`--aware`** tells the agent of a new review at the start that it will be
+asked, by one more instructions file after its profile's. Without it, the agent
+learns once the review is over. One that knows can take note as it goes, and
+may also review differently for it, so the result says which it was, and that
+file is all that differs. To compare the two, run it once each way.
 
 **Its `.claude` hold** has no way past it, since the command is meant for an
 agent to run for you, and the hold is there so that you look. If the PR reaches
