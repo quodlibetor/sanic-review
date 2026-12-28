@@ -5737,6 +5737,11 @@ only by you. It's kept until you delete it, which you can do at any time. A
 critique holds `<n>.lock` while it runs, and the next one cleans up after any
 that was killed.
 
+**The skill** `.claude/skills/critique-environment` tells an agent working on
+sanic-review how to run a batch and what to make of it: to check each claim
+against the session, and to act on none. It's for this repository, so
+`install-skill` doesn't write it.
+
 ### Dependency updates
 
 The hosted Renovate app, configured by `.github/renovate.json5`, opens PRs

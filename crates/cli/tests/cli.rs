@@ -56,7 +56,10 @@ fn a_default_build_has_nothing_of_critique() {
     for said in [ASKED, "notice where something was"] {
         assert!(source.contains(said) && !binary_has(said), "{said}");
     }
-    assert!(!binary_has("sanic-review-critique"));
+    // Nor of the skill about it, which `install-skill` could bring along.
+    for name in ["sanic-review-critique", "critique-environment"] {
+        assert!(!binary_has(name), "{name}");
+    }
     let help = sanic_review().arg("--help").output().unwrap();
     assert!(!String::from_utf8(help.stdout).unwrap().contains("critique"));
     let version = sanic_review().arg("--version").output().unwrap();
