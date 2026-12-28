@@ -283,6 +283,13 @@ mod tests {
         }
     }
 
+    /// One rule draws every tag, so a tone's own border colour isn't lost to
+    /// a later one.
+    #[test]
+    fn a_tag_is_drawn_by_one_rule() {
+        assert_eq!(STYLE.matches("\n.stag {").count(), 1);
+    }
+
     #[test]
     fn code_panels_are_the_same_in_both_themes() {
         for block in dark_blocks(STYLE) {

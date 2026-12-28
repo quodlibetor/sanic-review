@@ -1016,7 +1016,7 @@ async fn index_counts_down_waiting_reviews_and_marks_held_ones() {
     // A `.claude` hold, still checking the head, wins over manual reviews.
     assert!(
         page.body
-            .contains(&stag("t-quiet s-diamond", "Checking for claude changes")),
+            .contains(&stag("t-quiet s-diamond", "Checking .claude")),
         "{}",
         page.body
     );
@@ -3368,7 +3368,7 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     // The held one leads with its check; the waiting one says no review is
     // queued.
     assert!(
-        index.contains(&stag("t-quiet s-diamond", "Checking for claude changes")),
+        index.contains(&stag("t-quiet s-diamond", "Checking .claude")),
         "{index}"
     );
     assert!(
@@ -4519,7 +4519,7 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
     queue_then_move("h3", "ring", "default");
     let row = row_of_8(&f.get("/").await.body);
     assert!(
-        row.contains(&stag("t-held-manual s-pause", "Manual")),
+        row.contains(&stag("t-held-manual s-pause", "Held")),
         "{row}"
     );
     assert!(row.contains(r#"class="linkbtn start""#), "{row}");
@@ -4574,7 +4574,7 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
         "{index}"
     );
     assert!(
-        index.contains(&stag("t-held-manual s-pause", "Manual")),
+        index.contains(&stag("t-held-manual s-pause", "Held")),
         "{index}"
     );
     assert!(
@@ -10018,10 +10018,10 @@ async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
         lead("Fix &lt;script&gt; escaping"),
         ("t-fail s-dot".into(), "Failed".into())
     );
-    // Manual reviews hold a run: `Manual`, a pause, in the held tone.
+    // Manual reviews hold a run: `Held`, a pause, in the held tone.
     assert_eq!(
         lead("Manual hold"),
-        ("t-held-manual s-pause".into(), "Manual".into())
+        ("t-held-manual s-pause".into(), "Held".into())
     );
     // `.claude` holds win over manual reviews: a warning in orange, or
     // quiet while the check runs.
@@ -10034,13 +10034,9 @@ async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
         (
             "Claude check failed",
             "t-held-claude s-warning",
-            "Couldn't check claude config",
+            ".claude unchecked",
         ),
-        (
-            "Claude checking",
-            "t-quiet s-diamond",
-            "Checking for claude changes",
-        ),
+        ("Claude checking", "t-quiet s-diamond", "Checking .claude"),
     ] {
         assert_eq!(lead(title), owned(classes, word), "{title}");
     }
@@ -10080,7 +10076,7 @@ async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
     assert_eq!(group_of(&index, "Manual hold"), "HELD", "{index}");
     assert_eq!(
         lead_of(&index, "Manual hold"),
-        ("t-held-manual s-pause".into(), "Manual".into())
+        ("t-held-manual s-pause".into(), "Held".into())
     );
     // Held doesn't count toward the tab's "need you".
     assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
@@ -10119,7 +10115,7 @@ async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
     let index = f.get("/").await.body;
     for (number, title, word) in [
         (52, "Claude findings", "Touches .claude"),
-        (53, "Claude check failed", "Couldn't check claude config"),
+        (53, "Claude check failed", ".claude unchecked"),
     ] {
         assert_eq!(group_of(&index, title), "HELD", "{title}");
         assert_eq!(
@@ -10295,7 +10291,7 @@ async fn a_held_pr_with_something_to_do_stays_in_needs_you() {
     assert_eq!(group_of(&index, "Held with drafts"), "NEEDS YOU", "{index}");
     assert_eq!(
         lead_of(&index, "Held with drafts"),
-        owned("t-quiet s-diamond", "Checking for claude changes")
+        owned("t-quiet s-diamond", "Checking .claude")
     );
 }
 
@@ -14739,7 +14735,7 @@ async fn a_flagged_run_waiting_for_its_check_says_so_wherever_it_shows() {
         let page = f.get(&uri).await.body;
         assert!(page.contains(waits), "{uri}: {page}");
         assert!(
-            page.contains(&stag("t-quiet s-diamond", "Checking for claude changes")),
+            page.contains(&stag("t-quiet s-diamond", "Checking .claude")),
             "{uri}"
         );
     }
@@ -14767,10 +14763,7 @@ async fn an_unchecked_head_says_it_waits_only_once_a_review_waits_for_it() {
     let quiet = |page: &str, uri: &str| {
         assert!(!page.contains("claudewait"), "{uri}: {page}");
         assert!(!page.contains("checked for"), "{uri}: {page}");
-        assert!(
-            !page.contains("Checking for claude changes"),
-            "{uri}: {page}"
-        );
+        assert!(!page.contains("Checking .claude"), "{uri}: {page}");
     };
     let index = f.get("/").await.body;
     assert!(index.contains("Skipped draft"), "{index}");
@@ -14813,7 +14806,7 @@ async fn an_unchecked_head_says_it_waits_only_once_a_review_waits_for_it() {
         "{index}"
     );
     assert!(
-        index.contains(&stag("t-quiet s-diamond", "Checking for claude changes")),
+        index.contains(&stag("t-quiet s-diamond", "Checking .claude")),
         "{index}"
     );
     // The skipped one still says nothing.

@@ -350,7 +350,7 @@ reviews of other people's PRs: your own are never checked or held.
   A long list scrolls under the headline and why, takes the focus to
   scroll by keyboard, and shades each side there's more to scroll to.
   On the index row it's folded when the row's lead is the hold's chip
-  (`Touches .claude` or `Couldn't check claude config`): the chip is a
+  (`Touches .claude` or `.claude unchecked`): the chip is a
   button that opens and folds it, the refresh keeps it as you left it,
   and folded it isn't an alert. From the keyboard, `d` focuses the
   row's lead and Enter then opens or folds the warning, as a click on
@@ -2770,19 +2770,21 @@ fonttools (run through `uv`, which only this task needs) to
     state, on both lists. The first match wins, in this order, so a hold, the `.claude`
     check included, leads over pending drafts. On reviews you owe:
     - `Failed`; a `.claude` hold ahead of manual reviews: `Touches
-      .claude` (the check found `.claude` changes) or `Couldn't check
-      claude config`, both a warning in the `.claude` tone that opens
+      .claude` (the check found `.claude` changes) or `.claude unchecked`
+      (the check failed), both a warning in the `.claude` tone that opens
       the row's folded warning (see The `.claude` hold), or `Checking
-      for claude changes` (quiet, a diamond) while the check runs; else
-      `Manual`;
+      .claude` (quiet, a diamond) while the check runs; else `Held`, for
+      manual reviews. The popover says what holds it and until when. The
+      words are short because the lead's column is narrow: a longer tag runs
+      over the cell beside it;
     - `N drafts`; `N to answer`; `Changes requested`; `N to post`;
       `Submit review`; `Not approved`; `Posted`;
     - `Archived`; `You approved`; `You reviewed` or `Reviewed by others`
       (you, or someone else, reviewed this head); else `Skipped` for a
       rule (title, author, draft PR);
       `Debouncing` (the quiet period); `Waiting` (no review queued yet);
-      `Not queued`; `Checking for claude changes` (queued, to start once the
-      `.claude` check finds nothing); `Queued`;
+      `Not queued`; `Checking .claude` (queued, to start once the `.claude`
+      check finds nothing, as a line under the row says); `Queued`;
       `Running`; `No update`; `Reviewed`; `Cancelled`; `Superseded`; any
       other run status, capitalised.
 

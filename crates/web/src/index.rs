@@ -763,20 +763,18 @@ fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
         Some(hold) if !hold.findings.is_empty() => {
             Tag::new("Touches .claude", Tone::HeldClaude, Shape::Warning)
         }
-        Some(hold) if hold.warns() => Tag::new(
-            "Couldn't check claude config",
-            Tone::HeldClaude,
-            Shape::Warning,
-        ),
+        Some(hold) if hold.warns() => {
+            Tag::new(".claude unchecked", Tone::HeldClaude, Shape::Warning)
+        }
         Some(_) => checking_tag(),
-        None => Tag::new("Manual", Tone::HeldManual, Shape::Pause),
+        None => Tag::new("Held", Tone::HeldManual, Shape::Pause),
     }
 }
 
 /// A run waiting for its head's `.claude` check, held or queued to start
 /// once that finds nothing.
 fn checking_tag() -> Tag {
-    Tag::new("Checking for claude changes", Tone::Quiet, Shape::Diamond)
+    Tag::new("Checking .claude", Tone::Quiet, Shape::Diamond)
 }
 
 /// Whether `pr`'s latest run is a review waiting for its head's `.claude`
@@ -1598,8 +1596,8 @@ pub(crate) fn owed_cells(
 }
 
 /// Whether `pr`'s index row folds its `.claude` warning under its lead:
-/// only when the lead is the hold's chip (`Touches .claude` or `Couldn't
-/// check claude config`), which opens it. Under any other lead the
+/// only when the lead is the hold's chip (`Touches .claude` or `.claude
+/// unchecked`), which opens it. Under any other lead the
 /// warning shows open, as nothing else on the row would open it.
 fn folds_hold(pr: &OwedReview, overview: &Overview) -> bool {
     let (label, class) = index_status(pr, overview);

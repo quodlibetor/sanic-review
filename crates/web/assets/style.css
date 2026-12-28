@@ -2980,51 +2980,13 @@ main:has(> .prh) {
   font-size: var(--text-md);
 }
 
-.stag {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  line-height: 20px;
-  padding: 1px 7px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xs);
-  white-space: nowrap;
-}
-
-.stag.quiet {
-  background: var(--card);
-  color: var(--fg-2);
-}
-
-.stag.done {
-  background: var(--bg);
-  color: var(--dim);
-  border-style: dashed;
-}
-
-.stag.post {
-  background: var(--post-bg);
-  color: var(--ok);
-  border-color: var(--post-line);
-}
-
-.stag.fail {
-  background: var(--bad-bg);
-  color: var(--bad);
-  border-color: var(--bad-line);
-}
-
-.stag.held {
-  background: var(--held-bg);
-  color: var(--held);
-  border-color: var(--held-line);
-}
-
-.stag.run {
-  background: var(--run-bg);
-  color: var(--run-fg);
-  border-color: var(--run-line);
-}
+/* A tag's tone on the PR page, as the index's `t-*`. */
+.stag.quiet { --tag-bg: var(--card); --tag-fg: var(--fg-2); --tag-line: var(--line-strong); }
+.stag.done { --tag-bg: var(--bg); --tag-fg: var(--dim); --tag-line: var(--line-strong); border-style: dashed; }
+.stag.post { --tag-bg: var(--post-bg); --tag-fg: var(--ok); --tag-line: var(--post-line); }
+.stag.fail { --tag-bg: var(--bad-bg); --tag-fg: var(--bad); --tag-line: var(--bad-line); }
+.stag.held { --tag-bg: var(--held-bg); --tag-fg: var(--held); --tag-line: var(--held-line); }
+.stag.run { --tag-bg: var(--run-bg); --tag-fg: var(--run-fg); --tag-line: var(--run-line); }
 
 /* The latest run's status: a shape before the words, a tone behind. */
 .runbanner {
@@ -3368,6 +3330,7 @@ details.prmore summary {
 
 .vcard {
   display: flex;
+  margin-right: 0;
   gap: var(--space-9);
   align-items: flex-start;
   padding: var(--space-8) var(--space-9);
@@ -5120,6 +5083,19 @@ form.qmove {
   font-size: var(--text-md);
 }
 
+/* What a row whose head is being checked waits for, under its PR. */
+.ib > .claudewait {
+  grid-column: 4 / -1;
+  margin: 0;
+  font-size: var(--text-sm-plus);
+}
+
+@media (max-width: 1000px) {
+  .ib > .claudewait {
+    grid-column: 2 / -1;
+  }
+}
+
 /* The lead's chip for a `.claude` hold opens the warning folded under its
    row: a button that looks like any tag. */
 .pp > .holdchip {
@@ -5659,6 +5635,7 @@ main:has(> .cf[data-intake="paste"]) {
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-9) var(--space-11);
+  padding-top: var(--space-11);
   margin-bottom: var(--space-8);
 }
 
