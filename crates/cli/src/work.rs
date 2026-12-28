@@ -890,11 +890,7 @@ impl Worker {
                 }
                 Some(Stop::HeadMoved) => self.store().supersede_run(run.id),
                 Some(Stop::ProfileMoved) => self.back_to_intake(run),
-                Some(Stop::Recheck) => {
-                    let mut store = self.store();
-                    let base = base_now(&store, run)?;
-                    store.back_to_check(run.id, &base)
-                }
+                Some(Stop::Recheck) => self.back_to_check(run),
             },
             Ok(Some(Reviewed::Review {
                 result,
@@ -967,6 +963,33 @@ impl Worker {
                 self.store().fail_run(run.id, &format!("{err:#}"))
             }
         }
+    }
+
+    /// Queues `run`, which hasn't begun, where it was, to be checked again, or if
+    /// its PR has moved on supersedes it, as [`Worker::gated_context`] does. A
+    /// review of the new head may be queued already, or nothing else be coming.
+    fn back_to_check(&self, run: &QueuedRun) -> Result<()> {
+        let coming = {
+            let mut store = self.store();
+            let base = base_now(&store, run)?;
+            if store.back_to_check(run.id, &base)? {
+                return Ok(());
+            }
+            let key = &run.request.key;
+            let mut queued = store.queued_reviews()?.into_iter();
+            queued.any(|other| other.request.key == *key)
+        };
+        let replace = match self.moved(run, coming) {
+            Ok(Head::Moved(replace)) => replace,
+            Ok(Head::Kept) => None,
+            Err(err) => return self.store().fail_run(run.id, &format!("{err:#}")),
+        };
+        self.store().supersede_run(run.id)?;
+        if let (Some(gate), Some(replace)) = (self.gate.get(), replace) {
+            // Only fails once `serve` is stopping.
+            let _ = gate.replace.send(replace);
+        }
+        Ok(())
     }
 
     /// Supersedes `run` and has intake queue its PR's review again.
@@ -1303,7 +1326,14 @@ impl Worker {
         settings: &RunSettings,
         stop: &Stopper,
     ) -> Result<Option<Reviewed>> {
-        let reviewed = self.runner.review(run, ctx, settings, stop.stopped()).await;
+        let reviewed = {
+            // Fetching took a while, and what it was let go for may have changed.
+            let may_begin = || Ok(!self.sent_back(run, stop)?);
+            let runner = &self.runner;
+            runner
+                .review(run, ctx, settings, may_begin, stop.stopped())
+                .await
+        };
         if let Some(status) = settings.tools.as_ref().and_then(|t| t.failed.get()) {
             self.no_tools(
                 run,
@@ -1500,12 +1530,17 @@ impl Worker {
 
     /// Stops `run`, which hasn't begun, if its PR's base changed since its head
     /// was checked, or whether you trust that did: it's queued again where it
-    /// was, to be checked. A regeneration goes on at the base it revises.
+    /// was, to be checked. A regeneration goes on at the base it revises, and
+    /// fails if there's something to warn you of that its card didn't.
     fn sent_back(&self, run: &QueuedRun, stop: &Stopper) -> Result<bool> {
-        if run.revision.is_some() {
-            return Ok(false);
-        }
         let store = self.store();
+        if run.revision.is_some() {
+            return if store.may_revise(run)? {
+                Ok(false)
+            } else {
+                Err(eyre!("{}", Refusal::Unseen))
+            };
+        }
         let req = &run.request;
         if base_now(&store, run)? == req.base_sha
             && store.head_check(&req.key, &req.base_sha, &req.head_sha)? != HeadCheck::Pending
@@ -1973,7 +2008,25 @@ pub(crate) mod tests {
         }
     }
 
-    fn config(max_concurrent: usize, profile: &str) -> Config {
+    /// Whether `worker` takes `job`, one that skips the queue.
+    pub(crate) fn claimed(worker: &Worker, job: &Job) -> bool {
+        worker.claim_started(job)
+    }
+
+    /// Whether `run`, which `worker` took, starts its agent once all that it
+    /// reads is there. If not, it ends as it would.
+    pub(crate) fn begins(worker: &Worker, run: &QueuedRun) -> bool {
+        let stop = Stopper::default();
+        let ended = match worker.sent_back(run, &stop) {
+            Ok(false) => return true,
+            Ok(true) => Ok(None),
+            Err(err) => Err(err),
+        };
+        worker.record(run, &stop, ended).unwrap();
+        false
+    }
+
+    pub(crate) fn config(max_concurrent: usize, profile: &str) -> Config {
         let text = format!(
             "[runner]\nmax_concurrent = {max_concurrent}\n\
              [profile.{profile}]\nrepos = [{{ github = \"org\" }}]\n"
@@ -2938,7 +2991,7 @@ pub(crate) mod tests {
         let ended = store.run(run.id).unwrap().unwrap();
         assert_eq!(ended.status, status);
         if status != "succeeded" {
-            assert!(!fake.join("started").exists(), "the agent ran");
+            assert_eq!(briefs(&fake), "", "the agent ran");
             return ended.error.unwrap_or_default();
         }
         assert_eq!(store.drafts(run.id).unwrap()[0].body, "fine");
@@ -2949,6 +3002,147 @@ pub(crate) mod tests {
         let sent = briefs(&fake);
         assert!(sent.contains("Be terser."), "{sent}");
         String::new()
+    }
+
+    /// Runs `change` on the store once `run` waits for its repository, which it
+    /// gets only after that.
+    fn change_as_it_waits(
+        worker: &Arc<Worker>,
+        run: i64,
+        change: impl FnOnce(&mut Store) + Send + 'static,
+    ) {
+        let lock = worker.data_dir().join("mirrors/org/repo.git.lock");
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let held = std::fs::File::create(&lock).unwrap();
+        held.lock().unwrap();
+        let worker = Arc::clone(worker);
+        std::thread::spawn(move || {
+            let waits = || {
+                worker
+                    .downloads
+                    .lines(run)
+                    .is_some_and(|l| !l.lines.is_empty())
+            };
+            while !waits() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            change(&mut worker.store());
+            drop(held);
+        });
+    }
+
+    /// What you were shown is compared once more when all that the agent reads is
+    /// there. Sent back, a run leaves nothing of what it fetched for it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_review_goes_back_if_its_pr_changes_as_it_waits_for_its_repository() {
+        type Change = fn(&mut Store, &sanic_core::pr::PrSnapshot);
+        let changes: [(Change, bool); 5] = [
+            (|_, _| {}, false),
+            (
+                |store, snapshot| {
+                    let mut moved = snapshot.clone();
+                    moved.base_sha = "elsewhere".into();
+                    store.record_whole(&moved, "me", "p", &[]).unwrap();
+                },
+                true,
+            ),
+            (
+                |store, _| {
+                    let none = std::collections::BTreeSet::new();
+                    store.trust_bases("me", &none).unwrap();
+                },
+                true,
+            ),
+            (
+                |store, snapshot| {
+                    let (base, head) = (&snapshot.base_sha, &snapshot.head_sha);
+                    let found = [sanic_core::hold::Finding::Path(".claude/a.md".into())];
+                    store
+                        .record_own_findings(&snapshot.key, base, head, &found)
+                        .unwrap();
+                },
+                true,
+            ),
+            (
+                |store, snapshot| {
+                    let (base, head) = (&snapshot.base_sha, &snapshot.head_sha);
+                    store
+                        .record_check(&snapshot.key, base, head, Err("no answer"))
+                        .unwrap();
+                },
+                true,
+            ),
+        ];
+        for (at, (change, goes_back)) in changes.into_iter().enumerate() {
+            let dir = tempfile::TempDir::new().unwrap();
+            let (base, first, _) = pushed_twice(&dir.path().join("github"));
+            let fake = dir.path().join("fake");
+            let script = hangs_on(&fake, "no-such-head");
+            let text = format!(
+                "[github]\ngit_url = {:?}\n[runner]\nclaude = {script:?}\n\
+                 [profile.p]\nrepos = [{{ github = \"org\" }}]\n",
+                dir.path().join("github"),
+            );
+            let config = Config::parse(&text, Path::new("/"), &NoCheckouts).unwrap();
+            let mut snapshot = crate::serve::tests::pr_snapshot(&queued(0).request.key);
+            snapshot.head_sha.clone_from(&first);
+            snapshot.base_sha.clone_from(&base);
+            snapshot.base_ref = Some("lower".into());
+            let mut store = Store::open_in_memory().unwrap();
+            let lower = std::collections::BTreeSet::from([("p".to_owned(), "lower".to_owned())]);
+            store.trust_bases("me", &lower).unwrap();
+            store.record_whole(&snapshot, "me", "p", &[]).unwrap();
+            store
+                .record_check(&snapshot.key, &base, &first, Ok(&[]))
+                .unwrap();
+            let request = store.review_request(&snapshot.key).unwrap().unwrap();
+            let run = store.queue_review(&request).unwrap().unwrap();
+            let nothing = sanic_core::hold::Shown::default();
+            assert!(store.start_past(&run, &nothing).unwrap());
+            let store = Arc::new(Mutex::new(store));
+            let data = dir.path().join("data");
+            let worker = Arc::new(Worker::new(&data, Arc::clone(&store), &config, "me"));
+            change_as_it_waits(&worker, run.id, move |store| change(store, &snapshot));
+            let (runs, runs_rx) = mpsc::unbounded_channel();
+            runs.send(by_hand(&run)).unwrap();
+            drop(runs);
+            let working = Arc::clone(&worker).work(runs_rx);
+            tokio::time::timeout(Duration::from_secs(20), working)
+                .await
+                .unwrap();
+
+            let ended = store.lock().unwrap().run(run.id).unwrap().unwrap();
+            assert_eq!(
+                briefs(&fake).is_empty(),
+                goes_back,
+                "change {at}: {ended:?}"
+            );
+            assert!(!data.join(format!("worktrees/{}", run.id)).exists());
+            let waited = store.lock().unwrap().run_downloads(run.id).unwrap();
+            assert!(!waited.is_empty(), "change {at}");
+            if goes_back {
+                assert_eq!(ended.status, "queued", "change {at}");
+                let again = store.lock().unwrap().take_rechecks().unwrap();
+                assert_eq!(again.len(), 1, "change {at}");
+            } else {
+                assert_eq!(ended.status, "succeeded", "{:?}", ended.error);
+            }
+        }
+    }
+
+    /// Nothing checks its commit again, so it's for you to ask for again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_regeneration_fails_if_theres_more_to_show_as_it_waits_for_its_repository() {
+        let said = regenerate_after(Some(&[]), &[], None, "failed", |worker, run| {
+            let req = run.request.clone();
+            change_as_it_waits(worker, run.id, move |store| {
+                store
+                    .record_check(&req.key, &req.base_sha, &req.head_sha, Err("no answer"))
+                    .unwrap();
+            });
+        })
+        .await;
+        assert_eq!(said, Refusal::Unseen.to_string());
     }
 
     /// Stops the only run once it waits for the place of `worktree_run`, which
@@ -4276,6 +4470,43 @@ pub(crate) mod tests {
         recorded.unwrap();
         assert!(worker.sent_back(&run, &stop).unwrap());
         assert_eq!(stop.reason(), Some(Stop::Recheck));
+    }
+
+    /// Queued again, it would be held beside the review of the newer head, and
+    /// nothing would drop it.
+    #[tokio::test]
+    async fn a_run_sent_back_once_its_pr_moved_is_superseded_and_replaced() {
+        for (by_hand, coming) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (worker, store, run, mut poller) = gated(by_hand, &[]);
+            let key = &run.request.key;
+            {
+                let mut store = store.lock().unwrap();
+                assert!(store.claim_run(run.id).unwrap());
+                store
+                    .record_summary(&gated_pr("h2", &[]), "me", "p", &[])
+                    .unwrap();
+                if coming {
+                    let newer = store.review_request(key).unwrap().unwrap();
+                    assert!(store.queue_review(&newer).unwrap().is_some());
+                }
+            }
+            let stop = Stopper::default();
+            stop.stop(Stop::Recheck);
+            worker.record(&run, &stop, Ok(None)).unwrap();
+            let runs = store.lock().unwrap().review_runs(key).unwrap();
+            let ended = runs.iter().find(|r| r.id == run.id).unwrap();
+            assert_eq!(ended.status, "superseded", "{by_hand} {coming}");
+            let expected = match (by_hand, coming) {
+                (true, _) => Some(Replace::ByHand {
+                    key: key.clone(),
+                    effort: None,
+                }),
+                (false, false) => Some(Replace::Automatic(key.clone())),
+                (false, true) => None,
+            };
+            let replaced = poller.replaced.try_recv().ok();
+            assert_eq!(replaced, expected, "{by_hand} {coming}");
+        }
     }
 
     /// A run of a PR that moved while it waited is superseded; one you

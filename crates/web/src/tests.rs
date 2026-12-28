@@ -75,6 +75,7 @@ struct FakeServe {
     /// The PRs Review all left asked to start once checked, in order.
     /// What each of `started` was past.
     started_past: Mutex<Vec<Shown>>,
+    revised_past: Mutex<Vec<Shown>>,
     started_when_checked: Mutex<Vec<PrKey>>,
     /// The PRs asked to be refreshed from GitHub, in order.
     refreshed: Mutex<Vec<PrKey>>,
@@ -296,7 +297,9 @@ impl Control for FakeServe {
         run_id: i64,
         draft: Option<i64>,
         instruction: &str,
+        shown: &Shown,
     ) -> color_eyre::Result<Result<i64, sanic_store::Refusal>> {
+        self.revised_past.lock().unwrap().push(shown.clone());
         self.revised
             .lock()
             .unwrap()
@@ -4708,6 +4711,56 @@ async fn revise_asks_serve_to_regenerate_just_that_draft() {
             .status,
         StatusCode::NOT_FOUND
     );
+}
+
+/// The agent starts on the commit that was reviewed, past what the page it's
+/// asked for on had to say of that, however long ago it was drawn.
+#[tokio::test]
+async fn revising_posts_what_the_page_showed_of_the_reviewed_commit() {
+    let f = fixture(false).await;
+    *f.serve.revision.lock().unwrap() = Some(42);
+    let card = format!("/pr/org/repo/7/runs/{}/regenerate", f.run);
+    let draft = format!("/drafts/{}/revise", f.drafts[1]);
+    let field = |page: &str| {
+        // Left out when there's nothing to warn of.
+        let Some((_, rest)) = page.split_once(r#"name="shown" value=""#) else {
+            return String::new();
+        };
+        rest.split_once('"').unwrap().0.replace("&quot;", "\"")
+    };
+    let found = [Finding::Path(".claude/a.md".into())];
+    let checks: [Result<&[Finding], &str>; 3] = [Ok(&[]), Ok(&found), Err("no answer")];
+    for check in checks {
+        f.dashboard
+            .app
+            .store()
+            .record_check(&key(7), "base", "head7", check)
+            .unwrap();
+        let hold = {
+            let store = f.dashboard.app.store();
+            crate::regenerate::run_hold(&store, f.run).unwrap()
+        };
+        let shown = Shown::of_run(hold.as_ref());
+        let page = f.get("/pr/org/repo/7").await.body;
+        for (uri, drawn) in [
+            (&card, card_of(&f.get(&card).await.body).to_owned()),
+            (&draft, card_of_draft(&page, f.drafts[1]).to_owned()),
+        ] {
+            assert_eq!(
+                drawn.contains(".claude/a.md"),
+                shown.found.len() == 1,
+                "{drawn}"
+            );
+            let shown_then = field(&drawn);
+            let form = [("instruction", "reword"), ("shown", shown_then.as_str())];
+            f.post(uri, &form).await;
+            assert_eq!(f.serve.revised_past.lock().unwrap().last(), Some(&shown));
+        }
+    }
+    // One that doesn't say was shown nothing.
+    f.post(&card, &[("instruction", "reword")]).await;
+    let past = f.serve.revised_past.lock().unwrap();
+    assert_eq!(past.last(), Some(&Shown::default()));
 }
 
 #[tokio::test]

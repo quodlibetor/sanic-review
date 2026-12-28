@@ -4,7 +4,7 @@
 
 use maud::{Markup, html};
 use sanic_core::{
-    hold::{CLAUDE_HOLD_WHY, CLAUDE_UNCHECKED_WHY, ClaudeHold, Finding, HeadCheck},
+    hold::{CLAUDE_HOLD_WHY, CLAUDE_UNCHECKED_WHY, ClaudeHold, Finding, HeadCheck, Shown},
     pr::PrKey,
 };
 
@@ -39,6 +39,20 @@ pub fn run_warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
             }
         }
     }
+}
+
+/// The field a form posts with what of `hold` its card showed, a commit's that
+/// a run of the PR reviewed. [`shown`] reads it.
+pub fn shown_field(hold: Option<&ClaudeHold>) -> Markup {
+    let shown = hold.and_then(|_| serde_json::to_string(&Shown::of_run(hold)).ok());
+    html! {
+        @if let Some(shown) = shown { input type="hidden" name="shown" value=(shown); }
+    }
+}
+
+/// What a form's `shown` field says. One that can't be read showed nothing.
+pub fn shown(field: &str) -> Shown {
+    serde_json::from_str(field).unwrap_or_default()
 }
 
 /// The id of `key`'s folded warning, which its chip controls.

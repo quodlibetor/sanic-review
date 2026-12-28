@@ -40,7 +40,7 @@ use ratatui::{
 use sanic_core::{
     clock::{Clock, window_start},
     config::{CheckoutResolver, Keys, Unloadable},
-    hold::{ClaudeHold, Shown},
+    hold::{ClaudeHold, HeadCheck, Shown},
     manual::ManualReviews,
     pr::PrKey,
     reviewers::REQUEST_CLEARED_LEAD,
@@ -886,6 +886,9 @@ pub struct App {
     behind_quit: Option<Overlay>,
     /// Shown in the status bar until the next key.
     notice: Option<String>,
+    /// Whether `r`'s card, as last drawn, had no room for what `y` would start
+    /// the review past.
+    cramped: bool,
 }
 
 /// A popup over the panes.
@@ -997,6 +1000,7 @@ impl App {
             overlay: None,
             behind_quit: None,
             notice: None,
+            cramped: false,
         }
     }
 
@@ -1212,7 +1216,11 @@ impl App {
 
     /// Asks for the review `r`'s card offered of `key`, past what it warned of:
     /// the card is drawn from the same overview.
-    fn rerun(&self, key: PrKey) -> Flow {
+    fn rerun(&mut self, key: PrKey) -> Flow {
+        if self.cramped {
+            self.notice = Some(CRAMPED.into());
+            return Flow::Continue;
+        }
         let owed = self.overview.owed.iter().find(|owed| owed.key == key);
         let shown = Shown::of(owed.and_then(|owed| owed.claude_hold.as_ref()));
         Flow::Request(Request::Rerun(key, shown))
@@ -1461,6 +1469,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
         overlay,
         notice,
         loaded,
+        cramped,
         ..
     } = app;
     // How many archived PRs a pane is hiding, for its title.
@@ -1543,7 +1552,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
         Some(Overlay::Queue(view)) => view.render(frame),
         Some(Overlay::ConfirmRerun { key, now }) => {
             let owed = overview.owed.iter().find(|pr| &pr.key == key);
-            render_confirm(frame, key, now, owed);
+            *cramped = !render_confirm(frame, key, now, owed);
         }
         Some(Overlay::ConfirmQuit(running)) => render_confirm_quit(frame, running),
         Some(Overlay::ConfirmAutomatic(held)) => render_confirm_automatic(frame, *held),
@@ -1964,35 +1973,101 @@ fn owed_now(pr: &OwedReview, overview: &Overview) -> ReviewNow {
 
 /// `r`'s card's line for the PR's `.claude` hold, warning as the
 /// dashboard's card does, whatever it offers: an agent would load the PR's
-/// own skills and agents.
-fn claude_line(hold: Option<&ClaudeHold>, now: &ReviewNow) -> Option<Line<'static>> {
-    let hold = hold?;
+/// own skills and agents. `y` starts one past all of it, so all of it is here,
+/// if only as how many paths there are more: `None` if even that doesn't fit in
+/// `room`, columns and lines.
+fn claude_lines(
+    hold: Option<&ClaudeHold>,
+    now: &ReviewNow,
+    room: (usize, usize),
+) -> Option<Vec<Line<'static>>> {
+    let Some(hold) = hold else {
+        return Some(Vec::new());
+    };
+    let (columns, most) = room;
     let warn = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
-    if hold.only_beneath() {
-        let base = hold.base.as_deref().unwrap_or("its base branch");
-        Some(Line::styled(
-            format!(
-                " ⚠ {base} changes .claude: its skills can run commands as you. See trusted_bases."
-            ),
-            warn,
-        ))
-    } else if !hold.findings.is_empty() {
-        Some(Line::styled(
-            " ⚠ It changes .claude: its skills can run commands as you.",
-            warn,
-        ))
-    } else if hold.warns() {
-        Some(Line::styled(
-            " ⚠ Checking it for .claude changes failed.",
-            warn,
-        ))
-    } else if *now == ReviewNow::Start(Why::Held) {
-        Some(Line::raw(
-            " Its head must be checked for .claude changes first.",
-        ))
-    } else {
-        None
+    if !hold.warns() {
+        let waits = *now == ReviewNow::Start(Why::Held);
+        let first = " Its head must be checked for .claude changes first.";
+        return Some(waits.then(|| Line::raw(first)).into_iter().collect());
     }
+    if columns < LEAST_COLUMNS {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if !hold.findings.is_empty() && !hold.only_beneath() {
+        lines.push(" ⚠ It changes .claude: its skills can run commands as you.".to_owned());
+    }
+    if hold.any_beneath() {
+        let base = hold.base.as_deref().unwrap_or("its base branch");
+        lines.push(format!(
+            " ⚠ {base} changes .claude: its skills can run commands as you. See trusted_bases."
+        ));
+    }
+    if matches!(hold.head, HeadCheck::Failed(_)) {
+        lines.push(" ⚠ Checking it for .claude changes failed: there may be more.".to_owned());
+    }
+    let fold = |line: &str| folded(line, columns);
+    let mut lines: Vec<_> = lines.iter().flat_map(|line| fold(line)).collect();
+    let all = hold.findings.len();
+    // The rest are counted, which takes a line of its own while there are any.
+    let rest = |listed: usize| match all - listed {
+        0 => Vec::new(),
+        1 if listed == 0 => fold("   1 path, which its page lists"),
+        left if listed == 0 => fold(&format!("   {left} paths, which its page lists")),
+        left => fold(&format!("   and {left} more, which its page lists")),
+    };
+    let mut paths = Vec::new();
+    let mut listed = 0;
+    for found in hold.findings.iter().take(MOST_PATHS) {
+        let path = fold(&format!("   {}", found.finding));
+        let needs = lines.len() + paths.len() + path.len() + rest(listed + 1).len();
+        if needs > most {
+            break;
+        }
+        paths.extend(path);
+        listed += 1;
+    }
+    lines.extend(paths);
+    lines.extend(rest(listed));
+    let fits = lines.len() <= most;
+    fits.then(|| lines.into_iter().map(|l| Line::styled(l, warn)).collect())
+}
+
+/// The most of a `.claude` hold's paths that `r`'s card lists.
+const MOST_PATHS: usize = 5;
+
+/// How wide the inside of `r`'s card must be to warn of a `.claude` hold.
+const LEAST_COLUMNS: usize = 40;
+
+/// Why `y` on such a card starts nothing.
+const CRAMPED: &str = "not started: the terminal is too small to show what it's held for";
+
+/// `line` in as many as a popup with `columns` inside needs to show the whole of
+/// it, since it cuts off what's past its edge. Broken at a space where there's one.
+fn folded(line: &str, columns: usize) -> Vec<String> {
+    const INDENT: &str = "   ";
+    // Where what no longer fits begins.
+    let edge = |text: &str| {
+        let mut wide = 0;
+        let mut chars = text.char_indices();
+        chars.find_map(|(at, c)| {
+            wide += Span::raw(c.to_string()).width();
+            (wide > columns).then_some(at)
+        })
+    };
+    let mut lines = Vec::new();
+    let mut rest = line.to_owned();
+    while let Some(edge) = edge(&rest) {
+        let space = rest[..edge]
+            .rfind(' ')
+            .filter(|at| !rest[..*at].trim().is_empty());
+        let after = rest.split_off(space.unwrap_or(edge));
+        lines.push(rest);
+        rest = format!("{INDENT}{}", after.trim_start());
+    }
+    lines.push(rest);
+    lines
 }
 
 /// What `r`'s card says before and after the PR's URL, for starting a
@@ -2049,8 +2124,14 @@ fn start_words(why: &Why, author: &str) -> (String, Vec<String>) {
 }
 
 /// `r`'s card, worded as the dashboard's Review now card is; `owed` is the
-/// PR's entry among the reviews you owe, for the heads it names.
-fn render_confirm(frame: &mut Frame<'_>, pr: &PrKey, now: &ReviewNow, owed: Option<&OwedReview>) {
+/// PR's entry among the reviews you owe, for the heads it names. `false` if there
+/// was no room for what holds it, which it says instead.
+fn render_confirm(
+    frame: &mut Frame<'_>,
+    pr: &PrKey,
+    now: &ReviewNow,
+    owed: Option<&OwedReview>,
+) -> bool {
     let short = |sha: &str| sha.chars().take(8).collect::<String>();
     let head = owed.map_or_default(|o| short(&o.head_sha));
     let author = owed.map_or("its author", |o| o.author.as_str());
@@ -2116,9 +2197,25 @@ fn render_confirm(frame: &mut Frame<'_>, pr: &PrKey, now: &ReviewNow, owed: Opti
     };
     let mut lines = vec![Line::raw(first), Line::raw(format!(" {}", pr.url()))];
     lines.extend(rest.into_iter().map(Line::raw));
-    lines.extend(claude_line(owed.and_then(|o| o.claude_hold.as_ref()), now));
-    lines.extend([Line::raw(""), Line::from(keys)]);
+    let hold = owed.and_then(|o| o.claude_hold.as_ref());
+    let inside = |outside: u16| usize::from(outside.saturating_sub(2));
+    let (width, height) = (frame.area().width.min(POPUP), frame.area().height);
+    // Besides them there's a blank line and the keys.
+    let left = inside(height).saturating_sub(lines.len() + 2);
+    let claude = claude_lines(hold, now, (inside(width), left));
+    let fits = claude.is_some();
+    if let Some(claude) = claude {
+        lines.extend(claude);
+        lines.extend([Line::raw(""), Line::from(keys)]);
+    } else {
+        lines = vec![
+            Line::raw(" Held for .claude. The terminal is"),
+            Line::raw(" too small to show what for."),
+            Line::raw(" Any key closes."),
+        ];
+    }
     render_popup(frame, " Review now ", lines);
+    fits
 }
 
 fn render_confirm_quit(frame: &mut Frame<'_>, running: &[PrKey]) {
@@ -2152,8 +2249,11 @@ fn render_confirm_automatic(frame: &mut Frame<'_>, held: u32) {
     render_popup(frame, " Manual reviews off? ", lines);
 }
 
+/// How wide a popup is, its border included.
+const POPUP: u16 = 62;
+
 fn render_popup(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>) {
-    render_popup_wide(frame, title, lines, 62);
+    render_popup_wide(frame, title, lines, POPUP);
 }
 
 /// [`render_popup`] `width` columns wide, borders included.
@@ -2174,7 +2274,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
     use sanic_core::state::{Approval, Checks, Feedback};
     use sanic_core::{
-        hold::{ClaudeFinding, ClaudeHold, Finding, HeadCheck},
+        hold::{ClaudeFinding, Finding},
         pr::PrKey,
         repo::RepoName,
     };
@@ -3243,6 +3343,120 @@ mod tests {
         assert!(screen.contains(waits), "{screen}");
     }
 
+    /// `y` starts it past everything there is, so all of it is on the card.
+    #[test]
+    fn the_review_card_says_all_that_it_starts_past() {
+        let beneath = Finding::Beneath(Box::new(Finding::Path(".claude/a.md".into())));
+        let stacked = ClaudeHold {
+            findings: vec![ClaudeFinding {
+                finding: beneath,
+                source: pr("org/web", 1),
+                head_sha: "h1".into(),
+            }],
+            base: Some("develop".into()),
+            head: HeadCheck::Done,
+            queued: true,
+            outdated: false,
+        };
+        let said = |hold: &ClaudeHold| {
+            let lines = claude_lines(Some(hold), &ReviewNow::Start(Why::Held), (60, 40));
+            let lines = lines.unwrap();
+            let lines: Vec<_> = lines.iter().map(ToString::to_string).collect();
+            lines.join("\n")
+        };
+        let lines = said(&stacked);
+        assert!(lines.contains("develop changes .claude"), "{lines}");
+        assert!(!lines.contains("It changes .claude"), "{lines}");
+        assert!(
+            lines.contains(".claude/a.md, from its base branch"),
+            "{lines}"
+        );
+        // Everything `y` starts it past, however much that is.
+        let mut both = stacked.clone();
+        both.findings.push(ClaudeFinding {
+            finding: Finding::Path("sub/.claude/b.md".into()),
+            ..both.findings[0].clone()
+        });
+        both.head = HeadCheck::Failed("no answer".into());
+        let lines = said(&both);
+        for part in [
+            "It changes .claude",
+            "develop changes",
+            "failed",
+            "a.md",
+            "sub/.claude/b.md",
+        ] {
+            assert!(lines.contains(part), "{part}: {lines}");
+        }
+        let one = both.findings[0].clone();
+        for i in 0..9 {
+            let finding = Finding::Path(format!(".claude/{i}"));
+            both.findings.push(ClaudeFinding {
+                finding,
+                ..one.clone()
+            });
+        }
+        assert!(said(&both).contains("and 6 more"));
+        // None of it is cut off at the popup's edge.
+        let deep = format!("{}SKILL.md", ".claude/skills/a-long-name/".repeat(5));
+        let mut long = stacked;
+        long.base = Some("a-branch/with-a-name-as-long-as-this-one".into());
+        long.findings[0].finding = Finding::Beneath(Box::new(Finding::Path(deep.clone())));
+        let lines = said(&long);
+        assert!(lines.lines().all(|l| l.chars().count() <= 60), "{lines}");
+        let joined: String = lines.lines().map(str::trim_start).collect();
+        assert!(joined.contains(&deep), "{lines}");
+        assert!(lines.contains("trusted_bases"), "{lines}");
+        // Nor by characters that take two columns.
+        let wide = folded(&format!("   {}", "指輪".repeat(40)), 60);
+        assert!(wide.iter().all(|l| Span::raw(l).width() <= 60), "{wide:?}");
+        assert_eq!(wide.concat().matches("指輪").count(), 40, "{wide:?}");
+    }
+
+    /// However many paths there are and however long, in any terminal: what it
+    /// has no room to list it counts, or `y` starts nothing.
+    #[test]
+    fn the_review_card_starts_nothing_past_what_it_had_no_room_for() {
+        let key_ = pr("org/web", 80);
+        let mut shown = overview();
+        let findings = (0..9).map(|i| ClaudeFinding {
+            finding: Finding::Path(format!("{i}/.claude/{}", "a-long-name/".repeat(20))),
+            source: key_.clone(),
+            head_sha: "h1".into(),
+        });
+        shown.owed.truncate(1);
+        shown.owed[0].key = key_.clone();
+        shown.owed[0].claude_hold = Some(ClaudeHold {
+            findings: findings.collect(),
+            base: None,
+            head: HeadCheck::Failed("no answer".into()),
+            queued: true,
+            outdated: false,
+        });
+        let mut started = 0;
+        for (width, height) in (20..100)
+            .step_by(8)
+            .flat_map(|w| (4..60).map(move |h| (w, h)))
+        {
+            let mut app = App::new();
+            app.set_overview(shown.clone());
+            app.overlay = Some(Overlay::ConfirmRerun {
+                key: key_.clone(),
+                now: ReviewNow::Start(Why::Held),
+            });
+            let screen = draw(&mut app, width, height).backend().to_string();
+            let starts = app.handle_key(key(KeyCode::Char('y'))) != Flow::Continue;
+            assert_eq!(starts, screen.contains("y review now"), "{screen}");
+            if starts {
+                started += 1;
+                assert!(screen.contains("It changes .claude"), "{screen}");
+                assert!(screen.contains("failed"), "{screen}");
+                assert!(screen.contains("which its page"), "{screen}");
+            }
+        }
+        assert!(started > 0);
+    }
+
     #[test]
     fn a_claude_hold_shows_on_its_row_and_holds_its_queued_review() {
         let held = pr("org/web", 91);
@@ -3291,28 +3505,13 @@ mod tests {
         let shown = Shown {
             found: [("tools/.claude/agents/a.md".into(), String::new())].into(),
             failed: false,
+            unchecked: false,
         };
         assert_eq!(
             app.handle_key(key(KeyCode::Char('y'))),
             Flow::Request(Request::Rerun(held.clone(), shown))
         );
         press(&mut app, KeyCode::Char('r'));
-
-        let beneath = Finding::Beneath(Box::new(Finding::Path(".claude/a.md".into())));
-        let stacked = ClaudeHold {
-            findings: vec![ClaudeFinding {
-                finding: beneath,
-                source: held.clone(),
-                head_sha: "h1".into(),
-            }],
-            base: Some("develop".into()),
-            head: HeadCheck::Done,
-            queued: true,
-            outdated: false,
-        };
-        let line = claude_line(Some(&stacked), &ReviewNow::Start(Why::Held)).unwrap();
-        let line = line.to_string();
-        assert!(line.contains("develop changes .claude"), "{line}");
 
         press(&mut app, KeyCode::Esc);
         // Only waiting for its head's check, it's on its way by itself.

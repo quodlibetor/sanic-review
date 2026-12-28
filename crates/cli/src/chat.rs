@@ -27,7 +27,7 @@ use color_eyre::{
 use sanic_core::{
     clock::SystemClock,
     config::{Config, default_config_path, default_data_dir},
-    hold::{CLAUDE_HOLD_WHY, CLAUDE_UNCHECKED_WHY},
+    hold::{CLAUDE_HOLD_WHY, CLAUDE_UNCHECKED_WHY, ClaudeHold, Shown},
     pr::PrKey,
     run::{Lost, QueuedRun},
 };
@@ -42,6 +42,7 @@ use sanic_runner::{
     vcs::VcsResolver,
 };
 use sanic_store::{OpenChat, SessionCheckout, SessionRun, Store};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::{
     consent,
@@ -184,20 +185,29 @@ impl Chat {
     pub async fn prepare(paths: &Paths, target: &Target, kind: Kind) -> Result<Self> {
         let config = Config::load(&paths.config, &VcsResolver)?;
         let session = find(paths, target)?;
-        let warnings = claude_warnings(paths, &session.run)?;
-        for warning in &warnings {
-            eprintln!("{warning}");
-        }
-        if !warnings.is_empty() && !kind.printed {
-            consent::past_hold(kind.past_hold, "Start the chat anyway?")?;
-        }
+        // From here on Ctrl-C is only what this makes of it: one that comes while
+        // nothing waits for it counts once something does.
+        let mut interrupt = signal(SignalKind::interrupt()).wrap_err("listening for Ctrl-C")?;
+        let shown = warn_of_claude(paths, &session.run, None, kind.printed, async || {
+            ask(kind, &mut interrupt).await
+        })
+        .await?;
         let place = Placed::take(paths, &session.run).await?;
         let mut asking = None;
         let ready = tokio::select! {
             ready = Self::ready(paths, &config, &session, kind, &mut asking) => ready,
-            interrupted = tokio::signal::ctrl_c() => {
-                Err(interrupted.err().map_or_else(|| eyre!("interrupted"), Report::from))
+            _ = interrupt.recv() => Err(eyre!("interrupted")),
+        };
+        // That took a while, and more may have been found meanwhile.
+        let ready = match ready {
+            Ok(ready) => {
+                warn_of_claude(paths, &session.run, Some(shown), kind.printed, async || {
+                    ask(kind, &mut interrupt).await
+                })
+                .await
+                .map(|_| ready)
             }
+            Err(err) => Err(err),
         };
         match ready {
             Ok((command, references)) => Ok(Self {
@@ -668,12 +678,49 @@ async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Ve
     Ok(dirs)
 }
 
-/// What to say of `.claude` before a chat with `run`, which starts on the commit
+/// Warns you of what holds the commit `run` reviewed for `.claude`, before a chat
+/// starts on it, and unless the chat is only `printed` has `ask` ask you whether to
+/// go on, which fails if not. Only of more than you were `shown` before, if you
+/// were. More may be found while you decide, so it's looked at again after each
+/// answer, until there's nothing you weren't shown. Returns what you were.
+pub(crate) async fn warn_of_claude(
+    paths: &Paths,
+    run: &QueuedRun,
+    mut shown: Option<Shown>,
+    printed: bool,
+    mut ask: impl AsyncFnMut() -> Result<()>,
+) -> Result<Shown> {
+    loop {
+        let hold = Store::open(&paths.data_dir.join("state.db"))?.run_claude_hold(run)?;
+        let now = Shown::of_run(hold.as_ref());
+        if let Some(shown) = shown.take_if(|shown| shown.covers(&now)) {
+            return Ok(shown);
+        }
+        let warnings = claude_warnings(hold.as_ref(), run);
+        for warning in &warnings {
+            eprintln!("{warning}");
+        }
+        if warnings.is_empty() || printed {
+            return Ok(now);
+        }
+        ask().await?;
+        shown = Some(now);
+    }
+}
+
+/// Asks whether to start a chat past the warning just printed.
+async fn ask(kind: Kind, interrupt: &mut Signal) -> Result<()> {
+    let interrupted = async {
+        interrupt.recv().await;
+    };
+    consent::past_hold_unless(kind.past_hold, "Start the chat anyway?", interrupted).await
+}
+
+/// What to say of `hold` before a chat with `run`, which starts on the commit
 /// it reviewed.
-fn claude_warnings(paths: &Paths, run: &QueuedRun) -> Result<Vec<String>> {
-    let store = Store::open(&paths.data_dir.join("state.db"))?;
-    let Some(hold) = store.run_claude_hold(run)? else {
-        return Ok(Vec::new());
+fn claude_warnings(hold: Option<&ClaudeHold>, run: &QueuedRun) -> Vec<String> {
+    let Some(hold) = hold else {
+        return Vec::new();
     };
     let url = run.request.key.url();
     let mut warnings = Vec::new();
@@ -695,7 +742,7 @@ fn claude_warnings(paths: &Paths, run: &QueuedRun) -> Result<Vec<String>> {
             run.id, run.request.head_sha
         ));
     }
-    Ok(warnings)
+    warnings
 }
 
 /// Removes what a printed chat command left: its worktree, whose path this
@@ -808,7 +855,10 @@ mod tests {
         run.request.key = key.clone();
         run.request.base_sha.clone_from(base);
         run.request.head_sha = "h1".into();
-        let warned = || claude_warnings(&paths, &run).unwrap();
+        let warned = || {
+            let store = Store::open(&paths.data_dir.join("state.db")).unwrap();
+            claude_warnings(store.run_claude_hold(&run).unwrap().as_ref(), &run)
+        };
         // The check of another head says nothing of this one.
         store.record_check(key, base, "h2", Ok(&[])).unwrap();
         let [warning] = warned().try_into().unwrap();

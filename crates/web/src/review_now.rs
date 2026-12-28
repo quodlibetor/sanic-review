@@ -128,8 +128,13 @@ pub async fn confirm(State(app): State<Shared>, Path(path): Path<PrPath>) -> Res
         title: &pr.title,
         meta,
         // Whatever it starts, the agent would load the PR's own skills and
-        // agents.
-        extra: html! { @if let Some(hold) = hold { (hold::warning(key, hold)) } (extra) },
+        // agents. A revision starts on the commit it revises, and warns of that.
+        extra: html! {
+            @if let Some(hold) = hold.filter(|_| now != ReviewNow::Revise) {
+                (hold::warning(key, hold))
+            }
+            (extra)
+        },
         cost,
         go,
         back: (&href, if asks { "Cancel" } else { "Back" }),
@@ -368,7 +373,9 @@ fn revise(
     let instruction = failed
         .filter(|last| last.draft_id.is_none())
         .and_then(|last| last.instruction.as_deref());
+    let hold = regenerate::run_hold(&app.store(), run.id).map_err(Error::pr(&pr.key))?;
     let extra = html! {
+        @if let Some(hold) = &hold { (hold::run_warning(&pr.key, hold)) }
         @if let Some(last) = failed {
             p.note {
                 "Its last revision"
@@ -398,7 +405,7 @@ fn revise(
         heading,
         extra,
         Some(html! { (regenerate::COST) }),
-        regenerate::go(app, &pr.key, run.id),
+        regenerate::go(app, &pr.key, run.id, hold.as_ref()),
     ))
 }
 
@@ -458,8 +465,7 @@ pub async fn start_now(
     let hold = overview
         .owed_review(&pr.key)
         .and_then(|o| o.claude_hold.as_ref());
-    // One that can't be read showed nothing.
-    let shown: Shown = serde_json::from_str(&form.shown).unwrap_or_default();
+    let shown = hold::shown(&form.shown);
     let unseen = !shown.covers(&Shown::of(hold)) || (form.direct && hold.is_some());
     let refused = match now {
         // The card said nothing of a `.claude` hold that has come since.

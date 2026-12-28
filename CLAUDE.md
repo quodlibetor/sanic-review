@@ -26,10 +26,12 @@ showed: asking for a review isn't being shown one. Only the user's word that a b
 trusted (`trusted_bases`) lifts that, for what's on that branch; never infer it.
 Printing the warning isn't enough: a command asks, or is told `--past-hold`.
 A check counts only for the base and the trust it was made with, except that
-one that found nothing still does under more trust, and every new way of starting a review goes
-through that hold. An open PR's head that an agent asks for gets the same check
-before it's anywhere the agent can read, and nothing lets one past it but being
-the user's own.
+one that found nothing still does under more trust, and every new way of
+starting a review, revision or chat goes through that hold, compares what you
+were shown right before its agent begins, and gets its row in
+`crates/cli/src/serve/starts.rs`. An open PR's head that an agent asks for
+gets the same check before it's anywhere the agent can read, and nothing lets
+one past it but being the user's own.
 
 ## Gate
 

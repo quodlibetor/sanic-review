@@ -92,6 +92,20 @@ impl Setup {
     fn settings(&self, profile: AgentProfile) -> RunSettings {
         RunSettings::new(profile, &self.settings, &self.git_url)
     }
+
+    /// Runs `run`, whose agent nothing keeps from starting.
+    async fn review(
+        &self,
+        run: &QueuedRun,
+        ctx: &PrContext,
+        settings: &RunSettings,
+        cancel: impl Future<Output = ()>,
+    ) -> color_eyre::Result<Option<Reviewed>> {
+        let may_begin = || Ok(true);
+        self.runner
+            .review(run, ctx, settings, may_begin, cancel)
+            .await
+    }
 }
 
 fn setup(script_body: &str, output: &str, timeout: Duration) -> Setup {
@@ -189,8 +203,7 @@ async fn a_procedures_finder_skill_is_pointed_at_the_runs_diff() {
     profile.tools.push("Skill".into());
     profile.procedure.push(s.fake.path().to_owned());
     std::fs::write(s.fake.path().join("SKILL.md"), "Run `/code-review`.").unwrap();
-    s.runner
-        .review(&s.run, &context(), &s.settings(profile), pending())
+    s.review(&s.run, &context(), &s.settings(profile), pending())
         .await
         .unwrap()
         .expect("not cancelled");
@@ -210,8 +223,7 @@ async fn a_runs_own_effort_overrides_its_profiles() {
     }));
     let mut s = setup("", &output, Duration::from_secs(30));
     s.run.effort = Some(Effort::Xhigh);
-    s.runner
-        .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
+    s.review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap()
         .expect("not cancelled");
@@ -230,8 +242,7 @@ async fn the_profiles_skills_load_as_the_sanic_plugin() {
     std::fs::write(skills.join("lint/SKILL.md"), "Lint it.").unwrap();
     let mut profile = profile(vec![]);
     profile.skills.push(skills.clone());
-    s.runner
-        .review(&s.run, &context(), &s.settings(profile), pending())
+    s.review(&s.run, &context(), &s.settings(profile), pending())
         .await
         .unwrap()
         .expect("not cancelled");
@@ -258,8 +269,7 @@ async fn a_low_review_runs_its_agent_at_medium_and_its_skills_at_low() {
     profile.tools.push("Skill".into());
     profile.procedure.push(s.fake.path().to_owned());
     std::fs::write(s.fake.path().join("SKILL.md"), "Run `/code-review`.").unwrap();
-    s.runner
-        .review(&s.run, &context(), &s.settings(profile), pending())
+    s.review(&s.run, &context(), &s.settings(profile), pending())
         .await
         .unwrap()
         .expect("not cancelled");
@@ -286,7 +296,6 @@ async fn review_flags_comments_outside_the_diff() {
     std::fs::write(&instructions, "Prefer small diffs.").unwrap();
 
     let result = s
-        .runner
         .review(
             &s.run,
             &context(),
@@ -361,7 +370,6 @@ async fn a_revision_resumes_the_source_session_in_its_worktree() {
         draft: None,
     });
     let result = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap()
@@ -430,7 +438,6 @@ async fn a_revision_resumes_the_source_session_in_its_worktree() {
     // A chat opened the review's worktree since: it's left alone.
     std::fs::create_dir_all(worktree.join("chat")).unwrap();
     let err = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap_err();
@@ -492,7 +499,6 @@ async fn a_draft_is_revised_on_its_own_in_the_reviews_session() {
     });
     let s = revising_one_draft(&answer, "focus on the fix");
     let reviewed = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap()
@@ -555,7 +561,6 @@ async fn a_draft_the_agent_drops_comes_back_with_why() {
         "not true because the loop is inclusive",
     );
     let reviewed = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap()
@@ -572,7 +577,6 @@ async fn a_draft_the_agent_drops_comes_back_with_why() {
     // An answer that does neither fails the run.
     let s = revising_one_draft(&json!({}), "reword");
     let err = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap_err();
@@ -592,8 +596,7 @@ async fn read_paths_are_readable_and_missing_ones_skipped() {
     let missing = s.fake.path().join("moved-away");
     let mut settings = s.settings(profile(vec![]));
     settings.profile.read_paths = vec![other.path().to_owned(), missing.clone()];
-    s.runner
-        .review(&s.run, &context(), &settings, pending())
+    s.review(&s.run, &context(), &settings, pending())
         .await
         .unwrap();
 
@@ -711,8 +714,7 @@ async fn an_earlier_attempts_files_are_gone_before_the_agent_starts() {
     ] {
         std::fs::write(run_dir.join(name), "the old profile's code").unwrap();
     }
-    s.runner
-        .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
+    s.review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap()
         .expect("not cancelled");
@@ -730,7 +732,6 @@ async fn agent_failures_fail_the_run_and_clean_up() {
     }));
     let s = setup("", &output, Duration::from_secs(30));
     let err = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap_err();
@@ -746,7 +747,6 @@ async fn answers_that_break_the_schema_are_rejected() {
     let output = success(&json!({ "summary": "s", "suggested_verdict": "lgtm" }));
     let s = setup("", &output, Duration::from_secs(30));
     let err = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap_err();
@@ -769,7 +769,6 @@ async fn cancelling_kills_the_agent_and_removes_the_worktree() {
     };
     let begun = std::time::Instant::now();
     let result = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), cancel)
         .await
         .unwrap();
@@ -793,7 +792,7 @@ async fn cancelling_reaches_a_run_that_waits_for_its_mirror() {
     let settings = s.settings(profile(vec![]));
     let ctx = context();
     let cancel = tokio::time::sleep(Duration::from_millis(200));
-    let review = s.runner.review(&s.run, &ctx, &settings, cancel);
+    let review = s.review(&s.run, &ctx, &settings, cancel);
     let result = tokio::time::timeout(Duration::from_secs(20), review)
         .await
         .expect("it waited for the mirror")
@@ -817,7 +816,6 @@ async fn cancelling_also_kills_what_the_agent_started() {
         }
     };
     let result = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), cancel)
         .await
         .unwrap();
@@ -842,7 +840,6 @@ async fn cancelling_also_kills_what_the_agent_started() {
 async fn slow_agents_are_killed() {
     let s = setup("sleep 30", "", Duration::from_millis(300));
     let err = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap_err();
@@ -864,7 +861,6 @@ async fn agents_that_never_read_the_prompt_are_killed() {
         ..context()
     };
     let err = s
-        .runner
         .review(&s.run, &ctx, &settings, pending())
         .await
         .unwrap_err();
@@ -875,7 +871,6 @@ async fn agents_that_never_read_the_prompt_are_killed() {
 async fn missing_instruction_files_are_errors() {
     let s = setup("", &success(&json!({})), Duration::from_secs(30));
     let err = s
-        .runner
         .review(
             &s.run,
             &context(),
@@ -903,8 +898,7 @@ async fn the_procedure_is_inlined_and_its_dir_readable() {
         procedure: vec![dir.clone()],
         ..profile(vec![])
     });
-    s.runner
-        .review(&s.run, &context(), &settings, pending())
+    s.review(&s.run, &context(), &settings, pending())
         .await
         .unwrap()
         .expect("not cancelled");
@@ -924,7 +918,6 @@ async fn a_procedure_without_its_skill_file_is_an_error() {
         ..profile(vec![])
     });
     let err = s
-        .runner
         .review(&s.run, &context(), &settings, pending())
         .await
         .unwrap_err();
@@ -999,7 +992,6 @@ async fn a_review_that_skips_its_procedure_is_asked_once_more() {
     let profile = requiring_code_review(s.fake.path());
 
     let reviewed = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile), pending())
         .await
         .unwrap()
@@ -1045,7 +1037,6 @@ async fn a_review_that_misses_twice_or_whose_retry_fails_keeps_the_first_flagged
         }
         let profile = requiring_code_review(s.fake.path());
         let reviewed = s
-            .runner
             .review(&s.run, &context(), &s.settings(profile), pending())
             .await
             .unwrap()
@@ -1068,7 +1059,6 @@ async fn a_review_without_required_skills_is_only_checked_for_its_verdict() {
     }));
     let s = setup(&counting(false), &output, Duration::from_secs(30));
     let reviewed = s
-        .runner
         .review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap()

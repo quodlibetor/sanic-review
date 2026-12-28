@@ -237,6 +237,11 @@ pub struct Shown {
     pub found: BTreeSet<(String, String)>,
     /// That the head's check failed, so what else there is isn't known.
     pub failed: bool,
+    /// That the commit isn't checked, or not by what you trust now. Only for an
+    /// agent that starts again on a commit a run reviewed: a review waits for its
+    /// check.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
 }
 
 impl Shown {
@@ -246,13 +251,26 @@ impl Shown {
         hold.map_or_else(Self::default, |hold| Self {
             found: hold.findings.iter().map(|f| f.finding.reached()).collect(),
             failed: matches!(hold.head, HeadCheck::Failed(_)),
+            unchecked: false,
         })
+    }
+
+    /// What a warning of `hold` shows before an agent starts again on the commit
+    /// a run reviewed: that it's unchecked too.
+    #[must_use]
+    pub fn of_run(hold: Option<&ClaudeHold>) -> Self {
+        Self {
+            unchecked: hold.is_some_and(ClaudeHold::unchecked),
+            ..Self::of(hold)
+        }
     }
 
     /// Whether you were shown all of `now`.
     #[must_use]
     pub fn covers(&self, now: &Self) -> bool {
-        now.found.is_subset(&self.found) && (self.failed || !now.failed)
+        now.found.is_subset(&self.found)
+            && (self.failed || !now.failed)
+            && (self.unchecked || !now.unchecked)
     }
 }
 

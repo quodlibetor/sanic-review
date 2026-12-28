@@ -267,8 +267,8 @@ reviews of other people's PRs: your own are never checked or held.
   (`Store::trust_bases`). A check that was under way then starts over, and one
   made for a branch you trusted doesn't count once the PR goes elsewhere.
   - Only a check that could come to something else goes: every one, once you trust
-    a branch no longer, but only those that found something beneath the PR once
-    you do. What they found beneath goes too then, and so does the warning on a PR
+    a branch no longer, but only those that failed or found something beneath the
+    PR once you do. What they found beneath goes too then, and so does the warning on a PR
     with no review queued: nothing checks its head until one is, and that's before
     it starts. Such a check stays on record as made by another trust, so that
     nothing says the commit never was checked.
@@ -276,11 +276,13 @@ reviews of other people's PRs: your own are never checked or held.
     keeps that too: it waits for the check, then starts first, past manual
     reviews, unless the check fails or finds something under `.claude` that you
     weren't shown when you started it. A restart of `serve` ends that: the review
-    is held for what's found like any other, until you start it again.
+    is held for what's found like any other, until you start it again. One that
+    Review all left started keeps its go-ahead over a restart, since that never
+    starts anything there's something to warn of.
   - `serve` picks these up (`runs.recheck`) as it does `sanic-review review`'s
     requests. A review the worker has taken, but whose agent hasn't begun, goes
-    back to the queue for it (`Worker::sent_back`). One whose agent runs
-    carries on.
+    back to the queue for it (`Worker::sent_back`), and its checkouts go. One
+    whose agent runs carries on.
 - **Effect.** A held PR's reviews are queued as usual and held as manual
   reviews hold theirs, on any trigger, whatever `manual_reviews` says:
   the worker never takes them from the queue, turning manual reviews off
@@ -300,9 +302,24 @@ reviews of other people's PRs: your own are never checked or held.
   didn't warn of: the dashboard says to open it again, and the log says why.
   Asking alone isn't a start: Review all left and a moved run's replacement show
   no warning, so they start only what has nothing to warn of. The worker compares
-  again as it takes the run, and before the agent begins, which sends the run
-  back to be checked. The status line counts a run you started as queued, unless
+  again as it takes the run, and last once all that the agent reads is there, with
+  nothing to wait for between that and the agent's start (`may_begin`). If there's
+  more by then, the run goes back to be checked. If its PR has a newer head by
+  then, it's superseded instead, and replaced as a run is that the gate finds
+  moved: nothing would ever drop it from the queue otherwise. The status line counts a run you started as queued, unless
   it's held for something you weren't shown.
+- **Revisions and chats** start on a commit that was reviewed, which nothing
+  checks again, so what's compared is what's on record of that commit
+  (`Shown::of_run`), and that includes that it was never checked by the branches
+  you trust now. The Agent… card and each draft's note post what they warned of,
+  and `serve` refuses a revision there's more to say of. One that waits when more
+  is found fails, saying so, since only you can ask for it again.
+  `sanic-review chat` compares again once its checkouts are ready, and after each
+  answer, and asks again until there's nothing more. Ctrl-C at the question is a
+  no, after which it cleans up.
+- **Every way to start** is crossed with everything that can change meanwhile in
+  `crates/cli/src/serve/starts.rs`. A new way to start an agent, or a new thing to
+  hold one for, gets its row there.
 - **Review all left.** A run that Review all left started
   (`runs.start_after_check`, set by that card's post and for a review you
   started that has to be checked again; intake never sets it) is released past manual reviews once its head's check is done
@@ -312,7 +329,8 @@ reviews of other people's PRs: your own are never checked or held.
   release nothing: it's held like any other run and starts only from its
   own Review now card. `held_why` is unchanged for every other run.
 - **Warning.** On the dashboard, the PR's index row, its page, its Review
-  now card, its Agent… card and its chat section each show a red box that
+  now card, its Agent… card, its drafts' notes to the agent and its chat section
+  each show a red box that
   lists what reaches `.claude` (each path, or the link it's under, and the
   branch it comes from if it isn't the PR's own change), the
   head that first showed each, a failed check and why it all matters. For
@@ -331,8 +349,12 @@ reviews of other people's PRs: your own are never checked or held.
   the cards that start an agent always show it open, so a held review
   never starts without it in front of you.
   The Review now card says the review is held for its `.claude` changes.
-  The TUI adds a red line under the PR's row, and one on its `r` card,
-  saying the same, and `sanic-review chat` prints the warning and asks before it
+  The TUI adds a red line under the PR's row. Its `r` card says all that `y`
+  starts the review past: the PR's own changes, its base branch's and a failed
+  check, with as many of the first paths as the terminal has room for and how
+  many more the PR's page lists. If even the count doesn't fit, `y` starts
+  nothing.
+  `sanic-review chat` prints the warning and asks before it
   starts, or only prints it with `--print-command`, which starts nothing. A chat,
   and the Agent… card, start on the commit the run reviewed, so
   their warning goes by that commit (`run_claude_hold`), and says so if it was
@@ -1536,7 +1558,8 @@ each is (Downloads, under Dashboard). What the refresh found decides:
   keeps the one it had, and its run fails if that's no longer configured.
 - The same head on another base, or one that isn't checked for `.claude` any
   more: the run goes back to its place in the queue to be checked (see The
-  `.claude` hold). A regeneration goes on at the base it revises.
+  `.claude` hold). A regeneration goes on at the base it revises, but fails if
+  there's something to warn of that its card didn't show.
 - Another head, for a run you started or released by hand: the run is
   `superseded` with no drafts, and a review of the new head is started
   in its place as Review all left starts one (`review_now` flagged to

@@ -859,6 +859,7 @@ impl sanic_web::Control for DashboardControl {
         run_id: i64,
         draft: Option<i64>,
         instruction: &str,
+        shown: &Shown,
     ) -> Result<Result<i64, Refusal>> {
         if let Some(why) = self.lost(run_id)? {
             info!(source_run = run_id, "not regenerated: {why}");
@@ -870,6 +871,7 @@ impl sanic_web::Control for DashboardControl {
             &self.started,
             (run_id, draft),
             instruction,
+            shown,
         )
     }
 
@@ -1112,6 +1114,7 @@ fn regenerate(
     started: &mpsc::UnboundedSender<QueuedRun>,
     (source, draft): (i64, Option<i64>),
     instruction: &str,
+    shown: &Shown,
 ) -> Result<Result<i64, Refusal>> {
     // Someone who has the path may not have put anything there yet.
     let in_use = |review| {
@@ -1119,10 +1122,14 @@ fn regenerate(
             || !matches!(Place::take(data_dir, review), Ok(Some(_)))
     };
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-    let queued = match draft {
-        Some(draft) => store.queue_draft_regeneration(source, draft, instruction, in_use)?,
-        None => store.queue_regeneration(source, instruction, in_use)?,
-    };
+    let session = store.session_run(source)?;
+    if let Some(session) = session
+        && !store.commit_was_shown(&session.run, shown)?
+    {
+        info!(source_run = source, "not regenerated: {}", Refusal::Unseen);
+        return Ok(Err(Refusal::Unseen));
+    }
+    let queued = store.revise((source, draft), instruction, shown, in_use)?;
     drop(store);
     match queued {
         Regeneration::Queued(run) => {
@@ -2827,7 +2834,10 @@ fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+mod starts;
+
+#[cfg(test)]
+pub(crate) mod tests {
     use sanic_core::{pr::PrSnapshot, repo::RepoName, run::ReviewTrigger};
 
     use sanic_core::hold::Finding;
@@ -2939,7 +2949,7 @@ mod tests {
         store
     }
 
-    fn pr_snapshot(key: &PrKey) -> PrSnapshot {
+    pub(crate) fn pr_snapshot(key: &PrKey) -> PrSnapshot {
         PrSnapshot {
             stack: None,
             key: key.clone(),
@@ -2970,7 +2980,7 @@ mod tests {
         }
     }
 
-    fn key() -> PrKey {
+    pub(super) fn key() -> PrKey {
         PrKey {
             repo: RepoName::new("org", "repo"),
             number: 7,
@@ -4550,20 +4560,43 @@ mod tests {
         let store = Mutex::new(store);
         let (started, mut started_rx) = mpsc::unbounded_channel();
 
-        let id = regenerate(&store, dir.path(), &started, (source.id, None), "be terser")
-            .unwrap()
-            .unwrap();
+        let id = regenerate(
+            &store,
+            dir.path(),
+            &started,
+            (source.id, None),
+            "be terser",
+            &Shown::default(),
+        )
+        .unwrap()
+        .unwrap();
         let run = started_rx.try_recv().unwrap();
         assert_eq!(run.id, id);
         assert_eq!(run.revision.unwrap().instruction, "be terser");
         // Refusals come back as such, with nothing started.
         assert_eq!(
-            regenerate(&store, dir.path(), &started, (source.id, None), "again").unwrap(),
+            regenerate(
+                &store,
+                dir.path(),
+                &started,
+                (source.id, None),
+                "again",
+                &Shown::default()
+            )
+            .unwrap(),
             Err(Refusal::Underway { run: id })
         );
         std::fs::create_dir_all(sanic_runner::chat::worktree_path(dir.path(), source.id)).unwrap();
         assert_eq!(
-            regenerate(&store, dir.path(), &started, (source.id, None), "again").unwrap(),
+            regenerate(
+                &store,
+                dir.path(),
+                &started,
+                (source.id, None),
+                "again",
+                &Shown::default()
+            )
+            .unwrap(),
             Err(Refusal::WorktreeInUse)
         );
         assert!(started_rx.try_recv().is_err());
@@ -4690,7 +4723,11 @@ mod tests {
         let store = Arc::new(Mutex::new(store));
         let config = Arc::new(test_config());
         let control = idle_control(dir.path(), &store, &config, mpsc::unbounded_channel().0);
-        let ask = || control.regenerate(source.id, None, "be terser").unwrap();
+        let ask = || {
+            control
+                .regenerate(source.id, None, "be terser", &Shown::default())
+                .unwrap()
+        };
         let given = |read_paths: &[PathBuf]| {
             let mut store = store.lock().unwrap();
             store.record_given(source.id, &[], read_paths).unwrap();
@@ -4749,6 +4786,7 @@ mod tests {
             &started,
             (source.id, Some(summary)),
             "reword",
+            &Shown::default(),
         )
         .unwrap()
         .unwrap();
@@ -4758,7 +4796,15 @@ mod tests {
         assert_eq!(revision.draft, Some(summary));
         assert_eq!(revision.instruction, "reword");
         assert_eq!(
-            regenerate(&store, dir.path(), &started, (source.id, Some(9999)), "x").unwrap(),
+            regenerate(
+                &store,
+                dir.path(),
+                &started,
+                (source.id, Some(9999)),
+                "x",
+                &Shown::default()
+            )
+            .unwrap(),
             Err(Refusal::NoSuchDraft)
         );
     }
@@ -5442,7 +5488,7 @@ mod tests {
         {
             let mut store = rig.run_store.lock().unwrap();
             assert!(store.start_past(&run, &Shown::default()).unwrap());
-            store.back_to_check(run.id, "b9").unwrap();
+            assert!(store.back_to_check(run.id, "b9").unwrap());
         }
 
         send_rechecks(&rig.run_store, &rig.runs);

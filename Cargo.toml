@@ -38,7 +38,7 @@ maud = { version = "0.27", features = ["axum"] }
 reqwest = { version = "0.13", features = ["json", "query"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 # Already in the tree through crossterm; `process` adds `getpgrp`.
-rustix = { version = "1.1", features = ["process", "termios"] }
+rustix = { version = "1.1", features = ["event", "process", "termios"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
 serde_urlencoded = "0.7"

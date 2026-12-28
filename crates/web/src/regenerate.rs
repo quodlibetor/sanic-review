@@ -9,8 +9,8 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use maud::{Markup, html};
-use sanic_core::pr::PrKey;
-use sanic_store::{BodyWait, PrPage, ReviewRun};
+use sanic_core::{hold::ClaudeHold, pr::PrKey};
+use sanic_store::{BodyWait, PrPage, ReviewRun, Store};
 use serde::Deserialize;
 use tracing::info;
 
@@ -27,19 +27,34 @@ use crate::{
 pub const COST: &str = "Spends tokens: the agent works again, with your instruction.";
 
 /// A card's go that revises `run`, a review of `pr`, with the card's
-/// instruction box.
-pub fn go(app: &App, pr: &PrKey, run: i64) -> Markup {
-    go_unless(app, pr, run, false)
+/// instruction box, past `hold`, what the card warns of.
+pub fn go(app: &App, pr: &PrKey, run: i64, hold: Option<&ClaudeHold>) -> Markup {
+    go_unless(app, (pr, run), hold, false)
 }
 
 /// [`go`], its button disabled while `waiting`.
-fn go_unless(app: &App, pr: &PrKey, run: i64, waiting: bool) -> Markup {
+fn go_unless(
+    app: &App,
+    (pr, run): (&PrKey, i64),
+    hold: Option<&ClaudeHold>,
+    waiting: bool,
+) -> Markup {
     let action = format!("{}/runs/{run}/regenerate", pr_href(pr));
     html! {
         form #confirm method="post" action=(action) data-in-place {
             (csrf_field(app))
+            (hold::shown_field(hold))
             button.btn.go type="submit" disabled[waiting] { "Revise the review" (keycap("y")) }
         }
+    }
+}
+
+/// What there is to warn of before `run`'s agent starts again on the commit it
+/// reviewed.
+pub fn run_hold(store: &Store, run: i64) -> color_eyre::Result<Option<ClaudeHold>> {
+    match store.session_run(run)? {
+        Some(session) => store.run_claude_hold(&session.run),
+        None => Ok(None),
     }
 }
 
@@ -131,15 +146,7 @@ pub async fn confirm(
         None => String::new(),
     };
     let waiting = reread.is_some();
-    let hold = {
-        let store = app.store();
-        let session = store.session_run(run.id).map_err(Error::pr(&pr.key))?;
-        session
-            .map(|session| store.run_claude_hold(&session.run))
-            .transpose()
-            .map_err(Error::pr(&pr.key))?
-            .flatten()
-    };
+    let hold = run_hold(&app.store(), run.id).map_err(Error::pr(&pr.key))?;
     let explain = html! {
         @if let Some(hold) = &hold { (hold::run_warning(&pr.key, hold)) }
         ul.explain {
@@ -174,7 +181,7 @@ pub async fn confirm(
         &pr,
         (&run, number),
         explain,
-        go_unless(&app, &pr.key, run.id, waiting),
+        go_unless(&app, (&pr.key, run.id), hold.as_ref(), waiting),
     );
     let content = page::rereading("revisecard", reread.as_deref(), None, &card);
     Ok(page::layout_in(
@@ -189,6 +196,9 @@ pub async fn confirm(
 #[derive(Debug, Deserialize)]
 pub struct RegenerateForm {
     instruction: String,
+    /// What the card warned of; see [`hold::shown_field`].
+    #[serde(default)]
+    shown: String,
 }
 
 pub async fn regenerate(
@@ -205,7 +215,7 @@ pub async fn regenerate(
     }
     let started = app
         .control
-        .regenerate(run.id, None, &instruction)
+        .regenerate(run.id, None, &instruction, &hold::shown(&form.shown))
         .map_err(Error::pr(&pr.key))?;
     match started {
         Ok(new) => {

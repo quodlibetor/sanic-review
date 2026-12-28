@@ -22,7 +22,7 @@ use sanic_core::{
 use crate::{
     NOW, Posted, Store,
     bodies::{BODY_STATE, body_state},
-    hold::{claude_blocked, claude_held, holds_now, started_past},
+    hold::{LEFT, claude_blocked, claude_held, holds_now, started_past},
     labels::in_open_label,
     posted::matches_body,
 };
@@ -323,6 +323,8 @@ pub enum Refusal {
     NoSuchDraft,
     /// The draft to revise is already on GitHub.
     Posted,
+    /// There's more to warn of about its commit's `.claude` than you were shown.
+    Unseen,
 }
 
 impl std::fmt::Display for Refusal {
@@ -360,6 +362,11 @@ impl std::fmt::Display for Refusal {
             ),
             Self::NoSuchDraft => write!(f, "that draft isn't one of the run's"),
             Self::Posted => write!(f, "that draft is already posted"),
+            Self::Unseen => write!(
+                f,
+                "there's more to warn you of about `.claude` in the commit it reviewed than when \
+                 you were asked; open this again to see it"
+            ),
         }
     }
 }
@@ -465,8 +472,8 @@ impl Store {
     /// queued.
     pub fn mark_start_after_check(&self, id: i64) -> Result<bool> {
         let changed = self.conn.execute(
-            "UPDATE runs SET start_after_check = 1 WHERE id = ?1 AND status = 'queued'",
-            [id],
+            "UPDATE runs SET start_after_check = ?2 WHERE id = ?1 AND status = 'queued'",
+            [id, LEFT],
         )?;
         Ok(changed > 0)
     }
@@ -612,7 +619,12 @@ impl Store {
         instruction: &str,
         worktree_in_use: impl FnOnce(i64) -> bool,
     ) -> Result<Regeneration> {
-        self.queue(source, None, instruction, worktree_in_use)
+        self.revise(
+            (source, None),
+            instruction,
+            &Shown::default(),
+            worktree_in_use,
+        )
     }
 
     /// [`Store::queue_regeneration`] for draft `draft` of run `source`
@@ -627,14 +639,22 @@ impl Store {
         instruction: &str,
         worktree_in_use: impl FnOnce(i64) -> bool,
     ) -> Result<Regeneration> {
-        self.queue(source, Some(draft), instruction, worktree_in_use)
+        self.revise(
+            (source, Some(draft)),
+            instruction,
+            &Shown::default(),
+            worktree_in_use,
+        )
     }
 
-    fn queue(
+    /// [`Store::queue_regeneration`] of run `source`, or of just the draft given
+    /// with it, from a card that had `shown` you what holds its commit: the
+    /// agent starts past that much.
+    pub fn revise(
         &mut self,
-        source: i64,
-        draft: Option<i64>,
+        (source, draft): (i64, Option<i64>),
         instruction: &str,
+        shown: &Shown,
         worktree_in_use: impl FnOnce(i64) -> bool,
     ) -> Result<Regeneration> {
         let tx = self
@@ -679,10 +699,10 @@ impl Store {
             &format!(
                 "INSERT INTO runs (repo, number, kind, trigger, idem_key, profile, head_sha,
                                    base_sha, status, queued_at, source_run, instruction,
-                                   draft_id, in_progress_comments, resumed_from, effort)
+                                   draft_id, in_progress_comments, resumed_from, effort, started_past)
                  VALUES (?1, ?2, ?3, 'regenerate', ?4, ?5, ?6, ?7, 'queued', {NOW}, ?8, ?9,
                          ?10, (SELECT in_progress_comments FROM runs WHERE id = ?11), ?11,
-                         (SELECT effort FROM runs WHERE id = ?11))"
+                         (SELECT effort FROM runs WHERE id = ?11), ?12)"
             ),
             params![
                 repo,
@@ -695,7 +715,8 @@ impl Store {
                 original,
                 instruction,
                 draft,
-                source
+                source,
+                serde_json::to_string(shown)?
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -1397,12 +1418,13 @@ impl Store {
         )?;
         // Each goes back through the holds, by hand or not; see
         // [`Store::run_counts`]. One you started that had to be checked again
-        // would start after that otherwise.
+        // would start after that otherwise. Review all left's still do, once
+        // their check finds nothing at all.
         tx.execute(
             "UPDATE runs SET by_hand_live = 0, started_past = NULL,
-                 start_after_check = start_after_check AND started_past IS NULL
-             WHERE status = 'queued' AND (by_hand_live OR started_past IS NOT NULL)",
-            [],
+                 start_after_check = start_after_check = ?1
+             WHERE status = 'queued'",
+            [LEFT],
         )?;
         // A queued run with no place goes to the back, oldest first. Ordered
         // here, since a subquery would read places this same statement wrote.
@@ -3061,6 +3083,7 @@ mod tests {
         let shown = Shown {
             found: [(".claude/x.md".into(), String::new())].into(),
             failed: true,
+            unchecked: false,
         };
         store
             .request_start(&key, Some(Effort::High), &shown)

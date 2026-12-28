@@ -14,6 +14,7 @@ use maud::{Markup, html};
 use sanic_core::{
     clock::parse_rfc3339,
     config::Effort,
+    hold::ClaudeHold,
     pr::{PrKey, Thread, is_login},
     reviewers::REQUEST_CLEARED_NOTE,
     run::ProcedureCheck,
@@ -35,7 +36,7 @@ use crate::{
     index::{self, Overview, archive_form, owed_now, owed_status},
     links, markdown, output,
     page::{self, Kind, card_key, csrf_field, first_line, keycap, state_cell},
-    pr_href,
+    pr_href, regenerate,
     strip::{self, Drift},
     submit,
     threads::{self, Existing},
@@ -94,9 +95,7 @@ pub async fn page(
     let chat = chat::section(&app, &key, shown.as_ref().map(|run| run.id));
     let revisable = revisable(&app, &key, succeeded)?;
     let since = threads::asked_since(&app, &key, query.since)?;
-    let revise = shown
-        .as_ref()
-        .map_or_default(|r| Revise::new(r, &runs, revisable, Some(since)));
+    let revise = revise_shown(&app, &key, shown.as_ref(), &runs, revisable, since)?;
     let files_head = match (succeeded, &other, &at_head) {
         (Some(run), ..) => diff.as_ref().map(|_| run.head_sha.as_str()),
         (None, Some(other), _) => Some(other.run.head_sha.as_str()),
@@ -800,6 +799,23 @@ impl Views {
     }
 }
 
+/// How the drafts of the `shown` run, one of `key`'s `runs`, can be revised.
+fn revise_shown(
+    app: &App,
+    key: &PrKey,
+    shown: Option<&ReviewRun>,
+    runs: &[ReviewRun],
+    revisable: bool,
+    since: i64,
+) -> Result<Revise, Error> {
+    let Some(run) = shown else {
+        return Ok(Revise::default());
+    };
+    Revise::new(run, runs, revisable, Some(since))
+        .warned(&app.store(), run.id)
+        .map_err(Error::pr(key))
+}
+
 /// Whether a run's drafts can each be revised with the agent, and how the
 /// revisions of them asked for so far went.
 #[derive(Debug, Default)]
@@ -811,6 +827,8 @@ pub struct Revise {
     /// When the page asked for the PR's comments, which a revision's
     /// redirect back to it carries, if the page says; see [`Views`].
     since: Option<i64>,
+    /// What there is to warn of before the agent starts again on the run's commit.
+    hold: Option<ClaudeHold>,
 }
 
 impl Revise {
@@ -829,7 +847,18 @@ impl Revise {
             open: revisable && run.status == "succeeded",
             runs: latest,
             since,
+            hold: None,
         }
+    }
+
+    /// With the warning that `run`, whose drafts they are, calls for.
+    fn warned(self, store: &sanic_store::Store, run: i64) -> color_eyre::Result<Self> {
+        let hold = if self.open {
+            regenerate::run_hold(store, run)?
+        } else {
+            None
+        };
+        Ok(Self { hold, ..self })
     }
 
     /// As [`Revise::new`], reading what it needs from the store.
@@ -839,7 +868,7 @@ impl Revise {
         run: &ReviewRun,
     ) -> color_eyre::Result<Self> {
         let revisable = store.session_run(run.id)?.is_some();
-        Ok(Self::new(run, &store.review_runs(key)?, revisable, None))
+        Self::new(run, &store.review_runs(key)?, revisable, None).warned(store, run.id)
     }
 }
 
@@ -1923,7 +1952,7 @@ fn card_actions(
         @if decidable {
             div.acts {
                 (decide(app, draft, editable, alone, dropped))
-                @if revisable { (revise_form(app, draft, revise.since)) }
+                @if revisable { (revise_form(app, draft, revise)) }
             }
         }
     }
@@ -2037,7 +2066,7 @@ fn revision_state(key: &PrKey, run: &ReviewRun) -> Markup {
 /// "Ask the agent to revise": a box for your note to the agent about this
 /// draft, e.g. why it's wrong or what to focus on, which starts a
 /// regeneration of just this draft.
-fn revise_form(app: &App, draft: &DraftRow, since: Option<i64>) -> Markup {
+fn revise_form(app: &App, draft: &DraftRow, revise: &Revise) -> Markup {
     let action = format!("/drafts/{}/revise", draft.id);
     html! {
         details.revise {
@@ -2046,7 +2075,9 @@ fn revise_form(app: &App, draft: &DraftRow, since: Option<i64>) -> Markup {
             }
             form method="post" action=(action) data-in-place {
                 (csrf_field(app))
-                @if let Some(since) = since { input type="hidden" name="since" value=(since); }
+                (hold::shown_field(revise.hold.as_ref()))
+                @if let Some(hold) = &revise.hold { (hold::run_warning(&draft.key, hold)) }
+                @if let Some(since) = revise.since { input type="hidden" name="since" value=(since); }
                 textarea name="instruction" rows="2" required
                     placeholder="e.g. not true because …; focus on the fix; reword" {}
                 div.go {
@@ -2407,6 +2438,9 @@ pub async fn edit_draft(
 #[derive(Debug, Deserialize)]
 pub struct ReviseForm {
     instruction: String,
+    /// What the form warned of; see [`hold::shown_field`].
+    #[serde(default)]
+    shown: String,
     /// When the page asked for the PR's comments; see [`Views::since`].
     since: Option<i64>,
 }
@@ -2433,7 +2467,12 @@ pub async fn revise_draft(
     let key = &draft.key;
     let started = app
         .control
-        .regenerate(draft.run_id, Some(id), &instruction)
+        .regenerate(
+            draft.run_id,
+            Some(id),
+            &instruction,
+            &hold::shown(&form.shown),
+        )
         .map_err(Error::pr(key))?;
     match started {
         Ok(run) => {
@@ -2611,7 +2650,8 @@ fn decided(
             let runs = store.review_runs(&key)?;
             let run = runs.iter().find(|run| run.id == draft.run_id).cloned();
             let revise = match &run {
-                Some(run) => Revise::new(run, &runs, store.session_run(run.id)?.is_some(), None),
+                Some(run) => Revise::new(run, &runs, store.session_run(run.id)?.is_some(), None)
+                    .warned(&store, run.id)?,
                 None => Revise::default(),
             };
             let head = run.map_or_default(|run| run.head_sha);

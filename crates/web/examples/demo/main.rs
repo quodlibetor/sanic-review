@@ -233,7 +233,13 @@ impl Control for DemoServe {
         ))
     }
 
-    fn regenerate(&self, _: i64, _: Option<i64>, _: &str) -> Result<Result<i64, Refusal>> {
+    fn regenerate(
+        &self,
+        _: i64,
+        _: Option<i64>,
+        _: &str,
+        _: &Shown,
+    ) -> Result<Result<i64, Refusal>> {
         Ok(Err(Refusal::NoSession))
     }
 

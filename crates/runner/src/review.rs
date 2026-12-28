@@ -345,12 +345,14 @@ impl ReviewRunner {
     /// review succeeds.
     ///
     /// If `cancel` completes, whatever is running, git or the agent, is
-    /// killed, and this returns `None`.
+    /// killed, and this returns `None`. So it does if the agent `may_begin`, asked
+    /// once everything that takes a while is done, says no.
     pub async fn review(
         &self,
         run: &QueuedRun,
         ctx: &PrContext,
         settings: &RunSettings,
+        may_begin: impl Fn() -> Result<bool>,
         cancel: impl Future<Output = ()>,
     ) -> Result<Option<Reviewed>> {
         let req = &run.request;
@@ -417,7 +419,9 @@ impl ReviewRunner {
         // Dropping the review on cancel drops the agent's process handle,
         // which kills it.
         let result = tokio::select! {
-            result = Self::review_in(&claude, &worktree, &run_dir, run, ctx, settings) => Some(result),
+            result = Self::review_in(&claude, &worktree, &run_dir, run, ctx, settings, may_begin) => {
+                result.transpose()
+            }
             () = &mut cancel => None,
         };
         worktree.remove().await;
@@ -564,18 +568,12 @@ impl ReviewRunner {
         run: &QueuedRun,
         ctx: &PrContext,
         settings: &RunSettings,
-    ) -> Result<Reviewed> {
+        may_begin: impl Fn() -> Result<bool>,
+    ) -> Result<Option<Reviewed>> {
         let profile = &settings.profile;
         clear_attempt(run_dir)?;
         let diff = worktree.diff().await?;
-        let diff_path = run_dir.join(DIFF);
-        // Whole or not at all: the dashboard's PR page reads it while the
-        // run is still going.
-        let partial = run_dir.join("pr.diff.partial");
-        write(&partial, &diff).await?;
-        tokio::fs::rename(&partial, &diff_path)
-            .await
-            .wrap_err_with(|| format!("writing {}", diff_path.display()))?;
+        let diff_path = write_diff(run_dir, &diff).await?;
 
         let effort = run.effort.unwrap_or(profile.effort);
         let read_paths = existing_dirs(&profile.read_paths);
@@ -591,7 +589,7 @@ impl ReviewRunner {
         let target = target(run)?;
         let mut brief = match Self::brief(worktree, run_dir, run, ctx, settings, &diff).await? {
             Ok(brief) => brief,
-            Err(not_resumed) => return Ok(not_resumed),
+            Err(not_resumed) => return Ok(Some(not_resumed)),
         };
         // A resumed session follows its old context, so it's told again.
         if target.is_none() && (run.revision.is_some() || run.resume.is_some()) {
@@ -619,6 +617,11 @@ impl ReviewRunner {
         loop {
             let attempt = transcripts.len();
             let transcript = transcripts.last().cloned().unwrap_or_default();
+            // Nothing between this and the agent's start may wait. A retry goes on
+            // in a session that has begun.
+            if attempt == 1 && !may_begin()? {
+                return Ok(None);
+            }
             let outcome = claude
                 .run(&Invocation {
                     cwd: worktree.path(),
@@ -648,17 +651,19 @@ impl ReviewRunner {
             let (mut reviewed, session_id) =
                 match settle(outcome, answered.take(), parse, &ctx.url)? {
                     Settled::Answer(reviewed, session_id) => (reviewed, session_id),
-                    Settled::First(first) => return resumed(first, run, worktree, &index).await,
+                    Settled::First(first) => {
+                        return resumed(first, run, worktree, &index).await.map(Some);
+                    }
                     Settled::NoSession => {
-                        return Ok(Reviewed::NotResumed {
+                        return Ok(Some(Reviewed::NotResumed {
                             why: "its agent session is gone".into(),
-                        });
+                        }));
                     }
                 };
             let misses = procedure_misses(&mut reviewed, &transcripts, &required, &diff_path);
             let retry = misses.iter().any(|m| m.retry);
             if !retry || attempt > 1 || session_id.is_none() {
-                return resumed(reviewed, run, worktree, &index).await;
+                return resumed(reviewed, run, worktree, &index).await.map(Some);
             }
             let texts: Vec<String> = misses.into_iter().map(|m| m.text).collect();
             tracing::warn!(url = %ctx.url, misses = ?texts, "the review failed its procedure check; asking again");
@@ -717,6 +722,18 @@ impl ReviewRunner {
         brief += &prompt::given_back(&settings.given_back);
         Ok(Ok(brief))
     }
+}
+
+/// Writes the PR's `diff` in `run_dir`, whole or not at all: the dashboard's PR
+/// page reads it while the run is still going. Returns where.
+async fn write_diff(run_dir: &Path, diff: &str) -> Result<PathBuf> {
+    let path = run_dir.join(DIFF);
+    let partial = run_dir.join("pr.diff.partial");
+    write(&partial, diff).await?;
+    tokio::fs::rename(&partial, &path)
+        .await
+        .wrap_err_with(|| format!("writing {}", path.display()))?;
+    Ok(path)
 }
 
 /// The directories besides the worktree that `run`'s agent may read. The run

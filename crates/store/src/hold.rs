@@ -27,7 +27,7 @@ const DONE: &str = "done, beneath it too";
 /// One from a version that checked it beyond its base only. It counts as not
 /// made, but for your own PRs; see [`Store::recheck`].
 const DONE_ON_BASE: &str = "done";
-/// One that was done before the branches you trust changed, in a way that may
+/// One that was made before the branches you trust changed, in a way that may
 /// change what it comes to. It counts as not made, but isn't said never to have been.
 const OUTDATED: &str = "done, by another trust";
 const FAILED: &str = "failed";
@@ -201,8 +201,9 @@ enum Trust {
 /// Has the checks of the PRs `which` picks, SQL that takes `params`, count as
 /// not made if they'd come to something else now that you trust what they're
 /// merged into, or don't any more. One that found nothing would find no more
-/// with more trust. What one found beneath its PR goes if it may be on a branch
-/// you trust now: whatever starts next is checked first.
+/// with more trust; one that failed may not fail again. What one found beneath its
+/// PR goes if it may be on a branch you trust now: whatever starts next is checked
+/// first.
 fn outdate(tx: &Connection, which: &str, params: impl Params + Copy, change: Trust) -> Result<()> {
     let beneath = "(repo, number, base_sha, head_sha) IN
                    (SELECT repo, number, base_sha, head_sha FROM claude_beneath)";
@@ -213,7 +214,7 @@ fn outdate(tx: &Connection, which: &str, params: impl Params + Copy, change: Tru
     tx.execute(
         &format!(
             "UPDATE claude_checks SET state = '{OUTDATED}'
-             WHERE state = '{DONE}' AND {which} AND {changed}"
+             WHERE {which} AND (state = '{FAILED}' OR state = '{DONE}' AND {changed})"
         ),
         params,
     )?;
@@ -223,15 +224,23 @@ fn outdate(tx: &Connection, which: &str, params: impl Params + Copy, change: Tru
     Ok(())
 }
 
+/// `runs.start_after_check` of a review that Review all left started.
+pub(crate) const LEFT: i64 = 1;
+/// Of one you started that has to be checked again. Unlike the former it doesn't
+/// outlast `serve`: neither does a start like that.
+const AGAIN: i64 = 2;
+
 /// Has the head of review `run` checked again, on `base` from now on. One you
 /// started waits for that, as Review all left's do, and then starts unless it
 /// finds what you weren't shown.
 pub(crate) fn check_again(tx: &Connection, run: i64, base: &str) -> Result<()> {
     tx.execute(
         "UPDATE runs SET base_sha = ?2, recheck = 1,
-             start_after_check = max(start_after_check, by_hand_live), by_hand_live = 0
+             start_after_check = CASE WHEN start_after_check = 0 AND by_hand_live THEN ?3
+                                      ELSE start_after_check END,
+             by_hand_live = 0
          WHERE id = ?1",
-        params![run, base],
+        params![run, base, AGAIN],
     )?;
     Ok(())
 }
@@ -251,7 +260,11 @@ pub(crate) fn holds_now(tx: &Connection, key: &PrKey, base: &str, head: &str) ->
         )?
         .collect::<rusqlite::Result<_>>()?;
     let failed = matches!(head_check(tx, key, base, head)?, HeadCheck::Failed(_));
-    Ok(Shown { found, failed })
+    Ok(Shown {
+        found,
+        failed,
+        unchecked: false,
+    })
 }
 
 /// See [`Store::head_check`].
@@ -345,14 +358,6 @@ impl Store {
                 .query_map(of, |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             for (run, base) in queued {
-                // One that failed is made again too.
-                tx.execute(
-                    "DELETE FROM claude_checks AS c WHERE state = ?2 AND EXISTS (
-                         SELECT 1 FROM runs WHERE id = ?1 AND repo = c.repo
-                             AND number = c.number AND base_sha = c.base_sha
-                             AND head_sha = c.head_sha)",
-                    params![run, FAILED],
-                )?;
                 check_again(&tx, run, &base)?;
             }
         }
@@ -398,16 +403,29 @@ impl Store {
     }
 
     /// Puts review `id` back in the queue where it was, to be checked again on
-    /// `base`: it was taken from there, and hasn't begun.
-    pub fn back_to_check(&mut self, id: i64, base: &str) -> Result<()> {
-        let tx = self.conn.transaction()?;
+    /// `base`: it was taken from there, and hasn't begun. `false`, and nothing
+    /// done, if its PR has moved to another head: nothing would drop it then.
+    pub fn back_to_check(&mut self, id: i64, base: &str) -> Result<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let moved: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs r
+                            JOIN prs p ON p.repo = r.repo AND p.number = r.number
+                            WHERE r.id = ?1 AND p.head_sha != r.head_sha)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if moved {
+            return Ok(false);
+        }
         check_again(&tx, id, base)?;
         tx.execute(
             "UPDATE runs SET status = 'queued', started_at = NULL WHERE id = ?1",
             [id],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Records that you start queued `run` now, past what you were `shown`
@@ -441,6 +459,19 @@ impl Store {
         let req = &run.request;
         let now = holds_now(&self.conn, &req.key, &req.base_sha, &req.head_sha)?;
         Ok(self.shown(run.id)?.unwrap_or_default().covers(&now))
+    }
+
+    /// Whether everything there is to warn of about the commit `run` reviewed is
+    /// something you were `shown`: see [`Store::run_claude_hold`].
+    pub fn commit_was_shown(&self, run: &QueuedRun, shown: &Shown) -> Result<bool> {
+        Ok(shown.covers(&Shown::of_run(self.run_claude_hold(run)?.as_ref())))
+    }
+
+    /// Whether regeneration `run` may start its agent: as
+    /// [`Store::commit_was_shown`], by what you had been shown when you
+    /// had it queued.
+    pub fn may_revise(&self, run: &QueuedRun) -> Result<bool> {
+        self.commit_was_shown(run, &self.shown(run.id)?.unwrap_or_default())
     }
 
     fn shown(&self, run: i64) -> Result<Option<Shown>> {

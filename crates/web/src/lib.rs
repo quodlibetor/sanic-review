@@ -404,13 +404,15 @@ pub trait Control: Send + Sync {
     /// Revises run `run_id`'s review with `instruction`, or with `draft`
     /// only that draft of it: a new `regenerate` run resumes its agent
     /// session, and its drafts are the new run's own. It starts now, even
-    /// under manual reviews. Returns the new run's id, or why it
-    /// can't; [`Refusal`] says why in words.
+    /// under manual reviews, past what of the `.claude` in the commit the run
+    /// reviewed you were `shown`, and nothing else. Returns the new run's id, or
+    /// why it can't; [`Refusal`] says why in words.
     fn regenerate(
         &self,
         run_id: i64,
         draft: Option<i64>,
         instruction: &str,
+        shown: &Shown,
     ) -> Result<Result<i64, Refusal>>;
 
     /// Cancels run `run`: a queued one never starts, and a running one's
