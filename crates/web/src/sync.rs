@@ -53,8 +53,12 @@ pub struct SyncForm {
     back: Option<String>,
 }
 
-/// Asks `serve` for a sync, answering what came of it as text, or for a
-/// plain form, going back to the index.
+/// Says beside [`sync`]'s answer whether a Refresh now is under way, `1` or
+/// `0`, for the page's script to show on the button.
+const REFRESHING: &str = "x-sanic-refreshing";
+
+/// Asks `serve` for a sync, answering what came of it as text, with
+/// [`REFRESHING`], or for a plain form, going back to the index.
 pub async fn sync(
     State(app): State<Shared>,
     Query(query): Query<SyncQuery>,
@@ -68,7 +72,8 @@ pub async fn sync(
     if form.back.is_some() {
         return Redirect::to("/").into_response();
     }
-    asked.words().into_response()
+    let refreshing = if app.control.refreshing() { "1" } else { "0" };
+    ([(REFRESHING, refreshing)], asked.words()).into_response()
 }
 
 #[derive(Deserialize)]
@@ -92,9 +97,9 @@ pub struct PresenceForm {
 }
 
 /// A tab says whether it's in view, and hears the change token and where
-/// syncing stands: the top bar's words, and how long ago the last sync
-/// finished, in seconds, for the page to count on from while `serve`
-/// doesn't answer.
+/// syncing stands: the top bar's words, whether a Refresh now is under way,
+/// and how long ago the last sync finished, in seconds, for the page to
+/// count on from while `serve` doesn't answer.
 pub async fn presence(State(app): State<Shared>, Form(form): Form<PresenceForm>) -> Response {
     let fits = !form.tab.is_empty()
         && form.tab.len() <= MAX_TAB_ID
@@ -146,20 +151,39 @@ pub async fn presence(State(app): State<Shared>, Form(form): Form<PresenceForm>)
         "token": made.token,
         "status": status(&app).into_string(),
         "synced_secs": synced,
+        "refreshing": app.control.refreshing(),
     }))
     .into_response()
 }
 
 /// The top bar's Refresh now: a post to `/sync?force=1`, which the page's
-/// script sends in place and says the answer of.
+/// script sends in place and says the answer of. While one is under way
+/// ([`crate::Control::refreshing`]) the form is marked `refreshing`, which
+/// the script keeps true from the heartbeat; the button holds both faces,
+/// one over the other, so its width is the same for either. The script says
+/// each start and end in `#refresh-said`, for a screen reader.
 pub fn refresh_now(app: &App) -> Markup {
     html! {
-        form #refresh-now method="post" action="/sync?force=1" {
+        form #refresh-now class=[app.control.refreshing().then_some("refreshing")] method="post"
+            action="/sync?force=1" data-limit-ms="5000" {
             (csrf_field(app))
             input type="hidden" name="back" value="/";
             button.btn type="submit" title="sync with GitHub now" {
-                "Refresh now" (keycap("F"))
+                span.rn-idle { "Refresh now" (keycap("F")) }
+                span.rn-going { "Refreshing…" (icon_refresh()) }
             }
+            span.vh #refresh-said role="status" {}
+        }
+    }
+}
+
+/// An arrow going round, which the stylesheet turns while a refresh runs.
+fn icon_refresh() -> Markup {
+    html! {
+        svg.rn-arrow width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+            stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" {
+            path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" {}
+            path d="M21 3v5h-5" {}
         }
     }
 }

@@ -109,6 +109,8 @@ struct State {
     asked: Option<bool>,
     /// Refresh now was asked while one ran: one more follows it.
     again: bool,
+    /// A Refresh now was asked, and the sync it asked for isn't over.
+    refreshing: bool,
     /// Each resource's quota as the running sync started.
     measuring: HashMap<&'static str, Quota>,
     /// The `used` each recent whole sync moved, by resource.
@@ -208,6 +210,7 @@ impl Syncs {
                 budget_low_until: None,
                 asked: None,
                 again: false,
+                refreshing: false,
                 measuring: HashMap::new(),
                 costs: HashMap::new(),
             }),
@@ -248,6 +251,15 @@ impl Syncs {
     /// take in PRs nothing has fetched.
     pub(crate) fn due_now(&self) {
         self.state().timed_at = Instant::now();
+    }
+
+    /// The sync [`Syncs::take`] gave didn't start, for a rate limit: a
+    /// timed one runs in its place once the pause is over, so a Refresh
+    /// now it was for is over too.
+    pub(crate) fn put_off(&self) {
+        let mut state = self.state();
+        state.timed_at = Instant::now();
+        state.refreshing = state.asked == Some(true);
     }
 
     /// Resolves when an ask or something gaining focus may make a sync due.
@@ -364,12 +376,26 @@ impl Syncs {
         self.follow_up(&mut state);
     }
 
-    /// Starts the sync a Refresh now asked for while one ran.
+    /// Starts the sync a Refresh now asked for while one ran; without
+    /// one, no Refresh now is left under way.
     fn follow_up(&self, state: &mut State) {
         if std::mem::take(&mut state.again) {
             state.asked = Some(true);
             self.0.wake.notify_one();
         }
+        state.refreshing = state.asked == Some(true);
+    }
+
+    /// Whether a sync Refresh now asked for is waiting to start or
+    /// running; see [`sanic_web::Control::refreshing`]. One a rate limit's
+    /// pause holds isn't: the pause says so itself, and it's under way
+    /// again once that's over.
+    pub(crate) fn refreshing(&self) -> bool {
+        let state = self.state();
+        state.refreshing
+            && state
+                .paused_until
+                .is_none_or(|until| until <= Instant::now())
     }
 
     /// How long until the rate limit resets, if what's left of it is kept
@@ -434,6 +460,7 @@ impl Syncs {
             // Refresh now during a sync has one more follow it; one asked
             // but not started yet is only made forced.
             let again = force && state.running;
+            state.refreshing |= force;
             if again {
                 state.again = true;
             } else if force {
@@ -456,6 +483,7 @@ impl Syncs {
             return SyncAsk::Budget(left);
         }
         state.asked = Some(force);
+        state.refreshing |= force;
         self.0.wake.notify_one();
         SyncAsk::Started
     }
@@ -778,6 +806,74 @@ mod tests {
             syncs.take(Instant::now()),
             Some(Cause::Asked { force: true })
         );
+    }
+
+    /// A Refresh now is under way from the ask until the sync it asked for
+    /// is over, however that ends; other syncs never are one.
+    #[tokio::test(start_paused = true)]
+    async fn refreshing_lasts_from_the_ask_until_its_sync_is_over() {
+        let forced = Cause::Asked { force: true };
+        let ends: [fn(&Syncs); 4] = [
+            |syncs| syncs.finish(Instant::now(), true),
+            |syncs| syncs.fail(&color_eyre::eyre::eyre!("connection refused")),
+            Syncs::stop,
+            Syncs::put_off,
+        ];
+        for end in ends {
+            let (syncs, _) = syncs();
+            assert!(!syncs.refreshing());
+            assert_eq!(syncs.ask(true), SyncAsk::Started);
+            assert!(syncs.refreshing(), "asked");
+            // Taken, the extras run before it starts.
+            assert_eq!(syncs.take(Instant::now()), Some(forced));
+            assert!(syncs.refreshing(), "taken");
+            syncs.start(Instant::now(), forced);
+            assert!(syncs.refreshing(), "running");
+            end(&syncs);
+            assert!(!syncs.refreshing(), "over");
+        }
+
+        // A sync that starts by itself, or an unforced ask, isn't one.
+        let (syncs, _) = syncs();
+        syncs.start(Instant::now(), Cause::Focus);
+        assert_eq!(syncs.status(), SyncStatus::Syncing);
+        assert!(!syncs.refreshing());
+        assert_eq!(syncs.ask(false), SyncAsk::Running { again: false });
+        assert!(!syncs.refreshing());
+        // Asked during it, the one that follows is.
+        assert_eq!(syncs.ask(true), SyncAsk::Running { again: true });
+        assert!(syncs.refreshing());
+        syncs.finish(Instant::now(), true);
+        assert!(syncs.refreshing(), "the one asked for hasn't run");
+        assert_eq!(syncs.take(Instant::now()), Some(forced));
+        syncs.start(Instant::now(), forced);
+        // It retries a failure, which the status goes on saying.
+        syncs.fail(&color_eyre::eyre::eyre!("connection refused"));
+        assert!(!syncs.refreshing());
+        assert_eq!(syncs.ask(true), SyncAsk::Started);
+        assert!(matches!(syncs.status(), SyncStatus::Failed { .. }));
+        assert!(syncs.refreshing());
+    }
+
+    /// A refused Refresh now starts nothing, and one a pause catches before
+    /// it starts is held, not under way, until the pause is over.
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_refused_or_held_by_a_pause_isnt_refreshing() {
+        let (low, budget) = syncs();
+        graphql(&budget, 5000, 0);
+        run(&low, &budget, Cause::Timed, 100);
+        graphql(&budget, 99, 4901);
+        assert!(matches!(low.ask(true), SyncAsk::Budget(_)));
+        assert!(!low.refreshing());
+
+        let (syncs, _) = syncs();
+        assert_eq!(syncs.ask(true), SyncAsk::Started);
+        syncs.set_paused(Instant::now() + Duration::from_secs(90));
+        assert!(!syncs.refreshing());
+        assert!(matches!(syncs.ask(true), SyncAsk::Paused(_)));
+        assert!(!syncs.refreshing());
+        tokio::time::advance(Duration::from_secs(90)).await;
+        assert!(syncs.refreshing());
     }
 
     #[tokio::test(start_paused = true)]

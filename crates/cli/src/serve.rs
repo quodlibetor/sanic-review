@@ -836,6 +836,10 @@ impl sanic_web::Control for DashboardControl {
         self.live.syncs.status()
     }
 
+    fn refreshing(&self) -> bool {
+        self.live.syncs.refreshing()
+    }
+
     fn presence(&self, tab: &str, seq: Option<u64>, visible: bool, idle: Duration) {
         self.live.syncs.report(tab, seq, visible, idle);
     }
@@ -2280,7 +2284,7 @@ async fn poll_forever<G: GithubApi>(
         } else if let Some(cause) = sync {
             // The extras hit a rate limit first; it runs after the pause.
             debug!("sync ({cause:?}) put off by the rate limit");
-            syncs.due_now();
+            syncs.put_off();
         }
         if backoff.is_none() && now >= next_notifications {
             match poller
@@ -6737,7 +6741,11 @@ mod tests {
         let (syncs, extras) = syncs_over(400, |syncs| async move {
             tokio::time::sleep(Duration::from_secs(10)).await;
             assert_eq!(syncs.ask(false), SyncAsk::Recent(Duration::from_secs(10)));
+            assert!(!syncs.refreshing());
             assert_eq!(syncs.ask(true), SyncAsk::Started);
+            assert!(syncs.refreshing());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(!syncs.refreshing(), "its sync is over");
         })
         .await;
         assert_eq!(syncs, [0, 10]);

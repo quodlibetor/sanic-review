@@ -374,6 +374,12 @@ pub trait Control: Send + Sync {
     /// Where syncing stands, for the top bar.
     fn sync_status(&self) -> SyncStatus;
 
+    /// Whether a sync Refresh now asked for, here or in the TUI, is waiting
+    /// to start or running. It isn't once that sync is over, however it
+    /// ended, nor while a rate limit's pause holds it, nor for a sync that
+    /// starts by itself.
+    fn refreshing(&self) -> bool;
+
     /// A dashboard tab, by the id its page picked, is `visible` or not,
     /// and its last input (mouse movement, pointer press, key, wheel,
     /// touch) was `idle` ago, [`Duration::MAX`] if its page didn't say.

@@ -860,6 +860,13 @@ against stored state, never from notification payloads.
   dashboard or the TUI sends; it keeps the focus sync's limits, answering
   "synced N ago" within `poll.min_refresh_secs` of the last sync, and
   budget low under the back-off.
+  A Refresh now is under way (`sanic_web::Control::refreshing`) from the
+  ask until the sync it asked for is over, whether that finished, failed
+  or was stopped or put off by a rate limit; asked during another sync,
+  through that one and the one that follows. While a pause holds it
+  unstarted it isn't, and where syncing stands says so. That's told apart
+  from any sync running, and from the status, which goes on saying a sync
+  failed while the next retries it.
 
 - **Recent PRs only.** Only PRs GitHub saw activity on within
   `poll.updated_within_days` (default 14, 0 for no limit), or the window
@@ -3250,6 +3257,19 @@ fonttools (run through `uv`, which only this task needs) to
   filter leaves, as `drafts: N of M`. Its Refresh now button (`F`) asks
   for a sync now and
   says the answer as a notice (see Refresh now under GitHub ingestion).
+  From the click until that sync is over the button reads "Refreshing…"
+  with an arrow going round, in the same width, on every page and in every
+  tab, whoever asked; the arrow is still under `prefers-reduced-motion`.
+  Whether a refresh is under way is `serve`'s to say: in the page as it
+  loads, in the answer to the click, and in every heartbeat's, so one that
+  is refused, fails or ends stops it. It also stops when the click or a
+  heartbeat gets an error or no answer, until an answer says it's still
+  going; a heartbeat sent before the click was answered doesn't count. A
+  click with no answer in time says only that it may not have started,
+  since `serve` may have taken it. A screen reader hears it start, and how it ended, once each.
+  Pressing it again meanwhile asks again, as above. Syncs `serve` starts
+  by itself don't show on it: with a tab in front they come round so often
+  that the button would keep flickering, and the popover says "syncing…".
   Where syncing stands, in the popover: "syncing…", "paused for
   12m", "budget low until 14:00" (the reset as a time of day in your own
   zone, so it stays true on a page that isn't reread), "sync failed:

@@ -13,8 +13,8 @@ use std::{
     future::Future,
     path::Path,
     pin::Pin,
-    sync::Arc,
-    time::{Duration, SystemTime},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime},
 };
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -101,7 +101,11 @@ async fn demo(dir: &Path, port: u16) -> Result<Bound> {
         watches: sanic_web::Watches::default(),
         // Port 9 is discard, and nothing listens there.
         github: Client::new("http://127.0.0.1:9", Token::new("demo".into()))?,
-        control: Arc::new(DemoServe { config, window }),
+        control: Arc::new(DemoServe {
+            config,
+            window,
+            refreshed: Mutex::new(None),
+        }),
         sources: Arc::new(DemoFiles(files)),
         due: watch::channel(HashMap::new()).1,
         skips: watch::channel(skips).1,
@@ -111,10 +115,26 @@ async fn demo(dir: &Path, port: u16) -> Result<Bound> {
     dashboard.bind(port).await
 }
 
-/// `serve`, as far as the demo needs one: it starts nothing.
+/// How long a Refresh now seems to take.
+const REFRESH: Duration = Duration::from_secs(8);
+
+/// `serve`, as far as the demo needs one: it starts nothing, and a Refresh
+/// now only seems to run.
 struct DemoServe {
     config: Config,
     window: watch::Sender<RecencyWindow>,
+    /// When the last Refresh now was asked.
+    refreshed: Mutex<Option<Instant>>,
+}
+
+impl DemoServe {
+    /// How long ago the last Refresh now was asked, if one was.
+    fn since_refresh(&self) -> Option<Duration> {
+        self.refreshed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|at| at.elapsed())
+    }
 }
 
 impl Control for DemoServe {
@@ -125,11 +145,26 @@ impl Control for DemoServe {
     fn refresh(&self, _: PrKey) {}
 
     fn sync(&self, _: bool) -> SyncAsk {
+        if self.refreshing() {
+            return SyncAsk::Running { again: false };
+        }
+        *self
+            .refreshed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
         SyncAsk::Started
     }
 
     fn sync_status(&self) -> SyncStatus {
-        SyncStatus::Synced(Duration::from_mins(2))
+        match self.since_refresh() {
+            None => SyncStatus::Synced(Duration::from_mins(2)),
+            Some(ago) if ago < REFRESH => SyncStatus::Syncing,
+            Some(ago) => SyncStatus::Synced(ago.saturating_sub(REFRESH)),
+        }
+    }
+
+    fn refreshing(&self) -> bool {
+        self.since_refresh().is_some_and(|ago| ago < REFRESH)
     }
 
     fn presence(&self, _: &str, _: Option<u64>, _: bool, _: Duration) {}

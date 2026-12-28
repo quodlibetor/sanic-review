@@ -69,6 +69,8 @@ type Presence = (String, Option<u64>, bool, Duration);
 struct FakeServe {
     /// Where syncing stands; without one, synced three minutes ago.
     sync_status: Mutex<Option<crate::SyncStatus>>,
+    /// Whether a Refresh now is under way.
+    refreshing: Mutex<bool>,
     started: Mutex<Vec<PrKey>>,
     /// The PRs Review all left asked to start once checked, in order.
     /// What each of `started` was past.
@@ -166,6 +168,10 @@ impl Control for FakeServe {
             .unwrap()
             .clone()
             .unwrap_or(crate::SyncStatus::Synced(Duration::from_mins(3)))
+    }
+
+    fn refreshing(&self) -> bool {
+        *self.refreshing.lock().unwrap()
     }
 
     fn presence(&self, tab: &str, seq: Option<u64>, visible: bool, idle: Duration) {
@@ -16118,6 +16124,66 @@ async fn sync_and_presence_posts_need_the_token_and_the_own_origin() {
             ("a-1".to_owned(), None, false, Duration::MAX)
         ]
     );
+}
+
+/// Refresh now's button shows a refresh under way on whatever page loads
+/// during it, the heartbeat carries it on, and the answer to a click says
+/// whether one is; a sync `serve` starts by itself isn't one.
+#[tokio::test]
+async fn refresh_now_shows_a_refresh_until_serve_says_its_over() {
+    let f = fixture(false).await;
+    let idle = r#"<form id="refresh-now" method="post""#;
+    let going = r#"<form id="refresh-now" class="refreshing" method="post""#;
+    *f.serve.sync_status.lock().unwrap() = Some(crate::SyncStatus::Syncing);
+    let page = f.get("/").await.body;
+    assert!(page.contains(idle), "{page}");
+    assert_eq!(beat(&f).await["refreshing"], false);
+
+    // Through a retry of a failed sync, whose status says it failed.
+    *f.serve.sync_status.lock().unwrap() = Some(crate::SyncStatus::Failed {
+        why: "connection reset".into(),
+        synced: None,
+    });
+    *f.serve.refreshing.lock().unwrap() = true;
+    for uri in ["/", "/queue", "/settings"] {
+        let page = f.get(uri).await.body;
+        assert!(page.contains(going), "{uri}: {page}");
+        // Said only as it changes, by the script.
+        assert!(
+            page.contains(r#"<span class="vh" id="refresh-said" role="status"></span>"#),
+            "{uri}: {page}"
+        );
+    }
+    assert_eq!(beat(&f).await["refreshing"], true);
+
+    let click = async || {
+        let request = form("/sync?force=1")
+            .header("x-csrf-token", f.token())
+            .body(encode(&[]))
+            .unwrap();
+        f.send(request).await
+    };
+    let reply = click().await;
+    assert_eq!(reply.headers["x-sanic-refreshing"], "1");
+    // Refused, nothing is under way.
+    *f.serve.refreshing.lock().unwrap() = false;
+    *f.serve.sync_answer.lock().unwrap() = Some(SyncAsk::Paused(Duration::from_mins(12)));
+    let reply = click().await;
+    assert_eq!(reply.headers["x-sanic-refreshing"], "0");
+    assert_eq!(reply.body, SyncAsk::Paused(Duration::from_mins(12)).words());
+    assert_eq!(beat(&f).await["refreshing"], false);
+    let page = f.get("/").await.body;
+    assert!(page.contains(idle), "{page}");
+
+    // The script stops it when a click or the heartbeat fails too.
+    let script = f.get("/assets/app.js").await.body;
+    for stop in [
+        r"refreshing.answered(false, words);",
+        r#"refreshing.beat(false, "server down", answers);"#,
+        r#"refreshing.beat(false, "server error", answers);"#,
+    ] {
+        assert!(script.contains(stop), "{stop}");
+    }
 }
 
 /// A heartbeat, as the page's script sends it, answered as JSON.

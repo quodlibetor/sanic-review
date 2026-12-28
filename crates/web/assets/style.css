@@ -565,6 +565,36 @@ header.top a:hover {
   border-color: var(--top-field-line);
 }
 
+/* Its two faces share one place, so the button is as wide as the wider
+   whichever shows, and nothing beside it shifts. */
+.topbar #refresh-now .btn {
+  display: inline-grid;
+}
+
+.rn-idle,
+.rn-going {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rn-going {
+  gap: var(--space-6);
+}
+
+#refresh-now:not(.refreshing) .rn-going,
+#refresh-now.refreshing .rn-idle {
+  visibility: hidden;
+}
+
+/* As a running run's shape spins. */
+@media (prefers-reduced-motion: no-preference) {
+  #refresh-now.refreshing .rn-arrow {
+    animation: spin 1s linear infinite;
+  }
+}
+
 .vh {
   position: absolute;
   width: 1px;

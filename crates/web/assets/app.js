@@ -398,8 +398,9 @@
   // Sends `form` itself so the page it leads to replaces this one in
   // history: a plain post would add it, and Back would land here.
   function send(form, data, answered, failed, landed) {
-    // data-limit-ms (the paste cards): give up a little after the server
-    // would, so no answer is a failure, not a button that stays grey.
+    // data-limit-ms (the paste cards, Refresh now): give up a little after
+    // the server would, so no answer is a failure, not a button that stays
+    // grey or goes on saying it's refreshing.
     const limit = Number(form.dataset.limitMs);
     const control = limit > 0 ? new AbortController() : null;
     const timer = control && setTimeout(() => control.abort(), limit + 10000);
@@ -3085,6 +3086,40 @@
   // unhook as they would a listener on the form.
   document.addEventListener("submit", sendInPlace);
 
+  // Whether a Refresh now is under way, as its button shows it: from the
+  // click until the server says the sync it asked for is over, which the
+  // answer to the click and each heartbeat's do. `asking` counts the clicks
+  // not yet answered, and `answers` those that were, so a heartbeat that
+  // may have left before a click reached the server doesn't undo it,
+  // whether it's answered or fails.
+  const refreshing = {
+    asking: 0,
+    answers: 0,
+    // Said to a screen reader only as it changes; `words` say how it ended.
+    show: function (on, words) {
+      const form = document.getElementById("refresh-now");
+      if (!form || form.classList.contains("refreshing") === on) return;
+      form.classList.toggle("refreshing", on);
+      const said = document.getElementById("refresh-said");
+      if (said) said.textContent = on ? "refreshing from GitHub" : words;
+    },
+    asked: function () {
+      refreshing.asking += 1;
+      refreshing.show(true);
+    },
+    answered: function (on, words) {
+      refreshing.asking -= 1;
+      refreshing.answers += 1;
+      // Another click still waits on its answer, which settles it.
+      refreshing.show(on || refreshing.asking > 0, words);
+    },
+    // What a heartbeat heard, or that it failed; `answers` is how many
+    // clicks had been answered as it left.
+    beat: function (on, words, answers) {
+      if (!refreshing.asking && refreshing.answers === answers) refreshing.show(on, words);
+    },
+  };
+
   // Refresh now: sent in place, and the server's answer said.
   document.addEventListener("submit", function (e) {
     const form = e.target;
@@ -3092,13 +3127,22 @@
     e.preventDefault();
     const data = new FormData(form);
     data.delete("back");
+    refreshing.asked();
     send(
       form,
       data,
       function (resp, answer) {
-        say(resp.ok ? answer.body.textContent : trouble(resp, answer));
+        const words = resp.ok ? answer.body.textContent : trouble(resp, answer);
+        refreshing.answered(resp.ok && resp.headers.get("x-sanic-refreshing") === "1", words);
+        say(words);
       },
-      failed
+      // Lost or late, the answer may be to an ask the server took: the next
+      // heartbeat says whether it did.
+      function () {
+        const words = "No answer to Refresh now, so it may not have started.";
+        refreshing.answered(false, words);
+        say(words);
+      }
     );
   });
 
@@ -4530,11 +4574,13 @@
       if (inflight.has(part)) behind.add(part);
       part.dispatchEvent(new CustomEvent(AGAIN_EVENT));
     }
-    function answered(answer) {
+    function answered(answer, answers) {
       if (typeof answer.synced_secs === "number") {
         synced = { secs: answer.synced_secs, at: performance.now() };
       }
       showStatus(answer.status);
+      const status = document.getElementById("sync-status");
+      refreshing.beat(answer.refreshing === true, status ? status.textContent : "", answers);
       down = false;
       wait = BEAT_MS;
       const was = token;
@@ -4549,16 +4595,19 @@
       });
     }
     // No answer: the server is down, or the network is.
-    function unanswered() {
+    function unanswered(answers) {
       down = true;
       stale = true;
       sayTrouble("server down");
+      refreshing.beat(false, "server down", answers);
       wait = Math.min(wait * 2, DOWN_MAX_MS);
     }
     // An answer, but an error (a token refused even after renewing it, or
     // the server failing): it's up, so the status doesn't say down, but
-    // nothing rereads and the heartbeat backs off the same way.
-    function refused() {
+    // nothing rereads and the heartbeat backs off the same way. Whether a
+    // Refresh now goes on isn't known, so its button stops saying so.
+    function refused(answers) {
+      refreshing.beat(false, "server error", answers);
       if (down) sayTrouble("server error");
       down = false;
       wait = Math.min(wait * 2, DOWN_MAX_MS);
@@ -4571,6 +4620,7 @@
       if (beating || !visible()) return;
       beating = true;
       const hid = hidings;
+      const answers = refreshing.answers;
       // Resolves to the answer, or null for an error status; rejects for
       // no answer.
       const once = function (renewed) {
@@ -4590,12 +4640,12 @@
               say("a beat's answer came after the tab hid, let go");
               return;
             }
-            if (answer && typeof answer === "object") answered(answer);
-            else refused();
+            if (answer && typeof answer === "object") answered(answer, answers);
+            else refused(answers);
           },
           function () {
             if (hid !== hidings) return;
-            unanswered();
+            unanswered(answers);
           }
         )
         // Whatever went wrong handling the answer, the heartbeat goes on:
