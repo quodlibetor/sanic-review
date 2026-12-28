@@ -527,7 +527,10 @@ reviews, the runner's and the profiles' own, apply at once, as above.
 The poller has its own SQLite connection; the scheduler and runner share a
 second one, so polling never waits on them. The dashboard has its own, and
 one more that never writes, for its change token (see Change token under
-Storage).
+Storage). `sanic-review chat` and other commands write from processes of their
+own. A transaction that writes takes the database's write lock as it begins, so it
+waits for another's to end rather than fail partway; one that only reads never
+waits.
 
 The web server binds to `127.0.0.1` only. Remote access goes through SSH or
 port forwarding.

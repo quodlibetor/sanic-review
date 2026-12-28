@@ -19,7 +19,9 @@ use color_eyre::{
     Section,
     eyre::{Result, WrapErr, eyre},
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use sanic_core::{
     clock::WindowChoice,
     config::Effort,
@@ -244,6 +246,11 @@ impl Store {
 
     fn init(mut conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // Most read before they write. SQLite waits for another writer only as a
+        // transaction begins: one that has read refuses at once to write after it.
+        // A transaction that only reads asks for `Deferred` itself, so that it
+        // waits for nobody.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         migrate(&mut conn)?;
         Ok(Self { conn })
     }
@@ -779,6 +786,11 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
         let tx = conn.transaction()?;
+        // Another process may have applied it since.
+        let now: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if usize::try_from(now)? > i {
+            continue;
+        }
         tx.execute_batch(sql)
             .wrap_err_with(|| format!("applying migration {}", i + 1))?;
         tx.pragma_update(None, "user_version", u32::try_from(i + 1)?)?;

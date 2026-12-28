@@ -1917,7 +1917,7 @@ impl Store {
     pub fn pr_context(&self, key: &PrKey, viewer: &str) -> Result<Option<PrContext>> {
         // One read transaction, so every read below sees the same commit
         // (the store is in WAL mode); dropped, it ends without writing.
-        let _read = self.conn.unchecked_transaction()?;
+        let _read = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         self.context(key, viewer)
     }
 
@@ -1933,7 +1933,7 @@ impl Store {
         ids: &[String],
         cursor: i64,
     ) -> Result<Option<Option<PrContext>>> {
-        let _read = self.conn.unchecked_transaction()?;
+        let _read = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         if !self.detail_settled(ids, cursor)? {
             return Ok(None);
         }
@@ -2938,6 +2938,53 @@ mod tests {
         });
         assert!(store.queue_review(&request("h1")).unwrap().is_some());
         commit.join().unwrap();
+    }
+
+    /// A transaction that reads first waits as it begins, and one that only reads
+    /// doesn't.
+    #[test]
+    fn only_a_transaction_that_writes_waits_for_another_connections_write() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("state.db");
+        let mut store = Store::open(&path).unwrap();
+        let snap = snapshot();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other
+            .execute_batch("BEGIN IMMEDIATE; INSERT INTO poll_state VALUES ('k', 'v');")
+            .unwrap();
+        // Well short of how long a write waits.
+        store.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert!(store.pr_context(&snap.key, "me").unwrap().is_some());
+        let settled = store.settled_context(&snap.key, "me", &[], 0).unwrap();
+        assert!(settled.is_some());
+        assert!(store.keep_open(&[]).is_err(), "it began at once");
+        store.conn.busy_timeout(crate::BUSY_TIMEOUT).unwrap();
+        let commit = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        // Reads which PRs are open, then writes.
+        store.keep_open(&[]).unwrap();
+        commit.join().unwrap();
+        assert!(store.closed_as(&snap.key).unwrap().is_none());
+    }
+
+    /// A chat and `serve`, say, just after an upgrade.
+    #[test]
+    fn processes_that_migrate_a_database_at_once_all_get_it() {
+        for _ in 0..5 {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("state.db");
+            // In WAL mode already, as one that `serve` has made is.
+            let old = rusqlite::Connection::open(&path).unwrap();
+            old.pragma_update(None, "journal_mode", "WAL").unwrap();
+            std::thread::scope(|threads| {
+                for _ in 0..4 {
+                    threads.spawn(|| Store::open(&path).unwrap());
+                }
+            });
+        }
     }
 
     /// `data_version` moves for another connection's commits, a
