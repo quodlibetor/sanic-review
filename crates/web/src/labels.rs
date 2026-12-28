@@ -339,7 +339,7 @@ fn header(app: &App, group: &Group) -> Markup {
             (head_actions(app, group))
         }
         div #lb-state {
-            (groups::bar(label.kind, &c, "lb-bar-pop"))
+            (groups::bar_with_key(label.kind, &c, "lb-bar-pop"))
             @let left_out = group.members.iter().filter(|m| group.left_out(m)).count();
             @if left_out > 0 {
                 p.lb-meta {
@@ -650,6 +650,11 @@ impl Segment {
     /// Whether it's a full colour, or else an outline.
     pub(crate) fn is_filled(&self) -> bool {
         !matches!(self.class, "left" | "wait" | "dashed")
+    }
+
+    /// Whether its PRs ask something of you.
+    pub(crate) fn asks(&self) -> bool {
+        matches!(self.class, "need" | "bad" | "left")
     }
 }
 

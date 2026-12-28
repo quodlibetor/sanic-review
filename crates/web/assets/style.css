@@ -5668,9 +5668,12 @@ main:has(> .cf[data-intake="paste"]) {
   gap: var(--space-3) 0.8rem;
 }
 
-#lb-state .lb-bar {
-  max-width: 36rem;
-  margin: 0 0 var(--space-10);
+#lb-state {
+  margin-bottom: var(--space-11);
+}
+
+#lb-state .barline > .lbb {
+  flex-basis: 20rem;
 }
 
 details.more {
@@ -5959,7 +5962,6 @@ html:not(.js) .gloose {
 
 .ib.grow > .gbar {
   grid-area: bar;
-  max-width: 36rem;
 }
 
 .gfold {
@@ -6062,7 +6064,45 @@ html:not(.js) .gloose {
 .lb-bar {
   display: block;
   height: 0.55rem;
-  margin: var(--space-3) 0;
+}
+
+/* A bar and what its parts count: beside it, or under it where there's no
+   room. */
+.barline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-10);
+  margin-top: var(--space-2);
+}
+
+.barline > .lbb {
+  flex: 0 1 14rem;
+}
+
+.lb-key {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-10);
+  color: var(--dim);
+  font-size: var(--text-sm-plus);
+}
+
+.lk {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  white-space: nowrap;
+}
+
+.lk b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* What asks for you reads before what's settled. */
+.lk.you {
+  color: var(--fg);
 }
 
 .lb-bar svg {

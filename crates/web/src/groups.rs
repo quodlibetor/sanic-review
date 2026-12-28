@@ -19,7 +19,7 @@ use serde::Deserialize;
 use crate::{
     App, Error, Shared,
     cells::plural,
-    labels::{self, Counts, Group, counts, href, segments, short_date},
+    labels::{self, Counts, Group, Segment, counts, href, segments, short_date},
     page::{self, Kind, csrf_field, keycap, row_key},
     slack::{LooseCopy, SlackCopy},
 };
@@ -316,7 +316,7 @@ fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize, back: &st
                     " · " a.notpolled href=(page) { (c.not_polled) " not polled" }
                 }
             }
-            span.gbar { (bar(label.kind, c, &format!("gbar-{id}"))) }
+            span.gbar { (bar_with_key(label.kind, c, &format!("gbar-{id}"))) }
             span.a { (actions(app, group, &targets, Some(back))) }
         }
     }
@@ -332,7 +332,7 @@ fn counts_pop(kind: LabelKind, c: &Counts, id: &str) -> Markup {
                     @let n = (segment.count)(c);
                     @if n > 0 {
                         tr {
-                            td { i.lb-sw.(format!("lb-{}", segment.class)) {} }
+                            td { (swatch(segment)) }
                             td { b { (n) } " " (segment.word) }
                         }
                     }
@@ -411,6 +411,31 @@ pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str) -> Markup {
             span aria-hidden="true" { (counts_pop(kind, c, id)) }
         }
     }
+}
+
+/// The bar, and beside it what each of its segments counts, in the bar's
+/// order: the popover's rows, in reach without opening it. The bar's
+/// `aria-label` says as much, so the key is hidden from a screen reader.
+pub(crate) fn bar_with_key(kind: LabelKind, c: &Counts, id: &str) -> Markup {
+    html! {
+        span.barline {
+            (bar(kind, c, id))
+            span.lb-key aria-hidden="true" {
+                @for segment in segments(kind) {
+                    @let n = (segment.count)(c);
+                    @if n > 0 {
+                        span.lk.you[segment.asks()] {
+                            (swatch(segment)) b { (n) } " " (segment.word)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn swatch(segment: &Segment) -> Markup {
+    html! { i.lb-sw.(format!("lb-{}", segment.class)) {} }
 }
 
 /// "11 PRs · Quinn · pasted Dec 9", leaving out what the label hasn't.

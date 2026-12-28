@@ -15026,6 +15026,22 @@ fn pop_counts(html: &str, id: &str) -> (Vec<(u32, String)>, String) {
     (rows, sentence.to_owned())
 }
 
+/// Each `(count, word)` in the key beside the first group bar in `html`.
+fn key_counts(html: &str) -> Vec<(u32, String)> {
+    let at = position(html, r#"<span class="lb-key" aria-hidden="true">"#);
+    let key = &html[at..];
+    // It ends where the line it's in does.
+    key[..position(key, "</span></span></span>")]
+        .split("<b>")
+        .skip(1)
+        .map(|part| {
+            let (n, rest) = part.split_once("</b> ").unwrap();
+            let word = rest.split('<').next().unwrap();
+            (n.parse().unwrap(), word.to_owned())
+        })
+        .collect()
+}
+
 /// The `aria-label` of the first group bar in `html`.
 fn bar_aria(html: &str) -> &str {
     let at = position(html, r#"<span class="lb-bar" role="img" aria-label=""#);
@@ -15249,7 +15265,11 @@ async fn the_counts_popover_lists_only_states_with_prs_then_the_sentence() {
         (rows.clone(), sentence.clone())
     );
     assert_eq!(pop_counts(row, &format!("gbar-{label}")), (rows, sentence));
-    // Each listed state has its swatch; a row has no counts in words.
+    // The key beside the bar, here and on the page, counts what its popover
+    // does, in the same order.
+    for html in [row, page.as_str()] {
+        assert_eq!(key_counts(html), nonzero, "{html}");
+    }
     assert!(row.contains(r#"<i class="lb-sw lb-good"></i>"#), "{row}");
     assert!(!row.contains("lb-sw lb-held"), "{row}");
     // "(i)" is in the tab order, the bar only takes a tap.

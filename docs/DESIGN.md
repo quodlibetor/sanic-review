@@ -3185,10 +3185,14 @@ fonttools (run through `uv`, which only this task needs) to
       left out when absent; a group of your PRs, which nothing pasted, says
       "created Dec 9"), "1 not polled" linking to the group page
       while a refresh should poll a member and doesn't, and the segmented
-      bar. It has no counts in words and no legend, and no "mine" marker:
-      the Your PRs tab already says whose PRs they are. The group page, with
-      no tab to say so, has the marker, and the table of groups says "yours"
-      in its Kind column.
+      bar, with its key beside it in words: "2 drafted", each state with
+      members by its swatch, in the bar's order, those that ask for you in
+      ink. So a group reads without opening anything, and a segment's
+      colour never has to be remembered. The table of groups has no room
+      for the key in its row, so there "(i)" and the bar open it. There's no
+      "mine" marker: the Your PRs tab already says whose PRs they are. The
+      group page, with no tab to say so, has the marker, and the table of
+      groups says "yours" in its Kind column.
     - The bar has one segment per state with members, as wide as it is
       many, with a gap between two, so neighbours part without relying on
       their colours. A full colour asks for you or is settled or under way;
@@ -4744,8 +4748,10 @@ fonttools (run through `uv`, which only this task needs) to
     count, zeroes included, so the bar's copy of the popover is hidden from
     screen readers; "(i)" is described by its own. A refresh brings the
     name, and with it "(i)"'s counts, along with the bar, and a popover
-    open on either opens again on the row that comes back. There's no legend
-    anywhere: the popover's swatches are the key.
+    open on either opens again on the row that comes back. The key beside
+    the bar comes from `segments()` too, so it can't differ from the
+    popover, which adds the sentence; the key is hidden from screen readers,
+    which have the bar's `aria-label`.
   - **Rows.** Repos in paste order, each with a note ("one stack of 4, top
     first"), then its stacks top first, then its loose PRs
     (`sanic_core::stack::arrange`). In a group of your PRs a repo's stacks

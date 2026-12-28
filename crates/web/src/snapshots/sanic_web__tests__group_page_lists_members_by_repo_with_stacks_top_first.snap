@@ -157,6 +157,7 @@ org/other
 </div>
 </div>
 <div id="lb-state">
+<span class="barline">
 <span class="lbb" tabindex="-1" data-pop="lb-bar-pop">
 <span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 1 drafted, 0 running or queued, 0 held, 6 left, 0 merged, 0 closed, 1 yours">
 <svg viewBox="0 0 800 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
@@ -198,6 +199,21 @@ org/other
 </table>
 <p class="lb-sentence">1 of 7 others' PRs reviewed by you or on the way</p>
 </span>
+</span>
+</span>
+<span class="lb-key" aria-hidden="true">
+<span class="lk you">
+<i class="lb-sw lb-need">
+</i>
+<b>1</b> drafted</span>
+<span class="lk you">
+<i class="lb-sw lb-left">
+</i>
+<b>6</b> left</span>
+<span class="lk">
+<i class="lb-sw lb-dashed">
+</i>
+<b>1</b> yours</span>
 </span>
 </span>
 </div>

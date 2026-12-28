@@ -28,6 +28,7 @@ expression: "readable(&f, &shown)"
 <span class="m">2 PRs · pasted <date>
 </span>
 <span class="gbar">
+<span class="barline">
 <span class="lbb" tabindex="-1" data-pop="gbar-2">
 <span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 2 left, 0 merged, 0 closed, 0 yours">
 <svg viewBox="0 0 200 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
@@ -49,6 +50,13 @@ expression: "readable(&f, &shown)"
 </table>
 <p class="lb-sentence">0 of 2 others' PRs reviewed by you or on the way</p>
 </span>
+</span>
+</span>
+<span class="lb-key" aria-hidden="true">
+<span class="lk you">
+<i class="lb-sw lb-left">
+</i>
+<b>2</b> left</span>
 </span>
 </span>
 </span>
@@ -235,6 +243,7 @@ org/repo
 <span class="m">1 PR · Quinn · pasted <date>
 </span>
 <span class="gbar">
+<span class="barline">
 <span class="lbb" tabindex="-1" data-pop="gbar-1">
 <span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 1 left, 0 merged, 0 closed, 0 yours">
 <svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
@@ -256,6 +265,13 @@ org/repo
 </table>
 <p class="lb-sentence">0 of 1 others' PRs reviewed by you or on the way</p>
 </span>
+</span>
+</span>
+<span class="lb-key" aria-hidden="true">
+<span class="lk you">
+<i class="lb-sw lb-left">
+</i>
+<b>1</b> left</span>
 </span>
 </span>
 </span>
