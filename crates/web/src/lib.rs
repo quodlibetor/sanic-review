@@ -14,6 +14,7 @@ mod cells;
 mod chat;
 mod context;
 mod diff;
+mod downloads;
 mod files;
 mod filter;
 mod groups;
@@ -79,7 +80,7 @@ use sanic_core::{
     skip::SkipRules,
 };
 use sanic_github::Client;
-use sanic_runner::{mirror::Mirrors, review::RunSettings};
+use sanic_runner::{downloads::Lines, mirror::Mirrors, review::RunSettings};
 use sanic_store::{Cancelled, Refusal, Store};
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -104,6 +105,9 @@ pub enum RunWait {
     Comments,
     /// Which repositories are public, after GitHub couldn't be asked.
     Visibility,
+    /// The repositories its agent gets beside the PR; its log shows how far
+    /// each is.
+    Repositories,
 }
 
 impl RunWait {
@@ -114,6 +118,7 @@ impl RunWait {
             Self::Pr => "waiting for GitHub",
             Self::Comments => "waiting for comments",
             Self::Visibility => "waiting for GitHub to say which repositories are public",
+            Self::Repositories => "getting the repositories its agent reads",
         }
     }
 }
@@ -344,6 +349,15 @@ pub trait Control: Send + Sync {
     /// What running review `run` waits for before its agent starts, if
     /// anything; see [`RunWait`].
     fn run_wait(&self, run: i64) -> Option<RunWait>;
+
+    /// What run `run` waited for from GitHub, and how far each download is;
+    /// `None` if that isn't in memory, as after a restart.
+    fn downloads(&self, run: i64) -> Option<Lines>;
+
+    /// Drops download `id`'s `attempt` for a new one, or if it failed starts it
+    /// over. Only for downloads `serve` itself made. `false` if there was
+    /// nothing to do, as when it's done or the attempt isn't the last any more.
+    fn retry_download(&self, id: u64, attempt: u32) -> bool;
 
     /// Refreshes `key` from GitHub now, ahead of anything else queued,
     /// rather than at the next reconcile, then fetches its comments as
@@ -735,18 +749,7 @@ impl Dashboard {
                 "/pr/{owner}/{name}/{number}/runs/{run}/strip",
                 get(strip::poll),
             )
-            .route(
-                "/pr/{owner}/{name}/{number}/runs/{run}/output",
-                get(output::page),
-            )
-            .route(
-                "/pr/{owner}/{name}/{number}/runs/{run}/output/{session}",
-                get(output::fragment),
-            )
-            .route(
-                "/pr/{owner}/{name}/{number}/runs/{run}/text/{file}",
-                get(output::text),
-            )
+            .merge(run_log())
             .route(
                 "/pr/{owner}/{name}/{number}/runs/{run}/regenerate",
                 get(regenerate::confirm).post(regenerate::regenerate),
@@ -873,6 +876,31 @@ impl PrPath {
 #[must_use]
 pub fn pr_href(key: &PrKey) -> String {
     format!("/pr/{}/{}/{}", key.repo.owner, key.repo.name, key.number)
+}
+
+/// Where a run's agent output is read, with what it downloads.
+fn run_log() -> Router<Shared> {
+    Router::new()
+        .route(
+            "/pr/{owner}/{name}/{number}/runs/{run}/output",
+            get(output::page),
+        )
+        .route(
+            "/pr/{owner}/{name}/{number}/runs/{run}/output/{session}",
+            get(output::fragment),
+        )
+        .route(
+            "/pr/{owner}/{name}/{number}/runs/{run}/downloads",
+            get(downloads::fragment),
+        )
+        .route(
+            "/pr/{owner}/{name}/{number}/runs/{run}/downloads/retry",
+            post(downloads::retry),
+        )
+        .route(
+            "/pr/{owner}/{name}/{number}/runs/{run}/text/{file}",
+            get(output::text),
+        )
 }
 
 /// A handler failure, shown as an error page.

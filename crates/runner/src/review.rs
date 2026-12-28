@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -32,6 +32,7 @@ use crate::{
     check,
     claude::{Claude, Ended, Invocation, Outcome, mcp_failure},
     diff::{DiffIndex, LineMap},
+    downloads::{Downloads, Got, What},
     extra::{ClaudeReach, Extras, Pull},
     mirror::{Mirrors, Step, Worktree},
     plugin::{self, Plugin},
@@ -361,7 +362,18 @@ impl ReviewRunner {
         tokio::pin!(cancel);
         // Until then, whatever is at `dest` is someone else's.
         let ours = AtomicBool::new(false);
-        let started = |step| ours.store(step == Step::CheckingOut, Ordering::Relaxed);
+        let downloads = Downloads::in_data_dir(&self.data_dir);
+        let what = What {
+            repo: req.key.repo.clone(),
+            pull: Some(req.key.number),
+        };
+        downloads.need(run.id, &what, false);
+        let waits = Mutex::new(None);
+        let started = |step| {
+            ours.store(step == Step::CheckingOut, Ordering::Relaxed);
+            let waiting = (step == Step::Waiting).then(|| downloads.waiting(&what));
+            *waits.lock().unwrap_or_else(PoisonError::into_inner) = waiting;
+        };
         let (url, key, head, base) = (&settings.git_url, &req.key, &req.head_sha, &req.base_sha);
         // One that goes on in a session shares its path with that session's
         // chats, so it takes it only while it's free.
@@ -380,7 +392,9 @@ impl ReviewRunner {
             Ok(Some(worktree))
         };
         let worktree = tokio::select! {
-            worktree = checkout => worktree?,
+            worktree = checkout => worktree.inspect(|_| {
+                downloads.got(run.id, &what, false, Got::Yes);
+            })?,
             () = &mut cancel => {
                 if ours.load(Ordering::Relaxed) {
                     self.discard_worktree(run).await;

@@ -1159,10 +1159,11 @@
   // A click goes where the pointer went down and came up; if the drafts
   // move in between, as when the box you leave folds or its save swaps in,
   // it lands on neither. So while a pointer is down those wait, until just
-  // after its click. Leaving by keyboard folds at once.
+  // after its click, as do a run log's downloads, which change every moment.
+  // Leaving by keyboard folds at once.
   let pressed = false;
   let held = [];
-  // Saved drafts waiting to swap in, by the card they replace.
+  // Saved drafts, or downloads, waiting to swap in, by what they replace.
   const heldSwaps = new Map();
   function whenReleased(f) {
     if (pressed) held.push(f);
@@ -1196,7 +1197,7 @@
   window.addEventListener("blur", release);
   document.body.addEventListener("htmx:beforeSwap", function (e) {
     const target = e.detail.target;
-    if (!pressed || !target.matches(".dc") || !e.detail.shouldSwap) return;
+    if (!pressed || !target.matches(".dc, .dls") || !e.detail.shouldSwap) return;
     e.detail.shouldSwap = false;
     const content = e.detail.serverResponse;
     heldSwaps.set(target, function () {

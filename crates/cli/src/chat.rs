@@ -658,7 +658,7 @@ async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Ve
         store,
         Arc::new(SystemClock),
     ));
-    let dirs = references.again(&settings.git_url, recorded).await;
+    let dirs = references.again(id, &settings.git_url, recorded).await;
     for ReferenceDir { reference, dir } in &dirs {
         if dir.is_none() {
             let why = reference.error.as_deref().unwrap_or("it couldn't be had");

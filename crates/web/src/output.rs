@@ -20,7 +20,7 @@ use serde::Deserialize;
 use tracing::warn;
 
 use crate::{
-    App, Error, PrPath, Shared,
+    App, Error, PrPath, Shared, downloads,
     page::{self, Kind, first_line},
     pr::{crumb, run_class, short, when},
     pr_href,
@@ -72,10 +72,10 @@ pub struct After {
 }
 
 /// A run of the PR in the URL, as the store has it now.
-struct Found {
-    key: PrKey,
+pub(crate) struct Found {
+    pub(crate) key: PrKey,
     title: String,
-    run: ReviewRun,
+    pub(crate) run: ReviewRun,
     /// "run N of M", counting from the oldest.
     number: usize,
     count: usize,
@@ -83,7 +83,7 @@ struct Found {
 
 /// Looks up the run among the PR's, which is what ties it to the PR in
 /// the URL. The store is let go before any file is read.
-fn find(app: &App, pr: &PrPath, run: i64) -> Result<Option<Found>, Error> {
+pub(crate) fn find(app: &App, pr: &PrPath, run: i64) -> Result<Option<Found>, Error> {
     let key = pr.key()?;
     let (page, runs) = {
         let store = app.store();
@@ -105,7 +105,7 @@ fn find(app: &App, pr: &PrPath, run: i64) -> Result<Option<Found>, Error> {
     }))
 }
 
-fn live(run: &ReviewRun) -> bool {
+pub(crate) fn live(run: &ReviewRun) -> bool {
     matches!(run.status.as_str(), "queued" | "running")
 }
 
@@ -393,11 +393,13 @@ pub fn run_log(key: &PrKey, run: &ReviewRun, open: bool) -> Markup {
     let log = html! {
         div.runlog role="log" aria-live="off" aria-label="Agent output" tabindex="0"
             data-follow-box {
+            (downloads::loading(key, run.id, false, trigger))
             (session_heading(Session::One))
             div.tail.live[open] hx-get=(tail_url(&base, Session::One, 0, false, open))
                 hx-trigger=(trigger) hx-swap="outerHTML" {
                 "Loading the output… · " a href=(base) { "open the output page" }
             }
+            (downloads::loading(key, run.id, true, trigger))
         }
     };
     html! {
@@ -488,12 +490,14 @@ pub async fn page(State(app): State<Shared>, Path(path): Path<RunPath>) -> Resul
             }
         }
         div #output data-follow=(base) {
+            (downloads::block(&app, &key, &run, false)?)
             (session_heading(Session::One))
             (one)
             @if let Some(two) = two {
                 (session_heading(Session::Two))
                 (two)
             }
+            (downloads::block(&app, &key, &run, true)?)
         }
     };
     Ok(page::layout_in(

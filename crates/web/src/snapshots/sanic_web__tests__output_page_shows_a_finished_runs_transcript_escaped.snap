@@ -13,6 +13,8 @@ expression: "readable(&f, &shorten_big_result(out))"
 </p>
 </div>
 <div id="output" data-follow="/pr/org/repo/7/runs/1/output">
+<div class="dls" id="downloads-1-0" hx-swap="outerHTML">
+</div>
 <h2 class="session" id="session-1">Session 1</h2>
 <div class="ev dim init">session <code>sess-fixture</code> · model claude-test · 4 tools · skills: sanic:review, code-review</div>
 <div class="ev text">
@@ -205,6 +207,8 @@ expression: "readable(&f, &shorten_big_result(out))"
 <div class="ev dim incomplete">incomplete last line (75 bytes)<pre>{&quot;type&quot;:&quot;assistant&quot;,&quot;message&quot;:{&quot;content&quot;:[{&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;cut &lt;i&gt;off</pre>
 </div>
 <div class="tail done">run <span class="ok">succeeded</span>
+</div>
+<div class="dls" id="downloads-1-1" hx-swap="outerHTML">
 </div>
 </div>
 </main>

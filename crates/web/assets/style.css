@@ -5177,6 +5177,58 @@ form.qmove {
   color: var(--accent);
 }
 
+/* What a run waits for from GitHub. The button keeps its place while the
+   numbers beside it change, so a click doesn't miss it. */
+.dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-10);
+  margin: var(--space-4) 0;
+  font-size: 13px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-what {
+  overflow-wrap: anywhere;
+}
+
+.dl progress {
+  width: 7rem;
+  height: 0.5rem;
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+
+.dl-retry {
+  background: none;
+  border: 1px solid var(--dim);
+  border-radius: 3px;
+  padding: 0 0.6rem;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.dl-retry:hover {
+  border-color: var(--accent);
+}
+
+.dl-ok {
+  color: var(--ok);
+}
+
+.dl-bad {
+  color: var(--bad);
+}
+
+.dl-until {
+  margin: var(--space-4) 0;
+  font-size: 13px;
+  color: var(--fg);
+}
+
 /* A run's output as a log on the PR page: a fixed box that follows the
    newest line. It is a code panel, so the transcript rules above read their
    palette from the code tokens. The :is() ties with their id selector. */

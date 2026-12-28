@@ -38,7 +38,13 @@ use sanic_core::{
     trigger::Trigger,
 };
 use sanic_github::{ApiError, Client, MAX_SUMMARIES, Token};
-use sanic_runner::{mirror::Mirrors, place::Place, review::RunSettings, vcs::VcsResolver};
+use sanic_runner::{
+    downloads::{Downloads, Lines},
+    mirror::Mirrors,
+    place::Place,
+    review::RunSettings,
+    vcs::VcsResolver,
+};
 use sanic_store::{
     Cancelled, Direction, GroupRequest, LabelKind, Moved, Refusal, Regeneration, Release,
     StackToAdd, Store,
@@ -692,6 +698,7 @@ impl Live {
             watches: sanic_web::Watches::default()
                 .with(&self.detailing.subscribe())
                 .with(&self.run_waits.subscribe())
+                .with(&Downloads::in_data_dir(data_dir).changes())
                 .with(&self.config.subscribe()),
             github: github.clone(),
             control,
@@ -775,6 +782,14 @@ impl sanic_web::Control for DashboardControl {
 
     fn run_wait(&self, run: i64) -> Option<RunWait> {
         self.live.run_waits.borrow().get(&run).copied()
+    }
+
+    fn downloads(&self, run: i64) -> Option<Lines> {
+        Downloads::in_data_dir(&self.data_dir).lines(run)
+    }
+
+    fn retry_download(&self, id: u64, attempt: u32) -> bool {
+        Downloads::in_data_dir(&self.data_dir).retry(id, attempt)
     }
 
     fn track(&self, key: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>> {

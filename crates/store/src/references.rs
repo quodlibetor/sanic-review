@@ -9,7 +9,7 @@ use color_eyre::eyre::{Result, WrapErr, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Rows, TransactionBehavior, params};
 use sanic_core::{
     repo::{RepoName, Visibility},
-    run::{BranchCommit, Given, Reference},
+    run::{BranchCommit, DownloadGot, Downloaded, Given, Reference},
 };
 
 use crate::{
@@ -241,6 +241,80 @@ impl Store {
         )?;
         tx.commit()
             .wrap_err_with(|| format!("recording what run {id} may read"))
+    }
+
+    /// Records what run `id` waited for from GitHub, in place of what an
+    /// earlier attempt at it did.
+    pub fn record_downloads(&mut self, id: i64, downloads: &[Downloaded]) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM run_downloads WHERE run_id = ?1", [id])?;
+        for (seq, download) in downloads.iter().enumerate() {
+            let (got, why) = match &download.got {
+                DownloadGot::Had => ("had", None),
+                DownloadGot::Without { why, older: false } => ("without", Some(why)),
+                DownloadGot::Without { why, older: true } => ("older", Some(why)),
+                DownloadGot::Over => ("over", None),
+            };
+            let number = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+            tx.execute(
+                "INSERT INTO run_downloads (run_id, seq, repo, pull, asked, got, why, failed,
+                                            received, seconds, attempts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    i64::try_from(seq)?,
+                    download.repo.to_string(),
+                    download.pull,
+                    download.asked,
+                    got,
+                    why,
+                    download.failed,
+                    download.received.map(number),
+                    number(download.seconds),
+                    download.attempts,
+                ],
+            )?;
+        }
+        tx.commit()
+            .wrap_err_with(|| format!("recording what run {id} downloaded"))
+    }
+
+    /// What run `id` waited for from GitHub, as [`Store::record_downloads`]
+    /// recorded it.
+    pub fn run_downloads(&self, id: i64) -> Result<Vec<Downloaded>> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT repo, pull, asked, got, why, failed, received, seconds, attempts
+             FROM run_downloads WHERE run_id = ?1 ORDER BY seq",
+        )?;
+        let mut rows = query.query([id])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let why: Option<String> = row.get(4)?;
+            let without = |older| DownloadGot::Without {
+                why: why.clone().unwrap_or_default(),
+                older,
+            };
+            let got = match row.get::<_, String>(3)?.as_str() {
+                "had" => DownloadGot::Had,
+                "without" => without(false),
+                "older" => without(true),
+                _ => DownloadGot::Over,
+            };
+            let number = |n: i64| u64::try_from(n).unwrap_or(0);
+            found.push(Downloaded {
+                repo: RepoName::parse(&row.get::<_, String>(0)?)?,
+                pull: row.get(1)?,
+                asked: row.get(2)?,
+                got,
+                failed: row.get(5)?,
+                received: row.get::<_, Option<i64>>(6)?.map(number),
+                seconds: number(row.get(7)?),
+                attempts: row.get(8)?,
+            });
+        }
+        Ok(found)
     }
 
     /// Records what run `id` goes without as it starts, in place of what an
@@ -947,6 +1021,42 @@ pub(crate) mod tests {
         assert_eq!(had(third), all);
         assert_eq!(had(first)[2].3, "c2");
         assert!(store.run_checkouts(second).unwrap()[0].given_back);
+    }
+
+    #[test]
+    fn what_a_run_downloaded_is_kept_and_replaced() {
+        let mut store = store();
+        let run = queue(&mut store, "h1");
+        let download = |name, got, failed: Option<&str>| Downloaded {
+            repo: RepoName::new("quodlibetor", name),
+            pull: None,
+            asked: false,
+            got,
+            failed: failed.map(Into::into),
+            received: Some(3),
+            seconds: 4,
+            attempts: 2,
+        };
+        let without = |older| DownloadGot::Without {
+            why: "it broke".into(),
+            older,
+        };
+        let all = [
+            download("rings", DownloadGot::Had, None),
+            download("tails", without(false), Some("it broke")),
+            download("eggs", without(true), Some("it broke")),
+            Downloaded {
+                pull: Some(7),
+                asked: true,
+                received: None,
+                attempts: 0,
+                ..download("knuckles", DownloadGot::Over, None)
+            },
+        ];
+        store.record_downloads(run, &all).unwrap();
+        assert_eq!(store.run_downloads(run).unwrap(), all);
+        store.record_downloads(run, &all[..1]).unwrap();
+        assert_eq!(store.run_downloads(run).unwrap(), all[..1]);
     }
 
     /// Part of a file is something it can quote, as a checkout is.

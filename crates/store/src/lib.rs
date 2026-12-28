@@ -93,6 +93,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0058_run_context.sql"),
     include_str!("migrations/0059_claude_beneath.sql"),
     include_str!("migrations/0060_run_recheck.sql"),
+    include_str!("migrations/0061_run_downloads.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.

@@ -23,8 +23,12 @@ expression: "readable(&f, main)"
 <a href="/pr/org/repo/7/runs/3/output">Open on its own page</a>
 </div>
 <div class="runlog" role="log" aria-live="off" aria-label="Agent output" tabindex="0" data-follow-box>
+<div class="dls" id="downloads-3-0" hx-get="/pr/org/repo/7/runs/3/downloads?asked=0" hx-trigger="load" hx-swap="outerHTML">
+</div>
 <h2 class="session" id="session-1">Session 1</h2>
 <div class="tail live" hx-get="/pr/org/repo/7/runs/3/output/1?at=0&amp;box=1" hx-trigger="load" hx-swap="outerHTML">Loading the output… · <a href="/pr/org/repo/7/runs/3/output">open the output page</a>
+</div>
+<div class="dls" id="downloads-3-1" hx-get="/pr/org/repo/7/runs/3/downloads?asked=1" hx-trigger="load" hx-swap="outerHTML">
 </div>
 </div>
 </div>

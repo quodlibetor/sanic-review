@@ -33,7 +33,11 @@ use sanic_core::{
     skip::SkipRules,
 };
 use sanic_github::{Client, Token};
-use sanic_runner::review::{AgentProfile, RunSettings};
+use sanic_runner::{
+    downloads::{Again, Fetch, Got, Line, Lines, What},
+    progress::{Phase, Progress},
+    review::{AgentProfile, RunSettings},
+};
 use sanic_store::{DraftStatus, Store};
 use serde_json::json;
 use tempfile::TempDir;
@@ -119,6 +123,9 @@ struct FakeServe {
     pub(crate) detailing: Mutex<HashSet<PrKey>>,
     /// What each running review waits for, as the worker publishes it.
     pub(crate) run_waits: Mutex<HashMap<i64, RunWait>>,
+    downloads: Mutex<HashMap<i64, Lines>>,
+    /// Each download asked to start over, by its attempt.
+    retried: Mutex<Vec<(u64, u32)>>,
     /// Each sync asked for, whether forced, in order.
     pub(crate) syncs: Mutex<Vec<bool>>,
     /// What `sync` answers; `Started` without one.
@@ -176,6 +183,15 @@ impl Control for FakeServe {
 
     fn run_wait(&self, run: i64) -> Option<RunWait> {
         self.run_waits.lock().unwrap().get(&run).copied()
+    }
+
+    fn downloads(&self, run: i64) -> Option<Lines> {
+        self.downloads.lock().unwrap().get(&run).cloned()
+    }
+
+    fn retry_download(&self, id: u64, attempt: u32) -> bool {
+        self.retried.lock().unwrap().push((id, attempt));
+        true
     }
 
     fn track(
@@ -11138,7 +11154,8 @@ fn run_log_of(page: &str) -> &str {
 /// The fragment URL the run log's placeholder polls.
 fn run_log_url(page: &str) -> String {
     let log = run_log_of(page);
-    let at = log.find(r#"hx-get=""#).expect("a placeholder") + 8;
+    let tail = log.find(r#"class="tail"#).expect("a placeholder");
+    let at = tail + log[tail..].find(r#"hx-get=""#).unwrap() + 8;
     log[at..at + log[at..].find('"').unwrap()].replace("&amp;", "&")
 }
 
@@ -16625,4 +16642,197 @@ async fn settings_list_the_reference_repositories() {
         "{page}"
     );
     assert!(page.contains("log says why") && !page.contains("t0ken"));
+}
+
+fn download(name: &str, id: u64, phase: Phase) -> Line {
+    let what = What::branch(&RepoName::new("quodlibetor", name));
+    Line {
+        what: what.clone(),
+        asked: false,
+        got: Got::NotYet,
+        fetch: Some(Fetch {
+            id,
+            what,
+            progress: Progress {
+                phase,
+                percent: Some(45),
+                received: Some(120 * 1024 * 1024),
+                speed: Some(3 * 1024 * 1024),
+            },
+            attempt: 1,
+            again: None,
+            ended: None,
+            took: Duration::from_secs(65),
+            silent: Duration::ZERO,
+            can_retry: true,
+        }),
+        waits: false,
+    }
+}
+
+/// `html` without its tags.
+fn text_of(html: &str) -> String {
+    let mut text = String::new();
+    for part in html.split('<') {
+        text.push_str(part.split_once('>').map_or(part, |(_, text)| text));
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_runs_log_shows_its_downloads_from_before_its_agent_starts() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    let show = |lines: Vec<Line>, left: Option<u64>| {
+        let left = left.map(Duration::from_secs);
+        let lines = Lines { lines, left };
+        f.serve.downloads.lock().unwrap().insert(run, lines);
+    };
+    let url = format!("/pr/org/repo/7/runs/{run}/downloads?asked=0");
+    show(vec![download("rings", 3, Phase::Receiving)], Some(200));
+    let queued = f.get(&url).await.body;
+    assert!(!queued.contains("rings"), "of an earlier attempt: {queued}");
+    f.store().claim_run(run).unwrap();
+
+    let page = f.get("/pr/org/repo/7").await.body;
+    let log = run_log_of(&page);
+    assert!(log.contains(&format!(r#"hx-get="{url}""#)), "{log}");
+    let page = f.get(&output_uri(7, run)).await.body;
+    let (at, waits) = (
+        page.find("quodlibetor/rings"),
+        page.find("waiting for the agent"),
+    );
+    assert!(at.unwrap() < waits.unwrap(), "{page}");
+
+    let body = f.get(&url).await.body;
+    assert!(body.contains("sanic-change from:body"), "{body}");
+    let said = text_of(&body);
+    for part in [
+        "45%",
+        "120 MiB",
+        "3.0 MiB/s",
+        "1m 05s",
+        "In 3:20 the review starts",
+    ] {
+        assert!(said.contains(part), "{part} in {said}");
+    }
+
+    let mut stalled = download("rings", 3, Phase::Receiving);
+    if let Some(fetch) = &mut stalled.fetch {
+        fetch.silent = Duration::from_secs(12);
+    }
+    show(vec![stalled], Some(200));
+    let said = text_of(&f.get(&url).await.body);
+    assert!(said.contains("120 MiB · nothing for 12s"), "{said}");
+
+    let mut again = download("rings", 3, Phase::Preparing);
+    let mut failed = download("tails", 4, Phase::Receiving);
+    if let Some(fetch) = &mut again.fetch {
+        (fetch.attempt, fetch.again) = (2, Some(Again::Slow(Some(90 * 1024))));
+    }
+    if let Some(fetch) = &mut failed.fetch {
+        fetch.ended = Some(Err("<b>it broke</b>".into()));
+    }
+    failed.got = Got::Without {
+        why: "<b>it broke</b>".into(),
+        older: false,
+    };
+    let mut asked = download("eggs", 5, Phase::Resolving);
+    asked.asked = true;
+    show(vec![again, failed.clone(), asked], Some(9));
+    let body = f.get(&url).await.body;
+    assert!(!body.contains("<b>") && !body.contains("eggs"), "{body}");
+    let said = text_of(&body);
+    for part in [
+        "GitHub is preparing it · 1m 05s · attempt 2, since it crawled at 90 KiB/s",
+        "failed: &lt;b&gt;it broke",
+        "this review still gets it if a retry is done in time",
+    ] {
+        assert!(said.contains(part), "{part} in {said}");
+    }
+    let asked = f.get(&url.replace("asked=0", "asked=1")).await.body;
+    assert!(
+        asked.contains("eggs") && asked.contains("unpacking"),
+        "{asked}"
+    );
+    assert!(!asked.contains("the review starts"), "{asked}");
+
+    let mut over = failed.clone();
+    if let Some(fetch) = &mut over.fetch {
+        fetch.ended = None;
+    }
+    show(vec![over], Some(9));
+    let said = text_of(&f.get(&url).await.body);
+    assert!(said.contains("started over, since"), "{said}");
+    assert!(!said.contains("failed"), "{said}");
+
+    // It went on without it: a retry is no use to it, and the page says so.
+    show(vec![failed.clone()], None);
+    let said = text_of(&f.get(&url).await.body);
+    assert!(said.contains("went on without it"), "{said}");
+    assert!(said.contains("for later reviews, not this one"), "{said}");
+
+    // Over, it's read from the store once `serve` has forgotten it.
+    f.serve.downloads.lock().unwrap().clear();
+    f.store().fail_run(run, "x").unwrap();
+    let kept = [failed.kept(), download("rings", 3, Phase::Receiving).kept()];
+    f.store().record_downloads(run, &kept).unwrap();
+    let body = f.get(&url).await.body;
+    assert!(
+        !body.contains("hx-get") && !body.contains("<button"),
+        "{body}"
+    );
+    let said = text_of(&body);
+    assert!(said.contains("went on without it"), "{said}");
+    assert!(
+        said.contains("the review ended before it was here"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn a_download_its_agent_asked_for_can_still_reach_a_run() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    let mut line = download("rings", 3, Phase::Receiving);
+    line.asked = true;
+    line.got = Got::Without {
+        why: "it took longer than its agent's call may".into(),
+        older: false,
+    };
+    let lines = Lines {
+        lines: vec![line],
+        left: None,
+    };
+    f.serve.downloads.lock().unwrap().insert(run, lines);
+    let url = format!("/pr/org/repo/7/runs/{run}/downloads?asked=1");
+    let body = f.get(&url).await.body;
+    assert!(body.contains("only if it asks again"), "{body}");
+}
+
+#[tokio::test]
+async fn a_download_is_started_over_only_from_its_own_runs_log() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    let lines = Lines {
+        lines: vec![download("rings", 3, Phase::Receiving)],
+        left: None,
+    };
+    f.serve.downloads.lock().unwrap().insert(run, lines);
+    let retry = format!("/pr/org/repo/7/runs/{run}/downloads/retry");
+    let retried = || f.serve.retried.lock().unwrap().clone();
+    let other = f.post(&retry, &[("id", "9"), ("attempt", "1")]).await;
+    assert_eq!(other.status, StatusCode::SEE_OTHER);
+    assert!(retried().is_empty());
+    f.post(&retry, &[("id", "3"), ("attempt", "1")]).await;
+    assert_eq!(retried(), [(3, 1)]);
+    let forged = Request::post(&retry)
+        .header("host", "127.0.0.1")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("id=3&attempt=1"))
+        .unwrap();
+    assert_eq!(f.send(forged).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(retried().len(), 1);
 }

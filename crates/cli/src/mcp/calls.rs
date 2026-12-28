@@ -29,6 +29,7 @@ use sanic_github::{
     SeenRepo,
 };
 use sanic_runner::{
+    downloads::{Downloads, Got},
     prompt::{CHECKOUT_REPO, SEARCH_CODE},
     review::{ReferenceDir, SnapshotDir},
     vcs::VcsResolver,
@@ -915,4 +916,27 @@ async fn what_a_killed_serve_left_is_removed() {
     assert!(!w.extra().exists());
     let mirror = w.data.join("mirrors/org/rings.git");
     assert!(!git(&mirror, &["worktree", "list"]).contains("extra"));
+}
+
+/// Its log shows what it asked for, but not what a chat with it does.
+#[tokio::test]
+async fn what_an_agent_waits_for_shows_in_its_runs_log() {
+    let w = World::new(Visibility::Private).await;
+    let downloads = Downloads::in_data_dir(&w.data);
+    downloads.begin_run(w.run);
+    w.github.is("org/rings", "org/rings", Visibility::Private);
+    w.push("org/rings", "one");
+    w.checkout("org/rings").await.unwrap();
+    let line = || downloads.lines(w.run).unwrap().lines.pop().unwrap();
+    let had = line();
+    assert!(had.asked && had.got == Got::Yes);
+    assert_eq!(had.fetch.as_ref().unwrap().ended, Some(Ok(())));
+    // Nothing more to download, it stays as it was.
+    w.checkout("org/rings").await.unwrap();
+    assert_eq!(line(), had);
+
+    std::fs::rename(w.dir.path().join("github"), w.dir.path().join("gone")).unwrap();
+    w.checkout("org/rings").await.unwrap();
+    assert!(matches!(line().got, Got::Without { older: true, .. }));
+    assert_eq!(downloads.lines(w.run).unwrap().lines.len(), 1);
 }

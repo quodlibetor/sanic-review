@@ -21,6 +21,7 @@ use sanic_core::{
 };
 use sanic_github::{ApiError, PullState, SeenPull, SeenRepo};
 use sanic_runner::{
+    downloads::{Downloads, Got, What},
     extra::{Extras, Owner, Pull},
     prompt::{CHECKOUT_REPO, SEARCH_CODE},
     review::{AgentTools, ReferenceDir},
@@ -93,6 +94,8 @@ pub struct Access {
     program: PathBuf,
     extras: Arc<Extras>,
     snapshots: Snapshots,
+    /// What each run waits for from GitHub, for its log.
+    downloads: Arc<Downloads>,
     /// Each commit being fetched.
     fetches: Fetches<Commit, ()>,
     /// Each PR's head being fetched and checked, with the branch it's to be
@@ -198,6 +201,7 @@ impl Access {
             program,
             extras: Arc::new(Extras::in_data_dir(data_dir)),
             snapshots: Snapshots::in_data_dir(data_dir),
+            downloads: Downloads::in_data_dir(data_dir),
             fetches: Fetches::default(),
             pulls: Fetches::default(),
             store,
@@ -364,8 +368,54 @@ impl Access {
             .await
     }
 
-    /// `wanted`, which `allowed` let in, checked out within `limit`.
+    /// `wanted`, which `allowed` let in, checked out within `limit`. The log of
+    /// the run that asks shows it, but not a chat's.
     async fn check_out(
+        &self,
+        grant: &Grant,
+        allowed: &Allowed,
+        wanted: &Wanted,
+        which: Which<'_>,
+        limit: Duration,
+    ) -> Result<Value, Refusal> {
+        let what = What {
+            repo: wanted.repo.clone(),
+            pull: wanted.pr,
+        };
+        let run = grant.by.chat.is_none().then_some(grant.by.run);
+        if let Some(run) = run {
+            self.downloads.need(run, &what, true);
+        }
+        let answer = Box::pin(self.check_out_now(grant, allowed, wanted, which, limit)).await;
+        if let Some(run) = run {
+            let got = self.got(&what, &answer);
+            self.downloads.got(run, &what, true, got);
+        }
+        answer
+    }
+
+    /// What `answer` says a run got of `what`.
+    fn got(&self, what: &What, answer: &Result<Value, Refusal>) -> Got {
+        let late = || "it took longer than its agent's call may".to_owned();
+        let fetch = self.downloads.latest(what);
+        let (older, why) = match answer {
+            Ok(given) if given["stale"].is_null() => return Got::Yes,
+            Ok(_) => (true, None),
+            Err(refusal) if refusal.code == "still_fetching" => (false, Some(late())),
+            Err(refusal) if refusal.code == "fetch_failed" => (false, None),
+            // It was fetched if it had to be, and refused for something else,
+            // which is on record apart.
+            Err(_) => return Got::Yes,
+        };
+        let why = why.unwrap_or_else(|| match fetch.map(|fetch| fetch.ended) {
+            Some(Some(Err(why))) => why,
+            Some(None) => late(),
+            _ => "looking it up on GitHub failed".to_owned(),
+        });
+        Got::Without { why, older }
+    }
+
+    async fn check_out_now(
         &self,
         grant: &Grant,
         allowed: &Allowed,

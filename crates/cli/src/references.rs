@@ -15,6 +15,7 @@ use sanic_core::{
     run::{BranchCommit, Reference},
 };
 use sanic_runner::{
+    downloads::{Downloads, Got, What},
     review::{ReferenceDir, SnapshotDir},
     snapshot::Snapshots,
 };
@@ -34,6 +35,7 @@ const PATIENCE: Duration = Duration::from_secs(300);
 
 pub struct References {
     snapshots: Snapshots,
+    downloads: Arc<Downloads>,
     data_dir: PathBuf,
     store: Arc<Mutex<Store>>,
     clock: Arc<dyn Clock>,
@@ -41,15 +43,28 @@ pub struct References {
     /// refreshing waits for it, then finds it fresh.
     turns: Mutex<HashMap<RepoName, Arc<tokio::sync::Mutex<()>>>>,
     /// When each repository's last look failed and why, until one succeeds.
-    failed: Mutex<HashMap<RepoName, (SystemTime, String)>>,
+    failed: Mutex<HashMap<RepoName, Failure>>,
     /// [`PATIENCE`], but for tests.
     patience: Duration,
 }
+
+/// Why a look failed.
+#[derive(Clone)]
+struct Failure {
+    when: SystemTime,
+    why: String,
+    /// The repository's last download by then.
+    fetch: Option<u64>,
+}
+
+/// What a run waits for, with its download as it stood then, if there was one.
+type Waited = (ReferenceDir, Option<u64>);
 
 impl References {
     pub fn new(data_dir: &Path, store: Arc<Mutex<Store>>, clock: Arc<dyn Clock>) -> Self {
         Self {
             snapshots: Snapshots::in_data_dir(data_dir),
+            downloads: Downloads::in_data_dir(data_dir),
             data_dir: data_dir.to_owned(),
             store,
             clock,
@@ -76,16 +91,23 @@ impl References {
     /// Those not looked at lately are refreshed, at once; one that can't be,
     /// or not in time, is as it last was, or missing. The refreshes go on
     /// without this, since stopping git midway would leave a checkout half
-    /// made; each ends by itself.
-    pub async fn latest(self: &Arc<Self>, git_url: &str, repos: &[RepoName]) -> Vec<ReferenceDir> {
-        let refreshes = repos
-            .iter()
-            .map(|repo| {
-                let (this, git_url, repo) = (Arc::clone(self), git_url.to_owned(), repo.clone());
-                tokio::spawn(async move { this.refresh(&git_url, &repo).await })
+    /// made; each ends by itself. Run `run`'s log shows them.
+    pub async fn latest(
+        self: &Arc<Self>,
+        run: i64,
+        git_url: &str,
+        repos: &[RepoName],
+    ) -> Vec<ReferenceDir> {
+        let refresh = |i: usize| {
+            let (this, git_url) = (Arc::clone(self), git_url.to_owned());
+            let repo = repos[i].clone();
+            tokio::spawn(async move {
+                let dir = this.refresh(&git_url, &repo).await;
+                let latest = dir.reference.error.is_none();
+                this.waited(run, dir, latest)
             })
-            .collect();
-        self.gather(refreshes, |i| {
+        };
+        self.gather(run, repos, refresh, |i| {
             let repo = &repos[i];
             let at = self.last(repo);
             let dir = as_it_is(&self.snapshots, repo, at, LATE);
@@ -101,47 +123,105 @@ impl References {
     /// `recorded`, which an earlier run had, at the commits it had them.
     pub async fn again(
         self: &Arc<Self>,
+        run: i64,
         git_url: &str,
         recorded: Vec<Reference>,
     ) -> Vec<ReferenceDir> {
-        let checkouts = recorded
-            .iter()
-            .map(|reference| {
-                let (this, git_url) = (Arc::clone(self), git_url.to_owned());
-                let reference = reference.clone();
-                tokio::spawn(async move { at_commit(&this.snapshots, &git_url, reference).await })
+        let repos: Vec<_> = recorded.iter().map(|r| r.repo.clone()).collect();
+        let check_out = |i: usize| {
+            let (this, git_url) = (Arc::clone(self), git_url.to_owned());
+            let reference = recorded[i].clone();
+            tokio::spawn(async move {
+                let dir = at_commit(&this.snapshots, &git_url, reference).await;
+                // One it never had is nothing to wait for.
+                let had = dir.dir.is_some() || dir.reference.at.is_none();
+                this.waited(run, dir, had)
             })
-            .collect();
-        self.gather(checkouts, |i| {
+        };
+        self.gather(run, &repos, check_out, |i| {
             let Reference { repo, at, .. } = &recorded[i];
             as_it_is(&self.snapshots, repo, at.clone(), LATE)
         })
         .await
     }
 
-    /// What `tasks` come to, or `otherwise`, by index, for one that isn't
-    /// done in time.
+    /// `dir`, which a wait of run `run`'s came to, told to its log: whether it
+    /// `has` what it waited for.
+    fn waited(&self, run: i64, dir: ReferenceDir, has: bool) -> Waited {
+        let what = What::branch(&dir.reference.repo);
+        let last = self.downloads.latest(&what);
+        let id = last.as_ref().map(|fetch| fetch.id);
+        let got = if has {
+            Got::Yes
+        } else {
+            let failed = last.and_then(|fetch| fetch.ended?.err());
+            let why = failed.unwrap_or_else(|| "looking it up on GitHub failed".to_owned());
+            let older = dir.dir.is_some();
+            Got::Without { why, older }
+        };
+        self.downloads.got(run, &what, false, got);
+        (dir, id)
+    }
+
+    /// What `start`ing each of `repos`, by index, comes to, or `otherwise` for
+    /// one that isn't done in time. One whose download failed and that you had
+    /// started over since is started again, while there's time.
     async fn gather(
         &self,
-        tasks: Vec<tokio::task::JoinHandle<ReferenceDir>>,
+        run: i64,
+        repos: &[RepoName],
+        start: impl Fn(usize) -> tokio::task::JoinHandle<Waited>,
         otherwise: impl Fn(usize) -> ReferenceDir,
     ) -> Vec<ReferenceDir> {
         let deadline = tokio::time::Instant::now() + self.patience;
-        let mut dirs = Vec::with_capacity(tasks.len());
-        for (i, task) in tasks.into_iter().enumerate() {
-            let why = match tokio::time::timeout_at(deadline, task).await {
-                Ok(Ok(dir)) => {
-                    dirs.push(dir);
-                    continue;
-                }
-                Ok(Err(crash)) => format!("preparing it crashed: {crash}"),
-                Err(_) => LATE.to_owned(),
-            };
-            let dir = otherwise(i);
-            warn!(url = %url(&dir.reference.repo), "going on without a reference repository's refresh: {why}");
-            dirs.push(dir);
+        let whats: Vec<_> = repos.iter().map(What::branch).collect();
+        let begin = |i: usize| {
+            self.downloads.need(run, &whats[i], false);
+            (i, start(i))
+        };
+        self.downloads.until(run, Some(deadline));
+        let _ticking = self.downloads.ticking();
+        let mut dirs: Vec<Option<ReferenceDir>> = repos.iter().map(|_| None).collect();
+        let mut tasks: Vec<_> = (0..repos.len()).map(begin).collect();
+        while !tasks.is_empty() {
+            let mut failed = Vec::new();
+            for (i, task) in tasks {
+                let why = match tokio::time::timeout_at(deadline, task).await {
+                    Ok(Ok((dir, fetch))) => {
+                        if dir.reference.error.is_some() {
+                            failed.push((i, fetch));
+                        }
+                        dirs[i] = Some(dir);
+                        continue;
+                    }
+                    Ok(Err(crash)) => format!("preparing it crashed: {crash}"),
+                    Err(_) => LATE.to_owned(),
+                };
+                let dir = otherwise(i);
+                warn!(url = %url(&repos[i]), "going on without a reference repository's refresh: {why}");
+                let older = dir.dir.is_some();
+                let got = Got::Without { why, older };
+                self.downloads.got(run, &whats[i], false, got);
+                dirs[i] = Some(dir);
+            }
+            tasks = failed
+                .into_iter()
+                .filter(|(i, fetch)| self.is_newer(&whats[*i], *fetch))
+                .map(|(i, _)| begin(i))
+                .collect();
         }
-        dirs
+        self.downloads.until(run, None);
+        let each = dirs.into_iter().enumerate();
+        each.map(|(i, dir)| dir.unwrap_or_else(|| otherwise(i)))
+            .collect()
+    }
+
+    /// Whether `what` was downloaded, or is being, since its download was
+    /// `fetch`.
+    fn is_newer(&self, what: &What, fetch: Option<u64>) -> bool {
+        self.downloads
+            .latest(what)
+            .is_some_and(|last| Some(last.id) != fetch && !matches!(last.ended, Some(Err(_))))
     }
 
     /// The default branch as the last look that succeeded found it.
@@ -153,7 +233,7 @@ impl References {
         last.and_then(|last| last.at)
     }
 
-    fn failed(&self) -> MutexGuard<'_, HashMap<RepoName, (SystemTime, String)>> {
+    fn failed(&self) -> MutexGuard<'_, HashMap<RepoName, Failure>> {
         self.failed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -170,7 +250,12 @@ impl References {
             return held(repo, at.clone(), snapshot);
         }
         let why = match failed {
-            Some((when, why)) if self.is_within(when, FAILED) => why,
+            // One you had downloaded again since may be there now.
+            Some(Failure { when, why, fetch })
+                if self.is_within(when, FAILED) && !self.is_newer(&What::branch(repo), fetch) =>
+            {
+                why
+            }
             _ => match self.look(git_url, repo).await {
                 Ok(found) => {
                     self.failed().remove(repo);
@@ -183,7 +268,12 @@ impl References {
                         warn!(url = %url(repo), "recording that failed: {err:?}");
                     }
                     // As of now: the look itself may have taken a while.
-                    let failure = (self.clock.now(), why.clone());
+                    let fetch = self.downloads.latest(&What::branch(repo));
+                    let failure = Failure {
+                        when: self.clock.now(),
+                        why: why.clone(),
+                        fetch: fetch.map(|fetch| fetch.id),
+                    };
                     self.failed().insert(repo.clone(), failure);
                     why
                 }
@@ -479,7 +569,10 @@ mod tests {
         }
 
         async fn latest(&self) -> ReferenceDir {
-            let mut dirs = self.references.latest(&self.git_url(), &[tornado()]).await;
+            let mut dirs = self
+                .references
+                .latest(1, &self.git_url(), &[tornado()])
+                .await;
             assert_eq!(dirs.len(), 1);
             dirs.remove(0)
         }
@@ -543,7 +636,7 @@ mod tests {
         let gone = RepoName::new("quodlibetor", "emeralds");
         let dirs = w
             .references
-            .latest(&w.git_url(), &[gone.clone(), tornado()])
+            .latest(1, &w.git_url(), &[gone.clone(), tornado()])
             .await;
         assert_eq!(dirs[0].reference.repo, gone);
         assert!(dirs[0].dir.is_none() && dirs[0].reference.at.is_none());
@@ -591,7 +684,7 @@ mod tests {
         // One that's there needs no turn at the mirror.
         let again = w
             .references
-            .again(&w.git_url(), vec![had.reference.clone()])
+            .again(1, &w.git_url(), vec![had.reference.clone()])
             .await;
         assert_eq!(again[0].reference, had.reference);
         assert!(again[0].dir.is_some());
@@ -607,7 +700,7 @@ mod tests {
         recorded.at.as_mut().unwrap().commit = "b".repeat(40);
         let again = w
             .references
-            .again(&w.git_url(), vec![recorded.clone()])
+            .again(1, &w.git_url(), vec![recorded.clone()])
             .await;
         assert!(again[0].dir.is_none());
         assert_eq!(again[0].reference.at, recorded.at);
@@ -623,8 +716,8 @@ mod tests {
         let url = w.git_url();
         let repos = [tornado()];
         let (a, b) = tokio::join!(
-            w.references.latest(&url, &repos),
-            w.references.latest(&url, &repos)
+            w.references.latest(1, &url, &repos),
+            w.references.latest(1, &url, &repos)
         );
         assert_eq!(a[0].reference, b[0].reference);
         let recorded = vec![a[0].reference.clone()];
@@ -633,7 +726,7 @@ mod tests {
         w.wait(FRESH);
         assert_ne!(commit(&w.latest().await), first);
         assert!(!w.references.snapshots.path(&tornado(), &first).exists());
-        let again = w.references.again(&url, recorded.clone()).await;
+        let again = w.references.again(1, &url, recorded.clone()).await;
         assert_eq!(again[0].reference, recorded[0]);
         let lib = again[0].dir.as_ref().unwrap().path().join("lib.rs");
         assert_eq!(std::fs::read_to_string(lib).unwrap(), "one");
@@ -650,5 +743,103 @@ mod tests {
         assert!(!path.exists());
         let known = w.store.lock().unwrap().reference_repo(&tornado()).unwrap();
         assert!(known.is_none());
+    }
+
+    /// Fails to be fetched until the returned is put back.
+    fn broken(bare: &Path) -> (PathBuf, PathBuf) {
+        let (objects, away) = (bare.join("objects"), bare.join("away"));
+        std::fs::rename(&objects, &away).unwrap();
+        std::fs::create_dir(&objects).unwrap();
+        (away, objects)
+    }
+
+    fn mend((away, objects): (PathBuf, PathBuf)) {
+        std::fs::remove_dir_all(&objects).unwrap();
+        std::fs::rename(away, objects).unwrap();
+    }
+
+    async fn until<T>(mut found: impl FnMut() -> Option<T>) -> T {
+        let limit = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(found) = found() {
+                return found;
+            }
+            assert!(tokio::time::Instant::now() < limit, "it never came");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// While a run waits for something else, a download that failed and is
+    /// started over still reaches it, and its log follows.
+    #[tokio::test]
+    async fn a_download_started_over_in_time_reaches_the_run() {
+        let w = World::new();
+        let first = w.push("one");
+        let slow = RepoName::new("quodlibetor", "tails");
+        let bare = w.dir.path().join("github/quodlibetor/tails.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        let from = w.bare();
+        git(
+            &bare,
+            &["clone", "-q", "--bare", from.to_str().unwrap(), "."],
+        );
+        let broken = broken(&w.bare());
+        let lock = w.dir.path().join("data/mirrors/quodlibetor/tails.git.lock");
+        let held = sanic_runner::mirror::lock_file(&lock, || {}).await.unwrap();
+
+        let downloads = Arc::clone(&w.references.downloads);
+        downloads.begin_run(7);
+        let line = |repo: &RepoName| {
+            let lines = downloads.lines(7).unwrap().lines;
+            lines.into_iter().find(|line| line.what.repo == *repo)
+        };
+        let (url, repos) = (w.git_url(), [tornado(), slow.clone()]);
+        let watch = async {
+            let failed =
+                until(|| line(&tornado()).filter(|line| matches!(line.got, Got::Without { .. })));
+            let fetch = failed.await.fetch.unwrap();
+            assert!(fetch.ended.clone().unwrap().is_err() && fetch.can_retry);
+            assert!(downloads.lines(7).unwrap().left.is_some());
+            assert!(until(|| line(&slow)).await.waits);
+            mend(broken);
+            assert!(downloads.retry(fetch.id, fetch.attempt));
+            until(|| {
+                let again = line(&tornado())?.fetch?;
+                (again.id != fetch.id && again.ended == Some(Ok(()))).then_some(())
+            })
+            .await;
+            drop(held);
+        };
+        let (dirs, ()) = tokio::join!(w.references.latest(7, &url, &repos), watch);
+        for dir in &dirs {
+            assert_eq!(commit(dir), first);
+            assert_eq!(dir.reference.error, None);
+        }
+        let lines = downloads.lines(7).unwrap();
+        assert!(lines.left.is_none());
+        assert!(lines.lines.iter().all(|line| line.got == Got::Yes));
+        assert_eq!(lines.lines.len(), 2);
+    }
+
+    /// One started over after a run went on without it is there for the next,
+    /// however recently it failed.
+    #[tokio::test]
+    async fn a_download_started_over_later_is_there_for_the_next_run() {
+        let w = World::new();
+        let first = w.push("one");
+        let broken = broken(&w.bare());
+        let downloads = Arc::clone(&w.references.downloads);
+        downloads.begin_run(1);
+        assert!(w.latest().await.dir.is_none());
+        mend(broken);
+        assert!(
+            w.latest().await.dir.is_none(),
+            "it isn't asked for again yet"
+        );
+        let what = What::branch(&tornado());
+        let failed = downloads.latest(&what).unwrap();
+        assert!(downloads.retry(failed.id, failed.attempt));
+        until(|| (downloads.latest(&what)?.ended? == Ok(())).then_some(())).await;
+        assert_eq!(commit(&w.latest().await), first);
     }
 }

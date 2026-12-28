@@ -29,6 +29,7 @@ use sanic_core::{
     skip::SkipRules,
 };
 use sanic_github::ApiError;
+use sanic_runner::downloads::{Downloads, Line};
 use sanic_runner::extra::ClaudeReach;
 use sanic_runner::place::Place;
 use sanic_runner::review::{
@@ -56,6 +57,8 @@ use sanic_web::RunWait;
 pub struct Worker {
     runner: ReviewRunner,
     references: Arc<References>,
+    /// What each run waits for from GitHub, for its log.
+    downloads: Arc<Downloads>,
     data_dir: PathBuf,
     /// The GitHub login reviews are drafted for.
     me: String,
@@ -373,6 +376,7 @@ impl Worker {
                 Arc::clone(&store),
                 Arc::new(SystemClock),
             )),
+            downloads: Downloads::in_data_dir(data_dir),
             data_dir: data_dir.to_owned(),
             me: me.to_owned(),
             store,
@@ -826,6 +830,7 @@ impl Worker {
             warn!(url = %run.request.key.url(), "reading the run's effort failed: {err:?}");
             run.effort
         });
+        self.downloads.begin_run(run.id);
         let outcome = self
             .review(
                 &QueuedRun {
@@ -836,11 +841,24 @@ impl Worker {
             )
             .await;
         self.finish(&run);
+        self.keep_downloads(&run);
         let stored = self.record(&run, &stop, outcome);
         if let Err(err) = stored {
             warn!(url = %run.request.key.url(), "recording the run failed: {err:?}");
         }
         self.log_counts();
+    }
+
+    /// Keeps what `run`, which is over, waited for from GitHub.
+    fn keep_downloads(&self, run: &QueuedRun) {
+        self.downloads.end_run(run.id);
+        let Some(waited) = self.downloads.lines(run.id) else {
+            return;
+        };
+        let kept: Vec<_> = waited.lines.iter().map(Line::kept).collect();
+        if let Err(err) = self.store().record_downloads(run.id, &kept) {
+            warn!(url = %run.request.key.url(), "{err:?}");
+        }
     }
 
     /// Stores how `run` ended, as `outcome` says, and logs it.
@@ -986,6 +1004,7 @@ impl Worker {
         let url = run.request.key.url();
         error!(url = %url, "review crashed: {panic}");
         self.finish(&run);
+        self.keep_downloads(&run);
         let resumed = self
             .resuming
             .lock()
@@ -1426,14 +1445,16 @@ impl Worker {
         settings: &RunSettings,
     ) -> Result<Vec<ReferenceDir>> {
         let git_url = &settings.git_url;
+        let gate = self.gate.get();
+        let _waiting = gate.map(|gate| gate.waiting(run.id, RunWait::Repositories));
         if let Some(revision) = &run.revision {
             let mut recorded = self.store().run_references(revision.revises)?;
             // Its session never had these: none was available.
             recorded.retain(|r| settings.profile.reach.covers(&r.repo));
-            return Ok(self.references.again(git_url, recorded).await);
+            return Ok(self.references.again(run.id, git_url, recorded).await);
         }
         let repos = &settings.profile.reference_repos;
-        Ok(self.references.latest(git_url, repos).await)
+        Ok(self.references.latest(run.id, git_url, repos).await)
     }
 
     /// `run` under its PR's profile as last recorded, which may not be the
@@ -1942,6 +1963,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::visibility::tests::{Fake, Flaky};
+    use sanic_runner::downloads::{Got, What};
 
     struct NoCheckouts;
 
@@ -4203,6 +4225,27 @@ pub(crate) mod tests {
         fetched: true,
         pushed: false,
     };
+
+    #[test]
+    fn what_a_run_downloaded_is_kept_once_its_over() {
+        let (worker, store, run, _) = gated(false, &[]);
+        let what = |name| What::branch(&RepoName::new("quodlibetor", name));
+        worker.downloads.begin_run(run.id);
+        worker.downloads.need(run.id, &what("rings"), false);
+        worker.downloads.need(run.id, &what("tails"), false);
+        let without = Got::Without {
+            why: "it broke".into(),
+            older: false,
+        };
+        worker
+            .downloads
+            .got(run.id, &what("rings"), false, without.clone());
+        worker.keep_downloads(&run);
+        let kept = store.lock().unwrap().run_downloads(run.id).unwrap();
+        let kept: Vec<_> = kept.into_iter().map(Line::from).collect();
+        assert_eq!(kept.len(), 1, "one that was never waited for says nothing");
+        assert_eq!((&kept[0].what, &kept[0].got), (&what("rings"), &without));
+    }
 
     #[tokio::test]
     async fn the_gate_goes_on_at_the_same_head_and_reads_the_pr_once_asked() {

@@ -1509,8 +1509,9 @@ stopped. A rate limit holds the answer until the pause is over rather
 than failing it, and logs that the review waits, since it holds its slot
 meanwhile. The run shows as running all along; its strip on the PR page
 and its banner say "waiting for GitHub" until the summary is in, then
-"waiting for comments" while it waits for bodies, below. What the
-refresh found decides:
+"waiting for comments" while it waits for bodies, below. While it then
+waits for its reference repositories they say so, and its log says how far
+each is (Downloads, under Dashboard). What the refresh found decides:
 
 - A refresh that recorded nothing (the fetch failed, or the PR is
   outside the recency window or matches no profile) leaves the store as
@@ -1990,7 +1991,9 @@ lacks it. This costs no API rate limit. Runs that need the same repository
 at once share one look, a failed one included, which also stands for the runs
 that start shortly after it. A run waits a limited time for all of its
 repositories (`PATIENCE`), then goes on with what's already on disk; the
-fetch carries on for the next run. A fetch or checkout has a limit too, and
+fetch carries on for the next run. The run's log shows how far each is (see
+Downloads under Dashboard), and one that failed and that you have started over
+reaches a run that still waits for others. A fetch or checkout has a limit too, and
 gives up sooner on an HTTP remote that stays silent, for longer than one
 preparing a large pack does. The mirror keeps the branch at `refs/sanic/default`, so
 only new commits are fetched. `serve` does the same for every profile's
@@ -2454,6 +2457,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, for a PR the base's commit its diff is from, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it. `chat` is the chat that asked, null for the run's own agent, `given_back` marks what it got for its session having had it, and `landed` a checkout that was made in full, without which it isn't something the session had. One that failed, or took too long, once it had begun says so in `error`, and a row after it has what the agent got instead |
 | `run_searches` | per code search a run's agent asked `serve` for: when, its text, repository, path, extension, language and page as the agent gave them, how many results it was given, how many were dropped as not its to have, or why it got nothing; and the chat that asked, as in `run_checkouts` |
 | `run_search_repos` | per search, the repositories its results were from, the PR's own aside |
+| `run_downloads` | per run, what it waited for from GitHub, in order: the repository or PR, whether its agent asked for it, whether it got it or went on without it and why, and for its download why it failed, the bytes received, how long it took and how many attempts it needed. Written as the run ends; until then it's in memory |
 | `run_withheld` | per run, the repositories its profile names that it didn't get because anyone may read its review |
 | `chats` | per chat whose agent can ask `serve` for repositories: its run, the run whose worktree it's in, when it was opened and closed, whether it may edit files, and whether it's a printed command. One open chat at most per worktree |
 | `reference_repos` | per reference repository, its default branch and commit as last looked at, when, and the error of the last refresh if it failed |
@@ -3749,6 +3753,45 @@ fonttools (run through `uv`, which only this task needs) to
   never send the flag, so they never get a marker: there the log is the
   whole page, or never polls.
 
+  **Downloads.** Before the transcript, from before the agent starts, the
+  log has a line for each thing the run waits for from GitHub: the PR's own
+  head, if the mirror lacks it, and its reference repositories. What its
+  agent asks for as it goes has its lines after the transcript. One that
+  needed no download has no line. A line says what's going on: a wait for
+  sanic-review's own copy, GitHub preparing it, how much was received and
+  how fast, unpacking, checking out, and at the end how much it was and how
+  long it took, or why the run went on without it. From the second attempt
+  on it says which it is and why there was another. While the run waits for
+  its reference repositories, it says when the review starts without them;
+  nothing sets such a limit on the PR's own head.
+
+  A download belongs to no run (`sanic_runner::downloads`): two runs that
+  need the same repository show the same one, and one that a run went on
+  without goes on being followed there. It's in memory, for the downloads
+  this `serve` makes, and a change to one that a run's log shows moves the
+  change token (Live refresh), so nothing is written as it goes. The lines
+  are written to `run_downloads` as the run ends, for when `serve` has
+  forgotten them. Only numbers are taken from what git says of its progress,
+  and a failure is put in sanic-review's own words, since part of what git
+  says is the remote's; the log of `serve` has the rest.
+
+  **Retry**, on a download under way or failed, drops the attempt and
+  starts a new one, or starts a failed one over, with the automatic
+  attempts to come afresh. It posts to the dashboard, with the CSRF token,
+  and changes nothing on GitHub. It names the download and the attempt the
+  page showed, and does nothing if that isn't the last any more, so two
+  clicks, or two tabs, drop one attempt. It acts only on this `serve`'s
+  downloads: one that another process makes shows only as a wait. A run
+  that already went on without the repository doesn't get it, which the
+  line says; later ones do, and so does its own agent if it was the one to
+  ask and asks again. The line rereads as the numbers change, so
+  while a pointer is down on the page `app.js` holds that swap, and the
+  click lands.
+
+  The TUI shows no run's output. A download that takes a while, each new
+  attempt, and a run that goes on without a repository are in the log of
+  `serve`, which its Activity pane shows.
+
   A run or PR that's gone answers the poll with a tail that
   stops, not an error, as the status strip's poll does, since htmx
   doesn't swap an error and the poll would never end.
@@ -3867,7 +3910,8 @@ fonttools (run through `uv`, which only this task needs) to
   - running: `⟳ <new> running <how long>`, since it started, with
     `, waiting for GitHub`, `, waiting for comments` or `, waiting for GitHub
     to say which repositories are public` while the run gate
-    holds it (see Run gate under Runner);
+    holds it (see Run gate under Runner), and `, getting the repositories
+    its agent reads` while it waits for those;
   - succeeded: `✓ <new> ready → view it`, linking that run;
   - failed or crashed: `✗ <new> failed → see why`, linking that run;
   - nothing (none, or cancelled or superseded): `<new> not reviewed`.

@@ -26,6 +26,7 @@ use sanic_core::{
     repo::RepoName,
 };
 use sanic_github::{Client, Token};
+use sanic_runner::downloads::Lines;
 use sanic_runner::review::{AgentProfile, RunSettings};
 use sanic_store::{Cancelled, Refusal, Store};
 use sanic_web::{
@@ -141,6 +142,14 @@ impl Control for DemoServe {
 
     fn run_wait(&self, _: i64) -> Option<RunWait> {
         None
+    }
+
+    fn downloads(&self, _: i64) -> Option<Lines> {
+        None
+    }
+
+    fn retry_download(&self, _: u64, _: u32) -> bool {
+        false
     }
 
     fn track(&self, _: PrKey) -> Pin<Box<dyn Future<Output = Result<Tracked>> + Send + '_>> {
