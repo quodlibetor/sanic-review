@@ -169,6 +169,38 @@ pub struct BranchCommit {
     pub looked_at: String,
 }
 
+/// Something a run waited for from GitHub, as its log keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downloaded {
+    pub repo: RepoName,
+    /// The PR whose head it was, or `None` for the default branch.
+    pub pull: Option<u32>,
+    /// Its agent asked for it, rather than its profile.
+    pub asked: bool,
+    pub got: DownloadGot,
+    /// Why its download failed, if it did.
+    pub failed: Option<String>,
+    /// Bytes.
+    pub received: Option<u64>,
+    pub seconds: u64,
+    /// 0 without a download.
+    pub attempts: u32,
+}
+
+/// What a run got of something it waited for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadGot {
+    Had,
+    /// It went on without the latest, because of this, but with an `older` copy
+    /// if there was one.
+    Without {
+        why: String,
+        older: bool,
+    },
+    /// It was over first.
+    Over,
+}
+
 /// What a session's agent was given to read beside its PRs, over every run
 /// the session continues.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

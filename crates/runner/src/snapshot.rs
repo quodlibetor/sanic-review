@@ -20,6 +20,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use sanic_core::repo::RepoName;
 
+use crate::downloads::What;
 use crate::mirror::{
     FETCH_LIMIT, Mirrors, clear_half_made, git_command, git_within, remove_worktree, repo_url,
 };
@@ -90,7 +91,8 @@ impl Snapshots {
         self.mirrors
             .fetch_commit(git_url, repo, commit, DEFAULT_REF)
             .await?;
-        let _taken = self.mirrors.take(repo, &mut |_| {}).await?;
+        let (what, mirror) = (What::branch(repo), self.mirrors.mirror_path(repo));
+        let _taken = self.mirrors.take_for(&what, &mirror).await?;
         let path = self.path(repo, commit);
         let lock = lock_path(&path);
         if !(path.is_dir() && lock.is_file()) {

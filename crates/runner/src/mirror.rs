@@ -10,25 +10,29 @@ use std::{
     fs::TryLockError,
     os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
+    pin::Pin,
     process::{Output, Stdio},
     sync::{Arc, LazyLock, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use color_eyre::{
     Section,
-    eyre::{Result, WrapErr, eyre},
+    eyre::{Report, Result, WrapErr, eyre},
 };
 use sanic_core::{
     hold::{ClaudeLink, is_claude_path},
     pr::PrKey,
     repo::RepoName,
 };
-use tokio::process::Command;
+use tokio::{io::AsyncReadExt, process::Command, time::Instant};
+use tracing::warn;
 
 use crate::{
     claude::KillGroup,
     diff::{CONTEXT, LineMap},
+    downloads::{Again, Download, Downloads, TICK, What},
+    progress::{Crawl, Phase, Progress, Said},
 };
 
 /// How long fetching, or checking a commit out, may take. Long, for the
@@ -52,6 +56,44 @@ const LOCK_POLL: Duration = Duration::from_millis(100);
 /// [`clear_packs`] to take it for abandoned.
 const SETTLED: Duration = Duration::from_mins(5);
 
+/// How a fetch is tried again. A transfer can crawl for as long as its
+/// connection lasts, where a new one doesn't.
+#[derive(Debug, Clone, Copy)]
+struct Tries {
+    /// The last takes whatever speed it gets, for a link that's simply slow.
+    most: u32,
+    /// Bytes a second that are fast enough, and how long it may be slower.
+    enough: u64,
+    patience: Duration,
+    /// Before another attempt once the connection broke.
+    pause: Duration,
+}
+
+const TRIES: Tries = Tries {
+    most: 3,
+    enough: 256 * 1024,
+    patience: Duration::from_secs(15),
+    pause: Duration::from_secs(2),
+};
+
+/// What a fetch that failed is made again from.
+#[derive(Debug, Clone)]
+enum Refetch {
+    Commit {
+        git_url: String,
+        repo: RepoName,
+        commit: String,
+        keep: String,
+    },
+    Pull {
+        git_url: String,
+        key: PrKey,
+        head: String,
+        base: String,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct Mirrors {
     root: PathBuf,
 }
@@ -166,6 +208,40 @@ impl Mirrors {
         Self { root }
     }
 
+    fn downloads(&self) -> Arc<Downloads> {
+        Downloads::of(&self.root)
+    }
+
+    /// Puts a fetch of `what` on record, which is made `again` if it fails and
+    /// you ask.
+    fn download(&self, what: &What, again: Refetch) -> Download {
+        let mirrors = self.clone();
+        let restart = move || mirrors.clone().refetch(again.clone());
+        self.downloads().begin(what, Arc::new(restart))
+    }
+
+    fn refetch(self, again: Refetch) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let fetched = match &again {
+                Refetch::Commit {
+                    git_url,
+                    repo,
+                    commit,
+                    keep,
+                } => self.fetch_commit(git_url, repo, commit, keep).await,
+                Refetch::Pull {
+                    git_url,
+                    key,
+                    head,
+                    base,
+                } => self.fetch_pr(git_url, key, head, base).await,
+            };
+            if let Err(err) = fetched {
+                warn!("downloading a repository again failed: {err:?}");
+            }
+        })
+    }
+
     pub(crate) fn mirror_path(&self, repo: &RepoName) -> PathBuf {
         self.root
             .join(&repo.owner)
@@ -252,9 +328,12 @@ impl Mirrors {
         head_sha: &str,
         base_sha: &str,
     ) -> Result<()> {
-        let mut progress = |_| {};
-        let _taken = self.take(&key.repo, &mut progress).await?;
-        self.fetch(git_url, key, head_sha, base_sha, &mut progress)
+        let what = What {
+            repo: key.repo.clone(),
+            pull: Some(key.number),
+        };
+        let _taken = self.take_for(&what, &self.mirror_path(&key.repo)).await?;
+        self.fetch(git_url, key, head_sha, base_sha, &mut |_| {})
             .await?;
         Ok(())
     }
@@ -276,6 +355,14 @@ impl Mirrors {
         take(&self.mirror_path(repo), progress).await
     }
 
+    /// Takes the locks for `path`, on record as a wait for `what` meanwhile.
+    pub(crate) async fn take_for(&self, what: &What, path: &Path) -> Result<Taken> {
+        let downloads = self.downloads();
+        let mut waits = None;
+        let waiting = &mut |_| waits = Some(downloads.waiting(what));
+        take(path, waiting).await
+    }
+
     /// Makes `repo`'s mirror, if it's not there, and fetches `commit` into
     /// it as `keep`, a ref fetches after it start from, unless it has all of
     /// it. Checkouts from the mirror go on meanwhile.
@@ -287,25 +374,38 @@ impl Mirrors {
         keep: &str,
     ) -> Result<()> {
         let mirror = self.mirror_path(repo);
-        let _turn = take(&branch_lock(&mirror), &mut |_| {}).await?;
+        let what = What::branch(repo);
+        let _turn = self.take_for(&what, &branch_lock(&mirror)).await?;
         if mirror.is_dir() && has_all(&mirror, commit).await {
             return Ok(());
         }
         {
-            let _taken = self.take(repo, &mut |_| {}).await?;
+            let _taken = self.take_for(&what, &mirror).await?;
             init(&mirror).await?;
             clear_packs(&mirror);
         }
         let url = repo_url(git_url, repo);
         let refspec = format!("+{commit}:{keep}");
-        let mut fetched = fetch_refs(&mirror, &url, &[&refspec]).await;
+        let again = Refetch::Commit {
+            git_url: git_url.to_owned(),
+            repo: repo.clone(),
+            commit: commit.to_owned(),
+            keep: keep.to_owned(),
+        };
+        let mut download = self.download(&what, again);
+        // The one of its two locks that this hasn't taken.
+        let beside = &mirror;
+        let mut fetched = fetch_refs(&mirror, &url, &[&refspec], beside, &mut download).await;
         // Git ends a fetch by reading every worktree's entry, and gives up on
         // one that a checkout beside this is halfway through making. All of
         // the commit is here by then, so fetching again only moves the ref.
         if fetched.is_err() && self.has_all_settled(repo, commit).await? {
-            fetched = fetch_refs(&mirror, &url, &[&refspec]).await;
+            fetched = fetch_refs(&mirror, &url, &[&refspec], beside, &mut download).await;
         }
-        fetched.wrap_err_with(|| format!("fetching {commit} from {url}"))
+        download.end(fetched.as_ref().map_err(NotFetched::why).copied());
+        fetched
+            .map_err(|failed| failed.err)
+            .wrap_err_with(|| format!("fetching {commit} from {url}"))
     }
 
     /// [`has_all`], while no checkout from `repo`'s mirror is being made.
@@ -340,8 +440,23 @@ impl Mirrors {
             }
             let url = repo_url(git_url, &key.repo);
             let pull_ref = format!("+refs/pull/{0}/head:refs/pull/{0}/head", key.number);
-            fetch_refs(&mirror, &url, &[&pull_ref, base_sha])
-                .await
+            let what = What {
+                repo: key.repo.clone(),
+                pull: Some(key.number),
+            };
+            let again = Refetch::Pull {
+                git_url: git_url.to_owned(),
+                key: key.clone(),
+                head: head_sha.to_owned(),
+                base: base_sha.to_owned(),
+            };
+            let mut download = self.download(&what, again);
+            let refs = [&*pull_ref, base_sha];
+            let beside = &branch_lock(&mirror);
+            let fetched = fetch_refs(&mirror, &url, &refs, beside, &mut download).await;
+            download.end(fetched.as_ref().map_err(NotFetched::why).copied());
+            fetched
+                .map_err(|failed| failed.err)
                 .wrap_err_with(|| format!("fetching {} from {url}", key.url()))?;
             if !has_commit(&mirror, head_sha).await {
                 return Err(eyre!(
@@ -517,6 +632,11 @@ fn try_take(path: &Path) -> Option<Taken> {
 /// mirror's locks, so no fetch is writing one; git's own upkeep may be, and
 /// says so with a lock, taken a moment before it starts to.
 fn clear_packs(mirror: &Path) {
+    clear_packs_if(mirror, |at| at.elapsed().is_ok_and(|age| age > SETTLED));
+}
+
+/// [`clear_packs`], of those whose last write `goes`.
+fn clear_packs_if(mirror: &Path, goes: impl Fn(SystemTime) -> bool) {
     let upkeep = ["gc.pid", "objects/maintenance.lock"];
     if upkeep.iter().any(|lock| mirror.join(lock).exists()) {
         return;
@@ -526,7 +646,7 @@ fn clear_packs(mirror: &Path) {
         let old = entry
             .metadata()
             .and_then(|file| file.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > SETTLED));
+            .is_ok_and(&goes);
         if old && entry.file_name().to_string_lossy().starts_with("tmp_") {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -591,25 +711,241 @@ async fn init(mirror: &Path) -> Result<()> {
 
 /// Fetches `refspecs` from `url`, whole or not at all: a small fetch would
 /// otherwise be unpacked object by object, and one cut short leave a commit
-/// without its files. Only one fetch of each ref may run at once.
-async fn fetch_refs(mirror: &Path, url: &str, refspecs: &[&str]) -> Result<()> {
-    for refspec in refspecs {
-        // Git killed as it moved a ref leaves this, which would refuse every
-        // fetch of it from then on.
-        if let Some((_, to)) = refspec.split_once(':') {
-            let _ = tokio::fs::remove_file(mirror.join(format!("{to}.lock"))).await;
-        }
-    }
+/// without its files. Only one fetch of each ref may run at once. Goes on record
+/// as `download`, which the caller ends, and is tried again as [`TRIES`] says.
+/// `beside` is the lock of the mirror's two that the caller hasn't taken.
+async fn fetch_refs(
+    mirror: &Path,
+    url: &str,
+    refspecs: &[&str],
+    beside: &Path,
+    download: &mut Download,
+) -> Result<(), NotFetched> {
     let args = [
         &STALLED[..],
-        &["-c", "fetch.unpackLimit=1", "fetch", "--quiet", "--no-tags"],
+        // Without `--quiet`, which would leave out how much is received.
+        &[
+            "-c",
+            "fetch.unpackLimit=1",
+            "fetch",
+            "--progress",
+            "--no-tags",
+        ],
         // Two at once would write it over each other; nothing reads it.
         &["--no-write-fetch-head", url],
         refspecs,
     ]
     .concat();
-    git_within(FETCH_LIMIT, git_command(mirror, &args), &args).await?;
-    Ok(())
+    let command = || {
+        for refspec in refspecs {
+            // Git killed as it moved a ref leaves this, which would refuse
+            // every fetch of it from then on.
+            if let Some((_, to)) = refspec.split_once(':') {
+                let _ = std::fs::remove_file(mirror.join(format!("{to}.lock")));
+            }
+        }
+        let mut command = git_command(mirror, &args);
+        // Its progress is read, so it has to be in English.
+        command.env("LC_ALL", "C");
+        command
+    };
+    // What a dropped attempt left is as large as what it had received, and no
+    // use to the next. Another fetch into the mirror may be writing its own.
+    let clear = |since: SystemTime| {
+        if let Some(_beside) = try_take(beside) {
+            // The clock files are dated by may be a tick behind.
+            let since = since - Duration::from_secs(1);
+            clear_packs_if(mirror, |at| at >= since);
+        }
+    };
+    // Large, and kept in every future that fetches.
+    Box::pin(try_fetch(TRIES, command, &args, clear, download)).await
+}
+
+/// How an attempt at a fetch ended.
+enum Attempt {
+    Done,
+    /// It's worth another, because of this.
+    Dropped(Again),
+    Failed(NotFetched),
+}
+
+/// Why git didn't fetch something.
+struct NotFetched {
+    err: Report,
+    /// What it said, the remote's words among it.
+    said: String,
+}
+
+impl NotFetched {
+    fn new(err: Report) -> Self {
+        Self {
+            err,
+            said: String::new(),
+        }
+    }
+
+    /// What broke off the connection, in our own words, if that's why: only
+    /// then does trying again help.
+    fn broke(&self) -> Option<&'static str> {
+        [
+            (
+                "Could not resolve host",
+                "GitHub's address couldn't be looked up",
+            ),
+            ("Failed to connect", "GitHub couldn't be reached"),
+            ("Couldn't connect", "GitHub couldn't be reached"),
+            ("timed out", "the connection timed out"),
+            ("Operation too slow", "nothing came for too long"),
+            ("returned error: 5", "GitHub had an error"),
+            ("SSL", "the connection broke"),
+            ("RPC failed", "the connection broke"),
+            ("Connection reset", "the connection broke"),
+            ("early EOF", "the connection broke"),
+            ("hung up unexpectedly", "the connection broke"),
+            ("unexpected disconnect", "the connection broke"),
+        ]
+        .into_iter()
+        .find_map(|(said, why)| self.said.contains(said).then_some(why))
+    }
+
+    /// Why, for a page: only in our own words, since git's are the remote's in
+    /// part. Those are in the log.
+    fn why(&self) -> String {
+        let any = |of: &[&str]| of.iter().any(|words| self.said.contains(words));
+        if any(&[
+            "not found",
+            "could not read Username",
+            "Authentication failed",
+        ]) {
+            "it isn't there, or your token can't see it"
+        } else if any(&["not our ref", "couldn't find remote ref"]) {
+            "the commit isn't there any more"
+        } else {
+            self.broke()
+                .unwrap_or("git failed; the log of `serve` says why")
+        }
+        .to_owned()
+    }
+}
+
+/// Runs git as `command` makes it, with `args`, until one attempt is done or
+/// there have been enough. What each that wasn't left is `clear`ed, by when it
+/// began.
+async fn try_fetch(
+    tries: Tries,
+    command: impl Fn() -> std::process::Command,
+    args: &[&str],
+    clear: impl Fn(SystemTime),
+    download: &mut Download,
+) -> Result<(), NotFetched> {
+    let (mut made, mut again) = (0, None);
+    loop {
+        made += 1;
+        download.attempt(again);
+        let last = made >= tries.most;
+        let began = SystemTime::now();
+        let crawl = (!last).then(|| Crawl::new(tries.enough, tries.patience));
+        let attempt = attempt(command(), args, crawl, download).await;
+        if !matches!(attempt, Attempt::Done) {
+            clear(began);
+        }
+        let why = match attempt {
+            Attempt::Done => return Ok(()),
+            Attempt::Failed(failed) => {
+                let Some(why) = failed.broke().filter(|_| !last) else {
+                    return Err(failed);
+                };
+                tokio::time::sleep(tries.pause).await;
+                Again::Broke(why)
+            }
+            Attempt::Dropped(why) => why,
+        };
+        if why == Again::Asked {
+            made = 0;
+        }
+        again = Some(why);
+    }
+}
+
+/// Runs git once, telling `download` how far it gets, for as long as it doesn't
+/// `crawl` and you don't ask for another.
+async fn attempt(
+    command: std::process::Command,
+    args: &[&str],
+    mut crawl: Option<Crawl>,
+    download: &Download,
+) -> Attempt {
+    let mut command = Command::from(command);
+    command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            return match git_stdout(args, Err(err)) {
+                Ok(_) => Attempt::Done,
+                Err(err) => Attempt::Failed(NotFetched::new(err)),
+            };
+        }
+    };
+    let _group = child.id().map(KillGroup);
+    let Some(mut stderr) = child.stderr.take() else {
+        return Attempt::Failed(NotFetched::new(eyre!("git has no stderr")));
+    };
+    let mut said = Said::default();
+    let (mut last, mut speed) = (Phase::default(), None);
+    let mut piece = [0; 4096];
+    let limit = tokio::time::sleep(FETCH_LIMIT);
+    let dropped = download.dropped();
+    let mut look = tokio::time::interval(Duration::from_millis(500));
+    let mut tick = tokio::time::interval(TICK);
+    tokio::pin!(limit, dropped);
+    let mut note = |progress: Progress, crawl: &mut Option<Crawl>| {
+        // The remote may still talk once it sends.
+        if progress.phase == Phase::Preparing && last != Phase::Preparing {
+            return;
+        }
+        (last, speed) = (progress.phase, progress.speed.or(speed));
+        if let Some(crawl) = crawl {
+            crawl.note(progress, Instant::now());
+        }
+        download.progress(progress);
+    };
+    loop {
+        tokio::select! {
+            read = stderr.read(&mut piece) => match read {
+                Ok(0) | Err(_) => break,
+                Ok(n) => said.take(&piece[..n], |progress| note(progress, &mut crawl)),
+            },
+            () = &mut dropped => return Attempt::Dropped(Again::Asked),
+            _ = tick.tick() => download.tick(),
+            _ = look.tick() => {
+                if crawl.as_ref().is_some_and(|crawl| crawl.is(Instant::now())) {
+                    return Attempt::Dropped(Again::Slow(speed));
+                }
+            }
+            () = &mut limit => {
+                let secs = FETCH_LIMIT.as_secs();
+                let err = eyre!("git didn't finish within {secs}s");
+                return Attempt::Failed(NotFetched::new(err));
+            }
+        }
+    }
+    said.end(&mut |progress| note(progress, &mut crawl));
+    let output = child.wait().await.map(|status| Output {
+        status,
+        stdout: Vec::new(),
+        stderr: said.rest.clone().into_bytes(),
+    });
+    match git_stdout(args, output) {
+        Ok(_) => Attempt::Done,
+        Err(err) => Attempt::Failed(NotFetched {
+            err,
+            said: said.rest,
+        }),
+    }
 }
 
 impl Worktree {
@@ -1035,4 +1371,162 @@ pub(crate) async fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let output = Command::from(git_command(repo, args)).output().await;
     let stdout = git_stdout(args, output)?;
     Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::downloads::Fetch;
+
+    const QUICK: Tries = Tries {
+        most: 3,
+        enough: 256 * 1024,
+        patience: Duration::from_millis(300),
+        pause: Duration::from_millis(1),
+    };
+    const CRAWLS: &str = "printf 'remote: Counting objects: 1%% (1/100)\\rReceiving objects:  1%% \
+                          (1/100), 1.00 MiB | 90.00 KiB/s\\r' >&2; sleep 60";
+    const BREAKS: &str =
+        "printf 'Receiving objects:  1%% (1/100)\\rfatal: early EOF\\n' >&2; exit 128";
+    const REFUSED: &str = "echo 'fatal: repository not found' >&2; exit 128";
+    const DONE: &str =
+        "printf 'Receiving objects: 100%% (9/9), 2.00 MiB | 9.00 MiB/s, done.\\n' >&2";
+
+    /// What a fetch came to whose attempts run `scripts` in turn, the last for
+    /// all that follow, with why each after the first was made.
+    async fn fetched(tries: Tries, scripts: &[&str]) -> (Fetch, Vec<Again>) {
+        static ROOTS: LazyLock<Mutex<usize>> = LazyLock::new(Mutex::default);
+        let root = {
+            let mut roots = ROOTS.lock().unwrap();
+            *roots += 1;
+            PathBuf::from(format!("/nowhere/{roots}"))
+        };
+        let downloads = Downloads::of(&root);
+        let what = What::branch(&RepoName::new("chaos", "rings"));
+        let mut download = downloads.begin(&what, Arc::new(|| Box::pin(async {})));
+        let made = RefCell::new(0);
+        let (cleared, again) = (RefCell::new(0), RefCell::new(vec![]));
+        let command = || {
+            let mut made = made.borrow_mut();
+            again
+                .borrow_mut()
+                .extend(downloads.latest(&what).unwrap().again);
+            let script = scripts[scripts.len().min(*made + 1) - 1];
+            *made += 1;
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", script]).process_group(0);
+            command
+        };
+        let clear = |_| *cleared.borrow_mut() += 1;
+        let done = try_fetch(tries, command, &["fetch"], clear, &mut download).await;
+        download.end(done.as_ref().map_err(NotFetched::why).copied());
+        assert_eq!(
+            *cleared.borrow(),
+            *made.borrow() - usize::from(done.is_ok()),
+            "what each attempt left is cleared"
+        );
+        (downloads.latest(&what).unwrap(), again.into_inner())
+    }
+
+    const SLOW: Again = Again::Slow(Some(90 * 1024));
+    const BROKE: Again = Again::Broke("the connection broke");
+
+    #[tokio::test]
+    async fn a_fetch_that_crawls_or_breaks_is_made_again() {
+        let (fetch, again) = fetched(QUICK, &[CRAWLS, BREAKS, DONE]).await;
+        assert_eq!((fetch.ended, fetch.attempt), (Some(Ok(())), 3));
+        assert_eq!(again, [SLOW, BROKE]);
+        assert_eq!(fetch.progress.received, Some(2 * 1024 * 1024));
+
+        // Slow is better than nothing.
+        let crawls_home = format!("{}; {DONE}", CRAWLS.replace("sleep 60", "sleep 1"));
+        let (fetch, again) = fetched(QUICK, &[CRAWLS, CRAWLS, &crawls_home]).await;
+        assert_eq!((fetch.ended, fetch.attempt), (Some(Ok(())), 3));
+        assert_eq!(again, [SLOW, SLOW]);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_isnt_made_again_for_ever_or_for_nothing() {
+        let (fetch, _) = fetched(QUICK, &[BREAKS]).await;
+        let why = |fetch: &Fetch| fetch.ended.clone().unwrap().unwrap_err();
+        assert_eq!(
+            (why(&fetch), fetch.attempt),
+            ("the connection broke".into(), 3)
+        );
+        let (fetch, _) = fetched(QUICK, &[REFUSED]).await;
+        assert!(why(&fetch).contains("can't see it"));
+        assert_eq!(fetch.attempt, 1);
+    }
+
+    /// The remote can take long before it sends anything.
+    #[tokio::test]
+    async fn a_remote_that_prepares_for_long_isnt_dropped() {
+        let prepares = format!("printf 'remote: Counting objects: 1\\r' >&2; sleep 1; {DONE}");
+        let (fetch, _) = fetched(QUICK, &[&prepares]).await;
+        assert_eq!((fetch.ended, fetch.attempt), (Some(Ok(())), 1));
+    }
+
+    #[tokio::test]
+    async fn you_can_have_an_attempt_dropped() {
+        let (root, what) = (
+            Path::new("/nowhere/asked"),
+            What::branch(&RepoName::new("chaos", "rings")),
+        );
+        let downloads = Downloads::of(root);
+        let mut download = downloads.begin(&what, Arc::new(|| Box::pin(async {})));
+        let made = RefCell::new(0);
+        let command = || {
+            *made.borrow_mut() += 1;
+            let mut command = std::process::Command::new("sh");
+            // As many as the most, and then one.
+            let script = if *made.borrow() <= 4 {
+                "sleep 60"
+            } else {
+                DONE
+            };
+            command.args(["-c", script]).process_group(0);
+            command
+        };
+        let ask = async {
+            for attempt in 1..=4 {
+                loop {
+                    let fetch = downloads.latest(&what).unwrap();
+                    if fetch.attempt == attempt && downloads.retry(fetch.id, attempt) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+        let fetch = try_fetch(QUICK, command, &["fetch"], |_| {}, &mut download);
+        let (fetched, ()) = tokio::join!(fetch, ask);
+        assert!(fetched.is_ok());
+        let fetch = downloads.latest(&what).unwrap();
+        assert_eq!((fetch.attempt, fetch.again), (5, Some(Again::Asked)));
+    }
+
+    #[test]
+    fn a_dropped_attempts_pack_is_cleared_and_no_older_one() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let packs = dir.path().join("objects/pack");
+        std::fs::create_dir_all(&packs).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        for (name, at) in [
+            ("tmp_pack_a", old),
+            ("tmp_pack_b", SystemTime::now()),
+            ("pack-c.pack", SystemTime::now()),
+        ] {
+            let file = std::fs::File::create(packs.join(name)).unwrap();
+            file.set_modified(at).unwrap();
+        }
+        clear_packs_if(dir.path(), |at| at >= old + Duration::from_secs(30));
+        let mut left: Vec<_> = std::fs::read_dir(&packs)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["pack-c.pack", "tmp_pack_a"]);
+    }
 }

@@ -1570,6 +1570,17 @@ two long.
    something, as one cut short by an earlier version may have left it, is
    fetched into again. Fetches of a repository's default branch take turns
    on a lock of their own, so a slow one doesn't hold up a PR's checkout.
+   A transfer can crawl for as long as its connection lasts while a new one
+   to the same place is fast, so a fetch that crawls is dropped and made
+   again on a new connection, and so is one whose connection breaks
+   (`TRIES` in `mirror.rs`). Git's own `--progress` says how fast it goes,
+   and only what's received counts: the remote may take long to get a large
+   pack ready. One that's nearly done is left alone. There are only so many
+   attempts, and the last takes whatever speed it gets, for a link that's
+   simply slow. An error that another attempt would only repeat, such as a
+   repository that isn't there, ends it at once. What a dropped attempt had
+   received is of no use to the next, and is removed unless another fetch
+   into the mirror is under way. The log of `serve` says each time why.
    Stopping the run, by a cancel, a newer head or shutdown, reaches it
    here too, waiting for the mirror included: git is killed, and what it
    half made is removed. What git leaves when `serve` itself is killed is

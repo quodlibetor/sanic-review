@@ -8,7 +8,11 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use common::{commit, git, key, remote};
-use sanic_runner::mirror::{Interdiff, Mirrors, Step, lock_file};
+use sanic_runner::{
+    downloads::{Downloads, Fetch, What},
+    mirror::{Interdiff, Mirrors, Step, lock_file},
+    snapshot::Snapshots,
+};
 use tempfile::TempDir;
 
 #[tokio::test]
@@ -680,4 +684,82 @@ async fn a_prs_diff_is_read_from_the_mirror_as_a_checkout_diffs_it() {
     assert!(read.contains("+++ b/lib.rs"), "{read}");
     assert!(!read.contains("unrelated.rs"), "{read}");
     worktree.remove().await;
+}
+
+/// Waits for the latest fetch of `what` to be over.
+async fn fetched(downloads: &Downloads, what: &What) -> Fetch {
+    let over = async {
+        loop {
+            if let Some(fetch) = downloads.latest(what)
+                && fetch.ended.is_some()
+            {
+                return fetch;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let limit = std::time::Duration::from_secs(30);
+    tokio::time::timeout(limit, over).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_download_goes_on_record_and_a_failed_one_can_be_started_over() {
+    let remote = remote();
+    let data = TempDir::new().unwrap();
+    let git_url = remote.root.path().to_string_lossy();
+    let mirrors = Mirrors::in_data_dir(data.path());
+    let downloads = Downloads::in_data_dir(data.path());
+    let (repo, pull) = (
+        What::branch(&key().repo),
+        What {
+            repo: key().repo,
+            pull: Some(7),
+        },
+    );
+    let checkout = |dest: &str| {
+        let (mirrors, key) = (&mirrors, key());
+        let (git_url, dest) = (&git_url, data.path().join(dest));
+        let (head, base) = (&remote.head, &remote.base);
+        async move {
+            mirrors
+                .checkout(git_url, &key, head, base, &dest, |_| {})
+                .await
+        }
+    };
+    checkout("one").await.unwrap().remove().await;
+    let done = fetched(&downloads, &pull).await;
+    assert_eq!(
+        (done.ended, done.attempt, done.can_retry),
+        (Some(Ok(())), 1, false)
+    );
+    // Git's own, so it does say how far it gets.
+    assert!(done.progress.received.is_some(), "{:?}", done.progress);
+    checkout("two").await.unwrap().remove().await;
+    let still = downloads.latest(&pull).unwrap();
+    assert_eq!(still.id, done.id, "the mirror had both commits");
+
+    let github = remote.root.path().join("org/repo.git");
+    let away = remote.root.path().join("org/away.git");
+    std::fs::rename(&github, &away).unwrap();
+    let new = commit(&remote.root.path().join("work"), "new.rs", "new\n");
+    let snapshots = Snapshots::in_data_dir(data.path());
+    let got = snapshots.get(&git_url, &key().repo, &new).await;
+    assert!(got.is_err());
+    let failed = fetched(&downloads, &repo).await;
+    let why = failed.ended.clone().unwrap().unwrap_err();
+    assert!(!why.contains(&*git_url), "{why}");
+    assert!(failed.can_retry);
+
+    std::fs::rename(&away, &github).unwrap();
+    let work = remote.root.path().join("work");
+    git(&work, &["push", "-q", &github.to_string_lossy(), "main"]);
+    assert!(downloads.retry(failed.id, failed.attempt));
+    assert!(!downloads.retry(failed.id, failed.attempt), "clicked twice");
+    let limit = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while downloads.latest(&repo).unwrap().id == failed.id {
+        assert!(tokio::time::Instant::now() < limit);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(fetched(&downloads, &repo).await.ended, Some(Ok(())));
+    assert!(mirrors.has_commit(&key().repo, &new));
 }
