@@ -5,6 +5,7 @@ use std::{collections::HashMap, pin::Pin, time::Duration};
 
 use color_eyre::eyre::{Report, Result, eyre};
 use sanic_core::{
+    config::Scope,
     pr::PrKey,
     repo::{RepoName, Visibility},
 };
@@ -12,7 +13,8 @@ use sanic_github::{
     ApiError, CODE_SEARCH, Client, CodePage, CodeScope, CodeText, MAX_VISIBILITIES, PublicRepos,
     Quota, SeenPull, SeenRepo,
 };
-use sanic_runner::review::AgentProfile;
+use sanic_runner::{prompt::MAX_NAMED, review::AgentProfile};
+use tracing::debug;
 
 /// How long GitHub has to answer one lookup.
 const LOOK_LIMIT: Duration = Duration::from_secs(30);
@@ -186,16 +188,36 @@ pub async fn narrow(
     if !(at_stake || profile.agent_github) {
         return Narrowed::default();
     }
-    let found = match github {
-        Some(github) => match tokio::time::timeout(LOOK_LIMIT, github.look(&repos)).await {
+    let deadline = tokio::time::Instant::now() + LOOK_LIMIT;
+    let look = async |repos: &[RepoName]| match github {
+        Some(github) => match tokio::time::timeout_at(deadline, github.look(repos)).await {
             Ok(found) => found,
             Err(_) => Err(eyre!("GitHub didn't answer in time").into()),
         },
         None => Err(eyre!("there's no GitHub to ask").into()),
     };
-    let (found, failed) = match found {
+    let (found, failed) = match look(&repos).await {
         Ok(found) => (found, None),
         Err(err) => (Vec::new(), Some(err)),
+    };
+    // Only to name them, so it's asked once what the review may read is known,
+    // in what's left of the time, and an agent does without what it can't tell.
+    // For a private PR all are named anyway.
+    let private = |seen: &SeenRepo| seen.visibility == Visibility::Private;
+    let mut to_name = to_name(profile, &repos);
+    if failed.is_some() || found.first().and_then(Option::as_ref).is_some_and(private) {
+        to_name.clear();
+    }
+    let names = if to_name.is_empty() {
+        Vec::new()
+    } else {
+        look(&to_name).await.unwrap_or_else(|err| {
+            debug!(
+                url = key.url(),
+                "looking up repositories to name failed: {err}"
+            );
+            Vec::new()
+        })
     };
     let mut found = found.into_iter();
     let looked: Vec<_> = repos
@@ -208,6 +230,14 @@ pub async fn narrow(
             let elsewhere = seen.as_ref().is_some_and(|seen| !reach.covers(&seen.repo));
             read_before.contains(repo) && (elsewhere || failed.is_some())
         })
+        .map(|(repo, _)| repo.clone())
+        .collect();
+    let public_now: Vec<_> = looked
+        .iter()
+        .map(|(repo, seen)| (repo, seen.clone()))
+        .chain(to_name.iter().zip(names))
+        .filter_map(|(repo, seen)| Some((repo, seen?)))
+        .filter(|(repo, seen)| seen.repo == **repo && seen.visibility == Visibility::Public)
         .map(|(repo, _)| repo.clone())
         .collect();
     let looked: Vec<_> = looked
@@ -226,11 +256,32 @@ pub async fn narrow(
         .filter_map(|(repo, found)| Some((repo.clone(), (*found)?)))
         .collect();
     profile.narrow(own, &known);
+    profile.reach = std::mem::take(&mut profile.reach).naming(public_now);
     Narrowed {
         looked,
         failed,
         at_stake,
     }
+}
+
+/// The repositories that `profile` names to look up besides `others`, so that
+/// its agent can be told which of them it can ask for: none if it can't ask, or
+/// if the rule is lifted, and only as many as it would be told.
+fn to_name(profile: &AgentProfile, others: &[RepoName]) -> Vec<RepoName> {
+    let mut names = Vec::new();
+    if !profile.agent_github || profile.private_reach_from_public {
+        return names;
+    }
+    for scope in profile.reach.scopes() {
+        // `repos` in the config isn't held to GitHub's characters.
+        let entry = match scope {
+            Scope::Repo(repo) => RepoName::parse_strict(&repo.to_string()),
+            Scope::Org(_) => None,
+        };
+        names.extend(entry.filter(|repo| !others.contains(repo) && !names.contains(repo)));
+    }
+    names.truncate(MAX_NAMED);
+    names
 }
 
 #[cfg(test)]
@@ -241,7 +292,10 @@ pub mod tests {
     };
 
     use sanic_core::config::Config;
-    use sanic_runner::vcs::VcsResolver;
+    use sanic_runner::{
+        prompt::{ChatAsks, chat_environment},
+        vcs::VcsResolver,
+    };
 
     use super::*;
 
@@ -377,7 +431,10 @@ pub mod tests {
             let github = github.map(|github| github as &dyn Visibilities);
             let narrowed = narrow(&mut profile, &key, &others, github).await;
             assert!(!narrowed.at_stake);
-            (profile.reach.named().is_some(), narrowed.looked.len())
+            (
+                profile.reach.named().is_some_and(|named| named.whole),
+                narrowed.looked.len(),
+            )
         };
         let (public, private) = (known(Visibility::Public), known(Visibility::Private));
         let lifted = "private_reach_from_public = true\n";
@@ -388,6 +445,123 @@ pub mod tests {
         assert_eq!(named(lifted, Some(&public)).await, (true, 0));
         let off = "agent_github = false\n";
         assert_eq!(named(off, Some(&private)).await, (false, 0));
+    }
+
+    /// On a public PR, only what GitHub has just said is public, by its name
+    /// now, and no org that this alone would tell of.
+    #[tokio::test]
+    async fn only_public_repositories_are_named_to_a_public_prs_agent() {
+        struct Renaming(Fake);
+        impl Visibilities for Renaming {
+            fn look<'a>(&'a self, repos: &'a [RepoName]) -> Looked<'a> {
+                Box::pin(async move {
+                    let mut seen = self.0.look(repos).await?;
+                    for seen in seen.iter_mut().flatten() {
+                        if seen.repo.name == "older" {
+                            seen.repo.name = "newer".into();
+                        }
+                    }
+                    Ok(seen)
+                })
+            }
+        }
+        let named = async |own: Visibility, down: bool| {
+            let toml = "[profile.p]\nreach = [\"sanic\", \"mobius\", \"chaos\", \"chaos/rings\", \
+                        \"chaos/secret\", \"eggman/hidden\", \"eggman\", \"chaos/older\", \
+                        \"chaos/absent\"]\nrepos = [{ github = \"sanic/own\" }]\n";
+            let config = Config::parse(toml, Path::new("/"), &VcsResolver).unwrap();
+            let mut profile = AgentProfile::from(&config.profiles[0]);
+            let others = profile.reference_repos.clone();
+            let key = PrKey {
+                repo: repo("own"),
+                number: 7,
+            };
+            let chaos = |name: &str| RepoName::new("chaos", name);
+            let known = HashMap::from([
+                (repo("own"), own),
+                (chaos("rings"), Visibility::Public),
+                (chaos("older"), Visibility::Public),
+                (chaos("secret"), Visibility::Private),
+                (RepoName::new("eggman", "hidden"), Visibility::Private),
+            ]);
+            let github = Renaming(Fake((!down).then_some(known)));
+            let narrowed = narrow(&mut profile, &key, &others, Some(&github)).await;
+            // What's looked up only for its name isn't given by it.
+            assert_eq!(narrowed.looked.len(), 1);
+            assert!(!narrowed.at_stake);
+            let named = profile.reach.named().unwrap();
+            let repos: Vec<_> = named.repos.iter().map(ToString::to_string).collect();
+            let owners: Vec<_> = named.owners.iter().map(ToString::to_string).collect();
+            let prompt = chat_environment(&ChatAsks::Searches, &profile.reach);
+            for name in ["secret", "eggman", "older", "newer", "absent", "mobius"] {
+                assert_eq!(
+                    prompt.contains(name),
+                    named.whole && name != "newer",
+                    "{name}"
+                );
+            }
+            assert_eq!(prompt.contains("There may be others."), !named.whole);
+            (repos, owners, named.whole)
+        };
+        let rings = vec!["chaos/rings".to_owned()];
+        let owners = vec!["sanic".to_owned(), "chaos".to_owned()];
+        assert_eq!(
+            named(Visibility::Public, false).await,
+            (rings, owners, false)
+        );
+        let (repos, owners, whole) = named(Visibility::Private, false).await;
+        assert_eq!((repos.len(), owners.len(), whole), (6, 4, true));
+        let (repos, owners, whole) = named(Visibility::Public, true).await;
+        assert!(repos.is_empty() && !whole);
+        assert_eq!(owners, ["sanic"]);
+    }
+
+    /// Fails, or never answers, when asked of anything in `chaos`.
+    struct Partly {
+        github: Fake,
+        hangs: bool,
+    }
+
+    impl Visibilities for Partly {
+        fn look<'a>(&'a self, repos: &'a [RepoName]) -> Looked<'a> {
+            Box::pin(async move {
+                if !repos.iter().any(|repo| repo.owner == "chaos") {
+                    return self.github.look(repos).await;
+                }
+                if self.hangs {
+                    std::future::pending::<()>().await;
+                }
+                Err(eyre!("GitHub hiccuped").into())
+            })
+        }
+    }
+
+    /// What a review may read doesn't hang on what's only to be named.
+    #[tokio::test(start_paused = true)]
+    async fn names_that_cant_be_looked_up_cost_a_review_nothing_else() {
+        for hangs in [false, true] {
+            let toml = "[profile.p]\nreach = [\"sanic\", \"chaos/rings\"]\n\
+                        repos = [{ github = \"sanic/own\" }, { github = \"sanic/open\" }]\n";
+            let config = Config::parse(toml, Path::new("/"), &VcsResolver).unwrap();
+            let mut profile = AgentProfile::from(&config.profiles[0]);
+            let others = profile.reference_repos.clone();
+            let key = PrKey {
+                repo: repo("own"),
+                number: 7,
+            };
+            let github = Partly {
+                github: known(Visibility::Public),
+                hangs,
+            };
+            let began = tokio::time::Instant::now();
+            let narrowed = narrow(&mut profile, &key, &others, Some(&github)).await;
+            assert!(narrowed.failed.is_none(), "hangs: {hangs}");
+            assert!(began.elapsed() <= LOOK_LIMIT);
+            assert_eq!(profile.reference_repos, [repo("own"), repo("open")]);
+            assert!(profile.withheld.is_empty());
+            let named = profile.reach.named().unwrap();
+            assert_eq!(named.repos, [&repo("open")]);
+        }
     }
 
     /// Says that `sanic/read` is `chaos/read` now.

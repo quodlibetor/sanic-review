@@ -583,8 +583,26 @@ enum Readers {
     Unknown,
     /// Those the profile trusts with all of it.
     Trusted,
-    /// Anyone, or it isn't known, so it covers none but these.
-    Anyone(BTreeSet<RepoName>),
+    /// Anyone, or it isn't known.
+    Anyone {
+        /// The PR's own repository.
+        own: RepoName,
+        /// It covers none but these.
+        only: BTreeSet<RepoName>,
+        /// Those that are public right now, by their names now.
+        public: BTreeSet<RepoName>,
+    },
+}
+
+/// What of a [`Reach`] may be named.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Named<'a> {
+    pub repos: Vec<&'a RepoName>,
+    /// Orgs and users, all of whose repositories it covers, if `whole`, and
+    /// otherwise the public ones.
+    pub owners: Vec<&'a str>,
+    /// Whether that's all of it. Otherwise there may be more.
+    pub whole: bool,
 }
 
 impl Reach {
@@ -593,7 +611,7 @@ impl Reach {
         self.scopes.iter().any(|scope| scope.covers(repo))
             && match &self.readers {
                 Readers::Unknown | Readers::Trusted => true,
-                Readers::Anyone(only) => only.contains(repo),
+                Readers::Anyone { only, .. } => only.contains(repo),
             }
     }
 
@@ -606,24 +624,68 @@ impl Reach {
         &self.scopes
     }
 
-    /// What it covers, by name: orgs and users, then repositories. `None`
-    /// unless it's been settled, by [`Reach::for_a_pr_in`] or
-    /// [`Reach::trusted`], that whoever reads the review may know them: the
-    /// names can be private too, so an agent isn't told them otherwise.
+    /// What of it an agent may be told by name, without repeats. `None` unless
+    /// it's been settled, by [`Reach::for_a_pr_in`] or [`Reach::trusted`], who
+    /// reads the review: names can be private too.
     #[must_use]
-    pub fn named(&self) -> Option<(Vec<&str>, Vec<&RepoName>)> {
-        if self.readers != Readers::Trusted {
+    pub fn named(&self) -> Option<Named<'_>> {
+        let mut named = Named {
+            repos: Vec::new(),
+            owners: Vec::new(),
+            whole: self.readers == Readers::Trusted,
+        };
+        let may = |scope: &Scope| match (&self.readers, scope) {
+            (Readers::Unknown, _) => false,
+            (Readers::Trusted, _) => true,
+            (Readers::Anyone { own, public, .. }, Scope::Repo(repo)) => {
+                repo != own && public.contains(repo)
+            }
+            // That the profile reaches it may be private, though the owner
+            // isn't, unless a name that's given has it already.
+            (Readers::Anyone { own, public, .. }, Scope::Org(org)) => {
+                own.owner == *org
+                    || self.scopes.iter().any(|scope| {
+                        matches!(scope, Scope::Repo(repo)
+                            if repo.owner == *org && public.contains(repo))
+                    })
+            }
+        };
+        if self.readers == Readers::Unknown {
             return None;
         }
-        let (mut orgs, mut repos) = (Vec::new(), Vec::new());
-        for scope in &self.scopes {
+        for scope in self.scopes.iter().filter(|scope| may(scope)) {
             match scope {
-                Scope::Org(org) if !orgs.contains(&org.as_str()) => orgs.push(org.as_str()),
-                Scope::Repo(repo) if !repos.contains(&repo) => repos.push(repo),
+                Scope::Org(org) if !named.owners.contains(&org.as_str()) => {
+                    named.owners.push(org);
+                }
+                Scope::Repo(repo) if !named.repos.contains(&repo) => named.repos.push(repo),
                 Scope::Org(_) | Scope::Repo(_) => {}
             }
         }
-        Some((orgs, repos))
+        Some(named)
+    }
+
+    /// Lets [`Reach::named`] name those of `public` it covers in a review
+    /// anyone may read. GitHub has to have just said that they're public, by
+    /// these names.
+    #[must_use]
+    pub fn naming(mut self, public: impl IntoIterator<Item = RepoName>) -> Self {
+        if let Readers::Anyone { public: named, .. } = &mut self.readers {
+            named.extend(public);
+        }
+        self
+    }
+
+    /// Without what lets it be named, for when who reads the review was only
+    /// looked up some time ago. It covers the same.
+    #[must_use]
+    pub fn unnamed(mut self) -> Self {
+        match &mut self.readers {
+            Readers::Unknown => {}
+            Readers::Trusted => self.readers = Readers::Unknown,
+            Readers::Anyone { public, .. } => public.clear(),
+        }
+        self
     }
 
     /// Whether it covers less than its scopes for a review of a PR in `own`
@@ -631,7 +693,7 @@ impl Reach {
     #[must_use]
     pub fn is_narrowed(&self, own: &RepoName) -> bool {
         let beyond = |scope: &Scope| !matches!(scope, Scope::Repo(repo) if repo == own);
-        matches!(self.readers, Readers::Anyone(_)) && self.scopes.iter().any(beyond)
+        matches!(self.readers, Readers::Anyone { .. }) && self.scopes.iter().any(beyond)
     }
 
     /// This, for a PR in `own`, given what's `known` of who can read which
@@ -648,7 +710,11 @@ impl Reach {
             .filter(|(_, found)| **found == Visibility::Public)
             .map(|(repo, _)| repo.clone());
         Self {
-            readers: Readers::Anyone(public.chain([own.clone()]).collect()),
+            readers: Readers::Anyone {
+                own: own.clone(),
+                only: public.chain([own.clone()]).collect(),
+                public: BTreeSet::new(),
+            },
             ..self
         }
     }

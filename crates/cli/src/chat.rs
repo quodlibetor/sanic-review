@@ -620,12 +620,9 @@ async fn narrow_for(
     let db = paths.data_dir.join("state.db");
     let given = Store::open(&db)?.session_given(run.id)?.unwrap_or_default();
     let github = github.map(|client| client as &dyn Visibilities);
-    // A chat isn't told what it could ask for, so nothing is looked up only
-    // for that.
-    let asks = std::mem::replace(&mut profile.agent_github, false);
     let narrowed = narrow(profile, &run.request.key, &given.repos, github).await;
-    profile.agent_github = asks;
-    if let Some(err) = &narrowed.failed {
+    // Otherwise all it costs the chat is the names of what it can ask for.
+    if let Some(err) = narrowed.failed.as_ref().filter(|_| narrowed.at_stake) {
         eprintln!(
             "couldn't ask GitHub which repositories are public, so private ones can't be told \
              apart; leaving out all but the PR's own: {err}"

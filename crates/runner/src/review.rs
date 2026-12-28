@@ -522,6 +522,7 @@ impl ReviewRunner {
                 .profile
                 .agent_github
                 .then(|| ChatTools::of(&self.data_dir, run.id)),
+            reach: settings.profile.reach.clone(),
         }
     }
 

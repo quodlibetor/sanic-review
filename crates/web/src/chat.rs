@@ -59,6 +59,8 @@ fn claude_line(app: &App, session: &SessionRun) -> Result<String, String> {
     };
     // As last looked up, which a run or `--print-command` does.
     settings.profile.narrow(&run.request.key.repo, &visible);
+    // Which says too little to name them by.
+    settings.profile.reach = settings.profile.reach.unnamed();
     if let Some(given) = given {
         keep_recorded(&mut settings.profile.read_paths, &given);
     }

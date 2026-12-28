@@ -292,12 +292,13 @@ impl ChatAsks {
 /// runs, in place of [`ENVIRONMENT`]: someone is there to answer now, but
 /// the drafts still change only on the dashboard. One line without
 /// apostrophes, but for a path's own, since it goes in the command a chat
-/// prints to paste.
+/// prints to paste. `reach` is what it can ask for.
 #[must_use]
-pub fn chat_environment(asks: &ChatAsks) -> String {
+pub fn chat_environment(asks: &ChatAsks, reach: &Reach) -> String {
     let search = format!(
         "`{SEARCH_TOOL}` searches the default branches of the other repositories on GitHub that \
-         this review may read. "
+         this review may read. {}",
+        covered(reach)
     );
     let unavailable = "This works only while `sanic-review serve` runs, whatever you were told in \
                        the review. On `serve_unavailable`, ask the reviewer to start it, then call \
@@ -574,8 +575,40 @@ fn withheld_section(withheld: &[RepoName]) -> &'static str {
      can't find, don't report that code as missing: say only that you couldn't check it.\n"
 }
 
-/// How to ask for more repositories, in `reach`, naming them only if whoever
-/// reads the review may know the names.
+/// The most repositories and owners an agent is told by name that it can ask
+/// for.
+pub const MAX_NAMED: usize = 30;
+
+/// Which repositories an agent can ask for, as far as whoever reads the review
+/// may know: on a line, without apostrophes, for [`chat_environment`] too. It
+/// says that there may be others whenever it isn't all of them, whether there
+/// are or not.
+fn covered(reach: &Reach) -> String {
+    let Some(named) = reach.named() else {
+        return "Which ones you can ask for cannot be listed here. ".into();
+    };
+    let which = if named.whole { "any" } else { "any public one" };
+    let repos = named.repos.iter().map(ToString::to_string);
+    // `repos` in the config isn't held to GitHub's characters.
+    let repos = repos.filter(|repo| RepoName::parse_strict(repo).is_some());
+    let owners = named.owners.iter();
+    let owners = owners.filter(|owner| RepoName::parse_strict(&format!("{owner}/x")).is_some());
+    let all: Vec<String> = repos
+        .map(|repo| format!("`{repo}`"))
+        .chain(owners.map(|owner| format!("{which} in `{owner}`")))
+        .collect();
+    let listed = all[..all.len().min(MAX_NAMED)].join(", ");
+    match (named.whole, listed.is_empty()) {
+        (true, _) if all.len() <= MAX_NAMED => {
+            format!("You can ask for what this profile reaches: {listed}. ")
+        }
+        (true, _) => format!("You can ask for what this profile reaches: {listed}, and more. "),
+        (false, true) => "Which ones you can ask for cannot be listed here. ".into(),
+        (false, false) => format!("You can ask for {listed}. There may be others. "),
+    }
+}
+
+/// How to ask for more repositories, in `reach`.
 fn asking_section(reach: &Reach) -> String {
     let mut out = format!(
         "\n# Asking for other repositories\n\n`{SEARCH_TOOL}` searches the default branches of other \
@@ -585,22 +618,15 @@ fn asking_section(reach: &Reach) -> String {
          branch of another repository, one you found by searching say, or with `pr` the head of \
          one of its open PRs, and answers with a path to read it at. "
     );
-    if let Some((orgs, repos)) = reach.named() {
-        let repos = repos.iter().map(|repo| format!("`{repo}`"));
-        let orgs = orgs.iter().map(|org| format!("any in `{org}`"));
-        let within: Vec<String> = repos.chain(orgs).collect();
-        let _ = write!(
-            out,
-            "Both cover what this profile reaches: {}. ",
-            within.join(", ")
-        );
-    } else {
+    let whole = reach.named().is_some_and(|named| named.whole);
+    if !whole {
         out.push_str(
             "This PR's repository is public, or may be, so both cover only public \
              repositories. They refuse the rest, and any this profile doesn't reach, without \
              saying which it is: don't guess in a draft. ",
         );
     }
+    out.push_str(&covered(reach));
     out.push_str(
         "Ask again for something you have to get its latest commit, at a new path; the old path stays \
          as it was. A PR's head is code nobody has merged: when a comment relies on it, say which \
@@ -1667,11 +1693,36 @@ mod tests {
         let narrowed = whole.clone().for_a_pr_in(&own, &HashMap::new());
         let said = asking_section(&narrowed);
         // Nor one nobody settled the readers of.
-        assert_eq!(asking_section(&whole), said);
-        for name in ["chaos-labs", "tornado", "sanic-zone"] {
+        let unsettled = asking_section(&whole);
+        assert!(unsettled.contains("cannot be listed here"));
+        assert!(!unsettled.contains("sanic-zone"));
+        for name in ["chaos-labs", "tornado"] {
             assert!(!said.contains(name), "{said}");
         }
         insta::assert_snapshot!(said);
+        let tornado = RepoName::new("quodlibetor", "tornado");
+        let some = narrowed.clone().naming([own.clone(), tornado.clone()]);
+        let listed = "You can ask for `quodlibetor/tornado`, any public one in `sanic-zone`. There \
+                     may be others. ";
+        assert!(asking_section(&some).contains(listed));
+        assert!(!asking_section(&some).contains("chaos-labs"));
+        let said = |reach: &Reach| chat_environment(&ChatAsks::Searches, reach);
+        assert!(said(&some).contains(listed));
+        assert!(said(&named).contains("any in `chaos-labs`. "));
+        for unnamed in [
+            whole.clone(),
+            named.clone().unnamed(),
+            some.clone().unnamed(),
+        ] {
+            let unnamed = &unnamed;
+            for name in ["chaos-labs", "tornado"] {
+                assert!(!said(unnamed).contains(name) && !asking_section(unnamed).contains(name));
+            }
+        }
+        // Naming adds nothing that it doesn't reach, or nobody settled.
+        let other = RepoName::new("chaos-labs-2", "ring");
+        assert!(!said(&some.naming([other])).contains("ring`"));
+        assert_eq!(whole.clone().naming([tornado]), whole);
 
         let prompt = |reach| {
             let diff = Path::new("/d");
@@ -1694,6 +1745,21 @@ mod tests {
                 .contains("Your tools are `mcp__sanic__search_code`, `mcp__sanic__checkout_repo`.")
         );
         assert!(!prompt(None).contains("# Asking for"));
+    }
+
+    #[test]
+    fn a_long_reach_is_named_only_in_part() {
+        let entries: Vec<_> = (0..=MAX_NAMED)
+            .map(|n| format!("\"sanic/ring-{n}\""))
+            .collect();
+        let toml = format!(
+            "[profile.p]\nreach = [{}]\nrepos = [{{ github = \"sanic/own\" }}]\n",
+            entries.join(", ")
+        );
+        let config = Config::parse(&toml, Path::new("/"), &VcsResolver).unwrap();
+        let said = covered(&config.profiles[0].whole_reach().trusted());
+        assert_eq!(said.matches('`').count(), MAX_NAMED * 2);
+        assert!(said.ends_with(", and more. "), "{said}");
     }
 
     /// `quodlibetor/<name>` on a branch and commit, with why it couldn't be

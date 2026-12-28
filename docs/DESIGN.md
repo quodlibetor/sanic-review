@@ -2280,12 +2280,30 @@ socket address, except on Linux, which can reach it by a shorter path. If
 Claude Code can't connect to the bridge, the review goes on without the tools
 and the log says so.
 
-The system prompt names what the agent can ask for only once it's settled that
-whoever reads the review may know those names: GitHub says the PR's repository
-is private, or the profile sets `private_reach_from_public`. That's looked up
+The system prompt, and a chat's, names what the agent can ask for, up to a
+limit. Which names go in depends on who reads the review, which is looked up
 even when the profile gives the run nothing but the PR's own repository, though
-then a failed lookup doesn't hold the run up. Otherwise the prompt says only
-that public repositories can be asked for.
+then a failed lookup doesn't hold the run up:
+- If GitHub says the PR's repository is private, or the profile sets
+  `private_reach_from_public`, the whole of the profile's reach is named.
+- Otherwise anyone may read the review, and a name can be private too. A
+  repository that the profile names is named only if GitHub has just said that
+  it's public, and goes by that name now. That's a lookup of its own, once what
+  the run may read is settled and in what's left of the time for that, so if it
+  fails, the run only goes without the names.
+- An org or user has a public page, but that this profile reaches it can be
+  private: an org's name would tell the PR's author who you work with. One is
+  named only if it's the PR's own or owns a repository that's named, so the
+  prompt says nothing of it that isn't there already.
+- The prompt then says that there may be others, whether there are or not, so
+  that says nothing of what was left out.
+- Before any of that's settled, `Reach::named` gives no names, so no code can
+  put them in a prompt by mistake. The command that the dashboard shows for a
+  chat goes by an earlier lookup, so it names no repositories either; the one
+  `sanic-review chat` runs or prints has them.
+
+A session that's resumed gets the system prompt afresh, so it has the names as
+they are at that run. The refusals don't repeat them.
 
 **Model.** A profile's `model` overrides `runner.model`, which applies to
 profiles without one. `"auto"` passes no `--model`, so `claude` uses your own

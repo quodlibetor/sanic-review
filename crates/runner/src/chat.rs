@@ -12,6 +12,8 @@ use std::{
     process::Command,
 };
 
+use sanic_core::config::Reach;
+
 use crate::{
     claude::{NO_BACKGROUND, OWN_SYSTEM_PROMPT, SESSION_VARS, TOKEN_VARS, token_vars},
     extra::{Extras, Owner},
@@ -44,6 +46,8 @@ pub struct ChatCommand {
     pub allow_edits: bool,
     /// How it asks `serve` for more, if it can.
     pub asks: Option<ChatTools>,
+    /// What it can ask for.
+    pub reach: Reach,
 }
 
 /// What a chat needs to ask `serve` for more. They're named before they're
@@ -110,7 +114,7 @@ impl ChatCommand {
             &allowed.join(","),
             // The review's system prompt isn't kept with its session.
             "--append-system-prompt",
-            &prompt::chat_environment(&asks),
+            &prompt::chat_environment(&asks, &self.reach),
         ]
         .map(String::from)
         .into();
@@ -255,6 +259,7 @@ mod tests {
                 .into(),
             allow_edits,
             asks: None,
+            reach: Reach::default(),
         }
     }
 
@@ -318,7 +323,7 @@ mod tests {
             gone: "/data/extra".into(),
         };
         for asks in [ChatAsks::Nothing, ChatAsks::Searches, everything] {
-            let told = prompt::chat_environment(&asks);
+            let told = prompt::chat_environment(&asks, &Reach::default());
             assert!(!told.contains(['\n', '\'']), "{told}");
             let whole = matches!(asks, ChatAsks::Everything { .. });
             assert_eq!(told.contains("given-back.md"), whole);
@@ -349,7 +354,7 @@ mod tests {
                 "--allowedTools",
                 "Read,Grep,Glob,Agent,Skill",
                 "--append-system-prompt",
-                &*prompt::chat_environment(&ChatAsks::Nothing),
+                &*prompt::chat_environment(&ChatAsks::Nothing, &Reach::default()),
                 "--add-dir",
                 "/data/runs/3",
                 "--add-dir",
@@ -414,7 +419,10 @@ mod tests {
                  --append-system-prompt {} \
                  --add-dir /data/runs/3 --add-dir '/src/lib'\\''s' \
                  --plugin-dir /data/runs/3/plugin",
-                quote(&prompt::chat_environment(&ChatAsks::Nothing))
+                quote(&prompt::chat_environment(
+                    &ChatAsks::Nothing,
+                    &Reach::default()
+                ))
             )
         );
     }
