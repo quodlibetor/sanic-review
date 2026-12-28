@@ -51,7 +51,7 @@ fn load(app: &App, path: &RunPath) -> Result<(PrPage, ReviewRun, usize), Error> 
     let pr = store
         .pr_page(&key)
         .map_err(Error::pr(&key))?
-        .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?;
+        .ok_or_else(|| Error::Untracked(key.clone()))?;
     let mut runs = store.review_runs(&key).map_err(Error::pr(&key))?;
     let i = runs
         .iter()

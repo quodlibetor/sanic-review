@@ -29,7 +29,7 @@ use axum::{
 };
 use color_eyre::eyre::{Result, WrapErr};
 
-use crate::{Shared, page};
+use crate::{Shared, errors::Visit, page};
 
 /// The header htmx sends the token in.
 pub const TOKEN_HEADER: &str = "x-csrf-token";
@@ -73,19 +73,21 @@ impl Csrf {
 }
 
 pub async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response {
-    let req = match check(&app.csrf, req).await {
-        Ok(req) => req,
-        Err(why) => return (StatusCode::FORBIDDEN, why).into_response(),
-    };
-    let mut resp = if navigated_from_elsewhere(&req) {
-        let target = req
-            .uri()
-            .path_and_query()
-            .map_or("/", |p| p.as_str())
-            .to_owned();
-        page::elsewhere(&target).into_response()
-    } else {
-        next.run(req).await
+    let visit = Visit::of(&req);
+    let mut resp = match check(&app.csrf, req).await {
+        Err(Refused::Token) if let Some(visit) = visit => {
+            (StatusCode::FORBIDDEN, visit.stale_token(&app)).into_response()
+        }
+        Err(refused) => (StatusCode::FORBIDDEN, refused.why()).into_response(),
+        Ok(req) if navigated_from_elsewhere(&req) => {
+            let target = req
+                .uri()
+                .path_and_query()
+                .map_or("/", |p| p.as_str())
+                .to_owned();
+            page::elsewhere(&target).into_response()
+        }
+        Ok(req) => next.run(req).await,
     };
     let headers = resp.headers_mut();
     headers.insert(
@@ -109,8 +111,31 @@ pub async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Respo
     resp
 }
 
+/// Why the guard turns a request away.
+enum Refused {
+    /// It may be another site's, so it gets nothing but these words.
+    Bare(&'static str),
+    /// It passed every other check, but its CSRF token is missing or wrong.
+    Token,
+}
+
+impl Refused {
+    fn why(&self) -> &'static str {
+        match self {
+            Self::Bare(why) => why,
+            Self::Token => "missing or wrong CSRF token; reload the dashboard and try again",
+        }
+    }
+}
+
+impl From<&'static str> for Refused {
+    fn from(why: &'static str) -> Self {
+        Self::Bare(why)
+    }
+}
+
 /// Passes `req` on, with its body intact, or says why it's refused.
-async fn check(csrf: &Csrf, req: Request) -> Result<Request, &'static str> {
+async fn check(csrf: &Csrf, req: Request) -> Result<Request, Refused> {
     let host = req
         .headers()
         .get(header::HOST)
@@ -118,7 +143,7 @@ async fn check(csrf: &Csrf, req: Request) -> Result<Request, &'static str> {
         .ok_or("a Host header is required")?
         .to_owned();
     if !is_loopback(&host) {
-        return Err("the dashboard only answers to 127.0.0.1 and localhost");
+        return Err("the dashboard only answers to 127.0.0.1 and localhost".into());
     }
     if matches!(*req.method(), Method::GET | Method::HEAD) {
         return Ok(req);
@@ -129,7 +154,7 @@ async fn check(csrf: &Csrf, req: Request) -> Result<Request, &'static str> {
         .iter()
         .any(|site| site != "same-origin")
     {
-        return Err("cross-site requests are refused");
+        return Err("cross-site requests are refused".into());
     }
     // Only the browser sets `Sec-Fetch-Site`, and it's `same-origin` if it
     // got this far, so a page can't be claiming to be the dashboard. Firefox
@@ -142,7 +167,7 @@ async fn check(csrf: &Csrf, req: Request) -> Result<Request, &'static str> {
         let origin = origin.as_deref();
         origin != Some(own.as_str()) && !(vouched && origin == Some("null"))
     }) {
-        return Err("requests from other origins are refused");
+        return Err("requests from other origins are refused".into());
     }
     if header_token(headers).is_some_and(|t| csrf.matches(t)) {
         return Ok(req);
@@ -158,7 +183,7 @@ async fn check(csrf: &Csrf, req: Request) -> Result<Request, &'static str> {
         .iter()
         .any(|(name, value)| name == TOKEN_FIELD && csrf.matches(value));
     if !valid {
-        return Err("missing or wrong CSRF token; reload the dashboard and try again");
+        return Err(Refused::Token);
     }
     Ok(Request::from_parts(parts, Body::from(bytes)))
 }

@@ -443,7 +443,7 @@ pub async fn add(
     let StackToAdd { add, left } = {
         let store = app.store();
         let Some(pr) = store.pr_summary(&key).map_err(Error::pr(&key))? else {
-            return Err(Error::NotFound(format!("{} isn't tracked", key.url())));
+            return Err(Error::Untracked(key.clone()));
         };
         let kind = LabelKind::of(&pr.author, &app.me);
         if kind == LabelKind::Mine {
@@ -523,7 +523,7 @@ fn add_mine(
         }
         // Gone, or no longer yours, since the handler read it.
         MineAdd::NotTracked => {
-            return Err(Error::NotFound(format!("{} isn't tracked", key.url())));
+            return Err(Error::Untracked(key.clone()));
         }
         MineAdd::NotYours => {
             return Err(Error::Refused(format!(

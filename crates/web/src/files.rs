@@ -1218,7 +1218,7 @@ impl Loaded {
             };
             load()
                 .map_err(Error::pr(key))?
-                .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?
+                .ok_or_else(|| Error::Untracked(key.clone()))?
         };
         let diff = head_diff::cached(&app.data_dir, key, base, head).ok_or_else(|| {
             Error::NotFound(format!(

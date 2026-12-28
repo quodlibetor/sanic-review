@@ -51,7 +51,7 @@ fn load_key(app: &App, key: &PrKey) -> Result<(PrPage, ReviewNow, Overview), Err
         .store()
         .pr_page(&key)
         .map_err(Error::pr(&key))?
-        .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?;
+        .ok_or_else(|| Error::Untracked(key.clone()))?;
     let now = offered(&key, &overview, is_login(&pr.author, &app.me));
     Ok((pr, now, overview))
 }

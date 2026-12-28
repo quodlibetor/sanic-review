@@ -4761,6 +4761,41 @@ fonttools (run through `uv`, which only this task needs) to
     stands until the reviewer reviews again (`sanic_store::mine_marks`).
     Your own PR's commented is `commented_on`, apart from
     `commented`, your stance on someone else's. The help's actions have `X` for `R`.
+- **Error pages.** When a request a browser is about to show fails, it
+  shows a page that says what happened and where to go, with links to the
+  index, the queue and the groups and, where the address belongs under a
+  PR, a group or the settings, to that. `errors::explain`, one layer over
+  every route and the router's fallback, makes them all: from a handler's
+  `Error`, or from what axum answers by itself for an unknown address, a
+  wrong method, or an address or form that doesn't parse.
+  - An unknown address repeats the path. A malformed one shows what a PR's,
+    run's or group's address looks like. A missing run, draft or group is
+    named. An address that only takes posts, opened, says so and keeps its
+    `Allow` header.
+  - A PR that isn't tracked links to it on GitHub and has a Review this PR
+    button, which posts what the top bar's box would without `start` (see
+    Review any PR by URL), so every check and hold there applies. Opening
+    the page fetches and starts nothing.
+  - A form whose CSRF token is missing or stale says nothing was done, that
+    a restart is the likely reason, and to go back, reload and do it again.
+    Nothing resends it for you.
+  - A refusal gives its reason. A failure shows its error chain, with a Try
+    again link if it was a page you opened. A failed post has none, and says
+    it may have done some of what you asked.
+  - The page runs no script and has no top bar, since what fills the bar may
+    be what failed. The store is read only for the links, and one it can't
+    find is left out.
+  - What reads the answer itself keeps the short one, whose heading and
+    `pre.error` the script puts in its notices, or axum's own text: htmx
+    (`HX-Request`), a `fetch` (which doesn't ask for `text/html`, or says
+    `Sec-Fetch-Mode` other than `navigate`), `/assets/` and `HEAD`. An error
+    status on a page of its own, such as a submit's result card, stays that
+    page.
+- **GitHub addresses.** `/<owner>/<name>/pull/<n>`, with or without more
+  after it, such as `/files`, redirects to the PR's page, so a github.com
+  address works with its host swapped for the dashboard's. The redirect is
+  temporary, and its target is built from the owner, name and number once
+  they're checked, never from the path as sent.
 - **Keys.** The TUI's, where they make sense in a browser: `?` help, `Tab`
   and Shift-Tab switch tab, `j`/`k` or the arrows move, `g`/`G` jump, `r`
   opens the review-now confirm, `x` archives or unarchives, `X` shows
@@ -5482,6 +5517,12 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   the dashboard itself. Firefox can send `Origin: null` for the
   dashboard's own form posts; that passes only beside `Sec-Fetch-Site:
   same-origin`, which only the browser sets.
+- A request refused for its `Host`, `Origin` or `Sec-Fetch-Site` gets one
+  line of plain text: no HTML, link or token. Only one that passed those and
+  lacks the token gets a page (see Error pages under Dashboard). Error pages
+  go through the guard and carry its headers, the refusals included, and
+  escape whatever they repeat of the address. The token is in one only for
+  the Review this PR button.
 - `GET /csrf` answers the token as text, for a page `serve` restarted
   under (see Live refresh under Dashboard). Every page served to a GET
   already carries it, so this is no wider, and it's narrower than a page

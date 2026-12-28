@@ -403,7 +403,7 @@ fn paste_button() -> Markup {
 }
 
 /// The icon and stylesheet every page's `head` links.
-fn icon_and_style() -> Markup {
+pub fn icon_and_style() -> Markup {
     html! {
         link rel="icon" type="image/svg+xml" href="/assets/favicon.svg";
         link rel="stylesheet" href="/assets/style.css";
@@ -601,8 +601,9 @@ pub fn pr_ref(key: &PrKey) -> Markup {
     html! { a.ref href=(url) title=(url) { (key) " ↗" } }
 }
 
-/// A standalone error page; it needs nothing from the app, so it works
-/// whatever failed.
+/// A failure's short answer, whose heading and `pre.error` the page's
+/// script puts in a notice; see [`crate::errors`] for the page a browser
+/// shows. It needs nothing from the app, so it works whatever failed.
 pub fn error(status: StatusCode, message: &str) -> Markup {
     html! {
         (DOCTYPE)

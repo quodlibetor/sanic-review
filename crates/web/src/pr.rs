@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 
 use axum::{
-    Form,
+    Form, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
+    routing::post,
 };
 use maud::{Markup, html};
 use sanic_core::{
@@ -41,6 +42,18 @@ use crate::{
     transcript,
 };
 
+/// What a PR page's own forms post to: the PR's settings and its drafts.
+pub fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/pr/{owner}/{name}/{number}/archive", post(archive))
+        .route("/pr/{owner}/{name}/{number}/effort", post(set_effort))
+        .route("/drafts/{id}/edit", post(edit_draft))
+        .route("/drafts/{id}/status", post(set_draft_status))
+        .route("/drafts/{id}/obsolete", post(clear_obsolete))
+        .route("/drafts/{id}/thread", post(choose_thread))
+        .route("/drafts/{id}/revise", post(revise_draft))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PageQuery {
     /// The run to show; the newest, whatever its status, by default.
@@ -69,7 +82,7 @@ pub async fn page(
     let (pr, state, runs, shown, drafts, threads, posted, reviewers) =
         load(&app, &key, &query, &overview)
             .map_err(Error::pr(&key))?
-            .ok_or_else(|| Error::NotFound(format!("{} isn't tracked", key.url())))?;
+            .ok_or_else(|| Error::Untracked(key.clone()))?;
     let diff = shown.as_ref().and_then(|run| read_diff(&app, run.id));
     let succeeded = shown.as_ref().filter(|run| run.status == "succeeded");
     // Only Files changed fetches a head the mirror lacks.
@@ -2656,7 +2669,7 @@ pub async fn archive(
         .set_archived(&key, form.archived, &app.me)
         .map_err(Error::pr(&key))?;
     if !changed {
-        return Err(Error::NotFound(format!("{url} isn't tracked")));
+        return Err(Error::Untracked(key));
     }
     if form.archived {
         if let Err(err) = crate::prune_pr(&app.data_dir, &key) {
@@ -2701,7 +2714,7 @@ pub async fn set_effort(
         .set_pr_effort(&key, effort)
         .map_err(Error::pr(&key))?;
     if !changed {
-        return Err(Error::NotFound(format!("{} isn't tracked", key.url())));
+        return Err(Error::Untracked(key.clone()));
     }
     info!(
         url = %key.url(),

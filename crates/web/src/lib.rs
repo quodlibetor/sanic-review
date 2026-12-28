@@ -15,6 +15,7 @@ mod chat;
 mod context;
 mod diff;
 mod downloads;
+mod errors;
 mod files;
 mod filter;
 mod groups;
@@ -62,10 +63,7 @@ use std::{
 };
 
 use axum::{
-    Router,
-    http::StatusCode,
-    middleware,
-    response::{IntoResponse, Response},
+    Router, middleware,
     routing::{get, post},
 };
 use color_eyre::eyre::{self, Result, WrapErr};
@@ -83,7 +81,7 @@ use sanic_github::Client;
 use sanic_runner::{downloads::Lines, mirror::Mirrors, review::RunSettings};
 use sanic_store::{Cancelled, Refusal, Store};
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tracing::info;
 
 pub use crate::batch::{
     Held, INTAKE_LIMIT, Intake, IntakeRefusal, Intaken, MAX_INTAKE_PRS, Outcome, Preview,
@@ -719,8 +717,6 @@ impl Dashboard {
             .route("/intake", get(paste::dialog).post(paste::intake))
             .route("/intake/preview", post(paste::preview))
             .route("/intake/found", post(paste::found))
-            .route("/pr/{owner}/{name}/{number}/archive", post(pr::archive))
-            .route("/pr/{owner}/{name}/{number}/effort", post(pr::set_effort))
             .route(
                 "/pr/{owner}/{name}/{number}/ignore",
                 get(ignore::editor).post(ignore::save),
@@ -765,6 +761,8 @@ impl Dashboard {
                 "/queue/{run}/cancel",
                 get(queue::confirm_cancel).post(queue::cancel),
             )
+            .merge(links::routes())
+            .merge(pr::routes())
             .merge(context::routes())
             .merge(files::routes())
             .merge(labels::routes())
@@ -781,16 +779,15 @@ impl Dashboard {
                 "/settings/confirm-local-actions",
                 post(settings::set_confirm_local_actions),
             )
-            .route("/drafts/{id}/edit", post(pr::edit_draft))
-            .route("/drafts/{id}/status", post(pr::set_draft_status))
-            .route("/drafts/{id}/obsolete", post(pr::clear_obsolete))
-            .route("/drafts/{id}/thread", post(pr::choose_thread))
-            .route("/drafts/{id}/revise", post(pr::revise_draft))
             .route("/assets/{file}", get(assets::asset))
             .route("/favicon.ico", get(assets::favicon_ico))
             .layer(middleware::from_fn_with_state(
                 Arc::clone(&self.app),
                 live::stamp,
+            ))
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(&self.app),
+                errors::explain,
             ))
             .layer(middleware::from_fn_with_state(
                 Arc::clone(&self.app),
@@ -903,9 +900,11 @@ fn run_log() -> Router<Shared> {
         )
 }
 
-/// A handler failure, shown as an error page.
+/// A handler failure; [`errors`] shows it.
 enum Error {
     NotFound(String),
+    /// The lists don't have this PR.
+    Untracked(PrKey),
     /// A request that doesn't parse, with why.
     BadRequest(String),
     /// A request the dashboard won't carry out, with why.
@@ -936,24 +935,5 @@ impl Error {
 impl From<eyre::Report> for Error {
     fn from(report: eyre::Report) -> Self {
         Self::Internal { url: None, report }
-    }
-}
-
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let (status, message) = match self {
-            Self::NotFound(what) => (StatusCode::NOT_FOUND, what),
-            Self::BadRequest(why) => (StatusCode::BAD_REQUEST, why),
-            Self::Refused(why) => (StatusCode::CONFLICT, why),
-            Self::Internal { url, report } => {
-                if let Some(url) = url {
-                    warn!(url = %url, "dashboard request failed: {report:?}");
-                } else {
-                    warn!("dashboard request failed: {report:?}");
-                }
-                (StatusCode::INTERNAL_SERVER_ERROR, format!("{report:#}"))
-            }
-        };
-        (status, page::error(status, &message)).into_response()
     }
 }

@@ -50,6 +50,7 @@ use wiremock::{
 
 use crate::{App, Context, Control, Dashboard, RunWait, Sources, SyncAsk, Tracked};
 
+mod error_pages;
 mod home_sections;
 mod mine_groups;
 mod row_groups;

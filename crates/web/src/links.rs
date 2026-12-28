@@ -1,9 +1,32 @@
-//! Links to a draft's or thread's lines in GitHub's view of the PR's diff.
+//! Links to a draft's or thread's lines in GitHub's view of the PR's diff,
+//! and the way back: a PR's github.com address on the dashboard's host.
 
 use std::fmt::Write;
 
+use axum::{Router, extract::Path, response::Redirect, routing::get};
 use sanic_core::{pr::PrKey, repo::RepoName, run::Side};
 use sha2::{Digest, Sha256};
+
+use crate::{Error, PrPath, Shared, pr_href};
+
+pub fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/{owner}/{name}/pull/{number}", get(from_github))
+        .route("/{owner}/{name}/pull/{number}/", get(from_github))
+        .route("/{owner}/{name}/pull/{number}/{*rest}", get(from_github))
+}
+
+/// Goes to the dashboard's page of the PR a github.com path names, whatever
+/// follows its number, if GitHub could have it: its names and numbers are
+/// narrower than a dashboard address's. The path is rebuilt from the checked key, so nothing
+/// else asked for reaches the `Location`. Temporary, since a browser would
+/// keep a permanent redirect for whatever serves on this port next.
+async fn from_github(Path(path): Path<PrPath>) -> Result<Redirect, Error> {
+    let url = path.key()?.url();
+    let key = PrKey::parse_ref(&url)
+        .map_err(|why| Error::NotFound(format!("{url} can't be a PR on GitHub: {why}")))?;
+    Ok(Redirect::temporary(&pr_href(&key)))
+}
 
 /// GitHub's anchor for `path` in a PR's Files changed view: `diff-` and
 /// the SHA-256 of the path, in hex.
