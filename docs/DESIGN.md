@@ -2607,8 +2607,29 @@ The colours are role tokens in the Workbench palette: warm graphite
 neutrals, one sonic-blue accent, and text, line, surface, selection and
 status roles. The `prefers-color-scheme: dark` block gives the same roles
 dark values, and every text colour reaches 4.5:1 on every surface it sits
-on, in both themes. The top bar is dark in both, from its own `--top-*`
-tokens. A selected row is an accent tint with a 1px tint border, never a bar
+on, in both themes, which a test checks. The top bar is dark in both, from its own `--top-*`
+tokens.
+
+A state's colour means one thing on every page, so a colour can be scanned
+for without reading:
+- **ink** (solid, or bold words): it needs you;
+- **red**: something went wrong, or changes were requested;
+- **orange**: held for safety, over `.claude`;
+- **amber**: held by manual reviews (and, in the top bar, syncing GitHub's
+  limits hold back), and nothing else;
+- **blue**: machine work under way (queued, being checked, running), and
+  what you press or have selected;
+- **green**: posted, approved or accepted, and a full green ready to merge;
+- **purple** merged and **rose** closed, as on GitHub.
+
+What asks for you is ink, not a hue per kind: the kinds are told apart by
+the tag's shape and word, and one look finds them all. A caution that isn't
+a hold (a stale snapshot, an overlap, a PR that isn't polled) is in the text
+colours, not amber. A tag's form says how pressing it is too: solid is yours
+to do or settled, a tint is under way or a verdict, an outline waits, and a
+tag with no box has nothing to do.
+
+A selected row is an accent tint with a 1px tint border, never a bar
 down one side, and keyboard focus is a 2px accent outline with a 2px offset.
 A selection inside an index group also tints the group's box, less, and
 lifts its title bar with `--lift`, a small shadow set per theme (darker in
@@ -2750,22 +2771,25 @@ fonttools (run through `uv`, which only this task needs) to
   with a dot. Each row has three cells, and says each fact once:
   - **The lead**: its one next thing, as a status tag whose word names
     the state; its popover has the run's details. The tag is mono 12px with a 3px radius and a 1px border: a
-    shape, then a sentence-case word. The tone says how much it asks of
-    you; the shape says what kind of state it is, so it reads without
+    shape, then a sentence-case word. The tone says what the state means
+    (see the colours above); the shape says what kind of state it is, so it reads without
     colour. Shapes: a check (a result is ready), a ring (waiting on
     someone), a dotted ring (the quiet period), a spinner (working; it
     stops under `prefers-reduced-motion`), a pause (held for you), a
     diamond (waiting on the `.claude` check), a warning triangle (held for
     safety), a dash (won't be reviewed on its own) and a
     filled dot (something went wrong). They're drawn by CSS, so the markup
-    holds only the word. Tones: ready (ink: drafts, submit review), post
-    (green: to post, posted, approved), mergeable (a full green, apart from
-    post's: ready to merge), answer (blue: to answer, not
-    approved, running), fail (red), held by manual reviews (amber), held
-    for `.claude` (orange: a safety hold stays distinct from a routine
-    one), quiet (white), merged (GitHub's purple), closed (a muted rose,
-    apart from fail's red, since nothing went wrong) and done (dashed
-    grey). Each tone has light and dark values, every pair at least 4.5:1.
+    holds only the word. Tones (`status::Tone`): need (ink: drafts, to
+    answer, to post, submit review, not approved, commented), bad (red:
+    failed, CI failing, conflicts, changes requested), safety (orange: a
+    `.claude` hold stays distinct from a routine one), held (amber: manual
+    reviews), run (blue: queued, being checked, running), good (green:
+    posted, approved), mergeable (a full green, apart from good's: ready to
+    merge), wait (an outline: on someone else, or not started), merged
+    (GitHub's purple), closed (a muted rose, apart from bad's red, since
+    nothing went wrong) and done (dim, with no box). Each tone has light and
+    dark values, every pair at least 4.5:1. The PR page, the paste preview
+    and the files list use the same tones.
     The words are one vocabulary; the same word always means the same
     state, on both lists. The first match wins, in this order, so a hold, the `.claude`
     check included, leads over pending drafts. On reviews you owe:
@@ -2773,7 +2797,7 @@ fonttools (run through `uv`, which only this task needs) to
       .claude` (the check found `.claude` changes) or `.claude unchecked`
       (the check failed), both a warning in the `.claude` tone that opens
       the row's folded warning (see The `.claude` hold), or `Checking
-      .claude` (quiet, a diamond) while the check runs; else `Held`, for
+      .claude` (run, a diamond) while the check runs; else `Held`, for
       manual reviews. The popover says what holds it and until when. The
       words are short because the lead's column is narrow: a longer tag runs
       over the cell beside it;
@@ -2791,8 +2815,8 @@ fonttools (run through `uv`, which only this task needs) to
     On your PRs: `Archived`; `N to answer`; `Changes requested` (not
     pushed since); `N drafts`; `N to post`; `Conflicts`; `Commented`
     (feedback you haven't pushed since, with no decision standing; the
-    answer tone, a ring); `Needs re-review` (pushed since the latest
-    feedback, changes requested or not; quiet, a ring, under Waiting on
+    need tone, a ring); `Needs re-review` (pushed since the latest
+    feedback, changes requested or not; wait, a ring, under Waiting on
     reviewers, with `changes requested` in the PR's dim line when one
     stands); `CI failing`; `Mergeable`; `Approved` (CI pending, behind its
     base, blocked, or waiting to merge); `Draft PR`; `Waiting` (on
@@ -2872,7 +2896,7 @@ fonttools (run through `uv`, which only this task needs) to
   the list, the
   selection passes to the next row left in it, else the one before, else
   its first. PR state is the TUI's: urgent words
-  highlighted, approved ones green, mergeable ones in a green nearer the
+  bold, with changes requested in red as in its tag, approved ones green, mergeable ones in a green nearer the
   `Mergeable` tag's, the rest muted. The PR
   page's header shows it too, for an open PR whether or not either list
   has it, and leaves out `—`.
@@ -3306,8 +3330,9 @@ fonttools (run through `uv`, which only this task needs) to
   for a sync now and
   says the answer as a notice (see Refresh now under GitHub ingestion).
   From the click until that sync is over the button reads "Refreshing…"
-  with an arrow going round, in the same width, on every page and in every
-  tab, whoever asked; the arrow is still under `prefers-reduced-motion`.
+  with an arrow going round, in the blue of a running review, in the same
+  width, on every page and in every tab, whoever asked; the arrow is still
+  under `prefers-reduced-motion`.
   Whether a refresh is under way is `serve`'s to say: in the page as it
   loads, in the answer to the click, and in every heartbeat's, so one that
   is refused, fails or ends stops it. It also stops when the click or a
@@ -3537,7 +3562,10 @@ fonttools (run through `uv`, which only this task needs) to
   and whether that's still the PR's head, its effort if set, how long it
   took, and a word for what stops another review, such as a skip); `Review
   running` since it started, or `Review queued.`, linking its output;
-  `Held: manual reviews.`; the first line of a failed run's error with its
+  `Held: manual reviews.`, or for a `.claude` hold, which wins, `Held:
+  .claude changes.` or `Held: .claude unchecked.` in that hold's colour, or
+  `Review queued.` while the check runs, with a line under it that says so;
+  the first line of a failed run's error with its
   output; or `Not reviewed yet.` with the PR's status word. Its buttons:
   Chat with the agent (`c`), when the PR has a chat, and Re-run (`r`),
   when Review now would start a review. Re-run is the Review now link: it
@@ -3707,7 +3735,7 @@ fonttools (run through `uv`, which only this task needs) to
   Beside the files, a list of them, headed by their folders (as the diff
   lists them, so a folder the diff comes back to is headed again), shows
   each file's base name, its added and removed lines, and tags for how
-  many of your drafts (pending tone) and existing threads (thread tone)
+  many of your drafts (ink) and existing threads (an outline)
   are on it, with a legend under the list; a click jumps to the file, and
   a viewed file is ticked. On a narrow window it's over the files,
   folded. Each file
@@ -3758,6 +3786,9 @@ fonttools (run through `uv`, which only this task needs) to
     asked for, each at its commit, or stale, cut short or not given, and why;
   - its searches, with their filters, how many results the agent got, from which
     repositories, and how many were dropped, or why there was no answer.
+
+  What a rule refused is outlined; what failed is red, since the review went
+  without it.
 
   What a chat with the run asked for is marked as such. While the run is queued
   or running, or a chat with it is open (one that's over but not cleaned up after

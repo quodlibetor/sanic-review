@@ -94,7 +94,7 @@ expression: "readable(&f, &page.body)"
 </a>
 </div>
 <div class="meta">
-<span class="stag quiet">Open</span>
+<span class="stag t-wait">Open</span>
 <span>by <b>alice</b>
 </span>
 <span class="sep" aria-hidden="true">·</span>
@@ -165,7 +165,7 @@ expression: "readable(&f, &page.body)"
 <span class="anc">Review body</span>
 <span class="tag-sum">from you, as the top of the review</span>
 <span class="sp">
-<span class="stag st pending held">Pending</span>
+<span class="stag st pending t-wait">Pending</span>
 </span>
 </div>
 <div class="body" data-edit title="click or e to edit">
@@ -214,11 +214,11 @@ expression: "readable(&f, &page.body)"
 </article>
 <div class="comments-h">
 <h2>Comments on the code</h2>
-<span class="stag held">
+<span class="stag t-wait">
 <span data-ccount="pending">2</span> pending</span>
-<span class="stag post">
+<span class="stag t-good">
 <span data-ccount="accepted">0</span> accepted</span>
-<span class="stag done">
+<span class="stag t-done">
 <span data-ccount="rejected">0</span> rejected</span>
 </div>
 <article class="draft dc pending" id="draft-2">
@@ -229,9 +229,9 @@ expression: "readable(&f, &page.body)"
 </svg>
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit">src/lib.rs:3</a>
 <span class="sp">
-<span class="stag sev major fail">major</span>
-<span class="stag quiet conf">high confidence</span>
-<span class="stag st pending held">Pending</span>
+<span class="stag sev major t-bad">major</span>
+<span class="stag t-wait conf">high confidence</span>
+<span class="stag st pending t-wait">Pending</span>
 </span>
 </div>
 <table class="diff">
@@ -328,9 +328,9 @@ expression: "readable(&f, &page.body)"
 <a class="anc" href="https://github.com/org/repo/blob/head7/src/gone.rs?plain=1#L40" title="On GitHub, at the reviewed commit">src/gone.rs:40</a>
 <span class="tag-body" title="Not on a line of the diff, so GitHub won't take it inline. If you accept it, it's posted in the review body.">not in the diff → goes in the body</span>
 <span class="sp">
-<span class="stag sev major fail">major</span>
-<span class="stag quiet conf">high confidence</span>
-<span class="stag st pending held">Pending</span>
+<span class="stag sev major t-bad">major</span>
+<span class="stag t-wait conf">high confidence</span>
+<span class="stag st pending t-wait">Pending</span>
 </span>
 </div>
 <div class="body" data-edit title="click or e to edit">
@@ -427,7 +427,7 @@ expression: "readable(&f, &page.body)"
 <div class="cmb">
 <div class="cmh">
 <b>alice</b>
-<span class="stag quiet" title="Opened the PR">Author</span>
+<span class="stag t-wait" title="Opened the PR">Author</span>
 <span class="dim">replied</span>
 <time>
 </div>
@@ -542,7 +542,7 @@ expression: "readable(&f, &page.body)"
 <ul class="reviewers">
 <li>
 <b>you</b>
-<span class="held">Requested</span>
+<b>Requested</b>
 </li>
 </ul>
 </section>

@@ -15,8 +15,8 @@ expression: "readable(&f, tree)"
 </path>
 </svg>
 <span class="marks">
-<span class="stag held cnt" role="img" title="1 draft" aria-label="1 draft">1</span>
-<span class="stag run th" role="img" title="4 existing threads" aria-label="4 existing threads">4</span>
+<span class="stag t-need cnt" role="img" title="1 draft" aria-label="1 draft">1</span>
+<span class="stag t-wait th" role="img" title="4 existing threads" aria-label="4 existing threads">4</span>
 <span class="stats">
 <span class="a">+2</span> <span class="d">−1</span>
 </span>
@@ -26,8 +26,8 @@ expression: "readable(&f, tree)"
 </ul>
 <div class="legend">
 <span>
-<span class="stag held">N</span> your drafts</span>
+<span class="stag t-need">N</span> your drafts</span>
 <span>
-<span class="stag run">N</span> existing threads</span>
+<span class="stag t-wait">N</span> existing threads</span>
 </div>
 </details>

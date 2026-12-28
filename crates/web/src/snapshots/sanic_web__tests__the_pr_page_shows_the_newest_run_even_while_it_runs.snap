@@ -65,7 +65,7 @@ expression: "readable(&f, main)"
 <div class="cmb">
 <div class="cmh">
 <b>alice</b>
-<span class="stag quiet" title="Opened the PR">Author</span>
+<span class="stag t-wait" title="Opened the PR">Author</span>
 <span class="dim">replied</span>
 <time>
 </div>

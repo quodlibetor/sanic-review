@@ -13,7 +13,7 @@ expression: "readable(&f, card)"
 <li class="pb-row">
 <span class="pb-pick">
 </span>
-<span class="stag t-done s-dot">Not visible</span>
+<span class="stag t-done s-dash">Not visible</span>
 <span class="pb-more">gone, or not visible with your token</span>
 <span class="pb-t">
 <span class="dim">not visible with your token</span>
@@ -25,7 +25,7 @@ expression: "readable(&f, card)"
 <li class="pb-row">
 <span class="pb-pick">
 </span>
-<span class="stag t-fail s-dot">No profile</span>
+<span class="stag t-done s-dash">No profile</span>
 <span class="pb-more">no profile covers org/repo</span>
 <span class="pb-t">chore: no profile</span>
 <span class="pb-m">
@@ -56,7 +56,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/repo#5" checked data-adds="1" data-queues="0" data-held="0">
 <span class="vh">Add org/repo#5</span>
 </label>
-<span class="stag t-done s-dot">Yours</span>
+<span class="stag t-done s-dash">Yours</span>
 <span class="pb-more">joins only a group of your PRs</span>
 <span class="pb-t">feat: mine</span>
 <span class="pb-m">
@@ -67,7 +67,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/repo#6" checked data-adds="1" data-queues="0" data-held="0">
 <span class="vh">Add org/repo#6</span>
 </label>
-<span class="stag t-done s-dot">Archived</span>
+<span class="stag t-done s-dash">Archived</span>
 <span class="pb-t">feat: archived</span>
 <span class="pb-m">
 <a class="ref" href="https://github.com/org/repo/pull/6" title="https://github.com/org/repo/pull/6">org/repo#6 ↗</a> · alice</span>
@@ -77,7 +77,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/repo#7" checked data-adds="1" data-queues="0" data-held="0">
 <span class="vh">Add org/repo#7</span>
 </label>
-<span class="stag t-quiet s-dot">Over the cap</span>
+<span class="stag t-wait s-dot">Over the cap</span>
 <span class="pb-more">not polled: over the 60-PR group cap</span>
 <span class="pb-t">feat(ABC-1): over the cap</span>
 <span class="pb-m">
@@ -88,7 +88,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/repo#8" checked data-adds="1" data-queues="0" data-held="0">
 <span class="vh">Add org/repo#8</span>
 </label>
-<span class="stag t-quiet s-dot">Already queued</span>
+<span class="stag t-run s-dot">Already queued</span>
 <span class="pb-more">running</span>
 <span class="pb-t">fix: running</span>
 <span class="pb-m">
@@ -99,7 +99,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/repo#9" checked data-adds="1" data-queues="0" data-held="0">
 <span class="vh">Add org/repo#9</span>
 </label>
-<span class="stag t-done s-dot">Already reviewed</span>
+<span class="stag t-done s-dash">Already reviewed</span>
 <span class="pb-t">fix: reviewed</span>
 <span class="pb-m">
 <a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a> · alice</span>
@@ -109,7 +109,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/repo#10" checked data-adds="1" data-queues="0" data-held="0">
 <span class="vh">Add org/repo#10</span>
 </label>
-<span class="stag t-quiet s-dot">Skipped</span>
+<span class="stag t-done s-dash">Skipped</span>
 <span class="pb-more">it's a draft</span>
 <span class="pb-t">wip: a draft</span>
 <span class="pb-m">
@@ -120,7 +120,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/repo#11" checked data-adds="1" data-queues="1" data-held="0">
 <span class="vh">Add org/repo#11</span>
 </label>
-<span class="stag t-ready s-dot">Will queue</span>
+<span class="stag t-run s-dot">Will queue</span>
 <span class="pb-t">feat: new thing</span>
 <span class="pb-m">
 <a class="ref" href="https://github.com/org/repo/pull/11" title="https://github.com/org/repo/pull/11">org/repo#11 ↗</a> · alice · in a stack, position 2</span>
@@ -135,7 +135,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/other#12" checked data-adds="1" data-queues="1" data-held="1">
 <span class="vh">Add org/other#12</span>
 </label>
-<span class="stag t-ready s-dot">Will queue</span>
+<span class="stag t-held s-dot">Will queue</span>
 <span class="pb-more">held: manual reviews</span>
 <span class="pb-t">feat(&lt;b&gt;x&lt;/b&gt;): held &amp; escaped</span>
 <span class="pb-m">
@@ -146,7 +146,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/other#13" data-adds="1" data-queues="0" data-held="0" data-sibling="true">
 <span class="vh">Add org/other#13</span>
 </label>
-<span class="stag t-quiet s-ring">Not pasted</span>
+<span class="stag t-wait s-ring">Not pasted</span>
 <span class="pb-more">in a stack with #12, not pasted</span>
 <span class="pb-m">
 <a class="ref" href="https://github.com/org/other/pull/13" title="https://github.com/org/other/pull/13">org/other#13 ↗</a> · position 1</span>

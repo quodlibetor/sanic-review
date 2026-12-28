@@ -449,7 +449,7 @@ pub fn thread_box_failing(
                             div.cmh {
                                 b { (comment.author) }
                                 @if people.pr_author.is_some_and(|a| is_login(&comment.author, a)) {
-                                    span.stag.quiet title="Opened the PR" { "Author" }
+                                    span.stag.t-wait title="Opened the PR" { "Author" }
                                 }
                                 span.dim { @if i == 0 { "commented" } @else { "replied" } }
                                 (cells::since(people.now, &comment.created_at))

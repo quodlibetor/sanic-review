@@ -115,7 +115,7 @@ fn shown(run: i64, context: &RunContext, asking: &Asking) -> Markup {
         details.runctx id={ "context-" (run) } {
             summary { "Context: " (summary.join(" · ")) }
             @if let Some(why) = &context.tools_error {
-                p { span.stag.fail { "no tools" } " The agent couldn't search or ask for "
+                p { span.stag.t-bad { "no tools" } " The agent couldn't search or ask for "
                     "repositories: " (text(why)) "." }
             }
             @if context.narrowed {
@@ -209,10 +209,10 @@ pub fn snapshot(of: &Reference, looked: bool) -> Markup {
             " " (branch(&at.branch)) " at " (commit_link(&of.repo, &at.commit))
             @if looked { ", looked at " (when(&at.looked_at)) }
             @if of.error.is_some() {
-                " " span.stag.held { "stale" } " looking again failed; serve's log says why"
+                " " span.stag.t-wait { "stale" } " looking again failed; serve's log says why"
             }
         } @else {
-            " " (not_given("fetching it failed; serve's log says why"))
+            " " (not_given("t-bad", "fetching it failed; serve's log says why"))
         }
     }
 }
@@ -230,16 +230,17 @@ fn checkout(asked: &Asked, asking: &Asking) -> Markup {
             @if asked.pr.is_some() { ", into " (branch(&at.branch)) }
             @if !asked.landed {
                 @if asking.can(asked.chat) {
-                    " " span.stag.run { "under way" }
+                    " " span.stag.t-run { "under way" }
                 } @else {
-                    " " span.stag.held { "cut short" } " the agent may have read some of it"
+                    " " span.stag.t-wait { "cut short" } " the agent may have read some of it"
                 }
             }
         } @else if error.as_deref() == Some(STALE) {
-            " " span.stag.held { "stale" } " it couldn't be refreshed, so the agent kept the "
+            " " span.stag.t-wait { "stale" } " it couldn't be refreshed, so the agent kept the "
             "commit it had"
         } @else {
-            " " (not_given(&why(error.as_deref().unwrap_or_default())))
+            @let error = error.as_deref().unwrap_or_default();
+            " " (not_given(refusal_tone(error), &why(error)))
         }
         (by(asked.chat))
     }
@@ -260,9 +261,9 @@ fn search(s: &SearchAsked, asking: &Asking) -> Markup {
         @if s.page > 1 { " page " (s.page) }
         " "
         @if under_way(s, asking) {
-            span.stag.run { "under way" }
+            span.stag.t-run { "under way" }
         } @else if let Some(error) = &s.error {
-            span.stag.fail { "no answer" } " " (text(&why(error)))
+            span.stag.(refusal_tone(error)) { "no answer" } " " (text(&why(error)))
         } @else {
             span.dim { "→" } " " (s.given) @if s.given == 1 { " result" } @else { " results" }
             @for (i, repo) in s.repos.iter().take(MAX_ROWS).enumerate() {
@@ -276,11 +277,23 @@ fn search(s: &SearchAsked, asking: &Asking) -> Markup {
 }
 
 fn by(chat: Option<i64>) -> Markup {
-    html! { @if chat.is_some() { " " span.stag.quiet { "in a chat" } } }
+    html! { @if chat.is_some() { " " span.stag.t-wait { "in a chat" } } }
 }
 
-fn not_given(why: &str) -> Markup {
-    html! { span.stag.fail { "not given" } " " (text(why)) }
+fn not_given(tone: &str, why: &str) -> Markup {
+    html! { span.stag.(tone) { "not given" } " " (text(why)) }
+}
+
+/// How a refusal's tag looks, by what `serve` recorded: outlined where a rule
+/// answered as it should, or the session was over, and red where something
+/// failed, so the review went without what it asked for.
+fn refusal_tone(recorded: &str) -> &'static str {
+    match recorded.split_once(": ").map_or(recorded, |(code, _)| code) {
+        "not_in_reach" | "not_available" | "not_found" | "pr_not_open" | "claude_hold"
+        | "limit_reached" | "not_in_this_chat" | "invalid_query" | "invalid_arguments"
+        | "chat_over" | "run_over" | CUT_SHORT => "t-wait",
+        _ => "t-bad",
+    }
 }
 
 /// What `serve` records of a checkout that's older than what was asked for.

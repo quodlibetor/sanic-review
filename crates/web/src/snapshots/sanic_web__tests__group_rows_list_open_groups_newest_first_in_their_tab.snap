@@ -86,7 +86,7 @@ org/repo
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#52">
-<span class="stag t-quiet s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Waiting</span>
 <span class="pop" role="tooltip" id="lead-org/repo#52">
 <table>
 <tr>
@@ -149,7 +149,7 @@ org/repo
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#53">
-<span class="stag t-quiet s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Waiting</span>
 <span class="pop" role="tooltip" id="lead-org/repo#53">
 <table>
 <tr>
@@ -291,7 +291,7 @@ org/repo
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#51">
-<span class="stag t-quiet s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Waiting</span>
 <span class="pop" role="tooltip" id="lead-org/repo#51">
 <table>
 <tr>

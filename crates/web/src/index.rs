@@ -298,7 +298,7 @@ pub fn owed_status(pr: &OwedReview, overview: &Overview) -> (String, &'static st
         _ if not_queued(pr, overview) => ("not queued".into(), "dim"),
         (None, None) => ("waiting".into(), "dim"),
         (None, Some("queued")) if pr.held(&overview.manual) => ("held".into(), "held"),
-        (None, Some("queued")) => ("queued".into(), "held"),
+        (None, Some("queued")) => ("queued".into(), "running"),
         (None, Some("running")) => ("running".into(), "running"),
         (None, Some("succeeded")) if pr.latest_run.as_ref().is_some_and(|r| r.no_update) => {
             ("no update".into(), "ok")
@@ -697,11 +697,11 @@ fn is_pressing(state: PrState) -> bool {
 fn pressing(state: PrState) -> Lead {
     if state.unanswered > 0 {
         let word = format!("{} to answer", state.unanswered);
-        Lead::new(LeadKind::Answer, Tag::new(word, Tone::Answer, Shape::Ring))
+        Lead::new(LeadKind::Answer, Tag::new(word, Tone::Need, Shape::Ring))
     } else {
         Lead::new(
             LeadKind::ChangesRequested,
-            Tag::new("Changes requested", Tone::Fail, Shape::Ring),
+            Tag::new("Changes requested", Tone::Bad, Shape::Ring),
         )
     }
 }
@@ -709,14 +709,14 @@ fn pressing(state: PrState) -> Lead {
 fn to_post(n: u32) -> Lead {
     Lead::new(
         LeadKind::ToPost,
-        Tag::new(format!("{n} to post"), Tone::Post, Shape::Check),
+        Tag::new(format!("{n} to post"), Tone::Need, Shape::Check),
     )
 }
 
 fn drafts_lead(n: u32) -> Lead {
     Lead::new(
         LeadKind::Drafts,
-        Tag::new(drafts(n), Tone::Ready, Shape::Check),
+        Tag::new(drafts(n), Tone::Need, Shape::Check),
     )
 }
 
@@ -739,15 +739,15 @@ fn owed_lead(pr: &OwedReview, overview: &Overview, label: &str, class: &str) -> 
     } else if overview.submit_review(&pr.key) {
         Lead::new(
             LeadKind::SubmitReview,
-            Tag::new("Submit review", Tone::Ready, Shape::Check),
+            Tag::new("Submit review", Tone::Need, Shape::Check),
         )
     } else if request_cleared(pr) {
         Lead::new(
             LeadKind::RequestCleared,
-            Tag::new("Not approved", Tone::Answer, Shape::Ring),
+            Tag::new("Not approved", Tone::Need, Shape::Ring),
         )
     } else if done && decided.is_some_and(|d| d.posted > 0) {
-        Lead::run(Tag::new("Posted", Tone::Post, Shape::Check))
+        Lead::run(Tag::new("Posted", Tone::Good, Shape::Check))
     } else {
         Lead::run(owed_run_tag(pr, overview))
     }
@@ -756,25 +756,23 @@ fn owed_lead(pr: &OwedReview, overview: &Overview, label: &str, class: &str) -> 
 /// A run that failed or crashed, or one something holds until you start it.
 fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
     if label != "held" {
-        return Tag::new("Failed", Tone::Fail, Shape::Dot);
+        return Tag::new("Failed", Tone::Bad, Shape::Dot);
     }
     // A `.claude` hold wins over manual reviews, as in the popover.
     match &pr.claude_hold {
         Some(hold) if !hold.findings.is_empty() => {
-            Tag::new("Touches .claude", Tone::HeldClaude, Shape::Warning)
+            Tag::new("Touches .claude", Tone::Safety, Shape::Warning)
         }
-        Some(hold) if hold.warns() => {
-            Tag::new(".claude unchecked", Tone::HeldClaude, Shape::Warning)
-        }
+        Some(hold) if hold.warns() => Tag::new(".claude unchecked", Tone::Safety, Shape::Warning),
         Some(_) => checking_tag(),
-        None => Tag::new("Held", Tone::HeldManual, Shape::Pause),
+        None => Tag::new("Held", Tone::Held, Shape::Pause),
     }
 }
 
 /// A run waiting for its head's `.claude` check, held or queued to start
 /// once that finds nothing.
 fn checking_tag() -> Tag {
-    Tag::new("Checking .claude", Tone::Quiet, Shape::Diamond)
+    Tag::new("Checking .claude", Tone::Run, Shape::Diamond)
 }
 
 /// Whether `pr`'s latest run is a review waiting for its head's `.claude`
@@ -797,25 +795,25 @@ fn owed_run_tag(pr: &OwedReview, overview: &Overview) -> Tag {
         return skip_tag(skip);
     }
     if overview.waiting.contains_key(key) {
-        return Tag::new("Debouncing", Tone::Quiet, Shape::Clock);
+        return Tag::new("Debouncing", Tone::Wait, Shape::Clock);
     }
     if not_queued(pr, overview) {
-        return Tag::new("Not queued", Tone::Quiet, Shape::Dash);
+        return Tag::new("Not queued", Tone::Wait, Shape::Dash);
     }
-    let quiet = |word: &str, shape| Tag::new(word, Tone::Quiet, shape);
+    let quiet = |word: &str, shape| Tag::new(word, Tone::Wait, shape);
     let done = |word: &str| Tag::new(word, Tone::Done, Shape::Dash);
     match pr.latest_status() {
         None => quiet("Waiting", Shape::Ring),
         Some("queued") if checking(pr) => checking_tag(),
-        Some("queued") => quiet("Queued", Shape::Ring),
-        Some("running") => Tag::new("Running", Tone::Answer, Shape::Spinner),
+        Some("queued") => Tag::new("Queued", Tone::Run, Shape::Ring),
+        Some("running") => Tag::new("Running", Tone::Run, Shape::Spinner),
         Some("succeeded") if pr.latest_run.as_ref().is_some_and(|r| r.no_update) => {
             quiet("No update", Shape::Check)
         }
         Some("succeeded") => quiet("Reviewed", Shape::Check),
         Some("cancelled") => done("Cancelled"),
         Some("superseded") => done("Superseded"),
-        Some(other) => Tag::new(capitalised(other), Tone::Quiet, Shape::Ring),
+        Some(other) => Tag::new(capitalised(other), Tone::Wait, Shape::Ring),
     }
 }
 
@@ -844,18 +842,18 @@ fn my_lead(pr: &MyPr, overview: &Overview) -> Lead {
         // Neither is ever approved, so neither meets the approved arms.
         _ if pr.state.commented() => Lead::new(
             LeadKind::Commented,
-            Tag::new("Commented", Tone::Answer, Shape::Ring),
+            Tag::new("Commented", Tone::Need, Shape::Ring),
         ),
         _ if pr.state.needs_rereview() => Lead::new(
             LeadKind::Rereview,
-            Tag::new("Needs re-review", Tone::Quiet, Shape::Ring),
+            Tag::new("Needs re-review", Tone::Wait, Shape::Ring),
         ),
         Urgency::Good => {
             let block = approved_block(pr.state, overview.merge(&pr.key));
             let blocked = |word: &str, block| {
                 Lead::new(
                     LeadKind::Block(block),
-                    Tag::new(word, Tone::Fail, Shape::Dot),
+                    Tag::new(word, Tone::Bad, Shape::Dot),
                 )
             };
             let approved = |word: &str, tone| {
@@ -865,15 +863,15 @@ fn my_lead(pr: &MyPr, overview: &Overview) -> Lead {
                 (Some(block @ Block::Conflicts), _) => blocked("Conflicts", block),
                 (Some(block @ Block::CiFailing), _) => blocked("CI failing", block),
                 (_, Approval::Mergeable) => approved("Mergeable", Tone::Mergeable),
-                _ => approved("Approved", Tone::Post),
+                _ => approved("Approved", Tone::Good),
             }
         }
         // What asks you to act has led by now.
         _ if pr.is_draft => Lead::new(
             LeadKind::DraftPr,
-            Tag::new("Draft PR", Tone::Quiet, Shape::Dash),
+            Tag::new("Draft PR", Tone::Wait, Shape::Dash),
         ),
-        _ => Lead::run(Tag::new("Waiting", Tone::Quiet, Shape::Ring)),
+        _ => Lead::run(Tag::new("Waiting", Tone::Wait, Shape::Ring)),
     }
 }
 
@@ -1601,7 +1599,7 @@ pub(crate) fn owed_cells(
 /// warning shows open, as nothing else on the row would open it.
 fn folds_hold(pr: &OwedReview, overview: &Overview) -> bool {
     let (label, class) = index_status(pr, overview);
-    owed_lead(pr, overview, &label, class).tag.tone == Tone::HeldClaude
+    owed_lead(pr, overview, &label, class).tag.tone == Tone::Safety
 }
 
 /// `back` is the index's URL, which archiving goes back to.
@@ -1956,6 +1954,7 @@ fn approval_class(state: PrState) -> &'static str {
         ..state
     };
     match approval.urgency() {
+        Urgency::Act if approval.approval == Approval::ChangesRequested => "u-changes",
         Urgency::Act => "u-act",
         Urgency::Good if state.approval == Approval::Mergeable => "u-mergeable",
         Urgency::Good => "u-good",
@@ -2068,5 +2067,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn changes_requested_of_you_are_apart_from_the_rest_that_asks() {
+        let yours = PrState {
+            approval: Approval::ChangesRequested,
+            mine: true,
+            ..PrState::default()
+        };
+        assert_eq!(approval_class(yours), "u-changes");
+        assert!(
+            crate::page::state_cell(yours)
+                .into_string()
+                .contains("state changes")
+        );
+        // To answer comes first in the PR page's words, which it colours.
+        let asked = PrState {
+            unanswered: 1,
+            ..yours
+        };
+        assert_eq!(approval_class(asked), "u-changes");
+        assert!(
+            crate::page::state_cell(asked)
+                .into_string()
+                .contains("state act")
+        );
+        // On someone else's PR they're the author's to make.
+        let theirs = PrState {
+            mine: false,
+            ..yours
+        };
+        assert_eq!(approval_class(theirs), "u-quiet");
     }
 }

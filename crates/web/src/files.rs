@@ -316,11 +316,11 @@ fn tree(f: &Files<'_>, placed: &HashSet<i64>) -> Markup {
                             (icon_check())
                             span.marks {
                                 @if *drafts > 0 {
-                                    span.stag.held.cnt role="img" title=(count_label(*drafts, "draft"))
+                                    span.stag.t-need.cnt role="img" title=(count_label(*drafts, "draft"))
                                         aria-label=(count_label(*drafts, "draft")) { (drafts) }
                                 }
                                 @if *threads > 0 {
-                                    span.stag.run.th role="img" title=(count_label(*threads, "existing thread"))
+                                    span.stag.t-wait.th role="img" title=(count_label(*threads, "existing thread"))
                                         aria-label=(count_label(*threads, "existing thread")) { (threads) }
                                 }
                                 span.stats { span.a { "+" (adds) } " " span.d { "−" (dels) } }
@@ -331,8 +331,8 @@ fn tree(f: &Files<'_>, placed: &HashSet<i64>) -> Markup {
             }
             @if any_drafts || any_threads {
                 div.legend {
-                    @if any_drafts { span { span.stag.held { "N" } " your drafts" } }
-                    @if any_threads { span { span.stag.run { "N" } " existing threads" } }
+                    @if any_drafts { span { span.stag.t-need { "N" } " your drafts" } }
+                    @if any_threads { span { span.stag.t-wait { "N" } " existing threads" } }
                 }
             }
         }

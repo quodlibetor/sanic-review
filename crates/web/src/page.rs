@@ -728,6 +728,10 @@ pub fn state_cell(state: PrState) -> Markup {
 
 fn urgency_class(state: PrState) -> &'static str {
     match state.urgency() {
+        // With comments to answer, the words are theirs.
+        Urgency::Act if state.unanswered == 0 && state.approval == Approval::ChangesRequested => {
+            "changes"
+        }
         Urgency::Act => "act",
         Urgency::Good if state.approval == Approval::Mergeable => "mergeable",
         Urgency::Good => "good",

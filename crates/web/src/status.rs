@@ -1,43 +1,49 @@
 //! The status tag of an index row's lead: a shape and a word, coloured by
-//! how much the state asks of you.
+//! what the state means.
 
 use maud::{Markup, html};
 
-/// How a tag is coloured; see `--tag-*` in the stylesheet.
+/// What a tag's colour means, the same on every page; see `--tag-*` in the
+/// stylesheet. Tones ask in their form too: solid is yours to do or settled,
+/// a tint is under way or a verdict, an outline waits, and no box is nothing
+/// to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// A review is ready to open.
-    Ready,
-    /// Something of yours is on GitHub or waits only on you to send it.
-    Post,
+    /// Something for you to do.
+    Need,
+    /// Something went wrong, or changes were requested.
+    Bad,
+    /// Held for safety: the PR touches `.claude`, or its check failed.
+    Safety,
+    /// Held because manual reviews are on.
+    Held,
+    /// Queued, being checked or running: it goes on without you.
+    Run,
+    /// Posted or approved.
+    Good,
     /// Your PR is ready to merge.
     Mergeable,
-    /// A reply to give, or a run in progress.
-    Answer,
-    Fail,
-    /// Held because manual reviews are on.
-    HeldManual,
-    /// Held for safety: the PR touches `.claude`, or its check failed.
-    HeldClaude,
-    Quiet,
+    /// Waiting on someone else, or not started.
+    Wait,
     /// Merged, in GitHub's purple.
     Merged,
     /// Closed without merging: a calm red, as nothing went wrong.
     Closed,
+    /// Nothing to do.
     Done,
 }
 
 impl Tone {
     pub fn class(self) -> &'static str {
         match self {
-            Self::Ready => "t-ready",
-            Self::Post => "t-post",
+            Self::Need => "t-need",
+            Self::Bad => "t-bad",
+            Self::Safety => "t-safety",
+            Self::Held => "t-held",
+            Self::Run => "t-run",
+            Self::Good => "t-good",
             Self::Mergeable => "t-mergeable",
-            Self::Answer => "t-answer",
-            Self::Fail => "t-fail",
-            Self::HeldManual => "t-held-manual",
-            Self::HeldClaude => "t-held-claude",
-            Self::Quiet => "t-quiet",
+            Self::Wait => "t-wait",
             Self::Merged => "t-merged",
             Self::Closed => "t-closed",
             Self::Done => "t-done",

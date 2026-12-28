@@ -44,9 +44,9 @@
   --fg: #1d1c1a;
   --fg-2: #4a4843;
   --dim: #6b6862;
-  --line: #e3e1dc;
+  --line: #dedbd4;
   --line-strong: #d6d3cc;
-  --line-soft: #ebe9e4;
+  --line-soft: #e8e5df;
   --accent: #1a5fd6;
   --accent-hover: #13479f;
   --on-accent: #ffffff;
@@ -58,16 +58,16 @@
   --ok: #2c5f2d;
   --mergeable: #187733;
   --bad: #a32816;
-  --held: #7a5a12;
-  --run-fg: #2f4a6d;
-  --run-bg: #e8eef6;
-  --run-line: #d3deeb;
-  --bad-bg: #fbe9e6;
-  --bad-line: #f3cfc8;
-  --held-bg: #f3ecd9;
-  --held-line: #e4d8b4;
-  --post-bg: #e6f0e6;
-  --post-line: #cfe0cf;
+  --held: var(--tag-held-fg);
+  --run-fg: var(--tag-run-fg);
+  --run-bg: var(--tag-run-bg);
+  --run-line: var(--tag-run-line);
+  --bad-bg: var(--tag-bad-bg);
+  --bad-line: var(--tag-bad-line);
+  --held-bg: var(--tag-held-bg);
+  --held-line: var(--tag-held-line);
+  --post-bg: var(--tag-good-bg);
+  --post-line: var(--tag-good-line);
   --drafts: #1d1c1a;
   --add: #e6f4ea;
   --del: #fbe9eb;
@@ -99,32 +99,35 @@
   --code-ok: #8fc98f;
   --code-bad: #f0907f;
   --code-held: #e0b65a;
-  --tag-ready-bg: #1d1c1a;
-  --tag-ready-fg: #ffffff;
-  --tag-ready-line: #1d1c1a;
-  --tag-post-bg: #e6f0e6;
-  --tag-post-fg: #2c5f2d;
-  --tag-post-line: #cfe0cf;
-  --tag-answer-bg: #e8eef6;
-  --tag-answer-fg: #2f4a6d;
-  --tag-answer-line: #d3deeb;
-  --tag-fail-bg: #fbe9e6;
-  --tag-fail-fg: #a32816;
-  --tag-fail-line: #f3cfc8;
-  --tag-held-manual-bg: #f3ecd9;
-  --tag-held-manual-fg: #7a5a12;
-  --tag-held-manual-line: #e4d8b4;
-  --tag-held-claude-bg: #f8e5dc;
-  --tag-held-claude-fg: #9a3412;
-  --tag-held-claude-line: #efc9b6;
-  --tag-quiet-bg: #ffffff;
-  --tag-quiet-fg: #5b5852;
-  --tag-quiet-line: #d6d3cc;
-  --tag-done-bg: #f7f6f3;
+  /* Status tags, one tone a meaning (see `Tone`). Solid asks something of
+     you or is settled, a tint is under way or a verdict, an outline waits,
+     and with no box there's nothing to do. */
+  --tag-need-bg: #1d1c1a;
+  --tag-need-fg: #ffffff;
+  --tag-need-line: #1d1c1a;
+  --tag-good-bg: #dff0e2;
+  --tag-good-fg: #1f5c2c;
+  --tag-good-line: #a4cfae;
+  --tag-run-bg: #e1ebfb;
+  --tag-run-fg: #234b86;
+  --tag-run-line: #a9c4ec;
+  --tag-bad-bg: #fbe4df;
+  --tag-bad-fg: #a32816;
+  --tag-bad-line: #e9a89b;
+  --tag-held-bg: #f8ebc8;
+  --tag-held-fg: #6f5009;
+  --tag-held-line: #dcc27a;
+  --tag-safety-bg: #fbe5d6;
+  --tag-safety-fg: #96370f;
+  --tag-safety-line: #e8b18d;
+  --tag-wait-bg: transparent;
+  --tag-wait-fg: #4a4843;
+  --tag-wait-line: #bdb9b0;
+  --tag-done-bg: transparent;
   --tag-done-fg: #6b6862;
-  --tag-done-line: #d6d3cc;
-  --tag-mergeable-bg: #2da44e;
-  --tag-mergeable-fg: #0b2413;
+  --tag-done-line: transparent;
+  --tag-mergeable-bg: #1a7f37;
+  --tag-mergeable-fg: #ffffff;
   --tag-mergeable-line: #1a7f37;
   --tag-merged-bg: #8250df;
   --tag-merged-fg: #ffffff;
@@ -134,47 +137,37 @@
   --tag-closed-line: #b9808a;
   /* A group's bar and its swatches: the tags' colours, but where the dark
      theme's tag fills are too dark to tell apart without their words. */
-  --bar-post-bg: var(--tag-post-bg);
-  --bar-post-line: var(--tag-post-line);
-  --bar-held-bg: var(--tag-held-manual-bg);
-  --bar-held-line: var(--tag-held-manual-line);
-  --bar-answer-bg: var(--tag-answer-bg);
-  --bar-answer-line: var(--tag-answer-line);
+  --bar-post-bg: var(--tag-good-bg);
+  --bar-post-line: var(--tag-good-line);
+  --bar-held-bg: var(--tag-held-bg);
+  --bar-held-line: var(--tag-held-line);
+  --bar-answer-bg: var(--tag-run-bg);
+  --bar-answer-line: var(--tag-run-line);
   color-scheme: light dark;
   accent-color: var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #181715;
-    --card: #211f1d;
-    --raise: #2a2825;
+    --bg: #141312;
+    --card: #1f1d1b;
+    --raise: #2c2a27;
     --fg: #ebe8e1;
     --fg-2: #c9c5bc;
     --dim: #a5a197;
-    --line: #34322e;
-    --line-strong: #45433f;
-    --line-soft: #262522;
+    --line: #3b3935;
+    --line-strong: #5a5750;
+    --line-soft: #2b2926;
     --accent: #6aa3ff;
     --accent-hover: #93bcff;
-    --on-accent: #151412;
-    --select: #1b2a42;
-    --select-line: #2f4d7a;
+    --on-accent: #141312;
+    --select: #1c2f4d;
+    --select-line: #3a609a;
     --sel: #2f4d7a;
     --lift: 0 1px 3px rgb(0 0 0 / 0.55);
     --ok: #8fc98f;
     --mergeable: #56d364;
     --bad: #f2a092;
-    --held: #e0b65a;
-    --run-fg: #a9c4ea;
-    --run-bg: #1a2535;
-    --run-line: #2d3f58;
-    --bad-bg: #3a2224;
-    --bad-line: #5c3532;
-    --held-bg: #2d2614;
-    --held-line: #4d4120;
-    --post-bg: #1a2b1c;
-    --post-line: #2f4a31;
     --drafts: #ebe8e1;
     --add: #1f3326;
     --del: #3a2224;
@@ -182,33 +175,30 @@
     --top-bg: #0e0d0c;
     --top-line: #2a2926;
     --top-field: #1d1c1a;
-    --tag-ready-bg: #ebe8e1;
-    --tag-ready-fg: #151412;
-    --tag-ready-line: #ebe8e1;
-    --tag-post-bg: #1f3326;
-    --tag-post-fg: #a6d8a6;
-    --tag-post-line: #2f4a35;
-    --tag-answer-bg: #1c2738;
-    --tag-answer-fg: #a9c3e6;
-    --tag-answer-line: #2c3d57;
-    --tag-fail-bg: #3a2224;
-    --tag-fail-fg: #f2a092;
-    --tag-fail-line: #5a3230;
-    --tag-held-manual-bg: #352c14;
-    --tag-held-manual-fg: #e0b65a;
-    --tag-held-manual-line: #54451f;
-    --tag-held-claude-bg: #3a2418;
-    --tag-held-claude-fg: #f0a578;
-    --tag-held-claude-line: #5c3824;
-    --tag-quiet-bg: var(--card);
-    --tag-quiet-fg: #c9c5bc;
-    --tag-quiet-line: var(--line-strong);
-    --tag-done-bg: var(--bg);
+    --tag-need-bg: #f1eee7;
+    --tag-need-fg: #141312;
+    --tag-need-line: #f1eee7;
+    --tag-good-bg: #1d3c28;
+    --tag-good-fg: #aee0b3;
+    --tag-good-line: #3a6f4b;
+    --tag-run-bg: #1b2f4e;
+    --tag-run-fg: #b4d0f8;
+    --tag-run-line: #3d6195;
+    --tag-bad-bg: #46241f;
+    --tag-bad-fg: #ffb3a5;
+    --tag-bad-line: #8a4437;
+    --tag-held-bg: #3b2f10;
+    --tag-held-fg: #ecc66e;
+    --tag-held-line: #7c6322;
+    --tag-safety-bg: #452a16;
+    --tag-safety-fg: #ffb98c;
+    --tag-safety-line: #865027;
+    --tag-wait-fg: #c9c5bc;
+    --tag-wait-line: #5a5750;
     --tag-done-fg: #a5a197;
-    --tag-done-line: var(--line-strong);
-    --tag-mergeable-bg: #3fb950;
-    --tag-mergeable-fg: #04160a;
-    --tag-mergeable-line: #56d364;
+    --tag-mergeable-bg: #4ccb5f;
+    --tag-mergeable-fg: #06210d;
+    --tag-mergeable-line: #4ccb5f;
     --tag-merged-bg: #8250df;
     --tag-merged-fg: #ffffff;
     --tag-merged-line: #a371f7;
@@ -286,6 +276,7 @@ header.top {
   --fg: var(--top-fg);
   --dim: var(--top-dim);
   --accent: var(--top-accent);
+  --run-fg: var(--top-accent);
   --held: var(--top-held);
   --bad: var(--top-bad);
   --drafts: var(--top-fg);
@@ -330,11 +321,16 @@ header.top a:hover {
 }
 
 .running {
-  color: var(--accent);
+  color: var(--run-fg);
+}
+
+/* Held for the `.claude` safety check, apart from a manual hold. */
+.safety {
+  color: var(--tag-safety-fg);
 }
 
 .warn {
-  border-left: 3px solid var(--held);
+  border-left: 3px solid var(--fg);
   padding-left: var(--space-9);
 }
 
@@ -588,6 +584,11 @@ header.top a:hover {
   visibility: hidden;
 }
 
+/* Machine work under way, so in the colour a running run's words have. */
+.rn-arrow {
+  color: var(--run-fg);
+}
+
 /* As a running run's shape spins. */
 @media (prefers-reduced-motion: no-preference) {
   #refresh-now.refreshing .rn-arrow {
@@ -647,10 +648,18 @@ header.top a:hover {
   white-space: nowrap;
 }
 
-/* A PR state's words, by urgency: act, good news, or quiet. */
+/* A PR state's words, by urgency: act, by weight alone, good news, or
+   quiet. */
 .u-act,
 .state.act {
-  color: var(--held);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* Changes requested of you, in the red of its tag. */
+.u-changes,
+.state.changes {
+  color: var(--bad);
   font-weight: 600;
 }
 
@@ -679,7 +688,7 @@ header.top a:hover {
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--fg);
   vertical-align: middle;
 }
 
@@ -1295,16 +1304,16 @@ details.fmore > summary {
   gap: var(--space-8) var(--space-9);
   margin: var(--space-6) 0 var(--space-8);
   padding: var(--space-8) var(--space-10) var(--space-8) 0.9rem;
-  border: 1px solid var(--tag-held-manual-line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
-  background: var(--tag-held-manual-bg);
+  background: var(--raise);
   color: var(--fg);
   font-size: var(--text-lg);
 }
 
 .hidden-banner svg {
   flex: none;
-  color: var(--tag-held-manual-fg);
+  color: var(--dim);
 }
 
 .hidden-banner.quiet {
@@ -1498,7 +1507,7 @@ html:not(.js) .wnote[data-for="both"] {
 }
 
 .group-h.act {
-  color: var(--held);
+  color: var(--fg);
 }
 
 .group-h .dim {
@@ -1515,7 +1524,7 @@ details.grp > summary::-webkit-details-marker {
 }
 
 details.grp > summary:focus-visible {
-  outline: 2px solid var(--held);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -1860,7 +1869,7 @@ form.gremove .gname {
 }
 
 .rb .since {
-  color: var(--held);
+  color: var(--fg);
   font-weight: 600;
 }
 
@@ -1898,8 +1907,7 @@ form.gremove .gname {
   cursor: default;
 }
 
-/* Status tags: a shape, then a word, coloured by how much the state asks
-   of you. */
+/* Status tags: a shape, then a word, coloured by what the state means. */
 .stag {
   display: inline-flex;
   align-items: center;
@@ -1925,14 +1933,14 @@ form.gremove .gname {
   background: currentColor;
 }
 
-.stag.t-ready { --tag-bg: var(--tag-ready-bg); --tag-fg: var(--tag-ready-fg); --tag-line: var(--tag-ready-line); }
-.stag.t-post { --tag-bg: var(--tag-post-bg); --tag-fg: var(--tag-post-fg); --tag-line: var(--tag-post-line); }
+.stag.t-need { --tag-bg: var(--tag-need-bg); --tag-fg: var(--tag-need-fg); --tag-line: var(--tag-need-line); }
+.stag.t-good { --tag-bg: var(--tag-good-bg); --tag-fg: var(--tag-good-fg); --tag-line: var(--tag-good-line); }
 .stag.t-mergeable { --tag-bg: var(--tag-mergeable-bg); --tag-fg: var(--tag-mergeable-fg); --tag-line: var(--tag-mergeable-line); }
-.stag.t-answer { --tag-bg: var(--tag-answer-bg); --tag-fg: var(--tag-answer-fg); --tag-line: var(--tag-answer-line); }
-.stag.t-fail { --tag-bg: var(--tag-fail-bg); --tag-fg: var(--tag-fail-fg); --tag-line: var(--tag-fail-line); }
-.stag.t-held-manual { --tag-bg: var(--tag-held-manual-bg); --tag-fg: var(--tag-held-manual-fg); --tag-line: var(--tag-held-manual-line); }
-.stag.t-held-claude { --tag-bg: var(--tag-held-claude-bg); --tag-fg: var(--tag-held-claude-fg); --tag-line: var(--tag-held-claude-line); }
-.stag.t-quiet { --tag-bg: var(--tag-quiet-bg); --tag-fg: var(--tag-quiet-fg); --tag-line: var(--tag-quiet-line); }
+.stag.t-run { --tag-bg: var(--tag-run-bg); --tag-fg: var(--tag-run-fg); --tag-line: var(--tag-run-line); }
+.stag.t-bad { --tag-bg: var(--tag-bad-bg); --tag-fg: var(--tag-bad-fg); --tag-line: var(--tag-bad-line); }
+.stag.t-held { --tag-bg: var(--tag-held-bg); --tag-fg: var(--tag-held-fg); --tag-line: var(--tag-held-line); }
+.stag.t-safety { --tag-bg: var(--tag-safety-bg); --tag-fg: var(--tag-safety-fg); --tag-line: var(--tag-safety-line); }
+.stag.t-wait { --tag-bg: var(--tag-wait-bg); --tag-fg: var(--tag-wait-fg); --tag-line: var(--tag-wait-line); }
 .stag.t-merged { --tag-bg: var(--tag-merged-bg); --tag-fg: var(--tag-merged-fg); --tag-line: var(--tag-merged-line); }
 .stag.t-closed { --tag-bg: var(--tag-closed-bg); --tag-fg: var(--tag-closed-fg); --tag-line: var(--tag-closed-line); }
 
@@ -1940,7 +1948,7 @@ form.gremove .gname {
   --tag-bg: var(--tag-done-bg);
   --tag-fg: var(--tag-done-fg);
   --tag-line: var(--tag-done-line);
-  border-style: dashed;
+  padding-left: 0;
 }
 
 .s-dot::before {
@@ -2134,7 +2142,8 @@ form.gremove .gname {
 }
 
 .pop .before {
-  color: var(--held);
+  color: var(--fg);
+  font-weight: 600;
 }
 
 .pop pre.perr {
@@ -2151,7 +2160,7 @@ form.gremove .gname {
 }
 
 .sig.you {
-  color: var(--held);
+  color: var(--fg);
   font-weight: 600;
 }
 
@@ -2704,7 +2713,7 @@ main:has(> .cols) > h1 {
 }
 
 .check {
-  border: 1px solid var(--held);
+  border: 1px solid var(--fg);
   border-radius: var(--radius-md);
   padding: var(--space-7) 0.8rem var(--space-8);
   margin: 0.8rem 0;
@@ -2713,7 +2722,7 @@ main:has(> .cols) > h1 {
 .check h2 {
   font-size: var(--text-md);
   margin: var(--space-1) 0 var(--space-4);
-  color: var(--held);
+  color: var(--fg);
 }
 
 .check ul {
@@ -2980,14 +2989,6 @@ main:has(> .prh) {
   font-size: var(--text-md);
 }
 
-/* A tag's tone on the PR page, as the index's `t-*`. */
-.stag.quiet { --tag-bg: var(--card); --tag-fg: var(--fg-2); --tag-line: var(--line-strong); }
-.stag.done { --tag-bg: var(--bg); --tag-fg: var(--dim); --tag-line: var(--line-strong); border-style: dashed; }
-.stag.post { --tag-bg: var(--post-bg); --tag-fg: var(--ok); --tag-line: var(--post-line); }
-.stag.fail { --tag-bg: var(--bad-bg); --tag-fg: var(--bad); --tag-line: var(--bad-line); }
-.stag.held { --tag-bg: var(--held-bg); --tag-fg: var(--held); --tag-line: var(--held-line); }
-.stag.run { --tag-bg: var(--run-bg); --tag-fg: var(--run-fg); --tag-line: var(--run-line); }
-
 /* The latest run's status: a shape before the words, a tone behind. */
 .runbanner {
   display: flex;
@@ -3020,12 +3021,11 @@ main:has(> .prh) {
 }
 
 .runbanner.ready {
-  background: var(--select);
-  border-color: var(--select-line);
+  border-color: var(--line);
 }
 
 .runbanner.ready .shape {
-  color: var(--accent);
+  color: var(--fg);
 }
 
 .runbanner.run {
@@ -3053,6 +3053,15 @@ main:has(> .prh) {
 
 .runbanner.held .shape {
   color: var(--held);
+}
+
+.runbanner.safety {
+  background: var(--tag-safety-bg);
+  border-color: var(--tag-safety-line);
+}
+
+.runbanner.safety .shape {
+  color: var(--tag-safety-fg);
 }
 
 /* The PR's diff at its head while it's fetched, or why it couldn't be:
@@ -3482,8 +3491,7 @@ p.seen {
 }
 
 .banner {
-  border: 1px solid var(--held);
-  border-left-width: 4px;
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
   padding: var(--space-7) var(--space-10);
   margin: var(--space-10) 0;
@@ -3556,8 +3564,8 @@ p.seen {
 
 .tag-body {
   font-size: var(--text-sm);
-  color: var(--held);
-  border: 1px solid var(--held);
+  color: var(--fg-2);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-xs);
   padding: 0 var(--space-5);
 }
@@ -3776,9 +3784,8 @@ p.seen {
   font-size: var(--text-md);
 }
 
-.dc .revising.running,
-.dc .revising.held {
-  color: var(--held);
+.dc .revising.running {
+  color: var(--run-fg);
 }
 
 .dc .revising.bad {
@@ -3787,7 +3794,7 @@ p.seen {
 
 .dc .dropped {
   color: var(--fg);
-  background: var(--held-bg);
+  background: var(--raise);
 }
 
 .dc .dropped .why,
@@ -3885,8 +3892,7 @@ p.seen {
    what's become of the PR's since, then the PR's existing review threads,
    each beside the drafts it overlaps and in their diff. */
 .strip {
-  border: 1px solid var(--accent);
-  border-left-width: 4px;
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
   padding: var(--space-7) var(--space-10);
   margin: var(--space-10) 0;
@@ -3903,7 +3909,7 @@ p.seen {
 }
 
 .strip b.hot {
-  color: var(--held);
+  color: var(--fg);
 }
 
 /* While a review of the PR's head is on its way, the older drafts are
@@ -4036,8 +4042,8 @@ main:has(#run-state.coming) .dc:not(:hover, .selected) {
   border-top: 0;
   margin-top: var(--space-5);
   padding: var(--space-8) var(--space-9);
-  background: var(--held-bg);
-  border: 1px solid var(--held-line);
+  background: var(--card);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
 }
 
@@ -4077,8 +4083,8 @@ main:has(#run-state.coming) .dc:not(:hover, .selected) {
 
 .tag-overlap {
   font-size: var(--text-sm);
-  color: var(--held);
-  border: 1px solid var(--held);
+  color: var(--fg-2);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-xs);
   padding: 0 var(--space-5);
   text-decoration: none;
@@ -4105,13 +4111,14 @@ table.diff tr.thread-row.resolved td {
 }
 
 .thread.waiting {
-  border-color: var(--held);
-  box-shadow: inset 3px 0 var(--held);
+  border-color: var(--line-strong);
+  box-shadow: inset 3px 0 var(--fg);
 }
 
 .thread .chip.hot {
-  color: var(--held);
-  border-color: var(--held);
+  color: var(--fg);
+  border-color: var(--fg);
+  font-weight: 600;
 }
 
 #threads > h2 {
@@ -4120,7 +4127,7 @@ table.diff tr.thread-row.resolved td {
 }
 
 #threads > h2 .hot {
-  color: var(--held);
+  color: var(--fg);
 }
 
 .threads-resolved > summary {
@@ -4986,7 +4993,7 @@ ol.queue {
 }
 
 .qwhat .t {
-  color: inherit;
+  color: var(--fg);
   text-decoration: none;
 }
 
@@ -5334,6 +5341,7 @@ form.qmove {
   --line: var(--code-hunk);
   --raise: var(--code-none);
   --accent: var(--code-marker);
+  --run-fg: var(--code-marker);
   --ok: var(--code-ok);
   --bad: var(--code-bad);
   --held: var(--code-held);
@@ -5543,7 +5551,7 @@ main:has(> .cf[data-intake="paste"]) {
 
 .pb-moves {
   grid-area: moves;
-  color: var(--held);
+  color: var(--fg-2);
   font-size: var(--text-md);
 }
 
@@ -5716,9 +5724,9 @@ details.more > .menu .linkbtn {
 }
 
 .lb-drafted {
-  background: var(--tag-ready-bg);
-  border-color: var(--tag-ready-line);
-  color: var(--tag-ready-fg);
+  background: var(--tag-need-bg);
+  border-color: var(--tag-need-line);
+  color: var(--tag-need-fg);
 }
 
 .lb-active {
@@ -5765,9 +5773,9 @@ details.more > .menu .linkbtn {
 
 /* Needs re-review waits on reviewers, in the quiet tag's colours. */
 .lb-rereview {
-  background: var(--tag-quiet-bg);
-  border-color: var(--tag-quiet-line);
-  color: var(--tag-quiet-fg);
+  background: var(--tag-wait-bg);
+  border-color: var(--tag-wait-line);
+  color: var(--tag-wait-fg);
 }
 
 .lb-repo > h2 {
@@ -5800,7 +5808,7 @@ details.more > .menu .linkbtn {
 }
 
 .ib.gm > .g .notpolled {
-  color: var(--held);
+  color: var(--fg);
 }
 
 /* The rail: a dot per stacked PR, joined top to bottom. */
@@ -6071,8 +6079,8 @@ html:not(.js) .gloose {
 }
 
 .lb-bar .lb-drafted {
-  fill: var(--tag-ready-bg);
-  stroke: var(--tag-ready-line);
+  fill: var(--tag-need-bg);
+  stroke: var(--tag-need-line);
 }
 
 .lb-bar .lb-active {
@@ -6113,8 +6121,8 @@ html:not(.js) .gloose {
 }
 
 .lb-bar .lb-rereview {
-  fill: var(--tag-quiet-bg);
-  stroke: var(--tag-quiet-line);
+  fill: var(--tag-wait-bg);
+  stroke: var(--tag-wait-line);
 }
 
 .groups-past {

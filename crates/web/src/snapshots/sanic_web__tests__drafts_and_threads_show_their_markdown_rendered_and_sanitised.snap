@@ -12,9 +12,9 @@ expression: "readable(&f, card)"
 <a class="tag-overlap" href="#draft-2-threads" title="An existing review thread is on these lines.">overlaps an existing thread</a>
 <span class="edited">edited</span>
 <span class="sp">
-<span class="stag sev major fail">major</span>
-<span class="stag quiet conf">high confidence</span>
-<span class="stag st pending held">Pending</span>
+<span class="stag sev major t-bad">major</span>
+<span class="stag t-wait conf">high confidence</span>
+<span class="stag st pending t-wait">Pending</span>
 </span>
 </div>
 <table class="diff">
@@ -115,7 +115,7 @@ expression: "readable(&f, card)"
 <div class="cmb">
 <div class="cmh">
 <b>you</b>
-<span class="stag held">Draft reply</span>
+<span class="stag t-wait">Draft reply</span>
 </div>
 <div class="body" data-edit title="click or e to edit">
 <div class="md">

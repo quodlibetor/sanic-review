@@ -234,30 +234,52 @@ mod tests {
     }
 
     #[test]
-    fn group_segments_keep_contrast() {
-        // Each segment's text on its fill, as the group page and the home
-        // strip draw them: the status tones, then ink and `--fg-2` on the card.
-        // Then the word "mergeable" on the page, a card, and a hovered and a
-        // selected row.
-        let pairs = [
-            ("--tag-post-fg", "--tag-post-bg"),
-            ("--tag-ready-fg", "--tag-ready-bg"),
-            ("--tag-answer-fg", "--tag-answer-bg"),
-            ("--tag-held-manual-fg", "--tag-held-manual-bg"),
-            ("--tag-done-fg", "--tag-done-bg"),
-            ("--tag-mergeable-fg", "--tag-mergeable-bg"),
-            ("--tag-merged-fg", "--tag-merged-bg"),
-            ("--tag-closed-fg", "--tag-closed-bg"),
-            ("--fg", "--card"),
-            ("--fg-2", "--card"),
-            ("--mergeable", "--bg"),
-            ("--mergeable", "--card"),
-            ("--mergeable", "--raise"),
-            ("--mergeable", "--select"),
+    fn tags_and_state_words_keep_contrast() {
+        // A tag's text on its own fill.
+        let filled = [
+            "need",
+            "bad",
+            "safety",
+            "held",
+            "run",
+            "good",
+            "mergeable",
+            "merged",
+            "closed",
         ];
+        let mut pairs: Vec<(String, String)> = filled
+            .iter()
+            .map(|tone| (format!("--tag-{tone}-fg"), format!("--tag-{tone}-bg")))
+            .collect();
+        // A tag with no fill, and a state's words, on every surface a row or
+        // a card has: the page, a card, a hovered row and a selected one.
+        let words = [
+            "--tag-wait-fg",
+            "--tag-done-fg",
+            "--tag-safety-fg",
+            "--fg",
+            "--fg-2",
+            "--dim",
+            "--accent",
+            "--ok",
+            "--mergeable",
+            "--bad",
+            "--held",
+            "--run-fg",
+        ];
+        for word in words {
+            for surface in ["--bg", "--card", "--raise", "--select"] {
+                pairs.push((word.to_owned(), surface.to_owned()));
+            }
+        }
+        // A banner's words and shape on its tint.
+        for tone in ["bad", "safety", "held", "run"] {
+            pairs.push(("--fg".to_owned(), format!("--tag-{tone}-bg")));
+        }
+        pairs.push(("--bad".to_owned(), "--bad-bg".to_owned()));
         let mut low = Vec::new();
         for dark in [false, true] {
-            for (fg, bg) in pairs {
+            for (fg, bg) in &pairs {
                 let ratio = contrast(themed(fg, dark), themed(bg, dark));
                 if ratio < 4.5 {
                     let theme = if dark { "dark" } else { "light" };
@@ -266,6 +288,40 @@ mod tests {
             }
         }
         assert!(low.is_empty(), "too little contrast:\n{}", low.join("\n"));
+    }
+
+    #[test]
+    fn the_refresh_buttons_arrow_is_seen_on_it() {
+        assert!(STYLE.contains("\n.rn-arrow {\n  color: var(--run-fg);\n}"));
+        // Resting and hovered.
+        for face in ["--top-field", "--top-field-line"] {
+            for dark in [false, true] {
+                let ratio = contrast(themed("--top-accent", dark), themed(face, dark));
+                assert!(ratio >= 3.0, "{face}, dark {dark}: {ratio:.2}");
+            }
+        }
+    }
+
+    /// Every tone a tag can have is drawn.
+    #[test]
+    fn every_tone_has_its_colours() {
+        use crate::status::Tone;
+        for tone in [
+            Tone::Need,
+            Tone::Bad,
+            Tone::Safety,
+            Tone::Held,
+            Tone::Run,
+            Tone::Good,
+            Tone::Mergeable,
+            Tone::Wait,
+            Tone::Merged,
+            Tone::Closed,
+            Tone::Done,
+        ] {
+            let class = tone.class();
+            assert!(STYLE.contains(&format!("\n.stag.{class} {{")), "{class}");
+        }
     }
 
     #[test]

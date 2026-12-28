@@ -213,7 +213,7 @@ org/other
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#23">
-<span class="stag t-quiet s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Waiting</span>
 <span class="pop" role="tooltip" id="lead-org/repo#23">
 <table>
 <tr>
@@ -263,7 +263,7 @@ org/other
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#22">
-<span class="stag t-quiet s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Waiting</span>
 <span class="pop" role="tooltip" id="lead-org/repo#22">
 <table>
 <tr>
@@ -313,7 +313,7 @@ org/other
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#21">
-<span class="stag t-quiet s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Waiting</span>
 <span class="pop" role="tooltip" id="lead-org/repo#21">
 <table>
 <tr>
@@ -364,7 +364,7 @@ org/other
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#7">
-<span class="stag t-ready s-check">3 drafts</span>
+<span class="stag t-need s-check">3 drafts</span>
 <span class="pop" role="tooltip" id="lead-org/repo#7">
 <table>
 <tr>
@@ -418,7 +418,7 @@ org/other
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#8">
-<span class="stag t-fail s-dot">Failed</span>
+<span class="stag t-bad s-dot">Failed</span>
 <span class="pop" role="tooltip" id="lead-org/repo#8">
 <table>
 <tr>
@@ -576,7 +576,7 @@ and more detail</pre>
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/other#5">
-<span class="stag t-quiet s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Waiting</span>
 <span class="pop" role="tooltip" id="lead-org/other#5">
 <table>
 <tr>

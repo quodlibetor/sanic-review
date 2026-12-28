@@ -1016,7 +1016,7 @@ async fn index_counts_down_waiting_reviews_and_marks_held_ones() {
     // A `.claude` hold, still checking the head, wins over manual reviews.
     assert!(
         page.body
-            .contains(&stag("t-quiet s-diamond", "Checking .claude")),
+            .contains(&stag("t-run s-diamond", "Checking .claude")),
         "{}",
         page.body
     );
@@ -1698,7 +1698,7 @@ async fn drafts_the_agent_dismissed_are_set_aside_or_flagged_and_warned_of() {
     let run = dismissed_run(&f);
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(
-        page.contains(r#"<span class="stag st dismissed done">dismissed by the agent</span>"#),
+        page.contains(r#"<span class="stag st dismissed t-done">dismissed by the agent</span>"#),
         "{page}"
     );
     // Counted on its own, not as rejected.
@@ -3368,13 +3368,10 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     // The held one leads with its check; the waiting one says no review is
     // queued.
     assert!(
-        index.contains(&stag("t-quiet s-diamond", "Checking .claude")),
+        index.contains(&stag("t-run s-diamond", "Checking .claude")),
         "{index}"
     );
-    assert!(
-        index.contains(&stag("t-quiet s-ring", "Waiting")),
-        "{index}"
-    );
+    assert!(index.contains(&stag("t-wait s-ring", "Waiting")), "{index}");
     // Rows carry the PR they're about, for selection to follow.
     assert!(index.contains(r#"data-key="org/repo#13""#));
 
@@ -3525,11 +3522,11 @@ async fn decided_drafts_and_blocked_approvals_are_grouped_by_whose_move_it_is() 
         assert_eq!(group_of(&index, title), group, "{title}");
     }
     for (classes, word) in [
-        ("t-fail s-dot", "CI failing"),
-        ("t-fail s-dot", "Conflicts"),
-        ("t-post s-check", "2 to post"),
-        ("t-ready s-check", "Submit review"),
-        ("t-post s-check", "Posted"),
+        ("t-bad s-dot", "CI failing"),
+        ("t-bad s-dot", "Conflicts"),
+        ("t-need s-check", "2 to post"),
+        ("t-need s-check", "Submit review"),
+        ("t-good s-check", "Posted"),
     ] {
         assert!(index.contains(&stag(classes, word)), "{word}: {index}");
     }
@@ -3585,7 +3582,7 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
     assert_eq!(rows(&index).1, "NEEDS YOU");
     assert_eq!(group_of(&index, "Listed, but a draft"), "NOTHING TO DO NOW");
     assert!(
-        index.contains(&stag("t-quiet s-dash", "Not queued")),
+        index.contains(&stag("t-wait s-dash", "Not queued")),
         "{index}"
     );
     assert!(
@@ -3675,7 +3672,7 @@ async fn a_review_request_your_comment_cleared_is_needs_you_with_a_note() {
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Cleared by a comment"), "NEEDS YOU");
     assert!(
-        index.contains(&stag("t-answer s-ring", "Not approved")),
+        index.contains(&stag("t-need s-ring", "Not approved")),
         "{index}"
     );
     // The popover and the PR page say why.
@@ -3773,7 +3770,7 @@ async fn a_direct_request_your_comment_cleared_is_needs_you() {
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Asked directly"), "NEEDS YOU");
     assert!(
-        index.contains(&stag("t-answer s-ring", "Not approved")),
+        index.contains(&stag("t-need s-ring", "Not approved")),
         "{index}"
     );
 }
@@ -4518,10 +4515,7 @@ async fn held_goes_by_the_profile_the_run_was_queued_under_not_the_prs() {
     // Moved out of `ring`: its run is still held, and Review now starts it.
     queue_then_move("h3", "ring", "default");
     let row = row_of_8(&f.get("/").await.body);
-    assert!(
-        row.contains(&stag("t-held-manual s-pause", "Held")),
-        "{row}"
-    );
+    assert!(row.contains(&stag("t-held s-pause", "Held")), "{row}");
     assert!(row.contains(r#"class="linkbtn start""#), "{row}");
     let reply = f.post("/pr/org/repo/8/review-now", &[]).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
@@ -4573,10 +4567,7 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
         ),
         "{index}"
     );
-    assert!(
-        index.contains(&stag("t-held-manual s-pause", "Held")),
-        "{index}"
-    );
+    assert!(index.contains(&stag("t-held s-pause", "Held")), "{index}");
     assert!(
         index.contains("; manual reviews hold it until you start it (r)"),
         "{index}"
@@ -4585,7 +4576,7 @@ async fn profiles_overriding_manual_reviews_hold_their_own_and_are_listed() {
     let settings = f.get("/settings").await.body;
     assert!(settings.contains("Manual reviews: off"), "{settings}");
     assert!(
-        settings.contains("<code>profile.ring</code>: <span class=\"held\">on</span>"),
+        settings.contains("<code>profile.ring</code>: on"),
         "{settings}"
     );
     assert!(
@@ -5309,7 +5300,7 @@ async fn the_pr_page_asks_for_its_comments_and_shows_what_is_still_loading() {
     summarize_threads(&f, &[]);
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(
-        page.contains(r#"<span class="stag quiet">refreshing…</span>"#),
+        page.contains(r#"<span class="stag t-run">refreshing…</span>"#),
         "{page}"
     );
     let other = card_of_thread(&page, "t-other");
@@ -6670,7 +6661,7 @@ async fn a_draft_card_has_its_frame_and_a_private_note_strip() {
     // Undo is what's left to decide.
     assert!(foot.contains(r#"value="pending""#), "{foot}");
     assert!(
-        card.contains(r#"<span class="stag st accepted post">accepted</span>"#),
+        card.contains(r#"<span class="stag st accepted t-good">accepted</span>"#),
         "{card}"
     );
 }
@@ -7120,14 +7111,14 @@ async fn the_file_list_groups_files_by_folder_with_count_tags() {
     }
     // What the tags count is in their labels, not only their colour.
     assert!(
-        tree.contains(r#"class="stag held cnt" role="img" title="1 draft" aria-label="1 draft""#),
+        tree.contains(r#"class="stag t-need cnt" role="img" title="1 draft" aria-label="1 draft""#),
         "{tree}"
     );
     assert!(
         tree.contains(r#"aria-label="4 existing threads""#),
         "{tree}"
     );
-    assert_eq!(tree.matches("stag held cnt").count(), 1, "{tree}");
+    assert_eq!(tree.matches("stag t-need cnt").count(), 1, "{tree}");
     // The legend names each kind that's shown.
     assert!(tree.contains(" your drafts"), "{tree}");
     assert!(tree.contains(" existing threads"), "{tree}");
@@ -7213,7 +7204,7 @@ async fn an_accepted_draft_has_a_one_line_form_with_expand_and_undo() {
     let card = card_of_draft(&page.body, f.drafts[1]);
     let strip = &card[card.find(r#"<div class="oneline">"#).unwrap()..];
     assert!(
-        strip.contains(r#"class="stag st accepted post""#),
+        strip.contains(r#"class="stag st accepted t-good""#),
         "{strip}"
     );
     assert!(strip.contains("accepted</span>"), "{strip}");
@@ -8573,7 +8564,7 @@ async fn the_strip_says_when_the_new_heads_review_waits_on_or_is_held_for_claude
         .unwrap();
     let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
-        strip.contains(r#"<span class="held"><code>newer</code> held: checking it for <code>.claude</code> changes failed</span> · <a class="linkbtn" data-dialog href="/pr/org/repo/7/review-now">Start it</a>"#),
+        strip.contains(r#"<span class="safety"><code>newer</code> held: checking it for <code>.claude</code> changes failed</span> · <a class="linkbtn" data-dialog href="/pr/org/repo/7/review-now">Start it</a>"#),
         "{strip}"
     );
     assert!(!strip.contains("coming"), "{strip}");
@@ -8585,7 +8576,7 @@ async fn the_strip_says_when_the_new_heads_review_waits_on_or_is_held_for_claude
         .unwrap();
     let strip = strip_of(&f, &format!("/pr/org/repo/7?run={}", f.run)).await;
     assert!(
-        strip.contains(r#"<span class="held"><code>newer</code> held for its <code>.claude</code> changes</span> · <a class="linkbtn" data-dialog href="/pr/org/repo/7/review-now">Start it</a>"#),
+        strip.contains(r#"<span class="safety"><code>newer</code> held for its <code>.claude</code> changes</span> · <a class="linkbtn" data-dialog href="/pr/org/repo/7/review-now">Start it</a>"#),
         "{strip}"
     );
     assert!(!strip.contains("coming"), "{strip}");
@@ -9296,10 +9287,7 @@ async fn turning_manual_reviews_off_with_local_actions_off_posts_with_the_count(
 async fn the_local_actions_setting_switches_from_the_settings_page() {
     let f = fixture(false).await;
     let page = f.get("/settings").await.body;
-    assert!(
-        page.contains("Confirmations: <span class=\"held\">on</span>"),
-        "{page}"
-    );
+    assert!(page.contains("Confirmations: on"), "{page}");
     assert!(page.contains("dashboard.confirm_local_actions"), "{page}");
     assert!(
         page.contains(r#"action="/settings/confirm-local-actions""#),
@@ -10016,27 +10004,23 @@ async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
     let lead = |title| lead_of(&index, title);
     assert_eq!(
         lead("Fix &lt;script&gt; escaping"),
-        ("t-fail s-dot".into(), "Failed".into())
+        ("t-bad s-dot".into(), "Failed".into())
     );
     // Manual reviews hold a run: `Held`, a pause, in the held tone.
     assert_eq!(
         lead("Manual hold"),
-        ("t-held-manual s-pause".into(), "Held".into())
+        ("t-held s-pause".into(), "Held".into())
     );
     // `.claude` holds win over manual reviews: a warning in orange, or
-    // quiet while the check runs.
+    // under way while the check runs.
     for (title, classes, word) in [
-        (
-            "Claude findings",
-            "t-held-claude s-warning",
-            "Touches .claude",
-        ),
+        ("Claude findings", "t-safety s-warning", "Touches .claude"),
         (
             "Claude check failed",
-            "t-held-claude s-warning",
+            "t-safety s-warning",
             ".claude unchecked",
         ),
-        ("Claude checking", "t-quiet s-diamond", "Checking .claude"),
+        ("Claude checking", "t-run s-diamond", "Checking .claude"),
     ] {
         assert_eq!(lead(title), owned(classes, word), "{title}");
     }
@@ -10076,7 +10060,7 @@ async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
     assert_eq!(group_of(&index, "Manual hold"), "HELD", "{index}");
     assert_eq!(
         lead_of(&index, "Manual hold"),
-        ("t-held-manual s-pause".into(), "Held".into())
+        ("t-held s-pause".into(), "Held".into())
     );
     // Held doesn't count toward the tab's "need you".
     assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
@@ -10118,10 +10102,7 @@ async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
         (53, "Claude check failed", ".claude unchecked"),
     ] {
         assert_eq!(group_of(&index, title), "HELD", "{title}");
-        assert_eq!(
-            lead_of(&index, title),
-            owned("t-held-claude s-warning", word)
-        );
+        assert_eq!(lead_of(&index, title), owned("t-safety s-warning", word));
         assert!(
             lead_row(&index, title).contains(&start_link(number)),
             "{title}"
@@ -10291,7 +10272,7 @@ async fn a_held_pr_with_something_to_do_stays_in_needs_you() {
     assert_eq!(group_of(&index, "Held with drafts"), "NEEDS YOU", "{index}");
     assert_eq!(
         lead_of(&index, "Held with drafts"),
-        owned("t-quiet s-diamond", "Checking .claude")
+        owned("t-run s-diamond", "Checking .claude")
     );
 }
 
@@ -10466,7 +10447,7 @@ async fn runs_link_to_their_output() {
     let index = f.get("/").await.body;
     assert!(
         index.contains(&format!(
-            r#"<a href="/pr/org/repo/8/runs/{pushed}/output" title="watch the agent's output"><span class="stag t-answer s-spinner">Running</span></a>"#
+            r#"<a href="/pr/org/repo/8/runs/{pushed}/output" title="watch the agent's output"><span class="stag t-run s-spinner">Running</span></a>"#
         )),
         "{index}"
     );
@@ -11315,7 +11296,7 @@ async fn the_pr_page_shows_the_newest_run_even_while_it_runs() {
     let queued = f.get("/pr/org/repo/7").await.body;
     assert!(queued.contains("Run 2 of 2"), "{queued}");
     assert!(
-        queued.contains("is <span class=\"held\">queued</span>"),
+        queued.contains("is <span class=\"running\">queued</span>"),
         "{queued}"
     );
     f.store().claim_run(run).unwrap();
@@ -11914,7 +11895,7 @@ async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() 
         "{page}"
     );
     assert!(
-        page.contains(r#"<span class="stag quiet">Open</span>"#),
+        page.contains(r#"<span class="stag t-wait">Open</span>"#),
         "{page}"
     );
     assert!(page.contains("<span>by <b>alice</b></span>"), "{page}");
@@ -12015,6 +11996,38 @@ async fn the_banner_says_where_the_latest_run_stands() {
     let page = f.get("/pr/org/repo/7").await.body;
     assert!(page.contains(r#"<div class="runbanner fail""#), "{page}");
     assert!(page.contains("<b>Review failed.</b> boom"), "{page}");
+}
+
+/// Manual reviews are on, but a `.claude` hold is what the banner names.
+#[tokio::test]
+async fn the_banner_names_a_claude_hold_over_manual_reviews() {
+    let f = fixture(true).await;
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    queue_pr(&f, 52, "Claude findings", Some(Ok(&found)));
+    queue_pr(&f, 53, "Claude check failed", Some(Err("no network")));
+    queue_pr(&f, 54, "Claude checking", None);
+    for (number, tone, words) in [
+        (
+            52,
+            "safety",
+            "<b>Held: <code>.claude</code> changes.</b> This review starts when you ask for it.",
+        ),
+        (
+            53,
+            "safety",
+            "<b>Held: <code>.claude</code> unchecked.</b> This review starts when you ask for it.",
+        ),
+        (54, "run", "<b>Review queued.</b></span>"),
+    ] {
+        let page = f.get(&format!("/pr/org/repo/{number}")).await.body;
+        assert!(
+            page.contains(&format!(r#"<div class="runbanner {tone}""#)),
+            "{number}: {page}"
+        );
+        assert!(page.contains(words), "{number}: {page}");
+        assert!(!page.contains("Held: manual reviews"), "{number}: {page}");
+        assert_eq!(page.contains("claudewait"), number == 54, "{number}");
+    }
 }
 
 #[tokio::test]
@@ -12164,7 +12177,7 @@ async fn reviewers_lists_each_persons_latest_review_and_your_request() {
     let list = &page[start..start + page[start..].find("</ul>").unwrap()];
     assert_eq!(
         list,
-        r#"<h3>Reviewers</h3><ul class="reviewers"><li><b>dave</b><span class="bad">Changes requested</span></li><li><b>carol</b><span class="ok">Approved</span></li><li><b>you</b><span class="held">Requested</span></li>"#
+        r#"<h3>Reviewers</h3><ul class="reviewers"><li><b>dave</b><span class="bad">Changes requested</span></li><li><b>carol</b><span class="ok">Approved</span></li><li><b>you</b><b>Requested</b></li>"#
     );
     assert!(!page.contains("renovate"), "{page}");
 
@@ -12656,16 +12669,13 @@ async fn status_tag_follows_a_review_from_queued_to_done() {
     );
     let index = f.get("/").await.body;
     let tag = |title| lead_of(&index, title);
-    assert_eq!(tag("Queued one"), owned("t-quiet s-ring", "Queued"));
-    assert_eq!(tag("Running one"), owned("t-answer s-spinner", "Running"));
-    assert_eq!(tag("Waiting one"), owned("t-quiet s-clock", "Debouncing"));
-    assert_eq!(
-        tag("Nothing queued yet"),
-        owned("t-quiet s-ring", "Waiting")
-    );
+    assert_eq!(tag("Queued one"), owned("t-run s-ring", "Queued"));
+    assert_eq!(tag("Running one"), owned("t-run s-spinner", "Running"));
+    assert_eq!(tag("Waiting one"), owned("t-wait s-clock", "Debouncing"));
+    assert_eq!(tag("Nothing queued yet"), owned("t-wait s-ring", "Waiting"));
     // Drafts: the tag is the count.
-    assert_eq!(tag("Add the thing"), owned("t-ready s-check", "3 drafts"));
-    assert_eq!(tag("Pending one"), owned("t-ready s-check", "1 draft"));
+    assert_eq!(tag("Add the thing"), owned("t-need s-check", "3 drafts"));
+    assert_eq!(tag("Pending one"), owned("t-need s-check", "1 draft"));
 }
 
 fn owned(classes: &str, word: &str) -> (String, String) {
@@ -12724,12 +12734,12 @@ async fn status_tag_says_what_waits_on_you() {
     reviewed_pr(&f, &snapshot(64, "dave", "All rejected"), &["rejected"]);
     let index = f.get("/").await.body;
     let tag = |title| lead_of(&index, title);
-    assert_eq!(tag("Replied to"), owned("t-answer s-ring", "1 to answer"));
-    assert_eq!(tag("Cleared one"), owned("t-answer s-ring", "Not approved"));
-    assert_eq!(tag("Two to post"), owned("t-post s-check", "2 to post"));
+    assert_eq!(tag("Replied to"), owned("t-need s-ring", "1 to answer"));
+    assert_eq!(tag("Cleared one"), owned("t-need s-ring", "Not approved"));
+    assert_eq!(tag("Two to post"), owned("t-need s-check", "2 to post"));
     assert_eq!(
         tag("All rejected"),
-        owned("t-ready s-check", "Submit review")
+        owned("t-need s-check", "Submit review")
     );
     for title in ["Replied to", "Cleared one", "Two to post", "All rejected"] {
         assert_eq!(group_of(&index, title), "NEEDS YOU", "{title}");
@@ -12786,7 +12796,7 @@ async fn status_tag_says_what_is_done_and_what_is_skipped() {
 
     let index = f.get("/?archived=true").await.body;
     let tag = |title| lead_of(&index, title);
-    assert_eq!(tag("Posted one"), owned("t-post s-check", "Posted"));
+    assert_eq!(tag("Posted one"), owned("t-good s-check", "Posted"));
     assert_eq!(
         tag("Reviewed by you"),
         owned("t-done s-dash", "You reviewed")
@@ -12820,7 +12830,7 @@ async fn status_tag_says_a_pr_is_listed_but_not_queued() {
     let index = f.get("/").await.body;
     assert_eq!(
         lead_of(&index, "Listed only"),
-        owned("t-quiet s-dash", "Not queued")
+        owned("t-wait s-dash", "Not queued")
     );
     assert_eq!(group_of(&index, "Listed only"), "NOT QUEUED");
 }
@@ -12906,15 +12916,15 @@ async fn status_tag_says_where_your_prs_stand() {
     let index = f.get("/").await.body;
     let tag = |title| lead_of(&index, title);
     for (title, expected) in [
-        ("Mine, ci failing", owned("t-fail s-dot", "CI failing")),
-        ("Mine, conflicts", owned("t-fail s-dot", "Conflicts")),
-        ("Mine, blocked", owned("t-post s-check", "Approved")),
-        ("Mine, behind", owned("t-post s-check", "Approved")),
-        ("Mine, ci pending", owned("t-post s-check", "Approved")),
+        ("Mine, ci failing", owned("t-bad s-dot", "CI failing")),
+        ("Mine, conflicts", owned("t-bad s-dot", "Conflicts")),
+        ("Mine, blocked", owned("t-good s-check", "Approved")),
+        ("Mine, behind", owned("t-good s-check", "Approved")),
+        ("Mine, ci pending", owned("t-good s-check", "Approved")),
         ("My change", owned("t-mergeable s-check", "Mergeable")),
-        ("Mine, a draft", owned("t-quiet s-dash", "Draft PR")),
-        ("Mine, unreviewed", owned("t-quiet s-ring", "Waiting")),
-        ("Mine, changes", owned("t-fail s-ring", "Changes requested")),
+        ("Mine, a draft", owned("t-wait s-dash", "Draft PR")),
+        ("Mine, unreviewed", owned("t-wait s-ring", "Waiting")),
+        ("Mine, changes", owned("t-bad s-ring", "Changes requested")),
     ] {
         assert_eq!(tag(title), expected, "{title}");
     }
@@ -12981,22 +12991,22 @@ async fn status_tag_says_whose_turn_feedback_on_your_prs_says_it_is() {
     for (title, lead, group) in [
         (
             "Mine, commented",
-            owned("t-answer s-ring", "Commented"),
+            owned("t-need s-ring", "Commented"),
             "NEEDS YOU",
         ),
         (
             "Mine, pushed since",
-            owned("t-quiet s-ring", "Needs re-review"),
+            owned("t-wait s-ring", "Needs re-review"),
             "WAITING ON REVIEWERS",
         ),
         (
             "Mine, changes, pushed since",
-            owned("t-quiet s-ring", "Needs re-review"),
+            owned("t-wait s-ring", "Needs re-review"),
             "WAITING ON REVIEWERS",
         ),
         (
             "Mine, by a robot",
-            owned("t-answer s-ring", "Commented"),
+            owned("t-need s-ring", "Commented"),
             "NEEDS YOU",
         ),
     ] {
@@ -13013,11 +13023,11 @@ async fn status_tag_says_whose_turn_feedback_on_your_prs_says_it_is() {
     let index = f.get("/").await.body;
     assert_eq!(
         lead_of(&index, "Mine, by a robot"),
-        owned("t-quiet s-ring", "Waiting")
+        owned("t-wait s-ring", "Waiting")
     );
     assert_eq!(
         lead_of(&index, "Mine, commented"),
-        owned("t-answer s-ring", "Commented")
+        owned("t-need s-ring", "Commented")
     );
 }
 
@@ -14735,7 +14745,7 @@ async fn a_flagged_run_waiting_for_its_check_says_so_wherever_it_shows() {
         let page = f.get(&uri).await.body;
         assert!(page.contains(waits), "{uri}: {page}");
         assert!(
-            page.contains(&stag("t-quiet s-diamond", "Checking .claude")),
+            page.contains(&stag("t-run s-diamond", "Checking .claude")),
             "{uri}"
         );
     }
@@ -14806,7 +14816,7 @@ async fn an_unchecked_head_says_it_waits_only_once_a_review_waits_for_it() {
         "{index}"
     );
     assert!(
-        index.contains(&stag("t-quiet s-diamond", "Checking .claude")),
+        index.contains(&stag("t-run s-diamond", "Checking .claude")),
         "{index}"
     );
     // The skipped one still says nothing.
@@ -17011,6 +17021,27 @@ async fn a_checkout_that_failed_is_said_once() {
     }
     let context = f.get(&from).await.body;
     assert!(context.contains("Context: 1 not given<"), "{context}");
+    // Red, as it failed; what a rule refuses isn't.
+    assert!(
+        context.contains(r#"<span class="stag t-bad">not given</span>"#),
+        "{context}"
+    );
+    f.store()
+        .record_checkout_error(
+            f.run,
+            &RepoName::new("org", "far"),
+            None,
+            "2026-06-12T12:00:02Z",
+            "not_in_reach",
+            false,
+        )
+        .unwrap();
+    let context = f.get(&from).await.body;
+    assert!(
+        context
+            .contains(r#"<span class="stag t-wait">not given</span> the profile doesn't reach it"#),
+        "{context}"
+    );
     for wrong in ["cut short", "under way"] {
         assert!(!context.contains(wrong), "{wrong}: {context}");
     }

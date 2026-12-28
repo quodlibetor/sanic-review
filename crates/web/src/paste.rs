@@ -293,6 +293,15 @@ pub(crate) fn seconds(wait: Duration) -> String {
     format!("{} s", wait.as_secs().max(1))
 }
 
+/// The tone of a review on its way: what holds it, if anything does.
+fn will_run(held: Option<Held>) -> &'static str {
+    match held {
+        Some(Held::Manual) => "t-held",
+        Some(Held::Claude) => "t-safety",
+        None => "t-run",
+    }
+}
+
 /// What an outcome is called, how its tag looks, and what more it says.
 fn outcome_words(outcome: &Outcome, key: &PrKey) -> (&'static str, &'static str, String) {
     let held = |held: Option<Held>| match held {
@@ -308,17 +317,17 @@ fn outcome_words(outcome: &Outcome, key: &PrKey) -> (&'static str, &'static str,
         ),
         Outcome::NoProfile => (
             "No profile",
-            "t-fail",
+            "t-done",
             format!("no profile covers {}", key.repo),
         ),
         Outcome::OtherKind(LabelKind::Review) => (
             "Not added",
-            "t-fail",
+            "t-done",
             "yours: a group of PRs you review can't hold it".into(),
         ),
         Outcome::OtherKind(LabelKind::Mine) => (
             "Not added",
-            "t-fail",
+            "t-done",
             "not yours: a group of your PRs can't hold it".into(),
         ),
         Outcome::Merged => ("Merged", "t-merged", String::new()),
@@ -327,7 +336,7 @@ fn outcome_words(outcome: &Outcome, key: &PrKey) -> (&'static str, &'static str,
         Outcome::Archived => ("Archived", "t-done", String::new()),
         Outcome::OverCap => (
             "Over the cap",
-            "t-quiet",
+            "t-wait",
             format!("not polled: over the {MAX_LABEL_PINNED}-PR group cap"),
         ),
         Outcome::AlreadyQueued { running, held: h } => {
@@ -336,11 +345,11 @@ fn outcome_words(outcome: &Outcome, key: &PrKey) -> (&'static str, &'static str,
                 (None, true) => "running",
                 (None, false) => "queued",
             };
-            ("Already queued", "t-quiet", state.into())
+            ("Already queued", will_run(*h), state.into())
         }
         Outcome::AlreadyReviewed => ("Already reviewed", "t-done", String::new()),
-        Outcome::Skipped(reason) => ("Skipped", "t-quiet", reason.clone()),
-        Outcome::WillQueue { held: h } => ("Will queue", "t-ready", held(*h).into()),
+        Outcome::Skipped(reason) => ("Skipped", "t-done", reason.clone()),
+        Outcome::WillQueue { held: h } => ("Will queue", will_run(*h), held(*h).into()),
     }
 }
 
@@ -562,7 +571,8 @@ fn row_item(row: &PreviewRow, group: Option<&str>, prefill: &str) -> Markup {
             } @else {
                 span.pb-pick {}
             }
-            span.stag.(tone).s-dot { (word) }
+            // Nothing to do has the index's dash, not a filled dot.
+            span.stag.(tone).(if tone == "t-done" { "s-dash" } else { "s-dot" }) { (word) }
             @if !more.is_empty() { span.pb-more { (more) } }
             @if row.outcome.labelled() { (moves_from(group, prefill)) }
             span.pb-t {
@@ -586,7 +596,7 @@ fn sibling_item(sibling: &Sibling, group: Option<&str>, prefill: &str) -> Markup
                     data-adds="1" data-queues="0" data-held="0" data-sibling="true";
                 span.vh { "Add " (sibling.key) }
             }
-            span.stag.t-quiet.s-ring { "Not pasted" }
+            span.stag.t-wait.s-ring { "Not pasted" }
             span.pb-more { "in a stack with #" (sibling.of.number) ", not pasted" }
             (moves_from(group, prefill))
             span.pb-m { (pr_ref(&sibling.key)) " · position " (sibling.position) }

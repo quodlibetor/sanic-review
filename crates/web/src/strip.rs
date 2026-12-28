@@ -216,7 +216,7 @@ impl<'a> Drift<'a> {
                         }
                     }
                     Next::Queued(run) => {
-                        span.held { "⟳ " (new) " queued" (self.since(Some(&run.queued_at))) }
+                        span.running { "⟳ " (new) " queued" (self.since(Some(&run.queued_at))) }
                         (watch(self.key, run))
                     }
                     Next::Running(run) => {
@@ -227,13 +227,16 @@ impl<'a> Drift<'a> {
                         (watch(self.key, run))
                     }
                     Next::Checking => {
-                        span.held {
+                        span.running {
                             "⟳ " (new) " waiting until its head is checked for " code { ".claude" }
                             " changes"
                         }
                     }
                     Next::Held(by) => {
-                        span.held {
+                        span.(match by {
+                            HeldBy::Manual => "held",
+                            HeldBy::Claude | HeldBy::CheckFailed => "safety",
+                        }) {
                             (new)
                             @match by {
                                 HeldBy::Manual => " held by manual reviews",

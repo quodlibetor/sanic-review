@@ -411,11 +411,11 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     // `—` fills a column; in a sentence it says nothing.
     let state = h.state.filter(|state| !state.is_blank());
     let (status, tone) = if !pr.open {
-        ("Closed", "quiet")
+        ("Closed", "t-wait")
     } else if pr.is_draft {
-        ("Draft", "quiet")
+        ("Draft", "t-wait")
     } else {
-        ("Open", "quiet")
+        ("Open", "t-wait")
     };
     let mut cells = vec![html! { span { "by " b { (pr.author) } } }];
     if let (Some(head), Some(base)) = (&pr.head_ref, &pr.base_ref) {
@@ -441,13 +441,13 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
             }
             div.meta {
                 span.stag.(tone) { (status) }
-                @if pr.archived { span.stag.done { "Archived" } }
+                @if pr.archived { span.stag.t-done { "Archived" } }
                 @for (i, cell) in cells.iter().enumerate() {
                     @if i > 0 { span.sep aria-hidden="true" { "·" } }
                     (cell)
                 }
                 span #prrefresh {
-                    @if h.refresh.is_some() { span.stag.quiet { "refreshing…" } }
+                    @if h.refresh.is_some() { span.stag.t-run { "refreshing…" } }
                 }
             }
             @if h.owed.is_some_and(index::request_cleared) {
@@ -515,14 +515,7 @@ fn run_banner(h: &Header<'_>, wait: Option<RunWait>) -> Markup {
             if run.status == "queued"
                 && status.as_ref().is_some_and(|(label, _)| label == "held") =>
         {
-            (
-                "held",
-                Shape::Pause,
-                html! {
-                    b { "Held: manual reviews." }
-                    " This review starts when you ask for it."
-                },
-            )
+            held_words(h.owed.and_then(|o| o.claude_hold.as_ref()))
         }
         Some(run) if run.status == "queued" => (
             "run",
@@ -580,6 +573,36 @@ fn run_banner(h: &Header<'_>, wait: Option<RunWait>) -> Markup {
                 a.btn.sm href={ (href) "/review-now" } data-dialog { "Re-run" (keycap("r")) }
             }
         }
+    }
+}
+
+/// The banner of a queued review something holds. A `.claude` hold wins over
+/// manual reviews, as in the index's tag; its warning, under the banner, says
+/// what it found and why that matters.
+fn held_words(claude: Option<&ClaudeHold>) -> (&'static str, Shape, Markup) {
+    let asks = " This review starts when you ask for it.";
+    match claude {
+        None => (
+            "held",
+            Shape::Pause,
+            html! { b { "Held: manual reviews." } (asks) },
+        ),
+        Some(hold) if hold.warns() => (
+            "safety",
+            Shape::Pause,
+            html! {
+                b {
+                    @if hold.findings.is_empty() {
+                        "Held: " code { ".claude" } " unchecked."
+                    } @else {
+                        "Held: " code { ".claude" } " changes."
+                    }
+                }
+                (asks)
+            },
+        ),
+        // The line under the banner says what it waits for.
+        Some(_) => ("run", Shape::Ring, html! { b { "Review queued." } }),
     }
 }
 
@@ -695,8 +718,7 @@ pub fn run_class(status: &str) -> &'static str {
     match status {
         "succeeded" => "ok",
         "failed" | "crashed" => "bad",
-        "running" => "running",
-        "queued" => "held",
+        "queued" | "running" => "running",
         _ => "dim",
     }
 }
@@ -1355,11 +1377,11 @@ fn comments_heading(drafts: &[DraftRow]) -> Markup {
     html! {
         div.comments-h {
             h2 { "Comments on the code" }
-            (tag("pending", "held", true))
-            (tag("accepted", "post", true))
-            (tag("rejected", "done", true))
-            (tag("posted", "done", false))
-            (tag("dismissed", "done", false))
+            (tag("pending", "t-wait", true))
+            (tag("accepted", "t-good", true))
+            (tag("rejected", "t-done", true))
+            (tag("posted", "t-done", false))
+            (tag("dismissed", "t-done", false))
         }
     }
 }
@@ -1524,7 +1546,7 @@ impl Side<'_> {
                             }
                         }
                         @if asked {
-                            li { b { "you" } span.held { "Requested" } }
+                            li { b { "you" } b { "Requested" } }
                         }
                     }
                 }
@@ -1851,7 +1873,7 @@ pub fn draft_card(
                             span.stag.sev.(severity).(severity_tone(severity)) { (severity) }
                         }
                         @if let Some(confidence) = &draft.confidence {
-                            span.stag.quiet.conf { (confidence) " confidence" }
+                            span.stag.t-wait.conf { (confidence) " confidence" }
                         }
                     }
                     (status_tag(draft, &accepted, dropped))
@@ -1909,22 +1931,21 @@ fn body_first_line(body: &str) -> &str {
 /// How a severity's tag is toned.
 fn severity_tone(severity: &str) -> &'static str {
     match severity {
-        "blocker" | "major" => "fail",
-        "minor" => "held",
-        _ => "quiet",
+        "blocker" | "major" => "t-bad",
+        _ => "t-wait",
     }
 }
 
 /// A draft's status as a tag: its tone says where it stands.
 fn status_tag(draft: &DraftRow, accepted: &str, dropped: Option<&str>) -> Markup {
     let (tone, words) = match draft.status.as_str() {
-        "pending" => ("held", "Pending".to_owned()),
-        "accepted" => ("post", accepted.to_owned()),
-        "dismissed" => ("done", "dismissed by the agent".into()),
-        "rejected" if dropped.is_some() => ("done", "dropped by the agent".into()),
-        "rejected" => ("done", "rejected".into()),
-        "posted" => ("done", "posted".into()),
-        other => ("done", other.to_owned()),
+        "pending" => ("t-wait", "Pending".to_owned()),
+        "accepted" => ("t-good", accepted.to_owned()),
+        "dismissed" => ("t-done", "dismissed by the agent".into()),
+        "rejected" if dropped.is_some() => ("t-done", "dropped by the agent".into()),
+        "rejected" => ("t-done", "rejected".into()),
+        "posted" => ("t-done", "posted".into()),
+        other => ("t-done", other.to_owned()),
     };
     html! { span.stag.st.(draft.status).(tone) { (words) } }
 }
@@ -2270,7 +2291,7 @@ fn draft_reply(app: &App, draft: &DraftRow, thread: &Thread, body: &Markup) -> M
             div.cmb {
                 div.cmh {
                     b { "you" }
-                    span.stag.held { "Draft reply" }
+                    span.stag.t-wait { "Draft reply" }
                 }
                 (body)
                 (choose_form(app, draft, thread))

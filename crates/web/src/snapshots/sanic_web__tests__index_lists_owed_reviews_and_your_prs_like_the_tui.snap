@@ -419,7 +419,7 @@ expression: "readable(&f, &page.body)"
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#7">
-<span class="stag t-ready s-check">3 drafts</span>
+<span class="stag t-need s-check">3 drafts</span>
 <span class="pop" role="tooltip" id="lead-org/repo#7">
 <table>
 <tr>
@@ -484,7 +484,7 @@ expression: "readable(&f, &page.body)"
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#8">
-<span class="stag t-fail s-dot">Failed</span>
+<span class="stag t-bad s-dot">Failed</span>
 <span class="pop" role="tooltip" id="lead-org/repo#8">
 <table>
 <tr>

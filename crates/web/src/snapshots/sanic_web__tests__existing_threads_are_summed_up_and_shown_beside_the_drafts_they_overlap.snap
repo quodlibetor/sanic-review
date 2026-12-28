@@ -11,9 +11,9 @@ expression: "readable(&f, card_of_draft(body, f.drafts[1]))"
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit">src/lib.rs:3</a>
 <a class="tag-overlap" href="#draft-2-threads" title="An existing review thread is on these lines.">overlaps an existing thread</a>
 <span class="sp">
-<span class="stag sev major fail">major</span>
-<span class="stag quiet conf">high confidence</span>
-<span class="stag st pending held">Pending</span>
+<span class="stag sev major t-bad">major</span>
+<span class="stag t-wait conf">high confidence</span>
+<span class="stag st pending t-wait">Pending</span>
 </span>
 </div>
 <table class="diff">
@@ -132,7 +132,7 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <div class="cmb">
 <div class="cmh">
 <b>you</b>
-<span class="stag held">Draft reply</span>
+<span class="stag t-wait">Draft reply</span>
 </div>
 <div class="body" data-edit title="click or e to edit">
 <div class="md">

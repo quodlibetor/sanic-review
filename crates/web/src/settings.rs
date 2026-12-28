@@ -135,7 +135,7 @@ fn confirmations(app: &App) -> Markup {
     html! {
         h2 #confirmations {
             "Confirmations: "
-            @if confirm { span.held { "on" } } @else { "off" }
+            @if confirm { "on" } @else { "off" }
         }
         p {
             code { "dashboard.confirm_local_actions" } ". While it's on, the dashboard asks "
@@ -219,7 +219,7 @@ pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
         (config_note(&app))
         h2 #manual-reviews {
             "Manual reviews: "
-            @if on { span.held { "on" } } @else { "off" }
+            @if on { "on" } @else { "off" }
         }
         p {
             code { "runner.manual_reviews" } ". While it's on, reviews are queued but held "
@@ -251,7 +251,7 @@ pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
                 @for (name, own) in &manual.overrides {
                     li {
                         code { "profile." (name) } ": "
-                        @if *own { span.held { "on" } } @else { "off" }
+                        @if *own { "on" } @else { "off" }
                     }
                 }
             }
