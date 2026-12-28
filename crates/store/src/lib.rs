@@ -181,6 +181,40 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .wrap_err_with(|| format!("opening database {} read-only", path.display()))?;
+        Self::migrated(conn, path)
+    }
+
+    /// [`Store::open_read_only`] for a database that isn't this process's,
+    /// without leaving a file beside it either: reading one in WAL mode
+    /// makes those that go with it, if they aren't there.
+    pub fn open_untouched(path: &Path) -> Result<Self> {
+        let path = std::path::absolute(path)?;
+        let mut wal = path.clone().into_os_string();
+        wal.push("-wal");
+        if Path::new(&wal).exists() {
+            return Self::open_read_only(&path);
+        }
+        // Nobody has it open, so all of it is in the one file.
+        let name = path
+            .to_str()
+            .ok_or_else(|| eyre!("the database's path {} isn't UTF-8", path.display()))?;
+        let name = name
+            .replace('%', "%25")
+            .replace('?', "%3f")
+            .replace('#', "%23");
+        let conn = Connection::open_with_flags(
+            format!("file:{name}?immutable=1"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI,
+        )
+        .wrap_err_with(|| format!("opening database {} read-only", path.display()))?;
+        Self::migrated(conn, &path)
+    }
+
+    /// `conn`, to the database at `path`, unless this build has another
+    /// schema.
+    fn migrated(conn: Connection, path: &Path) -> Result<Self> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if usize::try_from(version)? != MIGRATIONS.len() {

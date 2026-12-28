@@ -5,6 +5,8 @@ mod chat;
 mod config_doc;
 mod config_edit;
 mod consent;
+#[cfg(feature = "critique")]
+mod critique;
 mod details;
 mod gate;
 mod import;
@@ -61,6 +63,10 @@ enum Command {
     /// review.
     #[command(alias = "groups")]
     Labels(labels::LabelsArgs),
+    /// Ask review agents what in their environment got in the way, to improve
+    /// sanic-review. Nothing is posted.
+    #[cfg(feature = "critique")]
+    Critique(critique::CritiqueArgs),
     /// Pass a review agent's tool calls to the running `serve`. Claude Code
     /// starts it; it's no use by hand.
     #[command(hide = true)]
@@ -190,6 +196,12 @@ impl Cli {
             Command::Labels(args) => {
                 logging::init_stdout();
                 labels::run(&args).await
+            }
+            #[cfg(feature = "critique")]
+            Command::Critique(args) => {
+                logging::init_stderr();
+                let code = Box::pin(critique::run(args)).await?;
+                std::process::exit(code)
             }
             // Logs nothing: stdout is Claude Code's.
             Command::McpBridge(args) => mcp::bridge::run(&args).await,

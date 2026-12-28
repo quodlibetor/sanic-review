@@ -3,7 +3,10 @@
 // Integration-test helpers are test code; clippy only exempts `#[test]` fns.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::process::Command;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use sanic_core::{
     config::Effort,
@@ -23,6 +26,83 @@ fn version_prints_package_version() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "{stdout}");
+}
+
+/// A sentence of what `critique` asks an agent, which is in its source and in
+/// a build that has it.
+const ASKED: &str = "want to know how its environment served you: the instructions, the skills,";
+
+fn binary_has(text: &str) -> bool {
+    let bytes = std::fs::read(env!("CARGO_BIN_EXE_sanic-review")).unwrap();
+    bytes.windows(text.len()).any(|at| at == text.as_bytes())
+}
+
+#[cfg(feature = "critique")]
+#[test]
+fn a_build_with_critique_says_so() {
+    let help = sanic_review().arg("--help").output().unwrap();
+    assert!(String::from_utf8(help.stdout).unwrap().contains("critique"));
+    let version = sanic_review().arg("--version").output().unwrap();
+    let version = String::from_utf8(version.stdout).unwrap();
+    assert!(version.contains("+critique"), "{version}");
+    assert!(binary_has(ASKED));
+}
+
+#[cfg(not(feature = "critique"))]
+#[test]
+fn a_default_build_has_nothing_of_critique() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/critique/ask.rs");
+    assert!(std::fs::read_to_string(source).unwrap().contains(ASKED));
+    assert!(!binary_has(ASKED) && !binary_has("sanic-review-critique"));
+    let help = sanic_review().arg("--help").output().unwrap();
+    assert!(!String::from_utf8(help.stdout).unwrap().contains("critique"));
+    let version = sanic_review().arg("--version").output().unwrap();
+    assert!(
+        !String::from_utf8(version.stdout)
+            .unwrap()
+            .contains("critique")
+    );
+    let ran = sanic_review().args(["critique", "1"]).output().unwrap();
+    assert_eq!(ran.status.code(), Some(2));
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains("unrecognized subcommand"), "{said}");
+}
+
+/// Releases are built by dist, with the default features.
+#[test]
+fn nothing_turns_critique_on() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: PathBuf| {
+        let text = std::fs::read_to_string(&path).unwrap();
+        text.parse::<toml_edit::DocumentMut>().unwrap()
+    };
+    let own = read(root.join("crates/cli/Cargo.toml"));
+    for (name, turns_on) in own["features"].as_table().unwrap() {
+        let turns_on = turns_on.to_string();
+        assert!(!turns_on.contains("critique"), "{name} = {turns_on}");
+    }
+    assert!(own["features"].get("critique").is_some());
+    let dist = read(root.join("dist-workspace.toml"));
+    let configs = [&dist["dist"], &own["package"]["metadata"]["dist"]];
+    for config in configs {
+        for key in ["features", "all-features", "default-features"] {
+            assert!(config.get(key).is_none(), "{key}: {config}");
+        }
+    }
+    // Nor does another crate, or cargo's own config.
+    for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+        let path = entry.unwrap().path().join("Cargo.toml");
+        if path != root.join("crates/cli/Cargo.toml") {
+            assert!(
+                !read(path.clone()).to_string().contains("critique"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+    let shared = read(root.join("Cargo.toml")).to_string();
+    assert!(!shared.contains("critique"));
+    assert!(!dist.to_string().contains("critique"));
 }
 
 #[test]

@@ -17,7 +17,10 @@ run = "cargo fmt --all --check"
 
 [tasks.lint]
 description = "Run clippy with warnings as errors"
-run = "cargo clippy --workspace --all-targets --locked -- -D warnings"
+run = [
+  "cargo clippy --workspace --all-targets --locked -- -D warnings",
+  "cargo clippy -p sanic-review --features critique --all-targets --locked -- -D warnings",
+]
 
 [tasks.deny]
 description = "Check advisories, licenses, bans and sources"
@@ -32,8 +35,15 @@ GIT_CEILING_DIRECTORIES="$(dirname "$PWD")" dist generate --check \
   || { echo "release.yml is stale: run dist generate (see CLAUDE.md)" >&2; exit 1; }
 """
 
+# Builds the same binary as `test` does, with a feature that no release has, so
+# that waits for it.
+[tasks.test-critique]
+description = "Run sanic-review's tests with the critique feature"
+run = "cargo nextest run -p sanic-review --features critique --locked"
+
 [tasks.test]
 description = "Run unit, integration and doc tests"
+wait_for = ["test-critique"]
 run = [
   "cargo nextest run --workspace --locked",
   "cargo test --workspace --doc --locked",
@@ -76,4 +86,4 @@ uvx --from 'fonttools[woff]==4.66.0' --with 'brotli==1.2.0' pyftsubset "$tmp/Twe
 
 [tasks.check]
 description = "The gate every change must pass"
-depends = ["fmt", "lint", "deny", "dist", "test"]
+depends = ["fmt", "lint", "deny", "dist", "test-critique", "test"]

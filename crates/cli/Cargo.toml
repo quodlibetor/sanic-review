@@ -11,6 +11,11 @@ repository.workspace = true
 [package.metadata.dist]
 dist = true
 
+[features]
+# `sanic-review critique`, for working on sanic-review itself: see Critiques in
+# docs/DESIGN.md. No release has it, so nothing may turn it on by default.
+critique = []
+
 [dependencies]
 clap.workspace = true
 color-eyre.workspace = true

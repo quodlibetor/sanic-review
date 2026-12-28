@@ -5517,6 +5517,10 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   and shown only as the notification's plain text. Clicking a notification
   only navigates to a dashboard page; a confirm still needs a click or key
   on a settled page.
+- `sanic-review critique`, which no release has, asks review agents about their
+  environment. It gives them no tools for that, posts nothing, leaves nothing
+  that could be posted, and marks what they say as untrusted: see Critiques
+  under Development.
 - Worktrees come from untrusted code. The agent never builds or runs that code
   unless a profile explicitly allows it (the default is off).
 - The agent can read what's committed to the default branches of the
@@ -5596,6 +5600,81 @@ which runs `scripts/screenshots.mjs` under a pinned Node. The banner,
 
 The demo example's test, run by `mise run test`, checks the seed still
 builds and the pages it shows render; it takes no screenshots.
+
+### Critiques
+
+`sanic-review critique` asks review agents what in their environment got in the
+way: the instructions, skills, tools, repositories and limits they had. It's
+for improving sanic-review, usually run by an agent working on that, and no
+release has it.
+
+```
+sanic-review critique <run id>... [--json]
+                      [--config PATH] [--data-dir PATH] [--critiques-dir PATH]
+```
+
+Targets are taken one after another, and one that fails doesn't stop the rest.
+It exits with 0 if every target was critiqued, having nothing to report
+included, 1 if any wasn't, 2 if the arguments were wrong, and 130 when
+interrupted. Results go to stdout and the log to stderr.
+
+**The feature.** It's behind the Cargo feature `critique` of the `sanic-review`
+crate, which isn't a default. `serve` is the same with and without it, and
+`--version` says `+critique` in a build that has it. Tests check that a default
+binary has no such command and none of the question's text, and that nothing in
+the manifests or dist's config turns the feature on. `mise run check` lints and
+tests both builds, the one with the feature first, since they make the same
+file. To build one: `cargo build -p sanic-review --features critique`, in a
+workspace of its own.
+
+**A past run** is found in your `serve`'s data directory, which is only read.
+The database is opened so that not even a file beside it is made, and one of
+another schema version is refused rather than migrated. So is a run that hasn't
+finished, or that has no session or not the files the question needs. A chat
+goes on in its run's own session, so the answer may be about that too: the
+result has `chatted` for a run known to have had one. A chat whose profile has
+`agent_github` off isn't on record, so not every one is known.
+
+**The question** is a further turn in the review's session, forked, so the
+session stays as it was. The agent gets the review's own system prompt, model
+and effort, and no tools, MCP server or directories: it answers from what it
+has read already. That's also why a run id has no `.claude` hold to pass. It
+runs in the critique's own directory. Claude Code found a session by its id
+from another directory when this was tried, though that isn't documented. The
+prompt and the answer's schema are in `crates/cli/src/critique/ask.rs`. It asks
+only for what happened in this review, and an empty answer counts as a result
+like any other.
+
+**Checking it.** Each item may quote the session. The quote is looked for, with
+whitespace evened out, in the tool calls and answers of the run's transcripts,
+subagents' included, in its system prompt and its brief, and in those of the
+runs whose sessions it goes on in. What the agent only said itself doesn't
+count. That a quote is found says that the text is there, not that the agent is
+right. Beside the answer, code measures what it can from the transcripts and
+the run's record, such as failed and refused calls. A failed call that no item
+quotes is `unmentioned`.
+
+Its turns, time and cost are the review's and the question's apart. Claude
+Code's estimate of a session's cost has in it what the sessions it goes on from
+cost, which its docs don't say but trying it showed, so each is given less what
+came before. If the files of the run that a review goes on from are gone, that
+run's cost is still in the review's. If the review's session has had a chat
+since, the chat's is in the question's.
+
+**The output is untrusted.** The agent has read a PR and may be repeating what
+that told it to say. The JSON marks `feedback` as `untrusted`, the text to read
+says so above it, and characters a terminal could act on, or that hide or
+reorder text, are escaped in the one, `critique.json` included, and removed in
+the other. Nothing in
+sanic-review acts on it.
+
+**Where it's kept.** Each critique gets a numbered directory in
+`sanic-review-critique`, beside the usual data directory, and `--critiques-dir`
+names another. One that `serve` has its data in is refused. `critique.json`
+there has the result. It can quote private code, so the directory is readable
+only by you. It's kept until you delete it, which you can do at any time. A
+critique holds `<n>.lock` while it runs, and the next one cleans up after any
+that was killed.
 
 ### Dependency updates
 

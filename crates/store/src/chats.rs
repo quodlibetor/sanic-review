@@ -91,6 +91,12 @@ impl Store {
         Ok(stmt.query_row([id], open_chat).optional()?)
     }
 
+    /// Whether a chat with `run` that could ask for something was ever opened.
+    pub fn had_chat(&self, run: i64) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM chats WHERE run_id = ?1)";
+        Ok(self.conn.query_row(sql, [run], |row| row.get(0))?)
+    }
+
     /// Every chat that isn't closed.
     pub fn open_chats(&self) -> Result<Vec<OpenChat>> {
         let sql = format!("SELECT {COLUMNS} FROM chats WHERE closed_at IS NULL ORDER BY id");
@@ -116,6 +122,16 @@ impl Store {
 mod tests {
     use super::*;
     use crate::references::tests::{queue, store};
+
+    #[test]
+    fn a_run_had_a_chat_once_that_is_closed() {
+        let mut store = store();
+        let run = queue(&mut store, "h1");
+        assert!(!store.had_chat(run).unwrap());
+        let (chat, ()) = store.open_chat(run, run, false, false, |_| Ok(())).unwrap();
+        store.close_chat(chat.id).unwrap();
+        assert!(store.had_chat(run).unwrap());
+    }
 
     #[test]
     fn a_worktree_has_one_open_chat() {

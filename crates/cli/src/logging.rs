@@ -42,6 +42,21 @@ pub fn init_stdout() {
         .init();
 }
 
+/// Logs to stderr, for a command whose stdout is its result.
+#[cfg(feature = "critique")]
+pub fn init_stderr() {
+    let ansi = color() && io::stderr().is_terminal();
+    tracing_subscriber::registry()
+        .with(filter())
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(ansi)
+                .with_writer(io::stderr),
+        )
+        .with(ErrorLayer::default())
+        .init();
+}
+
 /// Logs to the returned buffer, for the TUI's log pane, and appends to
 /// `file`.
 pub fn init_tui(file: &Path) -> Result<LogLines> {

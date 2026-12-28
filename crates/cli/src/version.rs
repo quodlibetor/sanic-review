@@ -7,8 +7,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sanic_core::clock::rfc3339;
 
 pub static VERSION: LazyLock<String> = LazyLock::new(|| {
+    // Told apart, as no release has the feature.
+    let version = if cfg!(feature = "critique") {
+        concat!(env!("CARGO_PKG_VERSION"), "+critique")
+    } else {
+        env!("CARGO_PKG_VERSION")
+    };
     format(
-        env!("CARGO_PKG_VERSION"),
+        version,
         option_env!("SANIC_GIT_SHA"),
         option_env!("SANIC_GIT_TIME")
             .and_then(|t| t.parse().ok())
