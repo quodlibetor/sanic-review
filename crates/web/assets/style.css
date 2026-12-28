@@ -500,32 +500,33 @@ header.top a:hover {
   opacity: 1;
 }
 
-/* Add, beside Add and review now while manual reviews hold reviews,
-   styled as Paste a batch is. */
-.topbar #review-any .btn:not(.primary) {
+/* Its buttons are styled as Paste a batch is while the box is empty. */
+.topbar #review-any .btn {
   height: 36px;
   box-sizing: border-box;
   align-items: center;
   background: var(--top-field);
   border-color: var(--top-field-line);
   color: var(--top-fg);
+  /* Solid or not, so the bar's other buttons don't shift as you click one. */
+  font-weight: normal;
 }
 
-.topbar #review-any .btn:not(.primary):hover {
+.topbar #review-any .btn:hover {
   background: var(--top-field-line);
 }
 
-/* The accent here is the bar's light one; white on it is too faint. */
-.topbar #review-any .btn.primary {
-  height: 36px;
-  align-items: center;
+/* Solid only once you're in the box or have typed in it, so it's no louder
+   than the page until it's what you're doing. Only the box is asked, as a
+   hidden input never shows a placeholder. The accent here is the bar's
+   light one; white on it is too faint. */
+.topbar #review-any:is(:focus-within, :has([name="pr"]:not(:placeholder-shown))) .btn.primary {
   background: #1a5fd6;
   border-color: #1a5fd6;
   color: #fff;
 }
 
-.topbar #review-any .btn.primary:hover,
-.topbar #review-any .btn.primary:active {
+.topbar #review-any:is(:focus-within, :has([name="pr"]:not(:placeholder-shown))) .btn.primary:is(:hover, :active) {
   background: #13479f;
   border-color: #13479f;
 }
@@ -3550,8 +3551,8 @@ p.seen {
 }
 
 .dc.selected {
-  border-color: var(--select-line);
-  box-shadow: 0 0 0 1px var(--select-line);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .dc .h {
@@ -3747,6 +3748,16 @@ p.seen {
 .dc .acts .accept,
 .dc .acts .undo {
   order: 1;
+}
+
+/* Solid only on the draft you're on, whose Accept its key presses. */
+.dc:not(.selected) .btn.accept {
+  background: var(--card);
+  color: var(--accent);
+}
+
+.dc:not(.selected) .btn.accept:hover {
+  background: var(--select);
 }
 
 .dc .acts .editbtn {

@@ -3388,7 +3388,9 @@ fonttools (run through `uv`, which only this task needs) to
   reviews don't hold the PR's profile, or its author is one of
   `auto_review_authors`, it runs once its head's `.claude` check passes.
   Add's title says so ("Adds the PR; your review rules decide whether a
-  review starts"). It's a plain form posting `pr` and the CSRF token to `/review-any`
+  review starts"). The button that starts a review is solid only while you're in the box or
+  it has something in it: until then it looks as the bar's others do, since a
+  solid button on every page draws the eye from what the page is for. It's a plain form posting `pr` and the CSRF token to `/review-any`
   (see Review any PR by URL), so it works without the script: success is
   the redirect to the PR's Review now card as a page of its own (or, from
   Add and review now with the review started, its page), and an error is
@@ -3716,8 +3718,10 @@ fonttools (run through `uv`, which only this task needs) to
   right, Reject (`n`); once decided, Undo or Restore (`u`) and Edit
   instead. Those keys act on the selected draft, so only its buttons show
   them; the other cards' buttons are just their words. A posted or stale
-  draft has no footer. The selected card has a
-  ring in the selection colour, and a rejected one folds to its header and
+  draft has no footer. Accept is solid on the selected card alone, and
+  outlined on the others, which it still accepts with a click, so a page of
+  drafts has one place to look rather than a column of solid buttons. The selected card has a
+  ring in the accent colour, and a rejected one folds to its header and
   one line of its body.
 - **Files changed.** The Review and Files changed tabs switch to a view of the whole
   diff the run reviewed, laid out as GitHub's Files changed tab, and back

@@ -495,6 +495,17 @@ mod tests {
     }
 
     #[test]
+    fn a_page_of_drafts_has_one_solid_accept() {
+        assert!(STYLE.contains(
+            ".dc:not(.selected) .btn.accept {\n  background: var(--card);\n  color: var(--accent);\n}"
+        ));
+        for dark in [false, true] {
+            let ratio = contrast(themed("--on-accent", dark), themed("--accent", dark));
+            assert!(ratio >= 4.5, "dark {dark}: {ratio:.2}");
+        }
+    }
+
+    #[test]
     fn a_groups_members_keep_the_lists_columns() {
         // They set their rows, never the columns.
         for rule in STYLE.split("\n}").filter(|rule| rule.contains(".ib.gm {")) {
