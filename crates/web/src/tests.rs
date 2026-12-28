@@ -16326,10 +16326,20 @@ async fn a_runs_context_follows_what_can_still_ask() {
     let live = format!(r#"<div id="runcontext" hx-get="{from}""#);
     let still = f.get(&from).await.body;
     assert_eq!(still, r#"<div id="runcontext"></div>"#);
+    let lock;
     let chat = {
         let mut store = f.dashboard.app.store();
-        let opened = store.open_chat(f.run, f.run, false, false, |_| Ok(()));
-        let chat = opened.unwrap().0.id;
+        let data = &f.dashboard.app.data_dir;
+        let ready = |chat: &sanic_store::OpenChat| {
+            let lock = sanic_runner::chat::lock_path(data, chat.id);
+            std::fs::create_dir_all(lock.parent().unwrap())?;
+            let lock = std::fs::File::create(lock)?;
+            lock.lock()?;
+            Ok(lock)
+        };
+        let opened = store.open_chat(f.run, f.run, false, false, ready).unwrap();
+        lock = opened.1;
+        let chat = opened.0.id;
         let search = sanic_store::SearchAsked {
             chat: Some(chat),
             query: "spin_dash".into(),
@@ -16347,10 +16357,14 @@ async fn a_runs_context_follows_what_can_still_ask() {
     assert!(asking.starts_with(&live), "{asking}");
     assert!(asking.contains("under way") && asking.contains("in a chat"));
     assert_eq!(version(), before);
+    // It's on record until `serve` has cleaned up after it.
+    drop(lock);
+    let left = f.get(&from).await.body;
     f.dashboard.app.store().close_chat(chat).unwrap();
-    let over = f.get(&from).await.body;
-    assert!(!over.contains("hx-get"), "{over}");
-    assert!(over.contains("it was cut short"), "{over}");
+    for over in [left, f.get(&from).await.body] {
+        assert!(!over.contains("hx-get"), "{over}");
+        assert!(over.contains("it was cut short"), "{over}");
+    }
     // One that isn't this PR's has none.
     let other = f.get("/pr/org/repo/8/runs/999/beside").await.body;
     assert_eq!(other, r#"<div id="runcontext"></div>"#);
@@ -16376,6 +16390,38 @@ async fn a_checkout_cut_short_is_context_of_its_own() {
     let context = f.get(&from).await.body;
     assert!(context.contains("Context: 1 cut short<"), "{context}");
     assert!(context.contains("may have read some of it"), "{context}");
+}
+
+/// What became of it is on record apart, and is all that's said.
+#[tokio::test]
+async fn a_checkout_that_failed_is_said_once() {
+    let f = fixture(false).await;
+    let from = format!("/pr/org/repo/7/runs/{}/beside", f.run);
+    let at = sanic_core::run::BranchCommit {
+        branch: "main".into(),
+        commit: "c".repeat(40),
+        looked_at: "2026-06-12T12:00:00Z".into(),
+    };
+    let lib = RepoName::new("org", "lib");
+    {
+        let mut store = f.dashboard.app.store();
+        store.record_given(f.run, &[], &[]).unwrap();
+        let recorded = store.record_checkout(f.run, &lib, None, &at, None, false);
+        recorded.unwrap();
+        store.fail_checkouts(f.run, &lib, None).unwrap();
+        let now = "2026-06-12T12:00:01Z";
+        store
+            .record_checkout_error(f.run, &lib, None, now, "fetch_failed", false)
+            .unwrap();
+        // The agent may have read some of it.
+        let given = store.session_given(f.run).unwrap().unwrap();
+        assert!(given.repos.contains(&lib));
+    }
+    let context = f.get(&from).await.body;
+    assert!(context.contains("Context: 1 not given<"), "{context}");
+    for wrong in ["cut short", "under way"] {
+        assert!(!context.contains(wrong), "{wrong}: {context}");
+    }
 }
 
 #[tokio::test]

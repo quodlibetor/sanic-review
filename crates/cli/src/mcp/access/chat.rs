@@ -20,10 +20,10 @@ use sanic_runner::{
 };
 use sanic_store::{Asker, OpenChat, SessionCheckout};
 use serde_json::{Value, json};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::{Access, Grant, Had, Kept, Refusal, Terms, Wanted, lock};
-use crate::mcp::chats;
+use crate::mcp::chats::{self, Whose};
 
 /// How often it's looked at whether a chat with a call in progress is still
 /// open.
@@ -238,6 +238,7 @@ impl Access {
 
     async fn try_sweep_chats(&self) -> Result<()> {
         let open = lock(&self.store).open_chats()?;
+        lock(&self.told_kept).retain(|told| open.iter().any(|chat| chat.id == *told));
         // One that can't be cleaned up after doesn't keep the rest.
         for chat in open {
             if let Err(err) = self.sweep_chat(&chat).await {
@@ -299,15 +300,36 @@ impl Access {
         };
         let run = lock(&self.store).session_run(chat.run)?;
         self.extras.remove(Owner::Chat(chat.run)).await;
-        let worktree = worktree_path(&self.data_dir, chat.worktree_run);
-        if let Some(run) = run.filter(|_| worktree.exists()) {
+        let path = worktree_path(&self.data_dir, chat.worktree_run);
+        let whose = chats::whose_worktree(&self.data_dir, &chat);
+        if whose == Whose::Unknown && path.exists() {
+            // It stays on record, for `--cleanup` and the next look.
+            let url = run.map(|session| session.run.request.key.url());
+            let why = format!(
+                "keeping {}: it may be that of a chat that began after the one that's over, with \
+                 edits. If you need nothing there, `sanic-review chat --cleanup {}` removes it",
+                path.display(),
+                chat.run
+            );
+            if lock(&self.told_kept).insert(chat.id) {
+                warn!(url, "{why}");
+            } else {
+                debug!(url, "{why}");
+            }
+            return Ok(());
+        }
+        let worktree = (whose == Whose::Own)
+            .then_some(path)
+            .filter(|worktree| worktree.exists());
+        if let (Some(run), Some(worktree)) = (run, &worktree) {
             info!(url = %run.run.request.key.url(), "removing what a chat that's over left");
             Mirrors::in_data_dir(&self.data_dir)
-                .remove_worktree(&run.run.request.key.repo, &worktree)
+                .remove_worktree(&run.run.request.key.repo, worktree)
                 .await;
         }
         // Last, so that one cut short, or that failed, is found again.
-        for left in [worktree, self.extras.dir(Owner::Chat(chat.run))] {
+        let extra = self.extras.dir(Owner::Chat(chat.run));
+        for left in worktree.into_iter().chain([extra]) {
             if left.exists() {
                 return Err(eyre!("{} couldn't be removed", left.display()));
             }

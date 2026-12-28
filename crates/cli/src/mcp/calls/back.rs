@@ -353,10 +353,36 @@ async fn a_checkout_that_never_landed_isnt_what_the_session_had() {
             .iter()
             .any(|a| a.reference.at.as_ref().is_some_and(|at| at.commit == two))
     );
+    assert_eq!(under_way(&w), 0);
     let had = w.go_on().await;
     assert_eq!((had.len(), &json!(had[0].at.commit)), (1, &one["commit"]));
     let given = w.recorded(&had).await.unwrap();
     assert_eq!(json!(now(&given[0]).commit), one["commit"]);
+}
+
+/// How many of the run's checkouts are on record as begun and not settled.
+fn under_way(w: &World) -> usize {
+    let asked = w.store.lock().unwrap().run_checkouts(w.run).unwrap();
+    let begun = |a: &&sanic_store::Asked| a.reference.at.is_some() && !a.landed;
+    let settled = |a: &&sanic_store::Asked| a.reference.error.is_some();
+    asked.iter().filter(begun).filter(|a| !settled(a)).count()
+}
+
+/// Its mirror has the commit, and another checkout from it takes too long.
+#[tokio::test]
+async fn a_checkout_out_of_time_isnt_under_way() {
+    let mut w = pulls::rings().await;
+    w.checkout("org/rings").await.unwrap();
+    w.go_on_for(Duration::from_secs(2)).await;
+    let lock = w.data.join("mirrors/org/rings.git.lock");
+    let lock = std::fs::File::options().write(true).open(lock).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(w.code("org/rings").await, "still_fetching");
+    let begun = w.store.lock().unwrap().run_checkouts(w.run).unwrap();
+    assert!(begun[0].reference.at.is_some(), "it never began");
+    assert_eq!(under_way(&w), 0);
+    drop(lock);
+    w.checkout("org/rings").await.unwrap();
 }
 
 /// The head that had moved past the one under review is under review now.

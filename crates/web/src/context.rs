@@ -13,7 +13,8 @@ use axum::{
 };
 use maud::{Markup, html};
 use sanic_core::{label::clean_text, pr::PrKey, repo::RepoName, run::Reference};
-use sanic_store::{Asked, ReviewRun, RunContext, SearchAsked};
+use sanic_runner::chat::is_open;
+use sanic_store::{Asked, OpenChat, ReviewRun, RunContext, SearchAsked};
 
 use crate::{
     App, Error, Shared,
@@ -56,12 +57,19 @@ impl Asking {
 pub fn section(app: &App, key: &PrKey, run: &ReviewRun) -> Markup {
     let read = || {
         let store = app.store();
-        let chats = store.open_chats()?.into_iter().filter(|c| c.run == run.id);
+        // One that's over stays on record until what it left is gone.
+        let open = |c: &OpenChat| is_open(&app.data_dir, c.id, c.worktree_run, c.printed);
+        let chats = store.open_chats()?.into_iter();
+        let chats = chats.filter(|c| c.run == run.id && open(c));
         let asking = Asking {
             run: matches!(run.status.as_str(), "queued" | "running"),
             chats: chats.map(|chat| chat.id).collect(),
         };
-        color_eyre::Result::<_>::Ok((asking, store.run_context(run.id)?))
+        let mut context = store.run_context(run.id)?;
+        // What a checkout that failed came to is on record after it.
+        let failed = |a: &Asked| a.reference.at.is_some() && a.reference.error.is_some();
+        context.asked.retain(|asked| !failed(asked));
+        color_eyre::Result::<_>::Ok((asking, context))
     };
     let (asking, context) = match read() {
         Ok(read) => read,

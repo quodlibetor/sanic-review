@@ -100,6 +100,8 @@ pub struct Access {
     runs: Mutex<HashMap<i64, Arc<Running>>>,
     /// By run, the last chat with it that asked, and what that has had.
     chats: Mutex<HashMap<i64, (i64, Arc<Kept>)>>,
+    /// The chats that are over whose worktree you were told is kept.
+    told_kept: Mutex<HashSet<i64>>,
     /// What chats go by. Without it they get nothing.
     settings: OnceLock<chat::Settings>,
 }
@@ -199,6 +201,7 @@ impl Access {
             searches: Searches::default(),
             runs: Mutex::default(),
             chats: Mutex::default(),
+            told_kept: Mutex::default(),
             settings: OnceLock::new(),
         }
     }
@@ -373,10 +376,11 @@ impl Access {
                 Some(pr) => self.pull(grant, allowed, wanted, pr, which).await,
             }
         };
-        match tokio::time::timeout(limit, made).await {
-            Ok(answer) => answer,
-            Err(_) => grant.late(wanted),
+        if let Ok(answer) = tokio::time::timeout(limit, made).await {
+            return answer;
         }
+        self.gave_up(grant, wanted);
+        grant.late(wanted)
     }
 
     /// The default branch of `wanted`'s repository.
@@ -678,7 +682,10 @@ impl Access {
                 diff,
                 about,
             },
-            Err(err) => return grant.stale(wanted, &err),
+            Err(err) => {
+                self.gave_up(grant, wanted);
+                return grant.stale(wanted, &err);
+            }
         };
         let mut answer = had.answer();
         if let Some(previous) = previous {
@@ -699,6 +706,15 @@ impl Access {
         }
         lock(&grant.kept.had).push(had);
         Ok(answer)
+    }
+
+    /// Records that a checkout of `wanted` that had begun isn't under way any
+    /// more. What the agent gets instead goes on record apart.
+    fn gave_up(&self, grant: &Grant, wanted: &Wanted) {
+        let failed = lock(&self.store).fail_checkouts(grant.by, &wanted.repo, wanted.pr);
+        if let Err(err) = failed {
+            warn!(url = %grant.terms.key.url(), "{err:?}");
+        }
     }
 
     /// The repository `asked` is, as GitHub calls it now, if `grant`'s run

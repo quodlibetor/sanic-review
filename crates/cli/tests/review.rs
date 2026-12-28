@@ -1445,6 +1445,30 @@ async fn a_chat_interrupted_as_it_gets_ready_leaves_nothing() {
     assert!(w.chat(&["--cleanup"]).status().unwrap().success());
 }
 
+/// The first was killed as it got ready, and the second can't ask, so only the
+/// first is on record.
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_cleaning_up_after_a_killed_chat_leaves_the_next_ones_worktree() {
+    let w = world().await;
+    w.serve_until("drafted").await;
+    let db = w.data.join("state.db");
+    let open = || Store::open(&db).unwrap().open_chats().unwrap().len();
+    let busy = w.busy_mirror("org/repo");
+    let mut killed = Running(w.chat(&[]).spawn().unwrap());
+    until("the chat was on record", || open() == 1).await;
+    killed.0.kill().unwrap();
+    killed.0.wait().unwrap();
+    drop(busy);
+
+    w.set_profile("agent_github = false");
+    assert!(w.chat(&["--print-command"]).status().unwrap().success());
+    let edited = w.data.join("worktrees/1/edited");
+    std::fs::write(&edited, "").unwrap();
+    let _serve = w.serve();
+    until("`serve` cleaned up", || open() == 0).await;
+    assert!(edited.exists());
+}
+
 /// It has only searches, and `serve` holds it to that. Nothing takes an open
 /// chat's place or its files.
 #[tokio::test(flavor = "multi_thread")]

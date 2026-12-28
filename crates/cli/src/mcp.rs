@@ -96,7 +96,7 @@ impl Refusal {
 
 /// Where the socket and what guards it are.
 fn socket_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("mcp")
+    sanic_runner::chat::tools_dir(data_dir)
 }
 
 /// A path to the socket in `dir` that a socket address has room for, for as

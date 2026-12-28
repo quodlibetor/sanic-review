@@ -7,6 +7,7 @@
 //! token. It can ask `serve` for repositories as the review could.
 
 use std::{
+    fs::{File, TryLockError},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -204,6 +205,33 @@ pub fn quote(word: &str) -> String {
 #[must_use]
 pub fn worktree_path(data_dir: &Path, run_id: i64) -> PathBuf {
     data_dir.join("worktrees").join(run_id.to_string())
+}
+
+/// Where what guards the agents' tools is, `serve`'s socket among it.
+#[must_use]
+pub fn tools_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("mcp")
+}
+
+/// The file that's there for as long as chat `chat` isn't over, and locked by
+/// its process, if it has one.
+#[must_use]
+pub fn lock_path(data_dir: &Path, chat: i64) -> PathBuf {
+    tools_dir(data_dir).join(format!("chat-{chat}.lock"))
+}
+
+/// Whether chat `chat`, which is on record in the worktree of run
+/// `worktree_run`, is still open. One that was only `printed` has no process,
+/// so it goes by its worktree.
+#[must_use]
+pub fn is_open(data_dir: &Path, chat: i64, worktree_run: i64, printed: bool) -> bool {
+    let Ok(lock) = File::open(lock_path(data_dir, chat)) else {
+        return false;
+    };
+    if printed {
+        return worktree_path(data_dir, worktree_run).exists();
+    }
+    matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock))
 }
 
 #[cfg(test)]

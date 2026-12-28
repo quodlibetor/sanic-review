@@ -317,7 +317,8 @@ struct Placed {
 }
 
 impl Placed {
-    /// Takes `run`'s worktree path, if it's free.
+    /// Takes `run`'s worktree path, if it's free, and ends the chats on record
+    /// there: whether or not this one goes on record, it isn't theirs.
     async fn take(paths: &Paths, run: &QueuedRun) -> Result<Self> {
         let runner = ReviewRunner::new(&paths.data_dir);
         let path = runner.worktree_path(run);
@@ -326,6 +327,8 @@ impl Placed {
         let held = held
             .filter(|_| !path.exists())
             .ok_or_else(|| in_use(&path, run.id))?;
+        let store = Store::open(&paths.data_dir.join("state.db"))?;
+        chats::end_before(&paths.data_dir, &store, run.worktree_run())?;
         Ok(Self {
             runner,
             run: run.clone(),
@@ -615,13 +618,15 @@ async fn narrow_for(
 }
 
 /// The reference repositories run `id` had, at the commits it had them, less
-/// those its profile no longer reaches. One not on disk any more is checked out again, waiting only so long.
+/// those its profile no longer reaches, by the names they go by now. One not on
+/// disk any more is checked out again, waiting only so long.
 async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Vec<ReferenceDir>> {
     let store = Store::open(&paths.data_dir.join("state.db"))?;
     let mut recorded = store.run_references(id)?;
     recorded.retain(|r| r.at.is_some());
     recorded.retain(|r| {
-        let covered = settings.profile.reach.covers(&r.repo);
+        let profile = &settings.profile;
+        let covered = profile.reach.covers(&r.repo) && !profile.gone.contains(&r.repo);
         if !covered {
             eprintln!(
                 "leaving out {}, which a review of this PR may not read now",
@@ -713,7 +718,51 @@ pub async fn cleanup(paths: &Paths, target: &Target) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use sanic_core::{repo::RepoName, run::Reference};
+
     use super::*;
+    use crate::work::tests::{gated_pr, queued};
+
+    /// Its reach still has it by the name it had.
+    #[tokio::test]
+    async fn a_chat_isnt_given_what_was_renamed_out_of_reach() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = Paths {
+            config: dir.path().join("config.toml"),
+            data_dir: dir.path().join("data"),
+        };
+        let at = sanic_core::run::BranchCommit {
+            branch: "main".into(),
+            commit: "c".repeat(40),
+            looked_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let had = ["rings", "tails"].map(|name| Reference {
+            repo: RepoName::new("org", name),
+            at: Some(at.clone()),
+            error: None,
+        });
+        let run = {
+            std::fs::create_dir_all(&paths.data_dir).unwrap();
+            let mut store = Store::open(&paths.data_dir.join("state.db")).unwrap();
+            store
+                .record_whole(&gated_pr("h1", &[]), "me", "p", &[])
+                .unwrap();
+            let run = store.queue_review(&queued(0).request).unwrap().unwrap().id;
+            store.record_given(run, &had, &[]).unwrap();
+            run
+        };
+        let text = "[profile.p]\nrepos = [{ github = \"org\" }]\n";
+        let config = Config::parse(text, Path::new("/"), &VcsResolver).unwrap();
+        let nowhere = dir.path().join("github").display().to_string();
+        let profile = AgentProfile::from(&config.profiles[0]);
+        let mut settings = RunSettings::new(profile, &config.runner, &nowhere);
+        settings.profile.gone = vec![RepoName::new("org", "tails")];
+        let given = references(&paths, run, &settings).await.unwrap();
+        let named: Vec<_> = given.iter().map(|g| &*g.reference.repo.name).collect();
+        assert_eq!(named, ["rings"]);
+    }
 
     #[test]
     fn a_lost_repository_is_told_of_by_its_whole_name() {

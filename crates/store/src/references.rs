@@ -379,11 +379,34 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Records that the checkouts of `repo`, or its `pr`, begun for `by`'s
+    /// agent that haven't landed won't: they failed, or took too long. What
+    /// that came to for the agent is for [`Store::record_checkout_error`].
+    /// They stay on record, as it may have read some of one.
+    pub fn fail_checkouts(
+        &self,
+        by: impl Into<Asker>,
+        repo: &RepoName,
+        pr: Option<u32>,
+    ) -> Result<()> {
+        let Asker { run: id, chat } = by.into();
+        self.conn
+            .execute(
+                "UPDATE run_checkouts SET error = 'failed'
+                 WHERE run_id = ?1 AND chat IS ?2 AND repo = ?3 AND pr IS ?4
+                   AND commit_sha IS NOT NULL AND landed = 0",
+                params![id, chat, repo.to_string(), pr],
+            )
+            .wrap_err_with(|| format!("recording that a checkout for run {id} failed"))?;
+        Ok(())
+    }
+
     /// Records that the checkout recorded as `row` is whole.
     pub fn land_checkout(&self, row: i64) -> Result<()> {
-        let landed = self
-            .conn
-            .execute("UPDATE run_checkouts SET landed = 1 WHERE id = ?1", [row])?;
+        let landed = self.conn.execute(
+            "UPDATE run_checkouts SET landed = 1, error = NULL WHERE id = ?1",
+            [row],
+        )?;
         ensure!(landed == 1, "checkout {row} isn't on record");
         Ok(())
     }

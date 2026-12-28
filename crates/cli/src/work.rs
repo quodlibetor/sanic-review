@@ -1110,7 +1110,11 @@ impl Worker {
                 return Err(eyre!("{}", Refusal::Lost(lost)));
             }
         }
-        if let Some((resumed, theirs)) = self.resumable(run, &settings)? {
+        let resumable = self.resumable(run, &settings, stop).await?;
+        if stop.reason().is_some() {
+            return Ok(None);
+        }
+        if let Some((resumed, theirs)) = resumable {
             match self
                 .review_resumed(run, &resumed, ctx, &mut settings, stop)
                 .await?
@@ -1485,10 +1489,12 @@ impl Worker {
     /// `None` if there's no such session, it reviewed under another
     /// profile, it was given what `settings`' profile no longer has, or its
     /// path is in use, by another run, one queued to start there, or a chat.
-    fn resumable(
+    /// Also if `stop` fired.
+    async fn resumable(
         &self,
         run: &QueuedRun,
         settings: &RunSettings,
+        stop: &Stopper,
     ) -> Result<Option<(QueuedRun, Place)>> {
         if run.revision.is_some() || !matches!(run.request.trigger, ReviewTrigger::Push { .. }) {
             return Ok(None);
@@ -1539,14 +1545,27 @@ impl Worker {
             lineage: std::iter::once(session.run.id).chain(lineage).collect(),
             ..run.clone()
         };
-        let place = Place::take(&self.data_dir, worktree)?;
-        let place = place.filter(|_| !self.runner.worktree_path(&resumed).exists());
+        let place = self.session_place(&resumed, stop).await?;
+        Ok(place.map(|place| (resumed, place)))
+    }
+
+    /// Takes the worktree path of the session `resumed` goes on in, if it's
+    /// free. Cleaning up after a chat has it for a moment, so this waits that
+    /// long. `None` if `stop` fired, too.
+    async fn session_place(&self, resumed: &QueuedRun, stop: &Stopper) -> Result<Option<Place>> {
+        let worktree = resumed.worktree_run();
+        let place = tokio::select! {
+            biased;
+            () = stop.stopped() => return Ok(None),
+            place = Place::within(&self.data_dir, worktree, PLACE_LIMIT) => place?,
+        };
+        let place = place.filter(|_| !self.runner.worktree_path(resumed).exists());
         if place.is_some() {
             chats::end_before(&self.data_dir, &self.store(), worktree)?;
         } else {
             debug!("not resumed: the session's worktree is in use");
         }
-        Ok(place.map(|place| (resumed, place)))
+        Ok(place)
     }
 
     /// Takes the worktree path `run` checks out at. A regeneration's is its
@@ -2498,6 +2517,37 @@ pub(crate) mod tests {
         assert!(pushed.fake.join("args").exists(), "it wasn't resumed");
         let (worker, chat) = ended.unwrap();
         assert!(chats::ended(worker.data_dir(), chat.id));
+    }
+
+    /// Something has the place for a moment, as `serve` does when it cleans
+    /// up after a chat.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_review_waits_a_moment_for_its_sessions_place() {
+        let none = nothing_new();
+        let briefly = |_: &crate::mcp::calls::GitHub, worker: &Arc<Worker>, source| {
+            let place = Place::take(worker.data_dir(), source).unwrap().unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(1));
+                drop(place);
+            });
+        };
+        let (pushed, _) = push_after_a_checkout_with(Some(&none), "", "org/lib", 0, briefly).await;
+        assert!(pushed.fake.join("args").exists(), "it wasn't resumed");
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_sessions_place_ends_when_the_review_is_stopped() {
+        let data = tempfile::TempDir::new().unwrap();
+        let (store, run) = store_with_queued_review();
+        let store = Arc::new(Mutex::new(store));
+        let worker = Worker::new(data.path(), store, &config(1, "p"), "me");
+        let _place = Place::take(data.path(), run.worktree_run()).unwrap();
+        let begun = std::time::Instant::now();
+        let stopped = Stopper::default();
+        stopped.stop(Stop::Shutdown);
+        let place = worker.session_place(&run, &stopped).await;
+        assert!(place.unwrap().is_none());
+        assert!(begun.elapsed() < PLACE_LIMIT / 2);
     }
 
     /// Gives up on GitHub soon enough for a test.

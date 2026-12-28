@@ -4,13 +4,15 @@ use std::fs::File;
 
 use sanic_core::run::{Lost, ReviewResult, Verdict};
 use sanic_runner::{
+    chat::ChatTools,
     extra::Owner,
     place::Place,
-    review::{AgentProfile, RunSettings},
+    review::{AgentProfile, AgentTools, RunSettings},
 };
 use sanic_store::{Asker, OpenChat};
 
 use super::{super::chats, *};
+use crate::logging::LogLines;
 
 /// A chat with the world's run, which is over.
 struct Chat {
@@ -403,6 +405,112 @@ async fn a_cleanup_leaves_the_chat_that_came_after_the_one_it_looked_up() {
     drop(place);
     w.access.sweep_chats().await;
     assert!(!worktree.exists());
+}
+
+/// A chat that can't ask isn't on record itself, so the one that crashed there
+/// before it still is.
+#[tokio::test]
+async fn a_cleanup_leaves_a_worktree_another_made_since() {
+    for printed in [false, true] {
+        let (mut w, _) = World::chatting(Visibility::Private).await;
+        let crashed = w.opened(false, printed);
+        drop(crashed.lock);
+        std::fs::create_dir_all(w.chats_dir()).unwrap();
+        {
+            let store = w.store.lock().unwrap();
+            chats::end_before(&w.data, &store, w.run).unwrap();
+        }
+        let edited = w.worktree().join("edited");
+        std::fs::write(&edited, "").unwrap();
+        w.access.sweep_chats().await;
+        assert!(edited.exists(), "printed: {printed}");
+        // Its own is gone, and so it's off the record.
+        assert!(!w.chats_dir().exists());
+        assert!(w.store.lock().unwrap().open_chats().unwrap().is_empty());
+    }
+}
+
+/// A chat from before there were marks for whose a worktree is, which crashed.
+/// Its worktree was checked out `before` it wrote its config, or later.
+async fn unmarked(printed: bool, before: bool) -> (World, PathBuf) {
+    let (mut w, _) = World::chatting(Visibility::Private).await;
+    let chat = w.opened(false, printed);
+    let mark = format!("chat-{}.worktree", chat.open.id);
+    std::fs::remove_file(socket_dir(&w.data).join(mark)).unwrap();
+    // As a printed one's is noticed to be over, and as a crash lets go of it.
+    chats::end(&w.data, chat.open.id).unwrap();
+    drop(chat.lock);
+    let edited = w.worktree().join("edited");
+    std::fs::write(&edited, "").unwrap();
+    let config = ChatTools::of(&w.data, w.run).config;
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    AgentTools {
+        program: "sanic-review".into(),
+        data_dir: w.data.clone(),
+        dir: w.chats_dir(),
+        failed: Arc::default(),
+    }
+    .write_chat_config(chat.open.id, false, &config)
+    .await
+    .unwrap();
+    let told = std::fs::metadata(&config).unwrap().modified().unwrap();
+    let minute = Duration::from_mins(1);
+    let made = if before { told - minute } else { told + minute };
+    let git = File::create(w.worktree().join(".git")).unwrap();
+    git.set_modified(made).unwrap();
+    (w, edited)
+}
+
+#[tokio::test]
+async fn a_chat_from_before_the_marks_is_cleaned_up_after() {
+    for printed in [false, true] {
+        let (w, _) = unmarked(printed, true).await;
+        w.access.sweep_chats().await;
+        assert!(!w.worktree_exists(), "printed: {printed}");
+        assert!(w.store.lock().unwrap().open_chats().unwrap().is_empty());
+    }
+}
+
+/// Another could have come after it, which kept no record of that either.
+#[tokio::test]
+async fn a_worktree_that_may_be_a_later_chats_is_left_to_you() {
+    let (w, edited) = unmarked(false, false).await;
+    let on_record = |w: &World| w.store.lock().unwrap().open_chats().unwrap().len();
+    let log = LogLines::default();
+    let logging = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(log.clone())
+        .finish();
+    let logging = tracing::subscriber::set_default(logging);
+    for _ in 0..3 {
+        w.access.sweep_chats().await;
+        assert!(edited.exists());
+        assert_eq!(on_record(&w), 1);
+    }
+    drop(logging);
+    // It isn't news each time.
+    let (lines, _) = log.snapshot();
+    let said = lines.iter().filter(|line| line.contains("--cleanup"));
+    let warned: Vec<_> = said.map(|line| line.contains("WARN")).collect();
+    assert_eq!(warned, [true, false, false]);
+    std::fs::remove_dir_all(w.worktree()).unwrap();
+    w.access.sweep_chats().await;
+    assert_eq!(on_record(&w), 0);
+}
+
+/// Whoever takes the path now says so, whichever version the chat before it
+/// began in.
+#[tokio::test]
+async fn a_path_taken_from_a_chat_from_before_the_marks_isnt_its_own() {
+    let (w, edited) = unmarked(false, true).await;
+    std::fs::remove_dir_all(w.worktree()).unwrap();
+    chats::end_before(&w.data, &w.store.lock().unwrap(), w.run).unwrap();
+    w.worktree();
+    std::fs::write(&edited, "").unwrap();
+    w.access.sweep_chats().await;
+    assert!(edited.exists());
+    assert!(w.store.lock().unwrap().open_chats().unwrap().is_empty());
 }
 
 /// By its record alone, once `serve` has restarted.

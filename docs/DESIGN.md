@@ -1482,7 +1482,8 @@ two long.
    share a worktree path. Whoever means to use one takes its place first
    (`sanic_runner::place`), a lock on `worktrees/<id>.lock` that works across
    processes, before anything slow such as fetching what the session had, and
-   keeps it until what it put there is gone. While someone has it, or
+   keeps it until what it put there is gone. Each waits a moment for it, as
+   cleaning up has it only for that long. If someone still has it then, or
    anything is at the path, a push review starts afresh, and a regeneration
    or a chat says it's in use. `chat --cleanup` and `serve`'s cleaning up
    after chats that crashed take it too, so neither removes what someone
@@ -1903,7 +1904,8 @@ those files. Either leaves out what the PR's reviews may no longer read (see
 PRs in public repositories under Configuration). A commit that can't be had
 for now stays on record, so a later regeneration or chat can try again. A
 chat waits for them as a run does, saying which it's getting and which it
-went on without. It leaves out any its profile no longer reaches, and one
+went on without. It leaves out any its profile no longer reaches, by the name GitHub has for it
+now, and one
 with `--allow-edits` gets none. A run from before the record had no
 snapshots, so its chat gets none. A push review gets the latest, and its
 brief names the repositories that moved since the review it resumes, with
@@ -2135,7 +2137,16 @@ call in progress included, and so does a chat that closes normally. A command
 from `--print-command` has no process to hold one. That chat is open for as long
 as its worktree is there, so until `--cleanup`. The lock's file goes as a chat
 ends, or as one without its worktree is noticed, and a chat without that file is
-over for good, whatever is at its worktree's path next. Nothing in the printed command
+over for good, whatever is at its worktree's path next. A second file,
+`mcp/chat-<id>.worktree`, says that what's at that path is the chat's own.
+Whoever takes the path next, a chat that can't ask included, ends every chat on
+record there before it checks out, and leaves `mcp/chat-<id>.gone` for each, so
+cleaning up after an older chat never takes a newer one's worktree. A chat with
+neither file began in a version that didn't make them. The worktree is its own
+if git made it before the chat wrote its config, which a chat does once it's
+checked out. Otherwise it could be a later chat's, with edits: `serve` keeps it
+and the chat's record, and logs once the `sanic-review chat --cleanup` that
+removes both. Nothing in the printed command
 is secret or expires. As with a run's bridge, any process of yours can name an open chat (see Security).
 
 The checkouts go in `runs/<run id>/chat/`, not `extra/`. Claude Code asks you
@@ -2152,7 +2163,7 @@ afresh, in a directory of its own.
   message, so its system prompt points to that file.
 - The directory goes when the chat ends, once `serve` is done with any call.
   What a crash left goes at `serve`'s next start or its next look, along with
-  the worktree. The chat's record is closed only once both are gone, so a
+  the worktree, if that's still the chat's own. The chat's record is closed only once both are gone, so a
   cleanup that's cut short, or can't remove something, is tried again. The chat
   is over meanwhile, and doesn't keep `serve` from cleaning up after others. The chat's `claude` can outlive `sanic-review chat`, so nothing
   goes while its bridge runs: that holds `mcp/chat-<id>.busy`, as `serve` does
@@ -2294,7 +2305,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `events` | raw normalized events from both poll loops |
 | `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded; whether its reach was narrowed to public repositories; why its agent couldn't use sanic-review's tools, if it was meant to |
 | `run_references` | per run and reference repository it was to get: the branch, commit and when it was looked at, or none of those if it was unavailable, and the error of the refresh that failed, if one did |
-| `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, for a PR the base's commit its diff is from, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it. `chat` is the chat that asked, null for the run's own agent, `given_back` marks what it got for its session having had it, and `landed` a checkout that was made in full, without which it isn't something the session had |
+| `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, for a PR the base's commit its diff is from, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it. `chat` is the chat that asked, null for the run's own agent, `given_back` marks what it got for its session having had it, and `landed` a checkout that was made in full, without which it isn't something the session had. One that failed, or took too long, once it had begun says so in `error`, and a row after it has what the agent got instead |
 | `run_searches` | per code search a run's agent asked `serve` for: when, its text, repository, path, extension, language and page as the agent gave them, how many results it was given, how many were dropped as not its to have, or why it got nothing; and the chat that asked, as in `run_checkouts` |
 | `run_search_repos` | per search, the repositories its results were from, the PR's own aside |
 | `run_withheld` | per run, the repositories its profile names that it didn't get because anyone may read its review |
@@ -3488,7 +3499,8 @@ fonttools (run through `uv`, which only this task needs) to
     repositories, and how many were dropped, or why there was no answer.
 
   What a chat with the run asked for is marked as such. While the run is queued
-  or running, or a chat with it is open, the part rereads itself from a route of
+  or running, or a chat with it is open (one that's over but not cleaned up after
+  isn't), the part rereads itself from a route of
   its own, since loading the page records a view, and stays folded or unfolded
   as you left it. It's a `details`, so it opens with the keyboard as the others
   do. Security has what's done about the untrusted text in it.
