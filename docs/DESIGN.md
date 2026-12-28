@@ -2360,6 +2360,12 @@ own act (see Security). Clicking Accept all is such an act, so the page it
 returns to checks the suggestion, Approve included, when it accepted drafts
 of that run.
 
+On your own PR, GitHub takes neither an approval nor a request for changes. The
+brief, a push review's and a regeneration's say so when you're the author: the
+agent suggests `comment` in place of either, puts whether anything should block
+merging in `summary_note`, and words its drafts as your notes on your own
+change.
+
 `summary_note`, and each comment's `note`, are the agent's private notes to
 you, which are never posted: why it matters, how confident it is, what it
 verified and what it couldn't. They're where a skill's "explain it to the

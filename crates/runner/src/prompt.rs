@@ -642,6 +642,26 @@ fn asking_section(reach: &Reach) -> String {
     out
 }
 
+/// What a review of the reviewer's own PR is told, of which GitHub takes only a
+/// comment.
+const OWN_PR: &str = "
+The author is the reviewer, so this is their own PR. GitHub takes only a \
+`comment` review from them: never suggest `approve` or `request_changes`, but \
+`comment` in place of either, or `none` where you would otherwise. If something \
+should block merging, or nothing should, say that in `summary_note`. What you \
+draft is posted under the author's own name, so write it as their notes on their \
+own change, to themself and to its other reviewers, and don't address the author.
+";
+
+/// [`OWN_PR`], if it is that.
+fn own_pr(ctx: &PrContext) -> &'static str {
+    if is_login(&ctx.author, &ctx.viewer) {
+        OWN_PR
+    } else {
+        ""
+    }
+}
+
 /// The user message: PR metadata, existing threads, and the diff (or where
 /// to read it, if it's too large to inline).
 #[must_use]
@@ -662,6 +682,7 @@ pub fn brief(req: &ReviewRequest, ctx: &PrContext, diff: &str, diff_path: &Path)
         ctx.viewer
     );
     let _ = writeln!(out, "Head: {}  Base: {}", req.head_sha, req.base_sha);
+    out.push_str(own_pr(ctx));
     if let ReviewTrigger::Push { from_sha } = &req.trigger {
         let _ = writeln!(
             out,
@@ -715,6 +736,7 @@ pub fn update(
          directory is now a checkout of {}. Its base is {}.",
         req.key, ctx.url, resume.head_sha, req.head_sha, req.head_sha, req.base_sha
     );
+    out.push_str(own_pr(ctx));
     let (what, info) = match interdiff {
         Interdiff::Diff(_) => (
             format!(
@@ -988,9 +1010,10 @@ pub fn revision(instruction: &str, baseline: &[BaselineDraft], ctx: &PrContext) 
          Return the complete revised review in the same format as before, every comment \
          you'd still make and not only what changed. Give each comment you keep or revise \
          the `id` of the draft it comes from as `based_on`, and the summary's as \
-         `summary_based_on`; leave them out for anything new.\n{discussion}",
+         `summary_based_on`; leave them out for anything new.\n{}{discussion}",
         fenced(instruction, "text"),
-        fenced(&drafts, "json")
+        fenced(&drafts, "json"),
+        own_pr(ctx)
     )
 }
 
@@ -1261,6 +1284,45 @@ mod tests {
         assert!(one.contains("This isn't a whole review"), "{one}");
         let one = draft_revision("Reword.", &draft, &context());
         assert!(!one.contains("This isn't a whole review"), "{one}");
+    }
+
+    /// GitHub refuses the other verdicts there, so nothing it suggests may be
+    /// one. Someone else's PR says nothing of it.
+    #[test]
+    fn a_review_of_your_own_pr_is_told_which_verdicts_github_takes() {
+        let prompts = |author: &str| {
+            let mut ctx = context();
+            ctx.author = author.into();
+            let request = request(ReviewTrigger::Requested);
+            let resume = Resume {
+                run: 3,
+                session_id: "sess-0".into(),
+                head_sha: "h1".into(),
+                base_sha: "b0".into(),
+                drafts: vec![],
+            };
+            let path = Path::new("/d");
+            [
+                brief(&request, &ctx, DIFF, path),
+                update(
+                    &request,
+                    &ctx,
+                    &resume,
+                    &Interdiff::Diff(DIFF.into()),
+                    path,
+                    path,
+                    &[],
+                ),
+                revision("Be brief.", &[], &ctx),
+            ]
+        };
+        let viewer = context().viewer;
+        for prompt in prompts(&viewer.to_uppercase()) {
+            assert!(prompt.contains(OWN_PR), "{prompt}");
+        }
+        for prompt in prompts("alice") {
+            assert!(!prompt.contains("their own PR"), "{prompt}");
+        }
     }
 
     #[test]
