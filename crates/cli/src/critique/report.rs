@@ -36,7 +36,6 @@ pub enum Status {
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     /// A review of its own.
-    #[allow(dead_code, reason = "reviewing a PR anew comes next")]
     New,
     /// One of `serve`'s.
     Run,

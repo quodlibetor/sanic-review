@@ -910,8 +910,8 @@ fn without_change_token(html: &str) -> String {
 }
 
 fn readable(fixture: &Fixture, html: &str) -> String {
-    // The chat commands also unset any other token variable the test's
-    // environment has, such as CI's.
+    // The chat commands also unset what a session of Claude Code's sets, and
+    // any other token variable the test's environment has, such as CI's.
     let html = sanic_runner::chat::unset_vars()
         .iter()
         .skip(sanic_runner::claude::TOKEN_VARS.len())

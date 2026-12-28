@@ -1624,3 +1624,7 @@ async fn a_runs_page_says_what_its_agent_went_without() {
     }
     drop(serve);
 }
+
+#[cfg(feature = "critique")]
+#[path = "review/critique.rs"]
+mod critique;

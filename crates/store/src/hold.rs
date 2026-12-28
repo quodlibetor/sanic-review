@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 
 use color_eyre::eyre::{Result, WrapErr};
-use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params};
+use rusqlite::{
+    Connection, OptionalExtension, Params, Row, Transaction, params, params_from_iter, types::Value,
+};
 use sanic_core::{
     hold::{ClaudeFinding, ClaudeHold, Finding, HeadCheck, Shown},
     pr::{PrKey, PrSnapshot, is_login},
@@ -590,6 +592,44 @@ impl Store {
         repos.iter().map(|repo| RepoName::parse(repo)).collect()
     }
 
+    /// Adds everything `from` has found reaching `.claude` to what this has,
+    /// for PRs this has no record of too, which is only for a store that
+    /// doesn't last. Its checks aren't taken over.
+    pub fn copy_claude_holds(&mut self, from: &Self) -> Result<()> {
+        const COLUMNS: &str = "repo, number, source_repo, source_number, reason, path, link, \
+                               target, head_sha, seen_at";
+        let mut read = from
+            .conn
+            .prepare(&format!("SELECT {COLUMNS} FROM claude_holds"))?;
+        let rows = read
+            .query_map([], |row| {
+                (0..10)
+                    .map(|i| row.get::<_, Value>(i))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Each belongs to a PR's record. It can't be set within a transaction.
+        self.conn.pragma_update(None, "foreign_keys", false)?;
+        let copied = self.insert_holds(COLUMNS, rows);
+        self.conn.pragma_update(None, "foreign_keys", true)?;
+        copied
+    }
+
+    fn insert_holds(&mut self, columns: &str, rows: Vec<Vec<Value>>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for row in rows {
+            tx.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO claude_holds ({columns})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+                ),
+                params_from_iter(row),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Why `key`'s reviews are held for `.claude`, if they are: what its
     /// changes reach, and what's beneath its queued review's head and that
     /// head's check, if it has one queued, or else those of its current head. That
@@ -902,6 +942,26 @@ mod tests {
             store.claude_hold(&key).unwrap().unwrap().findings[0].head_sha,
             "h2"
         );
+    }
+
+    #[test]
+    fn holds_are_copied_for_prs_with_no_record_too() {
+        let mut from = Store::open_in_memory().unwrap();
+        checked(&mut from, "h1", &[path(".claude/settings.json")]);
+        let key = snapshot("h1", "alice").key;
+        let mut store = Store::open_in_memory().unwrap();
+        store.copy_claude_holds(&from).unwrap();
+        assert!(store.has_claude_findings(&key).unwrap());
+        assert_eq!(
+            store.repos_reaching_claude(7).unwrap(),
+            std::slice::from_ref(&key.repo)
+        );
+        assert_eq!(
+            store.head_check(&key, "b1", "h1").unwrap(),
+            HeadCheck::Pending
+        );
+        // From then on a hold needs its PR's record again.
+        assert!(store.record_check(&key, "b1", "h2", Ok(&[])).is_err());
     }
 
     #[test]

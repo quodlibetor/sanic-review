@@ -378,7 +378,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 /// Listens for what running agents ask for, and has `worker` let them.
 /// `None` if this can't, or if another `serve` on the data dir does: reviews
 /// go on without it.
-async fn open_to_agents(
+pub(crate) async fn open_to_agents(
     worker: &Arc<Worker>,
     data_dir: &Path,
     store: &Arc<Mutex<Store>>,
@@ -478,7 +478,7 @@ async fn interrupted(chatting: &AtomicBool) {
 }
 
 /// How long running reviews get to stop before `serve` exits anyway.
-const CANCEL_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const CANCEL_LIMIT: Duration = Duration::from_secs(10);
 
 /// Stops running reviews on the way out: their agents are killed, their
 /// worktrees removed, and their runs queued again for the next start. A

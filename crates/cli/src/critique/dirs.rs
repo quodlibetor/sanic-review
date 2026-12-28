@@ -153,8 +153,16 @@ impl Dir {
         remove(&self.lock)
     }
 
+    /// Has a review here use the mirrors every critique does, so only the first
+    /// of a repository clones it.
+    pub fn share_mirrors(&self) -> Result<()> {
+        let mirrors = self.path.with_file_name("mirrors");
+        private_dir(&mirrors)?;
+        std::os::unix::fs::symlink("../mirrors", self.path.join("mirrors"))
+            .wrap_err_with(|| format!("linking to {}", mirrors.display()))
+    }
+
     /// Removes all of it, for a critique that came to nothing.
-    #[allow(dead_code, reason = "a run id is refused before it has one")]
     pub fn discard(self) -> Result<()> {
         remove(&self.path)?;
         remove(&self.lock)

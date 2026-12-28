@@ -5519,8 +5519,9 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   on a settled page.
 - `sanic-review critique`, which no release has, asks review agents about their
   environment. It gives them no tools for that, posts nothing, leaves nothing
-  that could be posted, and marks what they say as untrusted: see Critiques
-  under Development.
+  that could be posted, and marks what they say as untrusted. A review it runs
+  itself is confined as `serve`'s are, and it never starts one of a PR held for
+  `.claude`: see Critiques under Development.
 - Worktrees come from untrusted code. The agent never builds or runs that code
   unless a profile explicitly allows it (the default is off).
 - The agent can read what's committed to the default branches of the
@@ -5609,11 +5610,16 @@ for improving sanic-review, usually run by an agent working on that, and no
 release has it.
 
 ```
-sanic-review critique <run id>... [--json]
+sanic-review critique <PR url | run id>... [--json]
+                      [--model NAME] [--effort LEVEL] [--no-serve]
                       [--config PATH] [--data-dir PATH] [--critiques-dir PATH]
 ```
 
-Targets are taken one after another, and one that fails doesn't stop the rest.
+A PR is reviewed anew and its agent asked; a run id's review is done, and only
+its agent is asked. Targets are taken one after another, and one that fails
+doesn't stop the rest. `--model` and `--effort` replace the profile's for new
+reviews, and the result's `overrides` says so. With a run id among the targets
+they're refused as wrong arguments.
 It exits with 0 if every target was critiqued, having nothing to report
 included, 1 if any wasn't, 2 if the arguments were wrong, and 130 when
 interrupted. Results go to stdout and the log to stderr.
@@ -5627,6 +5633,54 @@ tests both builds, the one with the feature first, since they make the same
 file. To build one: `cargo build -p sanic-review --features critique`, in a
 workspace of its own.
 
+**A new review** runs in the command's own process, by the code `serve` uses,
+without its dashboard, polling, scheduler and notifications, and neither needs
+nor reaches your `serve`. It has a data directory and a database of its own, so
+a PR can be critiqued again at the same head. It counts as started by hand:
+manual reviews and skips don't apply. A PR that's closed, or that no profile
+covers, is refused. Nothing in the code that builds a review's prompt or
+command knows of critiques, and a test compares what an agent gets with what
+`serve` gives it for the same PR. What differs from a real review:
+
+- It's always of the whole PR, never a push review that goes on in a session.
+  To critique one of those, give its run id.
+- Comments you posted from earlier drafts are shown as yours, but not as from
+  drafts, which only your `serve`'s database knows.
+- It has the environment that this build gives. The result has its version.
+- It waits for the profile's reference repositories as long as fetching them
+  takes. For `serve`'s runs they've usually been fetched before.
+- It takes none of `serve`'s slots.
+- It's likely to be started from a Claude Code session. The variables which that
+  tells its programs about itself with, a token to message it included, are kept
+  from every agent, `serve`'s too, and from chats, the command that
+  `--print-command` prints included.
+- It shares GitHub's limits with `serve`, without either knowing what the other
+  is about to ask. It keeps the same reserve of the API limit, but not what
+  `serve`'s next syncs will cost, which only `serve` has measured. Below that
+  it starts no review.
+
+**Its `.claude` hold** has no way past it, since the command is meant for an
+agent to run for you, and the hold is there so that you look. If the PR reaches
+`.claude`, or that couldn't be checked, it's refused before the agent starts.
+Start its review from the dashboard, past the warning, and critique that run by
+its id. Your own PRs aren't held, as elsewhere.
+- The head is checked as `serve` checks one.
+- What your `serve`'s database has found, maybe in an earlier head, is copied,
+  for this PR and for any that its agent asks for. If that can't be read, for
+  whatever reason, or there's no database in `--data-dir`, someone else's PR is
+  refused.
+- With no `serve` at all there's nothing to read. `--no-serve` says so, for that
+  call, and is a wrong argument with a run id. It's only for a database that
+  isn't there: one that is counts all the same, and has to be readable.
+- That includes what `serve` found under a name from before the repository was
+  renamed, which checking the head takes over, as in `serve`.
+
+**Nothing it leaves can be posted.** When a critique ends, its database,
+sockets, checkouts and snapshots are removed. What stays is `critique.json`,
+which lists the drafts as text, the run's own files and the question's. The
+mirrors are shared by all critiques and stay too. Ctrl-C stops the agent,
+removes the same, records the target as `interrupted` and starts no other.
+
 **A past run** is found in your `serve`'s data directory, which is only read.
 The database is opened so that not even a file beside it is made, and one of
 another schema version is refused rather than migrated. So is a run that hasn't
@@ -5636,7 +5690,8 @@ result has `chatted` for a run known to have had one. A chat whose profile has
 `agent_github` off isn't on record, so not every one is known.
 
 **The question** is a further turn in the review's session, forked, so the
-session stays as it was. The agent gets the review's own system prompt, model
+session stays as it was. It's asked of a review that failed too, if that left a
+session. The agent gets the review's own system prompt, model
 and effort, and no tools, MCP server or directories: it answers from what it
 has read already. That's also why a run id has no `.claude` hold to pass. It
 runs in the critique's own directory. Claude Code found a session by its id

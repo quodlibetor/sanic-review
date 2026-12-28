@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    claude::{NO_BACKGROUND, OWN_SYSTEM_PROMPT, TOKEN_VARS, token_vars},
+    claude::{NO_BACKGROUND, OWN_SYSTEM_PROMPT, SESSION_VARS, TOKEN_VARS, token_vars},
     extra::{Extras, Owner},
     prompt::{self, ChatAsks},
 };
@@ -139,6 +139,9 @@ impl ChatCommand {
         for var in token_vars() {
             cmd.env_remove(var);
         }
+        for var in SESSION_VARS {
+            cmd.env_remove(var);
+        }
         if self.asks.is_some() {
             cmd.env(NO_BACKGROUND.0, NO_BACKGROUND.1);
         }
@@ -171,20 +174,22 @@ impl ChatCommand {
     }
 }
 
-/// What a pasted chat command unsets: [`TOKEN_VARS`], which the terminal
-/// it's pasted in may set, then any other token variable set here.
+/// What a pasted chat command unsets: [`TOKEN_VARS`] and what Claude Code sets
+/// for a session's programs, which the terminal it's pasted in may have, then
+/// any other token variable set here.
 #[must_use]
 pub fn unset_vars() -> Vec<String> {
+    let known: Vec<String> = TOKEN_VARS
+        .iter()
+        .chain(&SESSION_VARS)
+        .map(|&v| v.to_owned())
+        .collect();
     let extra: Vec<String> = token_vars()
         .into_iter()
         .filter_map(|name| name.into_string().ok())
-        .filter(|name| !TOKEN_VARS.contains(&name.as_str()))
+        .filter(|name| !known.contains(name))
         .collect();
-    TOKEN_VARS
-        .iter()
-        .map(|&v| v.to_owned())
-        .chain(extra)
-        .collect()
+    known.into_iter().chain(extra).collect()
 }
 
 /// `word` as a single POSIX shell word.
@@ -360,7 +365,11 @@ mod tests {
             .map(|(name, _)| name.to_owned())
             .collect();
         removed.sort();
-        assert_eq!(removed, token_vars());
+        let mut expected = token_vars();
+        expected.extend(SESSION_VARS.map(Into::into));
+        expected.sort();
+        expected.dedup();
+        assert_eq!(removed, expected);
     }
 
     #[test]
@@ -371,6 +380,11 @@ mod tests {
             "cd /data/worktrees/3 && env -u GITHUB_TOKEN -u GH_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
              -u GH_ENTERPRISE_TOKEN "
         ));
+        // One copied from within a session of Claude Code's isn't part of it.
+        let line = chat(false).shell_line();
+        for var in SESSION_VARS {
+            assert!(line.contains(&format!(" -u {var} ")), "{var}: {line}");
+        }
     }
 
     #[test]

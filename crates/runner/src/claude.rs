@@ -58,6 +58,22 @@ pub fn token_vars() -> Vec<OsString> {
     vars
 }
 
+/// What Claude Code tells the programs of a session about it, a token to
+/// message it with included. An agent whose review or chat was started from
+/// within one isn't part of it, so its environment goes without these.
+pub(crate) const SESSION_VARS: [&str; 10] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+];
+
 pub struct Claude {
     program: PathBuf,
     timeout: Duration,
@@ -186,6 +202,9 @@ impl Claude {
             cmd.arg("--plugin-dir").arg(dir);
         }
         for var in token_vars() {
+            cmd.env_remove(var);
+        }
+        for var in SESSION_VARS {
             cmd.env_remove(var);
         }
         Ok(cmd)
@@ -452,7 +471,11 @@ mod tests {
             .map(|(k, _)| k.to_owned())
             .collect();
         removed.sort();
-        assert_eq!(removed, token_vars());
+        let mut expected = token_vars();
+        expected.extend(SESSION_VARS.map(Into::into));
+        expected.sort();
+        expected.dedup();
+        assert_eq!(removed, expected);
     }
 
     #[test]
