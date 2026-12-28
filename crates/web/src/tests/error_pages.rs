@@ -515,3 +515,43 @@ async fn a_card_with_an_error_status_stays_a_card() {
     assert!(reply.body.contains("nothing is accepted"), "{}", reply.body);
     assert!(!reply.body.contains(r#"class="failure""#), "{}", reply.body);
 }
+
+/// A page another site sends you to links on to itself, but never off the
+/// dashboard, which the address alone could otherwise do.
+#[tokio::test]
+async fn the_link_on_from_another_site_stays_on_the_dashboard() {
+    let f = fixture(false).await;
+    let sent = async |uri: &str| {
+        let req = visiting(request(Method::GET, uri)).header("sec-fetch-site", "cross-site");
+        let reply = f.send(req.body(Body::empty()).unwrap()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}");
+        assert!(reply.body.contains("Another site sent you here"), "{uri}");
+        reply.body
+    };
+    for uri in [
+        "//evil.example/x",
+        "///evil.example/x",
+        "//evil.example/x?run=1",
+        "/\\evil.example/x",
+        "/\\/evil.example/x",
+    ] {
+        let body = sent(uri).await;
+        let link = r#"<a href="/">Continue to the index</a>"#;
+        assert!(body.contains(link), "{uri}: {body}");
+        assert!(!body.contains("evil.example"), "{uri}: {body}");
+    }
+    for (uri, href) in [
+        ("/", "/"),
+        (
+            "/pr/org/repo/7?view=files&run=1",
+            "/pr/org/repo/7?view=files&amp;run=1",
+        ),
+        ("/?q=//evil.example", "/?q=//evil.example"),
+        // Browsers resolve this to a path on the same host.
+        ("/.//evil.example/x", "/.//evil.example/x"),
+    ] {
+        let body = sent(uri).await;
+        let link = format!(r#"<a href="{href}">Continue to <code>{href}</code></a>"#);
+        assert!(body.contains(&link), "{uri}: {body}");
+    }
+}

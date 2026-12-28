@@ -5535,8 +5535,10 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   and `Cache-Control: no-store`, so nothing keeps it.
 - A page another site sends you to, by a link or `window.open`, shows only
   a link to itself, so that site can't open a confirm page and catch a key
-  you're typing. Browsers that send `Sec-Fetch-Site` say where a
-  navigation came from. Without it, a `Referer` from anywhere but the
+  you're typing. An address browsers would take for another host, such as
+  `//host/` or `/\host/`, gets a link to the index instead and isn't shown,
+  so the link never leads off the dashboard. Browsers that send
+  `Sec-Fetch-Site` say where a navigation came from. Without it, a `Referer` from anywhere but the
   dashboard counts, and no `Referer` doesn't, since typed URLs and
   bookmarks send none. Keys also do nothing just after a page opens or
   comes to the front, or while held down.

@@ -649,8 +649,22 @@ pub fn drafts(n: u32) -> String {
     }
 }
 
+/// Whether a link to `target`, a request's own path and query, stays on
+/// the dashboard. Browsers read `//host` as another host, take `\` for `/`,
+/// and drop tabs and line breaks before they look. A dot segment before a
+/// `//`, as in `/.//host`, doesn't matter: they've settled on the host by
+/// the time they resolve it.
+pub fn stays_here(target: &str) -> bool {
+    target
+        .strip_prefix('/')
+        .is_some_and(|rest| !rest.starts_with(['/', '\\']))
+        && !target.contains(|c: char| c.is_ascii_control())
+}
+
 /// What a page another site sent you to shows instead: a link to it, with
-/// no keys and no forms.
+/// no keys and no forms. An address that would lead off the dashboard is
+/// the other site's choice of where you go next, so the link is to the
+/// index then, and the address isn't shown.
 pub fn elsewhere(target: &str) -> Markup {
     html! {
         (DOCTYPE)
@@ -665,7 +679,11 @@ pub fn elsewhere(target: &str) -> Markup {
                 main {
                     h1 { "Another site sent you here" }
                     p { "So nothing on this page acts until you open it yourself." }
-                    p { a href=(target) { "Continue to " code { (target) } } }
+                    @if stays_here(target) {
+                        p { a href=(target) { "Continue to " code { (target) } } }
+                    } @else {
+                        p { a href="/" { "Continue to the index" } }
+                    }
                 }
             }
         }
@@ -747,6 +765,39 @@ pub fn rereading(id: &str, from: Option<&str>, oob: Option<&str>, content: &Mark
             hx-select=[on.then_some(&select)] hx-select-oob=[oob.filter(|_| on)]
             hx-swap=[on.then_some("outerHTML")] {
             (content)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_path_on_the_dashboard_stays_here() {
+        for target in [
+            "/",
+            "/pr/org/repo/7?run=1",
+            "/?q=//evil.example",
+            "/a//b",
+            "/%2Fevil.example",
+            "/%5Cevil.example",
+            "/.//evil.example",
+        ] {
+            assert!(stays_here(target), "{target}");
+        }
+        for target in [
+            "//evil.example",
+            "///evil.example",
+            "/\\evil.example",
+            "\\/evil.example",
+            "/\t/evil.example",
+            "/\n\\evil.example",
+            "https://evil.example",
+            "evil.example",
+            "",
+        ] {
+            assert!(!stays_here(target), "{target:?}");
         }
     }
 }

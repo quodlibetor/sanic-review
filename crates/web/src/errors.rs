@@ -262,14 +262,16 @@ impl Visit {
     /// The address to ask again, for a page only: a failed post may have
     /// landed.
     fn again(&self) -> Option<String> {
-        // `//host/…` would lead off the dashboard, and browsers read `/\` as `//`.
-        if self.sent() || self.path.starts_with("//") || self.path.starts_with("/\\") {
-            return None;
-        }
-        Some(match &self.query {
+        let target = self.target();
+        (!self.sent() && page::stays_here(&target)).then_some(target)
+    }
+
+    /// The path and query asked for.
+    fn target(&self) -> String {
+        match &self.query {
             Some(query) => format!("{}?{query}", self.path),
             None => self.path.clone(),
-        })
+        }
     }
 
     fn segments(&self) -> Vec<&str> {
@@ -325,12 +327,8 @@ impl Visit {
             ["settings", _, ..] => Place::new("/settings", "the settings"),
             _ => return None,
         };
-        let here = match &self.query {
-            Some(query) => format!("{}?{query}", self.path),
-            None => self.path.clone(),
-        };
         // A post to a page's own address leaves the page to go back to.
-        (self.sent() || place.href != here).then_some(place)
+        (self.sent() || place.href != self.target()).then_some(place)
     }
 }
 
