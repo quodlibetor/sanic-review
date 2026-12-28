@@ -61,11 +61,16 @@ pub enum CodeScope {
 /// What to search for, with nothing in it that says where: the scope is only
 /// ever [`CodeScope`]s.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct CodeText(String);
+pub struct CodeText {
+    query: String,
+    /// How many words and phrases, which all have to match.
+    terms: usize,
+}
 
 /// Why something can't be searched for, for whoever asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadSearch {
+    Pattern,
     Qualifier,
     Empty,
     TooLong,
@@ -78,6 +83,11 @@ impl BadSearch {
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
+            Self::Pattern => {
+                "This search takes words and phrases, not regular expressions. Search for a \
+                 distinctive word, check the repository out with `checkout_repo`, and use Grep \
+                 there."
+            }
             Self::Qualifier => {
                 "`query` is only text to find, with no qualifiers such as `repo:`. Say where to \
                  look with the other arguments, or put text that looks like one in double quotes."
@@ -102,6 +112,9 @@ impl CodeText {
         extension: Option<&str>,
         language: Option<&str>,
     ) -> Result<Self, BadSearch> {
+        if has_pattern(text) {
+            return Err(BadSearch::Pattern);
+        }
         let mut terms = Vec::new();
         for (i, part) in text.split('"').enumerate() {
             if i % 2 == 1 {
@@ -116,6 +129,7 @@ impl CodeText {
             }
         }
         let mut query = terms.join(" ");
+        let terms = terms.len();
         if query.is_empty() {
             return Err(BadSearch::Empty);
         }
@@ -146,7 +160,7 @@ impl CodeText {
             let quote = if value.chars().all(plain) { "" } else { "\"" };
             let _ = write!(query, " {name}:{quote}{value}{quote}");
         }
-        Ok(Self(query))
+        Ok(Self { query, terms })
     }
 
     /// `scopes` in as few queries for this as they fit in, in order. One that
@@ -174,6 +188,12 @@ impl CodeText {
         self.length(scopes) <= MAX_LENGTH
     }
 
+    /// How many words and phrases it has, all of which a file must have.
+    #[must_use]
+    pub fn terms(&self) -> usize {
+        self.terms
+    }
+
     /// How long a query of this for `scopes` is.
     #[must_use]
     pub fn length(&self, scopes: &[CodeScope]) -> usize {
@@ -182,7 +202,7 @@ impl CodeText {
 
     /// The whole query, for `scopes`.
     fn within(&self, scopes: &[CodeScope]) -> String {
-        let mut query = self.0.clone();
+        let mut query = self.query.clone();
         for scope in scopes {
             let _ = match scope {
                 CodeScope::Repo(repo) => write!(query, " repo:{repo}"),
@@ -192,6 +212,75 @@ impl CodeText {
         }
         query
     }
+}
+
+/// Whether `text` has a regular expression between slashes, in quotes or not,
+/// with flags after it or not. A path isn't one: it has another slash within, or
+/// nothing that only a pattern has. Nor is a URL's query string. What could be
+/// either is searched for, since a search that finds nothing costs less than
+/// one that's refused wrongly.
+fn has_pattern(text: &str) -> bool {
+    let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || c == '"');
+    text.match_indices('/').any(|(at, _)| {
+        let rest = &text[at + 1..];
+        let mut escaped = false;
+        let end = rest.find(|c: char| {
+            let ends = c == '/' && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        });
+        let Some(end) = end else { return false };
+        let after = &rest[end + 1..];
+        let flags = after.split(|c| edge(Some(c))).next().unwrap_or_default();
+        edge(text[..at].chars().next_back()) && are_flags(flags) && is_pattern(&rest[..end])
+    })
+}
+
+/// Whether `flags` are what can follow a regular expression's closing slash,
+/// each once at most. None are too.
+fn are_flags(flags: &str) -> bool {
+    let mut left = flags.chars();
+    while let Some(flag) = left.next() {
+        if !"dgimsuvxy".contains(flag) || left.as_str().contains(flag) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `inner` has something that's plainly a regular expression's, and is
+/// one that could start and end there.
+fn is_pattern(inner: &str) -> bool {
+    let quantifier = |c: char| matches!(c, '*' | '+' | '?');
+    // An alternative that's empty is two paths with a `|` between.
+    if inner.starts_with(|c: char| quantifier(c) || c == '|' || c.is_whitespace())
+        || inner.ends_with(|c: char| c == '|' || c.is_whitespace())
+    {
+        return false;
+    }
+    let in_query = |after: &str| {
+        let value = after.trim_start_matches(|c: char| c.is_alphanumeric() || "_-.".contains(c));
+        value.len() < after.len() && value.starts_with('=')
+    };
+    let url = inner
+        .match_indices('?')
+        .any(|(at, _)| in_query(&inner[at + 1..]));
+    let repeats = inner.char_indices().any(|(at, c)| match c {
+        // After a letter it's as likely a glob's, or a name's as in `C++`.
+        '*' | '+' => inner[..at].ends_with(['.', ']', ')']),
+        // At the end it's as likely an empty query's.
+        '?' => at + 1 < inner.len(),
+        _ => false,
+    });
+    (!url && (repeats || inner.contains('|')))
+        || inner.contains('\\')
+        || inner.contains("[^")
+        || inner.starts_with('^')
+        || inner.ends_with('$')
+        || inner.split('[').skip(1).any(|class| {
+            let class = class.split(']').next().unwrap_or_default();
+            class.contains("a-z") || class.contains("A-Z") || class.contains("0-9")
+        })
 }
 
 /// Whether `word` reads as a qualifier, `-` or a bracket before it or not.
@@ -375,6 +464,56 @@ mod tests {
         }
     }
 
+    /// GitHub takes one as words, and finds nothing.
+    #[test]
+    fn a_pattern_between_slashes_is_told_from_a_path() {
+        for text in [
+            r"/spawn_\w+/",
+            "/spin.*dash/",
+            "/fn spin|dash/i",
+            "rings /^use tails/",
+            "\"/colou?r/\"",
+            "/ring[0-9]/",
+            "/[^a]b/",
+            r"/a\/b/",
+            "/tails$/",
+            "/spawn_bl[a-z]+ing/",
+            "/spin(ning)*/gi",
+            "/spin|dash/ tails",
+        ] {
+            assert_eq!(sent(text), Err(BadSearch::Pattern), "{text}");
+        }
+        for (text, query) in [
+            ("/src/lib", "\"src lib\""),
+            ("/src/lib/", "\"src lib\""),
+            ("/src/", "src"),
+            ("/spin_dash/", "spin_dash"),
+            ("/login?next=/home", "\"login next home\""),
+            ("/login?next=/", "\"login next\""),
+            ("/rings?a=1|2&b=c+d/", "\"rings a 1 2 b c d\""),
+            ("/rings?/", "rings"),
+            ("/tmp|/var", "\"tmp var\""),
+            ("/tmp|/my", "\"tmp my\""),
+            ("/spin|dash/tails", "\"spin dash tails\""),
+            ("/spin|dash/ring", "\"spin dash ring\""),
+            ("/spin|dash/gg", "\"spin dash gg\""),
+            ("/ring*/", "ring"),
+            ("/users/{id}/", "\"users id\""),
+            ("/rings/*/", "rings"),
+            ("/rings/[id]/", "\"rings id\""),
+            ("/{id}/", "id"),
+            ("/c++/", "c"),
+            ("/* spin */", "spin"),
+            ("/*spin*/", "spin"),
+            ("// spin", "spin"),
+            ("a / b* / c", "a b c"),
+            ("https://sanic.zone/a?b=c", "\"https sanic zone a b c\""),
+            ("spin.*dash", "\"spin dash\""),
+        ] {
+            assert_eq!(sent(text).as_deref(), Ok(query), "{text}");
+        }
+    }
+
     #[test]
     fn scopes_go_in_as_many_queries_as_the_text_leaves_room_for() {
         let scopes: Vec<_> = (0..200)
@@ -439,7 +578,7 @@ mod tests {
     fn the_other_fields_hold_only_what_they_name() {
         let text = CodeText::new("x", Some("src/a-b"), Some(".rs"), Some("Common Lisp"));
         assert_eq!(
-            text.unwrap().0,
+            text.unwrap().query,
             "x path:\"src/a-b\" extension:rs language:\"Common Lisp\""
         );
         let path = |path| CodeText::new("x", Some(path), None, None);

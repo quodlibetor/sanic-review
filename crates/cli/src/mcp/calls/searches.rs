@@ -152,6 +152,53 @@ async fn a_public_prs_search_shows_no_trace_of_whats_withheld() {
     assert_eq!(private, asked("org/nothing").await);
 }
 
+/// The hint goes by the query alone, so it's no sign that something was
+/// withheld.
+#[tokio::test]
+async fn a_search_for_several_things_that_finds_nothing_says_fewer_may() {
+    let w = World::searching(Visibility::Public, &[]).await;
+    let several = r#""spin dash" "gold ring" tails"#;
+    let withheld = w.search(json!({ "query": several })).await.unwrap();
+    assert!(repos(&withheld).is_empty());
+    let hint = withheld["hint"].as_str().unwrap();
+    assert!(hint.contains("Fewer may find something"), "{hint}");
+    let dropped = |w: &World| {
+        let asked = w.store.lock().unwrap().run_searches(w.run).unwrap();
+        asked.last().unwrap().dropped
+    };
+    assert!(dropped(&w) > 0);
+
+    let none = World::searching(Visibility::Public, &[]).await;
+    none.github.code.lock().unwrap().clear();
+    let nothing = none.search(json!({ "query": several })).await.unwrap();
+    assert_eq!((withheld, dropped(&none)), (nothing, 0));
+    // One has none to leave out.
+    for query in ["tails", "std::fs::read", "\"gold ring\""] {
+        let one = none.search(json!({ "query": query })).await.unwrap();
+        assert_eq!(one["hint"], Value::Null, "{query}");
+    }
+
+    let w = World::searching(Visibility::Private, &[]).await;
+    let found = w.search(json!({ "query": several })).await.unwrap();
+    assert!(!repos(&found).is_empty());
+    assert_eq!(found["hint"], Value::Null);
+}
+
+/// GitHub would take it as words and find nothing.
+#[tokio::test]
+async fn a_pattern_is_refused_and_says_to_use_grep() {
+    let w = World::searching(Visibility::Private, &[]).await;
+    let refusal = w
+        .search(json!({ "query": "/spin_\\w+/" }))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code, "invalid_query");
+    assert!(refusal.message.contains("Grep"), "{}", refusal.message);
+    assert!(w.searches().is_empty());
+    w.search(json!({ "query": "/src/lib" })).await.unwrap();
+    assert_eq!(w.searches().len(), 1);
+}
+
 /// What was public when it was found can be private by the time it's given,
 /// from memory too.
 #[tokio::test]

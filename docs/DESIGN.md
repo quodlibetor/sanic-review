@@ -2125,6 +2125,17 @@ syntax, which its REST API takes (`crates/github/src/search.rs`):
   words that it joins, or that are in double quotes, go as a phrase, and `OR`
   and `NOT` as ordinary words. The other fields may hold only characters their
   values have.
+- GitHub's REST search takes no regular expressions, though its website does,
+  and finds nothing for one. The tool's description says so. Text between
+  slashes that's plainly one is refused (`invalid_query`) rather than searched
+  for as words, and the agent is told to search for a distinctive word and use
+  Grep in a checkout. A path, a URL's query string and whatever could be either
+  is searched for.
+- Every word and phrase has to match, so a search for many finds nothing, which
+  agents took for an answer. The description says to use one or two. If a search
+  for several gives the agent no results, the answer says that fewer may find
+  something. That goes by its own query and what it was given, so it's the same
+  whether nothing matched or all of it was dropped.
 - The scopes are the PR's repository and what the profile reaches, by the names
   GitHub has for them now. When only public repositories may be given, orgs
   aren't searched whole: `serve` lists their public repositories and names
