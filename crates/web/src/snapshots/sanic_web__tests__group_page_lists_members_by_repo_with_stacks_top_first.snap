@@ -404,7 +404,7 @@ org/other
 <span class="sig you" title="comments by others you haven't answered">1 to answer</span>
 </span>
 </span>
-<span class="t">
+<span class="t wants">
 <a href="/pr/org/repo/7" title="Add the thing">Add the thing</a>
 </span>
 <span class="m">
@@ -453,7 +453,7 @@ and more detail</pre>
 <span class="needs">
 </span>
 </span>
-<span class="t">
+<span class="t wants">
 <a href="/pr/org/repo/8" title="Fix &lt;script&gt; escaping">Fix &lt;script&gt; escaping</a>
 </span>
 <span class="m">

@@ -1042,7 +1042,7 @@ fn owed_list(
                 (group_section(
                     "owed-needs-you",
                     true,
-                    &html! { span.group-h.act { "NEEDS YOU · " (count(need.0.len(), need.1)) } },
+                    &html! { span.group-h { "Needs you · " (count(need.0.len(), need.1)) } },
                     &html! { @for pr in &need.0 { (owed_row(app, pr, OwedGroup::NeedsYou, overview, rows, &back)) } },
                 ))
             }
@@ -1050,7 +1050,7 @@ fn owed_list(
                 (group_section(
                     "owed-held",
                     true,
-                    &html! { span.group-h { "HELD · " (count(held.0.len(), held.1)) } },
+                    &html! { span.group-h { "Held · " (count(held.0.len(), held.1)) } },
                     &html! { @for pr in &held.0 { (owed_row(app, pr, OwedGroup::Held, overview, rows, &back)) } },
                 ))
             }
@@ -1058,7 +1058,7 @@ fn owed_list(
                 (group_section(
                     "owed-in-flight",
                     true,
-                    &html! { span.group-h { "IN FLIGHT · " (count(flight.0.len(), flight.1)) } },
+                    &html! { span.group-h { "In flight · " (count(flight.0.len(), flight.1)) } },
                     &html! { @for pr in &flight.0 { (owed_row(app, pr, OwedGroup::InFlight, overview, rows, &back)) } },
                 ))
             }
@@ -1066,7 +1066,7 @@ fn owed_list(
                 (group_section(
                     "owed-not-queued",
                     true,
-                    &html! { span.group-h { "NOT QUEUED · " (count(unqueued.0.len(), unqueued.1)) } },
+                    &html! { span.group-h { "Not queued · " (count(unqueued.0.len(), unqueued.1)) } },
                     &html! { @for pr in &unqueued.0 { (owed_row(app, pr, OwedGroup::NotQueued, overview, rows, &back)) } },
                 ))
             }
@@ -1074,7 +1074,7 @@ fn owed_list(
                 (group_section(
                     "owed-quiet",
                     false,
-                    &html! { span.group-h { "NOTHING TO DO NOW · " (count(quiet.0.len(), quiet.1)) } },
+                    &html! { span.group-h { "Nothing to do now · " (count(quiet.0.len(), quiet.1)) } },
                     &html! { @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, rows, &back)) } },
                 ))
             }
@@ -1176,18 +1176,18 @@ fn my_list(
                 };
                 (groups::loose_row(copy, of(&shown), of(&listed.iter().collect::<Vec<_>>())))
             }
-            @for (which, id, heading, act) in [
-                (Some(MyGroup::NeedsYou), "mine-needs-you", "NEEDS YOU", true),
-                (Some(MyGroup::Ready), "mine-ready", "READY", false),
-                (Some(MyGroup::WaitingOnReviewers), "mine-waiting", "WAITING ON REVIEWERS", false),
-                (None, "mine-archived", "ARCHIVED", false),
+            @for (which, id, heading) in [
+                (Some(MyGroup::NeedsYou), "mine-needs-you", "Needs you"),
+                (Some(MyGroup::Ready), "mine-ready", "Ready"),
+                (Some(MyGroup::WaitingOnReviewers), "mine-waiting", "Waiting on reviewers"),
+                (None, "mine-archived", "Archived"),
             ] {
                 @let (prs, all) = group(which);
                 @if !prs.is_empty() {
                     (group_section(
                         id,
                         true,
-                        &html! { span.group-h.act[act] { (heading) " · " (count(prs.len(), all)) } },
+                        &html! { span.group-h { (heading) " · " (count(prs.len(), all)) } },
                         &html! { @for pr in &prs { (my_row(app, pr, overview, rows, &back)) } },
                     ))
                 }
@@ -1345,7 +1345,7 @@ impl Keyed for MyPr {
 fn columns() -> Markup {
     html! {
         div.colh aria-hidden="true" {
-            span {} span {} span { "REVIEWED BY · WAITING ON" } span { "PR" }
+            span {} span {} span { "Reviewed by · waiting on" } span { "PR" }
         }
     }
 }
@@ -1589,6 +1589,7 @@ pub(crate) fn owed_cells(
         submit_review: overview.submit_review(&pr.key),
         author: Some(&pr.author),
         is_draft: pr.is_draft,
+        needs_you: OwedGroup::of(pr, overview) == OwedGroup::NeedsYou,
     };
     row.cells(app, &pr.title)
 }
@@ -1676,6 +1677,8 @@ pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
         submit_review: overview.submit_review(&pr.key),
         author: None,
         is_draft: pr.is_draft,
+        // Archived ones are apart from the groups.
+        needs_you: !pr.archived && MyGroup::of(pr, overview) == MyGroup::NeedsYou,
     };
     row.cells(app, &pr.title)
 }
@@ -1729,6 +1732,7 @@ pub(crate) fn closed_cells(app: &App, member: &Member, overview: &Overview, tag:
         submit_review: false,
         author,
         is_draft,
+        needs_you: false,
     };
     row.cells(app, title)
 }
@@ -1806,6 +1810,9 @@ struct Row<'a> {
     /// Someone else's PR's author; `None` for yours.
     author: Option<&'a str>,
     is_draft: bool,
+    /// Whether it's counted among those that need you, which makes its title
+    /// bold.
+    needs_you: bool,
 }
 
 impl Row<'_> {
@@ -1825,7 +1832,7 @@ impl Row<'_> {
                 (reviewed_by.render())
                 span.needs { @for signal in self.needs() { (signal) } }
             }
-            span.t { a href=(href) title=(title) { (title) } }
+            span.t.wants[self.needs_you] { a href=(href) title=(title) { (title) } }
             span.m {
                 (pr_ref(self.key))
                 @if let Some(author) = self.author { " · " (author) }

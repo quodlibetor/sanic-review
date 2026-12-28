@@ -486,13 +486,29 @@ mod tests {
         assert!(STYLE.contains(".draft:not(.selected) .rk {\n  display: none;\n}"));
     }
 
+    #[test]
+    fn a_title_is_bold_only_when_its_row_wants_you() {
+        assert!(STYLE.contains(".ib > .t.wants a,\n.ib.grow > .t a {\n  font-weight: 600;\n}"));
+        assert!(STYLE.contains(
+            ".ib > .t a {\n  color: var(--fg);\n  text-decoration: none;\n  font-size: var(--text-body);\n}"
+        ));
+    }
+
+    #[test]
+    fn a_groups_members_keep_the_lists_columns() {
+        // They set their rows, never the columns.
+        for rule in STYLE.split("\n}").filter(|rule| rule.contains(".ib.gm {")) {
+            assert!(!rule.contains("grid-template-columns"), "{rule}");
+        }
+    }
+
     /// A group on the index is one outlined box round its row and its
     /// members; hover in it tints the box grey and lifts the title bar, a
     /// selection does it in the accent, and both mix the two.
     #[test]
     fn a_group_is_one_box_that_hover_and_selection_in_it_light() {
         assert!(STYLE.contains(
-            ".lgroup {\n  border: 1px solid var(--line);\n  border-radius: var(--radius-lg);\n}"
+            ".lgroup {\n  border: 1px solid var(--line);\n  border-radius: var(--radius-lg);\n  background: var(--card);\n}"
         ));
         assert!(STYLE.contains(".lgroup:has(.ib.selected) {\n  border-color: var(--select-line);"));
         assert!(STYLE.contains(".lgroup:has(.ib.selected) > .ib.grow {\n  background: var(--select);\n  box-shadow: var(--lift);\n}"));

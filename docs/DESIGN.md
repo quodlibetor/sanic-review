@@ -2865,7 +2865,13 @@ fonttools (run through `uv`, which only this task needs) to
     reviews you owe its CI and what holds up an approval (`conflicts`,
     `behind`, `blocked`, `ci failing`, `ci pending`), and `draft PR`.
 
-  Folded rows leave out the PR's dim line. On a narrower window the lead
+  A title is bold only while its PR needs you, as the tab's count and the
+  Needs you section have it, wherever its row is, so bold is worth looking
+  for. That's not always the tag's to say: a hold leads over drafts that
+  are still yours to decide. One whose
+  lead has nothing left to do, or that merged or closed, steps back a
+  shade. The section headings and column heads are in sentence case, the
+  headings a size over the rows' small text. Folded rows leave out the PR's dim line. On a narrower window the lead
   and status share a line over the PR (the lead column is `10rem`, `11rem`
   on a wide one, so a tag never clips); on a phone they stack, and nothing
   scrolls sideways. A row's actions show on hover and on the selected
@@ -3149,7 +3155,7 @@ fonttools (run through `uv`, which only this task needs) to
   - **Group rows.** The open groups are rows of the tabs: review groups
     in Reviews you owe, groups of your PRs in Your PRs, most recently
     created first, above the status sections. Each group is a group row with the rows of its members
-    the tab lists under it, indented, in the group page's order (repos in
+    the tab lists under it, in the group page's order (repos in
     paste order, stacks top first, then loose PRs); those PRs show only
     there, not in a status section too, and the PRs in no group of the
     tab's kind follow in the status sections as before. A group of your PRs
@@ -3163,7 +3169,8 @@ fonttools (run through `uv`, which only this task needs) to
     review group stays in Your PRs, ungrouped there, with "Remove from"
     its group in its "group" menu. A
     group is one outlined box with rounded corners: its row is the title
-    bar, its members sit under it, indented, and the outline closes round
+    bar, its members sit under it in the same columns as the rows outside
+    it, so the tags of the whole list line up, and the outline closes round
     the bottom (round the row alone when folded). The box answers hover
     and selection of its row or any member, each state its own look:
     - hovered, nothing in it selected: a light grey tint (`--raise`) over
@@ -3279,6 +3286,9 @@ fonttools (run through `uv`, which only this task needs) to
     leaves its cell empty, so the columns stay put: Paste, Ungroup and the
     bar on a past group, the bar and Copy on one with no PRs. Review all left
     and Clear merged & closed stay on the index and the group page.
+    - Its headings are the lists': column heads in small dim text, "Empty"
+      and "Past" as the section headings are, and a past group's name neither
+      bold nor in full ink, like the title of a finished PR.
     - The actions are the group row's: the same cards and routes, and the
       same Slack text. The cards' links carry `back=/labels`, and Rename,
       Ungroup and Delete, or cancelling them, come back to the table, a

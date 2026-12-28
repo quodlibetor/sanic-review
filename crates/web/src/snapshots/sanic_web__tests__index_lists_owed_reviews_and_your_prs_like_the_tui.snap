@@ -405,12 +405,12 @@ expression: "readable(&f, &page.body)"
 </span>
 <span>
 </span>
-<span>REVIEWED BY · WAITING ON</span>
+<span>Reviewed by · waiting on</span>
 <span>PR</span>
 </div>
 <details class="grp" id="owed-needs-you" open>
 <summary>
-<span class="group-h act">NEEDS YOU · 2</span>
+<span class="group-h">Needs you · 2</span>
 </summary>
 <div class="ib" data-row data-key="org/repo#7" data-href="/pr/org/repo/7" data-review-now="/pr/org/repo/7/review-now" data-ignore="/pr/org/repo/7/ignore" data-chat="/pr/org/repo/7#chat">
 <span class="n">
@@ -443,7 +443,7 @@ expression: "readable(&f, &page.body)"
 <span class="sig you" title="comments by others you haven't answered">1 to answer</span>
 </span>
 </span>
-<span class="t">
+<span class="t wants">
 <a href="/pr/org/repo/7" title="Add the thing">Add the thing</a>
 </span>
 <span class="m">
@@ -503,7 +503,7 @@ and more detail</pre>
 <span class="needs">
 </span>
 </span>
-<span class="t">
+<span class="t wants">
 <a href="/pr/org/repo/8" title="Fix &lt;script&gt; escaping">Fix &lt;script&gt; escaping</a>
 </span>
 <span class="m">
@@ -543,7 +543,7 @@ and more detail</pre>
 </details>
 <details class="grp quiet" id="owed-quiet">
 <summary>
-<span class="group-h">NOTHING TO DO NOW · 1</span>
+<span class="group-h">Nothing to do now · 1</span>
 </summary>
 <div class="ib" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-review-now="/pr/org/repo/10/review-now" data-ignore="/pr/org/repo/10/ignore">
 <span class="n">
@@ -627,7 +627,7 @@ and more detail</pre>
 </span>
 <span>
 </span>
-<span>REVIEWED BY · WAITING ON</span>
+<span>Reviewed by · waiting on</span>
 <span>PR</span>
 </div>
 <div class="ib grow gloose" data-row data-key="ungrouped" data-copy>
@@ -652,7 +652,7 @@ and more detail</pre>
 </div>
 <details class="grp" id="mine-ready" open>
 <summary>
-<span class="group-h">READY · 1</span>
+<span class="group-h">Ready · 1</span>
 </summary>
 <div class="ib" data-row data-key="org/repo#9" data-href="/pr/org/repo/9" data-review-now="/pr/org/repo/9/review-now">
 <span class="n">

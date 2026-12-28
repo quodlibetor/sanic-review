@@ -985,7 +985,9 @@ async fn an_index_row_opens_the_page_its_title_links_to() {
             .unwrap_or_else(|| panic!("a row without data-href: {row}"));
         let href = &rest[..rest.find('"').unwrap()];
         assert!(
-            row.contains(&format!(r#"<span class="t"><a href="{href}""#)),
+            ["t", "t wants"]
+                .iter()
+                .any(|class| row.contains(&format!(r#"<span class="{class}"><a href="{href}""#))),
             "{row}"
         );
     }
@@ -2392,7 +2394,7 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
         r#"data-tab="mine" aria-controls="mine" aria-pressed="false">Your PRs <span class="dim">1</span></button>"#
     ));
     assert!(index.contains("not applied here: @Alice"));
-    assert_eq!(headings(&index), ["NEEDS YOU · 1 of 2", "READY · 1"]);
+    assert_eq!(headings(&index), ["Needs you · 1 of 2", "Ready · 1"]);
     // The refresh asks for the same, and the tick is kept.
     assert!(index.contains(r#"<div id="panes" hx-get="/?author=Alice""#));
     assert!(
@@ -2443,7 +2445,7 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
     assert!(index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">0 of 3</span>"#));
     assert!(index.contains(r#"Reviews you owe <span class="dim">0 of 3</span></button>"#));
     assert!(index.contains("<strong>3 PRs are hidden</strong> by these filters"));
-    assert_eq!(headings(&index), ["READY · 1"]);
+    assert_eq!(headings(&index), ["Ready · 1"]);
     assert!(index.contains(r#"drafts: <b class="cnt">0</b> of <b>3</b>"#));
     // Each author's count is of what the rest of the filter leaves.
     let alice = &index[index.find(r#"value="alice""#).unwrap()..];
@@ -2460,11 +2462,11 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
     assert!(index.contains("not applied here: Ready"));
     assert_eq!(
         headings(&index)[..2],
-        ["NEEDS YOU · 2", "NOTHING TO DO NOW · 1"]
+        ["Needs you · 2", "Nothing to do now · 1"]
     );
     assert_eq!(
         headings(&index).last().map(String::as_str),
-        Some("READY · 1")
+        Some("Ready · 1")
     );
 
     // Words match the title or the ref.
@@ -3360,11 +3362,11 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     }
     let index = f.get("/").await.body;
     let group = |title: &str| group_of(&index, title);
-    assert_eq!(group("Add the thing"), "NEEDS YOU", "{index}");
-    assert_eq!(group("Fix &lt;script&gt; escaping"), "NEEDS YOU");
-    assert_eq!(group("Held one"), "HELD");
-    assert_eq!(group("Waiting one"), "IN FLIGHT");
-    assert_eq!(group("WIP: try things"), "NOTHING TO DO NOW");
+    assert_eq!(group("Add the thing"), "Needs you", "{index}");
+    assert_eq!(group("Fix &lt;script&gt; escaping"), "Needs you");
+    assert_eq!(group("Held one"), "Held");
+    assert_eq!(group("Waiting one"), "In flight");
+    assert_eq!(group("WIP: try things"), "Nothing to do now");
     // The held one leads with its check; the waiting one says no review is
     // queued.
     assert!(
@@ -3383,7 +3385,7 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     let index = f.get("/").await.body;
     assert_eq!(
         group_of(&index, "Fix &lt;script&gt; escaping"),
-        "IN FLIGHT",
+        "In flight",
         "{index}"
     );
 }
@@ -3509,15 +3511,15 @@ async fn decided_drafts_and_blocked_approvals_are_grouped_by_whose_move_it_is() 
 
     let index = f.get("/").await.body;
     for (title, group) in [
-        ("Mine, ci failing", "NEEDS YOU"),
-        ("Mine, conflicts", "NEEDS YOU"),
-        ("Mine, blocked", "WAITING ON REVIEWERS"),
-        ("Mine, behind", "READY"),
-        ("Mine, ci pending", "READY"),
-        ("Two to post", "NEEDS YOU"),
-        ("All rejected", "NEEDS YOU"),
-        ("Posted", "NOTHING TO DO NOW"),
-        ("Rejected and reviewed", "NOTHING TO DO NOW"),
+        ("Mine, ci failing", "Needs you"),
+        ("Mine, conflicts", "Needs you"),
+        ("Mine, blocked", "Waiting on reviewers"),
+        ("Mine, behind", "Ready"),
+        ("Mine, ci pending", "Ready"),
+        ("Two to post", "Needs you"),
+        ("All rejected", "Needs you"),
+        ("Posted", "Nothing to do now"),
+        ("Rejected and reviewed", "Nothing to do now"),
     ] {
         assert_eq!(group_of(&index, title), group, "{title}");
     }
@@ -3537,7 +3539,7 @@ async fn decided_drafts_and_blocked_approvals_are_grouped_by_whose_move_it_is() 
         Instant::now() + Duration::from_secs(60),
     )]));
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "All rejected"), "IN FLIGHT");
+    assert_eq!(group_of(&index, "All rejected"), "In flight");
     assert!(!index.contains("submit review"), "{index}");
 }
 
@@ -3563,7 +3565,7 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
     };
     // Holding reviews, as the fixture does, PRs without a run are in flight.
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "Listed only"), "IN FLIGHT");
+    assert_eq!(group_of(&index, "Listed only"), "In flight");
 
     let list = ManualReviews {
         other_authors: OtherAuthors::List,
@@ -3577,10 +3579,10 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
         .unwrap()
         .send_replace(list);
     let index = f.get("/").await.body;
-    assert_eq!(rows(&index).0, "NOT QUEUED");
+    assert_eq!(rows(&index).0, "Not queued");
     // What's reviewed keeps its group; a skipped draft stays folded.
-    assert_eq!(rows(&index).1, "NEEDS YOU");
-    assert_eq!(group_of(&index, "Listed, but a draft"), "NOTHING TO DO NOW");
+    assert_eq!(rows(&index).1, "Needs you");
+    assert_eq!(group_of(&index, "Listed, but a draft"), "Nothing to do now");
     assert!(
         index.contains(&stag("t-wait s-dash", "Not queued")),
         "{index}"
@@ -3607,7 +3609,7 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
         store.queue_review_by_hand(&req, None).unwrap().unwrap();
     }
     let index = f.get("/").await.body;
-    assert_ne!(group_of(&index, "Listed only"), "NOT QUEUED");
+    assert_ne!(group_of(&index, "Listed only"), "Not queued");
 }
 
 /// A PR by dave that asked `me` for review through `who`, which `me`'s
@@ -3670,7 +3672,7 @@ async fn a_review_request_your_comment_cleared_is_needs_you_with_a_note() {
         .unwrap();
 
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "Cleared by a comment"), "NEEDS YOU");
+    assert_eq!(group_of(&index, "Cleared by a comment"), "Needs you");
     assert!(
         index.contains(&stag("t-need s-ring", "Not approved")),
         "{index}"
@@ -3708,7 +3710,7 @@ async fn an_approved_pr_your_comment_cleared_stays_nothing_to_do() {
     }
     let index = f.get("/").await.body;
     for title in ["Approved by bob", "Approved by decision"] {
-        assert_eq!(group_of(&index, title), "NOTHING TO DO NOW", "{title}");
+        assert_eq!(group_of(&index, title), "Nothing to do now", "{title}");
     }
     assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
     let page = f.get("/pr/org/repo/62").await.body;
@@ -3730,7 +3732,7 @@ async fn a_change_request_stays_nothing_to_do_until_a_push() {
         .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "Changes requested"), "NOTHING TO DO NOW");
+    assert_eq!(group_of(&index, "Changes requested"), "Nothing to do now");
     assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
 
     // The author pushes, and the push review waits out the quiet period:
@@ -3749,7 +3751,7 @@ async fn a_change_request_stays_nothing_to_do_until_a_push() {
         Instant::now() + Duration::from_secs(60),
     )]));
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "Changes requested"), "IN FLIGHT");
+    assert_eq!(group_of(&index, "Changes requested"), "In flight");
     assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
 }
 
@@ -3768,7 +3770,7 @@ async fn a_direct_request_your_comment_cleared_is_needs_you() {
         .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "Asked directly"), "NEEDS YOU");
+    assert_eq!(group_of(&index, "Asked directly"), "Needs you");
     assert!(
         index.contains(&stag("t-need s-ring", "Not approved")),
         "{index}"
@@ -3787,7 +3789,7 @@ async fn a_pr_you_only_commented_on_is_unaffected() {
         .record_whole(&snap, "me", "default", &[])
         .unwrap();
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "Only commented"), "NOTHING TO DO NOW");
+    assert_eq!(group_of(&index, "Only commented"), "Nothing to do now");
     assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
 }
 
@@ -3801,7 +3803,7 @@ async fn an_archived_cleared_request_stays_nothing_to_do() {
         store.set_archived(&snap.key, true, "me").unwrap();
     }
     let index = f.get("/?archived=true").await.body;
-    assert_eq!(group_of(&index, "Archived"), "NOTHING TO DO NOW");
+    assert_eq!(group_of(&index, "Archived"), "Nothing to do now");
     assert!(!index.contains(REQUEST_CLEARED_NOTE), "{index}");
 }
 
@@ -10031,7 +10033,7 @@ async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
         "Claude check failed",
         "Claude checking",
     ] {
-        assert_eq!(group_of(&index, title), "HELD", "{title}");
+        assert_eq!(group_of(&index, title), "Held", "{title}");
     }
 }
 
@@ -10057,7 +10059,7 @@ async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
     let before = owed_need_chip(&f.get("/").await.body).map(str::to_owned);
     queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "Manual hold"), "HELD", "{index}");
+    assert_eq!(group_of(&index, "Manual hold"), "Held", "{index}");
     assert_eq!(
         lead_of(&index, "Manual hold"),
         ("t-held s-pause".into(), "Held".into())
@@ -10065,7 +10067,7 @@ async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
     // Held doesn't count toward the tab's "need you".
     assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
     // The group sits between Needs you and In flight, with its words.
-    let held = "HELD · 1";
+    let held = "Held · 1";
     let heads = headings(&index);
     assert_eq!(heads[1], held, "{heads:?}");
     // Its row offers Start, to the same address Review now has.
@@ -10101,7 +10103,7 @@ async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
         (52, "Claude findings", "Touches .claude"),
         (53, "Claude check failed", ".claude unchecked"),
     ] {
-        assert_eq!(group_of(&index, title), "HELD", "{title}");
+        assert_eq!(group_of(&index, title), "Held", "{title}");
         assert_eq!(lead_of(&index, title), owned("t-safety s-warning", word));
         assert!(
             lead_row(&index, title).contains(&start_link(number)),
@@ -10243,12 +10245,12 @@ async fn a_run_only_waiting_for_its_claude_check_is_in_flight_with_nothing_to_st
     let f = fixture(false).await;
     queue_pr(&f, 54, "Claude checking", None);
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "Claude checking"), "IN FLIGHT", "{index}");
+    assert_eq!(group_of(&index, "Claude checking"), "In flight", "{index}");
     let row = lead_row(&index, "Claude checking");
     assert!(!row.contains("linkbtn start"), "{row}");
     assert!(!row.contains("held-row"), "{row}");
     assert!(!row.contains("data-dialog"), "{row}");
-    assert!(!headings(&index).iter().any(|h| h.starts_with("HELD")));
+    assert!(!headings(&index).iter().any(|h| h.starts_with("Held")));
 }
 
 #[tokio::test]
@@ -10269,11 +10271,52 @@ async fn a_held_pr_with_something_to_do_stays_in_needs_you() {
         .unwrap()
         .unwrap();
     let index = f.get("/").await.body;
-    assert_eq!(group_of(&index, "Held with drafts"), "NEEDS YOU", "{index}");
+    assert_eq!(group_of(&index, "Held with drafts"), "Needs you", "{index}");
     assert_eq!(
         lead_of(&index, "Held with drafts"),
         owned("t-run s-diamond", "Checking .claude")
     );
+    assert!(is_bold(&index, "Held with drafts"), "{index}");
+}
+
+/// Whether `title`'s row says it needs you, which makes the title bold.
+fn is_bold(index: &str, title: &str) -> bool {
+    lead_row(index, title).contains(r#"<span class="t wants">"#)
+}
+
+/// In a section or a group, on the index or the group's page.
+#[tokio::test]
+async fn a_title_is_bold_for_the_prs_the_tab_counts_as_needing_you() {
+    let f = fixture(true).await;
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    let index = f.get("/?archived=true").await.body;
+    let mut bold = 0;
+    for cell in index.split(r#"<span class="t"#).skip(1) {
+        // A group's own row, or another class.
+        let Some((_, rest)) = cell.split_once(r#" title=""#).filter(|(before, _)| {
+            before.ends_with('"') && before.contains(r#"<a href="/pr/"#) && !before.contains("</a>")
+        }) else {
+            continue;
+        };
+        let title = rest.split('"').next().unwrap();
+        let needs = group_of(&index, title) == "Needs you";
+        assert_eq!(is_bold(&index, title), needs, "{title}: {index}");
+        bold += usize::from(needs);
+    }
+    assert!(bold > 0, "{index}");
+    assert!(is_bold(&index, "Add the thing"), "{index}");
+    assert!(!is_bold(&index, "Manual hold"), "{index}");
+
+    // Grouped, it says so where no heading does.
+    let label = f.new_label("SANIC-3368", None);
+    for n in [7, 51] {
+        f.store().add_member(label, &key(n), "me").unwrap();
+    }
+    for uri in ["/".to_owned(), format!("/labels/{label}")] {
+        let page = f.get(&uri).await.body;
+        assert!(is_bold(&page, "Add the thing"), "{uri}: {page}");
+        assert!(!is_bold(&page, "Manual hold"), "{uri}: {page}");
+    }
 }
 
 #[tokio::test]
@@ -10284,13 +10327,13 @@ async fn the_status_facet_offers_held_and_filters_to_it() {
     assert!(index.contains("Manual hold"), "{index}");
     assert!(!index.contains("Add the thing"), "{index}");
     assert!(!index.contains("Fix &lt;script&gt; escaping"), "{index}");
-    assert_eq!(headings(&index)[0], "HELD · 1", "{index}");
+    assert_eq!(headings(&index)[0], "Held · 1", "{index}");
     assert!(index.contains(r#"value="held""#), "{index}");
     assert!(index.contains("not applied here: Held"), "{index}");
     // A filter that hides every held row hides the group.
     let index = f.get("/?status=needs-you").await.body;
     assert!(!index.contains("Manual hold"), "{index}");
-    assert!(!headings(&index).iter().any(|h| h.starts_with("HELD")));
+    assert!(!headings(&index).iter().any(|h| h.starts_with("Held")));
 }
 
 #[tokio::test]
@@ -12742,7 +12785,7 @@ async fn status_tag_says_what_waits_on_you() {
         owned("t-need s-check", "Submit review")
     );
     for title in ["Replied to", "Cleared one", "Two to post", "All rejected"] {
-        assert_eq!(group_of(&index, title), "NEEDS YOU", "{title}");
+        assert_eq!(group_of(&index, title), "Needs you", "{title}");
     }
 }
 
@@ -12806,7 +12849,7 @@ async fn status_tag_says_what_is_done_and_what_is_skipped() {
     // Skipped for being a draft.
     assert_eq!(tag("WIP: try things"), owned("t-done s-dash", "Skipped"));
     for title in ["Archived one", "Bump &lt;deps&gt;", "WIP: try things"] {
-        assert_eq!(group_of(&index, title), "NOTHING TO DO NOW", "{title}");
+        assert_eq!(group_of(&index, title), "Nothing to do now", "{title}");
     }
 }
 
@@ -12832,7 +12875,7 @@ async fn status_tag_says_a_pr_is_listed_but_not_queued() {
         lead_of(&index, "Listed only"),
         owned("t-wait s-dash", "Not queued")
     );
-    assert_eq!(group_of(&index, "Listed only"), "NOT QUEUED");
+    assert_eq!(group_of(&index, "Listed only"), "Not queued");
 }
 
 /// Records PRs 21 to 28 of yours, in the states [`status_tag_says_where_your_prs_stand`]
@@ -12992,22 +13035,22 @@ async fn status_tag_says_whose_turn_feedback_on_your_prs_says_it_is() {
         (
             "Mine, commented",
             owned("t-need s-ring", "Commented"),
-            "NEEDS YOU",
+            "Needs you",
         ),
         (
             "Mine, pushed since",
             owned("t-wait s-ring", "Needs re-review"),
-            "WAITING ON REVIEWERS",
+            "Waiting on reviewers",
         ),
         (
             "Mine, changes, pushed since",
             owned("t-wait s-ring", "Needs re-review"),
-            "WAITING ON REVIEWERS",
+            "Waiting on reviewers",
         ),
         (
             "Mine, by a robot",
             owned("t-need s-ring", "Commented"),
-            "NEEDS YOU",
+            "Needs you",
         ),
     ] {
         assert_eq!(lead_of(&index, title), lead, "{title}");
