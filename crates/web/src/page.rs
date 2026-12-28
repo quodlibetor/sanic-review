@@ -31,6 +31,8 @@ pub enum Kind {
     Label {
         mine: bool,
     },
+    /// The table of every group.
+    Groups,
     Confirm,
     Other,
 }
@@ -42,6 +44,7 @@ impl Kind {
             Self::Pr => "pr",
             Self::Queue => "queue",
             Self::Label { .. } => "label",
+            Self::Groups => "groups",
             Self::Confirm => "confirm",
             Self::Other => "other",
         }
@@ -121,6 +124,17 @@ const MOVE_ON_GROUP: Group = Group {
     ],
 };
 
+/// The table of groups', with Esc as on a group's page.
+const MOVE_ON_GROUPS: Group = Group {
+    name: "Move",
+    keys: &[
+        ("j/k, Down/Up", "next, previous group"),
+        ("g/G, Home/End", "first, last group"),
+        ("Enter", "open the selected group"),
+        ("Esc", "clear the selection, when nothing else is open"),
+    ],
+};
+
 const MOVE_ON_PR: Group = Group {
     name: "Move",
     keys: &[
@@ -187,6 +201,16 @@ const SELECTED_GROUP: Group = Group {
         ("R", "a review group: Review all left (always asks first)"),
         ("X", "a group of your PRs: Clear merged & closed"),
         ("b", "paste a batch into it"),
+    ],
+};
+
+/// The keys of a row of the table of groups.
+const SELECTED_IN_GROUPS: Group = Group {
+    name: "The selected group",
+    keys: &[
+        ("d", "its counts, while it's open; Esc closes"),
+        ("C", "Copy for Slack"),
+        ("b", "paste a batch into it, while it's open"),
     ],
 };
 
@@ -282,6 +306,10 @@ fn columns(kind: Kind) -> Columns {
         Kind::Label { mine: true } => (
             &[&EVERYWHERE, &MOVE_ON_GROUP],
             &[&SELECTED_IN_GROUP, &MINE_GROUP_ACTIONS, &IN_DIALOG],
+        ),
+        Kind::Groups => (
+            &[&EVERYWHERE, &MOVE_ON_GROUPS],
+            &[&SELECTED_IN_GROUPS, &IN_DIALOG],
         ),
         Kind::Pr => (
             &[&EVERYWHERE, &MOVE_ON_PR, &VIEW_PR],

@@ -3107,8 +3107,9 @@ fonttools (run through `uv`, which only this task needs) to
       "created Dec 9"), "1 not polled" linking to the group page
       while a refresh should poll a member and doesn't, and the segmented
       bar. It has no counts in words and no legend, and no "mine" marker:
-      the Your PRs tab already says whose PRs they are, while the group
-      page and the lists of groups, with no tab to say so, keep it.
+      the Your PRs tab already says whose PRs they are. The group page, with
+      no tab to say so, has the marker, and the table of groups says "yours"
+      in its Kind column.
     - The bar has one segment per state with members, as wide as it is
       many; left is outlined and yours dashed, so it reads without colour,
       and its `aria-label` spells out every count, zeroes included. It is
@@ -3175,18 +3176,50 @@ fonttools (run through `uv`, which only this task needs) to
     - The rows are inside `#panes`, so the lists' refresh and the
       filter's submits bring them, with no out-of-band swap of their own.
       A More menu open as the lists refresh opens again. Under
-      the lists, "2 past groups" links to `/labels?closed=1` while there
+      the lists, "2 past groups" links to `/labels#past` while there
       are some. Nothing here posts or starts anything but through those
       actions, and every label name and source goes through the page's
       escaping alone.
-  - `/labels` lists the open groups, and `/labels?closed=1` the past
-    ones ("Past groups"), most recently ended first, with "finished: every
-    PR settled" or "ungrouped by you" and the date. They're history: the
-    list has no form, and nothing reopens them. Any other `closed` value
-    is a 400. A group of your PRs is marked "mine" in both lists, and those
-    with no PRs come after the other open ones, under "Empty", each a link
-    to its page to rename or delete it. The group page's crumb "Groups" links to `/labels`, and so
-    does deleting a group.
+  - `/labels` is where groups are managed: one table of the open groups,
+    then the empty ones of your PRs under "Empty", then the past ones under
+    "Past", most recently ended first. `/labels?closed=1`, once a page of the
+    past ones, redirects to `/labels#past`; any other `closed` value but 0 is
+    a 400. Every group has the same columns: its name (a link to its page,
+    cut short with the whole name as its `title`), whether it's yours or a
+    review group, how many PRs, its source, when it was pasted or created,
+    how and when it ended ("finished Dec 9" or "ungrouped Dec 9"), its bar
+    with "(i)", then a column for each action: Copy for Slack, Paste into
+    group, Rename, Ungroup and Delete, with no More menu. What a group lacks
+    leaves its cell empty, so the columns stay put: Paste, Ungroup and the
+    bar on a past group, the bar and Copy on one with no PRs. Review all left
+    and Clear merged & closed stay on the index and the group page.
+    - The actions are the group row's: the same cards and routes, and the
+      same Slack text. The cards' links carry `back=/labels`, and Rename,
+      Ungroup and Delete, or cancelling them, come back to the table, a
+      refused name's card included. No other `back` counts: with one, an
+      action lands where the group page's does. Ungroup, which moves the
+      group to Past, leaves a note above the table with its Undo, which
+      comes back there too. The note is outside `#groups`, so a refresh
+      leaves it.
+    - Nothing reopens a past group but the Undo of the Ungroup just done.
+    - The past groups only grow in number, so they're all drawn from one read
+      of the labels, with nothing of their members. That's why they have no
+      bar, and why their Copy for Slack has no text in the row: the script
+      reads it from the group's page when asked, saying "Copying…" until it
+      has it. It gives up on a page that doesn't answer, says so when the
+      group is gone, and leaves the clipboard alone if another copy was
+      asked for meanwhile. An open group is loaded
+      whole, as on the index, and carries its text hidden; one deleted or
+      closed meanwhile is left out until the next refresh.
+    - `j`/`k` select a row, `Enter` or a click opens its group, `C` and `b`
+      work as on an index row, `d` too on a row with a bar, and Esc clears
+      the selection. There are no ticks: a copy takes the one group.
+    - Too narrow for its columns, the table scrolls sideways on its own, the
+      names staying in view, and a refresh leaves it where you scrolled it.
+      Without the script the Copy column is hidden, and the other actions are
+      plain pages.
+    - The group page's crumb "Groups" links to `/labels`, and deleting a
+      group lands there.
 - **Top bar.** Every page's: home, where the page is, the counts as
   `ai: R←Q · drafts: N`, and a link to Settings. `R` is the running runs
   and `Q` the queued ones that start by themselves, in their turn; the
@@ -4644,9 +4677,9 @@ fonttools (run through `uv`, which only this task needs) to
     sweep then does. Ungroup releases the members (see One group per PR),
     which show as ungrouped rows, and keeps the group as history; its page
     then says "ungrouped by you" and its More menu has Rename and Delete.
-    The group page it lands on says so with an Undo, as Clear merged &
-    closed's: the dashboard remembers in memory the groups it just
-    ungrouped, and Undo (`/labels/<id>/ungroup/undo`), once, groups again
+    The group page it lands on, or `/labels` when started from there, says
+    so with an Undo, as Clear merged & closed's: the dashboard remembers in
+    memory the groups it just ungrouped, and Undo (`/labels/<id>/ungroup/undo`), once, groups again
     the members that haven't joined another group since, pins them under
     the cap and says how many it pinned and how many were over it. It's
     refused while an open group has the name, and stays offered until it

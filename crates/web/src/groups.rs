@@ -1,14 +1,19 @@
 //! The open groups as rows of the index's tabs, review groups in Reviews
 //! you owe and groups of your PRs in Your PRs, each with its member rows
-//! under it, and the lists of open and past groups at `/labels`. Nothing
-//! here posts: a group row's actions are the group page's own routes.
+//! under it, and the table of every group, past ones too, at `/labels`.
+//! Nothing here posts: a group row's actions are the group page's own routes.
 
 use std::collections::HashMap;
 
-use axum::{Router, extract::Query, extract::State, routing::get};
+use axum::{
+    Router,
+    extract::{Query, State},
+    response::{IntoResponse, Redirect, Response},
+    routing::get,
+};
 use maud::{Markup, html};
 use sanic_core::pr::PrKey;
-use sanic_store::{Label, LabelId, LabelKind};
+use sanic_store::{ClosedWhy, Label, LabelId, LabelKind};
 use serde::Deserialize;
 
 use crate::{
@@ -69,7 +74,7 @@ impl GroupRows {
     pub(crate) fn past_link(&self) -> Markup {
         html! {
             @if self.past > 0 {
-                p.groups-past { a href="/labels?closed=1" { (plural(self.past, "past group", "past groups")) } }
+                p.groups-past { a href=(PAST) { (plural(self.past, "past group", "past groups")) } }
             }
         }
     }
@@ -145,11 +150,18 @@ impl Targets {
             0
         };
         Self {
-            paste: open.then(|| format!("/intake?group={id}")),
+            paste: paste_href(&group.label),
             review_left: (left > 0).then(|| format!("{}/review-left", href(id))),
             left,
         }
     }
+}
+
+/// Where Paste into group goes, preset to `label`, while it's open.
+fn paste_href(label: &Label) -> Option<String> {
+    label
+        .is_open()
+        .then(|| format!("/intake?group={}", label.id))
 }
 
 /// A group's actions, the same on its index row and its page: Copy for
@@ -160,14 +172,13 @@ impl Targets {
 pub(crate) fn actions(app: &App, group: &Group, targets: &Targets, back: Option<&str>) -> Markup {
     let label = &group.label;
     let page = href(label.id);
-    let copy = labels::slack_copy(app, group);
     let finished = if group.is_mine() && label.is_open() {
         group.finished()
     } else {
         0
     };
     html! {
-        (copy_button())
+        (copy_button("Copy for Slack", None))
         @if finished > 0 {
             form method="post" action={ (page) "/clear-finished" } data-in-place {
                 (csrf_field(app))
@@ -196,9 +207,16 @@ pub(crate) fn actions(app: &App, group: &Group, targets: &Targets, back: Option<
                 a.linkbtn href={ (page) "/delete" } data-dialog { "Delete" }
             }
         }
-        @if let Some(copy) = &copy { (copy_text(copy)) }
+        (copy_source(app, group))
+    }
+}
+
+/// What Copy for Slack reads of `group`.
+fn copy_source(app: &App, group: &Group) -> Markup {
+    html! {
+        @if let Some(copy) = labels::slack_copy(app, group) { (copy_text(&copy)) }
         // Every PR is approved and hidden: the script says so by its name.
-        @else { span.slack-none hidden { (label.name) } }
+        @else { span.slack-none hidden { (group.label.name) } }
     }
 }
 
@@ -238,7 +256,7 @@ pub(crate) fn loose_row(copy: &LooseCopy, shown: usize, listed: usize) -> Markup
                 }
             }
             span.a {
-                (copy_button())
+                (copy_button("Copy for Slack", None))
                 pre.slack-head-plain hidden { (copy.head_plain) }
                 pre.slack-head-html hidden { (copy.head_html) }
                 (copy_text(&copy.copy))
@@ -247,10 +265,12 @@ pub(crate) fn loose_row(copy: &LooseCopy, shown: usize, listed: usize) -> Markup
     }
 }
 
-fn copy_button() -> Markup {
+/// Copy for Slack, reading `words`; `named` is its accessible name when
+/// they don't say enough.
+fn copy_button(words: &str, named: Option<&str>) -> Markup {
     html! {
-        button.linkbtn type="button" data-slack-copy hidden {
-            "Copy for Slack" (row_key("C"))
+        button.linkbtn type="button" data-slack-copy hidden aria-label=[named] {
+            (words) (row_key("C"))
         }
     }
 }
@@ -373,104 +393,268 @@ pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str) -> Markup {
     }
 }
 
-/// "11 PRs · Quinn · pasted Dec 9", leaving out what the label hasn't. A
-/// group of your PRs is never pasted, so its date is when it was created.
+/// "11 PRs · Quinn · pasted Dec 9", leaving out what the label hasn't.
 fn source_line(label: &Label) -> String {
     let mut parts = vec![plural(label.members, "PR", "PRs")];
     parts.extend(label.source.clone());
+    parts.extend(dated(label));
+    parts.join(" · ")
+}
+
+/// "pasted Dec 9", or of a group of your PRs, which nothing pasted,
+/// "created Dec 9".
+fn dated(label: &Label) -> Option<String> {
     let how = match label.kind {
         LabelKind::Review => "pasted",
         LabelKind::Mine => "created",
     };
-    parts.extend(short_date(&label.created_at).map(|date| format!("{how} {date}")));
-    parts.join(" · ")
+    short_date(&label.created_at).map(|date| format!("{how} {date}"))
 }
 
-/// `?closed=` as the list takes it.
+/// The page of every group, where the actions started from it come back to.
+pub(crate) const LIST: &str = "/labels";
+
+/// Its past groups.
+const PAST: &str = "/labels#past";
+
+/// The way back to the page of groups, if the `back` an action's link or
+/// form carried is that. Nothing else is taken, so the redirect it makes
+/// never leaves the page.
+pub(crate) fn back_to_list(back: Option<&str>) -> Option<&'static str> {
+    (back == Some(LIST)).then_some(LIST)
+}
+
+/// `?closed=` as the list takes it, and what the query says just happened.
+/// That only picks the words and the Undo offered; it changes nothing.
 #[derive(Debug, Deserialize)]
 struct ListQuery {
     closed: Option<String>,
+    /// The group just ungrouped, which offers its Undo.
+    ungrouped: Option<LabelId>,
+    /// The group that Undo grouped again, with how many members were pinned
+    /// and left over the cap.
+    regrouped: Option<LabelId>,
+    pinned: Option<u32>,
+    over: Option<u32>,
 }
 
-/// The groups, open ones, or with `?closed=1` the closed, in a plain page.
-async fn list(State(app): State<Shared>, Query(query): Query<ListQuery>) -> Result<Markup, Error> {
-    let closed = match query.closed.as_deref() {
-        None | Some("" | "0" | "false") => false,
-        Some("1" | "true") => true,
+/// The open groups of `labels`, each with what its bar and copy read of it,
+/// unless it has no PRs to read. One deleted or closed since they were read
+/// is left out: the next refresh has it right.
+fn load_open(app: &App, labels: Vec<Label>) -> Result<Vec<(Label, Option<Loaded>)>, Error> {
+    let mut open = Vec::with_capacity(labels.len());
+    for label in labels {
+        if label.members == 0 {
+            open.push((label, None));
+            continue;
+        }
+        match Group::load(app, label.id) {
+            Ok(group) if group.label.is_open() => {
+                let label = group.label.clone();
+                let loaded = (!group.members.is_empty()).then(|| {
+                    let c = counts(&group);
+                    (group, c)
+                });
+                open.push((label, loaded));
+            }
+            Ok(_) | Err(Error::NotFound(_)) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(open)
+}
+
+/// A group's members and their counts.
+type Loaded = (Group, Counts);
+
+/// Every group, open, empty and past, as one table with each group's
+/// actions. `?closed=1`, which was a page of the past ones, goes to them.
+async fn list(
+    State(app): State<Shared>,
+    Query(query): Query<ListQuery>,
+) -> Result<Response, Error> {
+    match query.closed.as_deref() {
+        None | Some("" | "0" | "false") => {}
+        Some("1" | "true") => return Ok(Redirect::to(PAST).into_response()),
         Some(other) => {
             return Err(Error::BadRequest(format!(
                 "closed is 1 or 0, not {other:?}"
             )));
         }
-    };
-    let (labels, others) = {
+    }
+    // The past ones only ever grow in number, so they're drawn from this one
+    // read, with nothing of their members.
+    let (open, past) = {
         let store = app.store();
         (
-            store.labels(closed).map_err(Error::internal)?,
-            store.closed_label_count().map_err(Error::internal)?,
+            store.labels(false).map_err(Error::internal)?,
+            store.labels(true).map_err(Error::internal)?,
         )
     };
-    let (empty, full): (Vec<&Label>, Vec<&Label>) =
-        labels.iter().partition(|label| !closed && is_empty(label));
-    let title = if closed { "Past groups" } else { "Groups" };
-    let here = if closed {
-        "/labels?closed=1"
-    } else {
-        "/labels"
-    };
+    let open = load_open(&app, open)?;
     let content = html! {
-        h1 { (title) }
-        div #groups hx-get=(here) hx-trigger=(crate::live::TRIGGER) hx-select="#groups"
+        h1 { "Groups" }
+        (list_note(&app, &query)?)
+        div #groups hx-get=(LIST) hx-trigger=(crate::live::TRIGGER) hx-select="#groups"
             hx-swap="outerHTML" {
-            @if labels.is_empty() {
-                p.dim {
-                    @if closed { "No group is finished or ungrouped." } @else { "No group is open." }
-                }
-            }
-            @if !full.is_empty() {
-                ul.group-list { @for label in &full { (list_item(label)) } }
-            }
-            @if !empty.is_empty() {
-                h2.group-h { "Empty" }
-                p.dim { "Groups of your PRs with none in them. Each comes back to the index with the next PR you add." }
-                ul.group-list { @for label in &empty { (list_item(label)) } }
-            }
-            p {
-                @if closed {
-                    a href="/labels" { "Open groups" }
-                } @else if others > 0 {
-                    a href="/labels?closed=1" { (others) " past" }
-                }
-            }
+            @if open.is_empty() { p.dim { "No group is open." } }
+            @if !(open.is_empty() && past.is_empty()) { (table(&app, &open, &past)) }
         }
     };
-    let crumbs = if closed {
-        vec![html! { a href="/labels" { "Groups" } }, html! { "Past" }]
-    } else {
-        vec![html! { "Groups" }]
-    };
-    Ok(page::layout_in(&app, Kind::Other, title, &crumbs, &content))
+    let crumbs = [html! { "Groups" }];
+    Ok(page::layout_in(&app, Kind::Groups, "Groups", &crumbs, &content).into_response())
 }
 
-/// A group of a list: open, or past and history only, saying how it ended.
-fn list_item(label: &Label) -> Markup {
-    let id: LabelId = label.id;
-    html! {
-        li.group-item {
-            a.lb-name href=(href(id)) title=(label.name) { (label.name) }
-            @if label.kind == LabelKind::Mine {
-                span.lb-kind title="A group of your own PRs" { "mine" }
+/// The line over the table for an Ungroup or its Undo that came back to it.
+fn list_note(app: &App, query: &ListQuery) -> Result<Markup, Error> {
+    let find = |id: Option<LabelId>| match id {
+        Some(id) => app.store().label(id).map_err(Error::internal),
+        None => Ok(None),
+    };
+    let ungrouped = find(query.ungrouped)?.filter(|label| labels::can_regroup(app, label));
+    let regrouped = find(query.regrouped)?.filter(Label::is_open);
+    Ok(html! {
+        @if let Some(label) = &ungrouped { (labels::ungrouped_line(app, label, Some(LIST))) }
+        @if let Some(label) = &regrouped {
+            div.note.lb-note role="status" {
+                "Grouped " (label.name) " again. "
+                (labels::polled_again(label.kind, query.pinned.unwrap_or(0), query.over.unwrap_or(0)))
             }
-            span.dim {
-                " " (source_line(label))
-                @match (label.closed_at.as_deref().and_then(short_date), label.closed_why) {
-                    (Some(date), Some(sanic_store::ClosedWhy::Done)) => {
-                        " · finished: every PR settled, " (date)
+        }
+    })
+}
+
+/// The table's column heads.
+const COLUMNS: [(&str, &str); 12] = [
+    ("Group", "gname"),
+    ("Kind", "gkind"),
+    ("PRs", "gnum"),
+    ("Source", "gsource"),
+    ("Date", "gdate"),
+    ("Ended", "gended"),
+    ("Progress", "gprogress"),
+    ("Copy for Slack", "gcopy"),
+    ("Paste into group", "gpaste"),
+    ("Rename", "grename"),
+    ("Ungroup", "gungroup"),
+    ("Delete", "gdelete"),
+];
+
+/// The open groups, then the empty and the `past` under headings of their
+/// own, in one table, so their columns line up.
+fn table(app: &App, open: &[(Label, Option<Loaded>)], past: &[Label]) -> Markup {
+    let (empty, full): (Vec<_>, Vec<_>) = open.iter().partition(|(label, _)| is_empty(label));
+    html! {
+        div.gtable-wrap {
+            table.gtable {
+                thead {
+                    tr { @for (words, class) in COLUMNS { th.(class) scope="col" { (words) } } }
+                }
+                @if !full.is_empty() {
+                    tbody {
+                        @for (label, loaded) in &full { (table_row(app, label, loaded.as_ref())) }
                     }
-                    (Some(date), _) => { " · ungrouped by you, " (date) }
-                    (None, _) => {}
+                }
+                @if !empty.is_empty() {
+                    tbody {
+                        (section_head("Empty", "Groups of your PRs with none in them. Each comes back to the index with the next PR you add."))
+                        @for (label, _) in &empty { (table_row(app, label, None)) }
+                    }
+                }
+                @if !past.is_empty() {
+                    tbody #past {
+                        (section_head("Past", "Finished or ungrouped, the latest first."))
+                        @for label in past { (table_row(app, label, None)) }
+                    }
                 }
             }
         }
     }
+}
+
+/// The heading of a part of the table, and what's in it.
+fn section_head(name: &str, what: &str) -> Markup {
+    html! {
+        tr.gsection {
+            th scope="rowgroup" colspan=(COLUMNS.len()) { span { b { (name) } " " (what) } }
+        }
+    }
+}
+
+/// A group's row: a cell for each column, empty where the column has
+/// nothing to say of it or its action doesn't apply. The keys act on the
+/// selected one, as on an index row. An open group is `loaded` if it has
+/// PRs; a past one never is, so its Copy for Slack has the script read the
+/// text from the group's page.
+fn table_row(app: &App, label: &Label, loaded: Option<&Loaded>) -> Markup {
+    let id = label.id;
+    let page = href(id);
+    let name = &label.name;
+    let paste = paste_href(label);
+    let elsewhere = !label.is_open() && label.members > 0;
+    let ended = ended(label);
+    html! {
+        tr data-row data-key={ "group:" (id) } data-href=(page) data-group=(id)
+            data-copy[loaded.is_some() || elsewhere] data-copy-from=[elsewhere.then_some(&page)]
+            data-paste=[&paste] {
+            td.gname { a.lb-name href=(page) title=(name) { (name) } }
+            td {
+                @match label.kind {
+                    LabelKind::Mine => { span.lb-kind title="A group of your own PRs" { "yours" } }
+                    LabelKind::Review => { "review" }
+                }
+            }
+            td.gnum { (label.members) }
+            td.gsource title=[&label.source] { @if let Some(source) = &label.source { (source) } }
+            td { @if let Some(dated) = dated(label) { (dated) } }
+            td title=[ended.as_ref().map(|(_, why)| why)] {
+                @if let Some((ended, _)) = &ended { (ended) }
+            }
+            td.gprogress {
+                @if let Some((_, c)) = loaded {
+                    div.gbar {
+                        (bar(label.kind, c, &format!("gbar-{id}")))
+                        (info(label.kind, c, &format!("gpop-{id}")))
+                    }
+                }
+            }
+            td.a.gcopy {
+                @if loaded.is_some() || elsewhere {
+                    (copy_button("Copy", Some(&format!("Copy {name} for Slack"))))
+                }
+                @if let Some((group, _)) = loaded { (copy_source(app, group)) }
+            }
+            td.a {
+                @if let Some(paste) = &paste {
+                    a.linkbtn href=(paste) data-dialog aria-label={ "Paste into group " (name) } {
+                        "Paste" (row_key("b"))
+                    }
+                }
+            }
+            td.a { (card_link(&page, "rename", "Rename", name)) }
+            td.a {
+                @if label.is_open() { (card_link(&page, "ungroup", "Ungroup", name)) }
+            }
+            td.a { (card_link(&page, "delete", "Delete", name)) }
+        }
+    }
+}
+
+/// The link to a card of the group page's More menu, for the group `name`
+/// at `page`, coming back to the table.
+fn card_link(page: &str, action: &str, word: &str, name: &str) -> Markup {
+    let back = serde_urlencoded::to_string([("back", LIST)]).unwrap_or_default();
+    html! {
+        a.linkbtn href={ (page) "/" (action) "?" (back) } data-dialog
+            aria-label={ (word) " " (name) } { (word) }
+    }
+}
+
+/// How and when a past group ended, and that in full.
+fn ended(label: &Label) -> Option<(String, &'static str)> {
+    let date = label.closed_at.as_deref().and_then(short_date)?;
+    Some(match label.closed_why {
+        Some(ClosedWhy::Done) => (format!("finished {date}"), "Every PR settled"),
+        _ => (format!("ungrouped {date}"), "Ungrouped by you"),
+    })
 }

@@ -33,6 +33,10 @@
       const group = document.getElementById("group");
       return group ? [group] : [];
     }
+    if (page === "groups") {
+      const groups = document.getElementById("groups");
+      return groups ? [groups] : [];
+    }
     const drafts = document.getElementById("drafts");
     return drafts ? [drafts] : [];
   }
@@ -41,7 +45,8 @@
   // to move into it; see moveBy), and so are a folded group's members,
   // whose group row stays.
   function rows(list) {
-    const rowsOf = page === "index" || page === "queue" || page === "label" ? "[data-row]" : ".draft";
+    const rowsOf =
+      page === "index" || page === "queue" || page === "label" || page === "groups" ? "[data-row]" : ".draft";
     const all = list.querySelectorAll(rowsOf);
     return Array.from(all).filter(function (row) {
       // The other tab's rows are hidden, but still its list to come back to.
@@ -65,11 +70,11 @@
     if (button) button.setAttribute("aria-expanded", String(open));
   }
 
-  // What a group's keys act on: the selected group row on the index, the
-  // page's actions on a group's page, or null.
+  // What a group's keys act on: the selected group row on the index or in
+  // the table of groups, the page's actions on a group's page, or null.
   function groupRow() {
     if (page === "label") return document.getElementById("lb-acts");
-    const row = page === "index" && currentRow();
+    const row = (page === "index" || page === "groups") && currentRow();
     return row && row.matches("[data-group]") ? row : null;
   }
 
@@ -303,10 +308,11 @@
     // No storage, no notice.
   }
 
-  // On the index, an element of a group's row (its actions included), whose
-  // actions that lead away land with a push, so Back comes back to the index.
+  // On the index or in the table of groups, an element of a group's row (its
+  // actions included), whose actions that lead away land with a push, so
+  // Back comes back to it.
   function fromGroupRow(el) {
-    return page === "index" && Boolean(el && el.closest && el.closest("[data-group]"));
+    return (page === "index" || page === "groups") && Boolean(el && el.closest && el.closest("[data-group]"));
   }
 
   // `settled`: a key onKey has checked, or a click after the page settled.
@@ -761,10 +767,10 @@
           if (more.contains(document.activeElement)) more.querySelector("summary").focus();
           break;
         }
-        // Nothing else takes it: Esc clears the selected row, on the index
-        // and a group's page. The selection lives only here, so a refresh
-        // doesn't bring it back.
-        if ((page === "index" || page === "label") && currentRow()) {
+        // Nothing else takes it: Esc clears the selected row, on the index,
+        // a group's page and the table of groups. The selection lives only
+        // here, so a refresh doesn't bring it back.
+        if ((page === "index" || page === "label" || page === "groups") && currentRow()) {
           selected[focus] = undefined;
           draw(false);
           break;
@@ -808,7 +814,7 @@
         }
         const row = currentRow();
         if (!row || e.target !== document.body) return;
-        if (page === "index" || page === "queue" || page === "label") go(row.dataset.href);
+        if (page === "index" || page === "queue" || page === "label" || page === "groups") go(row.dataset.href);
         else editDraft(row);
         break;
       }
@@ -919,7 +925,7 @@
         // Review all left, on a group's page or its row; the card always
         // asks, and leaves out a PR whose changes reach `.claude`.
         const row = groupRow();
-        if (!row) return;
+        if (!row || page === "groups") return;
         if (!row.dataset.reviewLeft) {
           say("R reviews all the PRs left in the group, when there are some");
           break;
@@ -929,9 +935,10 @@
       }
       case "C": {
         // Copy for Slack, on a group's page or its row, or your ungrouped
-        // PRs' row; on the index, it takes the ticked rows from anywhere.
-        const at = page === "index" && currentRow();
-        const row = at && at.matches("[data-copy]") ? at : groupRow();
+        // PRs' row; on the index, it takes the ticked rows from anywhere. A
+        // group with no PRs, in the table of groups, has nothing to copy.
+        const at = page === "label" ? groupRow() : (page === "index" || page === "groups") && currentRow();
+        const row = at && at.matches("[data-copy], #lb-acts") ? at : null;
         if (!chosen(row).length) return;
         copyForSlack(row);
         break;
@@ -1002,10 +1009,11 @@
       case "d": {
         // The selected row's reviewers, or its lead's run and drafts: focus
         // opens the popover, and Esc closes it.
-        const listed = page === "index" || page === "label";
+        const listed = page === "index" || page === "label" || (page === "groups" && e.key === "d");
         const row = listed && currentRow();
         const opener = row && row.querySelector(e.key === "v" ? ".rb" : ".pp, .lbi");
         if (opener) opener.focus();
+        else if (page === "groups" && listed) say("d shows the counts of an open group with PRs");
         else if (listed) say(e.key + " shows the selected row's " + (e.key === "v" ? "reviewers" : "run and drafts"));
         else return;
         break;
@@ -1238,6 +1246,19 @@
     if (e.detail.target && e.detail.target.isConnected) localTimes(e.detail.target);
   });
 
+  // The table of groups, scrolled sideways in a narrow window, comes back
+  // from a refresh where it was. Before the handlers that place popovers.
+  if (page === "groups") {
+    let scrolled = 0;
+    const wrap = () => document.querySelector(".gtable-wrap");
+    document.body.addEventListener("htmx:beforeSwap", function () {
+      scrolled = wrap() ? wrap().scrollLeft : 0;
+    });
+    document.body.addEventListener("htmx:afterSwap", function () {
+      if (wrap()) wrap().scrollLeft = scrolled;
+    });
+  }
+
   // The index's popovers: who reviewed a PR (.rb), what's behind its
   // lead (.pp), and a group's counts, from its "(i)" (.lbi) or its bar
   // (.lbb). CSS shows them on hover and focus; while one is shown it's
@@ -1302,7 +1323,7 @@
   // paint later, so without the mark the row's hover look and the
   // popover blink out on every refresh. The marks go at the mouse's next
   // event, by when :hover has caught up.
-  const HOVERABLE = ".ib:hover, .ib > .t a:hover, .aip:hover, " + HOVERED;
+  const HOVERABLE = ".ib:hover, .ib > .t a:hover, .aip:hover, .gtable [data-row]:hover, " + HOVERED;
   let hovMarks = [];
   function markOf(el) {
     if (popover(el)) {
@@ -1312,7 +1333,7 @@
     // A row's title link, by its row.
     const row = el.matches("a") ? el.closest(".ib") : el;
     const at = row.dataset.key
-      ? '.ib[data-key="' + CSS.escape(row.dataset.key) + '"]'
+      ? '[data-row][data-key="' + CSS.escape(row.dataset.key) + '"]'
       : row.id
         ? "#" + CSS.escape(row.id)
         : null;
@@ -2762,7 +2783,7 @@
     if (!row || e.target.closest(OWN_TARGET)) return;
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed && selection.toString().trim()) return;
-    const href = (page === "index" || page === "label") && row.dataset.href;
+    const href = (page === "index" || page === "label" || page === "groups") && row.dataset.href;
     if (e.type === "auxclick") {
       if (e.button !== 1 || !href) return;
       e.preventDefault();
@@ -2907,9 +2928,80 @@
         .join(typed ? "<br>" : ""),
     };
   }
+  // The latest copy asked for: one it overtakes neither writes nor says
+  // anything.
+  let copies = 0;
+  // How long a past group's page may take to answer.
+  const COPY_LIMIT_MS = 10000;
+  // Copy for Slack on a past group's row, which has no text of its own: the
+  // table has any number of them, so theirs is read from the group's page,
+  // only when it's asked for. The clipboard is handed the text to come,
+  // since a write that starts once it's here may be too late after the click.
+  function copyFrom(href) {
+    const ask = ++copies;
+    if (!navigator.clipboard) {
+      say("Copy failed");
+      return;
+    }
+    say("Copying…", true);
+    let why = "Copy failed";
+    const control = new AbortController();
+    const timer = setTimeout(function () {
+      why = "Copy failed: no answer in time; try again";
+      control.abort();
+    }, COPY_LIMIT_MS);
+    const copy = fetch(href, { credentials: "same-origin", signal: control.signal })
+      .then(function (resp) {
+        if (resp.status === 404) why = "Copy failed: that group is gone";
+        if (!resp.ok) throw new Error(String(resp.status));
+        return resp.text();
+      })
+      .then(function (text) {
+        const acts = new DOMParser().parseFromString(text, "text/html").getElementById("lb-acts");
+        if (!acts) throw new Error("no text");
+        if (!copyable(acts)) {
+          const name = acts.querySelector(".slack-none").textContent;
+          why = "Nothing copied: every PR in " + name + " is approved, and Your PRs hides those";
+          throw new Error("nothing to copy");
+        }
+        // Refusing the text is what keeps it off the clipboard.
+        if (ask !== copies) throw new Error("overtaken");
+        return slackText([acts]);
+      })
+      .finally(() => clearTimeout(timer));
+    const blob = (name, type) => copy.then((c) => new Blob([c[name]], { type: type }));
+    let written;
+    try {
+      written =
+        typeof ClipboardItem === "undefined" || !navigator.clipboard.write
+          ? copy.then((c) => navigator.clipboard.writeText(c.plain))
+          : navigator.clipboard.write([
+              new ClipboardItem({
+                "text/plain": blob("plain", "text/plain"),
+                "text/html": blob("html", "text/html"),
+              }),
+            ]);
+    } catch (err) {
+      written = Promise.reject(err);
+    }
+    // Waits for the text too, so a failure to read it is what's said.
+    Promise.all([copy, written]).then(
+      function () {
+        if (ask === copies) say("Copied");
+      },
+      function () {
+        if (ask === copies) say(why);
+      }
+    );
+  }
   // The text the rows' actions carry: `row`'s, a group page's or an index
   // row's, with the ticked index rows'.
   function copyForSlack(row) {
+    if (row && row.dataset.copyFrom) {
+      copyFrom(row.dataset.copyFrom);
+      return;
+    }
+    const ask = ++copies;
     const all = chosen(row);
     const rows = all.filter(copyable);
     const names = all.filter((r) => !copyable(r)).map((r) => r.querySelector(".slack-none").textContent);
@@ -2942,11 +3034,12 @@
     }
     written.then(
       function () {
+        if (ask !== copies) return;
         const said = all.length > 1 ? "Copied " + groupsIn(rows.length) : "Copied";
         say(skipped ? said + "; skipped " + groupsIn(names.length) + ": " + skipped : said);
       },
       function () {
-        say("Copy failed");
+        if (ask === copies) say("Copy failed");
       }
     );
   }

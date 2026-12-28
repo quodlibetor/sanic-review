@@ -52,6 +52,7 @@ use crate::{App, Context, Control, Dashboard, RunWait, Sources, SyncAsk, Tracked
 
 mod error_pages;
 mod home_sections;
+mod labels_table;
 mod mine_groups;
 mod row_groups;
 
@@ -9114,6 +9115,11 @@ async fn help_shows_only_the_groups_of_keys_the_page_takes() {
             &["Everywhere", "Move"],
             &["This page's actions", "In a dialog"],
         ),
+        (
+            "/labels".to_owned(),
+            &["Everywhere", "Move"],
+            &["The selected group", "In a dialog"],
+        ),
         ("/intake".to_owned(), &["Everywhere"], &["In a dialog"]),
         ("/settings".to_owned(), &["Everywhere"], &["In a dialog"]),
     ] {
@@ -14645,7 +14651,7 @@ async fn group_rows_list_open_groups_newest_first_in_their_tab() {
     assert!(group_row(owed, newer).contains("2 PRs · pasted "), "{owed}");
     assert!(
         page.body
-            .contains(r#"<p class="groups-past"><a href="/labels?closed=1">1 past group</a></p>"#),
+            .contains(r#"<p class="groups-past"><a href="/labels#past">1 past group</a></p>"#),
         "{}",
         page.body
     );
@@ -15150,7 +15156,7 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         // What a group row starts on the index lands with a push, so Back
         // comes back to the index: the row's own forms, and the cards its
         // keys and links open.
-        r#"return page === "index" && Boolean(el && el.closest && el.closest("[data-group]"));"#,
+        r#"return (page === "index" || page === "groups") && Boolean(el && el.closest && el.closest("[data-group]"));"#,
         "openDialog(link.href, Date.now() - shown >= SETTLE_MS, link)",
         r#"if (fromGroupRow(row)) card.dataset.fromRow = "";"#,
         r#"if (away && (fromGroupRow(form) || form.closest(".cf[data-from-row]"))) here.assign(to.href);"#,
@@ -15177,7 +15183,7 @@ async fn the_refresh_keeps_a_hovered_row_and_popover_steady() {
     let f = fixture(false).await;
     let script = f.get("/assets/app.js").await.body;
     for needle in [
-        r#"const HOVERABLE = ".ib:hover, .ib > .t a:hover, .aip:hover, " + HOVERED;"#,
+        r#"const HOVERABLE = ".ib:hover, .ib > .t a:hover, .aip:hover, .gtable [data-row]:hover, " + HOVERED;"#,
         "    noteHovered();\n    const active = document.activeElement;",
         "document.querySelectorAll(HOVERED).forEach(place);\n    applyHovered();",
         r#"["mousemove", "mouseover", "mouseout"].forEach(function (type) {"#,
@@ -15217,7 +15223,9 @@ async fn esc_clears_the_selection_when_nothing_else_takes_it() {
         .find(r#"document.querySelectorAll("details.more[open]")"#)
         .unwrap();
     let clear = esc
-        .find(r#"if ((page === "index" || page === "label") && currentRow()) {"#)
+        .find(
+            r#"if ((page === "index" || page === "label" || page === "groups") && currentRow()) {"#,
+        )
         .unwrap();
     assert!(back < more && more < clear, "{esc}");
     assert!(
@@ -15250,10 +15258,10 @@ async fn esc_clears_the_selection_when_nothing_else_takes_it() {
 }
 
 #[tokio::test]
-async fn past_groups_list_is_history_only() {
+async fn past_groups_come_last_and_are_history_only() {
     let f = fixture(false).await;
     let label = f.group();
-    let open = f.new_label("Still open", None);
+    f.new_label("Still open", None);
     f.store().close_label(label).unwrap();
     let finished = f.new_label("All settled", None);
     f.label_pr(finished, &quiet_snapshot(91, "Anything"));
@@ -15261,29 +15269,33 @@ async fn past_groups_list_is_history_only() {
         .mark_closed(&key(91), sanic_core::pr::ClosedAs::Merged, "me")
         .unwrap();
 
-    let page = f.get("/labels?closed=1").await;
-    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    let body = &page.body;
-    assert!(body.contains("<h1>Past groups</h1>"), "{body}");
-    assert!(body.contains("SANIC-3368"), "{body}");
-    assert!(!body.contains("Still open"), "{body}");
-    assert!(body.contains("ungrouped by you, "), "{body}");
-    assert!(body.contains("finished: every PR settled, "), "{body}");
-    assert!(body.contains("8 PRs"), "{body}");
+    let body = f.get("/labels").await.body;
+    let at = position(&body, r#"<tbody id="past">"#);
+    let past = &body[at..at + position(&body[at..], "</tbody>")];
+    assert!(position(&body, ">Still open</a>") < at, "{body}");
+    assert!(!past.contains("Still open"), "{past}");
+    assert!(past.contains("SANIC-3368"), "{past}");
+    assert!(
+        past.contains(r#"<td title="Ungrouped by you">ungrouped "#),
+        "{past}"
+    );
+    assert!(
+        past.contains(r#"<td title="Every PR settled">finished "#),
+        "{past}"
+    );
+    assert!(past.contains(r#"<td class="gnum">8</td>"#), "{past}");
     let main = &body[body.find("<main>").unwrap()..];
     assert!(!main.contains("/reopen"), "{main}");
     assert!(!main.contains("<form"), "{main}");
-    assert!(body.contains(r#"<a href="/labels">Groups</a>"#), "{body}");
 
-    let list = f.get("/labels").await.body;
-    assert!(list.contains("Still open"), "{list}");
-    assert!(!list.contains("SANIC-3368"), "{list}");
-    assert!(
-        list.contains(r#"<a href="/labels?closed=1">2 past</a>"#),
-        "{list}"
-    );
+    // The page of past groups there was goes to them.
+    for closed in ["1", "true"] {
+        let old = f.get(&format!("/labels?closed={closed}")).await;
+        assert!(old.status.is_redirection(), "{}", old.body);
+        assert_eq!(location(&old), "/labels#past");
+    }
+    assert!(!body.contains("closed=1"), "{body}");
     assert!(f.get("/labels?closed=0").await.body.contains("Still open"));
-    let _ = open;
     // There's no reopening.
     let reopen = f.post(&format!("/labels/{label}/reopen"), &[]).await;
     assert_eq!(reopen.status, StatusCode::NOT_FOUND, "{}", reopen.body);
@@ -15392,7 +15404,7 @@ async fn group_rows_escape_label_names() {
     assert!(!strip.contains(" style="), "{strip}");
 
     f.store().close_label(label).unwrap();
-    let closed = f.get("/labels?closed=1").await.body;
+    let closed = f.get("/labels").await.body;
     assert!(!closed.contains("<script>alert"), "{closed}");
     assert!(
         closed.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
@@ -16261,7 +16273,9 @@ async fn a_group_changed_by_the_cli_shows_on_open_pages() {
     assert!(list.contains("rolling start"), "{list}");
     // Nobody pasted it.
     assert!(
-        list.contains("1 PR · created ") && !list.contains("pasted"),
+        list.contains(r#"<td class="gnum">1</td>"#)
+            && list.contains("<td>created ")
+            && !list.contains("<td>pasted "),
         "{list}"
     );
 }

@@ -33,7 +33,7 @@ use tracing::info;
 use crate::{
     App, Error, PrPath, Shared,
     cells::plural,
-    groups,
+    groups::{self, LIST, back_to_list},
     index::{Overview, archive_form_in_group, closed_cells, my_cells, owed_cells, owed_now, since},
     page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref, row_key},
     pr_href,
@@ -183,11 +183,7 @@ impl Group {
 
     /// The cap on the pins of a group of this kind.
     fn cap(&self) -> u32 {
-        if self.is_mine() {
-            MAX_MINE_PINNED
-        } else {
-            MAX_LABEL_PINNED
-        }
+        cap(self.label.kind)
     }
 
     /// How many members a refresh last found merged, closed or gone: what
@@ -241,6 +237,14 @@ impl Group {
         review_left(&self.members, &self.overview, &self.polled)
             .0
             .len()
+    }
+}
+
+/// The cap on the pins of a group of `kind`.
+fn cap(kind: LabelKind) -> u32 {
+    match kind {
+        LabelKind::Mine => MAX_MINE_PINNED,
+        LabelKind::Review => MAX_LABEL_PINNED,
     }
 }
 
@@ -312,8 +316,7 @@ pub(crate) fn short_date(at: &str) -> Option<String> {
 }
 
 /// The page's head: the name and "(i)", then the group row's actions,
-/// whose keys work here, then the bar. A past group says how it ended, as
-/// the list of past groups does.
+/// whose keys work here, then the bar. A past group says how it ended.
 fn header(app: &App, group: &Group) -> Markup {
     let label = &group.label;
     let c = counts(group);
@@ -412,13 +415,8 @@ fn note_line(app: &App, group: &Group, note: &Note, offer: Option<&Offer>) -> Ma
     } else if let Some(key) = parse(&note.restored) {
         Some(html! { "Put " (key) " back in the group." })
     } else if let Some(pinned) = note.regrouped {
-        let over = note.over.unwrap_or(0);
         Some(html! {
-            "Grouped again. " (plural(pinned, "PR", "PRs")) " polled again"
-            @if over > 0 {
-                "; " (over) " over the " (group.cap()) "-PR group cap aren't polled"
-            }
-            "."
+            "Grouped again. " (polled_again(group.label.kind, pinned, note.over.unwrap_or(0)))
         })
     } else if let (Some(how), Some(key)) = (&note.polled, parse(&note.pr)) {
         Some(html! {
@@ -437,23 +435,52 @@ fn note_line(app: &App, group: &Group, note: &Note, offer: Option<&Offer>) -> Ma
     } else {
         None
     };
-    // Only one `ungroup` just did, and only while it stays ungrouped.
-    let ungrouped =
-        note.ungrouped.is_some() && !group.label.is_open() && app.ungrouped().contains(&id);
+    let ungrouped = note.ungrouped.is_some() && can_regroup(app, &group.label);
     html! {
         @if let Some(said) = said {
             div.note.lb-note role="status" { (said) }
         }
-        @if ungrouped {
-            div.note.lb-note role="status" {
-                "Ungrouped " (group.label.name) ": its PRs show as ungrouped rows now. "
-                form method="post" action={ (href(id)) "/ungroup/undo" } data-in-place {
-                    (csrf_field(app))
-                    button.btn type="submit" { "Undo" }
-                }
+        @if ungrouped { (ungrouped_line(app, &group.label, None)) }
+        @if let Some(offer) = offer { (offer_line(app, id, offer)) }
+    }
+}
+
+/// Whether Ungroup's Undo can group `label` again: only one it just did,
+/// and only while it stays ungrouped.
+pub(crate) fn can_regroup(app: &App, label: &Label) -> bool {
+    !label.is_open() && app.ungrouped().contains(&label.id)
+}
+
+/// What Ungroup just did to `label`, with its Undo, which comes back to
+/// `back`, if given, or else to the group's page.
+pub(crate) fn ungrouped_line(app: &App, label: &Label, back: Option<&'static str>) -> Markup {
+    html! {
+        div.note.lb-note role="status" {
+            "Ungrouped " (label.name) ": its PRs show as ungrouped rows now. "
+            form method="post" action={ (href(label.id)) "/ungroup/undo" } data-in-place {
+                (csrf_field(app))
+                (back_field(back))
+                button.btn type="submit" { "Undo" }
             }
         }
-        @if let Some(offer) = offer { (offer_line(app, id, offer)) }
+    }
+}
+
+/// What that Undo pinned of a group of `kind`, and left `over` its cap.
+pub(crate) fn polled_again(kind: LabelKind, pinned: u32, over: u32) -> Markup {
+    html! {
+        (plural(pinned, "PR", "PRs")) " polled again"
+        @if over > 0 {
+            "; " (over) " over the " (cap(kind)) "-PR group cap aren't polled"
+        }
+        "."
+    }
+}
+
+/// The hidden field that brings a form's action back to `back`.
+fn back_field(back: Option<&'static str>) -> Markup {
+    html! {
+        @if let Some(back) = back { input type="hidden" name="back" value=(back); }
     }
 }
 
@@ -1387,24 +1414,43 @@ pub async fn start_left(
     .into_response())
 }
 
+/// Where a card of the group's cancels to: the page of groups it was started
+/// from, or else the group page.
+fn card_back(id: LabelId, back: Option<&'static str>) -> String {
+    back.map_or_else(|| href(id), str::to_owned)
+}
+
 /// A redirect to the group page with `query`.
 fn redirect(id: LabelId, query: &[(&str, String)]) -> Redirect {
+    landing(&href(id), query)
+}
+
+/// A redirect to `path` with `query`.
+fn landing(path: &str, query: &[(&str, String)]) -> Redirect {
     let query = serde_urlencoded::to_string(query).unwrap_or_default();
     if query.is_empty() {
-        Redirect::to(&href(id))
+        Redirect::to(path)
     } else {
-        Redirect::to(&format!("{}?{query}", href(id)))
+        Redirect::to(&format!("{path}?{query}"))
     }
 }
 
-// The More menu.
+// The More menu, whose cards come back to `/labels` when started from there,
+// by their `back`, or else to the group page.
 
 #[derive(Debug, Deserialize)]
 pub struct RenameForm {
     name: String,
+    back: Option<String>,
 }
 
-fn rename_card(app: &App, group: &Group, typed: &str, problem: Option<Markup>) -> Markup {
+fn rename_card(
+    app: &App,
+    group: &Group,
+    typed: &str,
+    problem: Option<Markup>,
+    back: Option<&'static str>,
+) -> Markup {
     let id = group.label.id;
     let card = Card {
         kind: "Rename group",
@@ -1422,9 +1468,12 @@ fn rename_card(app: &App, group: &Group, typed: &str, problem: Option<Markup>) -
             app,
             &format!("{}/rename", href(id)),
             None,
-            &html! { button.btn.go type="submit" { "Rename" } },
+            &html! {
+                (back_field(back))
+                button.btn.go type="submit" { "Rename" }
+            },
         ),
-        back: (&href(id), "Keep it"),
+        back: (&card_back(id, back), "Keep it"),
         back_to_list: false,
         tone: Tone::Ask,
     };
@@ -1434,9 +1483,11 @@ fn rename_card(app: &App, group: &Group, typed: &str, problem: Option<Markup>) -
 pub async fn rename_card_page(
     State(app): State<Shared>,
     Path(id): Path<LabelId>,
+    Query(query): Query<BackForm>,
 ) -> Result<Markup, Error> {
     let group = Group::load(&app, id)?;
-    Ok(rename_card(&app, &group, &group.label.name, None))
+    let back = back_to_list(query.back.as_deref());
+    Ok(rename_card(&app, &group, &group.label.name, None, back))
 }
 
 pub async fn rename(
@@ -1445,11 +1496,12 @@ pub async fn rename(
     Form(form): Form<RenameForm>,
 ) -> Result<Response, Error> {
     let group = Group::load(&app, id)?;
+    let back = back_to_list(form.back.as_deref());
     let name = match LabelName::parse(&form.name) {
         Ok(name) => name,
         Err(why) => {
             let problem = html! { (why) };
-            return Ok(rename_card(&app, &group, &form.name, Some(problem)).into_response());
+            return Ok(rename_card(&app, &group, &form.name, Some(problem), back).into_response());
         }
     };
     let renamed = app
@@ -1459,13 +1511,13 @@ pub async fn rename(
     match renamed {
         Renamed::Done => {
             info!(group = id, "group renamed from the dashboard");
-            Ok(redirect(id, &[]).into_response())
+            Ok(Redirect::to(&card_back(id, back)).into_response())
         }
         Renamed::Taken(other) => {
             let problem = html! {
                 "Another group is already called " a href=(href(other)) { (name) } "."
             };
-            Ok(rename_card(&app, &group, &form.name, Some(problem)).into_response())
+            Ok(rename_card(&app, &group, &form.name, Some(problem), back).into_response())
         }
         Renamed::NotFound => Err(Error::NotFound(format!("there's no group {id}"))),
     }
@@ -1478,7 +1530,12 @@ fn drops(n: u32) -> String {
     }
 }
 
-fn ungroup_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error> {
+fn ungroup_card(
+    app: &App,
+    group: &Group,
+    delete: bool,
+    back: Option<&'static str>,
+) -> Result<Markup, Error> {
     let id = group.label.id;
     let n = app
         .store()
@@ -1513,9 +1570,12 @@ fn ungroup_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error>
             app,
             &format!("{}/{action}", href(id)),
             None,
-            &html! { button.btn.go type="submit" { (go_word) " " (keycap("y")) } },
+            &html! {
+                (back_field(back))
+                button.btn.go type="submit" { (go_word) " " (keycap("y")) }
+            },
         ),
-        back: (&href(id), "Keep it"),
+        back: (&card_back(id, back), "Keep it"),
         back_to_list: false,
         tone: Tone::Ask,
     };
@@ -1525,9 +1585,10 @@ fn ungroup_card(app: &App, group: &Group, delete: bool) -> Result<Markup, Error>
 pub async fn ungroup_card_page(
     State(app): State<Shared>,
     Path(id): Path<LabelId>,
+    Query(query): Query<BackForm>,
 ) -> Result<Markup, Error> {
     let group = Group::load(&app, id)?;
-    ungroup_card(&app, &group, false)
+    ungroup_card(&app, &group, false, back_to_list(query.back.as_deref()))
 }
 
 /// `POST /labels/<id>/ungroup`: releases the group's PRs and keeps the
@@ -1535,6 +1596,7 @@ pub async fn ungroup_card_page(
 pub async fn ungroup(
     State(app): State<Shared>,
     Path(id): Path<LabelId>,
+    Form(form): Form<BackForm>,
 ) -> Result<Redirect, Error> {
     Group::load(&app, id)?;
     if !app.store().close_label(id).map_err(Error::internal)? {
@@ -1548,7 +1610,10 @@ pub async fn ungroup(
     }
     kept.insert(id);
     drop(kept);
-    Ok(redirect(id, &[("ungrouped", "1".into())]))
+    Ok(match back_to_list(form.back.as_deref()) {
+        Some(list) => landing(list, &[("ungrouped", id.to_string())]),
+        None => redirect(id, &[("ungrouped", "1".into())]),
+    })
 }
 
 /// `POST /labels/<id>/ungroup/undo`: groups again what the last Ungroup of
@@ -1557,6 +1622,7 @@ pub async fn ungroup(
 pub async fn undo_ungroup(
     State(app): State<Shared>,
     Path(id): Path<LabelId>,
+    Form(form): Form<BackForm>,
 ) -> Result<Redirect, Error> {
     Group::load(&app, id)?;
     // Held across the reopen, so two posts can't both undo; spent only by
@@ -1579,28 +1645,31 @@ pub async fn undo_ungroup(
         pinned = pins.pinned,
         "ungroup undone from the dashboard"
     );
-    Ok(redirect(
-        id,
-        &[
-            ("regrouped", pins.pinned.to_string()),
-            ("over", pins.over_cap.to_string()),
-        ],
-    ))
+    let over = ("over", pins.over_cap.to_string());
+    let pinned = pins.pinned.to_string();
+    Ok(match back_to_list(form.back.as_deref()) {
+        Some(list) => landing(
+            list,
+            &[("regrouped", id.to_string()), ("pinned", pinned), over],
+        ),
+        None => redirect(id, &[("regrouped", pinned), over]),
+    })
 }
 
 pub async fn delete_card_page(
     State(app): State<Shared>,
     Path(id): Path<LabelId>,
+    Query(query): Query<BackForm>,
 ) -> Result<Markup, Error> {
     let group = Group::load(&app, id)?;
-    ungroup_card(&app, &group, true)
+    ungroup_card(&app, &group, true, back_to_list(query.back.as_deref()))
 }
 
 pub async fn delete(State(app): State<Shared>, Path(id): Path<LabelId>) -> Result<Redirect, Error> {
     Group::load(&app, id)?;
     app.store().delete_label(id).map_err(Error::internal)?;
     info!(group = id, "group deleted from the dashboard");
-    Ok(Redirect::to("/labels"))
+    Ok(Redirect::to(LIST))
 }
 
 // A member.

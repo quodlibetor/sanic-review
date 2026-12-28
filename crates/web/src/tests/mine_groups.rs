@@ -609,7 +609,7 @@ async fn an_empty_group_of_your_prs_leaves_the_index_but_stays_open() {
     assert!(page.contains(r#"<option value="ring race">"#), "{page}");
 
     let list = f.get("/labels").await.body;
-    let empty = position(&list, ">Empty</h2>");
+    let empty = position(&list, "<b>Empty</b>");
     assert!(position(&list, ">emerald hill</a>") < empty, "{list}");
     assert!(position(&list, ">ring race</a>") > empty, "{list}");
 
@@ -621,7 +621,7 @@ async fn an_empty_group_of_your_prs_leaves_the_index_but_stays_open() {
     let page = f.get("/").await.body;
     assert!(page.contains(&id), "{page}");
     let list = f.get("/labels").await.body;
-    assert!(!list.contains(">Empty</h2>"), "{list}");
+    assert!(!list.contains("<b>Empty</b>"), "{list}");
 }
 
 /// The Undo of whatever emptied a group is on its page, wherever that was
