@@ -18,7 +18,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use maud::{DOCTYPE, Markup, html};
-use sanic_core::pr::PrKey;
+use sanic_core::pr::{BadRef, PrKey};
 use tracing::warn;
 
 use crate::{App, Error, PrPath, Shared, page, pr_href};
@@ -375,14 +375,14 @@ fn is_html(headers: &HeaderMap) -> bool {
 /// through the same post, so opening the page fetches and starts nothing.
 fn untracked(app: &App, key: &PrKey) -> Markup {
     let url = key.url();
+    // What the box would answer, so there's no button for what it refuses.
+    let taken = PrKey::parse_ref(&url);
     frame(
         StatusCode::NOT_FOUND,
         "This PR isn't on your lists",
         &html! {
             p { "sanic-review has nothing for " (page::pr_ref(key)) " yet." }
-            // The box holds a name to GitHub's rules, which are narrower
-            // than a dashboard address's.
-            @if PrKey::parse_ref(&url).is_ok() {
+            @if taken.is_ok() {
                 form method="post" action="/review-any" {
                     (page::csrf_field(app))
                     input type="hidden" name="pr" value=(url);
@@ -391,6 +391,12 @@ fn untracked(app: &App, key: &PrKey) -> Markup {
                 p.dim {
                     "Looks it up on GitHub, adds it, and opens its Review now card. "
                     "Your review rules decide whether a review starts by itself."
+                }
+            } @else if taken == Err(BadRef::BadName) {
+                // Not that GitHub has no such name: it has owners with an `_`.
+                p.dim {
+                    "It can't be added from here: Review any PR doesn't take "
+                    "an owner or repository with a name like this one."
                 }
             }
         },

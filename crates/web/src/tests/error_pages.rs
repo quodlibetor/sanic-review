@@ -129,12 +129,18 @@ async fn an_untracked_pr_offers_review_any_pr_and_does_nothing_by_itself() {
     assert_eq!(*f.serve.tracked.lock().unwrap(), [key(99)]);
     assert!(f.serve.started.lock().unwrap().is_empty());
 
-    // A number or name GitHub can't have gets no button that would fail.
-    for uri in ["/pr/org/repo/0", "/pr/o_rg/repo/1"] {
+    // What the box would refuse gets no button that would fail. A managed
+    // user's login has an `_`, so that PR may well exist.
+    for (uri, unadded) in [("/pr/org/repo/0", false), ("/pr/jane_acme/repo/7", true)] {
         let reply = f.visit(uri).await;
         is_page(&f, &reply, StatusCode::NOT_FOUND, heading);
         assert!(!reply.body.contains("Review this PR"), "{uri}");
+        let said = reply.body.contains("It can't be added from here");
+        assert_eq!(said, unadded, "{uri}: {}", reply.body);
     }
+    let reply = f.visit("/pr/jane_acme/repo/7").await;
+    let github = r#"href="https://github.com/jane_acme/repo/pull/7""#;
+    assert!(reply.body.contains(github), "{}", reply.body);
 }
 
 #[tokio::test]
@@ -359,7 +365,6 @@ async fn a_github_path_goes_to_the_prs_page_and_nowhere_else() {
         "/org/re%20po/pull/7",
         "/org/repo/pull/-7",
         "/org/repo/pull/99999999999",
-        "/o_rg/repo/pull/1",
         "/org/repo/pull/0",
         "/org/repo/pull/0/files",
     ] {
@@ -370,7 +375,11 @@ async fn a_github_path_goes_to_the_prs_page_and_nowhere_else() {
     }
     let reply = f.visit("/org/repo/pull/0").await;
     is_page(&f, &reply, StatusCode::NOT_FOUND, "Not found");
-    assert!(reply.body.contains("can't be a PR on GitHub"));
+    assert!(reply.body.contains("GitHub numbers them from 1"));
+    // A managed user's login.
+    let reply = f.visit("/jane_acme/repo/pull/7").await;
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(reply.headers[header::LOCATION], "/pr/jane_acme/repo/7");
 }
 
 #[tokio::test]

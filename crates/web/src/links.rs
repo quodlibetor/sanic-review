@@ -17,14 +17,19 @@ pub fn routes() -> Router<Shared> {
 }
 
 /// Goes to the dashboard's page of the PR a github.com path names, whatever
-/// follows its number, if GitHub could have it: its names and numbers are
-/// narrower than a dashboard address's. The path is rebuilt from the checked key, so nothing
-/// else asked for reaches the `Location`. Temporary, since a browser would
-/// keep a permanent redirect for whatever serves on this port next.
+/// follows its number. Names are held only to [`PrPath::key`]'s characters,
+/// not to [`PrKey::parse_ref`]'s: an owner may have an `_`, as an enterprise
+/// managed user's login does. The path is rebuilt from the checked key, so
+/// nothing else asked for reaches the `Location`. Temporary, since a browser
+/// would keep a permanent redirect for whatever serves on this port next.
 async fn from_github(Path(path): Path<PrPath>) -> Result<Redirect, Error> {
-    let url = path.key()?.url();
-    let key = PrKey::parse_ref(&url)
-        .map_err(|why| Error::NotFound(format!("{url} can't be a PR on GitHub: {why}")))?;
+    let key = path.key()?;
+    if key.number == 0 {
+        let url = key.url();
+        return Err(Error::NotFound(format!(
+            "{url} can't be a PR: GitHub numbers them from 1"
+        )));
+    }
     Ok(Redirect::temporary(&pr_href(&key)))
 }
 

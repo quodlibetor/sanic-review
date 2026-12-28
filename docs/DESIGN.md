@@ -4775,8 +4775,10 @@ fonttools (run through `uv`, which only this task needs) to
     `Allow` header.
   - A PR that isn't tracked links to it on GitHub and has a Review this PR
     button, which posts what the top bar's box would without `start` (see
-    Review any PR by URL), so every check and hold there applies. Opening
-    the page fetches and starts nothing.
+    Review any PR by URL), so every check and hold there applies. For a name
+    that box refuses, such as an owner with an `_`, which GitHub does have,
+    it says it can't be added from there instead. Opening the page fetches
+    and starts nothing.
   - A form whose CSRF token is missing or stale says nothing was done, that
     a restart is the likely reason, and to go back, reload and do it again.
     Nothing resends it for you.
