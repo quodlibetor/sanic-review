@@ -4,7 +4,7 @@
 
 use maud::{Markup, html};
 use sanic_core::{
-    hold::{CLAUDE_HOLD_WHY, ClaudeHold, Finding, HeadCheck},
+    hold::{CLAUDE_HOLD_WHY, CLAUDE_UNCHECKED_WHY, ClaudeHold, Finding, HeadCheck},
     pr::PrKey,
 };
 
@@ -17,6 +17,28 @@ use crate::pr::short;
 /// review queued, whose head isn't checked yet, gets nothing.
 pub fn warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
     warning_box(key, hold, false)
+}
+
+/// The warning before an agent starts again on a commit a run of `key` reviewed,
+/// by that run's `hold`: [`warning`], and that the commit wasn't checked if so.
+pub fn run_warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
+    html! {
+        @if hold.warns() { (warning(key, hold)) }
+        @if hold.unchecked() {
+            div.claudehold role="alert" {
+                strong {
+                    @if hold.outdated {
+                        "The commit this run reviewed was checked for changes to "
+                        code { ".claude" } " only before the branches you trust changed."
+                    } @else {
+                        "The commit this run reviewed wasn't checked for changes to "
+                        code { ".claude" } "."
+                    }
+                }
+                " " (CLAUDE_UNCHECKED_WHY)
+            }
+        }
+    }
 }
 
 /// The id of `key`'s folded warning, which its chip controls.

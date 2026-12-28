@@ -17,7 +17,7 @@ pub(crate) fn past_hold(given: bool, question: &str) -> Result<()> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() || !std::io::stderr().is_terminal() {
         return Err(eyre!(
-            "not started: it's held for .claude, and there's no terminal to ask you in"
+            "not started: that has to be your choice, and there's no terminal to ask you in"
         ))
         .suggestion("read what it changes there, then pass --past-hold to start it anyway");
     }

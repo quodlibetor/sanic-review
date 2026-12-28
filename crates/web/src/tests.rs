@@ -1955,6 +1955,38 @@ async fn a_claude_hold_is_warned_of_wherever_an_agent_could_start() {
     assert!(!f.get("/pr/org/repo/10").await.body.contains("claudehold"));
 }
 
+/// Each starts an agent on the commit the run reviewed, whatever the PR's head
+/// is and whichever of them were checked.
+#[tokio::test]
+async fn a_chat_and_a_revision_say_when_their_commit_was_never_checked() {
+    let f = fixture(false).await;
+    let snap = fixture_prs().swap_remove(0);
+    let db = f.dashboard.app.data_dir.join("state.db");
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute_batch("DELETE FROM claude_checks")
+        .unwrap();
+    f.store()
+        .record_check(&snap.key, &snap.base_sha, "another", Ok(&[]))
+        .unwrap();
+    let unchecked = async || {
+        let page = f.get("/pr/org/repo/7").await.body;
+        let chat = page[page.find("id=\"chat\"").unwrap()..].to_owned();
+        let uri = format!("/pr/org/repo/7/runs/{}/regenerate", f.run);
+        let regenerate = f.get(&uri).await.body;
+        [chat, regenerate].map(|body| {
+            body.contains(
+                "The commit this run reviewed wasn't checked for changes to <code>.claude</code>.",
+            )
+        })
+    };
+    assert_eq!(unchecked().await, [true, true]);
+    f.store()
+        .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
+        .unwrap();
+    assert_eq!(unchecked().await, [false, false]);
+}
+
 #[tokio::test]
 async fn a_hold_for_what_a_prs_base_has_names_the_branch_and_the_setting() {
     let f = fixture(false).await;

@@ -107,17 +107,20 @@ pub fn section(app: &App, key: &PrKey, shown: Option<i64>) -> Option<Markup> {
     let id = session.run.id;
     let claude = claude_line(app, &session);
     // A chat loads the PR's own skills and agents too.
-    let hold = app.store().claude_hold(key).unwrap_or_else(|err| {
-        tracing::warn!(url = %key.url(), "reading the PR's `.claude` hold failed: {err:?}");
-        None
-    });
+    let hold = app
+        .store()
+        .run_claude_hold(&session.run)
+        .unwrap_or_else(|err| {
+            tracing::warn!(url = %key.url(), "reading the PR's `.claude` hold failed: {err:?}");
+            None
+        });
     Some(html! {
         section.chat #chat {
             h2 {
                 "Chat with the reviewer "
                 span.dim { "run " (id) @if claude.is_ok() { " · paste into a terminal" } }
             }
-            @if let Some(hold) = &hold { (hold::warning(key, hold)) }
+            @if let Some(hold) = &hold { (hold::run_warning(key, hold)) }
             @match &claude {
                 Err(why) => { p.error { "Can't chat with run " (id) ": " (why) } }
                 Ok(line) => {

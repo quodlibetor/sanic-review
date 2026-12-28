@@ -27,7 +27,7 @@ use color_eyre::{
 use sanic_core::{
     clock::SystemClock,
     config::{Config, default_config_path, default_data_dir},
-    hold::{CLAUDE_HOLD_WHY, ClaudeHold},
+    hold::{CLAUDE_HOLD_WHY, CLAUDE_UNCHECKED_WHY},
     pr::PrKey,
     run::{Lost, QueuedRun},
 };
@@ -71,8 +71,9 @@ pub struct ChatArgs {
     #[arg(long, conflicts_with = "cleanup")]
     print_command: bool,
 
-    /// If the PR is held for its `.claude` changes, start past the warning that
-    /// this prints without asking.
+    /// If the PR is held for its `.claude` changes, or the commit the run reviewed
+    /// isn't checked for any, start past the warning that this prints without
+    /// asking.
     #[arg(long, conflicts_with = "cleanup")]
     past_hold: bool,
 
@@ -183,11 +184,12 @@ impl Chat {
     pub async fn prepare(paths: &Paths, target: &Target, kind: Kind) -> Result<Self> {
         let config = Config::load(&paths.config, &VcsResolver)?;
         let session = find(paths, target)?;
-        if let Some(warning) = claude_warning(paths, &session.run.request.key)? {
+        let warnings = claude_warnings(paths, &session.run)?;
+        for warning in &warnings {
             eprintln!("{warning}");
-            if !kind.printed {
-                consent::past_hold(kind.past_hold, "Start the chat anyway?")?;
-            }
+        }
+        if !warnings.is_empty() && !kind.printed {
+            consent::past_hold(kind.past_hold, "Start the chat anyway?")?;
         }
         let place = Placed::take(paths, &session.run).await?;
         let mut asking = None;
@@ -669,19 +671,34 @@ async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Ve
     Ok(dirs)
 }
 
-/// What to say before a chat of `key`, if it has a `.claude` hold.
-fn claude_warning(paths: &Paths, key: &PrKey) -> Result<Option<String>> {
+/// What to say of `.claude` before a chat with `run`, which starts on the commit
+/// it reviewed.
+fn claude_warnings(paths: &Paths, run: &QueuedRun) -> Result<Vec<String>> {
     let store = Store::open(&paths.data_dir.join("state.db"))?;
-    Ok(store
-        .claude_hold(key)?
-        .filter(ClaudeHold::warns)
-        .map(|hold| {
-            format!(
-                "warning: {} is held for .claude ({}). {CLAUDE_HOLD_WHY}",
-                key.url(),
-                hold.paths().join("; ")
-            )
-        }))
+    let Some(hold) = store.run_claude_hold(run)? else {
+        return Ok(Vec::new());
+    };
+    let url = run.request.key.url();
+    let mut warnings = Vec::new();
+    if hold.warns() {
+        let found = hold.paths().join("; ");
+        warnings.push(format!(
+            "warning: {url} is held for .claude ({found}). {CLAUDE_HOLD_WHY}"
+        ));
+    }
+    if hold.unchecked() {
+        let was = if hold.outdated {
+            "was checked for .claude changes only before the branches you trust changed"
+        } else {
+            "wasn't checked for .claude changes"
+        };
+        warnings.push(format!(
+            "warning: the commit of {url} that run {} reviewed, {}, {was}, and may have some. \
+             {CLAUDE_UNCHECKED_WHY}",
+            run.id, run.request.head_sha
+        ));
+    }
+    Ok(warnings)
 }
 
 /// Removes what a printed chat command left: its worktree, whose path this
@@ -777,6 +794,35 @@ mod tests {
         let given = references(&paths, run, &settings).await.unwrap();
         let named: Vec<_> = given.iter().map(|g| &*g.reference.repo.name).collect();
         assert_eq!(named, ["rings"]);
+    }
+
+    #[test]
+    fn a_chat_warns_of_a_commit_that_was_never_checked() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = Paths {
+            config: dir.path().join("config.toml"),
+            data_dir: dir.path().to_owned(),
+        };
+        let snapshot = gated_pr("h1", &[]);
+        let (key, base) = (&snapshot.key, &snapshot.base_sha);
+        let mut store = Store::open(&dir.path().join("state.db")).unwrap();
+        store.record_whole(&snapshot, "me", "p", &[]).unwrap();
+        let mut run = queued(1);
+        run.request.key = key.clone();
+        run.request.base_sha.clone_from(base);
+        run.request.head_sha = "h1".into();
+        let warned = || claude_warnings(&paths, &run).unwrap();
+        // The check of another head says nothing of this one.
+        store.record_check(key, base, "h2", Ok(&[])).unwrap();
+        let [warning] = warned().try_into().unwrap();
+        assert!(
+            warning.contains("h1, wasn't checked for .claude changes"),
+            "{warning}"
+        );
+        store.record_check(key, base, "h1", Ok(&[])).unwrap();
+        assert_eq!(warned(), Vec::<String>::new());
+        store.record_check(key, base, "h1", Err("gone")).unwrap();
+        assert!(warned()[0].contains("couldn't check the head: gone"));
     }
 
     #[test]

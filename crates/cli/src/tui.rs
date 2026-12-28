@@ -3226,6 +3226,7 @@ mod tests {
                     findings: Vec::new(),
                     head: HeadCheck::Pending,
                     queued,
+                    outdated: false,
                 }),
                 ..owed("org/web", 92, "Unchecked", "erin")
             }],
@@ -3258,6 +3259,7 @@ mod tests {
                     }],
                     head: HeadCheck::Done,
                     queued: true,
+                    outdated: false,
                 }),
                 ..owed("org/web", 91, "Agents", "erin")
             }],
@@ -3306,6 +3308,7 @@ mod tests {
             base: Some("develop".into()),
             head: HeadCheck::Done,
             queued: true,
+            outdated: false,
         };
         let line = claude_line(Some(&stacked), &ReviewNow::Start(Why::Held)).unwrap();
         let line = line.to_string();
@@ -3319,6 +3322,7 @@ mod tests {
             findings: Vec::new(),
             head: HeadCheck::Pending,
             queued: true,
+            outdated: false,
         });
         app.set_overview(overview);
         press(&mut app, KeyCode::Char('r'));

@@ -330,7 +330,11 @@ reviews of other people's PRs: your own are never checked or held.
   The Review now card says the review is held for its `.claude` changes.
   The TUI adds a red line under the PR's row, and one on its `r` card,
   saying the same, and `sanic-review chat` prints the warning and asks before it
-  starts, or only prints it with `--print-command`, which starts nothing. While a queued
+  starts, or only prints it with `--print-command`, which starts nothing. A chat,
+  and the Agent… card, start on the commit the run reviewed, so
+  their warning goes by that commit (`run_claude_hold`), and says so if it was
+  never checked, as one reviewed before there was a check, or only before the
+  branches you trust changed. While a queued
   review only waits for its head's check, they say so quietly instead.
   A PR with no review queued says nothing of a check that hasn't run,
   since nothing checks its head and nothing waits for it, but warns of one that

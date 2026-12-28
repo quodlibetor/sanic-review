@@ -175,6 +175,9 @@ pub struct ClaudeHold {
     /// the current head's, which nothing waits on until a review of it is
     /// queued.
     pub queued: bool,
+    /// Whether `head` was checked, but only before the branches you trust changed,
+    /// so that it doesn't count any more. Only told of a run's commit.
+    pub outdated: bool,
 }
 
 impl ClaudeHold {
@@ -203,6 +206,12 @@ impl ClaudeHold {
     #[must_use]
     pub fn waits(&self) -> bool {
         !self.warns() && self.queued && self.head == HeadCheck::Pending
+    }
+
+    /// Whether the head isn't checked yet, never was, or is `outdated`.
+    #[must_use]
+    pub fn unchecked(&self) -> bool {
+        self.head == HeadCheck::Pending
     }
 
     /// The paths it names, for a line that lists them.
@@ -252,6 +261,11 @@ pub const CLAUDE_HOLD_WHY: &str = "A PR's own skills and agents load into the re
      and a skill can run shell commands as you, outside sanic-review's limits: they can read \
      anything you can, your GitHub token included. So this PR's reviews never start by \
      themselves. Read what it changes there before you start one.";
+
+/// Why it matters that a commit an agent starts on wasn't checked. Plain text.
+pub const CLAUDE_UNCHECKED_WHY: &str = "A PR's own skills and agents load into the agent, and a \
+     skill can run shell commands as you, outside sanic-review's limits. Read what it changes \
+     there first.";
 
 #[cfg(test)]
 mod tests {

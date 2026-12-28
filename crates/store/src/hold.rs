@@ -584,6 +584,7 @@ impl Store {
             base: self.merges_into(key)?.and_then(|into| into.branch),
             head: HeadCheck::Done,
             queued: queued.is_some(),
+            outdated: false,
         };
         let current = if let Some(req) = queued {
             hold.head = self.head_check(key, &req.base_sha, &req.head_sha)?;
@@ -612,6 +613,50 @@ impl Store {
                 .extend(self.claude_beneath(key, &base, &head)?);
         }
         Ok((!hold.findings.is_empty() || hold.head != HeadCheck::Done).then_some(hold))
+    }
+
+    /// What to warn of before an agent starts again on the commit `run`
+    /// reviewed: what's found of its PR and beneath that commit, and how far
+    /// that commit's check got, [`HeadCheck::Pending`] if it was never made.
+    /// `None` with nothing to warn of, as for your own PRs.
+    pub fn run_claude_hold(&self, run: &QueuedRun) -> Result<Option<ClaudeHold>> {
+        let req = &run.request;
+        let viewer = self.viewer()?;
+        if viewer.is_some_and(|me| is_login(&req.author, &me)) {
+            return Ok(None);
+        }
+        let mut findings = self.own_claude_findings(&req.key)?;
+        findings.extend(self.claude_beneath(&req.key, &req.base_sha, &req.head_sha)?);
+        // Now that the PR is on another base, that one's branch isn't known.
+        let base = self
+            .conn
+            .query_row(
+                "SELECT base_ref FROM prs WHERE repo = ?1 AND number = ?2 AND base_sha = ?3",
+                params![req.key.repo.to_string(), req.key.number, req.base_sha],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let hold = ClaudeHold {
+            findings,
+            base,
+            head: self.head_check(&req.key, &req.base_sha, &req.head_sha)?,
+            queued: false,
+            outdated: self.outdated(&req.key, &req.base_sha, &req.head_sha)?,
+        };
+        Ok((hold.warns() || hold.head == HeadCheck::Pending).then_some(hold))
+    }
+
+    /// Whether `key`'s `head` on `base` was checked only before the branches you
+    /// trust changed.
+    fn outdated(&self, key: &PrKey, base: &str, head: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claude_checks
+                 WHERE repo = ?1 AND number = ?2 AND base_sha = ?3 AND head_sha = ?4
+                       AND state = ?5)",
+            params![key.repo.to_string(), key.number, base, head, OUTDATED],
+            |row| row.get(0),
+        )?)
     }
 
     /// What of `key`'s own changes reaches `.claude`, at any head.
@@ -1356,6 +1401,89 @@ mod tests {
         // Nor does Review all left start it past what that never shows.
         assert!(store.mark_start_after_check(run.id).unwrap());
         assert_eq!(store.released_by_check(&run).unwrap(), Release::No);
+    }
+
+    #[test]
+    fn a_run_is_warned_of_by_the_commit_it_reviewed() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_viewer("me").unwrap();
+        let run = |head: &str, author: &str| QueuedRun {
+            request: ReviewRequest {
+                key: snapshot(head, author).key,
+                author: author.into(),
+                profile: "p".into(),
+                head_sha: head.into(),
+                base_sha: "b1".into(),
+                trigger: ReviewTrigger::Requested,
+            },
+            id: 1,
+            revision: None,
+            resume: None,
+            worktree: None,
+            lineage: vec![],
+            effort: None,
+        };
+        let warned = |store: &Store, head: &str| {
+            let hold = store.run_claude_hold(&run(head, "alice")).unwrap();
+            hold.map(|hold| (hold.findings.len(), hold.head))
+        };
+        checked(&mut store, "h1", &[]);
+        assert_eq!(warned(&store, "h1"), None);
+        // Its head moved on, and that one's check says nothing of this.
+        assert_eq!(warned(&store, "h0"), Some((0, HeadCheck::Pending)));
+        assert_eq!(store.run_claude_hold(&run("h0", "Me")).unwrap(), None);
+        checked(
+            &mut store,
+            "h2",
+            &[Finding::Beneath(Box::new(path(".claude/x.md")))],
+        );
+        assert_eq!(warned(&store, "h1"), None);
+        assert_eq!(warned(&store, "h2"), Some((1, HeadCheck::Done)));
+        let base = |store: &Store| {
+            let hold = store.run_claude_hold(&run("h2", "alice")).unwrap();
+            hold.unwrap().base
+        };
+        let mut snap = snapshot("h2", "alice");
+        snap.base_ref = Some("lower".into());
+        store.record_whole(&snap, "me", "p", &[]).unwrap();
+        assert_eq!(base(&store).as_deref(), Some("lower"));
+        (snap.base_ref, snap.base_sha) = (Some("main".into()), "b2".into());
+        store.record_whole(&snap, "me", "p", &[]).unwrap();
+        assert_eq!(base(&store), None);
+        checked(&mut store, "h3", &[path(".claude/x.md")]);
+        assert_eq!(warned(&store, "h1"), Some((1, HeadCheck::Done)));
+    }
+
+    #[test]
+    fn a_run_isnt_said_to_be_unchecked_because_the_trust_changed() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_viewer("me").unwrap();
+        let mut said = vec![];
+        let (clean, held) = (onto(1, "b1", "develop"), onto(2, "b1", "develop"));
+        for (snap, found) in [(&clean, vec![]), (&held, vec![beneath(".claude/x.md")])] {
+            store.record_whole(snap, "me", "p", &[]).unwrap();
+            store
+                .record_check(&snap.key, "b1", "h1", Ok(&found))
+                .unwrap();
+        }
+        for bases in [&["develop"][..], &[]] {
+            store.trust_bases("me", &trust(bases)).unwrap();
+            for snap in [&clean, &held] {
+                let run = QueuedRun {
+                    request: request(snap),
+                    id: 1,
+                    revision: None,
+                    resume: None,
+                    worktree: None,
+                    lineage: vec![],
+                    effort: None,
+                };
+                let warned = store.run_claude_hold(&run).unwrap();
+                said.push(warned.map(|w| (w.warns(), w.unchecked(), w.outdated)));
+            }
+        }
+        let outdated = Some((false, true, true));
+        assert_eq!(said, [None, outdated, outdated, outdated]);
     }
 
     #[test]

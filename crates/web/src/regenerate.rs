@@ -131,12 +131,17 @@ pub async fn confirm(
         None => String::new(),
     };
     let waiting = reread.is_some();
-    let hold = app
-        .store()
-        .claude_hold(&pr.key)
-        .map_err(Error::pr(&pr.key))?;
+    let hold = {
+        let store = app.store();
+        let session = store.session_run(run.id).map_err(Error::pr(&pr.key))?;
+        session
+            .map(|session| store.run_claude_hold(&session.run))
+            .transpose()
+            .map_err(Error::pr(&pr.key))?
+            .flatten()
+    };
     let explain = html! {
-        @if let Some(hold) = &hold { (hold::warning(&pr.key, hold)) }
+        @if let Some(hold) = &hold { (hold::run_warning(&pr.key, hold)) }
         ul.explain {
             li {
                 "It resumes run " (number) "'s agent session, not interactively, with your "
