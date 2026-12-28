@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 
 use color_eyre::eyre::{Result, WrapErr};
 use rusqlite::{
-    Connection, OptionalExtension, Params, Row, Transaction, params, params_from_iter, types::Value,
+    Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
+    params_from_iter, types::Value,
 };
 use sanic_core::{
     hold::{ClaudeFinding, ClaudeHold, Finding, HeadCheck, Shown},
@@ -316,7 +317,10 @@ impl Store {
     /// alone.
     pub fn trust_bases(&mut self, me: &str, trust: &BTreeSet<(String, String)>) -> Result<()> {
         let now = serde_json::to_string(trust)?;
-        let tx = self.conn.transaction()?;
+        // Immediate: it reads before it writes, alongside other connections.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let had = trusted(&tx)?;
         for (profile, branch) in had.symmetric_difference(trust) {
             let theirs = "(repo, number) IN (SELECT repo, number FROM prs
@@ -363,7 +367,19 @@ impl Store {
 
     /// The queued reviews whose heads have to be checked again, each once.
     pub fn take_rechecks(&mut self) -> Result<Vec<QueuedRun>> {
-        let tx = self.conn.transaction()?;
+        // It's asked often, and mostly there are none, so only then does it
+        // take a turn to write.
+        let any: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE recheck AND status = 'queued')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !any {
+            return Ok(Vec::new());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let ids: BTreeSet<i64> = tx
             .prepare_cached("SELECT id FROM runs WHERE recheck AND status = 'queued'")?
             .query_map([], |row| row.get(0))?
@@ -401,7 +417,10 @@ impl Store {
     pub fn start_past(&mut self, run: &QueuedRun, shown: &Shown) -> Result<bool> {
         let past = serde_json::to_string(shown)?;
         let req = &run.request;
-        let tx = self.conn.transaction()?;
+        // Immediate: it reads before it writes, alongside other connections.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if head_check(&tx, &req.key, &req.base_sha, &req.head_sha)? == HeadCheck::Pending
             || !shown.covers(&holds_now(&tx, &req.key, &req.base_sha, &req.head_sha)?)
         {
@@ -912,6 +931,51 @@ mod tests {
             .record_whole(&snapshot(head, "alice"), "me", "p", &[])
             .unwrap();
         store.record_check(&key, "b1", head, Ok(found)).unwrap();
+    }
+
+    /// A chat writes as `serve` starts, say.
+    #[test]
+    fn a_write_from_elsewhere_is_waited_for() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("state.db");
+        let mut store = Store::open(&path).unwrap();
+        checked(&mut store, "h1", &[]);
+        let request = store.review_request(&snapshot("h1", "alice").key);
+        let request = request.unwrap().unwrap();
+        let run = store.queue_review(&request).unwrap().unwrap();
+        let trust = BTreeSet::from([("p".to_owned(), "develop".to_owned())]);
+        let mut other = Store::open(&path).unwrap();
+        for act in [
+            |store: &mut Store, _: &QueuedRun, trust: &BTreeSet<_>| {
+                store.trust_bases("me", trust).unwrap();
+            },
+            |store: &mut Store, run: &QueuedRun, _: &BTreeSet<_>| {
+                assert!(store.start_past(run, &Shown::default()).unwrap());
+            },
+            |store: &mut Store, run: &QueuedRun, _: &BTreeSet<_>| {
+                store
+                    .conn
+                    .execute("UPDATE runs SET recheck = 1", [])
+                    .unwrap();
+                assert_eq!(store.take_rechecks().unwrap()[0].id, run.id);
+            },
+        ] {
+            let (writes, writing) = std::sync::mpsc::channel();
+            std::thread::scope(|threads| {
+                let other = &mut other;
+                threads.spawn(move || {
+                    let how = TransactionBehavior::Immediate;
+                    let tx = other.conn.transaction_with_behavior(how).unwrap();
+                    tx.execute("UPDATE prs SET title = title || 'x'", [])
+                        .unwrap();
+                    writes.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    tx.commit().unwrap();
+                });
+                writing.recv().unwrap();
+                act(&mut store, &run, &trust);
+            });
+        }
     }
 
     #[test]
