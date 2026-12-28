@@ -1586,7 +1586,13 @@ two long.
    pack ready. One that's nearly done is left alone. There are only so many
    attempts, and the last takes whatever speed it gets, for a link that's
    simply slow. An error that another attempt would only repeat, such as a
-   repository that isn't there, ends it at once. What a dropped attempt had
+   repository that isn't there, ends it at once, and so does a remote that says
+   nothing until git gives up on it: that wait is long, and everyone who wants
+   the mirror shares it. For their sake another attempt is also begun only
+   early on, counted from the first or from your Retry: later one that slows
+   down is left to finish, and one that breaks off fails. Each has the whole
+   time limit to itself, so a link that's slow for every connection still gets
+   there. What a dropped attempt had
    received is of no use to the next, and is removed unless another fetch
    into the mirror is under way. The log of `serve` says each time why.
    Stopping the run, by a cancel, a newer head or shutdown, reaches it

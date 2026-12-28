@@ -67,6 +67,10 @@ struct Tries {
     patience: Duration,
     /// Before another attempt once the connection broke.
     pause: Duration,
+    /// How long each may take. Another is only begun, by itself, in the first
+    /// half of that since the first or the one you asked for, so that whoever
+    /// else wants the mirror doesn't wait for all of them in full.
+    limit: Duration,
 }
 
 const TRIES: Tries = Tries {
@@ -74,6 +78,7 @@ const TRIES: Tries = Tries {
     enough: 256 * 1024,
     patience: Duration::from_secs(15),
     pause: Duration::from_secs(2),
+    limit: FETCH_LIMIT,
 };
 
 /// What a fetch that failed is made again from.
@@ -770,6 +775,9 @@ enum Attempt {
     Failed(NotFetched),
 }
 
+/// What git says once [`STALLED`] ends a fetch.
+const SILENT: &str = "Operation too slow";
+
 /// Why git didn't fetch something.
 struct NotFetched {
     err: Report,
@@ -785,8 +793,14 @@ impl NotFetched {
         }
     }
 
-    /// What broke off the connection, in our own words, if that's why: only
-    /// then does trying again help.
+    /// What broke off the connection, if that's why and trying again may help.
+    /// Git waited long for a remote that says nothing, and whoever wants the
+    /// mirror waited with it, so that isn't done over.
+    fn worth_another(&self) -> Option<&'static str> {
+        self.broke().filter(|_| !self.said.contains(SILENT))
+    }
+
+    /// What broke off the connection, in our own words, if that's why.
     fn broke(&self) -> Option<&'static str> {
         [
             (
@@ -796,7 +810,7 @@ impl NotFetched {
             ("Failed to connect", "GitHub couldn't be reached"),
             ("Couldn't connect", "GitHub couldn't be reached"),
             ("timed out", "the connection timed out"),
-            ("Operation too slow", "nothing came for too long"),
+            (SILENT, "nothing came for too long"),
             ("returned error: 5", "GitHub had an error"),
             ("SSL", "the connection broke"),
             ("RPC failed", "the connection broke"),
@@ -840,20 +854,22 @@ async fn try_fetch(
     download: &mut Download,
 ) -> Result<(), NotFetched> {
     let (mut made, mut again) = (0, None);
+    let mut again_until = Instant::now() + tries.limit / 2;
     loop {
         made += 1;
         download.attempt(again);
         let last = made >= tries.most;
         let began = SystemTime::now();
-        let crawl = (!last).then(|| Crawl::new(tries.enough, tries.patience));
-        let attempt = attempt(command(), args, crawl, download).await;
+        let crawl = (!last).then(|| (Crawl::new(tries.enough, tries.patience), again_until));
+        let attempt = attempt(command(), args, crawl, tries.limit, download).await;
         if !matches!(attempt, Attempt::Done) {
             clear(began);
         }
         let why = match attempt {
             Attempt::Done => return Ok(()),
             Attempt::Failed(failed) => {
-                let Some(why) = failed.broke().filter(|_| !last) else {
+                let over = last || Instant::now() + tries.pause >= again_until;
+                let Some(why) = failed.worth_another().filter(|_| !over) else {
                     return Err(failed);
                 };
                 tokio::time::sleep(tries.pause).await;
@@ -863,17 +879,20 @@ async fn try_fetch(
         };
         if why == Again::Asked {
             made = 0;
+            again_until = Instant::now() + tries.limit / 2;
         }
         again = Some(why);
     }
 }
 
 /// Runs git once, telling `download` how far it gets, for as long as it doesn't
-/// `crawl` and you don't ask for another.
+/// `crawl` before the time given with that, you don't ask for another, and the
+/// `limit` isn't up.
 async fn attempt(
     command: std::process::Command,
     args: &[&str],
-    mut crawl: Option<Crawl>,
+    mut crawl: Option<(Crawl, Instant)>,
+    limit: Duration,
     download: &Download,
 ) -> Attempt {
     let mut command = Command::from(command);
@@ -897,18 +916,18 @@ async fn attempt(
     let mut said = Said::default();
     let (mut last, mut speed) = (Phase::default(), None);
     let mut piece = [0; 4096];
-    let limit = tokio::time::sleep(FETCH_LIMIT);
+    let up = tokio::time::sleep(limit);
     let dropped = download.dropped();
     let mut look = tokio::time::interval(Duration::from_millis(500));
     let mut tick = tokio::time::interval(TICK);
-    tokio::pin!(limit, dropped);
-    let mut note = |progress: Progress, crawl: &mut Option<Crawl>| {
+    tokio::pin!(up, dropped);
+    let mut note = |progress: Progress, crawl: &mut Option<(Crawl, Instant)>| {
         // The remote may still talk once it sends.
         if progress.phase == Phase::Preparing && last != Phase::Preparing {
             return;
         }
         (last, speed) = (progress.phase, progress.speed.or(speed));
-        if let Some(crawl) = crawl {
+        if let Some((crawl, _)) = crawl {
             crawl.note(progress, Instant::now());
         }
         download.progress(progress);
@@ -922,12 +941,13 @@ async fn attempt(
             () = &mut dropped => return Attempt::Dropped(Again::Asked),
             _ = tick.tick() => download.tick(),
             _ = look.tick() => {
-                if crawl.as_ref().is_some_and(|crawl| crawl.is(Instant::now())) {
+                let now = Instant::now();
+                if crawl.as_ref().is_some_and(|(crawl, until)| now < *until && crawl.is(now)) {
                     return Attempt::Dropped(Again::Slow(speed));
                 }
             }
-            () = &mut limit => {
-                let secs = FETCH_LIMIT.as_secs();
+            () = &mut up => {
+                let secs = limit.as_secs();
                 let err = eyre!("git didn't finish within {secs}s");
                 return Attempt::Failed(NotFetched::new(err));
             }
@@ -1385,6 +1405,7 @@ mod tests {
         enough: 256 * 1024,
         patience: Duration::from_millis(300),
         pause: Duration::from_millis(1),
+        limit: Duration::from_secs(60),
     };
     const CRAWLS: &str = "printf 'remote: Counting objects: 1%% (1/100)\\rReceiving objects:  1%% \
                           (1/100), 1.00 MiB | 90.00 KiB/s\\r' >&2; sleep 60";
@@ -1460,6 +1481,58 @@ mod tests {
         assert_eq!(fetch.attempt, 1);
     }
 
+    /// Whoever else wants the mirror waits as long.
+    #[tokio::test]
+    async fn a_remote_that_says_nothing_is_waited_for_only_once() {
+        let silent = "echo 'fatal: Operation too slow. Less than 1000 bytes/sec' >&2; exit 128";
+        let (fetch, _) = fetched(QUICK, &[silent]).await;
+        let why = "nothing came for too long".to_owned();
+        assert_eq!((fetch.ended, fetch.attempt), (Some(Err(why)), 1));
+    }
+
+    #[tokio::test]
+    async fn attempts_arent_begun_for_ever() {
+        let tries = Tries {
+            most: 100,
+            limit: Duration::from_secs(3),
+            ..QUICK
+        };
+        let began = Instant::now();
+        let (fetch, again) = fetched(tries, &[CRAWLS]).await;
+        assert!(fetch.ended.unwrap().is_err());
+        assert!(!again.is_empty() && again.len() < 10, "{again:?}");
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Another would begin from nothing, too late to be worth it.
+    #[tokio::test]
+    async fn one_that_slows_down_late_is_left_to_finish() {
+        let fast = "printf 'Receiving objects:  1%% (1/100), 1.00 MiB | 90.00 MiB/s\\r' >&2; \
+                    sleep 0.2; ";
+        let late = format!("{}sleep 1.2; {DONE}", fast.repeat(16));
+        let tries = Tries {
+            limit: Duration::from_secs(6),
+            ..QUICK
+        };
+        let (fetch, _) = fetched(tries, &[&late]).await;
+        assert_eq!((fetch.ended, fetch.attempt), (Some(Ok(())), 1));
+    }
+
+    /// A link that's slow for any connection still gets there on the last.
+    #[tokio::test]
+    async fn the_last_attempt_has_all_the_time_one_may_take() {
+        let slow = format!("sleep 2.8; {DONE}");
+        let tries = Tries {
+            most: 2,
+            limit: Duration::from_secs(3),
+            ..QUICK
+        };
+        let began = Instant::now();
+        let (fetch, _) = fetched(tries, &[CRAWLS, &slow]).await;
+        assert_eq!((fetch.ended, fetch.attempt), (Some(Ok(())), 2));
+        assert!(began.elapsed() > tries.limit);
+    }
+
     /// The remote can take long before it sends anything.
     #[tokio::test]
     async fn a_remote_that_prepares_for_long_isnt_dropped() {
@@ -1505,6 +1578,41 @@ mod tests {
         assert!(fetched.is_ok());
         let fetch = downloads.latest(&what).unwrap();
         assert_eq!((fetch.attempt, fetch.again), (5, Some(Again::Asked)));
+    }
+
+    /// Otherwise the one you asked for could end as it begins.
+    #[tokio::test]
+    async fn an_attempt_you_ask_for_has_all_the_time_there_is() {
+        let (root, what) = (
+            Path::new("/nowhere/anew"),
+            What::branch(&RepoName::new("chaos", "rings")),
+        );
+        let downloads = Downloads::of(root);
+        let mut download = downloads.begin(&what, Arc::new(|| Box::pin(async {})));
+        let made = RefCell::new(0);
+        let command = || {
+            *made.borrow_mut() += 1;
+            let mut command = std::process::Command::new("sh");
+            let script = if *made.borrow() == 1 {
+                "sleep 60".to_owned()
+            } else {
+                format!("sleep 2; {DONE}")
+            };
+            command.args(["-c", &script]).process_group(0);
+            command
+        };
+        let tries = Tries {
+            limit: Duration::from_secs(3),
+            ..QUICK
+        };
+        let ask = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let fetch = downloads.latest(&what).unwrap();
+            assert!(downloads.retry(fetch.id, fetch.attempt));
+        };
+        let fetch = try_fetch(tries, command, &["fetch"], |_| {}, &mut download);
+        let (fetched, ()) = tokio::join!(fetch, ask);
+        assert!(fetched.is_ok());
     }
 
     #[test]
