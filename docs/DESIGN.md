@@ -2694,8 +2694,9 @@ fonttools (run through `uv`, which only this task needs) to
     (green: to post, posted, approved), answer (blue: to answer, not
     approved, running), fail (red), held by manual reviews (amber), held
     for `.claude` (orange: a safety hold stays distinct from a routine
-    one), quiet (white) and done (dashed grey). Each tone has light and
-    dark values, every pair at least 4.5:1. The words are one
+    one), quiet (white), merged (GitHub's purple), closed (a muted rose,
+    apart from fail's red, since nothing went wrong) and done (dashed
+    grey). Each tone has light and dark values, every pair at least 4.5:1. The words are one
     vocabulary; the same word always means the same state, on both
     lists. The first match wins, in this order, so a hold, the `.claude`
     check included, leads over pending drafts. On reviews you owe:
@@ -3098,10 +3099,13 @@ fonttools (run through `uv`, which only this task needs) to
       and everything in it is an integer. Counts, order and words come from
       the group page's own code (`labels::counts` and `segments()`), so the
       two can't differ. A group of your PRs counts by its reviewers'
-      decision (`labels::MINE_SEGMENTS`: waiting, changes requested,
-      approved, draft, merged/closed, coloured as the review states that
-      read alike). The bar and "(i)" after the name open the counts'
-      popover (see Group page, Counts).
+      decision (`labels::MINE_SEGMENTS`: waiting, needs re-review,
+      commented, changes requested, approved, ready to merge, draft,
+      merged, closed, coloured as the review states that read alike).
+      Ready to merge is a full green, apart from the pale one of posted
+      and approved; merged and closed have their tags' colours. The bar and
+      "(i)" after the name open the counts' popover (see Group page,
+      Counts).
     - The filter and the recency window apply to the members, as to any
       row: the bar counts every member, but only the members the filter
       and window leave are listed. With some filtered out the source line
@@ -4518,12 +4522,20 @@ fonttools (run through `uv`, which only this task needs) to
     popover, on hover or on focus: Tab reaches "(i)", `d` on the selected
     group row focuses it, a tap on the bar focuses the bar, and Esc closes
     it. It lists each state with members, by its swatch, in the bar's order,
-    merged and closed summed and zeroes left out, then "X of Y others' PRs
-    reviewed or on the way": Y counts the members that aren't yours,
+    a gone one as closed and zeroes left out, then "X of Y others' PRs
+    reviewed by you or on the way": Y counts the members that aren't yours,
     merged, closed, gone or archived, and X those of them posted, drafted,
     running, queued or held. Every state comes from
     `sanic_store::progress`, and counts, order and words from
-    `labels::counts` and `segments()`. The bar's `aria-label` keeps every
+    `labels::counts` and `segments()`. The bar alone has one more, ready to
+    merge: a held or left PR, not a draft, that's `mergeable` (see PR state
+    under Terminal UI) and that a person's approval stands on; a bot's
+    isn't enough. One you approved, or whose head you reviewed, stays posted,
+    and one drafted, running or queued stays that; one pushed since you
+    commented is left again, so it can be ready to merge. It changes only what the bar
+    counts: Review all left still starts such a PR, a hold still holds it,
+    Copy for Slack still gives its progress, it settles nothing, and the
+    sentence counts it only if it's held. The bar's `aria-label` keeps every
     count, zeroes included, so the bar's copy of the popover is hidden from
     screen readers; "(i)" is described by its own. A refresh brings the
     name, and with it "(i)"'s counts, along with the bar, and a popover
@@ -4544,9 +4556,9 @@ fonttools (run through `uv`, which only this task needs) to
     of 5 on GitHub; 2 aren't in this group". An open member's cells are the
     index's (`owed_cells` and `my_cells`, the same leads, reviewed-by and
     popovers); one a refresh found merged, closed or gone has a fixed
-    `Merged`, `Closed` or `Not visible` (not visible with your token) tag
-    instead; an archived one shows `Archived` in its lead's place. Under the
-    ref, while the group is open, "not polled:
+    `Merged`, `Closed` or `Not visible` (not visible with your token, in the
+    done tone) tag instead; an archived one shows `Archived` in its lead's
+    place. Under the ref, while the group is open, "not polled:
     over the 60-PR group cap" or "not polled: no profile covers <repo>" for
     a member the poller doesn't poll (no pin, and nothing the lists have
     within the window; `prs.uncovered_at` tells them apart; it's set
@@ -4667,13 +4679,14 @@ fonttools (run through `uv`, which only this task needs) to
     lands on the index, whose note names the groups and has one Undo for
     all of it. A PR that joined another group since stays there, and the
     note says so. The counts are waiting for review, needs re-review,
-    commented, changes requested, approved, draft, and merged or closed
-    (`sanic_store::mine_state`: GitHub's review decision, with a draft and
-    a settled PR their own states; a push since the latest feedback makes
+    commented, changes requested, approved, ready to merge (approved and
+    `mergeable`), draft, merged, and closed (`sanic_store::mine_state`,
+    which has ready to merge as approved: GitHub's review decision, with a
+    draft and a settled PR their own states; a push since the latest feedback makes
     an unapproved PR need re-review, changes requested or not, and
     feedback you haven't pushed since with no decision makes it
     commented; see PR state under Terminal UI), then "X of Y open PRs
-    approved". The rows' cells are those
+    approved", those ready to merge among the X. The rows' cells are those
     of the index's Your PRs, with no chips yet; "not polled" names the cap
     of groups of your PRs. Copy for Slack lists every member, by the same
     states: the heading counts "2 waiting, 1 needs re-review, 1

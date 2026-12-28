@@ -36,7 +36,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/repo#3" checked data-adds="1" data-queues="0" data-held="0">
 <span class="vh">Add org/repo#3</span>
 </label>
-<span class="stag t-done s-dot">Merged</span>
+<span class="stag t-merged s-dot">Merged</span>
 <span class="pb-t">fix(ABC-1): merged</span>
 <span class="pb-m">
 <a class="ref" href="https://github.com/org/repo/pull/3" title="https://github.com/org/repo/pull/3">org/repo#3 ↗</a> · alice</span>
@@ -46,7 +46,7 @@ expression: "readable(&f, card)"
 <input type="checkbox" name="key" value="org/repo#4" checked data-adds="1" data-queues="0" data-held="0">
 <span class="vh">Add org/repo#4</span>
 </label>
-<span class="stag t-done s-dot">Closed</span>
+<span class="stag t-closed s-dot">Closed</span>
 <span class="pb-t">fix: closed</span>
 <span class="pb-m">
 <a class="ref" href="https://github.com/org/repo/pull/4" title="https://github.com/org/repo/pull/4">org/repo#4 ↗</a> · alice</span>

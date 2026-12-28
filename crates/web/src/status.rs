@@ -18,6 +18,10 @@ pub enum Tone {
     /// Held for safety: the PR touches `.claude`, or its check failed.
     HeldClaude,
     Quiet,
+    /// Merged, in GitHub's purple.
+    Merged,
+    /// Closed without merging: a calm red, as nothing went wrong.
+    Closed,
     Done,
 }
 
@@ -31,6 +35,8 @@ impl Tone {
             Self::HeldManual => "t-held-manual",
             Self::HeldClaude => "t-held-claude",
             Self::Quiet => "t-quiet",
+            Self::Merged => "t-merged",
+            Self::Closed => "t-closed",
             Self::Done => "t-done",
         }
     }

@@ -104,7 +104,7 @@ expression: "readable(&f, &shown)"
 <b>1</b> yours</td>
 </tr>
 </table>
-<p class="lb-sentence">1 of 7 others' PRs reviewed or on the way</p>
+<p class="lb-sentence">1 of 7 others' PRs reviewed by you or on the way</p>
 </span>
 </span>
 </h1>
@@ -147,7 +147,7 @@ org/other
 </div>
 <div id="lb-state">
 <span class="lbb" tabindex="-1" data-pop="lb-bar-pop">
-<span class="lb-bar" role="img" aria-label="0 posted, 1 drafted, 0 running or queued, 0 held, 6 left, 0 merged, 1 yours">
+<span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 1 drafted, 0 running or queued, 0 held, 6 left, 0 merged, 0 closed, 1 yours">
 <svg viewBox="0 0 8 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-drafted" x="0" y="0" width="1" height="1">
 </rect>
@@ -185,7 +185,7 @@ org/other
 <b>1</b> yours</td>
 </tr>
 </table>
-<p class="lb-sentence">1 of 7 others' PRs reviewed or on the way</p>
+<p class="lb-sentence">1 of 7 others' PRs reviewed by you or on the way</p>
 </span>
 </span>
 </span>

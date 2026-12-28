@@ -13985,8 +13985,13 @@ async fn group_page_shows_closed_member_tags_and_not_polled_reasons() {
         .unwrap();
 
     let page = f.get(&format!("/labels/{label}")).await.body;
-    for tag in ["Merged", "Closed", "Not visible"] {
-        assert!(page.contains(&stag("t-done s-dash", tag)), "{tag}: {page}");
+    for (tag, tone) in [
+        ("Merged", "t-merged"),
+        ("Closed", "t-closed"),
+        ("Not visible", "t-done"),
+    ] {
+        let class = format!("{tone} s-dash");
+        assert!(page.contains(&stag(&class, tag)), "{tag}: {page}");
     }
     assert!(
         page.contains("not polled: over the 60-PR group cap"),
@@ -14742,11 +14747,13 @@ async fn group_rows_bar_counts_match_the_group_page() {
             .collect::<Vec<_>>(),
         [
             "posted",
+            "ready to merge",
             "drafted",
             "running or queued",
             "held",
             "left",
             "merged",
+            "closed",
             "yours"
         ],
         "{aria}"
@@ -14774,6 +14781,94 @@ async fn group_rows_bar_counts_match_the_group_page() {
 }
 
 #[tokio::test]
+async fn a_review_groups_bar_counts_what_others_made_ready_to_merge_apart() {
+    use sanic_core::pr::ClosedAs;
+
+    let f = fixture(true).await;
+    let label = f.new_label("Chaos control", None);
+    let review = |who: &str, commit: &str| Review {
+        id: format!("r-{who}-{commit}"),
+        author: who.into(),
+        state: ReviewState::Approved,
+        body: String::new(),
+        submitted_at: "2026-09-23T12:00:00Z".into(),
+        commit: Some(commit.into()),
+        by_bot: false,
+    };
+    let mergeable = |number, title: &str, reviews: Vec<Review>| PrSnapshot {
+        review_decision: Some("APPROVED".into()),
+        merge_state: Some("CLEAN".into()),
+        reviews,
+        ..quiet_snapshot(number, title)
+    };
+    let theirs = |number| vec![review("knuckles", &format!("head{number}"))];
+    let left = mergeable(61, "Left", theirs(61));
+    let held = mergeable(62, "Held", theirs(62));
+    let mine_too = [theirs(63), vec![review("me", "head63")]].concat();
+    let posted = mergeable(63, "You approved it too", mine_too);
+    // GitHub's word alone, with nobody's approval on record.
+    let nobody = mergeable(64, "Nobody's", vec![]);
+    let bot = Review {
+        by_bot: true,
+        ..review("robotnik", "head65")
+    };
+    let by_bot = mergeable(65, "A bot's", vec![bot]);
+    let blocked = PrSnapshot {
+        merge_state: Some("BLOCKED".into()),
+        ..mergeable(66, "Approved, blocked", theirs(66))
+    };
+    let draft = PrSnapshot {
+        is_draft: true,
+        ..mergeable(67, "Draft", theirs(67))
+    };
+    for snap in [&left, &held, &posted, &nobody, &by_bot, &blocked, &draft] {
+        f.label_pr(label, snap);
+    }
+    {
+        let mut store = f.store();
+        let req = store.review_request(&held.key).unwrap().unwrap();
+        store.queue_review(&req).unwrap().unwrap();
+    }
+    for (number, how) in [
+        (68, ClosedAs::Merged),
+        (69, ClosedAs::Closed),
+        (70, ClosedAs::Gone),
+    ] {
+        f.store()
+            .record_whole_labelled(
+                &mergeable(number, "Settled", theirs(number)),
+                Some(how),
+                "me",
+                "default",
+                &[],
+                Some(label),
+            )
+            .unwrap();
+    }
+
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    assert_eq!(
+        bar_aria(&page),
+        "1 posted, 2 ready to merge, 0 drafted, 0 running or queued, 0 held, 4 left, \
+         1 merged, 2 closed, 0 yours"
+    );
+    // The sentence keeps to your reviews: the posted one and the held one.
+    let (_, sentence) = pop_counts(&page, "lb-info");
+    assert_eq!(sentence, "2 of 7 others' PRs reviewed by you or on the way");
+    // Only the bar tells them apart: the copy still has them in review and
+    // left, and Review all left still offers them.
+    let panel = slack_panel(&page);
+    assert!(
+        panel.contains("Chaos control: 1 posted, 1 in review, 5 left"),
+        "{panel}"
+    );
+    let card = f.get(&format!("/labels/{label}/review-left")).await.body;
+    for key in [&left.key, &held.key] {
+        assert!(card.contains(&key.to_string()), "{key}: {card}");
+    }
+}
+
+#[tokio::test]
 async fn the_counts_popover_lists_only_states_with_prs_then_the_sentence() {
     let f = fixture(false).await;
     let label = f.busy_group();
@@ -14793,7 +14888,7 @@ async fn the_counts_popover_lists_only_states_with_prs_then_the_sentence() {
     assert_eq!(rows, nonzero, "{page}");
     assert!(!rows.iter().any(|(_, w)| w == "held"), "{rows:?}");
     assert!(
-        sentence.ends_with(" others' PRs reviewed or on the way"),
+        sentence.ends_with(" others' PRs reviewed by you or on the way"),
         "{sentence}"
     );
     assert_eq!(
@@ -14877,7 +14972,7 @@ async fn group_members_show_under_their_row_as_the_filter_and_window_leave_them(
     );
     // Its bar counts every member, whatever the filter leaves.
     assert!(
-        row.contains(r#"aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 3 left"#),
+        row.contains(r#"aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 3 left"#),
         "{row}"
     );
 }

@@ -20,6 +20,7 @@ use sanic_core::{
     reviewers::Stance,
     stack::{Stack, StackPlace, Stackable, arrange},
     start::ReviewNow,
+    state::Approval,
 };
 use sanic_store::{
     ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
@@ -492,25 +493,30 @@ fn offer_line(app: &App, id: LabelId, offer: &Offer) -> Markup {
     }
 }
 
-/// How many members are in each state, as a group's bar counts them: merged
-/// and closed together.
+/// How many members are in each state, as a group's bar counts them: each
+/// member once, one that's gone as closed.
 pub(crate) struct Counts {
     pub(crate) posted: u32,
     pub(crate) drafted: u32,
     pub(crate) active: u32,
     pub(crate) held: u32,
     pub(crate) left: u32,
-    pub(crate) merged: u32,
+    /// Mergeable: in a review group, by others' approval of a PR that would
+    /// be held or left; in a group of your PRs, apart from `approved`.
+    mergeable: u32,
+    merged: u32,
+    closed: u32,
     pub(crate) yours: u32,
-    /// Others' PRs not yet settled, and of them those reviewed or on the way.
+    /// Others' PRs not yet settled, and of them those you've reviewed or
+    /// whose review is on the way.
     others: u32,
     on_way: u32,
-    /// A group of your PRs: each by its reviewers' decision, merged and
-    /// closed together.
+    /// A group of your PRs: each by its reviewers' decision.
     waiting: u32,
     rereview: u32,
     commented: u32,
     changes: u32,
+    /// Approved, but not mergeable yet.
     approved: u32,
     draft: u32,
     /// Members a refresh should be polling and isn't.
@@ -519,20 +525,21 @@ pub(crate) struct Counts {
 
 impl Counts {
     /// What the group's counts come to: "1 of 2 open PRs approved", or
-    /// "3 of 5 others' PRs reviewed or on the way".
+    /// "3 of 5 others' PRs reviewed by you or on the way".
     pub(crate) fn sentence(&self, kind: LabelKind) -> String {
         match kind {
             LabelKind::Mine => {
+                let approved = self.approved + self.mergeable;
                 let open = self.waiting
                     + self.rereview
                     + self.commented
                     + self.changes
-                    + self.approved
+                    + approved
                     + self.draft;
-                format!("{} of {open} open PRs approved", self.approved)
+                format!("{approved} of {open} open PRs approved")
             }
             LabelKind::Review => format!(
-                "{} of {} others' PRs reviewed or on the way",
+                "{} of {} others' PRs reviewed by you or on the way",
                 self.on_way, self.others
             ),
         }
@@ -541,7 +548,7 @@ impl Counts {
 
 /// A group of your PRs' states, as [`SEGMENTS`] are a review group's,
 /// coloured as the review states that read alike.
-pub(crate) const MINE_SEGMENTS: [Segment; 7] = [
+pub(crate) const MINE_SEGMENTS: [Segment; 9] = [
     Segment {
         class: "left",
         word: "waiting for review",
@@ -567,17 +574,32 @@ pub(crate) const MINE_SEGMENTS: [Segment; 7] = [
         word: "approved",
         count: |c| c.approved,
     },
+    READY,
     Segment {
         class: "yours",
         word: "draft",
         count: |c| c.draft,
     },
-    Segment {
-        class: "merged",
-        word: "merged or closed",
-        count: |c| c.merged,
-    },
+    MERGED,
+    CLOSED,
 ];
+
+/// Segments both kinds of group have.
+const READY: Segment = Segment {
+    class: "mergeable",
+    word: "ready to merge",
+    count: |c| c.mergeable,
+};
+const MERGED: Segment = Segment {
+    class: "merged",
+    word: "merged",
+    count: |c| c.merged,
+};
+const CLOSED: Segment = Segment {
+    class: "closed",
+    word: "closed",
+    count: |c| c.closed,
+};
 
 /// The segments a group of `kind` is counted in.
 pub(crate) fn segments(kind: LabelKind) -> &'static [Segment] {
@@ -596,12 +618,13 @@ pub(crate) struct Segment {
     pub(crate) count: fn(&Counts) -> u32,
 }
 
-pub(crate) const SEGMENTS: [Segment; 7] = [
+pub(crate) const SEGMENTS: [Segment; 9] = [
     Segment {
         class: "posted",
         word: "posted",
         count: |c| c.posted,
     },
+    READY,
     Segment {
         class: "drafted",
         word: "drafted",
@@ -622,17 +645,30 @@ pub(crate) const SEGMENTS: [Segment; 7] = [
         word: "left",
         count: |c| c.left,
     },
-    Segment {
-        class: "merged",
-        word: "merged",
-        count: |c| c.merged,
-    },
+    MERGED,
+    CLOSED,
     Segment {
         class: "yours",
         word: "yours",
         count: |c| c.yours,
     },
 ];
+
+/// Whether others have made `member`, a held or left PR, ready to merge:
+/// someone's approval stands and GitHub would merge it now. A bot's isn't
+/// enough, and it can't be yours, which would make the PR posted.
+fn others_made_mergeable(group: &Group, member: &MemberRow) -> bool {
+    let Member::Owed(pr) = &member.member else {
+        return false;
+    };
+    pr.state.approval == Approval::Mergeable
+        && !pr.is_draft
+        && group
+            .overview
+            .facts
+            .get(&pr.key)
+            .is_some_and(|facts| facts.reviewers.iter().any(|r| r.stance == Stance::Approved))
+}
 
 pub(crate) fn counts(group: &Group) -> Counts {
     let mut c = Counts {
@@ -641,7 +677,9 @@ pub(crate) fn counts(group: &Group) -> Counts {
         active: 0,
         held: 0,
         left: 0,
+        mergeable: 0,
         merged: 0,
+        closed: 0,
         yours: 0,
         others: 0,
         on_way: 0,
@@ -660,9 +698,16 @@ pub(crate) fn counts(group: &Group) -> Counts {
                 Some(MineState::NeedsRereview) => c.rereview += 1,
                 Some(MineState::Commented) => c.commented += 1,
                 Some(MineState::ChangesRequested) => c.changes += 1,
+                Some(MineState::Approved)
+                    if matches!(&member.member, Member::Mine(pr)
+                        if pr.state.approval == Approval::Mergeable) =>
+                {
+                    c.mergeable += 1;
+                }
                 Some(MineState::Approved) => c.approved += 1,
                 Some(MineState::Draft) => c.draft += 1,
-                Some(MineState::Merged | MineState::Closed) => c.merged += 1,
+                Some(MineState::Merged) => c.merged += 1,
+                Some(MineState::Closed) => c.closed += 1,
                 None => {}
             }
             if group.not_polled(member) {
@@ -677,9 +722,15 @@ pub(crate) fn counts(group: &Group) -> Counts {
             Progress::Posted => c.posted += 1,
             Progress::Drafted => c.drafted += 1,
             Progress::Running | Progress::Queued => c.active += 1,
+            // Only the bar says so: Review all left, holds and the copy go
+            // by the member's progress, and so does the sentence below.
+            Progress::Held | Progress::Left if others_made_mergeable(group, member) => {
+                c.mergeable += 1;
+            }
             Progress::Held => c.held += 1,
             Progress::Left => c.left += 1,
-            Progress::Merged | Progress::Closed => c.merged += 1,
+            Progress::Merged => c.merged += 1,
+            Progress::Closed => c.closed += 1,
             Progress::Yours => c.yours += 1,
         }
         if group.not_polled(member) {
@@ -837,12 +888,12 @@ fn my_stance(app: &App, group: &Group, member: &MemberRow) -> Option<Stance> {
 
 /// The fixed tag of a member a refresh found merged, closed or gone.
 pub(crate) fn closed_tag(how: ClosedAs) -> Tag {
-    let word = match how {
-        ClosedAs::Merged => "Merged",
-        ClosedAs::Closed => "Closed",
-        ClosedAs::Gone => "Not visible",
+    let (word, tone) = match how {
+        ClosedAs::Merged => ("Merged", TagTone::Merged),
+        ClosedAs::Closed => ("Closed", TagTone::Closed),
+        ClosedAs::Gone => ("Not visible", TagTone::Done),
     };
-    Tag::new(word, TagTone::Done, Shape::Dash)
+    Tag::new(word, tone, Shape::Dash)
 }
 
 fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<String>) -> Markup {

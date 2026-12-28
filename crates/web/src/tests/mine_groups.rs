@@ -81,7 +81,8 @@ async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() 
         "<b>1</b> changes requested",
         "<b>1</b> approved",
         "<b>1</b> draft",
-        "<b>2</b> merged or closed",
+        "<b>1</b> merged<",
+        "<b>1</b> closed<",
         "1 of 4 open PRs approved",
     ] {
         assert!(body.contains(words), "{words}: {body}");
@@ -100,6 +101,40 @@ async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() 
     ] {
         assert!(panel.contains(line), "{line}: {panel}");
     }
+}
+
+#[tokio::test]
+async fn a_group_of_your_prs_counts_mergeable_ones_apart_and_as_approved() {
+    let f = fixture(false).await;
+    let label = f.mine_group();
+    let mergeable = |number, title| PrSnapshot {
+        review_decision: Some("APPROVED".into()),
+        merge_state: Some("CLEAN".into()),
+        ..yours(number, title)
+    };
+    let draft = PrSnapshot {
+        is_draft: true,
+        merge_state: None,
+        checks: Some("SUCCESS".into()),
+        ..mergeable(8, "Still tuning")
+    };
+    for snap in [mergeable(7, "Good to go"), draft] {
+        f.store()
+            .record_whole_labelled(&snap, None, "me", "default", &[], Some(label))
+            .unwrap();
+    }
+    let body = f.get(&format!("/labels/{label}")).await.body;
+    assert_eq!(
+        bar_aria(&body),
+        "1 waiting for review, 0 needs re-review, 0 commented, 1 changes requested, \
+         1 approved, 1 ready to merge, 2 draft, 1 merged, 1 closed"
+    );
+    let (_, sentence) = pop_counts(&body, "lb-info");
+    assert_eq!(sentence, "2 of 6 open PRs approved");
+    // The copy has no such state: both are approved there.
+    let panel = slack_panel(&body);
+    assert!(panel.contains("2 approved"), "{panel}");
+    assert!(panel.contains(":white_check_mark: Good to go"), "{panel}");
 }
 
 #[tokio::test]
@@ -248,7 +283,7 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
     assert!(!row.contains(r#"class="lb-kind""#), "{row}");
     assert!(row.contains(" data-mine "), "{row}");
     assert!(
-        row.contains(r#"aria-label="1 waiting for review, 0 needs re-review, 0 commented, 1 changes requested, 1 approved, 1 draft, 2 merged or closed""#),
+        row.contains(r#"aria-label="1 waiting for review, 0 needs re-review, 0 commented, 1 changes requested, 1 approved, 0 ready to merge, 1 draft, 1 merged, 1 closed""#),
         "{row}"
     );
     // X clears; there's no Review all left.

@@ -21,7 +21,7 @@ expression: "readable(&f, &shown)"
 <b>2</b> left</td>
 </tr>
 </table>
-<p class="lb-sentence">0 of 2 others' PRs reviewed or on the way</p>
+<p class="lb-sentence">0 of 2 others' PRs reviewed by you or on the way</p>
 </span>
 </span>
 </span>
@@ -29,7 +29,7 @@ expression: "readable(&f, &shown)"
 </span>
 <span class="gbar">
 <span class="lbb" tabindex="-1" data-pop="gbar-2">
-<span class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 2 left, 0 merged, 0 yours">
+<span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 2 left, 0 merged, 0 closed, 0 yours">
 <svg viewBox="0 0 2 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-left" x="0" y="0" width="2" height="1">
 </rect>
@@ -47,7 +47,7 @@ expression: "readable(&f, &shown)"
 <b>2</b> left</td>
 </tr>
 </table>
-<p class="lb-sentence">0 of 2 others' PRs reviewed or on the way</p>
+<p class="lb-sentence">0 of 2 others' PRs reviewed by you or on the way</p>
 </span>
 </span>
 </span>
@@ -228,7 +228,7 @@ org/repo
 <b>1</b> left</td>
 </tr>
 </table>
-<p class="lb-sentence">0 of 1 others' PRs reviewed or on the way</p>
+<p class="lb-sentence">0 of 1 others' PRs reviewed by you or on the way</p>
 </span>
 </span>
 </span>
@@ -236,7 +236,7 @@ org/repo
 </span>
 <span class="gbar">
 <span class="lbb" tabindex="-1" data-pop="gbar-1">
-<span class="lb-bar" role="img" aria-label="0 posted, 0 drafted, 0 running or queued, 0 held, 1 left, 0 merged, 0 yours">
+<span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 1 left, 0 merged, 0 closed, 0 yours">
 <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-left" x="0" y="0" width="1" height="1">
 </rect>
@@ -254,7 +254,7 @@ org/repo
 <b>1</b> left</td>
 </tr>
 </table>
-<p class="lb-sentence">0 of 1 others' PRs reviewed or on the way</p>
+<p class="lb-sentence">0 of 1 others' PRs reviewed by you or on the way</p>
 </span>
 </span>
 </span>

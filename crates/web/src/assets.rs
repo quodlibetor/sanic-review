@@ -243,6 +243,9 @@ mod tests {
             ("--tag-answer-fg", "--tag-answer-bg"),
             ("--tag-held-manual-fg", "--tag-held-manual-bg"),
             ("--tag-done-fg", "--tag-done-bg"),
+            ("--tag-mergeable-fg", "--tag-mergeable-bg"),
+            ("--tag-merged-fg", "--tag-merged-bg"),
+            ("--tag-closed-fg", "--tag-closed-bg"),
             ("--fg", "--card"),
             ("--fg-2", "--card"),
         ];

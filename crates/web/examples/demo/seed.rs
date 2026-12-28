@@ -97,7 +97,7 @@ fn label(store: &mut Store, s: &mut Seeded, name: &str, source: &str, hours: f64
 }
 
 /// "go faster", a group of your PRs: those of [`mine_prs`], a draft, and
-/// one merged since.
+/// one merged and one closed since.
 fn go_faster(store: &mut Store, s: &mut Seeded) -> Result<()> {
     let name = LabelName::parse("go faster").map_err(|err| eyre!("{err}"))?;
     let (id, _) = store.create_or_reuse_label(&name, None, LabelKind::Mine)?;
@@ -121,7 +121,9 @@ fn go_faster(store: &mut Store, s: &mut Seeded) -> Result<()> {
         "Collect every ring on the way in",
         30,
     );
-    add(store, s, &merged, "default", Some(ClosedAs::Merged), id, 30)
+    add(store, s, &merged, "default", Some(ClosedAs::Merged), id, 30)?;
+    let closed = mine(("sanic-review", 267), "Go fast by skipping the loops", 32);
+    add(store, s, &closed, "default", Some(ClosedAs::Closed), id, 32)
 }
 
 /// Stores `pr` as intake does, in `label`, first seen `hours` ago, its head
@@ -151,7 +153,7 @@ fn stacked(pr: PrSnapshot, head: &str, base: &str) -> PrSnapshot {
 }
 
 /// SANIC-3368: the nursery's stack, bottom first merged, posted, held and
-/// left, and the flock's drafted PR.
+/// left, the flock's drafted PR, and those of [`without_you`].
 fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
     let group = label(store, s, "SANIC-3368", "Quinn's Slack post", 30.0)?;
     let merged = stacked(
@@ -242,7 +244,38 @@ fn ticket(store: &mut Store, s: &mut Seeded) -> Result<()> {
         )],
     )?;
     s.pins.run(run, 2.0, Some(1.9), Some(1.5));
-    Ok(())
+    without_you(store, s, group)
+}
+
+/// Two of the flock's PRs that went on without you, in `group`: one that
+/// others made ready to merge, and one that closed.
+fn without_you(store: &mut Store, s: &mut Seeded, group: i64) -> Result<()> {
+    let mut ready = snapshot(
+        ("flock", 206),
+        "gotta-go-fast",
+        "Let tired birds draft behind the leader",
+        21,
+    );
+    ready.reviews = vec![review(&ready, "ringcollector", ReviewState::Approved, 4)];
+    ready.review_decision = Some("APPROVED".into());
+    ready.merge_state = Some("CLEAN".into());
+    ready.checks = Some("SUCCESS".into());
+    add(store, s, &ready, "default", None, group, 21)?;
+    let closed = snapshot(
+        ("flock", 207),
+        "gotta-go-fast",
+        "Give every bird a whistle",
+        20,
+    );
+    add(
+        store,
+        s,
+        &closed,
+        "default",
+        Some(ClosedAs::Closed),
+        group,
+        20,
+    )
 }
 
 /// The murmuration: queued, left (its title pings @here), yours, and one a

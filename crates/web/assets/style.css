@@ -122,6 +122,15 @@
   --tag-done-bg: #f7f6f3;
   --tag-done-fg: #6b6862;
   --tag-done-line: #d6d3cc;
+  --tag-mergeable-bg: #2da44e;
+  --tag-mergeable-fg: #0b2413;
+  --tag-mergeable-line: #1a7f37;
+  --tag-merged-bg: #8250df;
+  --tag-merged-fg: #ffffff;
+  --tag-merged-line: #6639ba;
+  --tag-closed-bg: #dba9b1;
+  --tag-closed-fg: #4a1a24;
+  --tag-closed-line: #b9808a;
   color-scheme: light dark;
   accent-color: var(--accent);
 }
@@ -187,6 +196,15 @@
     --tag-done-bg: var(--bg);
     --tag-done-fg: #a5a197;
     --tag-done-line: var(--line-strong);
+    --tag-mergeable-bg: #3fb950;
+    --tag-mergeable-fg: #04160a;
+    --tag-mergeable-line: #56d364;
+    --tag-merged-bg: #8250df;
+    --tag-merged-fg: #ffffff;
+    --tag-merged-line: #a371f7;
+    --tag-closed-bg: #6e4049;
+    --tag-closed-fg: #f6dde1;
+    --tag-closed-line: #94606a;
   }
 }
 
@@ -1862,6 +1880,8 @@ form.gremove .gname {
 .stag.t-held-manual { --tag-bg: var(--tag-held-manual-bg); --tag-fg: var(--tag-held-manual-fg); --tag-line: var(--tag-held-manual-line); }
 .stag.t-held-claude { --tag-bg: var(--tag-held-claude-bg); --tag-fg: var(--tag-held-claude-fg); --tag-line: var(--tag-held-claude-line); }
 .stag.t-quiet { --tag-bg: var(--tag-quiet-bg); --tag-fg: var(--tag-quiet-fg); --tag-line: var(--tag-quiet-line); }
+.stag.t-merged { --tag-bg: var(--tag-merged-bg); --tag-fg: var(--tag-merged-fg); --tag-line: var(--tag-merged-line); }
+.stag.t-closed { --tag-bg: var(--tag-closed-bg); --tag-fg: var(--tag-closed-fg); --tag-line: var(--tag-closed-line); }
 
 .stag.t-done {
   --tag-bg: var(--tag-done-bg);
@@ -5588,6 +5608,25 @@ details.more > .menu .linkbtn {
   color: var(--tag-held-manual-fg);
 }
 
+/* Ready to merge without you: a full green, where posted is a pale one. */
+.lb-mergeable {
+  background: var(--tag-mergeable-bg);
+  border-color: var(--tag-mergeable-line);
+  color: var(--tag-mergeable-fg);
+}
+
+.lb-merged {
+  background: var(--tag-merged-bg);
+  border-color: var(--tag-merged-line);
+  color: var(--tag-merged-fg);
+}
+
+.lb-closed {
+  background: var(--tag-closed-bg);
+  border-color: var(--tag-closed-line);
+  color: var(--tag-closed-fg);
+}
+
 /* Left asks for you, so it's the ink colour, outlined. */
 .lb-left {
   background: var(--card);
@@ -5706,11 +5745,6 @@ details.more > .menu .linkbtn {
 
 .lb-sw.lb-yours {
   border-style: dashed;
-}
-
-.lb-sw.lb-merged {
-  background: var(--tag-done-bg);
-  border-color: var(--tag-done-line);
 }
 
 .lb-name {
@@ -5928,9 +5962,19 @@ html:not(.js) .gloose {
   stroke: var(--tag-held-manual-line);
 }
 
+.lb-bar .lb-mergeable {
+  fill: var(--tag-mergeable-bg);
+  stroke: var(--tag-mergeable-line);
+}
+
 .lb-bar .lb-merged {
-  fill: var(--tag-done-bg);
-  stroke: var(--tag-done-line);
+  fill: var(--tag-merged-bg);
+  stroke: var(--tag-merged-line);
+}
+
+.lb-bar .lb-closed {
+  fill: var(--tag-closed-bg);
+  stroke: var(--tag-closed-line);
 }
 
 /* Left is outlined and yours dashed, so the bar reads without colour. */
