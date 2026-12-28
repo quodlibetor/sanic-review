@@ -3036,7 +3036,7 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
         ">1 to answer</span>",
         r#"<span class="u-quiet">changes requested</span>"#,
         // Yours leads with it.
-        r#"<span class="stag t-post s-check">Mergeable</span><span class="pop""#,
+        r#"<span class="stag t-mergeable s-check">Mergeable</span><span class="pop""#,
     ] {
         assert!(index.contains(cell), "{cell}: {index}");
     }
@@ -3046,7 +3046,7 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
     // And the PR page says it too.
     let page = f.get("/pr/org/repo/9").await.body;
     assert!(
-        page.contains(r#"<span class="state good">mergeable</span>"#),
+        page.contains(r#"<span class="state mergeable">mergeable</span>"#),
         "{page}"
     );
     // Not in either list any more, a PR's page still says where it stands.
@@ -12597,7 +12597,7 @@ async fn status_tag_says_where_your_prs_stand() {
         ("Mine, blocked", owned("t-post s-check", "Approved")),
         ("Mine, behind", owned("t-post s-check", "Approved")),
         ("Mine, ci pending", owned("t-post s-check", "Approved")),
-        ("My change", owned("t-post s-check", "Mergeable")),
+        ("My change", owned("t-mergeable s-check", "Mergeable")),
         ("Mine, a draft", owned("t-quiet s-dash", "Draft PR")),
         ("Mine, unreviewed", owned("t-quiet s-ring", "Waiting")),
         ("Mine, changes", owned("t-fail s-ring", "Changes requested")),

@@ -10,6 +10,8 @@ pub enum Tone {
     Ready,
     /// Something of yours is on GitHub or waits only on you to send it.
     Post,
+    /// Your PR is ready to merge.
+    Mergeable,
     /// A reply to give, or a run in progress.
     Answer,
     Fail,
@@ -30,6 +32,7 @@ impl Tone {
         match self {
             Self::Ready => "t-ready",
             Self::Post => "t-post",
+            Self::Mergeable => "t-mergeable",
             Self::Answer => "t-answer",
             Self::Fail => "t-fail",
             Self::HeldManual => "t-held-manual",

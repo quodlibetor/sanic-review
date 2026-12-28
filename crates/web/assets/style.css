@@ -56,6 +56,7 @@
   /* A surface raised a little above the one it sits on. */
   --lift: 0 1px 3px rgb(0 0 0 / 0.14);
   --ok: #2c5f2d;
+  --mergeable: #187733;
   --bad: #a32816;
   --held: #7a5a12;
   --run-fg: #2f4a6d;
@@ -131,6 +132,14 @@
   --tag-closed-bg: #dba9b1;
   --tag-closed-fg: #4a1a24;
   --tag-closed-line: #b9808a;
+  /* A group's bar and its swatches: the tags' colours, but where the dark
+     theme's tag fills are too dark to tell apart without their words. */
+  --bar-post-bg: var(--tag-post-bg);
+  --bar-post-line: var(--tag-post-line);
+  --bar-held-bg: var(--tag-held-manual-bg);
+  --bar-held-line: var(--tag-held-manual-line);
+  --bar-answer-bg: var(--tag-answer-bg);
+  --bar-answer-line: var(--tag-answer-line);
   color-scheme: light dark;
   accent-color: var(--accent);
 }
@@ -154,6 +163,7 @@
     --sel: #2f4d7a;
     --lift: 0 1px 3px rgb(0 0 0 / 0.55);
     --ok: #8fc98f;
+    --mergeable: #56d364;
     --bad: #f2a092;
     --held: #e0b65a;
     --run-fg: #a9c4ea;
@@ -205,6 +215,12 @@
     --tag-closed-bg: #6e4049;
     --tag-closed-fg: #f6dde1;
     --tag-closed-line: #94606a;
+    --bar-post-bg: #28603e;
+    --bar-post-line: #3f8a5c;
+    --bar-held-bg: #a27b26;
+    --bar-held-line: #cfa03e;
+    --bar-answer-bg: #35598f;
+    --bar-answer-line: #5b86c4;
   }
 }
 
@@ -611,6 +627,12 @@ header.top a:hover {
 .u-good,
 .state.good {
   color: var(--ok);
+}
+
+/* As the ready to merge tag, in a green that reads as text. */
+.u-mergeable,
+.state.mergeable {
+  color: var(--mergeable);
 }
 
 .u-quiet,
@@ -1875,6 +1897,7 @@ form.gremove .gname {
 
 .stag.t-ready { --tag-bg: var(--tag-ready-bg); --tag-fg: var(--tag-ready-fg); --tag-line: var(--tag-ready-line); }
 .stag.t-post { --tag-bg: var(--tag-post-bg); --tag-fg: var(--tag-post-fg); --tag-line: var(--tag-post-line); }
+.stag.t-mergeable { --tag-bg: var(--tag-mergeable-bg); --tag-fg: var(--tag-mergeable-fg); --tag-line: var(--tag-mergeable-line); }
 .stag.t-answer { --tag-bg: var(--tag-answer-bg); --tag-fg: var(--tag-answer-fg); --tag-line: var(--tag-answer-line); }
 .stag.t-fail { --tag-bg: var(--tag-fail-bg); --tag-fg: var(--tag-fail-fg); --tag-line: var(--tag-fail-line); }
 .stag.t-held-manual { --tag-bg: var(--tag-held-manual-bg); --tag-fg: var(--tag-held-manual-fg); --tag-line: var(--tag-held-manual-line); }
@@ -5637,9 +5660,8 @@ details.more > .menu .linkbtn {
 
 /* A state's colours, for its swatch in the counts' popover. */
 .lb-posted {
-  background: var(--tag-post-bg);
-  border-color: var(--tag-post-line);
-  color: var(--tag-post-fg);
+  background: var(--bar-post-bg);
+  border-color: var(--bar-post-line);
 }
 
 .lb-drafted {
@@ -5649,18 +5671,16 @@ details.more > .menu .linkbtn {
 }
 
 .lb-active {
-  background: var(--tag-answer-bg);
-  border-color: var(--tag-answer-line);
-  color: var(--tag-answer-fg);
+  background: var(--bar-answer-bg);
+  border-color: var(--bar-answer-line);
 }
 
 .lb-held {
-  background: var(--tag-held-manual-bg);
-  border-color: var(--tag-held-manual-line);
-  color: var(--tag-held-manual-fg);
+  background: var(--bar-held-bg);
+  border-color: var(--bar-held-line);
 }
 
-/* Ready to merge without you: a full green, where posted is a pale one. */
+/* Ready to merge without you: a full green, where posted is a softer one. */
 .lb-mergeable {
   background: var(--tag-mergeable-bg);
   border-color: var(--tag-mergeable-line);
@@ -5995,8 +6015,8 @@ html:not(.js) .gloose {
 }
 
 .lb-bar .lb-posted {
-  fill: var(--tag-post-bg);
-  stroke: var(--tag-post-line);
+  fill: var(--bar-post-bg);
+  stroke: var(--bar-post-line);
 }
 
 .lb-bar .lb-drafted {
@@ -6005,13 +6025,13 @@ html:not(.js) .gloose {
 }
 
 .lb-bar .lb-active {
-  fill: var(--tag-answer-bg);
-  stroke: var(--tag-answer-line);
+  fill: var(--bar-answer-bg);
+  stroke: var(--bar-answer-line);
 }
 
 .lb-bar .lb-held {
-  fill: var(--tag-held-manual-bg);
-  stroke: var(--tag-held-manual-line);
+  fill: var(--bar-held-bg);
+  stroke: var(--bar-held-line);
 }
 
 .lb-bar .lb-mergeable {

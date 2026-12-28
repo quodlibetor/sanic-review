@@ -13,7 +13,7 @@ expression: "readable(&f, card)"
 <li class="pb-row">
 <span class="pb-pick">
 </span>
-<span class="stag t-fail s-dot">Not visible</span>
+<span class="stag t-done s-dot">Not visible</span>
 <span class="pb-more">gone, or not visible with your token</span>
 <span class="pb-t">
 <span class="dim">not visible with your token</span>

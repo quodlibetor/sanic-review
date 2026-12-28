@@ -2706,14 +2706,15 @@ fonttools (run through `uv`, which only this task needs) to
     safety), a dash (won't be reviewed on its own) and a
     filled dot (something went wrong). They're drawn by CSS, so the markup
     holds only the word. Tones: ready (ink: drafts, submit review), post
-    (green: to post, posted, approved), answer (blue: to answer, not
+    (green: to post, posted, approved), mergeable (a full green, apart from
+    post's: ready to merge), answer (blue: to answer, not
     approved, running), fail (red), held by manual reviews (amber), held
     for `.claude` (orange: a safety hold stays distinct from a routine
     one), quiet (white), merged (GitHub's purple), closed (a muted rose,
     apart from fail's red, since nothing went wrong) and done (dashed
-    grey). Each tone has light and dark values, every pair at least 4.5:1. The words are one
-    vocabulary; the same word always means the same state, on both
-    lists. The first match wins, in this order, so a hold, the `.claude`
+    grey). Each tone has light and dark values, every pair at least 4.5:1.
+    The words are one vocabulary; the same word always means the same
+    state, on both lists. The first match wins, in this order, so a hold, the `.claude`
     check included, leads over pending drafts. On reviews you owe:
     - `Failed`; a `.claude` hold ahead of manual reviews: `Touches
       .claude` (the check found `.claude` changes) or `Couldn't check
@@ -2816,7 +2817,8 @@ fonttools (run through `uv`, which only this task needs) to
   the list, the
   selection passes to the next row left in it, else the one before, else
   its first. PR state is the TUI's: urgent words
-  highlighted, approved and mergeable ones green, the rest muted. The PR
+  highlighted, approved ones green, mergeable ones in a green nearer the
+  `Mergeable` tag's, the rest muted. The PR
   page's header shows it too, for an open PR whether or not either list
   has it, and leaves out `—`.
 
@@ -3117,8 +3119,12 @@ fonttools (run through `uv`, which only this task needs) to
       decision (`labels::MINE_SEGMENTS`: waiting, needs re-review,
       commented, changes requested, approved, ready to merge, draft,
       merged, closed, coloured as the review states that read alike).
-      Ready to merge is a full green, apart from the pale one of posted
-      and approved; merged and closed have their tags' colours. The bar and
+      Ready to merge is a full green, apart from the softer one of posted
+      and approved; merged and closed have their tags' colours. In the dark
+      theme the green, amber and blue segments, whose tags have near-black
+      fills, have brighter ones of their own (`--bar-*`), as do the
+      popover's swatches, so neighbours are told apart without a word on
+      them. The bar and
       "(i)" after the name open the counts' popover (see Group page,
       Counts).
     - The filter and the recency window apply to the members, as to any
@@ -4612,8 +4618,8 @@ fonttools (run through `uv`, which only this task needs) to
     index's (`owed_cells` and `my_cells`, the same leads, reviewed-by and
     popovers); one a refresh found merged, closed or gone has a fixed
     `Merged`, `Closed` or `Not visible` (not visible with your token, in the
-    done tone) tag instead; an archived one shows `Archived` in its lead's
-    place. Under the ref, while the group is open, "not polled:
+    done tone, as in the paste preview) tag instead; an archived one shows
+    `Archived` in its lead's place. Under the ref, while the group is open, "not polled:
     over the 60-PR group cap" or "not polled: no profile covers <repo>" for
     a member the poller doesn't poll (no pin, and nothing the lists have
     within the window; `prs.uncovered_at` tells them apart; it's set

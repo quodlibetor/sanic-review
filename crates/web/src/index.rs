@@ -859,14 +859,14 @@ fn my_lead(pr: &MyPr, overview: &Overview) -> Lead {
                     Tag::new(word, Tone::Fail, Shape::Dot),
                 )
             };
-            let approved = |word: &str| {
-                Lead::new(LeadKind::Approval, Tag::new(word, Tone::Post, Shape::Check))
+            let approved = |word: &str, tone| {
+                Lead::new(LeadKind::Approval, Tag::new(word, tone, Shape::Check))
             };
             match (block, pr.state.approval) {
                 (Some(block @ Block::Conflicts), _) => blocked("Conflicts", block),
                 (Some(block @ Block::CiFailing), _) => blocked("CI failing", block),
-                (_, Approval::Mergeable) => approved("Mergeable"),
-                _ => approved("Approved"),
+                (_, Approval::Mergeable) => approved("Mergeable", Tone::Mergeable),
+                _ => approved("Approved", Tone::Post),
             }
         }
         // What asks you to act has led by now.
@@ -1957,6 +1957,7 @@ fn approval_class(state: PrState) -> &'static str {
     };
     match approval.urgency() {
         Urgency::Act => "u-act",
+        Urgency::Good if state.approval == Approval::Mergeable => "u-mergeable",
         Urgency::Good => "u-good",
         Urgency::Quiet => "u-quiet",
     }

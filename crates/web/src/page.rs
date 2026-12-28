@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use maud::{DOCTYPE, Markup, html};
 use sanic_core::{
     pr::PrKey,
-    state::{PrState, Urgency},
+    state::{Approval, PrState, Urgency},
 };
 use serde_json::json;
 
@@ -681,6 +681,7 @@ pub fn state_cell(state: PrState) -> Markup {
 fn urgency_class(state: PrState) -> &'static str {
     match state.urgency() {
         Urgency::Act => "act",
+        Urgency::Good if state.approval == Approval::Mergeable => "mergeable",
         Urgency::Good => "good",
         Urgency::Quiet => "quiet",
     }

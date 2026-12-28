@@ -303,7 +303,7 @@ fn outcome_words(outcome: &Outcome, key: &PrKey) -> (&'static str, &'static str,
     match outcome {
         Outcome::NotVisible => (
             "Not visible",
-            "t-fail",
+            "t-done",
             "gone, or not visible with your token".into(),
         ),
         Outcome::NoProfile => (

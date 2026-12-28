@@ -237,6 +237,8 @@ mod tests {
     fn group_segments_keep_contrast() {
         // Each segment's text on its fill, as the group page and the home
         // strip draw them: the status tones, then ink and `--fg-2` on the card.
+        // Then the word "mergeable" on the page, a card, and a hovered and a
+        // selected row.
         let pairs = [
             ("--tag-post-fg", "--tag-post-bg"),
             ("--tag-ready-fg", "--tag-ready-bg"),
@@ -248,6 +250,10 @@ mod tests {
             ("--tag-closed-fg", "--tag-closed-bg"),
             ("--fg", "--card"),
             ("--fg-2", "--card"),
+            ("--mergeable", "--bg"),
+            ("--mergeable", "--card"),
+            ("--mergeable", "--raise"),
+            ("--mergeable", "--select"),
         ];
         let mut low = Vec::new();
         for dark in [false, true] {
@@ -260,6 +266,21 @@ mod tests {
             }
         }
         assert!(low.is_empty(), "too little contrast:\n{}", low.join("\n"));
+    }
+
+    #[test]
+    fn dark_bar_neighbours_are_told_apart() {
+        // The filled segments that come one after the other in a group's bar,
+        // by lightness, so not by hue alone. Those that only meet when the
+        // ones between them have no PRs may differ by hue.
+        for (a, b) in [
+            ("--bar-answer-bg", "--bar-held-bg"),
+            ("--bar-held-bg", "--bar-post-bg"),
+            ("--bar-post-bg", "--tag-mergeable-bg"),
+        ] {
+            let ratio = contrast(themed(a, true), themed(b, true));
+            assert!(ratio >= 1.5, "{a} beside {b}: {ratio:.2}");
+        }
     }
 
     #[test]
