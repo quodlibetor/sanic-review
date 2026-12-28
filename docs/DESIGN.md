@@ -251,7 +251,10 @@ reviews of other people's PRs: your own are never checked or held.
   head on the base it was found beneath (`claude_beneath`), and each check
   replaces what the last one found there. `serve` also checks a queued review
   held for that again when it next starts, since the default branch may have it
-  by then. A record also names the PR whose changes it's in, the held PR
+  by then. A PR is known by the name its repository had when it was found, so
+  checking a head takes over what held the same PR by an older name: GitHub is
+  asked what each repository with a held PR of that number is called now, and
+  with no answer the check fails. A record also names the PR whose changes it's in, the held PR
   itself for now, so a paired PR in another repository can hold it too
   once pairing exists.
 - **Checked again.** A queued review goes by its PR's base, not the one it was

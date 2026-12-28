@@ -50,7 +50,7 @@ use crate::mcp::{
     chats,
 };
 use crate::references::References;
-use crate::visibility::{Narrowed, Visibilities, narrow};
+use crate::visibility::{Narrowed, Visibilities, known_as, narrow};
 use sanic_web::RunWait;
 
 pub struct Worker {
@@ -235,12 +235,14 @@ fn base_now(store: &Store, run: &QueuedRun) -> Result<String> {
     Ok(now.map_or_else(|| req.base_sha.clone(), |now| now.base_sha))
 }
 
-/// Records what a check of `key`'s head on its base found, or why it failed.
+/// Records what a check of `key`'s head on its base found, or why it failed, and
+/// has what held the PRs it was `before` a rename hold it too.
 fn record_reach(
     store: &mut Store,
     key: &PrKey,
     (base, head): (&str, &str),
     reach: Result<ClaudeReach>,
+    before: Result<Vec<PrKey>>,
 ) {
     let failed = |what: &str, err: &Report| {
         warn!(url = %key.url(), "{what} for `.claude` changes failed: {err:?}");
@@ -258,14 +260,24 @@ fn record_reach(
         }
         Err(err) => Err(failed("checking a PR", &err)),
     };
-    // What was found counts, whatever else failed.
-    let recorded = store
-        .record_own_findings(key, base, head, &own)
-        .and_then(|()| {
-            let found = found.as_deref().map_err(String::as_str);
-            store.record_check(key, base, head, found)
-        });
-    match (recorded, &found) {
+    let (before, found) = match before {
+        Ok(before) => (before, found),
+        Err(err) => {
+            let err = failed("looking for a PR's earlier hold", &err);
+            let why = "it couldn't be told whether it was held before its repository was renamed";
+            (Vec::new(), Err(format!("{why}: {err}")))
+        }
+    };
+    let mut record = || {
+        // What was found counts, whatever else failed.
+        for was in &before {
+            store.take_over_claude_holds(was, key)?;
+        }
+        store.record_own_findings(key, base, head, &own)?;
+        let found = found.as_deref().map_err(String::as_str);
+        store.record_check(key, base, head, found)
+    };
+    match (record(), &found) {
         (Err(err), _) => {
             warn!(url = %key.url(), "recording the `.claude` check failed: {err:?}");
         }
@@ -472,11 +484,13 @@ impl Worker {
         loop {
             let trusted = self.trusted_base(&self.store(), key);
             let reach = self.look_into(key, base, head, trusted.as_deref()).await;
+            // Before a rename it may have been held already.
+            let before = self.held_before(key).await;
             let mut store = self.store();
             // A check goes by what's trusted as it's recorded, so nothing starts
             // by one that went by another word.
             if self.trusted_base(&store, key) == trusted {
-                record_reach(&mut store, key, (base, head), reach);
+                record_reach(&mut store, key, (base, head), reach, before);
                 return;
             }
         }
@@ -525,6 +539,19 @@ impl Worker {
         self.runner
             .claude_findings(&git_url, key, head, base, trusted)
             .await
+    }
+
+    /// The PR `key` by its repository's other names that it's held by for
+    /// `.claude`.
+    async fn held_before(&self, key: &PrKey) -> Result<Vec<PrKey>> {
+        let mut known = self.store().repos_reaching_claude(key.number)?;
+        known.retain(|repo| *repo != key.repo);
+        if known.is_empty() {
+            return Ok(Vec::new());
+        }
+        let github = self.visibilities.get();
+        let github = github.ok_or_else(|| eyre!("there's no asking GitHub"))?;
+        known_as(key, known, &**github).await
     }
 
     pub fn run_settings(&self, profile: &str) -> Result<RunSettings> {
@@ -2284,6 +2311,7 @@ pub(crate) mod tests {
         snapshot: PrSnapshot,
         /// The profile's `trusted_bases`.
         trusted: Vec<&'static str>,
+        github: Arc<crate::mcp::calls::GitHub>,
         checks: std::cell::Cell<u32>,
     }
 
@@ -2305,6 +2333,7 @@ pub(crate) mod tests {
                 root,
                 snapshot: gated_pr("h", &[]),
                 trusted: vec![],
+                github: Arc::default(),
                 checks: std::cell::Cell::new(0),
             };
             stacked.snapshot.key.number = 7;
@@ -2355,6 +2384,7 @@ pub(crate) mod tests {
             let data = self.root.path().join(self.checks.get().to_string());
             let config = self.config(&self.trusted);
             let worker = Worker::new(&data, Arc::clone(&store), &config, "me");
+            worker.set_visibilities(Arc::clone(&self.github) as Arc<dyn Visibilities>);
             worker.trust_bases(&config).unwrap();
             (worker, store)
         }
@@ -2362,6 +2392,11 @@ pub(crate) mod tests {
         /// Why a new store holds the PR's review once its head's checked, and
         /// what of the PR it names.
         async fn check(&self) -> (Option<&'static str>, Vec<String>) {
+            self.check_after(&[]).await
+        }
+
+        /// [`Stacked::check`], in a store that holds `others` already.
+        async fn check_after(&self, others: &[&PrSnapshot]) -> (Option<&'static str>, Vec<String>) {
             let PrSnapshot {
                 key,
                 base_sha,
@@ -2369,6 +2404,15 @@ pub(crate) mod tests {
                 ..
             } = &self.snapshot;
             let (worker, store) = self.worker();
+            for other in others {
+                let mut store = store.lock().unwrap();
+                store.record_whole(other, "me", "p", &[]).unwrap();
+                let found = [sanic_core::hold::Finding::Path(".claude/x.md".into())];
+                let (key, base) = (&other.key, &other.base_sha);
+                store
+                    .record_check(key, base, &other.head_sha, Ok(&found))
+                    .unwrap();
+            }
             worker.check_head(key, base_sha, head_sha).await;
             let store = store.lock().unwrap();
             let why = store.claude_holds_run(key, base_sha, head_sha).unwrap();
@@ -2553,6 +2597,30 @@ pub(crate) mod tests {
             git(&remote, &["symbolic-ref", "HEAD", "refs/heads/gone"]);
             assert_eq!(pr.check().await, (Some(why), named));
         }
+    }
+
+    #[tokio::test]
+    async fn a_pr_held_before_its_repository_was_renamed_still_is() {
+        let mut pr = Stacked::new("lib.rs");
+        pr.trusted = vec!["lower"];
+        let own = "its changes reach `.claude`";
+        let hold = |repo: &str| {
+            let mut was = pr.snapshot.clone();
+            was.key.repo = RepoName::parse(repo).unwrap();
+            was.head_sha = "earlier".into();
+            was
+        };
+        let found = vec![".claude/x.md".to_owned()];
+        pr.github.is("org/repo", "org/repo", Visibility::Private);
+        // Another repository's PR of that number says nothing of this one.
+        pr.github.is("org/other", "org/other", Visibility::Private);
+        let other = hold("org/other");
+        assert_eq!(pr.check_after(&[&other]).await, (None, vec![]));
+        pr.github.is("org/old", "org/repo", Visibility::Private);
+        let old = hold("org/old");
+        assert_eq!(pr.check_after(&[&other, &old]).await, (Some(own), found));
+        pr.github.fails(1);
+        assert_eq!(pr.check_after(&[&old]).await, (Some(FAILED), vec![]));
     }
 
     #[tokio::test(flavor = "multi_thread")]

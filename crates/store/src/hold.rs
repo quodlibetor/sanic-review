@@ -511,6 +511,26 @@ impl Store {
         Ok(())
     }
 
+    /// Has what held the PR `was` for its own changes hold `key` too: the same
+    /// PR, found by another name of its repository.
+    pub fn take_over_claude_holds(&mut self, was: &PrKey, key: &PrKey) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO claude_holds
+                 (repo, number, source_repo, source_number, reason, path, link, target,
+                  head_sha, seen_at)
+             SELECT ?1, ?2, source_repo, source_number, reason, path, link, target,
+                    head_sha, seen_at
+             FROM claude_holds WHERE repo = ?3 AND number = ?4",
+            params![
+                key.repo.to_string(),
+                key.number,
+                was.repo.to_string(),
+                was.number
+            ],
+        )?;
+        Ok(())
+    }
+
     /// The branch `key` is to be merged into, and its profile. `None` for a PR
     /// that isn't on record.
     pub fn merges_into(&self, key: &PrKey) -> Result<Option<MergesInto>> {

@@ -36,7 +36,10 @@ use back::Which;
 use search::Searches;
 
 use super::{Caller, Refusal, fetches::Fetches};
-use crate::{references, visibility::Lookups};
+use crate::{
+    references,
+    visibility::{Lookups, names_of},
+};
 
 pub(crate) mod back;
 pub(crate) mod chat;
@@ -620,17 +623,12 @@ impl Access {
     /// before a rename, so any it holds a PR of that number in is asked about.
     async fn held_paths(&self, key: &PrKey, now: &RepoName) -> Result<Vec<String>> {
         let known = lock(&self.store).repos_reaching_claude(key.number)?;
-        let (mut same, others): (Vec<_>, Vec<_>) = known
-            .into_iter()
-            .partition(|repo| *repo == key.repo || repo == now);
-        if !others.is_empty() {
-            let looked = self.lookup(self.github.look(&others)).await;
+        let look = async |others: &[RepoName]| {
+            let looked = self.lookup(self.github.look(others)).await;
             let late = || eyre!("GitHub didn't answer in time").into();
-            let looked = looked.map_err(|err| err.unwrap_or_else(late))?;
-            let called = |seen: &Option<SeenRepo>| seen.as_ref().is_some_and(|s| s.repo == *now);
-            let renamed = others.into_iter().zip(looked).filter(|(_, s)| called(s));
-            same.extend(renamed.map(|(repo, _)| repo));
-        }
+            looked.map_err(|err| err.unwrap_or_else(late))
+        };
+        let same = names_of(known, [&key.repo, now], look).await?;
         let store = lock(&self.store);
         let mut paths = Vec::new();
         for repo in same {

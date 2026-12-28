@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, pin::Pin, time::Duration};
 
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::{Report, Result, eyre};
 use sanic_core::{
     pr::PrKey,
     repo::{RepoName, Visibility},
@@ -37,6 +37,50 @@ impl Visibilities for Client {
             Ok(found)
         })
     }
+}
+
+/// Those of `known`, names that repositories were found by, that are of the one
+/// that goes by either of `names`, the second of them GitHub's for it now.
+/// `look` asks GitHub about the rest, if there are any.
+pub(crate) async fn names_of(
+    known: Vec<RepoName>,
+    names: [&RepoName; 2],
+    look: impl AsyncFnOnce(&[RepoName]) -> Result<Vec<Option<SeenRepo>>, ApiError>,
+) -> Result<Vec<RepoName>, ApiError> {
+    let (mut same, others): (Vec<_>, Vec<_>) =
+        known.into_iter().partition(|repo| names.contains(&repo));
+    if !others.is_empty() {
+        let looked = look(&others).await?;
+        let called = |seen: &Option<SeenRepo>| seen.as_ref().is_some_and(|s| s.repo == *names[1]);
+        let renamed = others.into_iter().zip(looked).filter(|(_, s)| called(s));
+        same.extend(renamed.map(|(repo, _)| repo));
+    }
+    Ok(same)
+}
+
+/// `key` by each name of its repository that `known` has. Either may be from
+/// before a rename. Nothing is asked with nothing `known`.
+pub(crate) async fn known_as(
+    key: &PrKey,
+    known: Vec<RepoName>,
+    github: &dyn Visibilities,
+) -> Result<Vec<PrKey>> {
+    if known.is_empty() {
+        return Ok(Vec::new());
+    }
+    let asking = async {
+        let own = github.look(std::slice::from_ref(&key.repo)).await?;
+        let own = own.into_iter().next().flatten();
+        let own = own.ok_or_else(|| eyre!("it doesn't know {}", key.repo))?;
+        let look = async |others: &[RepoName]| github.look(others).await;
+        Ok::<_, Report>(names_of(known, [&key.repo, &own.repo], look).await?)
+    };
+    let names = tokio::time::timeout(LOOK_LIMIT, asking)
+        .await
+        .map_err(|_| eyre!("GitHub didn't answer in time"))??;
+    let number = key.number;
+    let keys = names.into_iter().map(|repo| PrKey { repo, number });
+    Ok(keys.collect())
 }
 
 /// What a lookup of a PR's head comes to, `None` for a PR GitHub doesn't show
