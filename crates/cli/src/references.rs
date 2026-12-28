@@ -186,7 +186,7 @@ impl References {
         while !tasks.is_empty() {
             let mut failed = Vec::new();
             for (i, task) in tasks {
-                let why = match tokio::time::timeout_at(deadline, task).await {
+                let (why, said) = match tokio::time::timeout_at(deadline, task).await {
                     Ok(Ok((dir, fetch))) => {
                         if dir.reference.error.is_some() {
                             failed.push((i, fetch));
@@ -194,13 +194,19 @@ impl References {
                         dirs[i] = Some(dir);
                         continue;
                     }
-                    Ok(Err(crash)) => format!("preparing it crashed: {crash}"),
-                    Err(_) => LATE.to_owned(),
+                    Ok(Err(crash)) => (
+                        format!("preparing it crashed: {crash}"),
+                        "getting it ready crashed",
+                    ),
+                    Err(_) => (LATE.to_owned(), "the wait for it ran out"),
                 };
                 let dir = otherwise(i);
                 warn!(url = %url(&repos[i]), "going on without a reference repository's refresh: {why}");
                 let older = dir.dir.is_some();
-                let got = Got::Without { why, older };
+                let got = Got::Without {
+                    why: said.to_owned(),
+                    older,
+                };
                 self.downloads.got(run, &whats[i], false, got);
                 dirs[i] = Some(dir);
             }

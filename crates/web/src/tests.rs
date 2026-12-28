@@ -16770,7 +16770,7 @@ async fn a_runs_log_shows_its_downloads_from_before_its_agent_starts() {
     // It went on without it: a retry is no use to it, and the page says so.
     show(vec![failed.clone()], None);
     let said = text_of(&f.get(&url).await.body);
-    assert!(said.contains("went on without it"), "{said}");
+    assert!(said.contains("reviewed before this finished"), "{said}");
     assert!(said.contains("for later reviews, not this one"), "{said}");
 
     // Over, it's read from the store once `serve` has forgotten it.
@@ -16784,7 +16784,7 @@ async fn a_runs_log_shows_its_downloads_from_before_its_agent_starts() {
         "{body}"
     );
     let said = text_of(&body);
-    assert!(said.contains("went on without it"), "{said}");
+    assert!(said.contains("reviewed before this finished"), "{said}");
     assert!(
         said.contains("the review ended before it was here"),
         "{said}"

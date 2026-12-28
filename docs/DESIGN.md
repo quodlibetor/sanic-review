@@ -3766,7 +3766,8 @@ fonttools (run through `uv`, which only this task needs) to
   needed no download has no line. A line says what's going on: a wait for
   sanic-review's own copy, GitHub preparing it, how much was received and
   how fast, unpacking, checking out, and at the end how much it was and how
-  long it took, or why the run went on without it. From the second attempt
+  long it took, or that it was reviewed before this finished downloading, and
+  why. From the second attempt
   on it says which it is and why there was another. While the run waits for
   its reference repositories, it says when the review starts without them;
   nothing sets such a limit on the PR's own head.

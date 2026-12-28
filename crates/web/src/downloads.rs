@@ -152,8 +152,8 @@ fn words(line: &Line, waits: bool) -> Markup {
                     @match (waits, older) {
                         (true, false) => "failed: ",
                         (true, true) => "failed, so there's only an older copy: ",
-                        (false, false) => "went on without it: ",
-                        (false, true) => "went on with an older copy: ",
+                        (false, false) => "reviewed before this finished downloading: ",
+                        (false, true) => "reviewed with an older copy, before this finished downloading: ",
                     }
                     (why)
                 }
