@@ -11,6 +11,7 @@ use ratatui::{
 };
 use sanic_core::{
     config::Keys,
+    label::clean_text,
     pr::PrKey,
     skip::{TitleFilter, escape_title},
 };
@@ -167,7 +168,7 @@ impl IgnoreEditor {
                         ListItem::new(Line::from(vec![
                             Span::raw(pr.key.url()),
                             Span::raw("  "),
-                            Span::raw(pr.title.as_str()),
+                            Span::raw(clean_text(&pr.title)),
                         ]))
                     })
                     .collect(),

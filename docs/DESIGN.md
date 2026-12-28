@@ -308,6 +308,11 @@ reviews of other people's PRs: your own are never checked or held.
   then, it's superseded instead, and replaced as a run is that the gate finds
   moved: nothing would ever drop it from the queue otherwise. The status line counts a run you started as queued, unless
   it's held for something you weren't shown.
+- **What a PR names it by.** Its paths and branch names may hold anything, such as
+  escape sequences that would have a terminal wipe the warning. Each control,
+  text-direction and invisible character shows as `�` wherever a finding does
+  (`label::visible_text`). What's stored and compared is what git has. The titles that the
+  TUI and `sanic-review labels` print lose such characters.
 - **Revisions and chats** start on a commit that was reviewed, which nothing
   checks again, so what's compared is what's on record of that commit
   (`Shown::of_run`), and that includes that it was never checked by the branches
@@ -1527,7 +1532,8 @@ the same limit; under `--manual-reviews` nothing is pulled at all, so only
 those run.
 
 Cancelling a running run kills its agent, removes its worktree and records
-the run `cancelled` with no drafts. That's distinct from the two stops that
+the run `cancelled` with no drafts. It wins over a run's being sent back to be
+checked again, or to another profile's intake, however far that has got. That's distinct from the two stops that
 already existed: a shutdown queues the run again, and a newer head marks
 it `superseded`.
 
@@ -5129,7 +5135,9 @@ fonttools (run through `uv`, which only this task needs) to
   `c` on a PR in either pane chats with the agent that last reviewed it,
   as `sanic-review chat` does: the TUI gives up the terminal for the chat
   and takes it back when the chat ends, and `serve` keeps running
-  meanwhile, leaving Ctrl-C to the chat.
+  meanwhile, leaving Ctrl-C to the chat. `serve` hears those too, so at the
+  chat's end the TUI waits until it has dropped them (`front.rs`), or one that
+  ended the chat could quit `serve`.
   `o` opens the dashboard in your default browser: the selected row's PR
   page in either PR pane or Activity, else (the log, or an empty pane)
   the index. `serve` binds the dashboard before the TUI starts and hands

@@ -87,6 +87,15 @@ pub fn clean_text(text: &str) -> String {
     text.chars().filter(|c| !forbidden(*c)).collect()
 }
 
+/// `text` in one line with each of those characters, and each line break, seen
+/// for what it is: for a path or a branch's name in a warning, where one that's
+/// left out would make it read as another.
+#[must_use]
+pub fn visible_text(text: &str) -> String {
+    let odd = |c| forbidden(c) || matches!(c, '\u{2028}' | '\u{2029}');
+    text.replace(odd, "\u{fffd}")
+}
+
 /// Control characters (Cc) and Unicode's format characters (Cf), which
 /// include every bidi control and zero-width or invisible character: they
 /// let a name read as something other than what it is.

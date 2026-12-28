@@ -12,10 +12,7 @@ use std::{
     io::IsTerminal,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -62,6 +59,7 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use crate::{
     ServeArgs, Stdout, Ui, config_edit,
     details::DetailQueue,
+    front,
     gate::{Gate, Replace, Summarized, SummaryAsk},
     intake::{self, Added, IntakeAsk, Queue, StoreRequest, Target},
     logging,
@@ -228,7 +226,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let (intakes, mut intakes_rx) = mpsc::unbounded_channel();
     // What a preview hits that the poller must hear of.
     let (limits, mut limits_rx) = mpsc::unbounded_channel();
-    let chatting = Arc::new(AtomicBool::new(false));
+    let (front, interrupts) = front::front();
     let (due_tx, due) = watch::channel(DueTimes::new());
     let config = Arc::new(config);
     let mut live = Live::new(&config, store.window_choice()?);
@@ -299,7 +297,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
                 resolver: Arc::new(VcsResolver),
                 data_dir: data_dir.clone(),
                 runtime: tokio::runtime::Handle::current(),
-                chatting: Arc::clone(&chatting),
+                front,
                 dashboard: web.url(),
                 opener: Arc::new(SystemBrowser),
                 syncs: live.syncs.clone(),
@@ -364,7 +362,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         () = &mut reviews => Ok(()),
         () = handle_group_requests(group_control, group_store) => Ok(()),
         result = web.serve() => result,
-        () = interrupted(&chatting) => {
+        () = interrupts.quit() => {
             info!("shutting down");
             Ok(())
         }
@@ -467,19 +465,6 @@ fn open_dashboard(opener: Arc<dyn tui::Opener>, url: &str) {
     });
     if let Err(err) = spawned {
         warn!(dashboard = %url, "--open: opening the dashboard failed: {err:?}");
-    }
-}
-
-/// Resolves on Ctrl-C, except while a TUI chat has the terminal: that
-/// Ctrl-C is the agent's.
-async fn interrupted(chatting: &AtomicBool) {
-    loop {
-        if tokio::signal::ctrl_c().await.is_err() {
-            return std::future::pending().await;
-        }
-        if !chatting.load(Ordering::SeqCst) {
-            return;
-        }
     }
 }
 
@@ -1085,13 +1070,13 @@ impl DashboardControl {
 }
 
 /// Cancels run `run`, stopping its agent if it's running.
-fn cancel_run(store: &Mutex<Store>, worker: &Worker, run: i64) -> Result<Cancelled> {
+pub(crate) fn cancel_run(store: &Mutex<Store>, worker: &Worker, run: i64) -> Result<Cancelled> {
     // Recorded first, so a run that finishes in between reads as finished
     // rather than being lost.
-    let outcome = store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .cancel_run(run)?;
+    // Held until the worker knows, so a run on its way back to the queue either is
+    // there or is stopped before it gets there.
+    let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+    let outcome = store.cancel_run(run)?;
     match &outcome {
         Cancelled::Queued { key } => info!(url = %key.url(), run, "a queued run was cancelled"),
         Cancelled::Running { key } => {

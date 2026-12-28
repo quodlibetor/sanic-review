@@ -8,6 +8,7 @@ mod consent;
 #[cfg(feature = "critique")]
 mod critique;
 mod details;
+mod front;
 mod gate;
 mod import;
 mod intake;

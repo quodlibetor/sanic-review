@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::pr::PrKey;
+use crate::{label::visible_text, pr::PrKey};
 
 /// The directory Claude Code loads skills, agents and settings from.
 const CLAUDE_DIR: &str = ".claude";
@@ -74,12 +74,15 @@ impl Finding {
     }
 }
 
-/// The path, for a line that lists them.
+/// The path, for a line that lists them. A PR names it, so whatever it could hide
+/// or change in a terminal is replaced. Never compare or store this.
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Path(path) => f.write_str(path),
-            Self::Link { path, link, .. } => write!(f, "{path} via {link}"),
+            Self::Path(path) => f.write_str(&visible_text(path)),
+            Self::Link { path, link, .. } => {
+                write!(f, "{} via {}", visible_text(path), visible_text(link))
+            }
             Self::Beneath(finding) => write!(f, "{finding}, from its base branch"),
         }
     }
@@ -223,7 +226,7 @@ impl ClaudeHold {
             .map(|f| f.finding.to_string())
             .collect();
         if let HeadCheck::Failed(why) = &self.head {
-            paths.push(format!("couldn't check the head: {why}"));
+            paths.push(format!("couldn't check the head: {}", visible_text(why)));
         }
         paths
     }
@@ -353,6 +356,37 @@ mod tests {
             target: String::new(),
         }];
         assert_eq!(link_findings(&root, &["src/lib.rs"]).len(), 1);
+    }
+
+    #[test]
+    fn what_a_path_could_hide_shows_and_the_path_stays_as_it_is() {
+        let odd = ".claude/\u{1b}[2K\r\u{202e}x\u{200b}\u{85}\u{2028}\n.md";
+        let seen = ".claude/\u{fffd}[2K\u{fffd}\u{fffd}x\u{fffd}\u{fffd}\u{fffd}\u{fffd}.md";
+        let link = Finding::Link {
+            path: odd.into(),
+            link: odd.into(),
+            target: odd.into(),
+        };
+        assert_eq!(link.to_string(), format!("{seen} via {seen}"));
+        let beneath = Finding::Beneath(Box::new(Finding::Path(odd.into())));
+        assert_eq!(beneath.to_string(), format!("{seen}, from its base branch"));
+        let hold = ClaudeHold {
+            findings: vec![ClaudeFinding {
+                finding: beneath,
+                source: PrKey::parse_url("https://github.com/sanic/rings/pull/1").unwrap(),
+                head_sha: "h1".into(),
+            }],
+            base: None,
+            head: HeadCheck::Failed(odd.into()),
+            queued: true,
+            outdated: false,
+        };
+        assert!(!hold.paths().concat().contains(char::is_control));
+        // What's compared is what git has.
+        assert_eq!(
+            Shown::of(Some(&hold)).found,
+            BTreeSet::from([(odd.to_owned(), String::new())])
+        );
     }
 
     #[test]

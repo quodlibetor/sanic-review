@@ -41,6 +41,7 @@ use sanic_core::{
     clock::{Clock, window_start},
     config::{CheckoutResolver, Keys, Unloadable},
     hold::{ClaudeHold, HeadCheck, Shown},
+    label::{clean_text, visible_text},
     manual::ManualReviews,
     pr::PrKey,
     reviewers::REQUEST_CLEARED_LEAD,
@@ -61,7 +62,8 @@ use self::{
     layout::Size,
 };
 use crate::{
-    chat, config_edit, logging::LogLines, poll::Progress, schedule::DueTimes, sync::Syncs,
+    chat, config_edit, front::Front, logging::LogLines, poll::Progress, schedule::DueTimes,
+    sync::Syncs,
 };
 
 mod config;
@@ -205,7 +207,7 @@ fn chat(terminal: &mut DefaultTerminal, shared: &Shared, key: &PrKey) -> Result<
         config: shared.config_path.clone(),
         data_dir: shared.data_dir.clone(),
     };
-    shared.chatting.store(true, Ordering::SeqCst);
+    shared.front.take();
     // The chat, not the UI, is in front until it ends.
     shared.syncs.tui_gone();
     restore();
@@ -218,7 +220,7 @@ fn chat(terminal: &mut DefaultTerminal, shared: &Shared, key: &PrKey) -> Result<
         .await?;
         chat.run().await
     });
-    shared.chatting.store(false, Ordering::SeqCst);
+    shared.front.give_back();
     enable_raw_mode()
         .and_then(|()| execute!(std::io::stdout(), EnterAlternateScreen, EnableFocusChange))
         .and_then(|()| terminal.clear())
@@ -299,8 +301,8 @@ pub struct Shared {
     pub data_dir: PathBuf,
     /// Runs `c`'s chats from the UI thread.
     pub runtime: tokio::runtime::Handle,
-    /// Set while a chat has the terminal, so `serve` leaves Ctrl-C to it.
-    pub chatting: Arc<AtomicBool>,
+    /// Told while a chat has the terminal, so `serve` leaves Ctrl-C to it.
+    pub front: Front,
     /// The dashboard index's URL, which `o` opens pages under.
     pub dashboard: String,
     /// What `o` opens them with.
@@ -1712,7 +1714,7 @@ fn owed_row<'a>(pr: &'a OwedReview, overview: &Overview) -> ListItem<'a> {
         drafts(pr.pending_drafts),
         Span::raw(pr.key.url()),
         Span::raw("  "),
-        Span::raw(pr.title.as_str()),
+        Span::raw(clean_text(&pr.title)),
         Span::raw(format!(" ({})", pr.author)).dim(),
     ])];
     // A hold with no review queued, whose head isn't checked yet, has
@@ -1782,7 +1784,7 @@ fn my_row(pr: &MyPr) -> ListItem<'_> {
     if pr.is_draft {
         spans.push("[draft] ".dim());
     }
-    spans.push(Span::raw(pr.title.as_str()));
+    spans.push(Span::raw(clean_text(&pr.title)));
     dim_if_archived(ListItem::new(Line::from(spans)), pr.archived)
 }
 
@@ -2000,6 +2002,7 @@ fn claude_lines(
     }
     if hold.any_beneath() {
         let base = hold.base.as_deref().unwrap_or("its base branch");
+        let base = visible_text(base);
         lines.push(format!(
             " ⚠ {base} changes .claude: its skills can run commands as you. See trusted_bases."
         ));
@@ -2727,7 +2730,7 @@ mod tests {
             resolver: Arc::new(NoCheckouts),
             data_dir: PathBuf::new(),
             runtime: tokio::runtime::Runtime::new().unwrap().handle().clone(),
-            chatting: Arc::default(),
+            front: crate::front::front().0,
             dashboard: String::new(),
             opener: Arc::new(Opened::default()),
             syncs: Syncs::default_for_tests(),
@@ -3407,6 +3410,16 @@ mod tests {
         let joined: String = lines.lines().map(str::trim_start).collect();
         assert!(joined.contains(&deep), "{lines}");
         assert!(lines.contains("trusted_bases"), "{lines}");
+        // What would hide or reorder part of one shows instead.
+        long.base = Some("dev\u{202e}elop".into());
+        long.findings[0].finding = Finding::Path(".claude/\u{1b}[2Ka\u{200b}.md".into());
+        long.findings.push(ClaudeFinding {
+            finding: Finding::Beneath(Box::new(Finding::Path(".claude/b.md".into()))),
+            ..long.findings[0].clone()
+        });
+        let lines = said(&long);
+        assert!(lines.contains("dev\u{fffd}elop changes"), "{lines}");
+        assert!(lines.contains(".claude/\u{fffd}[2Ka\u{fffd}.md"), "{lines}");
         // Nor by characters that take two columns.
         let wide = folded(&format!("   {}", "指輪".repeat(40)), 60);
         assert!(wide.iter().all(|l| Span::raw(l).width() <= 60), "{wide:?}");

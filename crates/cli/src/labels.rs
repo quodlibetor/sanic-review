@@ -24,7 +24,7 @@ use color_eyre::{
 };
 use sanic_core::{
     config::{Config, default_config_path, default_data_dir, default_roundup_tags},
-    label::LabelName,
+    label::{LabelName, clean_text},
     pr::{ClosedAs, PrKey, is_login},
 };
 use sanic_github::{Client, PrFetch, Token};
@@ -252,6 +252,7 @@ fn list(store: &Store, closed: bool) -> Result<String> {
                 Member::Owed(pr) => &pr.title,
                 Member::Mine(pr) => &pr.title,
             };
+            let title = clean_text(title);
             let _ = writeln!(out, "  {}  {state}  {title}", key.url());
         }
     }
@@ -755,6 +756,14 @@ mod tests {
              https://github.com/sanic/zone/pull/1  commented  Spin dash 1\n  \
              https://github.com/sanic/zone/pull/2  waiting for review  Spin dash 2\n"
         );
+        // A title is its author's, and could act on the terminal.
+        let odd = PrSnapshot {
+            title: "Spin\u{1b}[2K\r\u{202e} dash".into(),
+            ..snap(2, ME)
+        };
+        store.record_whole(&odd, ME, "default", &[]).unwrap();
+        let listed = listed(&mut store);
+        assert!(listed.ends_with("  Spin[2K dash\n"), "{listed:?}");
     }
 
     #[test]

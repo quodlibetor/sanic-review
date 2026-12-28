@@ -2049,6 +2049,37 @@ async fn a_hold_for_what_a_prs_base_has_names_the_branch_and_the_setting() {
     );
 }
 
+#[tokio::test]
+async fn a_path_that_would_hide_part_of_itself_shows_what_it_has_there() {
+    let f = fixture(false).await;
+    let mut snap = fixture_prs().swap_remove(0);
+    snap.base_ref = Some("dev\u{202e}elop".into());
+    let odd = || Finding::Path(".claude/a\u{202e}b\u{200b}.md".into());
+    let link = Finding::Link {
+        path: "tools/a\u{200b}.md".into(),
+        link: ".claude\u{200b}".into(),
+        target: "too\u{200b}ls".into(),
+    };
+    let found = [odd(), link, Finding::Beneath(Box::new(odd()))];
+    f.store().record_whole(&snap, "me", "default", &[]).unwrap();
+    f.store()
+        .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&found))
+        .unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    let held = &page[page.find("What reaches .claude").unwrap()..];
+    let held = &held[..held.find("</ul>").unwrap()];
+    for shown in [
+        ".claude/a\u{fffd}b\u{fffd}.md",
+        "tools/a\u{fffd}.md",
+        "too\u{fffd}ls",
+        ".claude\u{fffd}<",
+        "dev\u{fffd}elop",
+    ] {
+        assert!(held.contains(shown), "{shown}: {held}");
+    }
+    assert!(!held.contains(['\u{202e}', '\u{200b}']), "{held}");
+}
+
 /// The top bar's pending draft count on the page at `uri`.
 async fn pending_in_top_bar(f: &Fixture, uri: &str) -> String {
     let page = f.get(uri).await.body;

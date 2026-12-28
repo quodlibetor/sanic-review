@@ -131,12 +131,16 @@ struct Stopper {
 }
 
 impl Stopper {
-    /// The first reason wins: a shutdown during a supersede is a supersede.
+    /// The first reason wins: a shutdown during a supersede is a supersede. Only a
+    /// cancel overrides one that would have the PR's review start again.
     /// Returns whether `reason` is the one that won.
     fn stop(&self, reason: Stop) -> bool {
         let mut held = self.reason.lock().unwrap_or_else(PoisonError::into_inner);
-        let won = held.is_none();
-        held.get_or_insert(reason);
+        let again = matches!(*held, Some(Stop::Recheck | Stop::ProfileMoved));
+        let won = held.is_none() || (again && reason == Stop::Cancelled);
+        if won {
+            *held = Some(reason);
+        }
         drop(held);
         // `notify_one` keeps the wakeup if the run isn't waiting yet.
         self.notify.notify_one();
@@ -236,6 +240,67 @@ fn base_now(store: &Store, run: &QueuedRun) -> Result<String> {
     let now = store.review_request(&req.key)?;
     let now = now.filter(|now| now.head_sha == req.head_sha);
     Ok(now.map_or_else(|| req.base_sha.clone(), |now| now.base_sha))
+}
+
+/// Whether `run`'s PR moved to another head, as the summary just
+/// stored says, so it's superseded, and if so the review to queue in
+/// its place, if any; see [`Worker::gated_context`]. Fails if GitHub
+/// no longer shows the PR.
+fn moved(store: &Store, run: &QueuedRun, pushed: bool) -> Result<Head> {
+    let key = &run.request.key;
+    if store.closed_as(key)? == Some(ClosedAs::Gone) {
+        return Err(eyre!("the PR isn't visible to the token"));
+    }
+    let Some(request) = store.review_request(key)? else {
+        return Ok(Head::Kept);
+    };
+    let head = request.head_sha;
+    if head == run.request.head_sha {
+        return Ok(Head::Kept);
+    }
+    if run.revision.is_some() {
+        info!(head = %head, "the PR moved to {head}; regenerating at the run's own head");
+        return Ok(Head::Kept);
+    }
+    let replace = if store.run_by_hand(run.id)? {
+        info!(
+            head = %head,
+            "the PR moved to {head} while the review you started waited; reviewing {head} instead"
+        );
+        Some(Replace::ByHand {
+            key: key.clone(),
+            // You may have changed it since the run was sent here.
+            effort: store.run_effort(run.id)?,
+        })
+    } else {
+        info!(head = %head, "the PR moved to {head} while it waited to start");
+        (!pushed).then(|| Replace::Automatic(key.clone()))
+    };
+    Ok(Head::Moved(replace))
+}
+
+/// Queues `run`, which hasn't begun, where it was, to be checked again, or if its
+/// PR has moved on supersedes it, as [`Worker::gated_context`] does, and returns
+/// what to review in its place. A review of the new head may be queued already, or
+/// nothing else be coming.
+fn back_to_check(store: &mut Store, run: &QueuedRun) -> Result<Option<Replace>> {
+    let base = base_now(store, run)?;
+    if store.back_to_check(run.id, &base)? {
+        return Ok(None);
+    }
+    let key = &run.request.key;
+    let mut queued = store.queued_reviews()?.into_iter();
+    let coming = queued.any(|other| other.request.key == *key);
+    let replace = match moved(store, run, coming) {
+        Ok(Head::Moved(replace)) => replace,
+        Ok(Head::Kept) => None,
+        Err(err) => {
+            store.fail_run(run.id, &format!("{err:#}"))?;
+            return Ok(None);
+        }
+    };
+    store.supersede_run(run.id)?;
+    Ok(replace)
 }
 
 /// Records what a check of `key`'s head on its base found, or why it failed, and
@@ -840,9 +905,17 @@ impl Worker {
                 &stop,
             )
             .await;
-        self.finish(&run);
-        self.keep_downloads(&run);
-        let stored = self.record(&run, &stop, outcome);
+        let stored = match (outcome, stop.reason()) {
+            (Ok(None), Some(why @ (Stop::Recheck | Stop::ProfileMoved))) => {
+                self.keep_downloads(&run);
+                self.send_back(&run, &stop, why)
+            }
+            (outcome, _) => {
+                self.finish(&run);
+                self.keep_downloads(&run);
+                self.record(&run, &stop, outcome)
+            }
+        };
         if let Err(err) = stored {
             warn!(url = %run.request.key.url(), "recording the run failed: {err:?}");
         }
@@ -889,8 +962,7 @@ impl Worker {
                     self.store().supersede_run(run.id)
                 }
                 Some(Stop::HeadMoved) => self.store().supersede_run(run.id),
-                Some(Stop::ProfileMoved) => self.back_to_intake(run),
-                Some(Stop::Recheck) => self.back_to_check(run),
+                Some(why @ (Stop::ProfileMoved | Stop::Recheck)) => self.send_back(run, stop, why),
             },
             Ok(Some(Reviewed::Review {
                 result,
@@ -965,42 +1037,32 @@ impl Worker {
         }
     }
 
-    /// Queues `run`, which hasn't begun, where it was, to be checked again, or if
-    /// its PR has moved on supersedes it, as [`Worker::gated_context`] does. A
-    /// review of the new head may be queued already, or nothing else be coming.
-    fn back_to_check(&self, run: &QueuedRun) -> Result<()> {
-        let coming = {
+    /// Has `run`'s PR reviewed later, for `why` it hasn't begun, unless you
+    /// cancelled it meanwhile. You can for as long as it's registered, and
+    /// `serve::cancel_run` holds the store from looking up its status until it has
+    /// stopped it, as this does until it's no longer registered. So a cancel is
+    /// either seen here or finds what this made of the run.
+    fn send_back(&self, run: &QueuedRun, stop: &Stopper, why: Stop) -> Result<()> {
+        let replace = {
             let mut store = self.store();
-            let base = base_now(&store, run)?;
-            if store.back_to_check(run.id, &base)? {
-                return Ok(());
-            }
-            let key = &run.request.key;
-            let mut queued = store.queued_reviews()?.into_iter();
-            queued.any(|other| other.request.key == *key)
+            let replace = if stop.reason() == Some(Stop::Cancelled) {
+                info!("cancelled: you stopped it");
+                store.cancel_running_run(run.id).map(|()| None)
+            } else if why == Stop::Recheck {
+                back_to_check(&mut store, run)
+            } else {
+                // First: the new review is of the same head, so it reuses this run.
+                store
+                    .supersede_run(run.id)
+                    .map(|()| Some(Replace::Automatic(run.request.key.clone())))
+            };
+            // Not after: it could be claimed again by then.
+            self.finish(run);
+            replace?
         };
-        let replace = match self.moved(run, coming) {
-            Ok(Head::Moved(replace)) => replace,
-            Ok(Head::Kept) => None,
-            Err(err) => return self.store().fail_run(run.id, &format!("{err:#}")),
-        };
-        self.store().supersede_run(run.id)?;
         if let (Some(gate), Some(replace)) = (self.gate.get(), replace) {
             // Only fails once `serve` is stopping.
             let _ = gate.replace.send(replace);
-        }
-        Ok(())
-    }
-
-    /// Supersedes `run` and has intake queue its PR's review again.
-    fn back_to_intake(&self, run: &QueuedRun) -> Result<()> {
-        // First: the new review is of the same head, so it reuses this run.
-        self.store().supersede_run(run.id)?;
-        if let Some(gate) = self.gate.get() {
-            // Only fails once `serve` is stopping.
-            let _ = gate
-                .replace
-                .send(Replace::Automatic(run.request.key.clone()));
         }
         Ok(())
     }
@@ -1597,7 +1659,13 @@ impl Worker {
                 "refreshing the PR before its review recorded nothing (the fetch failed, or the PR \
                  is outside the recency window or matches no profile); reviewing it as stored"
             );
-        } else if let Head::Moved(replace) = self.moved(run, summarized.pushed)? {
+        }
+        let head = if summarized.fetched {
+            moved(&self.store(), run, summarized.pushed)?
+        } else {
+            Head::Kept
+        };
+        if let Head::Moved(replace) = head {
             // Only a run this supersedes is replaced: one cancelled or shut
             // down first stays as that made it.
             if stop.stop(Stop::HeadMoved)
@@ -1637,45 +1705,6 @@ impl Worker {
                 () = stop.stopped() => return Ok(None),
             }
         }
-    }
-
-    /// Whether `run`'s PR moved to another head, as the summary just
-    /// stored says, so it's superseded, and if so the review to queue in
-    /// its place, if any; see [`Worker::gated_context`]. Fails if GitHub
-    /// no longer shows the PR.
-    fn moved(&self, run: &QueuedRun, pushed: bool) -> Result<Head> {
-        let key = &run.request.key;
-        let (head, by_hand) = {
-            let store = self.store();
-            if store.closed_as(key)? == Some(ClosedAs::Gone) {
-                return Err(eyre!("the PR isn't visible to the token"));
-            }
-            let Some(request) = store.review_request(key)? else {
-                return Ok(Head::Kept);
-            };
-            (request.head_sha, store.run_by_hand(run.id)?)
-        };
-        if head == run.request.head_sha {
-            return Ok(Head::Kept);
-        }
-        if run.revision.is_some() {
-            info!(head = %head, "the PR moved to {head}; regenerating at the run's own head");
-            return Ok(Head::Kept);
-        }
-        let replace = if by_hand {
-            info!(
-                head = %head,
-                "the PR moved to {head} while the review you started waited; reviewing {head} instead"
-            );
-            Some(Replace::ByHand {
-                key: key.clone(),
-                effort: run.effort,
-            })
-        } else {
-            info!(head = %head, "the PR moved to {head} while it waited to start");
-            (!pushed).then(|| Replace::Automatic(key.clone()))
-        };
-        Ok(Head::Moved(replace))
     }
 
     /// Warns if any of `waiting` starts the run without its latest body,
@@ -4472,16 +4501,66 @@ pub(crate) mod tests {
         assert_eq!(stop.reason(), Some(Stop::Recheck));
     }
 
+    /// Its checkout is removed first, which takes a while with a large one.
+    #[tokio::test]
+    async fn a_cancel_wins_over_sending_a_run_back() {
+        for why in [Stop::Recheck, Stop::ProfileMoved] {
+            let (worker, store, run, mut poller) = gated(true, &[]);
+            assert!(store.lock().unwrap().claim_run(run.id).unwrap());
+            let stop = worker.start(&run).unwrap();
+            assert!(stop.stop(why));
+            assert!(worker.cancel(run.id));
+            assert!(!stop.stop(why), "nothing overrides the cancel");
+            worker.send_back(&run, &stop, why).unwrap();
+            let status = store.lock().unwrap().run(run.id).unwrap().unwrap().status;
+            assert_eq!(status, "cancelled", "{why:?}");
+            assert!(poller.replaced.try_recv().is_err(), "{why:?}");
+            assert!(!worker.cancel(run.id), "it isn't registered any more");
+        }
+        // One that's over anyway, or stops with everything else, stays so.
+        for why in [Stop::NewerHead, Stop::HeadMoved, Stop::Shutdown] {
+            let stop = Stopper::default();
+            stop.stop(why);
+            assert!(!stop.stop(Stop::Cancelled));
+            assert_eq!(stop.reason(), Some(why));
+        }
+    }
+
+    /// Cancels while a run is on its way back, whichever gets to it first, always
+    /// leave it cancelled.
+    #[tokio::test]
+    async fn a_cancel_as_a_run_is_sent_back_is_never_lost() {
+        let (worker, store, run, _poller) = gated(true, &[]);
+        for _ in 0..1000 {
+            {
+                let store = store.lock().unwrap();
+                store.requeue_run(run.id).unwrap();
+                assert!(store.claim_run(run.id).unwrap());
+            }
+            let stop = worker.start(&run).unwrap();
+            stop.stop(Stop::Recheck);
+            std::thread::scope(|threads| {
+                threads.spawn(|| worker.send_back(&run, &stop, Stop::Recheck).unwrap());
+                threads.spawn(|| crate::serve::cancel_run(&store, &worker, run.id).unwrap());
+            });
+            let status = store.lock().unwrap().run(run.id).unwrap().unwrap().status;
+            assert_eq!(status, "cancelled");
+        }
+    }
+
     /// Queued again, it would be held beside the review of the newer head, and
     /// nothing would drop it.
     #[tokio::test]
     async fn a_run_sent_back_once_its_pr_moved_is_superseded_and_replaced() {
+        let high = sanic_core::config::Effort::High;
         for (by_hand, coming) in [(true, false), (true, true), (false, false), (false, true)] {
             let (worker, store, run, mut poller) = gated(by_hand, &[]);
             let key = &run.request.key;
             {
                 let mut store = store.lock().unwrap();
                 assert!(store.claim_run(run.id).unwrap());
+                // Since the run was sent to the worker, whose copy has none.
+                store.set_pr_effort(key, Some(high)).unwrap();
                 store
                     .record_summary(&gated_pr("h2", &[]), "me", "p", &[])
                     .unwrap();
@@ -4499,7 +4578,7 @@ pub(crate) mod tests {
             let expected = match (by_hand, coming) {
                 (true, _) => Some(Replace::ByHand {
                     key: key.clone(),
-                    effort: None,
+                    effort: Some(high),
                 }),
                 (false, false) => Some(Replace::Automatic(key.clone())),
                 (false, true) => None,

@@ -5,6 +5,7 @@
 use maud::{Markup, html};
 use sanic_core::{
     hold::{CLAUDE_HOLD_WHY, CLAUDE_UNCHECKED_WHY, ClaudeHold, Finding, HeadCheck, Shown},
+    label::visible_text,
     pr::PrKey,
 };
 
@@ -75,10 +76,10 @@ pub fn folded_warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
 fn finding(found: &Finding, base: Option<&str>) -> Markup {
     html! {
         @match found {
-            Finding::Path(path) => { code { (path) } }
+            Finding::Path(path) => { code { (visible_text(path)) } }
             Finding::Link { path, link, target } => {
-                code { (path) } ", under " code { (target) } ", where "
-                code { (link) } " leads"
+                code { (visible_text(path)) } ", under " code { (visible_text(target)) }
+                ", where " code { (visible_text(link)) } " leads"
             }
             Finding::Beneath(found) => {
                 (finding(found, base)) ", from " (from(base)) ", not in this PR's own changes"
@@ -90,7 +91,7 @@ fn finding(found: &Finding, base: Option<&str>) -> Markup {
 /// `base`, a PR's base branch, if that's on record.
 fn from(base: Option<&str>) -> Markup {
     html! {
-        @if let Some(base) = base { code { (base) } } @else { "its base branch" }
+        @if let Some(base) = base { code { (visible_text(base)) } } @else { "its base branch" }
     }
 }
 
@@ -139,7 +140,7 @@ fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
                     li {
                         "Checking its current head failed, and is tried again when "
                         @if hold.queued { code { "serve" } " next starts or " }
-                        "a review of a new head is queued: " (why)
+                        "a review of a new head is queued: " (visible_text(why))
                     }
                 }
             }
