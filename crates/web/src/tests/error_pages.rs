@@ -129,18 +129,36 @@ async fn an_untracked_pr_offers_review_any_pr_and_does_nothing_by_itself() {
     assert_eq!(*f.serve.tracked.lock().unwrap(), [key(99)]);
     assert!(f.serve.started.lock().unwrap().is_empty());
 
-    // What the box would refuse gets no button that would fail. A managed
-    // user's login has an `_`, so that PR may well exist.
-    for (uri, unadded) in [("/pr/org/repo/0", false), ("/pr/jane_acme/repo/7", true)] {
+    // A managed user's login has an `_`, and the box takes it.
+    let reply = f.visit("/pr/jane_acme/repo/7").await;
+    is_page(&f, &reply, StatusCode::NOT_FOUND, heading);
+    let url = "https://github.com/jane_acme/repo/pull/7";
+    assert_eq!(hidden_value(&reply.body, "pr"), url);
+    assert!(!reply.body.contains("It can't be added from here"));
+    let reply = f.submit("/review-any", &[("pr", url)]).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    let managed = PrKey {
+        repo: RepoName::new("jane_acme", "repo"),
+        number: 7,
+    };
+    assert_eq!(*f.serve.tracked.lock().unwrap(), [key(99), managed]);
+    assert!(f.serve.started.lock().unwrap().is_empty());
+
+    // What the box would refuse gets no button that would fail.
+    let long = format!("/pr/org/{}/7", "r".repeat(101));
+    for (uri, unadded) in [("/pr/org/repo/0", false), (long.as_str(), true)] {
         let reply = f.visit(uri).await;
         is_page(&f, &reply, StatusCode::NOT_FOUND, heading);
         assert!(!reply.body.contains("Review this PR"), "{uri}");
         let said = reply.body.contains("It can't be added from here");
         assert_eq!(said, unadded, "{uri}: {}", reply.body);
     }
-    let reply = f.visit("/pr/jane_acme/repo/7").await;
-    let github = r#"href="https://github.com/jane_acme/repo/pull/7""#;
-    assert!(reply.body.contains(github), "{}", reply.body);
+    let reply = f.visit(&long).await;
+    let github = format!(
+        r#"href="https://github.com/org/{}/pull/7""#,
+        "r".repeat(101)
+    );
+    assert!(reply.body.contains(&github), "{}", reply.body);
 }
 
 #[tokio::test]

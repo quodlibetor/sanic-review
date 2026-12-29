@@ -18,8 +18,8 @@ pub fn routes() -> Router<Shared> {
 
 /// Goes to the dashboard's page of the PR a github.com path names, whatever
 /// follows its number. Names are held only to [`PrPath::key`]'s characters,
-/// not to [`PrKey::parse_ref`]'s: an owner may have an `_`, as an enterprise
-/// managed user's login does. The path is rebuilt from the checked key, so
+/// not to [`PrKey::parse_ref`]'s rules, since the page it goes to says what
+/// can't be added. The path is rebuilt from the checked key, so
 /// nothing else asked for reaches the `Location`. Temporary, since a browser
 /// would keep a permanent redirect for whatever serves on this port next.
 async fn from_github(Path(path): Path<PrPath>) -> Result<Redirect, Error> {

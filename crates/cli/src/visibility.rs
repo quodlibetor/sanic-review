@@ -292,10 +292,13 @@ pub mod tests {
     };
 
     use sanic_core::config::Config;
+    use sanic_github::Token;
     use sanic_runner::{
         prompt::{ChatAsks, chat_environment},
         vcs::VcsResolver,
     };
+    use serde_json::{Value, json};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
 
     use super::*;
 
@@ -409,6 +412,55 @@ pub mod tests {
             assert_eq!(profile.reference_repos, [repo("own")]);
             assert_eq!(profile.withheld, [repo("open"), repo("closed")]);
             assert!(narrowed.failed.is_some());
+        }
+    }
+
+    /// Only GitHub's word that a managed user's repository is private gives a
+    /// PR in it the profile's private ones.
+    #[tokio::test]
+    async fn a_managed_users_pr_has_the_reach_github_says_it_may() {
+        let own = |visibility: &str| {
+            json!({ "data": {
+                "p0": { "nameWithOwner": "jane_acme/own", "visibility": visibility },
+                "p1": { "nameWithOwner": "sanic/closed", "visibility": "PRIVATE" },
+            } })
+        };
+        let not_found = json!({
+            "data": {
+                "p0": null,
+                "p1": { "nameWithOwner": "sanic/closed", "visibility": "PRIVATE" },
+            },
+            "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository",
+                         "path": ["p0"] }]
+        });
+        let error = json!({ "data": Value::Null, "errors": [{ "message": "boom" }] });
+        let closed = repo("closed");
+        for (case, answer, whole, fails) in [
+            ("public", own("PUBLIC"), false, false),
+            ("not found", not_found, false, false),
+            ("error", error, false, true),
+            ("private", own("PRIVATE"), true, false),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(matchers::path("/graphql"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&server)
+                .await;
+            let github = Client::new(&server.uri(), Token::new("t0ken".into())).unwrap();
+            let toml =
+                "[profile.p]\nreach = [\"sanic\"]\nrepos = [{ github = \"sanic/closed\" }]\n";
+            let config = Config::parse(toml, Path::new("/"), &VcsResolver).unwrap();
+            let mut profile = AgentProfile::from(&config.profiles[0]);
+            let others = profile.reference_repos.clone();
+            let key = PrKey {
+                repo: RepoName::new("jane_acme", "own"),
+                number: 7,
+            };
+            let narrowed = narrow(&mut profile, &key, &others, Some(&github)).await;
+            assert_eq!(narrowed.failed.is_some(), fails, "{case}");
+            assert_eq!(profile.reference_repos.contains(&closed), whole, "{case}");
+            assert_eq!(profile.withheld.contains(&closed), !whole, "{case}");
+            assert_eq!(profile.reach.covers(&closed), whole, "{case}");
         }
     }
 

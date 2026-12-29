@@ -4386,7 +4386,12 @@ fonttools (run through `uv`, which only this task needs) to
   or stored. Owner and repository are held to GitHub's own characters
   (the owner letters, digits and `-`, up to 39; the repository those and
   `_` and `.`, up to 100, never `.` or `..`), and the number is a
-  positive decimal that fits GraphQL's `Int`.
+  positive decimal that fits GraphQL's `Int`. An enterprise managed user's
+  login, such as `jane_acme`, is an owner too: one `_`, then the
+  enterprise's shortcode, of letters and digits, all within the same
+  length. An `_` anywhere else in an owner is refused, so Slack's
+  `_italics_` around a reference never become part of one. Paste a batch,
+  `reach`, and what agents ask for hold names to the same rules.
   - A PR that's tracked, still polled (open, and pinned or inside the
     window), and a review you owe, your own or archived goes straight to
     its card, with nothing fetched or pinned: it behaves as before. A
@@ -4950,8 +4955,8 @@ fonttools (run through `uv`, which only this task needs) to
   - A PR that isn't tracked links to it on GitHub and has a Review this PR
     button, which posts what the top bar's box would without `start` (see
     Review any PR by URL), so every check and hold there applies. For a name
-    that box refuses, such as an owner with an `_`, which GitHub does have,
-    it says it can't be added from there instead. Opening the page fetches
+    that box refuses, such as a repository's that's too long, it says it
+    can't be added from there instead. Opening the page fetches
     and starts nothing.
   - A form whose CSRF token is missing or stale says nothing was done, that
     a restart is the likely reason, and to go back, reload and do it again.

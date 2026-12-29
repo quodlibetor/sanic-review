@@ -104,6 +104,18 @@ async fn a_public_prs_search_shows_no_trace_of_whats_withheld() {
         &["quodlibetor/tornado", "chaos/emeralds"],
     )
     .await;
+    let managed = "amy_acme/hidden";
+    w.github.is(managed, managed, Visibility::Private);
+    w.github
+        .code
+        .lock()
+        .unwrap()
+        .push(hit(managed, "src/lib.rs"));
+    // It's found where the profile lifts the rule, so only that withholds it.
+    w.grant_reaching(managed, true).await;
+    assert!(w.found("lifted").await.contains(&managed.to_owned()));
+    w.searches();
+    w.grant_reaching(managed, false).await;
     w.github.unfinished.store(true, Ordering::SeqCst);
     let withheld = w.search(json!({ "query": "spin_dash" })).await.unwrap();
     assert_eq!(repos(&withheld), ["quodlibetor/tornado"]);
@@ -148,8 +160,9 @@ async fn a_public_prs_search_shows_no_trace_of_whats_withheld() {
     };
     let private = asked("org/rings").await;
     assert_eq!(private.code, "not_available");
-    assert_eq!(private, asked("chaos/emeralds").await);
-    assert_eq!(private, asked("org/nothing").await);
+    for name in [managed, "chaos/emeralds", "org/nothing"] {
+        assert_eq!(private, asked(name).await, "{name}");
+    }
 }
 
 /// The hint goes by the query alone, so it's no sign that something was

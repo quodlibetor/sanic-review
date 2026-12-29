@@ -72,13 +72,28 @@ impl fmt::Display for BadRef {
 impl std::error::Error for BadRef {}
 
 /// Whether `owner` is a GitHub login: letters, digits and `-`, 1 to 39
-/// of them, not starting with `-`.
+/// of them, not starting with `-`; or an enterprise managed user's, within
+/// the same length: such a name, then one `_` and the enterprise's
+/// shortcode, letters and digits. GitHub never makes a managed user's name
+/// with two `-` together. It doesn't say whether one may come right before
+/// the `_`, so that's taken, as one at the end of any other login is. The
+/// shortcode's length isn't checked: a made-up login is just one GitHub
+/// doesn't find.
+/// <https://docs.github.com/en/enterprise-cloud@latest/admin/managing-iam/iam-configuration-reference/username-considerations-for-external-authentication>
 pub(crate) fn is_owner(owner: &str) -> bool {
-    (1..=39).contains(&owner.len())
-        && !owner.starts_with('-')
-        && owner
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    let alphanumeric = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric());
+    let (name, managed) = match owner.split_once('_') {
+        Some((name, shortcode)) => (
+            name,
+            !name.contains("--") && !shortcode.is_empty() && alphanumeric(shortcode),
+        ),
+        None => (owner, true),
+    };
+    managed
+        && owner.len() <= 39
+        && !name.is_empty()
+        && !name.starts_with('-')
+        && name.split('-').all(alphanumeric)
 }
 
 /// Whether `name` is a GitHub repository name: letters, digits, `-`, `_`
@@ -848,6 +863,25 @@ mod tests {
         ] {
             assert_eq!(PrKey::parse_ref(input), Ok(want.clone()), "{input:?}");
         }
+        // Enterprise managed users' logins, and the setup user's.
+        for owner in [
+            "jane_acme",
+            "Mona-The-Cat_ACME",
+            "fabrikam_admin",
+            "j_2abvd19d",
+            "jane-_acme",
+        ] {
+            let want = PrKey {
+                repo: RepoName::new(owner, "my_repo"),
+                number: 7,
+            };
+            for input in [
+                format!("{owner}/my_repo#7"),
+                format!("https://github.com/{owner}/my_repo/pull/7/files"),
+            ] {
+                assert_eq!(PrKey::parse_ref(&input), Ok(want.clone()), "{input:?}");
+            }
+        }
         let dotted = PrKey::parse_ref("o-1/my_repo.rs#2147483647").unwrap();
         assert_eq!(dotted.repo, RepoName::new("o-1", "my_repo.rs"));
         assert_eq!(dotted.number, i32::MAX.unsigned_abs());
@@ -856,7 +890,7 @@ mod tests {
     #[test]
     fn by_url_refuses_other_hosts_and_junk() {
         let long = format!("org/repo#{}", "1".repeat(MAX_REF));
-        let cases: [(&str, BadRef); 31] = [
+        let cases: [(&str, BadRef); 36] = [
             ("http://github.com/o/r/pull/1", BadRef::OtherHost),
             ("ftp://github.com/o/r/pull/1", BadRef::OtherHost),
             ("https://gitlab.com/o/r/pull/1", BadRef::OtherHost),
@@ -890,7 +924,12 @@ mod tests {
             ("../x#1", BadRef::BadName),
             ("o/..#1", BadRef::BadName),
             ("o/r%2f..#1", BadRef::BadName),
-            ("o_o/r#1", BadRef::BadName),
+            ("_o/r#1", BadRef::BadName),
+            ("o_/r#1", BadRef::BadName),
+            ("o_a_b/r#1", BadRef::BadName),
+            ("o_a-b/r#1", BadRef::BadName),
+            ("-_a/r#1", BadRef::BadName),
+            ("o--o_a/r#1", BadRef::BadName),
             ("-o/r#1", BadRef::BadName),
             ("o/r#", BadRef::BadNumber),
             ("#5", BadRef::NotPullRequest),
@@ -907,11 +946,15 @@ mod tests {
             PrKey::parse_ref(&format!("o/{name}#1")),
             Err(BadRef::BadName)
         );
-        let owner = "o".repeat(40);
-        assert_eq!(
-            PrKey::parse_ref(&format!("{owner}/r#1")),
-            Err(BadRef::BadName)
-        );
+        // A managed user's shortcode counts towards the length.
+        assert!(is_owner(&"o".repeat(39)));
+        assert!(is_owner(&format!("{}_acme", "o".repeat(34))));
+        for owner in ["o".repeat(40), format!("{}_acme", "o".repeat(35))] {
+            assert_eq!(
+                PrKey::parse_ref(&format!("{owner}/r#1")),
+                Err(BadRef::BadName)
+            );
+        }
         // 513 bytes exactly is over; 512 is the limit.
         let pad = "a".repeat(MAX_REF + 1 - "o/#1".len());
         assert_eq!(

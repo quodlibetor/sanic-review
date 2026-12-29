@@ -2459,6 +2459,20 @@ mod tests {
     }
 
     #[test]
+    fn reach_takes_a_managed_users_name_and_no_other_like_it() {
+        let config = parse(
+            "[profile.p]\nreach = [\"Jane_acme\", \"amy_acme/rings\"]\n\
+             repos = [{ github = \"a/b\" }]",
+        )
+        .unwrap();
+        let reaches = |repo: &str| config.profiles[0].reaches(&RepoName::parse(repo).unwrap());
+        assert!(reaches("jane_acme/zone") && reaches("amy_acme/rings"));
+        for repo in ["jane/zone", "jane-acme/zone", "acme/zone", "amy_acme/zone"] {
+            assert!(!reaches(repo), "{repo}");
+        }
+    }
+
+    #[test]
     fn reach_takes_only_repository_org_and_user_names() {
         for (entry, why) in [
             ("*", "is a pattern"),
@@ -2471,6 +2485,8 @@ mod tests {
             ("frobco/a/b", "isn't an"),
             ("frobco repo:other/private", "isn't an"),
             ("https://github.com/frobco/monorepo", "isn't an"),
+            ("_acme", "isn't an"),
+            ("jane_acme_x/rings", "isn't an"),
             ("~/src/monorepo", "isn't an"),
         ] {
             let text =

@@ -393,7 +393,7 @@ fn untracked(app: &App, key: &PrKey) -> Markup {
                     "Your review rules decide whether a review starts by itself."
                 }
             } @else if taken == Err(BadRef::BadName) {
-                // Not that GitHub has no such name: it has owners with an `_`.
+                // Not that GitHub has no such name: its rules may have changed.
                 p.dim {
                     "It can't be added from here: Review any PR doesn't take "
                     "an owner or repository with a name like this one."

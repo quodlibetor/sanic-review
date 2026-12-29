@@ -737,6 +737,43 @@ see #2509–#2512 and #5
     }
 
     #[test]
+    fn an_owner_may_have_an_underscore_but_slack_markup_is_never_part_of_one() {
+        let paste = read(
+            "\
+*ring rollout*
+_jane_acme/rings_
+- fix: spin jane_acme/rings#1
+- _fix: jump_ https://github.com/jane_acme/rings/pull/2
+- _see_ (jane_acme/rings#3), _sonic/zone#4 and more_
+",
+            None,
+        )
+        .unwrap();
+        assert_eq!(paste.heading.as_deref(), Some("ring rollout"));
+        let rings = RepoName::new("jane_acme", "rings");
+        assert_eq!(numbers(&paste), [1, 2, 3]);
+        assert!(paste.prs.iter().all(|key| key.repo == rings));
+        assert_eq!(paste.title(&paste.prs[1]), Some("fix: jump"));
+        // Counted as unread, not taken for an owner called `_sonic`.
+        assert_eq!(paste.unread, 1);
+
+        for text in ["_sonic/zone#4_", "_jane_acme/rings#4_", "_sonic/zone#4"] {
+            let paste = read(text, None).unwrap();
+            assert!(paste.prs.is_empty(), "{text}");
+            assert_eq!(paste.unread, 1, "{text}");
+        }
+        // As the repo line over a group's PRs, its markup comes off.
+        for (line, owner) in [
+            ("_sonic/zone_", "sonic"),
+            ("_jane_acme/zone_", "jane_acme"),
+            ("jane_acme/zone", "jane_acme"),
+        ] {
+            assert_eq!(repo_line(&clean(line)), Some(RepoName::new(owner, "zone")));
+        }
+        assert_eq!(repo_line("_sonic/zone"), None);
+    }
+
+    #[test]
     fn bare_repo_refs_are_ignored() {
         for text in ["All approved except services#37642", "see #2509–#2512"] {
             let paste = read(text, None).unwrap();
@@ -771,7 +808,9 @@ see #2509–#2512 and #5
             "../x#1",
             "o/..#1",
             "o/r%2f..#1",
-            "o_o/r#1",
+            "_o/r#1",
+            "o_/r#1",
+            "o_a_b/r#1",
             "-o/r#1",
             "o/r#99999999999",
             "o/r#1\0",

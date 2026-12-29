@@ -345,6 +345,23 @@ impl World {
             .unwrap();
     }
 
+    /// [`World::grant`], under a profile that reaches `repo` too.
+    async fn grant_reaching(&self, repo: &str, private_from_public: bool) {
+        let more = format!("reach = [\"{repo}\", ");
+        let config = PROFILE.replace("reach = [", &more);
+        let config = Config::parse(&config, Path::new("/"), &VcsResolver).unwrap();
+        let terms = Terms {
+            key: queued(0).request.key,
+            reach: config.profiles[0].whole_reach(),
+            private_from_public,
+            trusted_bases: vec![],
+            git_url: self.dir.path().join("github").display().to_string(),
+            head_sha: "h1".into(),
+            timeout: Duration::from_mins(1),
+        };
+        self.access.grant(self.run, terms, &[]).await.unwrap();
+    }
+
     /// Starts the run over, under a profile that trusts `bases`.
     async fn trust(&self, bases: &[&str]) {
         let terms = Terms {
@@ -502,19 +519,23 @@ async fn an_unmoved_snapshot_is_its_own_answer() {
 #[tokio::test]
 async fn a_public_prs_refusals_are_all_alike() {
     let w = World::new(Visibility::Public).await;
+    let managed = "amy_acme/hidden";
+    w.grant_reaching(managed, false).await;
     w.github.is("org/open", "org/open", Visibility::Public);
     w.github.is("org/closed", "org/closed", Visibility::Private);
+    w.github.is(managed, managed, Visibility::Private);
     w.github
         .is("org/left", "elsewhere/left", Visibility::Public);
     w.github
         .is("elsewhere/open", "elsewhere/open", Visibility::Public);
-    for repo in ["org/open", "org/closed", "elsewhere/open"] {
+    for repo in ["org/open", "org/closed", managed, "elsewhere/open"] {
         w.push(repo, "one");
     }
     w.checkout("org/open").await.unwrap();
     let refused = w.checkout("org/closed").await.unwrap_err();
     assert!(!refused.message.contains("closed"));
     for repo in [
+        managed,
         "org/missing",
         "org/left",
         "elsewhere/open",
@@ -522,7 +543,9 @@ async fn a_public_prs_refusals_are_all_alike() {
     ] {
         assert_eq!(w.checkout(repo).await.unwrap_err(), refused, "{repo}");
     }
-    assert!(!w.extra().join("org/closed").exists());
+    for repo in ["org/closed", managed] {
+        assert!(!w.extra().join(repo).exists(), "{repo}");
+    }
     // Its own is let in whatever it is, and needs no lookup.
     w.push("org/repo", "own");
     let asked = w.github.asked.lock().unwrap().len();
@@ -540,14 +563,15 @@ async fn a_public_prs_refusals_are_all_alike() {
     w.github.down.store(true, Ordering::SeqCst);
     let unknown = w.checkout("org/closed").await.unwrap_err();
     assert_eq!(unknown.code, "github_unavailable");
-    for repo in ["org/open", "elsewhere/open"] {
+    for repo in ["org/open", managed, "elsewhere/open"] {
         assert_eq!(w.checkout(repo).await.unwrap_err(), unknown, "{repo}");
     }
 
     // Once its profile lifts the rule, only reach counts.
     w.github.down.store(false, Ordering::SeqCst);
-    w.grant(true, &[]).await;
+    w.grant_reaching(managed, true).await;
     w.checkout("org/closed").await.unwrap();
+    w.checkout(managed).await.unwrap();
     assert_eq!(w.code("elsewhere/open").await, "not_in_reach");
 }
 

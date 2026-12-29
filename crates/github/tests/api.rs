@@ -1135,6 +1135,7 @@ async fn only_public_reads_as_public_and_no_answer_as_none() {
             "p2": { "nameWithOwner": "org/r2", "visibility": "PRIVATE" },
             "p3": { "nameWithOwner": "org/r3", "visibility": "SOMETHING_NEW" },
             "p4": null,
+            "p5": { "nameWithOwner": "jane_acme/own", "visibility": "PRIVATE" },
         },
         "errors": [{ "type": "NOT_FOUND", "message": "Could not resolve to a Repository",
                      "path": ["p4"] }]
@@ -1146,8 +1147,10 @@ async fn only_public_reads_as_public_and_no_answer_as_none() {
         .mount(&server)
         .await;
     let c = client(&server);
+    let managed = RepoName::new("jane_acme", "own");
     let repos: Vec<_> = (0..5)
         .map(|i| RepoName::new("org", &format!("r{i}")))
+        .chain([managed.clone()])
         .collect();
     let seen = |name, visibility| {
         let repo = RepoName::new("org", name);
@@ -1160,7 +1163,11 @@ async fn only_public_reads_as_public_and_no_answer_as_none() {
             seen("r1", Visibility::Private),
             seen("r2", Visibility::Private),
             seen("r3", Visibility::Private),
-            None
+            None,
+            Some(SeenRepo {
+                repo: managed,
+                visibility: Visibility::Private
+            })
         ]
     );
     let requests = server.received_requests().await.unwrap();

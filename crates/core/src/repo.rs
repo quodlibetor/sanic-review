@@ -149,6 +149,28 @@ mod tests {
     }
 
     #[test]
+    fn strict_names_are_githubs() {
+        for name in ["org/repo", "jane_acme/my_repo.rs"] {
+            let parsed = RepoName::parse_strict(name).map(|repo| repo.to_string());
+            assert_eq!(parsed.as_deref(), Some(name));
+        }
+        // What a path, a git URL or a search query would read otherwise.
+        for name in [
+            "../repo",
+            "org/..",
+            "org/a/b",
+            "jane_acme/..",
+            "jane_../repo",
+            "jane_acme repo:other/private",
+            "jane_acme:x/repo",
+            "_acme/repo",
+            "-jane_acme/repo",
+        ] {
+            assert_eq!(RepoName::parse_strict(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn rejects_non_github_urls() {
         for url in [
             "../sanic-ui",
