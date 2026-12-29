@@ -98,6 +98,12 @@ enum Refetch {
     },
 }
 
+/// How many files of one name are read at a commit, how many bytes each may
+/// have, and how many all may: a PR can put any number there.
+const MOST_NAMED: usize = 32;
+const MOST_LARGE: u64 = 4 * 1024 * 1024;
+const MOST_READ: u64 = 16 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct Mirrors {
     root: PathBuf,
@@ -321,6 +327,29 @@ impl Mirrors {
         git(&mirror, &DiffArgs::new(merge_base.trim(), head).args())
             .await
             .wrap_err_with(|| format!("diffing {head} from {base}"))
+    }
+
+    /// The files called `name` in `repo` at a PR's `head`, and where that left
+    /// `base`, which the mirror has. Only regular ones that are UTF-8, and those
+    /// nearest the root if there are more or larger ones than [`MOST_NAMED`]
+    /// and the rest allow. Read by commit, never from a worktree. Never fetches.
+    pub async fn files_named(
+        &self,
+        repo: &RepoName,
+        head: &str,
+        base: &str,
+        name: &str,
+    ) -> Result<[Vec<String>; 2]> {
+        if !is_sha(head) || !is_sha(base) {
+            return Err(eyre!("`{head}` or `{base}` isn't a commit"));
+        }
+        let mirror = self.mirror_path(repo);
+        let left = merge_base(&mirror, base, head).await?;
+        let left = left.unwrap_or_else(|| base.to_owned());
+        Ok([
+            files_named(&mirror, head, name).await?,
+            files_named(&mirror, &left, name).await?,
+        ])
     }
 
     /// Fetches `key`'s head and base into the mirror, as a checkout does
@@ -1377,6 +1406,45 @@ pub(crate) async fn git_within(
 /// Runs git in `repo` and waits, returning stdout as it is.
 fn git_blocking(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     git_stdout(args, git_command(repo, args).output())
+}
+
+/// [`Mirrors::files_named`] at one `commit`.
+async fn files_named(mirror: &Path, commit: &str, name: &str) -> Result<Vec<String>> {
+    let tree = git_bytes(mirror, &["ls-tree", "-r", "-l", "-z", commit]).await?;
+    // "100644 blob <sha> <size>\t<path>"
+    let mut found: Vec<(usize, &[u8], String, u64)> = tree
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            let (about, path) = (&entry[..tab], &entry[tab + 1..]);
+            let last = path.rsplit(|byte| *byte == b'/').next()?;
+            if last != name.as_bytes() {
+                return None;
+            }
+            let about = std::str::from_utf8(about).ok()?;
+            let [mode, "blob", sha, size] = about.split_whitespace().collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            let depth = path.split(|byte| *byte == b'/').count();
+            // A symlink is a blob too.
+            mode.starts_with("100")
+                .then_some((depth, path, sha.to_owned(), size.parse().ok()?))
+        })
+        .collect();
+    found.sort();
+    let (mut texts, mut left) = (Vec::new(), MOST_READ);
+    for (_, _, sha, size) in found {
+        if texts.len() >= MOST_NAMED {
+            break;
+        }
+        if size > MOST_LARGE || size > left {
+            continue;
+        }
+        left -= size;
+        let text = git_bytes(mirror, &["cat-file", "blob", &sha]).await?;
+        texts.extend(String::from_utf8(text).ok());
+    }
+    Ok(texts)
 }
 
 /// Runs git in `repo`, returning stdout as it is.

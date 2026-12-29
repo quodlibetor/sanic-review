@@ -763,3 +763,51 @@ async fn a_download_goes_on_record_and_a_failed_one_can_be_started_over() {
     assert_eq!(fetched(&downloads, &repo).await.ended, Some(Ok(())));
     assert!(mirrors.has_commit(&key().repo, &new));
 }
+
+#[tokio::test]
+async fn files_of_a_name_are_read_at_the_head_and_where_it_left_the_base() {
+    let remote = remote();
+    let work = remote.root.path().join("work");
+    let github = remote.root.path().join("org/repo.git");
+    let lock = |dir: &str, contents: &str| {
+        std::fs::create_dir_all(work.join(dir)).unwrap();
+        commit(&work, &format!("{dir}/Cargo.lock"), contents)
+    };
+    git(&work, &["checkout", "-q", "pr"]);
+    git(&work, &["reset", "-q", "--hard", "main"]);
+    let left = lock("tools", "was");
+    lock("tools", "is");
+    lock(".", "root");
+    // Neither of these is a file of that name.
+    std::fs::write(work.join("NotCargo.lock"), "no").unwrap();
+    std::fs::create_dir_all(work.join("link")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", work.join("link/Cargo.lock")).unwrap();
+    // Nor is one that isn't text.
+    std::fs::create_dir_all(work.join("bytes")).unwrap();
+    std::fs::write(work.join("bytes/Cargo.lock"), b"\xff").unwrap();
+    let large = "#".repeat(4 * 1024 * 1024 + 1);
+    let head = lock("large", &large);
+    git(&work, &["checkout", "-q", "-B", "main", &left]);
+    let base = lock("tools", "the base moved on");
+    let to = github.to_string_lossy();
+    let refs = ["push", "-qf", &to, "main", "pr:refs/pull/7/head"];
+    git(&work, &refs);
+
+    let data = TempDir::new().unwrap();
+    let mirrors = Mirrors::new(data.path().join("mirrors"));
+    let url = remote.root.path().to_string_lossy();
+    mirrors.fetch_pr(&url, &key(), &head, &base).await.unwrap();
+    let repo = key().repo;
+    let named = |name| mirrors.files_named(&repo, &head, &base, name);
+    let found = named("Cargo.lock").await.unwrap();
+    assert_eq!(
+        found,
+        [vec!["root".to_owned(), "is".into()], vec!["was".into()]]
+    );
+    assert_eq!(
+        named("Cargo.toml").await.unwrap(),
+        [vec![], Vec::<String>::new()]
+    );
+    let not = mirrors.files_named(&repo, "--help", &base, "x").await;
+    assert!(not.is_err());
+}

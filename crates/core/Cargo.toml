@@ -11,6 +11,7 @@ color-eyre.workspace = true
 globset.workspace = true
 icu_properties.workspace = true
 indexmap.workspace = true
+semver.workspace = true
 serde.workspace = true
 toml.workspace = true
 

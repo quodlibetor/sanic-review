@@ -5,6 +5,7 @@ pub mod config;
 pub mod hold;
 pub mod intake;
 pub mod label;
+pub mod lockfile;
 pub mod manual;
 pub mod pr;
 pub mod repo;

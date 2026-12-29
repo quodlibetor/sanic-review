@@ -3053,6 +3053,7 @@ dependencies = [
  "globset",
  "icu_properties",
  "indexmap",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
