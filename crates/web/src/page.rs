@@ -6,7 +6,7 @@ use maud::{DOCTYPE, Markup, html};
 use sanic_core::{
     label::clean_title,
     pr::PrKey,
-    state::{Approval, PrState, Urgency},
+    state::{Approval, Checks, PrState, Urgency},
 };
 use serde_json::json;
 
@@ -720,9 +720,15 @@ pub fn elsewhere(target: &str) -> Markup {
 }
 
 /// Where a PR stands, in full, styled by how much it asks of you: as the
-/// TUI's state column, which has less room.
+/// TUI's state column, which has less room. An approval's checks are left
+/// out: the header has them in their own colour, and failing ones would be
+/// in the approval's here.
 pub fn state_cell(state: PrState) -> Markup {
-    let status = state.status();
+    let approval = match state.approval {
+        Approval::Approved(_) => Approval::Approved(Checks::Other),
+        other => other,
+    };
+    let status = PrState { approval, ..state }.status();
     html! { span.state.(urgency_class(state)) { (status) } }
 }
 

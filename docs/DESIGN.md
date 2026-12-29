@@ -3673,7 +3673,8 @@ fonttools (run through `uv`, which only this task needs) to
   The header has the title and its `#N`, with View on GitHub; a line of
   the PR's state (Open, Draft or Closed, and Archived), `by <author>`,
   `<head> → <base>`, its commit count, its checks (`CI passing`,
-  `CI pending`, `CI failing`) and where it stands for you. The branch
+  `CI pending`, or `CI failing` in red) and where it stands for you, which
+  leaves the checks to those words. The branch
   names, count and checks are as last polled (see Storage), and a piece
   GitHub hasn't sent is left out, not guessed; branch names are text,
   never links. Under it a status banner for the latest run, a shape

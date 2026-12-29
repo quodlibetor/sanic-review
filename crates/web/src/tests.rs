@@ -11964,6 +11964,29 @@ async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() 
         assert!(page.contains("<span>1 commit</span>"), "{page}");
     }
 
+    // Failing checks are said once, in red, not in the approval's green.
+    let failing = PrSnapshot {
+        checks: Some("FAILURE".into()),
+        review_decision: Some("APPROVED".into()),
+        ..pr.clone()
+    };
+    f.store()
+        .record_whole(&failing, "me", "default", &[])
+        .unwrap();
+    let page = f.get("/pr/org/repo/7").await.body;
+    let meta = &page[position(&page, r#"<div class="meta">"#)..];
+    let meta = &meta[..position(meta, "</div>")];
+    assert!(
+        meta.contains(r#"<span class="bad">CI failing</span>"#),
+        "{meta}"
+    );
+    assert!(meta.contains(">approved"), "{meta}");
+    assert_eq!(
+        meta.to_lowercase().matches("ci failing").count(),
+        1,
+        "{meta}"
+    );
+
     // Branch names are untrusted text.
     let pr = PrSnapshot {
         head_ref: Some("<script>alert(1)</script>".into()),

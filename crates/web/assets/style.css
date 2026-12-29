@@ -3020,6 +3020,10 @@ main:has(> .prh) {
   color: var(--fg);
 }
 
+.prh .meta .bad {
+  font-weight: 600;
+}
+
 .prh .meta .mono {
   font-size: var(--text-md);
 }
