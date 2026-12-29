@@ -1420,13 +1420,13 @@ fn group_blocks<'l, 'a, 'g, P: Keyed, G>(
             .iter()
             .filter(|m| ended(m) || listed_keys.contains(m.member.key()))
             .count();
-        let shows = groups::Shows {
+        let in_tab = groups::InTab {
             rows: &members,
             listed: all,
             for_you,
             folded: for_you == 0 && !query.filter.is_active(),
         };
-        let block = groups::block(app, group, c, &shows, groups.back());
+        let block = groups::block(app, group, c, &in_tab, groups.back());
         if for_you > 0 {
             want.push(block);
             wanting.push(&group.label);

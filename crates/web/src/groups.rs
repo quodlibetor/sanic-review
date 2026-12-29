@@ -109,7 +109,7 @@ fn is_empty(label: &Label) -> bool {
 }
 
 /// What a tab shows of a group.
-pub(crate) struct Shows<'a> {
+pub(crate) struct InTab<'a> {
     /// The rows of its members, in the group page's order.
     pub(crate) rows: &'a [Markup],
     /// How many of its members the tab lists before the filter.
@@ -128,11 +128,17 @@ pub(crate) fn row_id(label: LabelId) -> String {
 /// A group in a tab: its row, then the rows of its members. The script folds
 /// it by the `folded` class: as you left it, which it remembers by its id, or
 /// else as `data-starts-folded` says. Without the script it's open.
-pub(crate) fn block(app: &App, group: &Group, c: &Counts, shows: &Shows<'_>, back: &str) -> Markup {
+pub(crate) fn block(
+    app: &App,
+    group: &Group,
+    c: &Counts,
+    in_tab: &InTab<'_>,
+    back: &str,
+) -> Markup {
     html! {
-        div.lgroup #(row_id(group.label.id)) data-starts-folded[shows.folded] {
-            (row(app, group, c, shows, back))
-            div.lmembers { @for row in shows.rows { (row) } }
+        div.lgroup #(row_id(group.label.id)) data-starts-folded[in_tab.folded] {
+            (row(app, group, c, in_tab, back))
+            div.lmembers { @for row in in_tab.rows { (row) } }
         }
     }
 }
@@ -310,8 +316,8 @@ pub(crate) fn ticks_bar() -> Markup {
 /// A group's row: its name, "(i)" and how many of its PRs need you, how many
 /// the tab shows when that's not all, its source and its bar; then its
 /// actions.
-fn row(app: &App, group: &Group, c: &Counts, shows: &Shows<'_>, back: &str) -> Markup {
-    let (shown, all) = (shows.rows.len(), shows.listed);
+fn row(app: &App, group: &Group, c: &Counts, in_tab: &InTab<'_>, back: &str) -> Markup {
+    let (shown, all) = (in_tab.rows.len(), in_tab.listed);
     let label = &group.label;
     let id = label.id;
     let page = href(id);
@@ -328,7 +334,7 @@ fn row(app: &App, group: &Group, c: &Counts, shows: &Shows<'_>, back: &str) -> M
                 (tick(&label.name))
                 a href=(page) title=(label.name) { (label.name) }
                 " " (info(label.kind, c, &format!("gpop-{id}")))
-                (for_you(shows.for_you))
+                (for_you(in_tab.for_you))
             }
             span.m {
                 (source_line(label))
