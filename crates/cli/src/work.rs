@@ -1236,7 +1236,8 @@ impl Worker {
         let latest = run.revision.is_none();
         let access = self.access.get().filter(|_| settings.tools.is_some());
         let Some(access) = access else {
-            settings.given_back = none_given_back(&self.runner.extras(), &had, NO_TOOLS);
+            let own = &settings.profile.reference_repos;
+            settings.given_back = none_given_back(&self.runner.extras(), &had, own, NO_TOOLS);
             return Ok(None);
         };
         let mut patience = Patience::new(self.asking);
@@ -3452,9 +3453,13 @@ pub(crate) mod tests {
         let brief = briefs(&pushed.fake);
         assert!(brief.contains(&format!("org/lib, at {was}")), "{brief}");
         assert!(brief.contains("now: you don't have it"), "{brief}");
-        // Only so many are named, the latest first.
+        // Only so many are listed, the latest first, and the rest named.
         assert!(
             brief.contains("org/old-1.,") && !brief.contains("org/old-0.,"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("aren't given back: org/old-0..\n"),
             "{brief}"
         );
         // It's the session's to get back once they're on again.

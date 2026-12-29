@@ -2054,11 +2054,13 @@ what it would have had by waiting:
   `runner.timeout_secs`, for as long in all as a run waits whose agent can't
   ask.
 - What was settled as the run started, that the profile reaches the repository
-  and that the PR's readers may see it, stands for its default branch. So the
-  call needs no lookup, and GitHub's rate limit doesn't refuse it.
+  and that the PR's readers may see it, stands for its default branch while
+  GitHub can't be asked, as during a rate limit. When GitHub does answer, that
+  answer goes: one that was made private or moved out of reach is refused, and
+  stays refused if GitHub can't be asked later.
 - Its checkout doesn't count toward the limit on them.
 
-Each of these ends once the run has had the repository's latest; after that a
+Each of these ends once the run has the repository's latest; after that a
 call for it is like any other. A run waits longer if the profile's
 `agent_github` is off or this `serve` can't offer the tools, and for a
 revision, whose session read commits that the tool wouldn't give. A revision's
@@ -2137,12 +2139,11 @@ checks every call (`mcp/access.rs`):
 - The name must be one GitHub allows, before it's part of a path or a query.
 - The profile must reach the repository, under the name GitHub has for it now
   too: one that was renamed or transferred out of reach is refused.
-- The PR's repository and the one asked for are looked up on GitHub each time,
-  but for the default branch of a reference repository that the run started
-  without (see Reference snapshots).
+- The PR's repository and the one asked for are looked up on GitHub each time.
   Unless GitHub says that the PR's is private, or the profile sets
   `private_reach_from_public`, only public repositories are given. No answer
-  gives nothing.
+  gives nothing, but for the default branch of a reference repository that the
+  run started without (see Reference snapshots).
 - On such a PR, one refusal stands for a repository that's private, out of
   reach or doesn't exist. The PR's text can come from anyone and the review is
   public, so the difference would tell its author which private repositories
@@ -2298,10 +2299,12 @@ whether it's at the same commit:
 - Any other that can't be had, because its PR was closed or its commit is gone
   say, is listed in the prompt with why, and the review goes on. So is each one
   when the run doesn't have the tools.
-- A run gives back as many as an agent may ask for, the latest first, beside the
-  reference repositories it started without. They don't
-  count towards what its own agent may ask for. They're on the new run's record
-  as given back, so the next run has them to go by.
+- A run gives back as many as an agent may ask for, the latest first. The default
+  branches of the profile's own reference repositories don't count, since a run
+  that started without them could ask for them beside those. The prompt names
+  what's left out. None of what's given back counts towards what the run's own
+  agent may ask for. It's on the new run's record as given back, so the next run
+  has it to go by.
 - The agent waits for this for a limited time. A fetch that takes longer goes on,
   and the prompt says to ask again later.
 - Paths hold the run and the commit, and a diff's the base too, so one the

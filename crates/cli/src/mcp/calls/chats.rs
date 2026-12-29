@@ -573,6 +573,7 @@ async fn a_chat_gets_back_what_the_session_had_at_the_commits_it_had() {
             reach: reach(),
             private_from_public: false,
             trusted_bases: vec![],
+            references: vec![],
             git_url: w.git_url(),
             head_sha: "h1".into(),
             timeout: Duration::from_mins(1),

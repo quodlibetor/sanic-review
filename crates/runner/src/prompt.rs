@@ -446,6 +446,7 @@ pub fn given_back(given: &[GivenBack]) -> String {
          this session are gone. For each repository and PR you had, this is the last path you had \
          it at and where it is now:\n\n",
     );
+    let mut left = Vec::new();
     for GivenBack {
         repo,
         pr,
@@ -453,13 +454,18 @@ pub fn given_back(given: &[GivenBack]) -> String {
         path,
         diff,
         now,
+        over,
     } in given
     {
-        let _ = write!(out, "- {repo}");
+        let mut what = repo.to_string();
         if let Some(pr) = pr {
-            let _ = write!(out, " PR #{pr}");
+            let _ = write!(what, " PR #{pr}");
         }
-        let _ = writeln!(out, ", at {commit}\n  was: {}", path.display());
+        if *over {
+            left.push(what);
+            continue;
+        }
+        let _ = writeln!(out, "- {what}, at {commit}\n  was: {}", path.display());
         let now = match now {
             Ok(now) => now,
             Err(why) => {
@@ -505,6 +511,13 @@ pub fn given_back(given: &[GivenBack]) -> String {
             });
         }
     }
+    if !left.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nYou had more than that. These, which you got before the rest, aren't given back: {}.",
+            left.join(", ")
+        );
+    }
     out.push_str(
         "\nAny other path `checkout_repo` gave you before, for an earlier commit of these say, is \
          gone too. Before you rely on code you read at a commit you no longer have, read it again \
@@ -527,12 +540,14 @@ pub struct Repositories<'a> {
 
 impl Repositories<'_> {
     /// Where it has the default branch of `repo` back, if its session had asked
-    /// for that.
-    fn back(&self, repo: &RepoName) -> Option<(&Path, &str)> {
+    /// for that. An older copy than it was to get only counts if it can't ask
+    /// for the latest.
+    fn back(&self, repo: &RepoName, can_ask: bool) -> Option<(&Path, &str)> {
         self.given_back
             .iter()
             .filter(|given| given.pr.is_none())
             .filter_map(|given| Some((&given.repo, given.now.as_ref().ok()?)))
+            .filter(|(_, now)| !(can_ask && now.stale))
             .find(|(had, now)| *had == repo || now.repo == *repo)
             .and_then(|(_, now)| Some((now.path.as_deref()?, now.commit.as_str())))
     }
@@ -562,7 +577,7 @@ fn reference_section(
         );
         for ReferenceDir { reference, dir } in references {
             let repo = &reference.repo;
-            let back = repositories.back(repo);
+            let back = repositories.back(repo, can_ask);
             let (Some(at), Some(dir)) = (&reference.at, dir) else {
                 if let Some((path, commit)) = back {
                     let _ = writeln!(
@@ -1830,6 +1845,7 @@ mod tests {
                 author: None,
                 stale: false,
             }),
+            over: false,
         };
         let given_back = [back("rings"), back("tails")];
         let mut repositories = Repositories {
@@ -1848,6 +1864,19 @@ mod tests {
         let told = reference_section(&repositories, &[], true);
         assert!(told.contains("rings: /data/extra/2/rings"));
         assert!(told.contains("emeralds: not here yet") && told.contains("tornado: not here yet"));
+
+        // An older copy of one isn't what it would ask for.
+        let mut older = given_back.clone();
+        for given in &mut older {
+            given.now.as_mut().unwrap().stale = true;
+        }
+        repositories.given_back = &older;
+        let told = reference_section(&repositories, &[], true);
+        assert!(told.contains("rings: not here yet"), "{told}");
+        assert!(told.contains("may still be on its way"), "{told}");
+        repositories.revises = true;
+        let told = reference_section(&repositories, &[], true);
+        assert!(told.contains("rings: /data/extra/2/rings"), "{told}");
     }
 
     /// What a public PR's agent is told of what it can ask for doesn't name
@@ -1865,6 +1894,7 @@ mod tests {
             path: dir(1, commit),
             diff: pr.map(|pr| dir(1, &format!("{commit}.{pr}.b1.diff"))),
             now,
+            over: false,
         };
         let now = |commit: &str, diff: Option<&str>| BackAt {
             repo: RepoName::new("sanic", "rings"),

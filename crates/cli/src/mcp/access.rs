@@ -80,6 +80,9 @@ pub struct Terms {
     pub private_from_public: bool,
     /// The profile's `trusted_bases`.
     pub trusted_bases: Vec<String>,
+    /// The profile's own reference repositories. What a session had of their
+    /// default branches is given back beside the rest.
+    pub references: Vec<RepoName>,
     pub git_url: String,
     /// How long a run may take. A call gets no more than a part of it.
     pub timeout: Duration,
@@ -161,7 +164,8 @@ struct Kept {
     /// What it's had checked out, or tried to.
     checkouts: Mutex<HashSet<Commit>>,
     /// The reference repositories whose latest the run was let have but started
-    /// without, until it has that. What was settled then stands for it.
+    /// without, until it has that or GitHub says it may not. What was settled
+    /// then stands for it while GitHub doesn't say.
     owed: Mutex<HashSet<RepoName>>,
     /// How long its calls have waited for those.
     waits: Arc<Waits>,
@@ -375,25 +379,43 @@ impl Access {
     /// What `asked` is now, checked out where the agent can read it.
     async fn checkout_repo(&self, grant: &Grant, asked: &Wanted) -> Result<Value, Refusal> {
         // What it started without was settled for it before that, and it would
-        // have had it by now if it had waited. So GitHub's limits don't keep it
-        // from that, nor does the wait count.
+        // have had it by now if it had waited. So that stands while GitHub
+        // doesn't say, and the wait doesn't count.
         let owed = asked.pr.is_none() && grant.owes(&asked.repo);
         let _waiting = owed.then(|| grant.kept.waits.begin());
-        let allowed = if owed {
-            Allowed {
-                repo: asked.repo.clone(),
-                as_public: false,
+        let allowed = match self.allowed(grant, &asked.repo).await {
+            Ok(allowed) => allowed,
+            Err(refusal) if refusal.is_unanswered() => {
+                if !owed {
+                    return Err(refusal);
+                }
+                Allowed {
+                    repo: asked.repo.clone(),
+                    as_public: false,
+                }
             }
-        } else {
-            self.allowed(grant, &asked.repo).await?
+            Err(refusal) => {
+                // Nor may it once GitHub doesn't say again.
+                lock(&grant.kept.owed).remove(&asked.repo);
+                return Err(refusal);
+            }
         };
+        if owed {
+            // By the name it goes by now, too.
+            lock(&grant.kept.owed).insert(allowed.repo.clone());
+        }
         let wanted = &Wanted {
             repo: allowed.repo.clone(),
             pr: asked.pr,
         };
         let limit = CALL_LIMIT.min(grant.terms.timeout / 2);
-        self.check_out(grant, &allowed, wanted, Which::Asked, limit)
-            .await
+        let answer = self
+            .check_out(grant, &allowed, wanted, Which::Asked, limit)
+            .await;
+        if owed && !grant.owes(&wanted.repo) {
+            lock(&grant.kept.owed).remove(&asked.repo);
+        }
+        answer
     }
 
     /// `wanted`, which `allowed` let in, checked out within `limit`. The log of
@@ -1047,6 +1069,13 @@ fn limit_reached() -> Refusal {
         "limit_reached",
         "This review has asked for as much as it may. What it has stays readable.",
     )
+}
+
+impl Refusal {
+    /// Whether it's [`unanswered`]'s.
+    fn is_unanswered(&self) -> bool {
+        ["rate_limited", "github_unavailable"].contains(&&*self.code)
+    }
 }
 
 impl Wanted {

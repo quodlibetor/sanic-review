@@ -479,9 +479,10 @@ impl Asking {
         }
         let unknown = "GitHub couldn't be asked whether you may still have it. `checkout_repo` \
                        can try again.";
+        let own = terms.references.clone();
         let Some(github) = github else {
             eprintln!("going on without them: there's no GitHub token to ask with");
-            return Ok(none_given_back(extras, had, unknown));
+            return Ok(none_given_back(extras, had, &own, unknown));
         };
         let access = Access::new(
             &self.data_dir,
@@ -495,7 +496,7 @@ impl Asking {
             Ok(back) => back,
             Err(err) => {
                 eprintln!("going on without them: GitHub couldn't be asked about them: {err}");
-                return Ok(none_given_back(extras, had, unknown));
+                return Ok(none_given_back(extras, had, &own, unknown));
             }
         };
         for GivenBack { repo, now, .. } in &given {

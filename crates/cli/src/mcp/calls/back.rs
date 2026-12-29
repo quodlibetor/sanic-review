@@ -302,7 +302,10 @@ async fn all_a_session_had_is_checked_by_one_lookup() {
     had.splice(..0, w.go_on().await);
     assert_eq!(had.len(), names.len());
     w.github.asked.lock().unwrap().clear();
-    assert_eq!(w.latest(&had).await.unwrap().len(), MAX_CHECKOUTS);
+    let given = w.latest(&had).await.unwrap();
+    let over: Vec<_> = given.iter().map(|given| given.over).collect();
+    assert_eq!(over, [vec![false; MAX_CHECKOUTS], vec![true]].concat());
+    assert!(given.iter().all(|given| given.now.is_err() == given.over));
     assert_eq!(w.github.asked.lock().unwrap()[..], [names.len() + 1]);
     w.github.is(&names[0], "chaos/zone", Visibility::Private);
     w.go_on().await;

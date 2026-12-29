@@ -335,6 +335,10 @@ impl World {
             reach: reach(),
             private_from_public,
             trusted_bases: vec![],
+            references: references
+                .iter()
+                .map(|r| r.reference.repo.clone())
+                .collect(),
             git_url: self.dir.path().join("github").display().to_string(),
             head_sha: head.into(),
             timeout,
@@ -355,6 +359,7 @@ impl World {
             reach: config.profiles[0].whole_reach(),
             private_from_public,
             trusted_bases: vec![],
+            references: vec![],
             git_url: self.dir.path().join("github").display().to_string(),
             head_sha: "h1".into(),
             timeout: Duration::from_mins(1),
@@ -369,6 +374,7 @@ impl World {
             reach: reach(),
             private_from_public: false,
             trusted_bases: bases.iter().map(ToString::to_string).collect(),
+            references: vec![],
             git_url: self.dir.path().join("github").display().to_string(),
             head_sha: "h1".into(),
             timeout: Duration::from_mins(1),
@@ -670,6 +676,7 @@ async fn hanging(w: &World) -> std::net::TcpListener {
         reach: reach(),
         private_from_public: false,
         trusted_bases: vec![],
+        references: vec![],
         git_url,
         head_sha: "h1".into(),
         timeout: Duration::from_mins(10),
@@ -748,6 +755,7 @@ async fn grant_slow(w: &World, git_url: String, timeout: Duration) {
         reach: reach(),
         private_from_public: false,
         trusted_bases: vec![],
+        references: vec![],
         git_url,
         head_sha: "h1".into(),
         timeout,
@@ -806,6 +814,7 @@ async fn what_a_run_stopped_waiting_for_is_there_for_its_agent_to_ask_for() {
         reach: reach(),
         private_from_public: false,
         trusted_bases: vec![],
+        references: vec![],
         git_url: url,
         head_sha: "h1".into(),
         timeout: Duration::from_mins(1),
@@ -857,9 +866,9 @@ fn without(repo: &str, old: Option<&str>) -> ReferenceDir {
 }
 
 /// What it may read was settled before it started, and it would have had these
-/// by then if it had waited.
+/// by then if it had waited. So that stands for as long as GitHub doesn't say.
 #[tokio::test]
-async fn what_a_run_started_without_needs_no_lookup_until_it_has_it() {
+async fn what_a_run_started_without_is_given_though_github_doesnt_answer() {
     let w = World::new(Visibility::Public).await;
     for repo in ["org/rings", "org/zone", "org/other"] {
         w.github.is(repo, repo, Visibility::Public);
@@ -886,6 +895,50 @@ async fn what_a_run_started_without_needs_no_lookup_until_it_has_it() {
     assert_eq!(refused.code, "rate_limited");
 }
 
+/// What GitHub says now goes before what was settled as the run started.
+#[tokio::test]
+async fn what_a_run_started_without_is_refused_once_it_may_not_have_it() {
+    let w = World::new(Visibility::Public).await;
+    w.push("org/rings", "one");
+    let limit = |by: Option<u64>| {
+        *w.github.held_back.lock().unwrap() = by.map(Duration::from_secs);
+    };
+    for (own, named, now, code) in [
+        (
+            Visibility::Public,
+            "org/rings",
+            Visibility::Private,
+            "not_available",
+        ),
+        (
+            Visibility::Private,
+            "chaos/rings",
+            Visibility::Public,
+            "not_in_reach",
+        ),
+    ] {
+        w.github.is("org/repo", "org/repo", own);
+        w.github.is("org/rings", named, now);
+        w.grant(false, &[without("org/rings", None)]).await;
+        assert_eq!(w.code("org/rings").await, code);
+        // That isn't forgotten when it next doesn't answer.
+        limit(Some(40));
+        assert_eq!(w.code("org/rings").await, "rate_limited");
+        limit(None);
+    }
+
+    // By another name it's still the one it started without, until it has it.
+    w.push("org/zone", "one");
+    w.github.is("org/rings", "org/zone", Visibility::Private);
+    w.github.is("org/zone", "org/zone", Visibility::Private);
+    w.grant(false, &[without("org/rings", None)]).await;
+    assert_eq!(w.checkout("org/rings").await.unwrap()["repo"], "org/zone");
+    limit(Some(40));
+    for name in ["org/rings", "org/zone"] {
+        assert_eq!(w.code(name).await, "rate_limited", "{name}");
+    }
+}
+
 #[tokio::test]
 async fn what_a_run_started_without_isnt_among_its_checkouts() {
     let mut w = World::new(Visibility::Private).await;
@@ -904,13 +957,33 @@ async fn what_a_run_started_without_isnt_among_its_checkouts() {
     }
     assert_eq!(w.code(&more[most]).await, "limit_reached");
 
-    // A revision, which had none of those to start with either, has them all
-    // back.
+    // The next has them all back, whether or not it started without them too.
     let had = w.go_on().await;
-    w.grant(false, &references).await;
-    let given = w.access.give_back(w.run, &had, false).await.unwrap();
-    assert_eq!(given.len(), late.len() + most);
-    assert!(given.iter().all(|given| given.now.is_ok()));
+    let current: Vec<_> = late
+        .iter()
+        .map(|repo| {
+            let mut had = without(repo, Some("c0"));
+            had.reference.error = None;
+            had
+        })
+        .collect();
+    for references in [&references, &current] {
+        w.grant(false, references).await;
+        let given = w.access.give_back(w.run, &had, true).await.unwrap();
+        assert_eq!(given.len(), late.len() + most);
+        assert!(given.iter().all(|given| given.now.is_ok()));
+    }
+
+    // It's told of what it doesn't get back for having asked for more since.
+    w.checkout(&more[most]).await.unwrap();
+    let had = w.go_on().await;
+    w.grant(false, &current).await;
+    let given = w.access.give_back(w.run, &had, true).await.unwrap();
+    let told = sanic_runner::prompt::given_back(&given);
+    let left = told.lines().find(|line| line.contains("aren't given back"));
+    let left = left.unwrap_or_else(|| panic!("{told}"));
+    let (_, named) = left.trim_end_matches('.').rsplit_once(' ').unwrap();
+    assert!(more.iter().any(|repo| repo == named), "{left}");
 }
 
 #[tokio::test]

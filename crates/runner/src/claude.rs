@@ -88,6 +88,10 @@ pub struct Claude {
 /// looked at again.
 const AGAIN: Duration = Duration::from_millis(100);
 
+/// Longer than any session, for a timeout that ends past what an [`Instant`]
+/// can hold.
+const NEVER: Duration = Duration::from_hours(24 * 365 * 30);
+
 /// Has a resumed session follow the system prompt it's given. Otherwise
 /// Claude Code goes on with the one it recorded as the session began, and
 /// says nothing of it.
@@ -176,14 +180,18 @@ impl Claude {
     /// What `session` comes to, or `None` if it runs out of time.
     pub(crate) async fn in_time<T>(&self, session: impl Future<Output = T>) -> Option<T> {
         let (began, before) = (Instant::now(), self.waits.total());
+        let after = |waited| {
+            let ends = began.checked_add(self.timeout.saturating_add(waited));
+            ends.unwrap_or_else(|| began + NEVER)
+        };
         let mut session = std::pin::pin!(session);
-        let mut until = began + self.timeout;
+        let mut until = after(Duration::ZERO);
         loop {
             if let Ok(ended) = tokio::time::timeout_at(until, &mut session).await {
                 return Some(ended);
             }
             let waited = self.waits.total().saturating_sub(before);
-            let (now, over) = (Instant::now(), began + self.timeout + waited);
+            let (now, over) = (Instant::now(), after(waited));
             if over <= now {
                 return None;
             }
@@ -438,6 +446,12 @@ mod tests {
         assert!(session(3, 9).await && !session(3, 11).await);
         // Only so much of it, though.
         assert!(session(8, 5).await && !session(8, 7).await && !session(60, 0).await);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_past_what_the_clock_can_tell_never_comes() {
+        let claude = Claude::new("claude".into(), Duration::from_secs(u64::MAX));
+        assert_eq!(claude.in_time(tokio::task::yield_now()).await, Some(()));
     }
 
     #[test]

@@ -269,6 +269,8 @@ pub struct GivenBack {
     pub diff: Option<PathBuf>,
     /// Or why it has nothing, for the agent.
     pub now: Result<BackAt, String>,
+    /// Whether that's for being older than as many as are given back.
+    pub over: bool,
 }
 
 /// Where a [`GivenBack`] is now.
