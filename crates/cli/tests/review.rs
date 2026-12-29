@@ -1612,12 +1612,15 @@ async fn a_runs_page_says_what_its_agent_went_without() {
     })
     .await;
     let page = w.dashboard("GET", "/pr/org/repo/7", "");
-    assert!(
-        page.contains("public repositories only · no tools"),
-        "{page}"
-    );
-    assert!(page.contains("quodlibetor/tornado"), "{page}");
-    assert!(page.contains("connect to them (failed)"), "{page}");
+    for said in [
+        "Context it had: public repositories only, no tools<",
+        "The agent had no tools</b>",
+        "Left out, which the agent wasn't told by name</h3><ul><li>\
+         <a href=\"https://github.com/quodlibetor/tornado\"",
+        "connect to them (failed)",
+    ] {
+        assert!(page.contains(said), "{said}: {page}");
+    }
     for file in ["system.md", "prompt.md"] {
         let told = std::fs::read_to_string(w.data.join("runs/1").join(file)).unwrap();
         assert!(!told.contains("quodlibetor/tornado"), "{file}: {told}");
