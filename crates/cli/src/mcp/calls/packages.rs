@@ -385,3 +385,19 @@ async fn a_call_that_waits_too_long_leaves_the_download_going() {
     assert_eq!(line.what, what);
     assert!(!p.w.extra().join("crates.io").exists());
 }
+
+/// Reading them is work that a PR decides the size of.
+#[tokio::test]
+async fn lockfiles_that_couldnt_be_read_arent_tried_again_in_that_run() {
+    let p = Pinned::new(Visibility::Public, "", &pin("rings", "1.0.0")).await;
+    p.has("rings", "1.0.0");
+    let mirror = p.w.data.join("mirrors/org/repo.git");
+    let away = p.w.data.join("away");
+    std::fs::rename(&mirror, &away).unwrap();
+    let ask = json!({ "name": "rings" });
+    assert_eq!(p.code(ask.clone()).await, "fetch_failed");
+    std::fs::rename(&away, &mirror).unwrap();
+    assert_eq!(p.code(ask.clone()).await, "fetch_failed");
+    p.grant(DependencySource::Public).await;
+    p.get(ask).await.unwrap();
+}

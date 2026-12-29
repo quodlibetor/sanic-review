@@ -104,6 +104,19 @@ const MOST_NAMED: usize = 32;
 const MOST_LARGE: u64 = 4 * 1024 * 1024;
 const MOST_READ: u64 = 16 * 1024 * 1024;
 
+/// How long git gets to list or read those.
+const READ_LIMIT: Duration = Duration::from_mins(1);
+
+/// The files of one name at a commit, as far as they were read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Named {
+    /// Those that are text, the ones nearest the root first.
+    pub texts: Vec<String>,
+    /// How many others there are: too large or too many, not text, or symlinks,
+    /// which are never followed.
+    pub unread: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Mirrors {
     root: PathBuf,
@@ -330,16 +343,15 @@ impl Mirrors {
     }
 
     /// The files called `name` in `repo` at a PR's `head`, and where that left
-    /// `base`, which the mirror has. Only regular ones that are UTF-8, and those
-    /// nearest the root if there are more or larger ones than [`MOST_NAMED`]
-    /// and the rest allow. Read by commit, never from a worktree. Never fetches.
+    /// `base`, which the mirror has. Read by commit, never from a worktree. Never
+    /// fetches.
     pub async fn files_named(
         &self,
         repo: &RepoName,
         head: &str,
         base: &str,
         name: &str,
-    ) -> Result<[Vec<String>; 2]> {
+    ) -> Result<[Named; 2]> {
         if !is_sha(head) || !is_sha(base) {
             return Err(eyre!("`{head}` or `{base}` isn't a commit"));
         }
@@ -1011,7 +1023,7 @@ impl Worktree {
     /// branched from its base.
     pub async fn has_named(&self, name: &str) -> Result<bool> {
         for commit in [&self.head_sha, &self.merge_base] {
-            if !named(&self.mirror, commit, name).await?.is_empty() {
+            if !named(&self.mirror, commit, name).await?.0.is_empty() {
                 return Ok(true);
             }
         }
@@ -1414,9 +1426,11 @@ fn git_blocking(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 }
 
 /// The regular files called `name` at `commit`, those nearest the root first: the
-/// blob and size of each.
-async fn named(mirror: &Path, commit: &str, name: &str) -> Result<Vec<(String, u64)>> {
-    let tree = git_bytes(mirror, &["ls-tree", "-r", "-l", "-z", commit]).await?;
+/// blob and size of each. Also how many symlinks are called that.
+async fn named(mirror: &Path, commit: &str, name: &str) -> Result<(Vec<(String, u64)>, usize)> {
+    let args = ["ls-tree", "-r", "-l", "-z", commit];
+    let tree = git_within(READ_LIMIT, git_command(mirror, &args), &args).await?;
+    let mut links = 0;
     // "100644 blob <sha> <size>\t<path>"
     let mut found: Vec<(usize, &[u8], String, u64)> = tree
         .split(|byte| *byte == 0)
@@ -1431,32 +1445,74 @@ async fn named(mirror: &Path, commit: &str, name: &str) -> Result<Vec<(String, u
             let [mode, "blob", sha, size] = about.split_whitespace().collect::<Vec<_>>()[..] else {
                 return None;
             };
-            let depth = path.split(|byte| *byte == b'/').count();
             // A symlink is a blob too.
-            mode.starts_with("100")
-                .then_some((depth, path, sha.to_owned(), size.parse().ok()?))
+            if !mode.starts_with("100") {
+                links += 1;
+                return None;
+            }
+            let depth = path.split(|byte| *byte == b'/').count();
+            Some((depth, path, sha.to_owned(), size.parse().ok()?))
         })
         .collect();
     found.sort();
     let blob = |(_, _, sha, size)| (sha, size);
-    Ok(found.into_iter().map(blob).collect())
+    Ok((found.into_iter().map(blob).collect(), links))
 }
 
 /// [`Mirrors::files_named`] at one `commit`.
-async fn files_named(mirror: &Path, commit: &str, name: &str) -> Result<Vec<String>> {
-    let (mut texts, mut left) = (Vec::new(), MOST_READ);
-    for (sha, size) in named(mirror, commit, name).await? {
-        if texts.len() >= MOST_NAMED {
-            break;
-        }
-        if size > MOST_LARGE || size > left {
-            continue;
-        }
-        left -= size;
-        let text = git_bytes(mirror, &["cat-file", "blob", &sha]).await?;
-        texts.extend(String::from_utf8(text).ok());
+async fn files_named(mirror: &Path, commit: &str, name: &str) -> Result<Named> {
+    let (found, links) = named(mirror, commit, name).await?;
+    let all = found.len() + links;
+    let mut left = MOST_READ;
+    // Each that's read counts, whatever turns out to be in it.
+    let wanted: Vec<_> = found
+        .into_iter()
+        .filter(|(_, size)| *size <= MOST_LARGE)
+        .take(MOST_NAMED)
+        .filter(|(_, size)| {
+            let fits = left.checked_sub(*size);
+            left = fits.unwrap_or(left);
+            fits.is_some()
+        })
+        .map(|(sha, _)| sha)
+        .collect();
+    let read = blobs(mirror, &wanted).await?;
+    let texts: Vec<_> = read
+        .into_iter()
+        .filter_map(|bytes| String::from_utf8(bytes).ok())
+        .collect();
+    Ok(Named {
+        unread: all - texts.len(),
+        texts,
+    })
+}
+
+/// What's in each of `blobs`, which are few, from one `git`.
+async fn blobs(mirror: &Path, blobs: &[String]) -> Result<Vec<Vec<u8>>> {
+    if blobs.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(texts)
+    let args = ["cat-file", "--batch"];
+    let mut asked = tempfile::tempfile().wrap_err("making a file for git")?;
+    std::io::Write::write_all(&mut asked, blobs.join("\n").as_bytes())?;
+    std::io::Seek::rewind(&mut asked)?;
+    let mut command = git_command(mirror, &args);
+    command.stdin(asked);
+    let said = git_within(READ_LIMIT, command, &args).await?;
+    let mut rest = &*said;
+    let mut next = || {
+        // "<sha> blob <size>\n<contents>\n"
+        let end = rest.iter().position(|byte| *byte == b'\n')?;
+        let about = std::str::from_utf8(&rest[..end]).ok()?;
+        let size: usize = about.split_once(" blob ")?.1.parse().ok()?;
+        let contents = rest.get(end + 1..)?.get(..size)?;
+        rest = rest.get(end + 1 + size + 1..)?;
+        Some(contents.to_vec())
+    };
+    let each = blobs
+        .iter()
+        .map(|sha| next().ok_or_else(|| eyre!("git didn't give {sha}")));
+    each.collect()
 }
 
 /// Runs git in `repo`, returning stdout as it is.

@@ -2301,8 +2301,9 @@ of what it's built from. So `dependency_source` in a profile is:
 The `Cargo.lock` is the PR author's word, so it only chooses among what crates.io
 has (`sanic_core::lockfile`):
 - Every `Cargo.lock` in the tree is read from the mirror by commit, at the PR's
-  head and where it left its base, up to a number and size. A symlink isn't one,
-  and one that isn't a lockfile counts as absent.
+  head and where it left its base, up to a number and size, each file that's read
+  counting whatever is in it. A symlink isn't followed. That's done once in a run:
+  if it fails, later calls are told so and don't start over.
 - An entry counts only if its `source` is exactly what Cargo writes for crates.io,
   it has a checksum, and its name and version are ones crates.io could have. Any
   other is refused (`not_from_registry`), as one in the lockfile format that keeps

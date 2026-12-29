@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use common::{commit, git, key, remote};
 use sanic_runner::{
     downloads::{Downloads, Fetch, What},
-    mirror::{Interdiff, Mirrors, Step, lock_file},
+    mirror::{Interdiff, Mirrors, Named, Step, lock_file},
     snapshot::Snapshots,
 };
 use tempfile::TempDir;
@@ -772,11 +772,10 @@ async fn files_of_a_name_are_read_at_the_head_and_where_it_left_the_base() {
     let left = lock("tools", "was");
     lock("tools", "is");
     lock(".", "root");
-    // Neither of these is a file of that name.
+    // That isn't its name, and a symlink isn't followed.
     std::fs::write(work.join("NotCargo.lock"), "no").unwrap();
     std::fs::create_dir_all(work.join("link")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", work.join("link/Cargo.lock")).unwrap();
-    // Nor is one that isn't text.
     std::fs::create_dir_all(work.join("bytes")).unwrap();
     std::fs::write(work.join("bytes/Cargo.lock"), b"\xff").unwrap();
     let large = "#".repeat(4 * 1024 * 1024 + 1);
@@ -794,14 +793,46 @@ async fn files_of_a_name_are_read_at_the_head_and_where_it_left_the_base() {
     let repo = key().repo;
     let named = |name| mirrors.files_named(&repo, &head, &base, name);
     let found = named("Cargo.lock").await.unwrap();
-    assert_eq!(
-        found,
-        [vec!["root".to_owned(), "is".into()], vec!["was".into()]]
-    );
+    let text = |texts: &[&str], unread| Named {
+        texts: texts.iter().map(ToString::to_string).collect(),
+        unread,
+    };
+    // The symlink, the one that isn't text and the large one.
+    assert_eq!(found, [text(&["root", "is"], 3), text(&["was"], 0)]);
     assert_eq!(
         named("Cargo.toml").await.unwrap(),
-        [vec![], Vec::<String>::new()]
+        [Named::default(), Named::default()]
     );
     let not = mirrors.files_named(&repo, "--help", &base, "x").await;
     assert!(not.is_err());
+}
+
+/// A PR can put any number of them there, and each costs a read.
+#[tokio::test]
+async fn files_of_a_name_that_arent_text_count_too() {
+    let remote = remote();
+    let work = remote.root.path().join("work");
+    git(&work, &["checkout", "-q", "pr"]);
+    for n in 0..40 {
+        std::fs::create_dir_all(work.join(format!("{n}"))).unwrap();
+        std::fs::write(work.join(format!("{n}/Cargo.lock")), [0xff, n]).unwrap();
+    }
+    std::fs::create_dir_all(work.join("further/down")).unwrap();
+    let head = commit(&work, "further/down/Cargo.lock", "text");
+    let to = remote.root.path().join("org/repo.git");
+    let to = to.to_string_lossy();
+    git(&work, &["push", "-qf", &to, "pr:refs/pull/7/head"]);
+    let data = TempDir::new().unwrap();
+    let mirrors = Mirrors::new(data.path().join("mirrors"));
+    let url = remote.root.path().to_string_lossy();
+    let base = &remote.base;
+    mirrors.fetch_pr(&url, &key(), &head, base).await.unwrap();
+    let repo = key().repo;
+    let found = mirrors.files_named(&repo, &head, base, "Cargo.lock");
+    let [at_head, _] = found.await.unwrap();
+    let none = Named {
+        texts: vec![],
+        unread: 41,
+    };
+    assert_eq!(at_head, none);
 }

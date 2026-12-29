@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use color_eyre::eyre::{Report, eyre};
+use color_eyre::eyre::Report;
 use sanic_core::{
     clock::rfc3339,
     lockfile::{CARGO_LOCK, Change, Crate, NotPinned, Pinned, Pins, is_name, is_version},
@@ -47,8 +47,9 @@ const MAX_VERSIONS: usize = 20;
 /// What a run has had of its packages.
 #[derive(Default)]
 pub(super) struct Shelf {
-    /// What its lockfiles pin, once they're read.
-    pins: OnceCell<Pins>,
+    /// What its lockfiles pin, once they're read, or `None` if they couldn't be.
+    /// That's not tried again: the PR decides how much work it is.
+    pins: Arc<OnceCell<Option<Arc<Pins>>>>,
     packages: Mutex<HashMap<Crate, Slot>>,
 }
 
@@ -183,28 +184,21 @@ impl Access {
         let not_offered = || Refusal::new("invalid_request", "There's no such tool.");
         let packages = self.packages.as_ref().ok_or_else(not_offered)?;
         self.may_have_packages(grant).await?;
-        let kept = &grant.kept.shelf;
         // The run's own time goes on meanwhile.
         let until = Instant::now() + CALL_LIMIT.min(grant.terms.timeout / 2);
-        let pins = kept.pins.get_or_try_init(|| self.pins(grant));
-        let pins = tokio::time::timeout_at(until, pins).await;
-        let pins = pins.unwrap_or_else(|_| Err(eyre!("it took longer than a call may")));
-        let pins = pins.map_err(|err| {
-            warn!(url = %grant.terms.key.url(), "reading a PR's lockfiles failed: {err:?}");
-            Refusal::new(
-                "fetch_failed",
-                "sanic-review couldn't read the PR's `Cargo.lock`; its log says why. Go on without \
-                 it, and say what you couldn't check.",
-            )
+        let found = tokio::time::timeout_at(until, self.pinned(grant, record)).await;
+        let pinned = found.unwrap_or_else(|_| {
+            Err(Refusal::new(
+                "still_fetching",
+                "Reading the PR's `Cargo.lock` takes longer than a call may, and goes on. Go on \
+                 with the rest of the review and ask again later.",
+            ))
         })?;
-        let pinned = pins
-            .find(&record.name, record.version.as_deref())
-            .map_err(not_pinned)?;
         // From here on it's what crates.io has it by.
         let krate = &pinned.krate;
         krate.name().clone_into(&mut record.name);
         record.version = Some(krate.version().to_owned());
-        let slot = kept.slot(&pinned).ok_or_else(limit_reached)?;
+        let slot = grant.kept.shelf.slot(&pinned).ok_or_else(limit_reached)?;
 
         let (run, what) = (grant.by.run, What::from(krate));
         self.downloads.need(run, &what, true);
@@ -234,6 +228,25 @@ impl Access {
         self.downloads.got(run, &what, true, got);
         let path = self.extras.package_path(run, krate);
         Ok(answer(&pinned, &path, made?))
+    }
+
+    /// What `grant`'s PR pins that `record` asks for. Both reading its lockfiles
+    /// and looking in them are off the async threads, so a caller can give up.
+    async fn pinned(&self, grant: &Grant, record: &PackageAsked) -> Result<Pinned, Refusal> {
+        let unread = || {
+            Refusal::new(
+                "fetch_failed",
+                "sanic-review couldn't read the PR's `Cargo.lock`; its log says why. Asking again \
+                 won't help. Go on without it, and say what you couldn't check.",
+            )
+        };
+        let (kept, read) = (Arc::clone(&grant.kept.shelf.pins), self.pins(grant));
+        // Goes on without its caller, for the next.
+        let pins = tokio::spawn(async move { kept.get_or_init(|| read).await.clone() });
+        let pins = pins.await.ok().flatten().ok_or_else(unread)?;
+        let (name, version) = (record.name.clone(), record.version.clone());
+        let found = tokio::task::spawn_blocking(move || pins.find(&name, version.as_deref()));
+        found.await.map_err(|_| unread())?.map_err(not_pinned)
     }
 
     /// Has `krate` in `grant`'s run's own directory.
@@ -283,18 +296,38 @@ impl Access {
     }
 
     /// What the lockfiles of `grant`'s PR pin, from its repository's mirror,
-    /// which has both commits since its worktree was made.
-    async fn pins(&self, grant: &Grant) -> Result<Pins, Report> {
-        let terms = &grant.terms;
+    /// which has both commits since its worktree was made. `None` if that fails,
+    /// which is logged.
+    fn pins(&self, grant: &Grant) -> impl Future<Output = Option<Arc<Pins>>> + Send + use<> {
         let mirrors = Mirrors::in_data_dir(&self.data_dir);
-        let (repo, head, base) = (&terms.key.repo, &terms.head_sha, &terms.base_sha);
-        let [head, base] = mirrors.files_named(repo, head, base, CARGO_LOCK).await?;
-        let read = move || Pins::read(&head, &base);
-        let (pins, wrong) = tokio::task::spawn_blocking(read).await?;
-        if wrong > 0 {
-            info!(url = %terms.key.url(), files = wrong, "went without lockfiles that can't be read");
+        let (key, url) = (grant.terms.key.clone(), grant.terms.key.url());
+        let (head, base) = (grant.terms.head_sha.clone(), grant.terms.base_sha.clone());
+        async move {
+            let read = async {
+                let found = mirrors
+                    .files_named(&key.repo, &head, &base, CARGO_LOCK)
+                    .await?;
+                let unread: usize = found.iter().map(|named| named.unread).sum();
+                let read = move || {
+                    let [head, base] = found;
+                    Pins::read(&head.texts, &base.texts)
+                };
+                let (pins, wrong) = tokio::task::spawn_blocking(read).await?;
+                Ok::<_, Report>((pins, unread + wrong))
+            };
+            match read.await {
+                Ok((pins, wrong)) => {
+                    if wrong > 0 {
+                        info!(%url, files = wrong, "went without lockfiles that can't be read");
+                    }
+                    Some(Arc::new(pins))
+                }
+                Err(err) => {
+                    warn!(%url, "reading a PR's lockfiles failed: {err:?}");
+                    None
+                }
+            }
         }
-        Ok(pins)
     }
 }
 
