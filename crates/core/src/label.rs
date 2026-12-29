@@ -87,7 +87,7 @@ pub fn clean_text(text: &str) -> String {
     text.chars().filter(|c| !forbidden(*c)).collect()
 }
 
-/// A PR's title in a terminal: [`clean_text`], but for the joiners within an
+/// A PR's title, for wherever it's shown: [`clean_text`], but for the joiners within an
 /// emoji, which would come apart into several without them.
 #[must_use]
 pub fn clean_title(text: &str) -> String {
@@ -131,6 +131,113 @@ fn blank(c: char) -> bool {
             | '\u{180b}'..='\u{180f}' | '\u{2800}' | '\u{3164}'
             | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}'
             | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Whether text to read, such as a comment, has a character that can't be
+/// seen or that reorders what's around it. Unlike a name in [`visible_text`],
+/// it may have what ordinary text does: line breaks and every kind of space,
+/// what holds an emoji together or picks its form, and the invisible
+/// characters that some scripts are spelled with.
+#[must_use]
+pub fn hides_text(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len()).any(|at| hidden(&chars, at))
+}
+
+/// `text` to read with each character [`hides_text`] is about seen for what
+/// it is.
+#[must_use]
+pub fn visible_prose(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len())
+        .map(|at| {
+            if hidden(&chars, at) {
+                '\u{fffd}'
+            } else {
+                chars[at]
+            }
+        })
+        .collect()
+}
+
+/// Whether the character `at` a place in `chars` hides there.
+fn hidden(chars: &[char], at: usize) -> bool {
+    let c = chars[at];
+    if !(forbidden(c) || blank(c)) || c.is_whitespace() || is_drawn(c) {
+        return false;
+    }
+    let before = at.checked_sub(1).map(|at| chars[at]);
+    let after = chars.get(at + 1).copied();
+    let between = |is: fn(char) -> bool| before.is_some_and(is) && after.is_some_and(is);
+    match c {
+        '\u{200c}' => !between(joins_letters),
+        '\u{200d}' => !(between(joins_letters) || between(in_emoji)),
+        '\u{fe0e}'..='\u{fe0f}' => !before.is_some_and(has_emoji_form),
+        '\u{fe00}'..='\u{fe02}' | '\u{e0100}'..='\u{e01ef}' => !before.is_some_and(is_ideographic),
+        '\u{180b}'..='\u{180f}' => !before.is_some_and(|c| matches!(c, '\u{1820}'..='\u{18aa}')),
+        '\u{e0020}'..='\u{e007f}' => !in_flag(chars, at),
+        _ => true,
+    }
+}
+
+/// Format characters that are drawn, such as the Arabic number sign.
+fn is_drawn(c: char) -> bool {
+    matches!(c, '\u{0600}'..='\u{0605}' | '\u{06dd}' | '\u{070f}'
+        | '\u{0890}'..='\u{0891}' | '\u{08e2}' | '\u{110bd}' | '\u{110cd}')
+}
+
+/// Letters and marks of the scripts that spell words with joiners: Arabic and
+/// its neighbours, those of India, Myanmar, Khmer and Mongolian.
+fn joins_letters(c: char) -> bool {
+    !forbidden(c)
+        && !blank(c)
+        && matches!(c, '\u{0620}'..='\u{0dff}' | '\u{1000}'..='\u{109f}'
+            | '\u{1780}'..='\u{18af}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
+}
+
+/// Whether `c` has both a text and an emoji form, which the character after
+/// it may pick.
+fn has_emoji_form(c: char) -> bool {
+    (in_emoji(c) && c != '\u{fe0f}')
+        || matches!(
+            c,
+            '0'..='9'
+                | '#'
+                | '*'
+                | '©'
+                | '®'
+                | '‼'
+                | '⁉'
+                | '™'
+                | 'ℹ'
+                | '\u{3030}'
+                | '\u{303d}'
+                | '\u{3297}'
+                | '\u{3299}'
+        )
+}
+
+/// Whether `c` is an ideograph, or punctuation set with them, whose variant
+/// the character after it may pick.
+fn is_ideographic(c: char) -> bool {
+    matches!(c, '\u{3001}'..='\u{303f}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}' | '\u{ff01}'..='\u{ff5e}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// Whether the character `at` a place in `chars` is one of those that spell
+/// which flag the black flag before them is. Only the flags there are count,
+/// since anything else spelled that way can't be seen.
+fn in_flag(chars: &[char], at: usize) -> bool {
+    ["gbeng", "gbsct", "gbwls"].iter().any(|flag| {
+        let tags = || {
+            let letters = flag.bytes().map(|b| 0xe_0000 + u32::from(b));
+            letters.chain([0xe_007f])
+        };
+        (at.saturating_sub(tags().count())..at).any(|start| {
+            let after = chars[start + 1..].iter().map(|&c| u32::from(c));
+            chars[start] == '\u{1f3f4}' && after.take(tags().count()).eq(tags())
+        })
+    })
 }
 
 /// Control characters (Cc) and Unicode's format characters (Cf), which
@@ -289,6 +396,51 @@ mod tests {
             clean_title("\u{200d}a\u{200d}b\u{202e} \u{1b}[2K👩\u{200d}c💻\u{200d}"),
             "ab [2K👩c💻"
         );
+    }
+
+    #[test]
+    fn text_that_hides_something_is_told_from_text_that_doesnt() {
+        for plain in [
+            "Fix é 日本 — it's ok\n\tline\r\n",
+            "10\u{a0}000 rings\u{202f}!\u{3000}全角",
+            "👩🏽\u{200d}💻 ❤\u{fe0f} 🏳\u{fe0f}\u{200d}🌈 1\u{fe0f}\u{20e3} ©\u{fe0f} ☺\u{fe0e}",
+            "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f} rings",
+            "می\u{200c}خواهم",
+            "क\u{94d}\u{200d}ष",
+            "葛\u{e0100}城",
+            "ᠠ\u{180b}",
+            "שלום, مرحبا, สวัสดี, 안녕하세요",
+        ] {
+            assert!(!hides_text(plain), "{plain:?}");
+            assert_eq!(visible_prose(plain), plain);
+        }
+        let mut hiding: Vec<String> = [
+            0x00ad, 0x034f, 0x061c, 0x115f, 0x1160, 0x17b4, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f,
+            0x202e, 0x2060, 0x2064, 0x2066, 0x2800, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0xe0001,
+            0xe0041, 0xe007f, 0xe0100, 0x1b,
+        ]
+        .map(|code| format!("a{}b", char::from_u32(code).unwrap()))
+        .to_vec();
+        hiding.extend(
+            [
+                // Text spelled after a flag, and after the flag's own.
+                "🏴\u{e0068}\u{e0069}\u{e007f}",
+                "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}\u{e0068}",
+                "❤\u{fe0f}\u{fe0f}",
+                "葛\u{e0100}\u{e0101}",
+                "می\u{200c}\u{200c}خ",
+            ]
+            .map(str::to_owned),
+        );
+        for text in hiding {
+            assert!(hides_text(&text), "{text:?}");
+            let shown = visible_prose(&text);
+            assert!(
+                shown.contains('\u{fffd}') && !hides_text(&shown),
+                "{shown:?}"
+            );
+        }
+        assert_eq!(visible_prose("a\u{e0041}b\nc"), "a\u{fffd}b\nc");
     }
 
     #[test]

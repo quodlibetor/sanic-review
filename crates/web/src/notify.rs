@@ -6,6 +6,7 @@ use axum::{
     Json,
     extract::{Query, State},
 };
+use sanic_core::label::clean_title;
 use sanic_store::{EndCursor, EndedRun};
 use serde::{Deserialize, Serialize};
 
@@ -61,24 +62,17 @@ fn show(cursor: &EndCursor) -> String {
     format!("{}~{}", cursor.finished_at, cursor.id)
 }
 
-/// `title` for a notification: no control or bidi characters, whitespace
+/// `title` for a notification: as [`clean_title`] has it, whitespace
 /// collapsed, and cut at a character boundary.
 fn clean(title: &str) -> String {
-    let kept: String = title
-        .chars()
-        .filter(|&c| !is_bidi(c) && (c.is_whitespace() || !c.is_control()))
-        .collect();
-    let out = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let out = clean_title(&title.split_whitespace().collect::<Vec<_>>().join(" "));
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     if out.chars().count() <= TITLE_CHARS {
         return out;
     }
     let mut cut: String = out.chars().take(TITLE_CHARS).collect();
     cut.push('…');
     cut
-}
-
-fn is_bidi(c: char) -> bool {
-    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn outcome(run: &EndedRun) -> String {

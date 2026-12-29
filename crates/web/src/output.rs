@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use maud::{Markup, html};
-use sanic_core::{clock::parse_rfc3339, pr::PrKey};
+use sanic_core::{clock::parse_rfc3339, label::clean_title, pr::PrKey};
 use sanic_store::ReviewRun;
 use serde::Deserialize;
 use tracing::warn;
@@ -470,7 +470,7 @@ pub async fn page(State(app): State<Shared>, Path(path): Path<RunPath>) -> Resul
         div.outhead {
             h1 { "Agent output" }
             p.meta {
-                (crumb(&key)) " · " a href={ (pr_href(&key)) "?run=" (run.id) } { (title) }
+                (crumb(&key)) " · " a href={ (pr_href(&key)) "?run=" (run.id) } { (clean_title(&title)) }
             }
             p.meta {
                 "run " (number) " of " (count) " · "

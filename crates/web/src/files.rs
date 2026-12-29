@@ -871,7 +871,7 @@ async fn file_of(
         return Err(Error::NotFound(format!(
             "{} doesn't change `{}`",
             loaded.what(key),
-            query.path
+            visible_text(&query.path)
         )));
     };
     let expandable = expandable(app, key, &loaded.head).await;
@@ -967,7 +967,7 @@ async fn context_of(
         return Err(Error::NotFound(format!(
             "{} doesn't change `{}`",
             loaded.what(key),
-            query.path
+            visible_text(&query.path)
         )));
     };
     // The gap the lines are in: they must be ones the diff leaves out.
@@ -987,7 +987,7 @@ async fn context_of(
     else {
         return Err(Error::Refused(format!(
             "those lines of `{}` are in its diff already",
-            query.path
+            visible_text(&query.path)
         )));
     };
     let header = file.hunks.get(i).map(hunk_header);

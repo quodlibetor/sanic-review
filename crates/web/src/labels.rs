@@ -14,7 +14,7 @@ use axum::{
 };
 use maud::{Markup, html};
 use sanic_core::{
-    label::{LabelName, visible_text},
+    label::{LabelName, clean_title, visible_text},
     pr::{ClosedAs, PrKey, is_login},
     repo::RepoName,
     reviewers::Stance,
@@ -1310,7 +1310,7 @@ fn card_text(app: &App, group: &Group, included: &[Included], excluded: &[Exclud
                 ol.extra.lb-order {
                     @for i in included {
                         li {
-                            a href=(pr_href(&i.key)) { (i.title) } " " (pr_ref(&i.key)) " "
+                            a href=(pr_href(&i.key)) { (clean_title(&i.title)) } " " (pr_ref(&i.key)) " "
                             span.dim {
                                 (if i.resume { RESUME } else { COST })
                                 " " (if i.now { "Starts now." } else { "Starts after its .claude check." })
@@ -1324,7 +1324,7 @@ fn card_text(app: &App, group: &Group, included: &[Included], excluded: &[Exclud
                 ul.extra.lb-left-out {
                     @for e in excluded {
                         li {
-                            a href=(pr_href(&e.key)) { (e.title) } " " (pr_ref(&e.key)) " · "
+                            a href=(pr_href(&e.key)) { (clean_title(&e.title)) } " " (pr_ref(&e.key)) " · "
                             (why_words(e.why, group.label.is_open()))
                             @if matches!(e.why, Why::Findings | Why::CheckFailed | Why::Revise) {
                                 " " a.linkbtn href={ (pr_href(&e.key)) "/review-now" } { "Start" }

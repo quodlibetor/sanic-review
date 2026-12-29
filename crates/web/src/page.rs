@@ -4,6 +4,7 @@
 use axum::http::StatusCode;
 use maud::{DOCTYPE, Markup, html};
 use sanic_core::{
+    label::clean_title,
     pr::PrKey,
     state::{Approval, PrState, Urgency},
 };
@@ -348,7 +349,7 @@ pub fn layout_in(
                 // setAttribute, which the CSP blocks.
                 meta name="htmx-config"
                     content=r#"{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"attributesToSettle":["class","width","height"]}"#;
-                title { (title) " · sanic-review" }
+                title { (clean_title(title)) " · sanic-review" }
                 (icon_and_style())
                 // The files view's highlighting, and Markdown's code blocks.
                 link rel="stylesheet" href="/assets/syntax.css";
@@ -768,7 +769,7 @@ pub fn card(card: &Card<'_>) -> Markup {
             p.kind { (card.kind) }
             h1 { (card.heading) }
             div.who {
-                div.t { (card.title) }
+                div.t { (clean_title(card.title)) }
                 div.m { (card.meta) }
                 (card.extra)
             }

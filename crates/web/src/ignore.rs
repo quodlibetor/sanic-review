@@ -9,7 +9,10 @@ use axum::{
     extract::{Path, Query, State},
 };
 use maud::{Markup, html};
-use sanic_core::skip::{TitleFilter, escape_title};
+use sanic_core::{
+    label::clean_title,
+    skip::{TitleFilter, escape_title},
+};
 use sanic_store::OwedReview;
 use serde::Deserialize;
 use tracing::info;
@@ -46,7 +49,7 @@ fn preview_list(pattern: &str, profile: Option<&str>, owed: &[OwedReview]) -> Ma
                     h2 { "Would skip (" (hits.len()) ")" }
                     ul {
                         @for pr in hits {
-                            li { (github_link(&pr.key)) " " (pr.title) }
+                            li { (github_link(&pr.key)) " " (clean_title(&pr.title)) }
                         }
                     }
                 }
@@ -92,7 +95,7 @@ pub async fn editor(State(app): State<Shared>, Path(path): Path<PrPath>) -> Resu
         h1 { "Ignore by title" }
         p.meta { (github_link(&pr.key)) " by " (pr.author) }
         h2 { "Title" }
-        pre.title { (pr.title) }
+        pre.title { (clean_title(&pr.title)) }
         details.description open {
             summary { "Description" }
             @if pr.body.trim().is_empty() { p.dim { "No description." } }

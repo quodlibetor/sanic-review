@@ -4,7 +4,7 @@
 //! own PRs' by their reviewers' decision.
 
 use maud::{Markup, html};
-use sanic_core::{config::SlackEmoji, label::clean_text, pr::PrKey, repo::RepoName};
+use sanic_core::{config::SlackEmoji, label::clean_title, pr::PrKey, repo::RepoName};
 use sanic_store::{LabelKind, MineState};
 
 /// Where a PR in the copy stands, each with its own emoji.
@@ -361,7 +361,7 @@ fn safe(text: &str) -> String {
             }
         })
         .collect();
-    let clean = collapse(&clean_text(&spaced));
+    let clean = collapse(&clean_title(&spaced));
     let mut now = clean;
     // A pass can leave a mention behind (`@@here`, `<!<!here>>`), so go on
     // until one changes nothing; each pass that does shortens the text.

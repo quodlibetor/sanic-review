@@ -17,6 +17,7 @@ use maud::{Markup, html};
 use sanic_core::{
     clock::{WindowChoice, window_start},
     hold::ClaudeHold,
+    label::clean_title,
     manual::ManualReviews,
     pr::PrKey,
     run::RunKind,
@@ -1814,6 +1815,7 @@ struct Row<'a> {
 impl Row<'_> {
     fn cells(&self, app: &App, title: &str) -> Markup {
         let href = pr_href(self.key);
+        let title = clean_title(title);
         let reviewed_by = ReviewedBy {
             key: self.key,
             me: &app.me,

@@ -15,7 +15,7 @@ use axum::{
 use maud::{Markup, html};
 use sanic_core::{
     clock::rfc3339,
-    label::visible_text,
+    label::{clean_title, hides_text, visible_text},
     pr::{BodyState, PrKey, Thread},
     run::Side,
 };
@@ -65,6 +65,9 @@ impl RunPath {
 pub struct Built {
     /// `None` when all there is to post is thumbs-ups.
     pub review: Option<NewReview>,
+    /// The review's body for the preview: as it's posted, but that the paths
+    /// in its headings show what they'd hide.
+    pub body_shown: String,
     /// Posted in the review, in existing threads.
     pub replies: Vec<Reply>,
     /// Posted after the review, one at a time.
@@ -187,6 +190,7 @@ pub fn build(
     }
     let accepted = || drafts.iter().filter(|d| d.status == "accepted");
     let mut sections = Vec::new();
+    let mut sections_shown = Vec::new();
     let mut included = Vec::new();
     let mut comments = Vec::new();
     let mut inline_drafts = Vec::new();
@@ -195,6 +199,7 @@ pub fn build(
     let mut in_body = 0;
     for draft in accepted().filter(|d| d.kind == "summary") {
         sections.push(draft.body().to_owned());
+        sections_shown.push(draft.body().to_owned());
         included.push(draft.id);
     }
     for draft in accepted().filter(|d| d.kind == "comment") {
@@ -211,19 +216,8 @@ pub fn build(
             inline_drafts.push(draft.id);
         } else {
             let anchor = pr::anchor(draft);
-            let heading = match blob_link(draft, &run.head_sha) {
-                // Brackets in a path would end the link text early, and a
-                // backslash before one would undo its escape.
-                Some(url) => format!(
-                    "[{}]({url})",
-                    anchor
-                        .replace('\\', "\\\\")
-                        .replace('[', "\\[")
-                        .replace(']', "\\]")
-                ),
-                None => anchor,
-            };
-            sections.push(format!("**{heading}**\n\n{}", draft.body()));
+            sections.push(body_section(draft, &run.head_sha, &anchor));
+            sections_shown.push(body_section(draft, &run.head_sha, &visible_text(&anchor)));
             in_body += 1;
         }
     }
@@ -255,6 +249,7 @@ pub fn build(
             event,
             comments,
         }),
+        body_shown: sections_shown.join("\n\n"),
         replies,
         reactions,
         included,
@@ -275,6 +270,24 @@ pub fn build(
         left: None,
         in_progress: None,
     })
+}
+
+/// `draft` as a part of the review's body, headed by a link to its lines at
+/// `head`, which reads `anchor`.
+fn body_section(draft: &DraftRow, head: &str, anchor: &str) -> String {
+    let heading = match blob_link(draft, head) {
+        // Brackets in a path would end the link text early, and a
+        // backslash before one would undo its escape.
+        Some(url) => format!(
+            "[{}]({url})",
+            anchor
+                .replace('\\', "\\\\")
+                .replace('[', "\\[")
+                .replace(']', "\\]")
+        ),
+        None => anchor.to_owned(),
+    };
+    format!("**{heading}**\n\n{}", draft.body())
 }
 
 /// Adds `draft`, accepted to post in an existing thread as `choice`, to
@@ -362,8 +375,12 @@ fn inline(draft: &DraftRow) -> Option<NewComment> {
 }
 
 /// What in `texts` does more on GitHub than it looks like here: drafts
-/// are the agent's, and PR text can steer the agent.
-fn easy_to_miss<'a>(texts: impl Iterator<Item = &'a String>) -> Vec<&'static str> {
+/// are the agent's, and PR text can steer the agent. `hides_path` is whether a
+/// path that's sent has characters the preview shows otherwise.
+fn easy_to_miss<'a>(
+    texts: impl Iterator<Item = &'a String>,
+    hides_path: bool,
+) -> Vec<&'static str> {
     let mut found = Vec::new();
     let texts: Vec<&str> = texts.map(String::as_str).collect();
     let any = |f: &dyn Fn(&str) -> bool| texts.iter().any(|t| f(t));
@@ -389,12 +406,7 @@ fn easy_to_miss<'a>(texts: impl Iterator<Item = &'a String>) -> Vec<&'static str
     }) {
         found.push("HTML tags");
     }
-    if any(&|t| {
-        t.chars().any(|c| {
-            matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}' | '\u{feff}')
-        })
-    }) {
+    if hides_path || any(&hides_text) {
         found.push("invisible or text-direction characters");
     }
     found
@@ -796,7 +808,7 @@ fn sumline(pr: &PrPage, built: &Built) -> Markup {
     html! {
         div.sumline {
             span.verdict-chip.(verdict_class) { (chip) }
-            span { (pr.title) " " (pr_ref(&pr.key)) }
+            span { (clean_title(&pr.title)) " " (pr_ref(&pr.key)) }
             span {
                 @if let Some(review) = review {
                     @if review.body.is_empty() { "no body" } @else { "body" }
@@ -843,7 +855,11 @@ fn checklist(built: &Built, pr: &PrPage, back: &str) -> Markup {
         .into_iter()
         .flat_map(|r| std::iter::once(&r.body).chain(r.comments.iter().map(|c| &c.body)))
         .chain(built.replies.iter().map(|r| &r.new.body));
-    let missable = easy_to_miss(texts);
+    // The preview shows a path's hidden characters, but they're sent as is.
+    let hides_path = review.is_some_and(|r| {
+        r.body != built.body_shown || r.comments.iter().any(|c| visible_text(&c.path) != c.path)
+    });
+    let missable = easy_to_miss(texts, hides_path);
     let mut checks = Vec::new();
     if let Some(comments) = built.in_progress {
         checks.push(html! {
@@ -961,7 +977,7 @@ fn readable_review(
             @if review.body.is_empty() {
                 pre.dim { "(empty)" }
             } @else {
-                (markdown::render(&review.body, &Context::default()))
+                (markdown::render(&built.body_shown, &Context::default()))
             }
         }
         h2.sec { "Inline comments " span.dim { (comments) } }

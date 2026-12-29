@@ -18,7 +18,7 @@ use maud::{Markup, html};
 use sanic_core::{
     clock::rfc3339,
     intake::{MAX_PASTE_BYTES, Paste, PasteDay, suggest},
-    label::{LabelName, LabelNameError},
+    label::{LabelName, LabelNameError, clean_title},
     pr::PrKey,
     repo::RepoName,
 };
@@ -193,7 +193,7 @@ fn found_list(found: &Found) -> Markup {
                 li {
                     a.ref href=(key.url()) target="_blank" rel="noopener noreferrer" { (key) " ↗" }
                     @if let Found::Prs(paste) = found && let Some(title) = paste.title(key) {
-                        span.pb-title { (title) }
+                        span.pb-title { (clean_title(title)) }
                     }
                 }
             }
@@ -566,7 +566,7 @@ fn row_item(row: &PreviewRow, group: Option<&str>, prefill: &str) -> Markup {
             @if !more.is_empty() { span.pb-more { (more) } }
             @if row.outcome.labelled() { (moves_from(group, prefill)) }
             span.pb-t {
-                @if let Some(title) = &row.title { (title) }
+                @if let Some(title) = &row.title { (clean_title(title)) }
                 @else { span.dim { "not visible with your token" } }
             }
             span.pb-m {

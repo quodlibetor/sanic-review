@@ -10,7 +10,7 @@ use std::{
 
 use maud::{Markup, html};
 use sanic_core::{
-    label::visible_text,
+    label::{visible_prose, visible_text},
     pr::{BodyState, CONVERSATION_THREAD, Comment, PrKey, Thread, is_login},
     run::Side,
     state::is_unanswered,
@@ -649,13 +649,14 @@ pub fn said(comment: &Comment) -> Markup {
 
 /// An instruction asking the agent to answer `thread`, for the Agent
 /// card's box to start with. It's a starting point, not a form: you edit
-/// it before the agent sees it.
+/// it before the agent sees it. It's sent as your own words, so it hides
+/// nothing that the PR's text has in it.
 pub fn answer_prompt(thread: &Thread) -> String {
     use std::fmt::Write;
     let mut out = String::from("Draft an answer to this review thread");
     if let Some(path) = &thread.path {
         out.push_str(" on ");
-        out.push_str(path);
+        out.push_str(&visible_text(path));
         if let Some(line) = thread.line {
             let _ = write!(out, ":{line}");
         }
@@ -672,7 +673,7 @@ pub fn answer_prompt(thread: &Thread) -> String {
             ),
             BodyState::Missing => "(this comment couldn't be loaded)".into(),
         };
-        let _ = writeln!(out, "{}: {said}", comment.author);
+        let _ = writeln!(out, "{}: {}", comment.author, visible_prose(&said));
     }
     out
 }

@@ -314,9 +314,12 @@ reviews of other people's PRs: your own are never checked or held.
   `�` wherever a finding does, and wherever the dashboard names a PR's branches,
   files or the place of a draft or thread (`label::visible_text`). That includes
   the hidden parts of an emoji. What's stored, compared and posted is what git
-  has. The titles that the TUI and `sanic-review labels` print lose control,
-  text-direction and zero-width characters, but keep the joiners within an emoji
-  (`label::clean_title`).
+  has. A PR's title, wherever it's shown or copied, loses its control,
+  text-direction and zero-width characters, but keeps the joiners within an emoji
+  (`label::clean_title`); only the pattern that Ignore by title starts from is the
+  title as it is, since that has to match it. Text to read, such as a comment, may
+  have what ordinary text does: an emoji's hidden parts, and those that some
+  scripts are spelled with (`label::hides_text`).
 - **Revisions and chats** start on a commit that was reviewed, which nothing
   checks again, so what's compared is what's on record of that commit
   (`Shown::of_run`), and that includes that it was never checked by the branches
@@ -4096,6 +4099,8 @@ fonttools (run through `uv`, which only this task needs) to
   hunk doesn't parse, shows none. Each thread offers "Agent…", which opens
   the Agent card with an instruction to answer it, quoting its comments,
   for you to edit; with no review to revise it offers Review now instead.
+  What the thread's path and comments hide shows as `�` in the box, since the
+  agent gets it as your words (`label::visible_prose`).
   The card asks for the PR's comments first. Until each of the thread's
   has settled, as the run gate's wait decides, counted from when the card
   first asked, its box is empty and disabled, saying "loading the
@@ -4526,7 +4531,8 @@ fonttools (run through `uv`, which only this task needs) to
   Then: that the reviewed commit is behind
   the PR's head, comments moved into the body, what GitHub's Markdown would
   make easy to miss (mentions, hidden comments, images, HTML tags and
-  invisible characters), replies and 👍s in existing threads, and drafts
+  invisible characters, those of a path it names included: the preview shows
+  them as `�`, but they're posted as they are), replies and 👍s in existing threads, and drafts
   still pending, which aren't sent. The body
   is the summary if you accepted it. Accepted comments go out as inline
   comments in one GitHub review, anchored to the reviewed run's head, and

@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use maud::{Markup, html};
-use sanic_core::run::RunKind;
+use sanic_core::{label::clean_title, run::RunKind};
 use sanic_store::{Cancelled, Direction, Moved, QueueEntry, Stale};
 use serde::Deserialize;
 use tracing::info;
@@ -100,7 +100,7 @@ fn row(
            data-cancel=(cancel) data-movable[movable] {
             span.qpos { @if running { "▶" } @else { (place) } }
             span.qwhat {
-                a.t href=(pr_href(&entry.key)) { (entry.title) }
+                a.t href=(pr_href(&entry.key)) { (clean_title(&entry.title)) }
                 div.m {
                     (pr_ref(&entry.key)) " · " (entry.author) " · "
                     @match entry.kind {

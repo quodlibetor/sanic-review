@@ -15,7 +15,7 @@ use sanic_core::{
     clock::parse_rfc3339,
     config::Effort,
     hold::ClaudeHold,
-    label::visible_text,
+    label::{clean_title, visible_text},
     pr::{PrKey, Thread, is_login},
     reviewers::REQUEST_CLEARED_NOTE,
     run::ProcedureCheck,
@@ -433,7 +433,7 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     html! {
         div.prh {
             div.title {
-                h1 { (pr.title) " " span.num { "#" (pr.key.number) } }
+                h1 { (clean_title(&pr.title)) " " span.num { "#" (pr.key.number) } }
                 a.btn.ghbtn href=(pr.url) target="_blank" rel="noopener noreferrer" {
                     "View on GitHub"
                     (icon("ext", &html! { path d="M6 3H3v10h10v-3M9 2h5v5M14 2 7 9" {} }))
