@@ -15655,8 +15655,7 @@ async fn a_review_group_row_with_nothing_left_offers_no_review_all_left() {
     assert!(!row.contains("data-review-left"), "{row}");
     assert!(!row.contains("Review all left"), "{row}");
 
-    // With no PR listed, the group rows come first, then the tab says so,
-    // and no column heads stand over them.
+    // With no PR listed, the group rows come first, then the tab says so.
     for snap in fixture_prs() {
         f.store().set_archived(&snap.key, true, "me").unwrap();
     }
@@ -15664,7 +15663,6 @@ async fn a_review_group_row_with_nothing_left_offers_no_review_all_left() {
     let owed = list_of(&page, "owed");
     let empty = owed.find("No reviews requested.").expect(owed);
     assert!(owed.find("lgroup").unwrap() < empty, "{owed}");
-    assert!(!owed.contains(r#"class="colh""#), "{owed}");
 }
 
 #[tokio::test]

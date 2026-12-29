@@ -240,16 +240,16 @@ org/other
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t">
 <a href="/pr/org/repo/23" title="Top of stack">Top of stack</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/23" title="https://github.com/org/repo/pull/23">org/repo#23 ↗</a> · alice</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
+</span>
 <span class="g">
 <span class="dim">on #22</span>
 </span>
@@ -290,16 +290,16 @@ org/other
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t">
 <a href="/pr/org/repo/22" title="Middle of stack">Middle of stack</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/22" title="https://github.com/org/repo/pull/22">org/repo#22 ↗</a> · alice</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
+</span>
 <span class="g">
 <span class="dim">on #21</span>
 </span>
@@ -340,16 +340,16 @@ org/other
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t">
 <a href="/pr/org/repo/21" title="Base of stack">Base of stack</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/21" title="https://github.com/org/repo/pull/21">org/repo#21 ↗</a> · alice</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
+</span>
 <span class="g">
 <span class="dim">on main</span>
 </span>
@@ -398,17 +398,17 @@ org/other
 </span>
 </span>
 </span>
+<span class="t wants">
+<a href="/pr/org/repo/7" title="Add the thing">Add the thing</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
 <span class="sig you" title="comments by others you haven't answered">1 to answer</span>
 </span>
 </span>
-<span class="t wants">
-<a href="/pr/org/repo/7" title="Add the thing">Add the thing</a>
-</span>
-<span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice</span>
 <span class="g">
 </span>
 <span class="a">
@@ -448,16 +448,16 @@ and more detail</pre>
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t wants">
 <a href="/pr/org/repo/8" title="Fix &lt;script&gt; escaping">Fix &lt;script&gt; escaping</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · bob · <span class="u-quiet">changes requested</span>
+</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
 </span>
 <span class="g">
 </span>
@@ -498,16 +498,16 @@ and more detail</pre>
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t">
 <a href="/pr/org/repo/9" title="My change">My change</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a>
+</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
 </span>
 <span class="g">
 </span>
@@ -549,16 +549,16 @@ and more detail</pre>
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t">
 <a href="/pr/org/repo/10" title="WIP: try things">WIP: try things</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol · <span class="tagpr">draft PR</span>
+</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
 </span>
 <span class="g">
 </span>
@@ -603,16 +603,16 @@ and more detail</pre>
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t">
 <a href="/pr/org/other/5" title="Other repo's">Other repo's</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/other/pull/5" title="https://github.com/org/other/pull/5">org/other#5 ↗</a> · bob</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
+</span>
 <span class="g">
 </span>
 <span class="a">

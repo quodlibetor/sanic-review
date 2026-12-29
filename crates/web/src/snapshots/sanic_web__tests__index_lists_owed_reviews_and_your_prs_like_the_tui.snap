@@ -402,14 +402,6 @@ expression: "readable(&f, &page.body)"
 <span class="sp">
 </span>
 </h2>
-<div class="colh" aria-hidden="true">
-<span>
-</span>
-<span>
-</span>
-<span>Reviewed by · waiting on</span>
-<span>PR</span>
-</div>
 <details class="grp" id="owed-needs-you" open>
 <summary>
 <span class="group-h">Needs you · 2</span>
@@ -439,17 +431,17 @@ expression: "readable(&f, &page.body)"
 </span>
 </span>
 </span>
+<span class="t wants">
+<a href="/pr/org/repo/7" title="Add the thing">Add the thing</a>
+</span>
+<span class="m">
+<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
 <span class="sig you" title="comments by others you haven't answered">1 to answer</span>
 </span>
 </span>
-<span class="t wants">
-<a href="/pr/org/repo/7" title="Add the thing">Add the thing</a>
-</span>
-<span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice</span>
 <span class="a">
 <a class="linkbtn" href="/pr/org/repo/7/ignore">ignore by title<span class="rk"> <span class="k">i</span>
 </span>
@@ -500,16 +492,16 @@ and more detail</pre>
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t wants">
 <a href="/pr/org/repo/8" title="Fix &lt;script&gt; escaping">Fix &lt;script&gt; escaping</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · bob · <span class="u-quiet">changes requested</span>
+</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
 </span>
 <span class="a">
 <a class="linkbtn" href="/pr/org/repo/8/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
@@ -567,16 +559,16 @@ and more detail</pre>
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t">
 <a href="/pr/org/repo/10" title="WIP: try things">WIP: try things</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol · <span class="tagpr">draft PR</span>
+</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
 </span>
 <span class="a">
 <a class="linkbtn" href="/pr/org/repo/10/review-now" data-dialog>review now<span class="rk"> <span class="k">r</span>
@@ -624,14 +616,6 @@ and more detail</pre>
 <span class="sp">
 </span>
 </h2>
-<div class="colh" aria-hidden="true">
-<span>
-</span>
-<span>
-</span>
-<span>Reviewed by · waiting on</span>
-<span>PR</span>
-</div>
 <div class="ib grow gloose" data-row data-key="ungrouped" data-copy>
 <span class="t">
 <input class="gtick" type="checkbox" hidden autocomplete="off" title="Copy with others (t)" aria-label="Copy your ungrouped PRs with others">
@@ -672,16 +656,16 @@ and more detail</pre>
 </span>
 </span>
 </span>
-<span class="y">
-<span class="norev">no reviews</span>
-<span class="needs">
-</span>
-</span>
 <span class="t">
 <a href="/pr/org/repo/9" title="My change">My change</a>
 </span>
 <span class="m">
 <a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a>
+</span>
+<span class="y">
+<span class="norev">no reviews</span>
+<span class="needs">
+</span>
 </span>
 <span class="a">
 <form class="archive" method="post" action="/pr/org/repo/9/archive" data-in-place>

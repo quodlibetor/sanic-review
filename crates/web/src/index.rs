@@ -1080,8 +1080,6 @@ fn owed_list(
                 listed.len() - shown.len(),
                 filter::not_applied(&query.filter, Side::Owed, &app.me).as_deref(),
             ))
-            // Column heads only over PR rows.
-            @if !shown.is_empty() { (columns()) }
             @if !need.0.is_empty() {
                 (group_section(
                     "owed-needs-you",
@@ -1218,7 +1216,6 @@ fn my_list(
             }
             @if let Some(n) = approved_hidden { (approved_banner(app, n.len(), unlisted, &back)) }
             (hidden_banner(query, listed.len() - shown.len(), note.as_deref()))
-            @if !shown.is_empty() { (columns()) }
             (section(MyGroup::NeedsYou.into(), "mine-needs-you", "Needs you", &blocks.also_need_you()))
             (blocks.render("mine-groups"))
             @if listed.is_empty() {
@@ -1459,15 +1456,6 @@ impl Keyed for OwedReview {
 impl Keyed for MyPr {
     fn key(&self) -> &PrKey {
         &self.key
-    }
-}
-
-/// The lists' column heads, over the status and PR cells.
-fn columns() -> Markup {
-    html! {
-        div.colh aria-hidden="true" {
-            span {} span {} span { "Reviewed by · waiting on" } span { "PR" }
-        }
     }
 }
 
@@ -1948,15 +1936,15 @@ impl Row<'_> {
         };
         html! {
             span.x { (self.lead.render()) }
-            span.y {
-                (reviewed_by.render())
-                span.needs { @for signal in self.needs() { (signal) } }
-            }
             span.t.wants[self.needs_you] { a href=(href) title=(title) { (title) } }
             span.m {
                 (pr_ref(self.key))
                 @if let Some(author) = self.author { " · " (author) }
                 @for word in self.state_words() { " · " (word) }
+            }
+            span.y {
+                (reviewed_by.render())
+                span.needs { @for signal in self.needs() { (signal) } }
             }
         }
     }

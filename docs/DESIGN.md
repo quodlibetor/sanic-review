@@ -2878,7 +2878,10 @@ fonttools (run through `uv`, which only this task needs) to
     else GitHub requires), and, when shown, **Archived**.
 
   Within a group, PRs with a review you haven't looked at come first, marked
-  with a dot. Each row has three cells, and says each fact once:
+  with a dot. Each row has three cells, in this order, and says each fact
+  once. The title is beside the tag, as the two are what you scan for, and
+  the status cell close after it. The cells have no heads over them: names
+  with verdict marks, or `no reviews`, say what they are.
   - **The lead**: its one next thing, as a status tag whose word names
     the state; its popover has the run's details. The tag is mono 12px with a 3px radius and a 1px border: a
     shape, then a sentence-case word. The tone says what the state means
@@ -2948,11 +2951,17 @@ fonttools (run through `uv`, which only this task needs) to
     skipped because someone reviewed its head leads with `You reviewed`
     or `Reviewed by others`, and one you approved with `You approved`: the status
     cell says who, and your ✓ with the pushes since.
+  - **The PR**: the title, and under it a dim line with the PR as
+    `owner/name#N ↗`, linking to GitHub, its author, its approval, on
+    your PRs `commented` or `needs re-review` when the lead doesn't say it, on
+    reviews you owe its CI and what holds up an approval (`conflicts`,
+    `behind`, `blocked`, `ci failing`, `ci pending`), and `draft PR`.
   - **The status cell**: who reviewed it, always, on both lists: `no
     reviews`, `you`, `@alice`, `you and @alice`, `@alice and @bob`,
     `@alice + 2 others`, `you and 2 others`. Each name has a mark, ✓
     approved, ✗ changes requested or ○ commented, where each person
-    stands as GitHub's review decision counts it; `N others` is followed
+    stands as GitHub's review decision counts it; "reviewed by" is only read
+    out by a screen reader; `N others` is followed
     by one mark per verdict among them. A review on a commit before the
     head is dimmed, and after your own it says `N pushes since your
     review`: heads the poller has seen since, so several pushes between
@@ -2969,22 +2978,17 @@ fonttools (run through `uv`, which only this task needs) to
     reaction to yours; on your PRs, `N awaiting @reviewer`, whoever you
     last answered), and on your PRs failing CI and what holds up an
     approval.
-  - **The PR**: the title, and under it a dim line with the PR as
-    `owner/name#N ↗`, linking to GitHub, its author, its approval, on
-    your PRs `commented` or `needs re-review` when the lead doesn't say it, on
-    reviews you owe its CI and what holds up an approval (`conflicts`,
-    `behind`, `blocked`, `ci failing`, `ci pending`), and `draft PR`.
 
   A title is bold only while its PR needs you, as the tab's count and the
   Needs you section have it, wherever its row is, so bold is worth looking
   for. That's not always the tag's to say: a hold leads over drafts that
   are still yours to decide. One whose
   lead has nothing left to do, or that merged or closed, steps back a
-  shade. The section headings and column heads are in sentence case, the
-  headings a size over the rows' small text. Folded rows leave out the PR's dim line. On a narrower window the lead
+  shade. The section headings are in sentence case, a size over the rows'
+  small text. Folded rows leave out the PR's dim line. On a narrower window the lead
   and status share a line over the PR (the lead column is `10rem`, `11rem`
-  on a wide one, so a tag never clips); on a phone they stack, and nothing
-  scrolls sideways. A row's actions show on hover and on the selected
+  on a wide one, so a tag never clips); on a phone the three stack, and
+  nothing scrolls sideways. A row's actions show on hover and on the selected
   row, each with its key only on the selected row, where the key
   works: on a wide window over the end of the PR's dim line, which
   otherwise has the cell's whole width. A status cell taller than the
@@ -3299,7 +3303,7 @@ fonttools (run through `uv`, which only this task needs) to
     - a member row hovered or selected has its own row look over the
       box's tint, as on any row. With
     no PR listed in the tab, its group rows come before the tab's "No
-    reviews requested." or "No open PRs of yours.", without column heads.
+    reviews requested." or "No open PRs of yours."
     - The row has the name (a link to the group page; the full name is
       its `title`, and CSS truncates a long one), "(i)", a source line
       ("11 PRs · Quinn · pasted Dec 9", each part
@@ -3411,7 +3415,7 @@ fonttools (run through `uv`, which only this task needs) to
     leaves its cell empty, so the columns stay put: Paste, Ungroup and the
     bar on a past group, the bar and Copy on one with no PRs. Review all left
     and Clear merged & closed stay on the index and the group page.
-    - Its headings are the lists': column heads in small dim text, "Empty"
+    - Its column heads are small dim text, and its headings are the lists': "Empty"
       and "Past" as the section headings are, and a past group's name neither
       bold nor in full ink, like the title of a finished PR.
     - The actions are the group row's: the same cards and routes, and the
