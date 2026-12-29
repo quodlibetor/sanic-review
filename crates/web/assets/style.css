@@ -6551,7 +6551,8 @@ html:not(.js) .gloose {
 
 /* A member's actions take the box's tint, unless its row has a look of its
    own. */
-.lmembers .ib:not(:hover, .hov, .selected) > .a {
+/* Not a held row's while they're see-through: it would show as a box. */
+.lmembers .ib:not(:hover, .hov, .selected):is(:focus-within, :not(.held-row)) > .a {
   background: var(--card);
 }
 

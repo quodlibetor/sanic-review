@@ -568,6 +568,16 @@ mod tests {
         }
     }
 
+    /// A held row's actions stay in the page while they're hidden, so in a
+    /// tinted group a background of theirs would show as a box.
+    #[test]
+    fn a_held_rows_hidden_actions_have_no_background_in_a_group() {
+        assert!(STYLE.contains(
+            ".lmembers .ib:not(:hover, .hov, .selected):is(:focus-within, :not(.held-row)) > .a {\n  background: var(--card);"
+        ));
+        assert!(!STYLE.contains(".lmembers .ib:not(:hover, .hov, .selected) > .a {"));
+    }
+
     /// A group row's actions cover its bar and counts in the accent's tint,
     /// a stronger one where a selection already tints the row, and their
     /// words read on both.
