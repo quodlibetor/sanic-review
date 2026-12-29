@@ -332,7 +332,7 @@ fn header(app: &App, group: &Group) -> Markup {
                 // An id, so the refresh brings the name and how many need you.
                 h1 #lb-name {
                     (label.name)
-                    @if group.is_mine() { " " span.lb-kind title="A group of your own PRs" { "mine" } }
+                    @if group.is_mine() { " " span.lb-kind title="A group of your own PRs" { "yours" } }
                     " " (groups::for_you(group.needs_you()))
                 }
                 @match (label.closed_at.as_deref().and_then(short_date), label.closed_why) {

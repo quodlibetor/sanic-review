@@ -64,7 +64,7 @@ async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() 
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body = &page.body;
     assert!(
-        body.contains(r#"<span class="lb-kind" title="A group of your own PRs">mine</span>"#),
+        body.contains(r#"<span class="lb-kind" title="A group of your own PRs">yours</span>"#),
         "{body}"
     );
     assert!(!body.contains("Review all left"), "{body}");
@@ -278,7 +278,7 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
     let page = f.get("/").await.body;
     let yours = list_of(&page, "mine");
     let row = group_row(yours, mine);
-    // The tab says whose PRs they are, so the row has no "mine" marker;
+    // The tab says whose PRs they are, so the row has no "yours" marker;
     // the script tells it by data-mine.
     assert!(!row.contains(r#"class="lb-kind""#), "{row}");
     assert!(row.contains(" data-mine "), "{row}");
@@ -316,11 +316,13 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
     let review_row = group_row(list_of(&page, "owed"), review);
     assert!(!review_row.contains("data-mine"), "{review_row}");
 
-    // The past list and the group page, with no tab to say so, keep it.
+    // The list of groups and the group page, with no tab to say so, have
+    // one, in the same word.
+    let kind = r#"<span class="lb-kind" title="A group of your own PRs">yours</span>"#;
     let list = f.get("/labels").await.body;
-    assert!(list.contains(r#"class="lb-kind""#), "{list}");
+    assert!(list.contains(kind), "{list}");
     let group_page = f.get(&format!("/labels/{mine}")).await.body;
-    assert!(group_page.contains(r#"class="lb-kind""#), "{group_page}");
+    assert!(group_page.contains(kind), "{group_page}");
 }
 
 #[tokio::test]

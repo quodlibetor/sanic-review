@@ -326,7 +326,7 @@ fn row(app: &App, group: &Group, c: &Counts, in_tab: &InTab<'_>, back: &str) -> 
     let mine = group.is_mine();
     let targets = Targets::of(group);
     html! {
-        // No "mine" marker: the Your PRs tab says so. The script tells X's
+        // No "yours" marker: the Your PRs tab says so. The script tells X's
         // meaning by data-mine.
         div.ib.grow data-row data-key={ "group:" (id) } data-href=(page) data-group=(id) data-copy
             data-mine[mine] data-paste=[&targets.paste] data-review-left=[&targets.review_left] {

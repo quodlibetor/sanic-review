@@ -3755,10 +3755,10 @@ fonttools (run through `uv`, which only this task needs) to
       run instead. On a narrower window it's still one
       line, with a shorter bar, and where the actions would reach over the
       name they leave out their keys; on a phone the bar goes under the
-      name, and the selected row's actions under that. There's no "mine"
+      name, and the selected row's actions under that. There's no "yours"
       marker: the Your PRs tab already says whose PRs they are. The group
-      page, with no tab to say so, has the marker, and the table of groups
-      says "yours" in its Kind column.
+      page, with no tab to say so, has the marker, and so has the Kind
+      column of the table of groups.
     - The bar has one segment per state with members, as wide as it is
       many, with a gap between two, so neighbours part without relying on
       their colours. They run from what's left to do to what's over: what
@@ -5422,7 +5422,7 @@ fonttools (run through `uv`, which only this task needs) to
   opening the page asks.
 - **Group page.** `/labels/<id>` shows one label (the UI says group), and
   is where Open group in its index row's More goes and where a past group
-  is read: a crumb (`Home / Groups / <name>`), the name ("mine" too for a
+  is read: a crumb (`Home / Groups / <name>`), the name ("yours" too for a
   group of your PRs), the index group row's actions (see Group rows), and
   under them the group's bar. A past group adds one line, "Finished: every
   PR settled, Dec 9" or "Ungrouped by you, Dec 9"; its actions are Copy for
