@@ -1147,6 +1147,54 @@
     if (expand) expand.closest(".dc").classList.add("expanded");
   });
 
+  document.addEventListener(
+    "change",
+    function (e) {
+      if (e.target.dataset) delete e.target.dataset.putBack;
+      // Nothing saves over a draft changed elsewhere until you've chosen.
+      if (e.target.matches(".dc.clash .edit textarea")) e.stopPropagation();
+    },
+    true
+  );
+
+  // Your text for a draft that was changed elsewhere meanwhile: you say
+  // which of the two it keeps.
+  document.addEventListener("click", function (e) {
+    const choice = e.target.closest("[data-clash]");
+    if (!choice) return;
+    const card = choice.closest(".dc");
+    const form = choice.form;
+    const box = form.elements.body;
+    form.elements.was.value = form.dataset.now;
+    card.classList.remove("clash");
+    if (choice.dataset.clash === "mine") {
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    } else {
+      box.value = box.defaultValue;
+      delete box.dataset.putBack;
+    }
+    card.classList.remove("editing");
+  });
+  document.body.addEventListener("htmx:beforeRequest", function (e) {
+    const form = e.detail.elt;
+    // Accept all, and whatever else redraws the page, would drop your text.
+    const page = e.detail.target.matches("main") && e.detail.target.querySelector(".dc.clash");
+    if (page) page.scrollIntoView({ block: "nearest" });
+    else if (!e.detail.target.matches(".dc.clash")) return;
+    e.preventDefault();
+    if (form.matches("form.choose")) form.reset();
+    say(page ? "First choose which text the draft changed elsewhere keeps" : "First choose which text this draft keeps");
+  });
+  // An edit the server refused since the draft had changed: it answers with
+  // the draft as it is. Put in at once, so that an Accept clicked to leave
+  // the box, which waits on the edit, isn't sent for text you haven't seen.
+  document.body.addEventListener("htmx:beforeSwap", function (e) {
+    if (e.detail.xhr.status !== 412) return;
+    e.detail.isError = false;
+    const fresh = new DOMParser().parseFromString(e.detail.serverResponse, "text/html").querySelector(".dc");
+    if (!bringUp(e.detail.target, fresh)) say(COPY_FIRST, true);
+  });
+
   // Picking a comment to 👍 picks the 👍, before the form is sent on the
   // change, so it doesn't send whichever way was picked before.
   document.addEventListener(
@@ -1182,7 +1230,10 @@
   });
   document.addEventListener("focusout", function (e) {
     const box = e.target.matches(".edit textarea") && e.target;
-    if (!box) return;
+    if (!box || box.closest(".dc.clash")) return;
+    // Text put back in a box counts as typed, though the browser, which
+    // didn't see you type it, says nothing of a change.
+    if (box.dataset.putBack) box.dispatchEvent(new Event("change", { bubbles: true }));
     whenReleased(function () {
       if (document.activeElement !== box) box.closest(".dc").classList.remove("editing");
     });
@@ -1233,9 +1284,13 @@
     e.detail.shouldSwap = false;
     const content = e.detail.serverResponse;
     heldSwaps.set(target, function () {
-      if (target.isConnected) htmx.swap(target, content, { swapStyle: "outerHTML" });
+      if (target.isConnected) swapWhole(target, content);
     });
   });
+  // Puts `content` in place of `target`, as an answer to a request would.
+  function swapWhole(target, content) {
+    htmx.swap(target, content, { swapStyle: "outerHTML" }, { eventInfo: { target: target } });
+  }
   // A newer request for the card answers with it as it is then, so a
   // save still waiting would only swap in something older.
   document.body.addEventListener("htmx:beforeRequest", function (e) {
@@ -4166,7 +4221,158 @@
       return f.value !== f.defaultValue;
     });
   }
+
+  // Going back to a PR's page, the browser shows it as it first loaded, or
+  // kept whole as you left it: either may be older than your last decisions,
+  // or than what happened elsewhere since. So its drafts are asked for again,
+  // and those that differ are redrawn, or `main` if they're other drafts or
+  // some have been posted.
+  function boxesOf(card) {
+    return Array.from(card.querySelectorAll("form[action] textarea[name]"));
+  }
+  const unsaved = (box) => box.value !== box.defaultValue;
+  // A card as the server wrote it, but for what the script or time changes.
+  function asServed(card) {
+    const copy = card.cloneNode(true);
+    // When this load asked for the PR's comments.
+    copy.querySelectorAll('input[name="since"]').forEach((field) => field.remove());
+    [copy].concat(Array.from(copy.querySelectorAll("*"))).forEach(function (el) {
+      el.classList.remove("selected", "editing", "clash", "expanded", "reflow", "swallowed", "hov");
+      if (el.classList.length === 0) el.removeAttribute("class");
+      ["style", "open", "data-min-height", "data-put-back", "data-now"].forEach(function (name) {
+        el.removeAttribute(name);
+      });
+      if (el.matches("time")) {
+        el.removeAttribute("title");
+        el.textContent = "";
+      }
+    });
+    return copy;
+  }
+  // Opens `box`, which holds text you haven't saved, and says so. Leaving it
+  // saves a draft's own, as ever.
+  function reopenBox(box) {
+    const revise = box.closest("details");
+    if (revise) {
+      revise.open = true;
+      return;
+    }
+    box.dataset.putBack = "true";
+    const y = window.scrollY;
+    editDraft(box.closest(".dc"));
+    window.scrollTo(window.scrollX, y);
+  }
+  // Brings `card` up to `fresh`, keeping what's typed in it. Whether it
+  // could: a draft with no box left for the text stays as it was.
+  function bringUp(card, fresh) {
+    const typed = boxesOf(card).filter(unsaved);
+    const showTyped = function () {
+      typed.forEach(function (box) {
+        const shown = box.closest(".edit") ? card.classList.contains("editing") : box.closest("details").open;
+        if (!shown) reopenBox(box);
+      });
+    };
+    if (asServed(card).isEqualNode(asServed(fresh))) {
+      showTyped();
+      return true;
+    }
+    const kept = typed.map(function (box) {
+      const to = boxesOf(fresh).find(function (b) {
+        return b.name === box.name && b.form.getAttribute("action") === box.form.getAttribute("action");
+      });
+      const was = box.form.elements.was;
+      return { to: to, text: box.value, was: was && was.value };
+    });
+    if (kept.some((k) => !k.to)) {
+      showTyped();
+      return false;
+    }
+    const at = kept.map((k) => boxesOf(fresh).indexOf(k.to));
+    const id = card.id;
+    const expanded = card.classList.contains("expanded");
+    swapWhole(card, fresh.outerHTML);
+    const now = document.getElementById(id);
+    if (expanded) now.classList.add("expanded");
+    kept.forEach(function (k, i) {
+      const box = boxesOf(now)[at[i]];
+      if (box.value === k.text) return;
+      box.value = k.text;
+      const was = box.form.elements.was;
+      if (was && was.value !== k.was) {
+        // Typed over text the draft no longer has. `was` stays what it was
+        // typed over, which the server refuses, until you choose.
+        box.form.dataset.now = was.value;
+        was.value = k.was;
+        now.classList.add("clash");
+      }
+      reopenBox(box);
+    });
+    return true;
+  }
+  const COPY_FIRST = "These drafts have changed: copy what you typed, then reload the page to see them";
+  function draftsAgain(restored) {
+    const main = document.querySelector("main");
+    const drafts = document.getElementById("drafts");
+    if (!drafts) return;
+    // One you act on meanwhile is as its own answer says. By id, as that
+    // answer brings another card.
+    const acted = new Set();
+    const act = (e) => acted.add(e.detail.target.id);
+    document.body.addEventListener("htmx:beforeRequest", act);
+    fetch(window.location.pathname + window.location.search, { cache: "reload", credentials: "same-origin" })
+      .then(function (resp) {
+        if (!resp.ok) throw new Error("status " + resp.status);
+        return resp.text();
+      })
+      .then(function (text) {
+        if (!main.isConnected || flipping) return;
+        const served = new DOMParser().parseFromString(text, "text/html");
+        const fresh = served.getElementById("drafts");
+        const cards = Array.from(drafts.querySelectorAll(".draft"));
+        const now = fresh ? Array.from(fresh.querySelectorAll(".draft")) : [];
+        // The run Your review previews, if there's still a review to post.
+        const previews = (page) => page.getElementById("review-bar")?.getAttribute("action");
+        // Posting changes the rest of the page too: the threads, and what's
+        // left to post.
+        const posted = (list) => list.filter((card) => card.classList.contains("posted")).length;
+        const morePosted = posted(now) > posted(cards);
+        const same =
+          cards.length === now.length &&
+          cards.every((card, i) => card.id === now[i].id) &&
+          previews(document) === previews(served) &&
+          !morePosted;
+        if (!same && !typing(main) && !dialogOpen()) {
+          showResults(morePosted ? "Drafts here have been posted since" : "This PR has other drafts now");
+          return;
+        }
+        // A page kept whole was laid out as you left it, so what you were
+        // reading stays put; one loaded again is laid out as you left it only
+        // once it's brought up to date.
+        const y = window.scrollY;
+        const reading = restored && cards.find((card) => card.getBoundingClientRect().bottom > 0);
+        const was = reading && { id: reading.id, top: reading.getBoundingClientRect().top };
+        let all = same;
+        cards.forEach(function (card) {
+          const to = now.find((other) => other.id === card.id);
+          if (to && !acted.has(card.id) && card.isConnected && !bringUp(card, to)) all = false;
+        });
+        if (was) window.scrollBy(0, document.getElementById(was.id).getBoundingClientRect().top - was.top);
+        else window.scrollTo(window.scrollX, y);
+        if (!all) say(COPY_FIRST, true);
+      })
+      .catch(function (err) {
+        console.error("sanic: rereading the drafts failed", err);
+        say("These drafts may be out of date: reload the page to see them as they are", true);
+      })
+      .then(function () {
+        document.body.removeEventListener("htmx:beforeRequest", act);
+      });
+  }
   if (page === "pr") {
+    window.addEventListener("pageshow", function (e) {
+      const opened = performance.getEntriesByType("navigation")[0];
+      if (e.persisted || (opened && opened.type === "back_forward")) draftsAgain(e.persisted);
+    });
     document.body.addEventListener("htmx:afterSettle", function () {
       const main = document.querySelector("main");
       const ended = main && main.querySelector("[data-run-ended]");

@@ -152,6 +152,21 @@ expression: "readable(&f, card)"
 </div>
 <form class="edit" method="post" action="/drafts/2/edit" hx-post="/drafts/2/edit" hx-trigger="change" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
 <input type="hidden" name="csrf" value="<token>">
+<input type="hidden" name="was" value="Rename it:
+
+```suggestion
+    let total = n + 1;
+```
+
+- [x] checked
+
+![graph](https://img.example.com/g.png)&lt;/div&gt;">
+<div class="clashnote" role="alert">
+<p>
+<b>This draft was changed elsewhere after you started editing it.</b> Above is the draft as it is now; below is your text, which isn't saved.</p>
+<button class="btn" type="button" data-clash="mine">Replace it with my text</button>
+<button class="btn" type="button" data-clash="theirs">Discard my text</button>
+</div>
 <textarea name="body" rows="4">Rename it:
 
 ```suggestion

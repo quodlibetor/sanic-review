@@ -3843,9 +3843,17 @@ fonttools (run through `uv`, which only this task needs) to
   failed — …") go to the notice. While you're typing in the page, have
   unsent text in a field, or a confirm card is open, nothing is swapped: the
   tail gets a "Show the results" button instead. A user who remembers the
-  files view is sent to it afterwards, as a fresh load would. Nothing else
-  on the page is live, but for what Live refresh names: a run queued from elsewhere isn't picked up until a
-  reload.
+  files view is sent to it afterwards, as a fresh load would. When you go
+  back to the page, from the preview or anywhere, the browser may show it as
+  it first loaded or as you left it, so the script asks for it again and
+  redraws the drafts that differ, or all of `main` if the PR has other drafts
+  now or some have been posted: what it shows is what would be posted. Your
+  place stays, and text you'd typed and not saved is kept in its box, open;
+  where a draft that has it can't be edited any more, the drafts are others, or
+  some have been posted, the notice says to copy the text and reload. If
+  there's no answer, the notice says the drafts may be out of date. Nothing
+  else on the page is live, but for what Live refresh names: a run queued from
+  elsewhere isn't picked up until a reload.
   The **run log** is the shown run's agent output as a CI-style log: a
   fixed-height (`min(28rem, 60vh)`), scrollable, dark monospace box, a
   code panel the same in both themes, headed "Agent output" with the
@@ -4380,7 +4388,13 @@ fonttools (run through `uv`, which only this task needs) to
   grows to fit what you type, and only its border says it's a box; htmx
   saves on change, or a Save button without the script; a box you leave
   by clicking another draft folds, and its save swaps in, only after that
-  click, so the drafts don't move under it), accept (`y`),
+  click, so the drafts don't move under it). An edit is sent with the text
+  it was made on, and refused if the draft's text is no longer that, so it
+  never silently replaces a change made elsewhere meanwhile: the draft is
+  shown as it is now over your text, and nothing is saved or decided on it
+  until you pick "Replace it with my text" or "Discard my text". Accept all
+  waits for that too, on every draft, since it redraws the page. Text kept
+  for you when you go back to the page is held the same way. Also accept (`y`),
   reject (`n`), and undo back to pending (`u`).
   **Accept all** (`Y`) is in the review bar beside the tally, "Accept all
   (N)", and shows only while the shown run has a pending draft it would

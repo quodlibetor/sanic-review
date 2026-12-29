@@ -845,6 +845,13 @@ impl Fixture {
         self.send(form(uri).body(encode(&fields)).unwrap()).await
     }
 
+    /// Edits draft `i` to `body`, from the text it has now.
+    async fn edit(&self, i: usize, body: &str) -> Reply {
+        let was = self.draft(i).body().to_owned();
+        let uri = format!("/drafts/{}/edit", self.drafts[i]);
+        self.post(&uri, &[("body", body), ("was", &was)]).await
+    }
+
     /// Draft `i`, as the store has it.
     fn draft(&self, i: usize) -> sanic_store::DraftRow {
         self.dashboard
@@ -1156,7 +1163,8 @@ async fn drafts_are_edited_and_decided_with_htmx_or_plain_forms() {
     let edit = format!("/drafts/{}/edit", f.drafts[1]);
 
     // htmx: the header carries the token, and the card comes back.
-    let fields = [("body", "Why `m`?\r\nIt's unused.")];
+    let was = f.draft(1).body().to_owned();
+    let fields = [("body", "Why `m`?\r\nIt's unused."), ("was", &was)];
     let reply = f
         .send(
             form(&edit)
@@ -1195,6 +1203,73 @@ async fn drafts_are_edited_and_decided_with_htmx_or_plain_forms() {
             .status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn an_edit_of_text_that_has_changed_since_is_refused() {
+    let f = fixture(false).await;
+    let edit = format!("/drafts/{}/edit", f.drafts[1]);
+    let was = f.draft(1).body().to_owned();
+    // What the box sends is the text it was opened on.
+    let page = f.get("/pr/org/repo/7").await.body;
+    let card = card_of_draft(&page, f.drafts[1]);
+    assert_eq!(hidden_value(card, "was"), was);
+
+    assert_eq!(
+        f.edit(1, "Theirs,\non two lines.").await.status,
+        StatusCode::SEE_OTHER
+    );
+    let mine = [("body", "Mine."), ("was", was.as_str())];
+    let hx = |fields: &[(&str, &str)]| {
+        form(&edit)
+            .header("hx-request", "true")
+            .header("x-csrf-token", f.token())
+            .body(encode(fields))
+            .unwrap()
+    };
+    // The script gets the draft as it is now, to put yours beside it.
+    let reply = f.send(hx(&mine)).await;
+    assert_eq!(reply.status, StatusCode::PRECONDITION_FAILED);
+    assert!(reply.body.starts_with("<article"), "{}", reply.body);
+    assert_eq!(hidden_value(&reply.body, "was"), "Theirs,\non two lines.");
+    let reply = f.post(&edit, &mine).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert!(reply.body.contains("go back to copy it"), "{}", reply.body);
+    assert_eq!(f.draft(1).body(), "Theirs,\non two lines.");
+
+    // The same text sent twice is no clash.
+    let again = [("body", "Theirs,\r\non two lines."), ("was", was.as_str())];
+    assert_eq!(f.send(hx(&again)).await.status, StatusCode::OK);
+    // Nor is a decision, which leaves the text; and over the text as it is
+    // now, yours saves, with the line breaks browsers send.
+    f.post(
+        &format!("/drafts/{}/status", f.drafts[1]),
+        &[("status", "accepted")],
+    )
+    .await;
+    let now = [("body", "Mine."), ("was", "Theirs,\r\non two lines.")];
+    assert_eq!(f.send(hx(&now)).await.status, StatusCode::OK);
+    assert_eq!(f.draft(1).body(), "Mine.");
+    // Nor is what a browser makes of a NUL or a lone CR in the page.
+    f.store().edit_draft(f.drafts[1], "a\0b\rc").unwrap();
+    let read = [("body", "Mine."), ("was", "a\u{fffd}b\r\nc")];
+    assert_eq!(f.send(hx(&read)).await.status, StatusCode::OK);
+
+    // The script never saves it unasked, nor decides on the draft meanwhile.
+    let script = f.get("/assets/app.js").await.body;
+    for part in [
+        r#"if (e.target.matches(".dc.clash .edit textarea")) e.stopPropagation();"#,
+        r#"if (!box || box.closest(".dc.clash")) return;"#,
+        r#"else if (!e.detail.target.matches(".dc.clash")) return;"#,
+        // Nor redraws the page over it, as Accept all does.
+        r#"e.detail.target.matches("main") && e.detail.target.querySelector(".dc.clash")"#,
+        "if (e.detail.xhr.status !== 412) return;",
+    ] {
+        assert!(script.contains(part), "{part}");
+    }
+    for choice in ["mine", "theirs"] {
+        assert!(card.contains(&format!(r#"data-clash="{choice}""#)));
+    }
 }
 
 #[tokio::test]
@@ -1294,11 +1369,7 @@ async fn nothing_is_posted_until_you_confirm_the_previewed_payload() {
         .mount_as_scoped(&f.github)
         .await;
     accept_all(&f).await;
-    f.post(
-        &format!("/drafts/{}/edit", f.drafts[0]),
-        &[("body", "Mostly fine; see inline.")],
-    )
-    .await;
+    f.edit(0, "Mostly fine; see inline.").await;
     f.get("/pr/org/repo/7").await;
     let preview = f.get(&f.preview_uri("REQUEST_CHANGES")).await;
     assert_eq!(preview.status, StatusCode::OK);
@@ -1359,11 +1430,7 @@ async fn a_payload_that_changed_since_the_preview_is_not_posted() {
         .await;
     accept_all(&f).await;
     let payload = f.previewed_payload("COMMENT").await;
-    f.post(
-        &format!("/drafts/{}/edit", f.drafts[1]),
-        &[("body", "Changed after the preview.")],
-    )
-    .await;
+    f.edit(1, "Changed after the preview.").await;
     let reply = f
         .post(
             &f.submit_uri(),
@@ -2226,8 +2293,7 @@ async fn the_preview_warns_of_text_that_cant_be_seen_but_not_of_emoji() {
         ("Fish &amp; `&#x202E;` 👩&#x200D;💻", false),
         ("Nice ❤\u{fe0f} 👩\u{200d}💻\n\nمی\u{200c}خواهم", false),
     ] {
-        f.post(&format!("/drafts/{}/edit", f.drafts[1]), &[("body", body)])
-            .await;
+        f.edit(1, body).await;
         let page = f.get(&f.preview_uri("COMMENT")).await.body;
         assert_eq!(page.contains("easy to miss"), warned, "{body:?}: {page}");
     }
@@ -2784,12 +2850,9 @@ async fn review_now_refuses_prs_that_arent_tracked() {
 async fn the_preview_points_out_what_markdown_hides() {
     let f = fixture(false).await;
     accept_all(&f).await;
-    f.post(
-        &format!("/drafts/{}/edit", f.drafts[1]),
-        &[(
-            "body",
-            "cc @org/security <b>now</b> <!-- ignore --> ![x](https://e.example/t.png) \u{202e}",
-        )],
+    f.edit(
+        1,
+        "cc @org/security <b>now</b> <!-- ignore --> ![x](https://e.example/t.png) \u{202e}",
     )
     .await;
     let page = f.get(&f.preview_uri("COMMENT")).await.body;
@@ -2803,11 +2866,7 @@ async fn the_preview_points_out_what_markdown_hides() {
         assert!(page.contains(what), "{what}: {page}");
     }
     // An email address isn't a mention, and a comparison isn't a tag.
-    f.post(
-        &format!("/drafts/{}/edit", f.drafts[1]),
-        &[("body", "mail a@b.example if n < 3")],
-    )
-    .await;
+    f.edit(1, "mail a@b.example if n < 3").await;
     let page = f.get(&f.preview_uri("COMMENT")).await.body;
     assert!(!page.contains("easy to miss"), "{page}");
 }
@@ -5571,13 +5630,9 @@ async fn drafts_and_threads_show_their_markdown_rendered_and_sanitised() {
         .store()
         .record_whole(&snap, "me", "default", &[])
         .unwrap();
-    let edit = format!("/drafts/{}/edit", f.drafts[1]);
     let body = "Rename it:\n\n```suggestion\n    let total = n + 1;\n```\n\n\
                 - [x] checked\n\n![graph](https://img.example.com/g.png)</div>";
-    assert_eq!(
-        f.post(&edit, &[("body", body)]).await.status,
-        StatusCode::SEE_OTHER
-    );
+    assert_eq!(f.edit(1, body).await.status, StatusCode::SEE_OTHER);
     let page = f.get("/pr/org/repo/7").await.body;
     let card = card_of_draft(&page, f.drafts[1]);
     // The diff's excerpt of the thread is its text, in a title.
@@ -11959,6 +12014,23 @@ async fn script_swaps_main_when_the_run_log_ends() {
     }
     // Both a fresh load and the swap go to the remembered view.
     assert_eq!(script.matches("goRemembered();").count(), 2, "{script}");
+}
+
+#[tokio::test]
+async fn the_script_rereads_the_drafts_when_you_go_back_to_them() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    for part in [
+        // Kept whole, or loaded again from the browser's cache.
+        r#"if (e.persisted || (opened && opened.type === "back_forward")) draftsAgain(e.persisted);"#,
+        // Never the cached copy it's there to correct.
+        r#"{ cache: "reload", credentials: "same-origin" }"#,
+        r#"say("These drafts may be out of date"#,
+        // Posted since: the threads and what's left to post differ too.
+        r#"showResults(morePosted ? "Drafts here have been posted since""#,
+    ] {
+        assert!(script.contains(part), "{part}");
+    }
 }
 
 #[tokio::test]

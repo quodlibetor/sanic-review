@@ -4149,6 +4149,28 @@ p.seen {
   display: none;
 }
 
+/* Your unsaved text and the draft as it's become, both in view to choose. */
+.dc .clashnote {
+  display: none;
+}
+
+.js .dc.clash:has(form.edit) .body {
+  display: block;
+}
+
+.js .dc.clash .clashnote {
+  display: block;
+  margin-bottom: var(--space-8);
+}
+
+.dc .clashnote p {
+  margin: 0 0 var(--space-7);
+}
+
+.dc .clashnote .btn {
+  margin-right: var(--space-5);
+}
+
 .explain {
   font-size: var(--text-lg);
   padding-left: 1.1rem;

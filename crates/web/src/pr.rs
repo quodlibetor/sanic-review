@@ -2290,6 +2290,18 @@ fn draft_body(app: &App, draft: &DraftRow, diff: Option<&DiffIndex>, editable: b
                 hx-target="closest article" hx-swap="outerHTML"
                 hx-sync="closest article:queue all" {
                 (csrf_field(app))
+                // The text yours replaces: see `edit_draft`.
+                input type="hidden" name="was" value=(draft.body());
+                // Shown by the script, over text of yours it kept, once the
+                // draft isn't what you typed it over.
+                div.clashnote role="alert" {
+                    p {
+                        b { "This draft was changed elsewhere after you started editing it." }
+                        " Above is the draft as it is now; below is your text, which isn't saved."
+                    }
+                    button.btn type="button" data-clash="mine" { "Replace it with my text" }
+                    button.btn type="button" data-clash="theirs" { "Discard my text" }
+                }
                 textarea name="body" rows="4" { (draft.body()) }
                 // Without the script there's no click-to-edit: the box
                 // shows, with this.
@@ -2539,20 +2551,51 @@ pub fn anchor(draft: &DraftRow) -> String {
 #[derive(Debug, Deserialize)]
 pub struct EditForm {
     body: String,
+    /// The draft's text when the box was opened.
+    was: String,
 }
 
+/// Saves your edit of draft `id`, unless its text is no longer what you
+/// edited: then nothing is saved, and htmx gets the card as it is now with
+/// a 412, for the script to put your text beside it.
 pub async fn edit_draft(
     State(app): State<Shared>,
     Path(id): Path<i64>,
     headers: HeaderMap,
     Form(form): Form<EditForm>,
 ) -> Result<Response, Error> {
-    // Browsers send textarea line breaks as CRLF.
+    // Browsers send line breaks as CRLF, and read a NUL in a page as U+FFFD.
+    let lines = |text: &str| {
+        text.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\0', "\u{fffd}")
+    };
     let body = form.body.replace("\r\n", "\n");
+    let was = lines(&form.was);
     // Not while a review is being posted: its drafts are about to be
     // marked posted, as GitHub has them.
     let _posting = app.posting.lock().await;
-    decided(&app, id, &headers, |store| store.edit_draft(id, &body))
+    let mut clashed = false;
+    let answer = decided(&app, id, &headers, |store| {
+        let now = store.draft_row(id)?.map(|draft| lines(draft.body()));
+        // The same text sent again, as when you leave the page while it
+        // saves, is no clash.
+        clashed = now.is_some_and(|now| now != was && now != body);
+        if clashed {
+            return Ok(true);
+        }
+        store.edit_draft(id, &body)
+    })?;
+    if !clashed {
+        return Ok(answer);
+    }
+    if headers.contains_key("hx-request") {
+        return Ok((StatusCode::PRECONDITION_FAILED, answer).into_response());
+    }
+    Err(Error::Refused(format!(
+        "draft {id} was changed elsewhere after you started editing it, so your text \
+         wasn't saved: go back to copy it, then reload the page"
+    )))
 }
 
 #[derive(Debug, Deserialize)]
