@@ -5975,8 +5975,8 @@ main:has(> .cf[data-intake="paste"]) {
 .lb-buttons {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-3) 0.8rem;
+  align-items: center;
+  gap: var(--space-8);
 }
 
 #lb-state {

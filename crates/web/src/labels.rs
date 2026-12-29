@@ -371,7 +371,7 @@ fn head_actions(app: &App, group: &Group) -> Markup {
     html! {
         div #lb-acts .lb-buttons data-mine[group.is_mine()] data-paste=[&targets.paste]
             data-review-left=[&targets.review_left] {
-            (groups::actions(app, group, &targets, None))
+            (groups::actions(app, group, &targets, None, "btn sm"))
         }
     }
 }

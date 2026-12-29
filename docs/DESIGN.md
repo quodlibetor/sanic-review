@@ -3356,7 +3356,8 @@ fonttools (run through `uv`, which only this task needs) to
       some to clear; it comes back to the index, whose note has the Undo),
       Paste into group (`b`, Paste a batch with the group preset, as
       `/intake?group=<id>`), and More: Rename, Ungroup and Delete, the group
-      page's cards. Started from an index row, Review all
+      page's cards. They're words in the rows, which have many of them, and
+      buttons on the group page, as they're what it's for. Started from an index row, Review all
       left (`R`), Rename and Ungroup all land on the group page (Ungroup's
       with its Undo), and Delete on `/labels`; each adds that page to the
       browser's history, so Back returns to the index. (An action's

@@ -179,10 +179,17 @@ fn paste_href(label: &Label) -> Option<String> {
 
 /// A group's actions, the same on its index row and its page: Copy for
 /// Slack, then Review all left or Clear merged & closed, Paste into group,
-/// and More. Each key works where the keys show: on the selected row, or
+/// and More. `look` is their class: words in a row, buttons over the page.
+/// Each key works where the keys show: on the selected row, or
 /// on the page. Copy for Slack reads the hidden text that comes after. The
 /// clear comes back to the index at `back`, if given, or else to the page.
-pub(crate) fn actions(app: &App, group: &Group, targets: &Targets, back: Option<&str>) -> Markup {
+pub(crate) fn actions(
+    app: &App,
+    group: &Group,
+    targets: &Targets,
+    back: Option<&str>,
+    look: &str,
+) -> Markup {
     let label = &group.label;
     let page = href(label.id);
     let finished = if group.is_mine() && label.is_open() {
@@ -191,27 +198,27 @@ pub(crate) fn actions(app: &App, group: &Group, targets: &Targets, back: Option<
         0
     };
     html! {
-        (copy_button("Copy for Slack", None))
+        (copy_button("Copy for Slack", None, look))
         @if finished > 0 {
             form method="post" action={ (page) "/clear-finished" } data-in-place {
                 (csrf_field(app))
                 @if let Some(back) = back { input type="hidden" name="back" value=(back); }
-                button.linkbtn.gclear type="submit"
+                button.gclear.(look) type="submit"
                     title="Takes every merged or closed PR out of the group" {
                     "Clear merged & closed " (finished) (row_key("X"))
                 }
             }
         }
         @if let Some(review_left) = &targets.review_left {
-            a.linkbtn href=(review_left) data-dialog {
+            a.(look) href=(review_left) data-dialog {
                 "Review all left " (targets.left) (row_key("R"))
             }
         }
         @if let Some(paste) = &targets.paste {
-            a.linkbtn href=(paste) data-dialog { "Paste into group" (row_key("b")) }
+            a.(look) href=(paste) data-dialog { "Paste into group" (row_key("b")) }
         }
         details.more {
-            summary.linkbtn { "More" }
+            summary.(look) { "More" }
             div.menu {
                 a.linkbtn href={ (page) "/rename" } data-dialog { "Rename" }
                 @if label.is_open() {
@@ -269,7 +276,7 @@ pub(crate) fn loose_row(copy: &LooseCopy, shown: usize, listed: usize) -> Markup
                 }
             }
             span.a {
-                (copy_button("Copy for Slack", None))
+                (copy_button("Copy for Slack", None, "linkbtn"))
                 pre.slack-head-plain hidden { (copy.head_plain) }
                 pre.slack-head-html hidden { (copy.head_html) }
                 (copy_text(&copy.copy))
@@ -279,10 +286,10 @@ pub(crate) fn loose_row(copy: &LooseCopy, shown: usize, listed: usize) -> Markup
 }
 
 /// Copy for Slack, reading `words`; `named` is its accessible name when
-/// they don't say enough.
-fn copy_button(words: &str, named: Option<&str>) -> Markup {
+/// they don't say enough, and `look` its class.
+fn copy_button(words: &str, named: Option<&str>, look: &str) -> Markup {
     html! {
-        button.linkbtn type="button" data-slack-copy hidden aria-label=[named] {
+        button.(look) type="button" data-slack-copy hidden aria-label=[named] {
             (words) (row_key("C"))
         }
     }
@@ -333,7 +340,7 @@ fn row(app: &App, group: &Group, c: &Counts, shows: &Shows<'_>, back: &str) -> M
                 }
             }
             span.gbar { (bar_with_key(label.kind, c, &format!("gbar-{id}"))) }
-            span.a { (actions(app, group, &targets, Some(back))) }
+            span.a { (actions(app, group, &targets, Some(back), "linkbtn")) }
         }
     }
 }
@@ -691,7 +698,7 @@ fn table_row(app: &App, label: &Label, loaded: Option<&Loaded>) -> Markup {
             }
             td.a.gcopy {
                 @if loaded.is_some() || elsewhere {
-                    (copy_button("Copy", Some(&format!("Copy {name} for Slack"))))
+                    (copy_button("Copy", Some(&format!("Copy {name} for Slack")), "linkbtn"))
                 }
                 @if let Some((group, _)) = loaded { (copy_source(app, group)) }
             }

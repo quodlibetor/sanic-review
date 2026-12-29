@@ -121,17 +121,17 @@ expression: "readable(&f, &shown)"
 </h1>
 </div>
 <div class="lb-buttons" id="lb-acts" data-paste="/intake?group=1" data-review-left="/labels/1/review-left">
-<button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
+<button class="btn sm" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
 </span>
 </button>
-<a class="linkbtn" href="/labels/1/review-left" data-dialog>Review all left 6<span class="rk"> <span class="k">R</span>
+<a class="btn sm" href="/labels/1/review-left" data-dialog>Review all left 6<span class="rk"> <span class="k">R</span>
 </span>
 </a>
-<a class="linkbtn" href="/intake?group=1" data-dialog>Paste into group<span class="rk"> <span class="k">b</span>
+<a class="btn sm" href="/intake?group=1" data-dialog>Paste into group<span class="rk"> <span class="k">b</span>
 </span>
 </a>
 <details class="more">
-<summary class="linkbtn">More</summary>
+<summary class="btn sm">More</summary>
 <div class="menu">
 <a class="linkbtn" href="/labels/1/rename" data-dialog>Rename</a>
 <a class="linkbtn" href="/labels/1/ungroup" data-dialog>Ungroup</a>
