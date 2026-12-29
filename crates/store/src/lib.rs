@@ -25,7 +25,7 @@ use rusqlite::{
 use sanic_core::{
     clock::WindowChoice,
     config::Effort,
-    pr::{CONVERSATION_THREAD, ClosedAs, Comment, PrKey, PrSnapshot, is_login},
+    pr::{CONVERSATION_THREAD, ClosedAs, Comment, PrKey, PrSnapshot, TeamRef, is_login},
     run::Side,
     stack::StackPlace,
     state::{PrState, ReviewFact, StateFacts},
@@ -447,8 +447,9 @@ impl Store {
     }
 
     /// Marks every tracked PR not in `open` as no longer open: `open` is the
-    /// complete set a reconcile found. Pinned PRs, by URL or by a label,
-    /// are left alone: no search need find them.
+    /// complete set a reconcile found, with the
+    /// [`Store::unsettled_requests`] it refreshes. Pinned PRs, by URL or by
+    /// a label, are left alone: no search need find them.
     pub fn keep_open(&mut self, open: &[PrKey]) -> Result<()> {
         let open: HashSet<(String, u32)> = open
             .iter()
@@ -691,6 +692,55 @@ impl Store {
         Ok(())
     }
 
+    /// Records the teams of `me`, your login, as last listed, for
+    /// [`Store::teams`].
+    pub fn set_teams<'a>(
+        &self,
+        me: &str,
+        teams: impl IntoIterator<Item = &'a TeamRef>,
+    ) -> Result<()> {
+        let mut names: Vec<[&str; 2]> = teams
+            .into_iter()
+            .map(|t| [t.org.as_str(), t.slug.as_str()])
+            .collect();
+        names.sort_unstable();
+        self.set_poll_state(TEAMS_KEY, &serde_json::to_string(&(me, names))?)
+    }
+
+    /// The teams of `me`, your login, as last recorded, by any run of
+    /// `serve`; `None` if they never were, which isn't being in none, or if
+    /// the last recorded are another login's.
+    pub fn teams(&self, me: &str) -> Result<Option<Vec<TeamRef>>> {
+        let Some(text) = self.poll_state(TEAMS_KEY)? else {
+            return Ok(None);
+        };
+        let (login, names): (String, Vec<[String; 2]>) =
+            serde_json::from_str(&text).wrap_err("reading your recorded teams")?;
+        if !is_login(&login, me) {
+            return Ok(None);
+        }
+        Ok(Some(
+            names
+                .iter()
+                .map(|[org, slug]| TeamRef::new(org, slug))
+                .collect(),
+        ))
+    }
+
+    /// `key`'s `PrSnapshot::asked_at`, as last polled. `None` too if it
+    /// isn't tracked.
+    pub fn asked_at(&self, key: &PrKey) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT asked_at FROM prs WHERE repo = ?1 AND number = ?2",
+                params![key.repo.to_string(), key.number],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// The recency window picked on the dashboard, if one is.
     pub fn window_choice(&self) -> Result<Option<WindowChoice>> {
         Ok(self
@@ -742,6 +792,9 @@ impl Store {
 
 const WINDOW_CHOICE_KEY: &str = "window.choice";
 
+/// Your teams as last listed, as JSON: the login they're of, then pairs of org
+/// and slug.
+const TEAMS_KEY: &str = "teams";
 const HIDE_APPROVED_KEY: &str = "mine.hide_approved";
 
 /// One of the index's lists.

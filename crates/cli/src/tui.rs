@@ -1684,8 +1684,9 @@ fn owed_row<'a>(pr: &'a OwedReview, overview: &Overview) -> ListItem<'a> {
     // period is newer news than the last run.
     let (label, color) = match (waiting, pr.latest_status()) {
         _ if pr.archived => ("archived".into(), Color::DarkGray),
-        // Your review cleared its request, but nobody has approved it.
-        _ if pr.request_cleared => (REQUEST_CLEARED_LEAD.into(), Color::Yellow),
+        // A review, yours or a teammate's, cleared its request, but nobody
+        // has approved it.
+        _ if pr.request_cleared.is_some() => (REQUEST_CLEARED_LEAD.into(), Color::Yellow),
         _ if let Some(skip) = overview.skipped.get(&pr.key) => (skip.status(), Color::DarkGray),
         (Some(left), _) => (format!("waiting {}", countdown(left)), Color::DarkGray),
         // Nothing queued it: no run, or one that was dropped.
@@ -2280,6 +2281,7 @@ mod tests {
         hold::{ClaudeFinding, Finding},
         pr::PrKey,
         repo::RepoName,
+        reviewers::ClearedBy,
     };
     use sanic_store::LatestRun;
 
@@ -2325,7 +2327,7 @@ mod tests {
             claude_hold: None,
             head_runs: sanic_store::HeadRuns::default(),
             hand_started: false,
-            request_cleared: false,
+            request_cleared: None,
             approved_by_me: false,
             review_requested: false,
             in_open_label: false,
@@ -3559,7 +3561,7 @@ mod tests {
         app.set_overview(Overview {
             owed: vec![
                 OwedReview {
-                    request_cleared: true,
+                    request_cleared: Some(ClearedBy::You),
                     latest_run: Some(latest("succeeded", None)),
                     ..owed("org/api", 902, "Score by exploitability", "quodlibetor")
                 },
@@ -3568,6 +3570,36 @@ mod tests {
             ..Overview::default()
         });
         insta::assert_snapshot!(draw(&mut app, 80, 16).backend());
+    }
+
+    #[test]
+    fn a_request_a_teammate_cleared_shows_not_approved_over_its_skip() {
+        let cleared = OwedReview {
+            request_cleared: Some(ClearedBy::Teammate),
+            ..owed("org/loops", 7, "Collect rings", "tails")
+        };
+        let mut app = App::new();
+        app.set_overview(Overview {
+            skipped: HashMap::from([(cleared.key.clone(), Skip::Draft)]),
+            owed: vec![cleared],
+            ..Overview::default()
+        });
+        let screen = draw(&mut app, 80, 16).backend().to_string();
+        assert!(screen.contains(REQUEST_CLEARED_LEAD), "{screen}");
+        assert!(!screen.contains("skipped"), "{screen}");
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('r'));
+        assert!(
+            matches!(
+                app.overlay,
+                Some(Overlay::ConfirmRerun {
+                    now: ReviewNow::Start(_),
+                    ..
+                })
+            ),
+            "{:?}",
+            app.overlay
+        );
     }
 
     #[test]

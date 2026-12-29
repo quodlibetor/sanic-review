@@ -537,7 +537,9 @@ impl PrSnapshot {
     /// Whether `login` reviews this PR: their review is requested, or
     /// they've left one in any state. Submitting a review clears the
     /// request, and a push can dismiss the review, so neither alone would
-    /// do. Triggers and the reviews you owe share this rule.
+    /// do. Triggers and the reviews you owe share this rule; you also owe
+    /// one whose request a teammate's review cleared, which triggers
+    /// nothing (see [`request_cleared`](crate::reviewers::request_cleared)).
     #[must_use]
     pub fn is_reviewer(&self, login: &str) -> bool {
         self.review_requested || self.reviews.iter().any(|r| is_login(&r.author, login))

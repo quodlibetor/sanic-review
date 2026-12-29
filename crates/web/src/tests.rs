@@ -25,7 +25,7 @@ use sanic_core::{
         RequestedReviewer, Review, ReviewState, TeamRef, Thread,
     },
     repo::RepoName,
-    reviewers::REQUEST_CLEARED_NOTE,
+    reviewers::{REQUEST_CLEARED_NOTE, TEAMMATE_CLEARED_NOTE},
     run::{
         Basis, Carried, Confidence, Dismissal, DraftComment, InlineComment, ReviewRequest,
         ReviewResult, ReviewTrigger, Severity, Side, Verdict,
@@ -3743,6 +3743,79 @@ async fn a_review_request_your_comment_cleared_is_needs_you_with_a_note() {
     // The Status facet filters to it.
     let filtered = f.get("/?status=needs-you").await.body;
     assert!(filtered.contains("Cleared by a comment"), "{filtered}");
+}
+
+/// It's owed though you never reviewed it, says so in its own words, and
+/// offers a review whether its queued one was dropped or it never had one.
+#[tokio::test]
+async fn a_review_request_a_teammates_comment_cleared_is_needs_you_with_a_note() {
+    let f = fixture(true).await;
+    let mut snap = cleared_request(
+        61,
+        "Cleared by a teammate",
+        backend_team(),
+        ReviewState::Commented,
+    );
+    snap.reviews[0].author = "bob".into();
+    f.store().record_whole(&snap, "me", "default", &[]).unwrap();
+
+    for dropped in [false, true] {
+        if dropped {
+            let mut store = f.store();
+            let request = store.review_request(&key(61)).unwrap().unwrap();
+            let run = store.queue_review(&request).unwrap().unwrap();
+            store.supersede_run(run.id).unwrap();
+        }
+        let index = f.get("/").await.body;
+        assert_eq!(group_of(&index, "Cleared by a teammate"), "Needs you");
+        assert!(
+            index.contains(&stag("t-need s-ring", "Not approved")),
+            "{index}"
+        );
+        let page = f.get("/pr/org/repo/61").await.body;
+        for html in [&index, &page] {
+            // As the page escapes it.
+            let html = html.replace("&#39;", "'");
+            assert!(html.contains(TEAMMATE_CLEARED_NOTE), "{html}");
+            assert!(!html.contains(REQUEST_CLEARED_NOTE), "{html}");
+            assert!(!html.contains("withdrawn"), "{html}");
+        }
+        let card = f.get("/pr/org/repo/61/review-now").await.body;
+        assert!(!card.contains("Nothing to start"), "{card}");
+        assert!(card.contains("btn go"), "{card}");
+    }
+    // Pasted, it's a review you owe already: nothing is fetched or pinned.
+    let reply = f.review_any("org/repo#61").await;
+    assert_eq!(location(&reply), "/pr/org/repo/61/review-now");
+    assert!(f.tracked().is_empty());
+}
+
+/// A teammate's comment with words, on the head, reviews that head, so the
+/// queued review is dropped as any is; the PR still needs you, and Review
+/// now starts one.
+#[tokio::test]
+async fn a_teammates_written_comment_drops_the_queued_review_but_not_the_pr() {
+    let f = fixture(true).await;
+    let mut snap = cleared_request(61, "Written up", backend_team(), ReviewState::Commented);
+    snap.reviews[0].author = "bob".into();
+    snap.reviews[0].body = "Have you tried going faster?".into();
+    {
+        let mut store = f.store();
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
+        let request = store.review_request(&key(61)).unwrap().unwrap();
+        store.queue_review(&request).unwrap().unwrap();
+        assert_eq!(
+            store.supersede_stale_reviews("me", Some(&key(61))).unwrap(),
+            [(key(61), sanic_store::Stale::Reviewed)]
+        );
+    }
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Written up"), "Needs you");
+    let card = f.get("/pr/org/repo/61/review-now").await.body;
+    assert!(card.contains("btn go"), "{card}");
+    let reply = f.post("/pr/org/repo/61/review-now", &[]).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(*f.serve.started.lock().unwrap(), [key(61)]);
 }
 
 #[tokio::test]

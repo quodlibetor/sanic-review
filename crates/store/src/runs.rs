@@ -24,6 +24,7 @@ use crate::{
     bodies::{BODY_STATE, body_state},
     hold::{LEFT, claude_blocked, claude_held, holds_now, started_past},
     labels::in_open_label,
+    overview::{has_verdict, teammate_cleared},
     posted::matches_body,
 };
 
@@ -230,15 +231,27 @@ pub enum Stale {
     NotReviewer,
     /// Someone other than its author or a bot reviewed its current head.
     Reviewed,
+    /// A teammate's review cleared your request, and someone approved the PR
+    /// or requested changes, if not on its current head. As for
+    /// [`Stale::NotReviewer`], nothing else asks you to review it.
+    Decided,
 }
 
 impl Stale {
+    /// Whether it's only that nothing asks you to review the PR, which
+    /// adding it by URL or to a label settles.
+    #[must_use]
+    pub fn is_unasked(self) -> bool {
+        matches!(self, Self::NotReviewer | Self::Decided)
+    }
+
     fn parse(code: &str) -> Option<Self> {
         match code {
             "closed" => Some(Self::Closed),
             "mine" => Some(Self::Mine),
             "not_reviewer" => Some(Self::NotReviewer),
             "reviewed" => Some(Self::Reviewed),
+            "decided" => Some(Self::Decided),
             _ => None,
         }
     }
@@ -251,21 +264,31 @@ impl std::fmt::Display for Stale {
             Self::Mine => "authored by you",
             Self::NotReviewer => "review request withdrawn",
             Self::Reviewed => "head already reviewed",
+            Self::Decided => "approved, or changes requested, by someone else",
         })
     }
 }
 
 /// [`Stale`]'s code for the `prs` row `p` when the user is `?1`, or NULL.
 /// A member of an open label, or a PR you added by URL while it's pinned,
-/// counts as asked to review. An empty COMMENTED
-/// review is how a thread reply is stored, so it doesn't count as reviewing.
+/// counts as asked to review, as does one whose request a teammate's review
+/// cleared ([`teammate_cleared`]). Once someone's verdict ends that, it's
+/// `decided`: `asked_at` still says nobody withdrew the request. One that
+/// went with neither a teammate's review nor a verdict is `not_reviewer`, as
+/// a withdrawn one is. An empty
+/// COMMENTED review is how a thread reply is stored, so it doesn't count as reviewing.
 pub(crate) fn stale() -> String {
+    let unasked = format!(
+        "NOT (p.reviewer OR p.pinned_at IS NOT NULL OR {member} OR {cleared})",
+        member = in_open_label("p.repo", "p.number"),
+        cleared = teammate_cleared()
+    );
     format!(
         "CASE
     WHEN EXISTS (SELECT 1 FROM closed_prs c WHERE c.repo = p.repo AND c.number = p.number)
         THEN 'closed'
     WHEN lower(p.author) = lower(?1) THEN 'mine'
-    WHEN NOT (p.reviewer OR p.pinned_at IS NOT NULL OR {member}) THEN 'not_reviewer'
+    WHEN {unasked} AND NOT (p.asked_at IS NOT NULL AND {verdict}) THEN 'not_reviewer'
     WHEN EXISTS (
         SELECT 1 FROM reviews v
         WHERE v.repo = p.repo AND v.number = p.number AND v.commit_sha = p.head_sha
@@ -273,8 +296,9 @@ pub(crate) fn stale() -> String {
               AND (v.state IN ('APPROVED', 'CHANGES_REQUESTED')
                    OR (v.state = 'COMMENTED' AND trim(v.body, ' ' || char(9, 10, 13)) != ''))
     ) THEN 'reviewed'
+    WHEN {unasked} THEN 'decided'
 END",
-        member = in_open_label("p.repo", "p.number")
+        verdict = has_verdict()
     )
 }
 
@@ -4305,6 +4329,59 @@ mod tests {
             Some(Stale::Reviewed)
         );
         assert_eq!(store.stale_reason(&kept.request.key, "me").unwrap(), None);
+    }
+
+    /// A request a teammate's review cleared wasn't withdrawn: the queued
+    /// review stays until someone's verdict, on whatever head, or until
+    /// it's withdrawn after all.
+    #[test]
+    fn a_review_outlives_its_request_only_while_a_teammate_cleared_it() {
+        use sanic_core::pr::{Review, ReviewState};
+
+        let mut store = Store::open_in_memory().unwrap();
+        let mut cleared = snapshot();
+        cleared.threads.clear();
+        cleared.review_requested = false;
+        cleared.asked_at = Some("2026-01-01T00:00:00Z".into());
+        let of = |state: ReviewState, commit: &str| Review {
+            id: "r1".into(),
+            author: "bob".into(),
+            state,
+            body: String::new(),
+            submitted_at: "2026-01-01T01:00:00Z".into(),
+            commit: Some(commit.into()),
+            by_bot: false,
+        };
+        cleared.reviews = vec![of(ReviewState::Commented, "h1")];
+        store.record_whole(&cleared, "me", "default", &[]).unwrap();
+        let mut req = request("h1");
+        req.key = cleared.key.clone();
+        let run = store.queue_review(&req).unwrap().unwrap();
+        assert_eq!(store.supersede_stale_reviews("me", None).unwrap(), []);
+        assert_eq!(queued_ids(&store), [run.id]);
+
+        let mut why = |snap: &PrSnapshot| {
+            store.record_whole(snap, "me", "default", &[]).unwrap();
+            store.stale_reason(&snap.key, "me").unwrap()
+        };
+        let mut withdrawn = cleared.clone();
+        withdrawn.asked_at = None;
+        assert_eq!(why(&withdrawn), Some(Stale::NotReviewer));
+        // Nobody reviewed, so nobody cleared it.
+        let mut fresh = cleared.clone();
+        fresh.key.number += 1;
+        fresh.reviews.clear();
+        assert_eq!(why(&fresh), Some(Stale::NotReviewer));
+        for state in [ReviewState::Approved, ReviewState::ChangesRequested] {
+            let mut decided = cleared.clone();
+            decided.reviews = vec![of(state, "h1")];
+            assert_eq!(why(&decided), Some(Stale::Reviewed));
+            decided.reviews = vec![of(state, "h0")];
+            let stale = why(&decided).unwrap();
+            assert_eq!(stale, Stale::Decided);
+            assert!(!stale.to_string().contains("withdrawn"));
+        }
+        assert_eq!(why(&cleared), None);
     }
 
     #[test]

@@ -132,12 +132,37 @@ pub fn approval_stands(reviewers: &[Reviewer], me: &str) -> bool {
         .any(|r| is_login(&r.login, me) && r.stance == Stance::Approved)
 }
 
-/// The lead shown for a PR whose request your review cleared.
+/// The lead shown for a PR whose request a review cleared, yours or a
+/// teammate's.
 pub const REQUEST_CLEARED_LEAD: &str = "not approved";
 
-/// The note the dashboard shows for such a PR, in its popover and page.
+/// The note the dashboard shows, in its popover and page, for such a PR
+/// whose request your review cleared.
 pub const REQUEST_CLEARED_NOTE: &str =
     "Not approved: your review cleared the request for it, and nobody has approved it yet.";
+
+/// [`REQUEST_CLEARED_NOTE`] where the review was a teammate's.
+pub const TEAMMATE_CLEARED_NOTE: &str = "Not approved: a teammate's review cleared the request \
+     for yours, and nobody has approved it or requested changes yet.";
+
+/// Whose review cleared a request that brought a PR to you.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClearedBy {
+    You,
+    /// Someone in a team of yours that was asked. You haven't reviewed it.
+    Teammate,
+}
+
+impl ClearedBy {
+    /// Why the PR still needs you, for the dashboard.
+    #[must_use]
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::You => REQUEST_CLEARED_NOTE,
+            Self::Teammate => TEAMMATE_CLEARED_NOTE,
+        }
+    }
+}
 
 /// What [`request_cleared`] reads of a PR.
 #[derive(Debug, Clone, Copy)]
@@ -147,36 +172,58 @@ pub struct ClearedFacts<'a> {
     pub asked_at: Option<&'a str>,
     /// A request to you is pending now.
     pub review_requested: bool,
+    /// You review it, as `PrSnapshot::is_reviewer` last had it.
+    pub reviewer: bool,
     /// GitHub's `reviewDecision`.
     pub review_decision: Option<&'a str>,
-    /// Everyone who reviewed, as [`reviewers`] lists them.
+    /// Every review but bots' and the PR author's.
+    pub reviews: &'a [ReviewRecord<'a>],
+    /// Everyone who left one, as [`reviewers`] sums them up.
     pub reviewers: &'a [Reviewer],
     pub me: &'a str,
 }
 
-/// Whether your review cleared a request that brought the PR to you and
-/// nobody has approved it, so it still needs review: a request to you was
-/// made and not withdrawn, none is pending, your latest review came after
-/// it and stands at commenting, and no one has approved. A change request
-/// of yours waits for a push instead.
+/// Whose review cleared a request that brought the PR to you, if it still
+/// needs review: a request to you was made and not withdrawn, none is
+/// pending, and no one has approved.
+///
+/// It was yours if your latest review came after the request and stands at
+/// commenting; a change request of yours waits for a push instead. It was a
+/// teammate's if you've never reviewed the PR and someone else has since the
+/// request, in any state: GitHub drops a team's request once anyone in it
+/// reviews, an empty comment included, and a dismissal doesn't bring it
+/// back. Then anyone's change request ends it too. With no such review, the
+/// request went some other way, such as GitHub assigning the team's members
+/// in its place. The store's `teammate_cleared` is that second rule in SQL; keep
+/// them in step.
 #[must_use]
-pub fn request_cleared(facts: &ClearedFacts<'_>) -> bool {
-    let Some(asked_at) = facts.asked_at else {
-        return false;
+pub fn request_cleared(facts: &ClearedFacts<'_>) -> Option<ClearedBy> {
+    let asked_at = facts.asked_at?;
+    let stands = |stance, decision| {
+        facts.review_decision == Some(decision)
+            || facts.reviewers.iter().any(|r| r.stance == stance)
     };
-    if facts.review_requested || facts.review_decision == Some("APPROVED") {
-        return false;
+    if facts.review_requested || stands(Stance::Approved, "APPROVED") {
+        return None;
     }
-    if facts.reviewers.iter().any(|r| r.stance == Stance::Approved) {
-        return false;
+    let yours = facts.reviewers.iter().any(|r| {
+        is_login(&r.login, facts.me)
+            && r.stance == Stance::Commented
+            && r.submitted_at.as_str() >= asked_at
+    });
+    if yours {
+        return Some(ClearedBy::You);
+    }
+    if facts.reviewer || stands(Stance::ChangesRequested, "CHANGES_REQUESTED") {
+        return None;
     }
     facts
-        .reviewers
+        .reviews
         .iter()
-        .find(|r| is_login(&r.login, facts.me))
-        .is_some_and(|mine| {
-            mine.stance == Stance::Commented && mine.submitted_at.as_str() >= asked_at
+        .any(|r| {
+            !is_login(r.author, facts.me) && r.state != "PENDING" && r.submitted_at >= asked_at
         })
+        .then_some(ClearedBy::Teammate)
 }
 
 /// Heads seen after the one `review` is on, and at least one if that
@@ -341,9 +388,24 @@ mod tests {
         decision: Option<&str>,
         reviewers: &[Reviewer],
     ) -> bool {
+        by(asked_at, review_requested, decision, reviewers) == Some(ClearedBy::You)
+    }
+
+    fn by(
+        asked_at: Option<&str>,
+        review_requested: bool,
+        decision: Option<&str>,
+        reviewers: &[Reviewer],
+    ) -> Option<ClearedBy> {
+        let reviews: Vec<ReviewRecord<'_>> = reviewers
+            .iter()
+            .map(|r| review(&r.login, "COMMENTED", &r.submitted_at, "h3"))
+            .collect();
         request_cleared(&ClearedFacts {
+            reviews: &reviews,
             asked_at,
             review_requested,
+            reviewer: review_requested || reviewers.iter().any(|r| is_login(&r.login, "Me")),
             review_decision: decision,
             reviewers,
             me: "Me",
@@ -377,6 +439,37 @@ mod tests {
         let someone_else = [standing("bob", Stance::Commented, AFTER)];
         assert!(!cleared(ASKED, false, None, &someone_else));
         assert!(!cleared(ASKED, false, None, &[]));
+    }
+
+    #[test]
+    fn a_request_gone_without_your_review_was_cleared_by_a_teammate() {
+        let bob = |stance| [standing("bob", stance, AFTER)];
+        let commented = bob(Stance::Commented);
+        let teammate = Some(ClearedBy::Teammate);
+        assert_eq!(by(ASKED, false, None, &commented), teammate);
+        let required = Some("REVIEW_REQUIRED");
+        assert_eq!(by(ASKED, false, required, &commented), teammate);
+        // Nobody reviewed since the request, so it went some other way.
+        assert_eq!(by(ASKED, false, None, &[]), None);
+        let before = [standing("bob", Stance::Commented, "2025-12-31T00:00:00Z")];
+        assert_eq!(by(ASKED, false, None, &before), None);
+        // Withdrawn or never made, or pending again.
+        assert_eq!(by(None, false, None, &commented), None);
+        assert_eq!(by(ASKED, true, None, &commented), None);
+        // Anyone's verdict ends it, by their review or GitHub's decision.
+        for stance in [Stance::Approved, Stance::ChangesRequested] {
+            assert_eq!(by(ASKED, false, None, &bob(stance)), None);
+        }
+        for decision in ["APPROVED", "CHANGES_REQUESTED"] {
+            assert_eq!(by(ASKED, false, Some(decision), &commented), None);
+        }
+        // So does any review of yours.
+        let mut both = commented.to_vec();
+        both.push(standing("me", Stance::Commented, AFTER));
+        assert_eq!(by(ASKED, false, None, &both), Some(ClearedBy::You));
+        both[1].submitted_at = "2025-12-31T00:00:00Z".into();
+        assert_eq!(by(ASKED, false, None, &both), None);
+        assert!(!ClearedBy::Teammate.note().contains("your review"));
     }
 
     #[test]

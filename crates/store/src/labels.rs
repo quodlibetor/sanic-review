@@ -1475,12 +1475,13 @@ impl Store {
                  JOIN pr_labels m ON m.repo = r.repo AND m.number = r.number AND m.label_id = ?2
                  JOIN prs p ON p.repo = r.repo AND p.number = r.number
                  WHERE r.status = 'queued' AND r.kind = ?3 AND NOT r.by_hand
-                       AND NOT p.reviewer AND p.pinned_at IS NULL
+                       AND NOT p.reviewer AND NOT {cleared} AND p.pinned_at IS NULL
                        AND ({stale}) IS NULL
                        AND NOT EXISTS (
                            SELECT 1 FROM pr_labels o JOIN labels b ON b.id = o.label_id
                            WHERE o.repo = r.repo AND o.number = r.number
                                  AND o.label_id != ?2 AND b.closed_at IS NULL)",
+                cleared = crate::overview::teammate_cleared(),
                 stale = crate::runs::stale()
             ),
             params![me, label, RunKind::Review.as_str()],
@@ -3487,6 +3488,21 @@ mod tests {
                 "2026-09-01T00:00:00Z",
             )
             .unwrap();
+        assert_eq!(store.label_close_drops(group, ME).unwrap(), 1);
+        // And a request a teammate's review cleared, with no verdict yet.
+        let mut cleared = snap(6, "alice");
+        cleared.asked_at = Some("2026-09-01T00:00:00Z".into());
+        cleared.reviews = vec![Review {
+            id: "r6".into(),
+            author: "bob".into(),
+            state: ReviewState::Commented,
+            body: String::new(),
+            submitted_at: "2026-09-02T00:00:00Z".into(),
+            commit: None,
+            by_bot: false,
+        }];
+        add(&mut store, &cleared, &[group]);
+        store.queue_review(&request(&cleared)).unwrap().unwrap();
         assert_eq!(store.label_close_drops(group, ME).unwrap(), 1);
         // The count is what the next sweep supersedes once it closes.
         store.close_label(group).unwrap();

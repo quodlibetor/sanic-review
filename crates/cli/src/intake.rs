@@ -29,7 +29,7 @@ use sanic_core::{
     trigger::detect,
 };
 use sanic_github::{ApiError, MAX_BRIEFS, PrFetch};
-use sanic_store::{LabelId, LabelKind, MAX_LABEL_PINNED, MovedPr, Stale, Store};
+use sanic_store::{LabelId, LabelKind, MAX_LABEL_PINNED, MovedPr, Store};
 use sanic_web::{Held, Intaken, MAX_INTAKE_PRS, Outcome, Preview, PreviewRow, Previewed, Sibling};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{info, warn};
@@ -270,7 +270,7 @@ fn batch_skip(store: &Store, rules: &SkipRules, key: &PrKey, me: &str) -> Result
     }
     Ok(store
         .stale_reason(key, me)?
-        .filter(|stale| *stale != Stale::NotReviewer)
+        .filter(|stale| !stale.is_unasked())
         .map(|stale| stale.to_string()))
 }
 
@@ -472,7 +472,7 @@ async fn gather<G: GithubApi>(
                     }
                     other => other,
                 })?;
-                let profile = poller.profile_of(&mut peeked);
+                let profile = poller.profile_of(&mut peeked)?;
                 Source::Fetched(peeked, profile)
             }
         });

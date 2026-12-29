@@ -48,7 +48,8 @@ pub enum Why {
     /// Its latest run was queued and dropped (`superseded`) before it ran,
     /// and nothing is queued or on its way now. `serve` queues one again
     /// on the PR's next refresh when nothing turns it away, so this is
-    /// usually brief.
+    /// usually brief, but not for a PR you owe only because a teammate's
+    /// review cleared its request, which waits for you.
     Dropped,
 }
 

@@ -14,7 +14,7 @@ use sanic_core::{
     clock::{Clock, SystemClock, rfc3339, window_start},
     config::Config,
     manual::TeamMembers,
-    pr::{BodyFetch, ClosedAs, HunkFetch, PrKey, PrSnapshot},
+    pr::{BodyFetch, ClosedAs, HunkFetch, PrKey, PrSnapshot, RequestedReviewer, is_login},
     trigger::{Trigger, detect},
 };
 use sanic_github::{
@@ -178,6 +178,10 @@ pub struct Reconciled {
     pub requested: Vec<PrKey>,
     /// The other PRs that involve you.
     pub involved: Vec<PrKey>,
+    /// PRs with a request to you on record that no search found: a
+    /// teammate's review cleared it, or a refresh is to say what became of
+    /// it. See [`Store::unsettled_requests`].
+    pub unsettled: Vec<PrKey>,
 }
 
 /// How soon a queued PR is refreshed: earlier variants first.
@@ -438,6 +442,12 @@ pub struct Poller<G> {
     /// Your teams, refreshed on each reconcile. A team review request counts
     /// as yours only if you're in the team and the config's filter allows it.
     teams: HashSet<TeamRef>,
+    /// `teams` were listed at some time for `me`, by this process or one
+    /// before it: none then means you're in none.
+    teams_known: bool,
+    /// No sync has run under this config yet. The first asks about PRs
+    /// that later ones don't: see [`Store::unsettled_requests`].
+    new_config: bool,
     /// The members of the teams `auto_review_authors` names, refreshed on
     /// each reconcile while manual reviews hold anything.
     members: Arc<TeamMembers>,
@@ -449,12 +459,21 @@ pub struct Poller<G> {
 
 impl<G: GithubApi> Poller<G> {
     pub fn new(github: G, store: Store, config: impl Into<Arc<Config>>, me: String) -> Self {
+        // Before anything is refreshed: with none, a refresh would forget
+        // each team request a teammate's review cleared, and with it why
+        // the PR is polled at all.
+        let teams = store.teams(&me).unwrap_or_else(|err| {
+            tracing::warn!("reading your teams as last listed failed: {err:?}");
+            None
+        });
         Self {
             github,
             store,
             config: config.into(),
             me,
-            teams: HashSet::new(),
+            teams_known: teams.is_some(),
+            teams: teams.into_iter().flatten().collect(),
+            new_config: true,
             members: Arc::default(),
             missing: HashSet::new(),
             clock: Arc::new(SystemClock),
@@ -516,6 +535,7 @@ impl<G: GithubApi> Poller<G> {
 
     pub fn set_config(&mut self, config: impl Into<Arc<Config>>) {
         self.config = config.into();
+        self.new_config = true;
     }
 
     /// Fetches the members of the teams `auto_review_authors` names, while
@@ -574,7 +594,11 @@ impl<G: GithubApi> Poller<G> {
         // Without teams, team requests just stop counting; discovery still
         // works, so a lookup failure shouldn't stop the rest.
         match self.github.my_teams().await {
-            Ok(teams) => self.teams = teams.into_iter().collect(),
+            Ok(teams) => {
+                self.teams = teams.into_iter().collect();
+                self.teams_known = true;
+                self.store.set_teams(&self.me, &self.teams)?;
+            }
             Err(ApiError::Other(report)) => tracing::warn!(
                 "listing your teams failed; team review requests use the last known teams \
                  (the token needs `read:org`): {report:?}"
@@ -590,7 +614,8 @@ impl<G: GithubApi> Poller<G> {
         Ok(())
     }
 
-    /// Open PRs that request your review or involve you, in watched repos,
+    /// Open PRs that request your review or involve you, and those whose
+    /// request went without either search finding them, in watched repos,
     /// marking tracked PRs missing from the result as no longer open.
     pub async fn sync(&mut self) -> Result<Reconciled, ApiError> {
         let since = self.window_start()?;
@@ -609,11 +634,19 @@ impl<G: GithubApi> Poller<G> {
         };
         let requested = watched(requested);
         let involved: BTreeSet<PrKey> = &watched(involved) - &requested;
-        let found: Vec<PrKey> = requested.union(&involved).cloned().collect();
-        self.store.keep_open(&found)?;
+        let mut found = &requested | &involved;
+        // Some are asked about only once for each config.
+        let on_record =
+            self.store
+                .unsettled_requests(&self.me, since.as_deref(), self.new_config)?;
+        let unsettled = &watched(on_record) - &found;
+        found.extend(unsettled.iter().cloned());
+        self.store.keep_open(&Vec::from_iter(found))?;
+        self.new_config = false;
         Ok(Reconciled {
             requested: requested.into_iter().collect(),
             involved: involved.into_iter().collect(),
+            unsettled: unsettled.into_iter().collect(),
         })
     }
 
@@ -789,15 +822,15 @@ impl<G: GithubApi> Poller<G> {
     /// The profile that covers `peeked`, with an open PR's team requests
     /// filled in. A merged or closed PR has no files, so only its repo
     /// matters to it. `None` if no profile covers it, or it's gone.
-    pub(crate) fn profile_of(&self, peeked: &mut Peeked) -> Option<String> {
-        match peeked {
+    pub(crate) fn profile_of(&self, peeked: &mut Peeked) -> Result<Option<String>, ApiError> {
+        Ok(match peeked {
             Peeked::Open(snapshot) => {
-                self.fill_requests(snapshot);
+                self.fill_requests(snapshot)?;
                 profile_for(&self.config, snapshot, false)
             }
             Peeked::Closed { snapshot, .. } => profile_for(&self.config, snapshot, true),
             Peeked::Gone => None,
-        }
+        })
     }
 
     /// The briefs of `keys`, at most [`MAX_BRIEFS`] a request, in order.
@@ -807,9 +840,62 @@ impl<G: GithubApi> Poller<G> {
     }
 
     /// Adds what the config says to `snapshot`: whether a team's request
-    /// is yours, and when you were asked.
-    fn fill_requests(&self, snapshot: &mut PrSnapshot) {
+    /// is yours, and when you were asked. While your teams have never been
+    /// known, what's on record stays while a request that may be behind it
+    /// stands, so not knowing them never reads as a withdrawal. It never
+    /// reads as a new request either: only one to you by name does.
+    fn fill_requests(&self, snapshot: &mut PrSnapshot) -> color_eyre::eyre::Result<()> {
         fill_requests(&self.config, &self.teams, &self.me, snapshot);
+        if self.teams_known {
+            return Ok(());
+        }
+        let Some(on_record) = self.store.asked_at(&snapshot.key)? else {
+            return Ok(());
+        };
+        let maybe_yours = self.teams_asked_at(&on_record, snapshot);
+        if maybe_yours.is_empty() {
+            return Ok(());
+        }
+        let was_requested = self
+            .store
+            .known(&snapshot.key)?
+            .is_some_and(|known| known.review_requested);
+        snapshot.review_requested |= was_requested
+            && snapshot
+                .requested_teams
+                .iter()
+                .any(|team| maybe_yours.contains(team));
+        snapshot.asked_at = snapshot.asked_at.take().max(Some(on_record));
+        Ok(())
+    }
+
+    /// The teams the config allows that were asked at `at` and whose request
+    /// wasn't withdrawn since: any may be the one of yours that a request
+    /// made then was to. None if you were asked by name then, as that was
+    /// the request. Requests made together share a time.
+    fn teams_asked_at(&self, at: &str, snapshot: &PrSnapshot) -> HashSet<TeamRef> {
+        let events = &snapshot.request_events;
+        let mut teams = HashSet::new();
+        for event in events.iter().filter(|e| !e.removed && e.at == at) {
+            match &event.reviewer {
+                RequestedReviewer::User(login) if is_login(login, &self.me) => {
+                    return HashSet::new();
+                }
+                RequestedReviewer::User(_) => {}
+                RequestedReviewer::Team(team) => {
+                    let latest = events
+                        .iter()
+                        .filter(|e| e.reviewer == event.reviewer)
+                        .max_by(|a, b| a.at.cmp(&b.at));
+                    if self.config.review_requests.teams.allows(team)
+                        && latest.is_some_and(|e| !e.removed)
+                    {
+                        teams.insert(team.clone());
+                    }
+                }
+            }
+        }
+        teams
     }
 
     /// Fetches `key`'s summary, detects triggers against the stored
@@ -1059,7 +1145,7 @@ impl<G: GithubApi> Poller<G> {
             tracing::debug!(updated = %updated, "no activity within `poll.updated_within_days`; skipping");
             return Ok(None);
         }
-        self.fill_requests(&mut snapshot);
+        self.fill_requests(&mut snapshot)?;
         let files = snapshot.files.as_deref().unwrap_or_default();
         let Some(matched) = self.config.match_pr(&key.repo, files) else {
             tracing::debug!("matches no profile; skipping");
@@ -1087,7 +1173,7 @@ impl<G: GithubApi> Poller<G> {
         let Some(mut snapshot) = self.fetch(key).await? else {
             return Ok(Fetched::NotOpen);
         };
-        self.fill_requests(&mut snapshot);
+        self.fill_requests(&mut snapshot)?;
         let files = snapshot.files.as_deref().unwrap_or_default();
         let Some(matched) = self.config.match_pr(&key.repo, files) else {
             tracing::debug!("matches no profile; not stored");
@@ -1126,11 +1212,9 @@ pub(crate) mod tests {
     use sanic_core::{
         clock::WindowChoice,
         config::{CheckoutResolver, Vcs},
-        pr::{
-            CONVERSATION_THREAD, Comment, Placement, RequestEvent, RequestedReviewer, Review,
-            ReviewState, Thread,
-        },
+        pr::{CONVERSATION_THREAD, Comment, Placement, RequestEvent, Review, ReviewState, Thread},
         repo::RepoName,
+        reviewers::ClearedBy,
     };
     use sanic_github::{Notification, summary_reactions};
 
@@ -1180,7 +1264,11 @@ pub(crate) mod tests {
         /// Every PR `summaries` was asked for, in order, and when.
         pub(crate) fetched: RefCell<Vec<PrKey>>,
         pub(crate) fetched_at: RefCell<Vec<tokio::time::Instant>>,
-        teams: Vec<TeamRef>,
+        pub(crate) teams: Vec<TeamRef>,
+        /// Listing your teams fails.
+        teams_down: Cell<bool>,
+        /// The next listing of your teams is rate limited for this long.
+        pub(crate) teams_rate_limit: Cell<Option<Duration>>,
         /// Each team's members; a team missing here is one GitHub hides.
         pub(crate) members: RefCell<HashMap<TeamRef, Vec<String>>>,
         /// The next search is rate limited for this long.
@@ -1273,6 +1361,12 @@ pub(crate) mod tests {
         }
 
         async fn my_teams(&self) -> Result<Vec<TeamRef>, ApiError> {
+            if let Some(retry_after) = self.teams_rate_limit.take() {
+                return Err(ApiError::RateLimited { retry_after });
+            }
+            if self.teams_down.get() {
+                return Err(eyre!("502 Bad Gateway").into());
+            }
             Ok(self.teams.clone())
         }
 
@@ -1686,6 +1780,7 @@ pub(crate) mod tests {
             Reconciled {
                 requested: vec![key("org/repo", 1)],
                 involved: vec![key("org/other", 2)],
+                unsettled: vec![],
             }
         );
     }
@@ -1977,7 +2072,7 @@ pub(crate) mod tests {
                 .store()
                 .owed_review(&pr, "me")
                 .unwrap()
-                .is_some_and(|owed| owed.request_cleared)
+                .is_some_and(|owed| owed.request_cleared == Some(ClearedBy::You))
         );
         refreshed.snapshot.asked_at.is_some()
     }
@@ -1988,6 +2083,395 @@ pub(crate) mod tests {
         assert!(!cleared_request_is_stored("org/core", &["org/other"], "").await);
         let exclude = "[review_requests]\nteams = [\"*\", \"!core\"]";
         assert!(!cleared_request_is_stored("org/core", &["org/core"], exclude).await);
+    }
+
+    /// A PR by tails that asks a team of yours for review, as last changed
+    /// inside [`FixedClock`]'s window.
+    pub(crate) fn asks_your_team(pr: &PrKey) -> PrSnapshot {
+        let mut snap = snapshot(pr, "tails", &[]);
+        snap.requested_teams = vec![TeamRef::new("org", "rings")];
+        snap.request_events = vec![RequestEvent {
+            at: "2026-09-20T00:00:00Z".into(),
+            reviewer: RequestedReviewer::Team(TeamRef::new("org", "rings")),
+            removed: false,
+        }];
+        snap.updated_at = Some("2026-09-20T00:00:00Z".into());
+        snap
+    }
+
+    /// `snap` once `by`'s review of `state` made GitHub drop the request.
+    pub(crate) fn reviewed(mut snap: PrSnapshot, by: &str, state: ReviewState) -> PrSnapshot {
+        snap.requested_teams.clear();
+        snap.reviews.push(Review {
+            id: format!("r{}", snap.reviews.len()),
+            author: by.into(),
+            state,
+            body: String::new(),
+            submitted_at: "2026-09-21T00:00:00Z".into(),
+            commit: Some(snap.head_sha.clone()),
+            by_bot: false,
+        });
+        snap
+    }
+
+    fn in_rings() -> FakeGithub {
+        FakeGithub {
+            teams: vec![TeamRef::new("org", "rings")],
+            ..FakeGithub::default()
+        }
+    }
+
+    /// A reconcile, then a refresh of each PR it returns, as `serve` does.
+    /// Returns the PRs it returned that no search found, and the triggers.
+    async fn cycle(poller: &mut Poller<FakeGithub>) -> (Vec<PrKey>, Vec<Trigger>) {
+        poller.extras().await.unwrap();
+        let found = poller.sync().await.unwrap();
+        let mut triggers = Vec::new();
+        let keys = [&found.requested, &found.involved, &found.unsettled];
+        for key in keys.into_iter().flatten() {
+            if let Some(refreshed) = poller.refresh(key).await.unwrap() {
+                triggers.extend(refreshed.triggers);
+            }
+        }
+        (found.unsettled, triggers)
+    }
+
+    fn put(poller: &Poller<FakeGithub>, snap: &PrSnapshot) {
+        let mut prs = poller.github.prs.borrow_mut();
+        prs.insert(snap.key.clone(), snap.clone());
+    }
+
+    fn owes(poller: &Poller<FakeGithub>, pr: &PrKey) -> bool {
+        poller.store().owed_review(pr, "me").unwrap().is_some()
+    }
+
+    /// A poller that saw a team's request, and then no search finding the
+    /// PR once sonic, in the team too, commented.
+    async fn teammate_commented(pr: &PrKey) -> (Poller<FakeGithub>, PrSnapshot) {
+        let asked = asks_your_team(pr);
+        let mut poller = poller(in_rings());
+        put(&poller, &asked);
+        let search = searched(REVIEW_REQUESTED);
+        poller.github.searches.insert(search, vec![pr.clone()]);
+        cycle(&mut poller).await;
+        poller.github.searches.clear();
+        let commented = reviewed(asked, "sonic", ReviewState::Commented);
+        put(&poller, &commented);
+        (poller, commented)
+    }
+
+    #[tokio::test]
+    async fn a_request_a_teammates_comment_cleared_stays_polled_and_owed() {
+        let pr = key("org/loops", 2);
+        let (mut poller, mut snap) = teammate_commented(&pr).await;
+        // Nothing but the sync says the request went.
+        for _ in 0..2 {
+            assert_eq!(cycle(&mut poller).await, (vec![pr.clone()], vec![]));
+            let owed = poller.store().owed_review(&pr, "me").unwrap().unwrap();
+            assert_eq!(owed.request_cleared, Some(ClearedBy::Teammate));
+        }
+        // A push, or leaving draft, triggers nothing.
+        snap.is_draft = true;
+        put(&poller, &snap);
+        cycle(&mut poller).await;
+        snap.is_draft = false;
+        snap.head_sha = "h2".into();
+        put(&poller, &snap);
+        assert_eq!(cycle(&mut poller).await, (vec![pr.clone()], vec![]));
+        assert!(owes(&poller, &pr));
+        // Outside the window it's neither polled nor listed as open.
+        poller
+            .store()
+            .set_window_choice(Some(WindowChoice::Days(1)))
+            .unwrap();
+        assert_eq!(cycle(&mut poller).await, (vec![], vec![]));
+        assert!(!owes(&poller, &pr));
+    }
+
+    #[tokio::test]
+    async fn a_teammate_cleared_pr_dropped_before_comes_back_by_itself() {
+        let pr = key("org/loops", 2);
+        let (mut poller, _) = teammate_commented(&pr).await;
+        poller.refresh(&pr).await.unwrap().unwrap();
+        poller.store_mut().keep_open(&[]).unwrap();
+        assert!(!owes(&poller, &pr));
+        assert_eq!(cycle(&mut poller).await, (vec![pr.clone()], vec![]));
+        assert!(owes(&poller, &pr));
+
+        // One that merged meanwhile doesn't, and isn't asked about again.
+        poller.store_mut().keep_open(&[]).unwrap();
+        poller.github.closed.borrow_mut().insert(pr.clone(), true);
+        assert_eq!(cycle(&mut poller).await.0, std::slice::from_ref(&pr));
+        assert!(!owes(&poller, &pr));
+        assert_eq!(cycle(&mut poller).await.0, []);
+    }
+
+    #[tokio::test]
+    async fn a_verdict_your_review_or_a_withdrawal_ends_a_teammate_cleared_request() {
+        let pr = key("org/loops", 2);
+        for state in [ReviewState::Approved, ReviewState::ChangesRequested] {
+            let (mut poller, snap) = teammate_commented(&pr).await;
+            cycle(&mut poller).await;
+            put(&poller, &reviewed(snap, "knuckles", state));
+            cycle(&mut poller).await;
+            assert!(!owes(&poller, &pr));
+            assert_eq!(cycle(&mut poller).await.0, []);
+        }
+
+        let (mut poller, snap) = teammate_commented(&pr).await;
+        cycle(&mut poller).await;
+        let mut withdrawn = snap.clone();
+        withdrawn.request_events.push(RequestEvent {
+            at: "2026-09-22T00:00:00Z".into(),
+            removed: true,
+            ..snap.request_events[0].clone()
+        });
+        put(&poller, &withdrawn);
+        cycle(&mut poller).await;
+        assert!(!owes(&poller, &pr));
+        assert_eq!(cycle(&mut poller).await.0, []);
+
+        // Yours: it's a PR you review now, which the search for PRs that
+        // involve you finds.
+        let (mut poller, snap) = teammate_commented(&pr).await;
+        cycle(&mut poller).await;
+        put(&poller, &reviewed(snap, "me", ReviewState::Commented));
+        poller.refresh(&pr).await.unwrap().unwrap();
+        let owed = poller.store().owed_review(&pr, "me").unwrap().unwrap();
+        assert_eq!(owed.request_cleared, Some(ClearedBy::You));
+        assert_eq!(cycle(&mut poller).await.0, []);
+    }
+
+    /// `poller` after a restart: only what's stored is known.
+    fn restarted(poller: Poller<FakeGithub>) -> Poller<FakeGithub> {
+        poller_over(poller.github, poller.store, config())
+    }
+
+    #[tokio::test]
+    async fn a_failed_team_lookup_at_start_keeps_a_teammate_cleared_request() {
+        let pr = key("org/loops", 2);
+        let (mut poller, _) = teammate_commented(&pr).await;
+        cycle(&mut poller).await;
+        // The teams saved before the restart count before any lookup.
+        let mut poller = restarted(poller);
+        assert!(poller.teams.contains(&TeamRef::new("org", "rings")));
+        poller.github.teams_down.set(true);
+        cycle(&mut poller).await;
+        assert!(owes(&poller, &pr));
+
+        // Being in no team is known too, a restart later as well: leaving
+        // it takes effect.
+        poller.github.teams_down.set(false);
+        poller.github.teams.clear();
+        poller.extras().await.unwrap();
+        let mut poller = restarted(poller);
+        poller.refresh(&pr).await.unwrap().unwrap();
+        assert!(!owes(&poller, &pr));
+        assert_eq!(cycle(&mut poller).await.0, []);
+    }
+
+    /// As on the first start of a version that saves your teams, when
+    /// GitHub won't list them.
+    #[tokio::test]
+    async fn teams_never_known_forget_no_request_on_record() {
+        let pr = key("org/loops", 2);
+        let asked = asks_your_team(&pr);
+        let mut store = Store::open_in_memory().unwrap();
+        let mut known = asked.clone();
+        known.review_requested = true;
+        known.asked_at = Some("2026-09-20T00:00:00Z".into());
+        store.record_summary(&known, "me", "default", &[]).unwrap();
+        let mut poller = poller_over(FakeGithub::default(), store, config());
+        poller.github.teams_down.set(true);
+
+        // Still pending, it's still a request to you, and no new one.
+        put(&poller, &asked);
+        assert_eq!(cycle(&mut poller).await, (vec![pr.clone()], vec![]));
+        let owed = poller.store().owed_review(&pr, "me").unwrap().unwrap();
+        assert!(owed.review_requested);
+        assert_eq!(owed.request_cleared, None);
+
+        let mut snap = reviewed(asked, "sonic", ReviewState::Commented);
+        put(&poller, &snap);
+        cycle(&mut poller).await;
+        let owed = poller.store().owed_review(&pr, "me").unwrap().unwrap();
+        assert_eq!(owed.request_cleared, Some(ClearedBy::Teammate));
+
+        // A withdrawal is one whoever's in the team.
+        snap.request_events.push(RequestEvent {
+            at: "2026-09-22T00:00:00Z".into(),
+            removed: true,
+            ..snap.request_events[0].clone()
+        });
+        put(&poller, &snap);
+        cycle(&mut poller).await;
+        assert!(!owes(&poller, &pr));
+    }
+
+    /// GitHub gives requests made together one time, so it can't say which
+    /// of the teams asked then is yours.
+    #[tokio::test]
+    async fn teams_never_known_take_no_team_asked_with_yours_for_a_new_request() {
+        let pr = key("org/loops", 2);
+        let zone = TeamRef::new("org", "zone");
+        let mut both = asks_your_team(&pr);
+        both.requested_teams.push(zone.clone());
+        both.request_events.push(RequestEvent {
+            reviewer: RequestedReviewer::Team(zone.clone()),
+            ..both.request_events[0].clone()
+        });
+        let recorded = |snap: &PrSnapshot, review_requested: bool| {
+            let mut known = snap.clone();
+            known.review_requested = review_requested;
+            known.asked_at = Some("2026-09-20T00:00:00Z".into());
+            let mut store = Store::open_in_memory().unwrap();
+            store.record_summary(&known, "me", "default", &[]).unwrap();
+            let poller = poller_over(FakeGithub::default(), store, config());
+            poller.github.teams_down.set(true);
+            poller
+        };
+
+        // Yours was cleared, and zone's is pending: as last recorded.
+        let mut cleared = reviewed(both.clone(), "sonic", ReviewState::Commented);
+        cleared.requested_teams = vec![zone.clone()];
+        for was_requested in [false, true] {
+            let mut poller = recorded(&both, was_requested);
+            put(&poller, &cleared);
+            for _ in 0..2 {
+                assert_eq!(cycle(&mut poller).await, (vec![pr.clone()], vec![]));
+                let owed = poller.store().owed_review(&pr, "me").unwrap().unwrap();
+                assert_eq!(owed.review_requested, was_requested);
+                let by = (!was_requested).then_some(ClearedBy::Teammate);
+                assert_eq!(owed.request_cleared, by);
+            }
+            // Nor is asking zone again a request to you.
+            let mut again = cleared.clone();
+            again.request_events.push(RequestEvent {
+                at: "2026-09-22T00:00:00Z".into(),
+                ..both.request_events[1].clone()
+            });
+            put(&poller, &again);
+            let refreshed = poller.refresh(&pr).await.unwrap().unwrap();
+            assert_eq!(refreshed.triggers, []);
+            assert_eq!(
+                refreshed.snapshot.asked_at.as_deref(),
+                Some("2026-09-20T00:00:00Z")
+            );
+        }
+
+        // You were asked by name with zone, and then no longer.
+        let mut named = both;
+        named.requested_teams = vec![zone];
+        named.request_events[0].reviewer = RequestedReviewer::User("Me".into());
+        let mut poller = recorded(&named, true);
+        named.request_events.push(RequestEvent {
+            at: "2026-09-22T00:00:00Z".into(),
+            removed: true,
+            ..named.request_events[0].clone()
+        });
+        put(&poller, &named);
+        assert_eq!(cycle(&mut poller).await, (vec![pr.clone()], vec![]));
+        assert!(!owes(&poller, &pr));
+        assert_eq!(poller.store().asked_at(&pr).unwrap(), None);
+        assert_eq!(cycle(&mut poller).await.0, []);
+    }
+
+    /// One whose request went before anyone reviewed isn't polled, so only
+    /// a start or a new config finds the review a teammate left since.
+    #[tokio::test]
+    async fn a_teammates_review_after_the_request_went_is_found_at_the_next_start() {
+        let pr = key("org/loops", 2);
+        let (mut poller, commented) = teammate_commented(&pr).await;
+        let mut gone = commented.clone();
+        gone.reviews.clear();
+        put(&poller, &gone);
+        assert_eq!(cycle(&mut poller).await.0, std::slice::from_ref(&pr));
+        assert!(!owes(&poller, &pr));
+        assert_eq!(cycle(&mut poller).await.0, []);
+
+        // Asked about once, with still no review.
+        let mut poller = restarted(poller);
+        assert_eq!(cycle(&mut poller).await.0, std::slice::from_ref(&pr));
+        assert_eq!(cycle(&mut poller).await.0, []);
+        put(&poller, &commented);
+        assert_eq!(cycle(&mut poller).await.0, []);
+
+        poller.set_config(config());
+        assert_eq!(cycle(&mut poller).await, (vec![pr.clone()], vec![]));
+        assert!(owes(&poller, &pr));
+        assert_eq!(cycle(&mut poller).await.0, [pr]);
+    }
+
+    /// Its saved teams count as never known: a request to one that isn't on
+    /// record isn't yours, and one on record is kept until yours are listed.
+    #[tokio::test]
+    async fn another_accounts_saved_teams_arent_used() {
+        let pr = key("org/loops", 2);
+        let (mut poller, _) = teammate_commented(&pr).await;
+        cycle(&mut poller).await;
+        // The next start is as another account, whose lookup fails.
+        let (github, store) = (poller.github, poller.store);
+        github.teams_down.set(true);
+        let mut poller = Poller::new(github, store, config(), "knuckles".into())
+            .with_clock(Arc::new(FixedClock));
+        assert!(poller.teams.is_empty() && !poller.teams_known);
+        let other = key("org/loops", 3);
+        put(&poller, &asks_your_team(&other));
+        let refreshed = poller.refresh(&other).await.unwrap().unwrap();
+        assert_eq!(refreshed.triggers, []);
+        assert_eq!(refreshed.snapshot.asked_at, None);
+        let owed = |poller: &Poller<FakeGithub>| {
+            let owed = poller.store().owed_review(&pr, "knuckles").unwrap();
+            owed.and_then(|owed| owed.request_cleared)
+        };
+        assert_eq!(cycle(&mut poller).await, (vec![pr.clone()], vec![]));
+        assert_eq!(owed(&poller), Some(ClearedBy::Teammate));
+
+        // Once its own are listed, only they count, on its next start too.
+        poller.github.teams_down.set(false);
+        poller.github.teams.clear();
+        cycle(&mut poller).await;
+        assert_eq!(owed(&poller), None);
+        assert_eq!(poller.store().teams("knuckles").unwrap(), Some(vec![]));
+        assert_eq!(poller.store().teams("me").unwrap(), None);
+    }
+
+    /// A PR that moved out of the paths a profile covers is let go, though
+    /// its refresh records nothing, and comes back once a config covers it.
+    #[tokio::test]
+    async fn an_unsettled_request_no_profile_covers_is_let_go() {
+        let covering = |paths: &str| {
+            Config::parse(
+                &format!(
+                    "[profile.ring]\nrepos = [{{ github = \"org/loops\", paths = [{paths}] }}]"
+                ),
+                Path::new("/"),
+                &NoCheckouts,
+            )
+            .unwrap()
+        };
+        let pr = key("org/loops", 2);
+        for pending in [false, true] {
+            let (poller, mut snap) = teammate_commented(&pr).await;
+            let mut poller = poller_over(poller.github, poller.store, covering("\"ring/**\""));
+            snap.files = Some(vec!["ring/a.rs".into()]);
+            put(&poller, &snap);
+            if !pending {
+                // Recorded as cleared; else it's last seen as pending.
+                cycle(&mut poller).await;
+            }
+            snap.files = Some(vec!["docs/a.md".into()]);
+            put(&poller, &snap);
+            // Asked about once more, then no longer polled or listed.
+            assert_eq!(cycle(&mut poller).await.0, std::slice::from_ref(&pr));
+            assert_eq!(cycle(&mut poller).await.0, []);
+            assert!(!owes(&poller, &pr));
+
+            poller.set_config(covering("\"ring/**\", \"docs/**\""));
+            assert_eq!(cycle(&mut poller).await.0, std::slice::from_ref(&pr));
+            assert!(owes(&poller, &pr));
+            assert_eq!(cycle(&mut poller).await.0, std::slice::from_ref(&pr));
+        }
     }
 
     #[tokio::test]
@@ -2887,7 +3371,7 @@ pub(crate) mod tests {
         // GitHub has it, written whole.
         let mut full = over(&pr);
         let mut whole = pr.clone();
-        full.fill_requests(&mut whole);
+        full.fill_requests(&mut whole).unwrap();
         full.store_mut()
             .record_whole(&whole, "me", "default", &[])
             .unwrap();

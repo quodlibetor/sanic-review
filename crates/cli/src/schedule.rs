@@ -1167,6 +1167,52 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
+    /// A team request a teammate's review cleared leaves the PR owed with
+    /// its dropped review undone: refreshes queue nothing, whether or not
+    /// it was pushed to, as nothing asks for one any more.
+    #[tokio::test(start_paused = true)]
+    async fn a_teammate_cleared_request_queues_nothing_by_itself() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (runs_tx, mut runs) = mpsc::unbounded_channel();
+        let (due_tx, _due) = watch::channel(DueTimes::new());
+        let (_skips_tx, skips) = watch::channel(SkipRules::default());
+        let store = store();
+        {
+            let mut store = store.lock().unwrap();
+            let request = store.review_request(&key(1)).unwrap().unwrap();
+            let run = store.queue_review(&request).unwrap().unwrap();
+            store.supersede_run(run.id).unwrap();
+            let mut cleared = snapshot("alice", false);
+            cleared.asked_at = Some("2026-09-01T00:00:00Z".into());
+            cleared.reviews = vec![sanic_core::pr::Review {
+                id: "r1".into(),
+                author: "bob".into(),
+                state: sanic_core::pr::ReviewState::Commented,
+                body: String::new(),
+                submitted_at: "2026-09-02T00:00:00Z".into(),
+                commit: Some("h1".into()),
+                by_bot: false,
+            }];
+            cleared.head_sha = "h2".into();
+            store.record_whole(&cleared, "me", "default", &[]).unwrap();
+            assert!(store.owed_review(&key(1), "me").unwrap().is_some());
+        }
+        let task = tokio::spawn(schedule(
+            rx,
+            store,
+            runs_tx,
+            due_tx,
+            skips,
+            watch::channel(ManualReviews::default()).1,
+            "me".into(),
+        ));
+        tx.send(update(1, "h2", vec![])).unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        drop(tx);
+        task.await.unwrap().unwrap();
+        assert!(runs.try_recv().is_err());
+    }
+
     /// A refresh never queues a review of a PR you owe that nothing has
     /// ever queued, such as one you reviewed before `serve` first saw it:
     /// first sight is a baseline. Adding it by URL does.

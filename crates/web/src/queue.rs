@@ -325,7 +325,7 @@ fn confirm_stale(app: &App, stale: u32, direct: bool) -> Markup {
         title: "Queued reviews of PRs that no longer need one",
         meta: html! {
             "closed or merged · reviewed on their current head · yours · "
-            "review request withdrawn"
+            "review request withdrawn · decided by someone else's review"
         },
         extra: html! {
             p.extra {

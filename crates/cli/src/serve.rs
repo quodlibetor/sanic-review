@@ -2246,7 +2246,14 @@ async fn poll_forever<G: GithubApi>(
                         live.set_members(&members);
                     }
                 }
-                Err(err) => backoff = handle(err)?,
+                Err(err) => {
+                    backoff = handle(err)?;
+                    // Cut short by a rate limit, they're due as its pause
+                    // ends, before the sync it puts off, which needs them.
+                    if backoff.is_some() {
+                        next_extras = now;
+                    }
+                }
             }
         }
         // Whether a sync's summaries are being fetched, and so measured.
@@ -2257,8 +2264,10 @@ async fn poll_forever<G: GithubApi>(
                 Ok(found) => {
                     syncing = true;
                     let (requested, involved) = (found.requested.len(), found.involved.len());
+                    let unsettled = found.unsettled.len();
                     pending.extend(found.requested, Priority::Requested);
                     pending.extend(found.involved, Priority::Involved);
+                    pending.extend(found.unsettled, Priority::Involved);
                     // Pinned by URL or by a label, so no search need find them; bounded by both caps.
                     let pinned = match poller.store().pinned_prs() {
                         Ok(pinned) => pinned,
@@ -2271,7 +2280,7 @@ async fn poll_forever<G: GithubApi>(
                     pending.extend(pinned, Priority::Involved);
                     info!(
                         "sync ({cause:?}): {requested} review requests, {involved} involving \
-                         you, {pinned_count} pinned, {} queued",
+                         you, {unsettled} whose request went, {pinned_count} pinned, {} queued",
                         pending.len()
                     );
                 }
@@ -4080,6 +4089,76 @@ pub(crate) mod tests {
         };
         assert!(why.contains("connection reset"), "{why}");
         assert!(matches!(after, SyncStatus::Synced(_)), "{after:?}");
+    }
+
+    /// A rate limit on the listing of your teams puts the first sync off
+    /// until they've been listed, as the pause ends, and loses no request a
+    /// teammate's review cleared, though no teams were ever saved.
+    #[tokio::test(start_paused = true)]
+    async fn rate_limited_teams_are_listed_before_the_sync_they_put_off() {
+        use sanic_core::pr::{ReviewState, TeamRef};
+        use sanic_core::reviewers::ClearedBy;
+
+        use crate::poll::tests::{FakeGithub, asks_your_team, key, poller, reviewed};
+
+        let pr = key("org/loops", 2);
+        let cleared = reviewed(asks_your_team(&pr), "sonic", ReviewState::Commented);
+        let mut github = FakeGithub::default();
+        github.teams = vec![TeamRef::new("org", "rings")];
+        github.teams_rate_limit.set(Some(Duration::from_secs(60)));
+        github.prs.borrow_mut().insert(pr.clone(), cleared.clone());
+        let mut poller = poller(github);
+        let mut stored = cleared.clone();
+        stored.asked_at = Some(cleared.request_events[0].at.clone());
+        poller
+            .store_mut()
+            .record_summary(&stored, "me", "default", &[])
+            .unwrap();
+        let mut polling = Polling::new(&poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let syncs = polling.live.syncs.clone();
+        let start = Instant::now();
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(90),
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes,
+                    previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let ask = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            // Unforced, a sync brings no extras of its own; both wait.
+            syncs.ask(false);
+            refreshes.send(pr.clone()).unwrap();
+        };
+        let (stopped, ()) = tokio::join!(polling_forever, ask);
+        assert!(stopped.is_err(), "poll_forever never returns");
+        let github = poller.github();
+        let (searches, counts) = &*github.searched_at.borrow();
+        let first = |at: &[Instant]| at.first().map(|at| (*at - start).as_secs());
+        assert_eq!(first(counts), Some(60), "the extras");
+        assert_eq!(first(searches), Some(60), "the sync");
+        assert!(poller.teams().contains(&TeamRef::new("org", "rings")));
+        let owed = poller.store().owed_review(&pr, "me").unwrap().unwrap();
+        assert_eq!(owed.request_cleared, Some(ClearedBy::Teammate));
     }
 
     /// While a rate limit pauses polling, adding a PR is refused at once,

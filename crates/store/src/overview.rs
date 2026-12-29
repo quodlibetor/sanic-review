@@ -12,7 +12,8 @@ use sanic_core::{
     pr::{PrKey, is_login},
     repo::RepoName,
     reviewers::{
-        ClearedFacts, ReviewRecord, Reviewer, SeenHead, approval_stands, request_cleared, reviewers,
+        ClearedBy, ClearedFacts, ReviewRecord, Reviewer, SeenHead, approval_stands,
+        request_cleared, reviewers,
     },
     run::RunKind,
     skip::{Skip, SkipRules},
@@ -42,17 +43,54 @@ pub(crate) fn current_run(repo: &str, number: &str) -> String {
     )
 }
 
+/// Whether a teammate's review cleared the request that brought the `prs`
+/// row `p` to you and it still needs yours: SQL for when
+/// [`sanic_core::reviewers::request_cleared`] says
+/// [`ClearedBy::Teammate`], for a PR by someone else. `?1` is you. Keep
+/// them in step.
+pub(crate) fn teammate_cleared() -> String {
+    format!(
+        "(p.asked_at IS NOT NULL AND NOT p.reviewer
+          AND EXISTS (
+              SELECT 1 FROM reviews t
+              WHERE t.repo = p.repo AND t.number = p.number AND NOT t.by_bot
+                    AND lower(t.author) NOT IN (lower(p.author), lower(?1))
+                    AND t.state != 'PENDING' AND t.submitted_at >= p.asked_at)
+          AND NOT {})",
+        has_verdict()
+    )
+}
+
+/// Whether someone's approval or change request stands on the `prs` row
+/// `p`, by their reviews or GitHub's decision, as SQL.
+pub(crate) fn has_verdict() -> &'static str {
+    "(coalesce(p.review_decision, '') IN ('APPROVED', 'CHANGES_REQUESTED')
+      OR EXISTS (
+          SELECT 1 FROM reviews v
+          WHERE v.repo = p.repo AND v.number = p.number AND NOT v.by_bot
+                AND lower(v.author) != lower(p.author)
+                AND v.state IN ('APPROVED', 'CHANGES_REQUESTED')
+                -- A later dismissal takes a verdict back.
+                AND NOT EXISTS (
+                    SELECT 1 FROM reviews d
+                    WHERE d.repo = v.repo AND d.number = v.number AND NOT d.by_bot
+                          AND lower(d.author) = lower(v.author) AND d.state = 'DISMISSED'
+                          AND (d.submitted_at, d.rowid) > (v.submitted_at, v.rowid))))"
+}
+
 /// The PRs of the reviews-you-owe list, as SQL over a `prs` row `p`: open
-/// PRs by others you review or that are pinned (by URL or by a label),
+/// PRs by others you review, whose request a teammate's review cleared
+/// ([`teammate_cleared`]), or that are pinned (by URL or by a label),
 /// which GitHub saw activity on since `?2`, if it's set, or has no
 /// timestamp stored for; a pinned one is listed whatever the window. `?1`
 /// is you; `lower()` on both sides is `is_login`'s rule.
 fn owed_terms() -> String {
     format!(
-        "p.open AND (p.reviewer OR {PINNED})
+        "p.open AND (p.reviewer OR {PINNED} OR {cleared})
          AND lower(p.author) != lower(?1)
          AND (?2 IS NULL OR {PINNED} OR p.github_updated_at IS NULL
-              OR p.github_updated_at >= ?2)"
+              OR p.github_updated_at >= ?2)",
+        cleared = teammate_cleared()
     )
 }
 
@@ -151,10 +189,10 @@ pub struct OwedReview {
     /// You've started a review of it by hand, of any head and whatever
     /// came of it: it's no longer list-only; see [`ManualReviews::lists`].
     pub hand_started: bool,
-    /// Your review cleared the request that brought it to you and nobody
+    /// Whose review cleared the request that brought it to you, if nobody
     /// has approved it, so it still needs review; see
     /// [`sanic_core::reviewers::request_cleared`].
-    pub request_cleared: bool,
+    pub request_cleared: Option<ClearedBy>,
     /// Your approval stands; see [`sanic_core::reviewers::approval_stands`].
     pub approved_by_me: bool,
     /// A request to you is pending now.
@@ -414,15 +452,8 @@ struct ReviewerInputs {
 }
 
 impl ReviewerInputs {
-    /// Everyone who reviewed, as of PR head `head`.
-    fn reviewers(&self, head: &str) -> Vec<Reviewer> {
-        let seen: Vec<SeenHead<'_>> = self
-            .heads
-            .iter()
-            .map(|(sha, seen_at)| SeenHead { sha, seen_at })
-            .collect();
-        let records: Vec<ReviewRecord<'_>> = self
-            .reviews
+    fn records(&self) -> Vec<ReviewRecord<'_>> {
+        self.reviews
             .iter()
             .map(|(author, state, submitted_at, commit)| ReviewRecord {
                 author,
@@ -430,14 +461,24 @@ impl ReviewerInputs {
                 submitted_at,
                 commit: commit.as_deref(),
             })
+            .collect()
+    }
+
+    /// Everyone who reviewed, as of PR head `head`.
+    fn reviewers(&self, head: &str) -> Vec<Reviewer> {
+        let seen: Vec<SeenHead<'_>> = self
+            .heads
+            .iter()
+            .map(|(sha, seen_at)| SeenHead { sha, seen_at })
             .collect();
-        reviewers(&records, &seen, head)
+        reviewers(&self.records(), &seen, head)
     }
 }
 
 impl Store {
-    /// Open PRs by others that you review, by repo and number: see
-    /// `PrSnapshot::is_reviewer`.
+    /// Open PRs by others that you review (`PrSnapshot::is_reviewer`), or
+    /// whose request a teammate's review cleared before you did, by repo
+    /// and number.
     /// With `since`, only those GitHub saw activity on from then on, or
     /// that have no GitHub timestamp stored.
     pub fn owed_reviews(&self, me: &str, since: Option<&str>) -> Result<Vec<OwedReview>> {
@@ -450,12 +491,58 @@ impl Store {
         Ok(self.owed(me, Scope::One(key))?.pop())
     }
 
+    /// The open PRs by others whose latest known request to `me` may have
+    /// gone with no search finding them any more, for the poller to refresh
+    /// on each sync: ones a teammate's review cleared ([`teammate_cleared`]),
+    /// and ones last seen with a request pending, whose next refresh says
+    /// what became of it. Ones a reconcile marked not open count, as nothing
+    /// says they closed; ones a refresh found closed, merged or gone don't.
+    /// With `since`, only those GitHub saw activity on from then on, so
+    /// there are never more than the window holds.
+    ///
+    /// Two kinds count only at the `first` sync under a config, as they'd
+    /// stay on the list for good: ones a refresh found no profile covers,
+    /// since refreshing them records nothing, and ones whose request went
+    /// with no review or verdict stored, which a teammate may have reviewed
+    /// since.
+    pub fn unsettled_requests(
+        &self,
+        me: &str,
+        since: Option<&str>,
+        first: bool,
+    ) -> Result<Vec<PrKey>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT p.repo, p.number FROM prs p
+             WHERE p.asked_at IS NOT NULL AND (p.review_requested OR {cleared}
+                                               OR (?3 AND NOT p.reviewer AND NOT {verdict}))
+                   AND lower(p.author) != lower(?1)
+                   AND p.closed_as IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM closed_prs c
+                                   WHERE c.repo = p.repo AND c.number = p.number)
+                   AND (?2 IS NULL OR p.github_updated_at >= ?2)
+                   AND (?3 OR p.uncovered_at IS NULL)
+             ORDER BY p.repo, p.number",
+            cleared = teammate_cleared(),
+            verdict = has_verdict()
+        ))?;
+        let rows = stmt
+            .query_map(params![me, since, first], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(repo, number)| key(&repo, number))
+            .collect()
+    }
+
     /// Whether `key` is a review you owe, not archived, that has no review
     /// on its way: no run of it is queued or running, and its latest review
     /// or regeneration either doesn't exist or is `superseded`, so it was
     /// dropped before it ran. A dropped `reply` run doesn't count: under it
     /// may be a review that failed, which only Review now starts again.
-    /// `None` otherwise.
+    /// Nor does a PR you owe only because a teammate's review cleared its
+    /// request: nothing asks you now, so only you start one. `None`
+    /// otherwise.
     pub fn unqueued_review(&self, key: &PrKey, me: &str) -> Result<Option<Unqueued>> {
         let (filter, params) = Scope::One(key).filter(&owed_terms(), "!=");
         let latest: Option<Option<String>> = self
@@ -467,7 +554,7 @@ impl Store {
                                    AND r.kind IN ('{review}', '{regenerate}')
                              ORDER BY r.queued_at DESC, r.id DESC LIMIT 1)
                      FROM prs p
-                     WHERE {filter} AND NOT p.archived
+                     WHERE {filter} AND (p.reviewer OR {PINNED}) AND NOT p.archived
                            AND NOT EXISTS (SELECT 1 FROM runs q
                                            WHERE q.repo = p.repo AND q.number = p.number
                                              AND q.status IN ('queued', 'running'))",
@@ -534,7 +621,7 @@ impl Store {
                             WHERE a.repo = p.repo AND a.number = p.number
                               AND lower(a.author) = lower(?1) AND a.state = 'APPROVED'
                               AND NOT a.by_bot),
-                    latest.id, {in_label}, latest.start_after_check
+                    latest.id, {in_label}, latest.start_after_check, p.reviewer
              FROM prs p
              LEFT JOIN runs latest ON latest.id = (
                  SELECT id FROM runs r
@@ -554,6 +641,7 @@ impl Store {
                     let asked_at: Option<String> = row.get(21)?;
                     let decision: Option<String> = row.get(22)?;
                     let has_approval: bool = row.get(23)?;
+                    let reviewer: bool = row.get(27)?;
                     let pr = OwedReview {
                         key: key_columns(row)?,
                         title: row.get(2)?,
@@ -574,21 +662,21 @@ impl Store {
                             revisable: row.get(18)?,
                         },
                         hand_started: row.get(19)?,
-                        request_cleared: false,
+                        request_cleared: None,
                         approved_by_me: false,
                         review_requested,
                         in_open_label: row.get(25)?,
                     };
-                    Ok((pr, asked_at, decision, has_approval))
+                    Ok((pr, asked_at, decision, has_approval, reviewer))
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
-            .map(|(pr, asked_at, decision, has_approval)| {
+            .map(|(pr, asked_at, decision, has_approval, reviewer)| {
                 self.finish_owed(
                     pr,
                     me,
-                    asked_at.as_deref(),
+                    (asked_at.as_deref(), reviewer),
                     decision.as_deref(),
                     has_approval,
                 )
@@ -599,11 +687,12 @@ impl Store {
     /// Fills in what `pr` takes more than its row to say. Its reviewers are
     /// summed up only when they can matter: it has a request to you on
     /// record (`asked_at`), or an approval of yours (`has_approval`).
+    /// `reviewer` is whether you review it, as last polled.
     fn finish_owed(
         &self,
         mut pr: OwedReview,
         me: &str,
-        asked_at: Option<&str>,
+        (asked_at, reviewer): (Option<&str>, bool),
         decision: Option<&str>,
         has_approval: bool,
     ) -> Result<OwedReview> {
@@ -620,7 +709,9 @@ impl Store {
             pr.request_cleared = request_cleared(&ClearedFacts {
                 asked_at,
                 review_requested: pr.review_requested,
+                reviewer,
                 review_decision: decision,
+                reviews: &inputs.records(),
                 reviewers: &reviewers,
                 me,
             });
@@ -1075,7 +1166,7 @@ mod tests {
                 claude_hold: None,
                 head_runs: HeadRuns::default(),
                 hand_started: false,
-                request_cleared: false,
+                request_cleared: None,
                 approved_by_me: false,
                 review_requested: true,
                 in_open_label: false,
@@ -1941,6 +2032,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .request_cleared
+            == Some(ClearedBy::You)
     }
 
     fn recorded(snap: &PrSnapshot) -> Store {
@@ -2054,5 +2146,286 @@ mod tests {
             assert!(brought_back(&store));
         }
         assert!(brought_back(&Store::open(&path).unwrap()));
+    }
+
+    /// A PR by alice whose request to a team of `me`'s went when bob, in
+    /// it too, left a commenting review.
+    fn cleared_by_bob() -> PrSnapshot {
+        let mut snap = cleared_by_a_comment(team());
+        snap.reviews = vec![review("r1", "bob", GithubState::Commented, REVIEWED)];
+        snap.updated_at = Some(REVIEWED.into());
+        snap
+    }
+
+    fn owed_as(store: &Store) -> Option<ClearedBy> {
+        let key = key("org/repo", 2).unwrap();
+        store.owed_review(&key, "me").unwrap()?.request_cleared
+    }
+
+    #[test]
+    fn a_request_a_teammates_comment_cleared_is_still_owed() {
+        let mut snap = cleared_by_bob();
+        let mut store = recorded(&snap);
+        assert_eq!(owed_as(&store), Some(ClearedBy::Teammate));
+        // The window, drafts and archiving apply as to any owed PR.
+        let listed = |store: &Store, since| store.owed_reviews("me", since).unwrap().len();
+        assert_eq!(listed(&store, Some(ASKED)), 1);
+        assert_eq!(listed(&store, Some("2026-01-02T00:00:00Z")), 0);
+        store.set_archived(&snap.key, true, "me").unwrap();
+        assert!(store.owed_reviews("me", None).unwrap()[0].archived);
+        store.set_archived(&snap.key, false, "me").unwrap();
+        snap.is_draft = true;
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
+        assert!(store.owed_reviews("me", None).unwrap()[0].is_draft);
+
+        // Withdrawn after all, or closed, it isn't.
+        let mut withdrawn = snap.clone();
+        withdrawn.asked_at = None;
+        let gone = recorded(&withdrawn);
+        assert!(gone.owed_reviews("me", None).unwrap().is_empty());
+        store
+            .mark_closed(&snap.key, sanic_core::pr::ClosedAs::Closed, "me")
+            .unwrap();
+        assert!(store.owed_reviews("me", None).unwrap().is_empty());
+    }
+
+    /// A request that went with nobody having reviewed since it was made
+    /// wasn't cleared by a teammate; a review alone, dismissed since or not,
+    /// says it was.
+    #[test]
+    fn only_a_teammates_review_since_the_request_clears_it() {
+        let cleared = |reviews: Vec<Review>| {
+            let mut snap = cleared_by_bob();
+            snap.reviews = reviews;
+            owed_as(&recorded(&snap))
+        };
+        let of = |who, state, at| review("r1", who, state, at);
+        let by_bot = Review {
+            by_bot: true,
+            ..of("renovate", GithubState::Commented, REVIEWED)
+        };
+        for reviews in [
+            vec![],
+            vec![of("bob", GithubState::Commented, "2025-12-01T00:00:00Z")],
+            vec![by_bot],
+            vec![of("alice", GithubState::Commented, REVIEWED)],
+        ] {
+            assert_eq!(cleared(reviews.clone()), None, "{reviews:?}");
+        }
+        for state in [GithubState::Commented, GithubState::Dismissed] {
+            let by = cleared(vec![of("bob", state, REVIEWED)]);
+            assert_eq!(by, Some(ClearedBy::Teammate));
+        }
+    }
+
+    /// `teammate_cleared`, in SQL, holds just when `request_cleared` says a
+    /// teammate's review cleared the request.
+    #[test]
+    fn the_sql_for_a_teammate_cleared_request_is_the_rule() {
+        use GithubState::{Approved, ChangesRequested, Commented, Dismissed};
+
+        const BEFORE: &str = "2025-12-01T00:00:00Z";
+        const LATER: &str = "2026-01-01T02:00:00Z";
+        let by = |id: &str, who: &str, state, at: &str| review(id, who, state, at);
+        let bot = Review {
+            by_bot: true,
+            ..by("b1", "renovate", Approved, REVIEWED)
+        };
+        let histories = [
+            vec![],
+            vec![by("r1", "bob", Commented, REVIEWED)],
+            vec![by("r1", "bob", Approved, REVIEWED)],
+            vec![by("r1", "bob", ChangesRequested, REVIEWED)],
+            vec![by("r1", "bob", Dismissed, REVIEWED)],
+            // In the same second as the request, or only before it.
+            vec![by("r1", "bob", Commented, ASKED)],
+            vec![by("r1", "bob", Commented, BEFORE)],
+            vec![by("r1", "bob", Dismissed, BEFORE)],
+            vec![
+                by("r1", "bob", Approved, BEFORE),
+                by("r2", "carol", Commented, REVIEWED),
+            ],
+            // A verdict, then a comment, which keeps it.
+            vec![
+                by("r1", "bob", ChangesRequested, REVIEWED),
+                by("r2", "bob", Commented, LATER),
+            ],
+            // Taken back by a later dismissal, in the same second too, and
+            // whatever the login's case; not by an earlier one or another's.
+            vec![
+                by("r1", "bob", Approved, REVIEWED),
+                by("r2", "Bob", Dismissed, LATER),
+            ],
+            vec![
+                by("r1", "bob", Approved, REVIEWED),
+                by("r2", "bob", Dismissed, REVIEWED),
+            ],
+            vec![
+                by("r1", "bob", Dismissed, REVIEWED),
+                by("r2", "bob", Approved, LATER),
+            ],
+            vec![
+                by("r1", "bob", Approved, REVIEWED),
+                by("r2", "carol", Dismissed, LATER),
+            ],
+            // Neither a bot nor the PR's author clears it or gives a verdict.
+            vec![bot.clone()],
+            vec![bot, by("r1", "bob", Commented, REVIEWED)],
+            vec![by("r1", "Alice", Commented, REVIEWED)],
+            vec![
+                by("r1", "Alice", ChangesRequested, REVIEWED),
+                by("r2", "bob", Commented, REVIEWED),
+            ],
+            // Yours, in any state and whenever.
+            vec![by("r1", "Me", Commented, REVIEWED)],
+            vec![by("r1", "me", Commented, BEFORE)],
+            vec![by("r1", "me", ChangesRequested, REVIEWED)],
+            vec![by("r1", "me", Dismissed, REVIEWED)],
+        ];
+        let decisions = [
+            None,
+            Some("REVIEW_REQUIRED"),
+            Some("APPROVED"),
+            Some("CHANGES_REQUESTED"),
+        ];
+        let (mut held, mut not) = (false, false);
+        for reviews in &histories {
+            for decision in decisions {
+                for asked in [None, Some(ASKED)] {
+                    for pending in [false, true] {
+                        let mut snap = cleared_by_bob();
+                        snap.reviews.clone_from(reviews);
+                        snap.review_decision = decision.map(str::to_owned);
+                        snap.asked_at = asked.map(str::to_owned);
+                        snap.review_requested = pending;
+                        let store = recorded(&snap);
+                        let sql: bool = store
+                            .conn
+                            .query_row(
+                                &format!("SELECT {} FROM prs p", teammate_cleared()),
+                                ["me"],
+                                |row| row.get(0),
+                            )
+                            .unwrap();
+                        let inputs = store.reviewer_inputs(&snap.key).unwrap();
+                        let rule = request_cleared(&ClearedFacts {
+                            asked_at: asked,
+                            review_requested: pending,
+                            reviewer: snap.is_reviewer("me"),
+                            review_decision: decision,
+                            reviews: &inputs.records(),
+                            reviewers: &inputs.reviewers(&snap.head_sha),
+                            me: "me",
+                        });
+                        let rule = rule == Some(ClearedBy::Teammate);
+                        assert_eq!(sql, rule, "{snap:?}");
+                        // And it's what lists a PR nothing else does.
+                        let owed = store.owed_review(&snap.key, "me").unwrap();
+                        assert_eq!(owed.is_some(), rule || snap.is_reviewer("me"));
+                        held |= rule;
+                        not |= !rule;
+                    }
+                }
+            }
+        }
+        assert!(held && not);
+    }
+
+    #[test]
+    fn unsettled_requests_are_those_nothing_says_are_over() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut record = |number: u32, edit: &dyn Fn(&mut PrSnapshot)| {
+            let mut snap = cleared_by_bob();
+            snap.key.number = number;
+            for review in &mut snap.reviews {
+                review.id = format!("r{number}");
+            }
+            edit(&mut snap);
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
+            snap.key
+        };
+        let cleared = record(1, &|_| {});
+        // Last seen with the request pending.
+        let pending = record(2, &|s| {
+            s.review_requested = true;
+            s.reviews.clear();
+        });
+        // Gone with nobody having reviewed.
+        let unreviewed = record(10, &|s| s.reviews.clear());
+        // Nor is there anything to ask about with a verdict, or once closed.
+        record(11, &|s| {
+            s.reviews.clear();
+            s.review_decision = Some("CHANGES_REQUESTED".into());
+        });
+        let unreviewed_merged = record(12, &|s| s.reviews.clear());
+        record(3, &|s| s.asked_at = None);
+        record(4, &|s| s.reviews[0].state = GithubState::Approved);
+        record(5, &|s| s.reviews[0].author = "me".into());
+        record(6, &|s| s.author = "Me".into());
+        let quiet = record(7, &|s| s.updated_at = Some("2025-12-01T00:00:00Z".into()));
+        let (merged, checked) = (record(8, &|_| {}), record(9, &|_| {}));
+        store
+            .mark_closed(&merged, sanic_core::pr::ClosedAs::Merged, "me")
+            .unwrap();
+        store
+            .mark_closed(&unreviewed_merged, sanic_core::pr::ClosedAs::Merged, "me")
+            .unwrap();
+        store.remember_closed(&checked, REVIEWED).unwrap();
+        // Dropped by a reconcile, which says nothing of how it stands.
+        store.keep_open(&[]).unwrap();
+        assert_eq!(
+            store.unsettled_requests("me", Some(ASKED), false).unwrap(),
+            [cleared.clone(), pending.clone()]
+        );
+        assert_eq!(
+            store.unsettled_requests("me", None, false).unwrap(),
+            [cleared.clone(), pending.clone(), quiet.clone()]
+        );
+        store.unpin(&quiet).unwrap();
+        assert_eq!(
+            store.unsettled_requests("me", None, false).unwrap(),
+            [cleared.clone(), pending.clone()]
+        );
+        assert_eq!(
+            store.unsettled_requests("me", None, true).unwrap(),
+            [&cleared, &pending, &quiet, &unreviewed].map(Clone::clone)
+        );
+        assert_eq!(
+            store.unsettled_requests("me", Some(ASKED), true).unwrap(),
+            [cleared, pending, unreviewed]
+        );
+    }
+
+    /// Only a PR something still asks you to review has a dropped review
+    /// queued again.
+    #[test]
+    fn a_teammate_cleared_request_queues_no_dropped_review() {
+        let mut snap = cleared_by_bob();
+        let mut store = recorded(&snap);
+        assert_eq!(store.unqueued_review(&snap.key, "me").unwrap(), None);
+        let request = store.review_request(&snap.key).unwrap().unwrap();
+        let run = store.queue_review(&request).unwrap().unwrap();
+        store.supersede_run(run.id).unwrap();
+        assert_eq!(store.unqueued_review(&snap.key, "me").unwrap(), None);
+        snap.review_requested = true;
+        store.record_whole(&snap, "me", "default", &[]).unwrap();
+        assert_eq!(
+            store.unqueued_review(&snap.key, "me").unwrap(),
+            Some(Unqueued::Dropped)
+        );
+    }
+
+    #[test]
+    fn your_teams_are_kept_for_the_next_start() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.teams("me").unwrap(), None);
+        let teams = [TeamRef::new("org", "backend"), TeamRef::new("org", "rings")];
+        store.set_teams("me", &teams).unwrap();
+        assert_eq!(store.teams("Me").unwrap().unwrap(), teams);
+        // Another account's say nothing of yours.
+        assert_eq!(store.teams("tails").unwrap(), None);
+        // In none is known too.
+        store.set_teams("me", &[]).unwrap();
+        assert_eq!(store.teams("me").unwrap(), Some(vec![]));
     }
 }

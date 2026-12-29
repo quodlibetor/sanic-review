@@ -20,6 +20,7 @@ use sanic_core::{
     label::clean_title,
     manual::ManualReviews,
     pr::PrKey,
+    reviewers::ClearedBy,
     run::RunKind,
     skip::{PrFacts, Skip},
     start::{ReviewNow, Why},
@@ -563,7 +564,7 @@ impl OwedGroup {
             || run_failed(class)
             || overview.to_post(&pr.key) > 0
             || overview.submit_review(&pr.key)
-            || request_cleared(pr)
+            || request_cleared(pr).is_some()
         {
             Self::NeedsYou
         } else if label == "held" && owed_now(pr, overview) == ReviewNow::Start(Why::Held) {
@@ -582,10 +583,10 @@ impl OwedGroup {
     }
 }
 
-/// Whether your review cleared the request for `pr`, which nobody has
-/// approved: it still needs review. Archived, it's silent like any other.
-pub(crate) fn request_cleared(pr: &OwedReview) -> bool {
-    pr.request_cleared && !pr.archived
+/// Whose review cleared the request for `pr`, if nobody has approved it: it
+/// still needs review. Archived, it's silent like any other.
+pub(crate) fn request_cleared(pr: &OwedReview) -> Option<ClearedBy> {
+    pr.request_cleared.filter(|_| !pr.archived)
 }
 
 /// Where one of your PRs sits in the index.
@@ -772,7 +773,7 @@ fn owed_lead(pr: &OwedReview, overview: &Overview, label: &str, class: &str) -> 
             LeadKind::SubmitReview,
             Tag::new("Submit review", Tone::Need, Shape::Check),
         )
-    } else if request_cleared(pr) {
+    } else if request_cleared(pr).is_some() {
         Lead::new(
             LeadKind::RequestCleared,
             Tag::new("Not approved", Tone::Need, Shape::Ring),
@@ -1769,7 +1770,7 @@ pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
         skip: None,
         waiting: None,
         not_queued: None,
-        request_cleared: false,
+        request_cleared: None,
         manual_reviews: run.is_some_and(|run| overview.manual.holds(&run.profile, &app.me)),
         claude_hold: None,
         output: None,
@@ -1807,7 +1808,7 @@ pub(crate) fn closed_cells(app: &App, member: &Member, overview: &Overview, tag:
         skip: None,
         waiting: None,
         not_queued: None,
-        request_cleared: false,
+        request_cleared: None,
         manual_reviews: false,
         claude_hold: None,
         output: None,

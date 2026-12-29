@@ -804,8 +804,20 @@ polls:
   poller never marks them read.
 - **Syncs.** A slower loop that searches
   `is:open is:pr review-requested:@me` and `is:open is:pr involves:@me`,
-  then queues the PRs found and the pinned ones (see Sync cadence below
-  for when). For each it fetches a summary: head SHA, reviews, review threads and
+  then queues the PRs found, the pinned ones, and those with a request to
+  you on record that neither search found
+  (`Store::unsettled_requests`; see Sync cadence below for when). The last
+  are PRs whose request a teammate's review cleared, which GitHub's
+  searches no longer return though they still need you (see Request
+  history), and PRs last seen with a request pending, whose refresh says
+  whether it was cleared or withdrawn, or the PR closed. They're kept to
+  the recency window, and leave out any PR a refresh found closed, merged
+  or gone. One a refresh finds no profile covers, such as one that moved out
+  of a profile's paths, is let go too, and asked about again once after each
+  start or config load. So is one whose request went with no review or
+  verdict stored, since a teammate may have reviewed it after that. One that an earlier sync marked not open, only because no search
+  found it, is among them, so it comes back by itself once its refresh finds
+  it open. A tracked PR in none of these is marked not open. For each it fetches a summary: head SHA, reviews, review threads and
   comments, but not the comments' bodies (see Summaries), several PRs to
   a request (see Batched refreshes). This catches whatever
   notifications miss, for example ones read in the browser.
@@ -868,7 +880,8 @@ against stored state, never from notification payloads.
 - **Extras.** Your teams, the members of the teams `auto_review_authors`
   names, and the hidden counts run every `poll.reconcile_secs` on a
   deadline of their own, which syncs don't restart, so syncs in front
-  never put them off. A picked window and a config reload make both a
+  never put them off. Extras a rate limit cuts short run again as its
+  pause ends, before the sync it put off. A picked window and a config reload make both a
   sync and the extras due at once, and Refresh now runs both.
 - **Budget back-off.** The client records the rate-limit headers of every
   answer (one record per token, which the dashboard's requests feed too).
@@ -1040,7 +1053,18 @@ against stored state, never from notification payloads.
   allows it. The filter is an ordered list of globs where the last match
   wins and `!` excludes. A glob with a `/` matches `org/slug`, otherwise it
   matches the slug. The default is `["*"]`. If the team lookup fails, the
-  last known teams are kept and discovery carries on.
+  last known teams are kept, from before a restart too (they're in
+  `poll_state`, with the login they're of; another's count as never known),
+  and discovery carries on. Being in none counts as known.
+  Until a lookup has succeeded for your login, only a request to you by
+  name is a new one. The asked-at on record (see Request history) is kept
+  while a request made at that time to a team the filter allows stands, so a
+  refresh meanwhile can't take not knowing for a withdrawal, and a request
+  last seen pending stays so while one of those teams is still asked.
+  Requests made together share a time, so which of the teams is yours can't
+  be told, and withdrawing only yours isn't noticed until a lookup succeeds.
+  If you were asked by name at that time, that was the request, and no
+  team's keeps it.
 - **Request history.** `reviewRequests` only says who is asked now, and
   GitHub empties it of a request your review satisfied. The PR query also
   fetches the newest 50 `ReviewRequestedEvent` and
@@ -1048,12 +1072,23 @@ against stored state, never from notification payloads.
   with their times; bot and mannequin reviewers are dropped), and warns
   when older ones were cut off. GitHub records a removal only when someone
   withdraws a request; a review that satisfies one leaves no event, so a
-  request with no removal after it was cleared by a review. The poller
+  request with no removal after it was cleared by a review: yours, or, for
+  a team's request, that of anyone in the team, a comment included. The poller
   reduces the events to **asked-at**: the time of the newest request to
   you, direct or through a team you're in that `review_requests.teams`
   allows, whose reviewer's latest event isn't a removal. It's stored on
   the PR, and is empty when there's none, so it follows a membership or
-  filter change at the PR's next refresh.
+  filter change at the PR's next refresh. A PR with an asked-at, no
+  request pending and no review of yours is one a teammate's review
+  cleared, if someone other than its author, you or a bot has reviewed it
+  since that time. A review counts in any state, dismissed or an empty
+  comment included, as GitHub drops the request for each. With no such
+  review the request went some other way, such as GitHub replacing a team
+  with members it assigned, and the PR isn't owed for it. You still owe a
+  cleared one until someone's approval or change request stands
+  (`sanic_core::reviewers::request_cleared`, and
+  `teammate_cleared` in the store, the same rule in SQL, with a test that
+  holds the two together).
 - **Reactions.** A reaction answers a comment: yours answer others', and
   the PR author's answer yours. A summary's comments only say whether you
   reacted, since everyone's reactions would double its cost. Before an
@@ -1272,9 +1307,12 @@ Rules:
   Such a head isn't debounced at all, so a review manual reviews hold
   still shows as held after a restart rather than as waiting. A
   reloaded `quiet_secs` applies from the next trigger on.
-- **Coming back raises no trigger.** A PR whose request your commenting
-  review cleared returns to Needs you (see Dashboard) without queueing
-  anything; the triggers above are unchanged.
+- **Coming back raises no trigger.** A PR whose request a commenting
+  review cleared, yours or a teammate's, is under Needs you (see
+  Dashboard) without queueing anything; the triggers above are unchanged.
+  So a push to one a teammate's review cleared queues nothing, as you
+  aren't its reviewer (`PrSnapshot::is_reviewer`), nor is its dropped review
+  queued again: Review now starts one.
 - **Skips.** These PRs are never reviewed automatically:
   - archived ones (see Archive);
   - ones whose author `authors` excludes. It works as `teams` does: globs,
@@ -1319,8 +1357,8 @@ Rules:
     and only glob syntax is special, so `(` and `)` match themselves.
 
   When a review comes due it's also skipped if the PR is stale: a refresh
-  found it closed or merged, you wrote it, or your request was withdrawn
-  and you never reviewed it.
+  found it closed or merged, you wrote it, or nothing asks you to review it
+  any more (see Stale reviews).
 
   The check runs when a review comes due, against the PR and config at
   that moment, so edits, archiving and config reloads in the meantime
@@ -1456,17 +1494,23 @@ Rules:
   - a refresh found it closed or merged. Falling out of the recency window
     doesn't count: that's a view of the PR, not a fact about it;
   - you wrote it;
-  - your request was withdrawn and you never reviewed it, it's in no
+  - your request was withdrawn, or went with nobody having reviewed since
+    or given a verdict, and you never reviewed it, it's in no
     open label, and you haven't added it by URL: membership, and a pin by
     URL while it lasts, count as being asked to review, so a pasted PR, or
     one you added by URL, that never requested you isn't dropped for it. Ungrouping the group, or
     removing the PR from it, ends that, and the next sweep drops its
     queued, unstarted automatic review unless a request to you or another
-    open label still covers it;
+    open label still covers it. A request a teammate's review cleared
+    wasn't withdrawn (see Request history), so it still covers the PR,
+    though what the teammate left may drop the review by the next rule;
   - someone other than its author left an approving or
     changes-requested review on its current head, or a commenting one
     with a body. Bots' reviews don't count, nor do the empty commenting
-    reviews thread replies are stored as.
+    reviews thread replies are stored as;
+  - a teammate's review cleared your request, and then someone approved it
+    or requested changes, on an older head too. What keeps a withdrawn
+    request's review keeps this one's.
 
   It's checked after each refresh of a PR, for that PR, and for every PR
   at `serve`'s start, so a review held under manual reviews doesn't sit in
@@ -1478,7 +1522,9 @@ Rules:
   effort you gave, and counts as yours if its PR changes profile first.
   Dropping is logged on the PR
   with why, and a new push or request reviews it again, as does the PR
-  being owed again (see Dropped reviews). `S` on the queue,
+  being owed again (see Dropped reviews). Not a push to a PR you owe only
+  because a teammate's review cleared its request, which waits for a new
+  request or Review now. `S` on the queue,
   in the TUI or the dashboard, does the same for every PR on demand.
 - **Archive.** Archiving a PR is yours alone to set and clear: new pushes
   and comments don't clear it. An archived PR is silent: it gets no
@@ -1490,7 +1536,8 @@ Rules:
   which write the store directly and work while `serve` runs. Archiving
   also removes the diff the dashboard read for the PR from its mirror and
   kept (see Files changed); opening its page reads it again.
-- **Dropped reviews.** A review you owe whose latest review (or
+- **Dropped reviews.** A review you owe, but for one you owe only because a
+  teammate's review cleared its request, whose latest review (or
   regeneration; a `reply` run doesn't count) was queued and
   dropped (`superseded`) before it ran, with no run of it queued or
   running and none waiting out the quiet period, is queued again: after
@@ -2633,7 +2680,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made, when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next summary), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made (`asked_at`; see Request history), when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next summary), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, its lines in the commit it was left on, its diff hunk, when a fetch of the hunk alone was last answered (`hunk_at`) and how many such fetches have failed since and when the next may go (`hunk_tries`, `hunk_retry_at`), and when it was found deleted on GitHub (`deleted_at`; see Deleted comments) |
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
@@ -2811,8 +2858,8 @@ fonttools (run through `uv`, which only this task needs) to
   - reviews you owe: **Needs you** (pending drafts, accepted drafts not
     yet posted, every draft rejected with no review of yours on that
     commit, a review you haven't looked at, comments to answer, a run
-    that failed or crashed, or a request your commenting review cleared
-    that nobody has approved), **Held**, **In flight**
+    that failed or crashed, or a request a commenting review cleared, yours
+    or a teammate's, on a PR nobody has approved), **Held**, **In flight**
     (waiting out the quiet period, queued or running), **Not queued**
     (list-only PRs; see `other_authors` under Process model) and **Nothing
     to do now** (skipped, archived, posted, or reviewed with nothing
@@ -2885,7 +2932,7 @@ fonttools (run through `uv`, which only this task needs) to
     needs. It holds when, as last polled, all of these do
     (`sanic_core::reviewers::request_cleared`): a request to you, direct or
     through a team you're in that `teams` allows, was made and not
-    withdrawn (the PR's asked-at, see GitHub ingestion); none is pending
+    withdrawn (the PR's asked-at, see Request history); none is pending
     now; your latest review came at or after it; you stand at commenting,
     which is what `reviewers` says of you, so an approval or a standing
     change request doesn't qualify (a dismissed change request no longer
@@ -2896,13 +2943,25 @@ fonttools (run through `uv`, which only this task needs) to
     changes, the PR closes, you archive it, or a request returns it to the
     normal path: a re-request makes it pending. A change request of yours
     waits for a push instead, as before. PRs you only commented on, with no
-    request to you on record, aren't affected. A team request a teammate's
-    review satisfied before yours comes back too: GitHub drops it without a
-    removal event, so the stored data can't tell who cleared it. It's not a
-    trigger and queues nothing: a push still triggers the push review, and
-    Review now works as before. Draft PRs aren't excluded, and `authors`,
+    request to you on record, aren't affected.
+
+    A PR whose team request a teammate's review cleared, which you never
+    reviewed, is Needs you in the same way, with the same tag. Its note says
+    "Not approved: a teammate's review cleared the request for yours, and
+    nobody has approved it or requested changes yet." The same conditions
+    hold, but the review since the request is someone else's (see Request
+    history) and you have none, and a standing change request by anyone, or
+    as GitHub's decision, ends it too, since the PR then waits on its
+    author. Once you review it, it's judged by your review, as above. Once
+    ended, it's no longer polled for this, so a dismissal of that verdict
+    brings it back only if something else, such as a notification,
+    refreshes it.
+
+    Neither is a trigger, and neither queues anything: a push still triggers
+    the push review of a PR you've reviewed, and Review now works on both.
+    Draft PRs aren't excluded, and `authors`,
     archiving, the recency window and list-only PRs apply as they do to any
-    other Needs-you signal. It reads only stored state, so it survives
+    other Needs-you signal. Both read only stored state, so they survive
     restarts; a PR stored before asked-at existed shows it from its next
     refresh, which `serve`'s first sync makes;
   - your PRs: **Needs you** (comments to answer, changes requested or
@@ -4620,7 +4679,8 @@ fonttools (run through `uv`, which only this task needs) to
     window), and a review you owe, your own or archived goes straight to
     its card, with nothing fetched or pinned: it behaves as before. A
     polled PR you no longer owe, such as one whose request was withdrawn,
-    is fetched and pinned as below, so it's owed again; when the pins are
+    is fetched and pinned as below, so it's owed again (one whose request a
+    teammate's review cleared is still owed, so it goes to its card); when the pins are
     all taken, a rate limit refuses the fetch, or `serve` can't be asked,
     its card opens anyway, as before.
   - Any other PR is fetched by `serve`'s poller as a refresh would, past
@@ -5333,10 +5393,11 @@ fonttools (run through `uv`, which only this task needs) to
     refused one corrects itself within a moment, and a run that started or
     finished leaves the list either way.
   - **Reviews you owe:** open PRs by others that you review: your review
-    is requested, or you've left one in any state. Submitting a review
+    is requested, or you've left one in any state, or a teammate's review
+    cleared the request before you did (see Request history). Submitting a review
     clears GitHub's request and a push can dismiss the review, so a PR stays
     here through both. The push and ready-for-review triggers use the same
-    rule (`PrSnapshot::is_reviewer`). PRs by an author `authors` excludes
+    rule but for the teammate's (`PrSnapshot::is_reviewer`). PRs by an author `authors` excludes
     aren't listed (see Skips), so `r` can't reach them; their dashboard
     page or `sanic-review review` can. Each row has its PR state (below),
     then the latest run's status (queued, held by manual reviews,
@@ -5348,7 +5409,7 @@ fonttools (run through `uv`, which only this task needs) to
     A PR pinned by a label shows here whatever the window, as one pinned
     by URL does; the TUI has no group view. A list-only PR shows `not queued`, dim and with no countdown, in
     place of `waiting`; its `r` card says what the dashboard's does. A PR
-    whose request your review cleared, with no approval, shows
+    whose request your review or a teammate's cleared, with no approval, shows
     `not approved` in yellow, after `archived` and before the skip, wait
     and run labels; the TUI has no groups, so that label is where it says
     what the PR needs. A PR that isn't reviewed automatically shows why instead: `archived`,

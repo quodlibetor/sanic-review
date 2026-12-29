@@ -17,7 +17,6 @@ use sanic_core::{
     hold::ClaudeHold,
     label::{clean_title, visible_text},
     pr::{PrKey, Thread, is_login},
-    reviewers::REQUEST_CLEARED_NOTE,
     run::ProcedureCheck,
     state::PrState,
 };
@@ -451,8 +450,8 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
                     @if h.refresh.is_some() { span.stag.t-run { "refreshing…" } }
                 }
             }
-            @if h.owed.is_some_and(index::request_cleared) {
-                p.note.dim { (REQUEST_CLEARED_NOTE) }
+            @if let Some(by) = h.owed.and_then(index::request_cleared) {
+                p.note.dim { (by.note()) }
             }
             (status_line.render(h))
             (shown_notes(app, h))

@@ -275,7 +275,7 @@ mod tests {
             claude_hold: None,
             head_runs: sanic_store::HeadRuns::default(),
             hand_started: false,
-            request_cleared: false,
+            request_cleared: None,
             approved_by_me: false,
             review_requested: false,
             in_open_label: false,

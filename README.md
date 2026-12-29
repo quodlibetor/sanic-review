@@ -197,7 +197,7 @@ sanic-review install-skill       # teach your Claude Code agents to group the PR
 **The index** has two tabs, "Reviews you owe" and "Your PRs", each in
 sections by what the PRs want from you. Reviews you owe are **Needs you** (drafts to decide on,
 comments to answer, a review you haven't looked at, a failed run, or
-a PR your comment review cleared the request for that nobody has approved,
+a PR nobody has approved whose request was cleared by a comment review, yours or a teammate's,
 which leads with `not approved`),
 **Held** (waiting for you to start them), **In flight** and **Nothing to do
 now**. Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
