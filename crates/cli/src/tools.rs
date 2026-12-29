@@ -24,6 +24,7 @@ use sanic_core::{
 };
 use sanic_runner::{
     data_tools::{Source, ready, url_password},
+    outputs::{Heard, News},
     plugin::{off_default_branch, skill_files},
     vcs::VcsResolver,
 };
@@ -149,8 +150,9 @@ pub async fn run(args: ToolsArgs) -> Result<()> {
             // Its command has a process group of its own, which Ctrl-C
             // doesn't reach, nor does what else ends this.
             let mut ended = Ended::listen();
+            let mut hear = stderr_as_it_comes(|more| eprint!("{more}"));
             let answer = tokio::select! {
-                answer = mcp::try_data_tool(tool, &arguments, &paths.data_dir) => answer?,
+                answer = mcp::try_data_tool(tool, &arguments, &paths.data_dir, &mut hear) => answer?,
                 _ = tokio::signal::ctrl_c() => bail!("interrupted"),
                 () = ended.recv() => bail!("ended"),
             };
@@ -167,6 +169,22 @@ pub async fn run(args: ToolsArgs) -> Result<()> {
             let added = add(&text, profile.as_deref(), &paths, &VcsResolver, ask)?;
             println!("{added}");
             Ok(())
+        }
+    }
+}
+
+/// Gives `print` what a command adds to its stderr, which may ask for a login.
+/// No more once it has said more than is kept, since what's added isn't known
+/// then.
+fn stderr_as_it_comes(mut print: impl FnMut(&str)) -> impl FnMut(News) {
+    let mut printed = String::new();
+    move |news| {
+        let News::Said(Heard { stderr: said, .. }) = news else {
+            return;
+        };
+        if !said.cut {
+            print(said.text.strip_prefix(&printed).unwrap_or(&said.text));
+            printed = said.text;
         }
     }
 }
@@ -551,13 +569,33 @@ mod tests {
         assert_eq!(runs.count(), 1, "{said}");
     }
 
+    #[test]
+    fn trying_one_prints_its_stderr_as_it_comes() {
+        let mut printed = Vec::new();
+        let mut hear = stderr_as_it_comes(|more| printed.push(more.to_owned()));
+        for text in [
+            "Log in at ",
+            "Log in at https://sso.example/",
+            "a new start",
+        ] {
+            let mut heard = Heard::default();
+            heard.stderr.text = text.into();
+            hear(News::Said(heard));
+        }
+        drop(hear);
+        assert_eq!(
+            printed,
+            ["Log in at ", "https://sso.example/", "a new start"]
+        );
+    }
+
     #[tokio::test]
     async fn trying_one_answers_as_serve_would() {
         let dir = tempfile::TempDir::new().unwrap();
         let paths = paths(dir.path());
         let tool = block(BLOCK, &paths).unwrap().remove(0);
         let attempt = async |arguments| {
-            mcp::try_data_tool(&tool, &arguments, &paths.data_dir)
+            mcp::try_data_tool(&tool, &arguments, &paths.data_dir, &mut |_| {})
                 .await
                 .unwrap()
         };

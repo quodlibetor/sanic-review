@@ -16,6 +16,7 @@ use color_eyre::eyre::Report;
 use sanic_core::data_tools::DataTool;
 use sanic_runner::{
     data_tools::{MAX_ESCAPED, Ran, ready},
+    outputs::{Call, News},
     plugin::off_default_branch,
 };
 use sanic_store::DataCall;
@@ -110,12 +111,17 @@ impl Access {
             arguments: arguments.to_string(),
             error: Some("cut_short".into()),
         };
-        let row = lock(&self.store).record_data_call(grant.by.run, &call);
-        let row = row.map_err(|err| unrecorded(&err))?;
+        let run = grant.by.run;
+        let record = || lock(&self.store).record_data_call(run, &call);
+        // Going until its end is on record.
+        let begun = self
+            .outputs
+            .begin(run, &grant.terms.key, &tool.name, record);
+        let mut going = begun.map_err(|err| unrecorded(&err))?;
         let answer = if before == MAX_DATA_CALLS {
             Err(past_limit())
         } else {
-            self.asked_data(grant, tool, arguments).await
+            self.asked_data(grant, tool, arguments, &mut going).await
         };
         let error = answer.as_ref().err().map(Refusal::recorded);
         match &error {
@@ -124,7 +130,7 @@ impl Access {
                 info!(%url, tool = tool.name, error, "a data tool gave an agent nothing");
             }
         }
-        let settled = lock(&self.store).settle_data_call(row, error.as_deref());
+        let settled = lock(&self.store).settle_data_call(going.id(), error.as_deref());
         settled.map_err(|err| unrecorded(&err))?;
         answer
     }
@@ -134,6 +140,7 @@ impl Access {
         grant: &Grant,
         tool: &DataTool,
         arguments: &Value,
+        call: &mut Call,
     ) -> Result<Value, Refusal> {
         let asked = &grant.kept.data;
         let args = tool
@@ -162,7 +169,9 @@ impl Access {
         };
         // Once nothing is left to wait for.
         self.may_have_data(grant).await?;
-        attempt(tool, &args, &self.data_dir).await.map_err(|err| {
+        call.runs();
+        let hear = &mut |news| call.hear(news);
+        attempt(tool, &args, &self.data_dir, hear).await.map_err(|err| {
             warn!(url = %grant.terms.key.url(), tool = tool.name, "running a data tool failed: {err:?}");
             Refusal::new(
                 "tool_unavailable",
@@ -231,21 +240,23 @@ async fn attempt(
     tool: &DataTool,
     args: &[String],
     data_dir: &Path,
+    hear: &mut (dyn FnMut(News) + Send),
 ) -> Result<Result<Value, Refusal>, Report> {
     let own: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let ran = ready(tool, data_dir, &own)?.run(args).await?;
+    let ran = ready(tool, data_dir, &own)?.run(args, hear).await?;
     Ok(answered(ran, tool))
 }
 
 /// What an agent would get for calling `tool` with `arguments`, by any run that
-/// may.
+/// may. `hear` gets what it says as it says it.
 pub(in crate::mcp) async fn try_out(
     tool: &DataTool,
     arguments: &Value,
     data_dir: &Path,
+    hear: &mut (dyn FnMut(News) + Send),
 ) -> Result<Result<Value, Refusal>, Report> {
     match tool.render(arguments) {
-        Ok(args) => attempt(tool, &args, data_dir).await,
+        Ok(args) => attempt(tool, &args, data_dir, hear).await,
         Err(why) => Ok(Err(Refusal::new("invalid_arguments", why))),
     }
 }

@@ -92,6 +92,63 @@ pub fn clean_text(text: &str) -> String {
     text.chars().filter(|c| !forbidden(*c)).collect()
 }
 
+/// What a command said, for a page or a terminal to show as lines of text:
+/// [`clean_text`] but for line breaks and tabs, and without the sequences a
+/// terminal acts on. Where one makes a link, its address stays.
+#[must_use]
+pub fn clean_output(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.peek() {
+                Some('[') => {
+                    chars.next();
+                    skip_control(&mut chars);
+                }
+                Some(']') => {
+                    chars.next();
+                    if let Some(link) = system_command(&mut chars) {
+                        out.push_str(&clean_text(&link));
+                        out.push(' ');
+                    }
+                }
+                Some(' '..='~') => skip_control(&mut chars),
+                _ => {}
+            },
+            '\u{9b}' => skip_control(&mut chars),
+            // One that goes back to the start of its line writes over it.
+            '\r' if chars.peek() != Some(&'\n') => out.push('\n'),
+            '\n' | '\t' => out.push(c),
+            c if forbidden(c) => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+/// Skips the rest of a sequence that ends with a letter or the like.
+fn skip_control(chars: &mut Chars<'_>) {
+    while chars.next_if(|c| matches!(c, ' '..='?')).is_some() {}
+    chars.next_if(|c| matches!(c, '@'..='~'));
+}
+
+/// Skips one that ends with a bell or `ESC \`, or its line. The address in it,
+/// if it starts a link.
+fn system_command(chars: &mut Chars<'_>) -> Option<String> {
+    let mut said = String::new();
+    while let Some(c) = chars.next_if(|c| !matches!(c, '\u{7}' | '\u{1b}' | '\n')) {
+        said.push(c);
+    }
+    if chars.next_if_eq(&'\u{7}').is_none() && chars.next_if_eq(&'\u{1b}').is_some() {
+        chars.next_if_eq(&'\\');
+    }
+    let (_, link) = said.strip_prefix("8;")?.split_once(';')?;
+    (!link.is_empty()).then(|| link.to_owned())
+}
+
 /// A PR's title, for wherever it's shown: [`clean_text`], but for the joiners within an
 /// emoji, which would come apart into several without them.
 #[must_use]
@@ -468,6 +525,26 @@ mod tests {
             visible_line("a\n\r\t\u{85}\u{2028}\u{2029}\u{1b}b\u{202e}\u{3164}c"),
             format!("a{}b\u{fffd}\u{fffd}c", "\u{fffd}".repeat(7))
         );
+    }
+
+    #[test]
+    fn output_is_only_text_but_keeps_its_lines_and_links() {
+        for (said, shown) in [
+            ("a\u{1b}[1;31mb\u{1b}[0m\tc\r\nd", "ab\tc\nd"),
+            ("10%\r20%\r", "10%\n20%\n"),
+            ("\u{1b}[2J\u{1b}[H\u{1b}(B\u{1b}=\u{9b}2Kx\u{7}\u{0}", "x"),
+            ("\u{1b}]0;a title\u{7}x\u{1b}]52;c;aGk=\u{1b}\\y", "xy"),
+            (
+                "\u{1b}]8;;https://sso.example/\u{1b}\\log in\u{1b}]8;;\u{1b}\\ now",
+                "https://sso.example/ log in now",
+            ),
+            ("\u{1b}]0;no end\nnext", "\nnext"),
+            ("a\u{202e}b\u{200b}c\u{1b}", "abc"),
+            ("\u{1b}[31", ""),
+        ] {
+            assert_eq!(clean_output(said), shown, "{said:?}");
+            assert_eq!(clean_output(shown), shown);
+        }
     }
 
     #[test]

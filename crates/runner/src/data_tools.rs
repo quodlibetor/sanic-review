@@ -6,7 +6,6 @@
 //! when it's done, takes too long, says too much, or is dropped.
 
 use std::{
-    borrow::Cow,
     ffi::{OsStr, OsString},
     fmt,
     net::Ipv6Addr,
@@ -21,6 +20,7 @@ use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
 use sanic_core::{
     data_tools::{DataTool, Element, Kind, Program, TIMES},
     env::{is_git_config_var, is_secret_var, is_withheld, parse_file},
+    label::clean_output,
 };
 use serde_json::{Map, Value, json};
 use tokio::{
@@ -28,13 +28,20 @@ use tokio::{
     time::Instant,
 };
 
-use crate::claude::KillGroup;
+use crate::{
+    claude::KillGroup,
+    outputs::{self, Heard, News},
+};
 
 /// The most bytes that a tool's output may take in JSON, where a quote or a
 /// newline takes more than it does here.
 pub const MAX_ESCAPED: usize = 56 * 1024;
 /// The most bytes of its stderr that an agent gets, of the end, if it fails.
 const MAX_STDERR: usize = 2048;
+/// The same for the user, who's shown it while it runs.
+const MAX_SHOWN_STDERR: usize = 64 * 1024;
+/// How often what it says is given to be shown.
+const SHOW_EVERY: Duration = Duration::from_millis(250);
 /// How long to read on after its program has ended. By then its process group
 /// is killed, so this is only for one that left it and has its output open.
 const DRAIN: Duration = Duration::from_secs(1);
@@ -258,7 +265,9 @@ impl Ready<'_> {
     }
 
     /// Runs it with `args`, from [`DataTool::render`]. Dropping this kills it.
-    pub async fn run(&self, args: &[String]) -> Result<Ran> {
+    /// `hear` gets its process, then all it has said so far as that grows, and
+    /// once it's over.
+    pub async fn run(&self, args: &[String], hear: &mut (dyn FnMut(News) + Send)) -> Result<Ran> {
         let deadline = Instant::now() + self.tool.timeout;
         let mut command = CommandWrap::with_new(&self.program, |command| {
             command
@@ -279,16 +288,24 @@ impl Ready<'_> {
             .spawn()
             .wrap_err_with(|| format!("starting {}", self.program.display()))?;
         let group = child.id().map(KillGroup);
+        if let Some(KillGroup(pid)) = group {
+            hear(News::Started(pid));
+        }
         let mut said = Said::new(self.tool.max_output);
-        let ended = tokio::time::timeout_at(deadline, said.listen(&mut *child, group)).await;
         let secrets = self.secrets();
+        let mut show = |said: &Said| hear(News::Said(said.heard(&secrets, false)));
+        let listening = said.listen(&mut *child, group, &mut show);
+        let ended = tokio::time::timeout_at(deadline, listening).await;
+        hear(News::Said(
+            said.heard(&secrets, matches!(ended, Ok(Ok(Some(_))))),
+        ));
         let Ok(status) = ended else {
             return Ok(Ran::TimedOut);
         };
         match status? {
             Some(status) if !status.success() => Ok(Ran::Failed {
                 status: status.to_string(),
-                stderr: tail(said.stderr, said.stderr_cut, &secrets),
+                stderr: said.last_words(&secrets),
             }),
             _ => {
                 let (output, cut) = head(said.stdout, said.over, self.tool.max_output, &secrets);
@@ -348,7 +365,7 @@ struct Said {
     /// Whether there was more of that than `max`.
     over: bool,
     max: usize,
-    /// The end of it.
+    /// The end of it, up to [`MAX_SHOWN_STDERR`].
     stderr: Vec<u8>,
     stderr_cut: bool,
 }
@@ -364,17 +381,55 @@ impl Said {
         }
     }
 
+    /// What the user is shown of it. `whole`: the command ended by itself, so
+    /// that what looks like the start of a secret at the end isn't one.
+    fn heard(&self, secrets: &[Vec<u8>], whole: bool) -> Heard {
+        let shown = |text: &[u8], start_cut: bool, whole: bool| {
+            let mut text = masked(text.to_vec(), secrets);
+            if start_cut {
+                drop_end_of_secret(&mut text, secrets);
+            }
+            let mut text = cleaned(&text, secrets).into_bytes();
+            if !whole {
+                // Less than that may be the end of a URL as well.
+                drop_start_of_secret(&mut text, secrets, MIN_SECRET);
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        };
+        Heard {
+            stdout: outputs::Said {
+                text: shown(&self.stdout, false, whole && !self.over),
+                cut: self.over,
+            },
+            stderr: outputs::Said {
+                text: shown(&self.stderr, self.stderr_cut, whole),
+                cut: self.stderr_cut,
+            },
+        }
+    }
+
+    /// What an agent gets of its stderr.
+    fn last_words(&self, secrets: &[Vec<u8>]) -> String {
+        let from = self.stderr.len().saturating_sub(MAX_STDERR);
+        let cut = self.stderr_cut || from > 0;
+        tail(self.stderr[from..].to_vec(), cut, secrets)
+    }
+
     /// Reads what `child` says until it ends or says too much, and then
-    /// kills the rest of its `group`. Its status, if it ended by itself.
+    /// kills the rest of its `group`. Its status, if it ended by itself. `show`
+    /// gets this whenever there's more, but not all the time.
     async fn listen(
         &mut self,
         child: &mut dyn ChildWrapper,
         group: Option<KillGroup>,
+        show: &mut (dyn FnMut(&Self) + Send),
     ) -> Result<Option<ExitStatus>> {
         let (mut stdout, mut stderr) = (child.stdout().take(), child.stderr().take());
         let (mut out, mut err) = (vec![0; 8192], vec![0; 8192]);
         let mut group = group;
         let mut ended: Option<(ExitStatus, Instant)> = None;
+        // When there's something new to show, and when it may be.
+        let (mut news, mut next) = (false, Instant::now());
         while ended.is_none() || stdout.is_some() || stderr.is_some() {
             let drained = ended.map(|(_, at)| at + DRAIN);
             tokio::select! {
@@ -386,18 +441,25 @@ impl Said {
                             self.over = true;
                             return Ok(None);
                         }
+                        news = true;
                     }
                     None => stdout = None,
                 },
                 n = read(&mut stderr, &mut err) => match n {
                     Some(n) => {
                         self.stderr.extend_from_slice(&err[..n]);
-                        let extra = self.stderr.len().saturating_sub(MAX_STDERR);
+                        let extra = self.stderr.len().saturating_sub(MAX_SHOWN_STDERR);
                         self.stderr.drain(..extra);
                         self.stderr_cut |= extra > 0;
+                        news = true;
                     }
                     None => stderr = None,
                 },
+                () = tokio::time::sleep_until(next), if news => {
+                    show(self);
+                    news = false;
+                    next = Instant::now() + SHOW_EVERY;
+                }
                 status = child.wait(), if ended.is_none() => {
                     let status = status.wrap_err("waiting for the command")?;
                     ended = Some((status, Instant::now()));
@@ -434,23 +496,45 @@ fn masked(text: Vec<u8>, secrets: &[Vec<u8>]) -> Vec<u8> {
     })
 }
 
+/// Drops what `text` ends with, if that's how one of `secrets` starts, for at
+/// least `least` bytes.
+fn drop_start_of_secret(text: &mut Vec<u8>, secrets: &[Vec<u8>], least: usize) {
+    let part = secrets.iter().filter_map(|secret| {
+        (least..secret.len())
+            .rev()
+            .find(|n| text.ends_with(&secret[..*n]))
+    });
+    let part = part.max().unwrap_or(0);
+    text.truncate(text.len() - part);
+}
+
+/// Drops what `text` starts with, if that's how one of `secrets` ends.
+fn drop_end_of_secret(text: &mut Vec<u8>, secrets: &[Vec<u8>]) {
+    let part = secrets.iter().filter_map(|secret| {
+        (1..secret.len())
+            .rev()
+            .find(|n| text.starts_with(&secret[secret.len() - n..]))
+    });
+    let part = part.max().unwrap_or(0);
+    text.drain(..part);
+}
+
+/// `text`, once masked, as [`clean_output`] has it. Masked again, for a secret
+/// that had a colour set in the middle of it.
+fn cleaned(text: &[u8], secrets: &[Vec<u8>]) -> String {
+    let text = clean_output(&String::from_utf8_lossy(text));
+    String::from_utf8_lossy(&masked(text.into_bytes(), secrets)).into_owned()
+}
+
 /// The start of an output, with `secrets` masked, one that `cut` left the start
 /// of included, and whether any of it is missing. No longer than `max`, nor than
 /// [`MAX_ESCAPED`] in JSON.
 fn head(text: Vec<u8>, cut: bool, max: usize, secrets: &[Vec<u8>]) -> (String, bool) {
     let mut text = masked(text, secrets);
     if cut {
-        let part = secrets
-            .iter()
-            .filter_map(|secret| {
-                (1..secret.len())
-                    .rev()
-                    .find(|n| text.ends_with(&secret[..*n]))
-            })
-            .max();
-        text.truncate(text.len() - part.unwrap_or(0));
+        drop_start_of_secret(&mut text, secrets, 1);
     }
-    let text = plain(&String::from_utf8_lossy(&text)).into_owned();
+    let text = cleaned(&text, secrets);
     let (mut len, mut escaped) = (0, 0);
     for c in text.chars() {
         escaped += match c {
@@ -470,17 +554,9 @@ fn head(text: Vec<u8>, cut: bool, max: usize, secrets: &[Vec<u8>]) -> (String, b
 fn tail(text: Vec<u8>, cut: bool, secrets: &[Vec<u8>]) -> String {
     let mut text = masked(text, secrets);
     if cut {
-        let part = secrets
-            .iter()
-            .filter_map(|secret| {
-                (1..secret.len())
-                    .rev()
-                    .find(|n| text.starts_with(&secret[secret.len() - n..]))
-            })
-            .max();
-        text.drain(..part.unwrap_or(0));
+        drop_end_of_secret(&mut text, secrets);
     }
-    let text = plain(&String::from_utf8_lossy(&text)).into_owned();
+    let text = cleaned(&text, secrets);
     let whole = match text.find(char::is_whitespace) {
         // What it starts with may be the rest of a URL.
         Some(at) if cut => &text[at..],
@@ -551,17 +627,6 @@ fn url_start(text: &str) -> Option<usize> {
     with.into_iter().chain(without).chain(bracketed).min()
 }
 
-/// `text` without control characters but newlines and tabs. Each of the rest
-/// takes several bytes in JSON, and says nothing to an agent.
-fn plain(text: &str) -> Cow<'_, str> {
-    let odd = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
-    if text.contains(odd) {
-        text.replace(odd, "").into()
-    } else {
-        text.into()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use sanic_core::data_tools::parse_block;
@@ -620,8 +685,22 @@ mod tests {
         }
 
         async fn run(&self, x: &str) -> Ran {
+            self.hear(x).await.0
+        }
+
+        /// With all that was shown of it, in turn.
+        async fn hear(&self, x: &str) -> (Ran, Vec<Heard>) {
             let args = self.tool.render(&json!({ "x": x })).unwrap();
-            self.ready().unwrap().run(&args).await.unwrap()
+            let mut heard = Vec::new();
+            let ready = self.ready().unwrap();
+            let ran = ready
+                .run(&args, &mut |news| {
+                    if let News::Said(said) = news {
+                        heard.push(said);
+                    }
+                })
+                .await;
+            (ran.unwrap(), heard)
         }
 
         async fn output(&self, x: &str) -> String {
@@ -810,7 +889,55 @@ mod tests {
         }
         assert!(started.elapsed() < Duration::from_secs(20));
         let odd = World::new("printf 'a\\033[1m\\000\\377b'", "");
-        assert_eq!(odd.output("").await, "a[1m\u{fffd}b");
+        assert_eq!(odd.output("").await, "a\u{fffd}b");
+    }
+
+    #[tokio::test]
+    async fn both_outputs_are_heard_before_the_command_ends() {
+        let w = World::new(
+            "echo looking; printf 'Log in at https://sso.example/?code=RING-7' >&2; sleep 0.6\n\
+             echo; echo found; printf ' \\033[1mthanks' >&2",
+            "",
+        );
+        let (ran, heard) = w.hear("").await;
+        assert!(matches!(ran, Ran::Done { .. }), "{ran:?}");
+        let told = "Log in at https://sso.example/?code=RING-7";
+        // Either may be heard before the other.
+        let early = |h: &Heard| h.stderr.text == told && h.stdout.text == "looking\n";
+        assert!(heard.iter().any(early), "{heard:?}");
+        let last = heard.last().unwrap();
+        assert_eq!(last.stdout.text, "looking\n\nfound\n");
+        assert_eq!(last.stderr.text, format!("{told} thanks"));
+        // The user's copy has what the agent's goes without.
+        let w = World::new(&format!("printf '{told}' >&2; exit 1"), "");
+        let (ran, heard) = w.hear("").await;
+        assert!(
+            matches!(&ran, Ran::Failed { stderr, .. } if !stderr.contains("sso")),
+            "{ran:?}"
+        );
+        assert_eq!(heard.last().unwrap().stderr.text, told);
+    }
+
+    #[tokio::test]
+    async fn whats_shown_is_masked_as_it_comes_and_bounded() {
+        // A secret in two parts, one with a colour in it, and one that never ends.
+        let w = World::new(
+            "printf 'a ring-ri'; sleep 0.6; printf 'ng-ring ring-\\033[1mring-ring'\n\
+             sleep 0.6; printf ' ring-ring'; sleep 300",
+            "timeout_secs = 2",
+        );
+        let (_, heard) = w.hear("").await;
+        assert!(
+            heard.iter().all(|h| !h.stdout.text.contains("ring-")),
+            "{heard:?}"
+        );
+        assert_eq!(heard.last().unwrap().stdout.text, "a [masked] [masked] ");
+        let w = World::new("echo start >&2; yes ring >&2", "timeout_secs = 1");
+        let (_, heard) = w.hear("").await;
+        assert!(heard.len() < 20, "{}", heard.len());
+        let last = &heard.last().unwrap().stderr;
+        assert!(last.cut && last.text.len() <= MAX_SHOWN_STDERR);
+        assert!(!last.text.contains("start"));
     }
 
     /// Waits until the process whose id `path` has is gone.

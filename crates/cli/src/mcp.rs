@@ -97,13 +97,14 @@ impl Refusal {
 }
 
 /// Calls `tool` with `arguments`, and gives what an agent that may would read.
-/// An error if it can't be run.
+/// An error if it can't be run. `hear` gets what it says as it says it.
 pub async fn try_data_tool(
     tool: &DataTool,
     arguments: &Value,
     data_dir: &Path,
+    hear: &mut (dyn FnMut(sanic_runner::outputs::News) + Send),
 ) -> Result<bridge::Told> {
-    let answer = access::data::try_out(tool, arguments, data_dir).await?;
+    let answer = access::data::try_out(tool, arguments, data_dir, hear).await?;
     Ok(bridge::told(match answer {
         Ok(given) => Answer::Given(given),
         Err(refusal) => Answer::Refused(refusal),

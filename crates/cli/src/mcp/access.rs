@@ -25,6 +25,7 @@ use sanic_github::{ApiError, PullState, SeenPull, SeenRepo};
 use sanic_runner::{
     downloads::{Downloads, Got, What},
     extra::{Extras, Owner, Pull},
+    outputs::Outputs,
     packages::Packages,
     prompt::{CHECKOUT_REPO, DEPENDENCY_SOURCE, SEARCH_CODE},
     review::{AgentTools, ReferenceDir},
@@ -131,6 +132,7 @@ pub struct Access {
     searches: Searches,
     /// The data tools that are running.
     lanes: data::Lanes,
+    outputs: Arc<Outputs>,
     runs: Mutex<HashMap<i64, Arc<Running>>>,
     /// By run, the last chat with it that asked, and what that has had.
     chats: Mutex<HashMap<i64, (i64, Arc<Kept>)>>,
@@ -259,6 +261,7 @@ impl Access {
             held_back,
             searches: Searches::default(),
             lanes: data::Lanes::default(),
+            outputs: Outputs::in_data_dir(data_dir),
             runs: Mutex::default(),
             chats: Mutex::default(),
             told_kept: Mutex::default(),
@@ -269,6 +272,7 @@ impl Access {
     /// Removes the checkouts of runs that a `serve` that's gone left. Only
     /// for the one that has the socket, before it starts any.
     pub async fn sweep(&self) {
+        self.outputs.sweep();
         for owner in self.extras.owners() {
             if matches!(owner, Owner::Run(_)) {
                 self.extras.remove(owner).await;

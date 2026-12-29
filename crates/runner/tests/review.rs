@@ -779,6 +779,10 @@ async fn an_earlier_attempts_files_are_gone_before_the_agent_starts() {
     ] {
         std::fs::write(run_dir.join(name), "the old profile's code").unwrap();
     }
+    // What its data tools said goes too.
+    let said = s.data.path().join("tool-outputs/3");
+    std::fs::create_dir_all(&said).unwrap();
+    std::fs::write(said.join("1.json"), "{}").unwrap();
     s.review(&s.run, &context(), &s.settings(profile(vec![])), pending())
         .await
         .unwrap()
@@ -788,6 +792,7 @@ async fn an_earlier_attempts_files_are_gone_before_the_agent_starts() {
     assert!(!readable.contains("the old profile's code"), "{readable}");
     assert!(!readable.contains("transcript.2.jsonl"), "{readable}");
     assert!(!readable.contains("secret"), "{readable}");
+    assert!(!said.exists());
 }
 
 #[tokio::test]

@@ -38,6 +38,7 @@ use crate::{
     downloads::{Downloads, Got, What},
     extra::{ClaudeReach, Extras, Pull},
     mirror::{Mirrors, Step, Worktree},
+    outputs::Outputs,
     plugin::{self, Plugin},
     prompt::{self, Asks, MCP_SERVER, Repositories, Taught, TaughtBy},
     snapshot::{Snapshot, default_branch},
@@ -470,10 +471,13 @@ impl ReviewRunner {
         let claude = settings.agent();
         // Dropping the review on cancel drops the agent's process handle,
         // which kills it.
+        let review = async {
+            // An earlier attempt's, as its files in the run dir are.
+            Outputs::in_data_dir(&self.data_dir).clear(run.id)?;
+            Self::review_in(&claude, &worktree, &run_dir, run, ctx, settings, may_begin).await
+        };
         let result = tokio::select! {
-            result = Self::review_in(&claude, &worktree, &run_dir, run, ctx, settings, may_begin) => {
-                result.transpose()
-            }
+            result = review => result.transpose(),
             () = &mut cancel => None,
         };
         worktree.remove().await;

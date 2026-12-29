@@ -9,6 +9,7 @@ pub mod downloads;
 pub mod extra;
 pub mod local;
 pub mod mirror;
+pub mod outputs;
 pub mod packages;
 pub mod place;
 pub mod plugin;

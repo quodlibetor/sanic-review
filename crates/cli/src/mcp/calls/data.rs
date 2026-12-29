@@ -3,6 +3,7 @@
 use std::{process::Command, sync::Arc};
 
 use sanic_core::data_tools::{DataTool, parse_block};
+use sanic_runner::outputs::Outputs;
 use sanic_store::DataCall;
 
 use super::*;
@@ -234,6 +235,15 @@ async fn a_command_ends_with_its_call_and_its_run() {
 fn stopping_serve_ends_a_command_whose_caller_goes_on() {
     use std::io::Write as _;
 
+    /// Those of which process a command is.
+    fn notes(w: &World) -> usize {
+        let kept = std::fs::read_dir(w.data.join(format!("tool-outputs/{}", w.run)));
+        let paths = kept.into_iter().flatten().flatten().map(|file| file.path());
+        paths
+            .filter(|path| path.extension().is_some_and(|ext| ext == "pid"))
+            .count()
+    }
+
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let (w, _caller, id) = runtime.block_on(async {
         let w = World::new(Visibility::Private).await;
@@ -251,7 +261,7 @@ fn stopping_serve_ends_a_command_whose_caller_goes_on() {
         });
         writeln!(caller, "{request}").unwrap();
         let pid = w.dir.path().join("pid");
-        while !pid.exists() {
+        while !pid.exists() || notes(&w) == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         (w, caller, std::fs::read_to_string(pid).unwrap())
@@ -263,6 +273,8 @@ fn stopping_serve_ends_a_command_whose_caller_goes_on() {
         !alive.unwrap().status.success()
     });
     assert!(gone);
+    // So the next `serve` has nothing to end.
+    assert_eq!(notes(&w), 0);
     drop(w);
 }
 
@@ -312,4 +324,37 @@ async fn an_agent_whose_call_waits_for_a_login_is_told_so_and_nothing_of_it() {
         assert!(!late.message.contains(said), "{late:?}");
     }
     assert_eq!(w.data_errors(), [Some("timed_out: 1 seconds".to_owned())]);
+}
+
+/// Which is when a login's URL is of use.
+#[tokio::test]
+async fn what_a_command_says_is_kept_for_the_user_while_it_runs() {
+    let w = World::new(Visibility::Private).await;
+    let outputs = Outputs::in_data_dir(&w.data);
+    let told = "no $API_TOKEN yet, log in at https://sso.example/?code=RING";
+    let script = format!("printf \"{told}\" >&2; until [ -e go ]; do sleep 0.02; done; exit 1");
+    w.grant_data(&script, true, false).await;
+    let told = told.replace("$API_TOKEN", "[masked]");
+    let seen = async {
+        let (going, said) = loop {
+            if let [going] = &outputs.going()[..]
+                && let Some(said) = outputs.read(w.run, going.call).unwrap()
+                && !said.is_empty()
+            {
+                break (going.clone(), said);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(said.stderr.text, told);
+        assert_eq!((going.run, &*going.tool), (w.run, "log"));
+        assert_eq!(going.key, queued(0).request.key);
+        assert!(going.stage.running().is_some());
+        std::fs::write(w.dir.path().join("go"), "").unwrap();
+        going.call
+    };
+    let (answer, call) = tokio::join!(w.log("x"), seen);
+    assert!(!answer.unwrap_err().message.contains("sso.example"));
+    assert!(outputs.going().is_empty());
+    let kept = outputs.read(w.run, call).unwrap().unwrap();
+    assert_eq!(kept.stderr.text, told);
 }
