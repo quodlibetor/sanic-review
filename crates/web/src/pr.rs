@@ -40,7 +40,7 @@ use crate::{
     strip::{self, Drift},
     submit,
     threads::{self, Existing},
-    transcript,
+    tool_outputs, transcript,
 };
 
 /// What a PR page's own forms post to: the PR's settings and its drafts.
@@ -1083,7 +1083,7 @@ fn head_files(u: &Unfinished<'_>, at_head: &HeadDiff, files: Option<usize>) -> M
             @match at_head {
                 HeadDiff::Ready(diff) => {
                     @let existing = whole_pr(u.app, u.pr, None, u.threads, Some(diff));
-                    (strip::strip(None, threads::Summary::of(existing, &[]).as_ref().map(threads::Summary::line)))
+                    (strip::strip(None, threads::Summary::of(existing, &[]).as_ref().map(threads::Summary::line), tool_outputs::segment(u.app, key)))
                     (files::section(&files::Files {
                         app: u.app,
                         source: files::Source::head(key, head, &u.pr.base_sha),
@@ -1183,7 +1183,7 @@ impl OtherDiff {
             html! { "The diff " (run) ", the latest that succeeded, reviewed" }
         };
         html! {
-            (strip::strip(drift, threads::Summary::of(existing, &self.drafts).as_ref().map(threads::Summary::line)))
+            (strip::strip(drift, threads::Summary::of(existing, &self.drafts).as_ref().map(threads::Summary::line), tool_outputs::segment(app, key)))
             (files::section(&files::Files {
                 app,
                 source: files::Source::run_as(key, &self.run, label),
@@ -1350,7 +1350,7 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
     let in_strip = (r.views.shown == View::Files && r.diff.is_some()) || r.drafts.is_empty();
     let notes = html! {
         (accept_all_after_bar(r.app, key, r.run, r.drafts, r.views))
-        (strip::strip(r.drift, threads.as_ref().filter(|_| in_strip).map(threads::Summary::line)))
+        (strip::strip(r.drift, threads.as_ref().filter(|_| in_strip).map(threads::Summary::line), tool_outputs::segment(r.app, key)))
         @if let Some(n) = r.run.in_progress_comments.filter(|&n| n > 0) {
             p.seen {
                 "The agent saw " (n) " of your pending review "

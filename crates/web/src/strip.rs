@@ -274,14 +274,15 @@ fn watch(key: &PrKey, run: &ReviewRun) -> Markup {
 }
 
 /// The strip: the `drift` part while the PR has moved past the shown
-/// review, and the `threads` summary when it has review threads; nothing
-/// without either.
-pub fn strip(drift: Option<&Drift<'_>>, threads: Option<Markup>) -> Markup {
+/// review, the `threads` summary when it has review threads, and its data
+/// tools' `calls` when its agents had any; nothing without any of them.
+pub fn strip(drift: Option<&Drift<'_>>, threads: Option<Markup>, calls: Option<Markup>) -> Markup {
     html! {
-        @if drift.is_some() || threads.is_some() {
+        @if drift.is_some() || threads.is_some() || calls.is_some() {
             div.strip #strip {
                 @if let Some(drift) = drift { (drift.segment()) }
                 @if let Some(threads) = threads { (threads) }
+                @if let Some(calls) = calls { (calls) }
             }
         }
     }

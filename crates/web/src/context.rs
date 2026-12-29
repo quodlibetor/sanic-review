@@ -27,6 +27,7 @@ use crate::{
     pr::{short, when},
     pr_href,
     submit::RunPath,
+    tool_outputs,
 };
 
 /// The most of one text shown.
@@ -143,6 +144,9 @@ fn shown(run: i64, context: &RunContext, asking: &Asking) -> Markup {
             (list("Searches", &context.searches, |s| search(s, asking)))
             (list("Data tools it could call", &context.data_tools, |t| html! { code { (text(t)) } }))
             (list("Calls of data tools", &context.data_calls, |c| data_call(c, asking)))
+            @if !context.data_calls.is_empty() {
+                p { a href=(tool_outputs::href(run)) { "What they said" } }
+            }
         }
     }
 }
@@ -308,7 +312,7 @@ fn search(s: &SearchAsked, asking: &Asking) -> Markup {
     }
 }
 
-/// What it answered isn't on record: only the transcript has it.
+/// What it answered isn't on record: the transcript and Tool outputs have it.
 fn data_call(call: &DataCall, asking: &Asking) -> Markup {
     let error = call.error.as_deref();
     html! {
@@ -335,7 +339,7 @@ fn not_given(tone: &str, why: &str) -> Markup {
 /// How a refusal's tag looks, by what `serve` recorded: outlined where a rule
 /// answered as it should, or the session was over, and red where something
 /// failed, so the review went without what it asked for.
-fn refusal_tone(recorded: &str) -> &'static str {
+pub fn refusal_tone(recorded: &str) -> &'static str {
     match recorded.split_once(": ").map_or(recorded, |(code, _)| code) {
         "not_in_reach" | "not_available" | "not_found" | "pr_not_open" | "claude_hold"
         | "limit_reached" | "not_in_this_chat" | "invalid_query" | "invalid_arguments"
@@ -347,14 +351,14 @@ fn refusal_tone(recorded: &str) -> &'static str {
 /// What `serve` records of a checkout that's older than what was asked for.
 const STALE: &str = "stale";
 /// What it records as a search or a data tool starts, until it has ended.
-const CUT_SHORT: &str = "cut_short";
+pub const CUT_SHORT: &str = "cut_short";
 
 fn under_way(error: Option<&str>, chat: Option<i64>, asking: &Asking) -> bool {
     error == Some(CUT_SHORT) && asking.can(chat)
 }
 
 /// A refusal as `serve` records it, a code and for some a detail, in words.
-fn why(recorded: &str) -> String {
+pub fn why(recorded: &str) -> String {
     let (code, detail) = match recorded.split_once(": ") {
         Some((code, detail)) => (code, Some(detail)),
         None => (recorded, None),
@@ -394,7 +398,7 @@ fn why(recorded: &str) -> String {
 
 /// The first line of `said`, without what could disguise it, cut to
 /// [`MAX_TEXT`].
-fn text(said: &str) -> String {
+pub fn text(said: &str) -> String {
     bounded(clean_text(first_line(said)))
 }
 

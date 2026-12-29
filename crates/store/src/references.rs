@@ -8,6 +8,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, Rows, TransactionBehavior, params};
 use sanic_core::{
+    pr::PrKey,
     repo::{RepoName, Visibility},
     run::{BranchCommit, DownloadGot, Downloaded, Given, Needed, Reference},
 };
@@ -135,6 +136,15 @@ pub struct DataCall {
     pub error: Option<String>,
 }
 
+/// A [`DataCall`] with where it's on record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallOnRecord {
+    pub id: i64,
+    pub run: i64,
+    pub key: PrKey,
+    pub call: DataCall,
+}
+
 /// What a run's agent had beyond the PR, and what it went without.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunContext {
@@ -155,6 +165,30 @@ pub struct RunContext {
     /// The data tools it was given, and its calls of them.
     pub data_tools: Vec<String>,
     pub data_calls: Vec<DataCall>,
+}
+
+const CALLS: &str = "SELECT c.id, c.run_id, r.repo, r.number, c.chat, c.asked_at, c.tool,
+                            c.arguments, c.error
+                     FROM run_data_calls c JOIN runs r ON r.id = c.run_id";
+
+/// A row of [`CALLS`], with its repository's name still to be read.
+type CallColumns = (i64, i64, String, u32, DataCall);
+
+fn call_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<CallColumns> {
+    let call = DataCall {
+        chat: row.get(4)?,
+        asked_at: row.get(5)?,
+        tool: row.get(6)?,
+        arguments: row.get(7)?,
+        error: row.get(8)?,
+    };
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, call))
+}
+
+fn call_on_record((id, run, repo, number, call): CallColumns) -> Result<CallOnRecord> {
+    let repo = RepoName::parse(&repo)?;
+    let key = PrKey { repo, number };
+    Ok(CallOnRecord { id, run, key, call })
 }
 
 fn given_data_tools(conn: &Connection, id: i64) -> Result<Vec<String>> {
@@ -764,6 +798,46 @@ impl Store {
         Ok(calls.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The newest calls of data tools after the one recorded as `after`, newest
+    /// first, `limit` at most: of `run` and the chats with it, or of every run.
+    pub fn data_calls(
+        &self,
+        run: Option<i64>,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<CallOnRecord>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{CALLS} WHERE c.id > ?1 AND (?2 IS NULL OR c.run_id = ?2)
+             ORDER BY c.id DESC LIMIT ?3"
+        ))?;
+        let calls = stmt
+            .query_map(params![after, run, limit], call_columns)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        calls.into_iter().map(call_on_record).collect()
+    }
+
+    /// The call recorded as `id`, unless another attempt at its run replaced it.
+    pub fn data_call(&self, id: i64) -> Result<Option<CallOnRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!("{CALLS} WHERE c.id = ?1"))?;
+        let call = stmt.query_row([id], call_columns).optional()?;
+        call.map(call_on_record).transpose()
+    }
+
+    /// Whether any run of `key` was given data tools, and the last one with a
+    /// call of one.
+    pub fn pr_data_calls(&self, key: &PrKey) -> Result<(bool, Option<i64>)> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM runs
+                            WHERE repo = ?1 AND number = ?2 AND data_tools IS NOT NULL),
+                    (SELECT c.run_id FROM run_data_calls c JOIN runs r ON r.id = c.run_id
+                     WHERE r.repo = ?1 AND r.number = ?2 ORDER BY c.id DESC LIMIT 1)",
+        )?;
+        let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+        Ok(stmt.query_row(params![key.repo.to_string(), key.number], read)?)
+    }
+
     /// Records a search run `id`'s agent asks for, before it's made, for
     /// [`Store::settle_search`] to say what came of it.
     pub fn record_search(&self, id: i64, search: &SearchAsked) -> Result<i64> {
@@ -1317,11 +1391,30 @@ pub(crate) mod tests {
             (context.data_calls, context.data_tools),
             (vec![call], vec!["log".into()])
         );
+        let on = store.data_call(row).unwrap().unwrap();
+        assert_eq!((on.id, on.run, on.key.number), (row, first, 7));
+        let other = store
+            .record_data_call(second, &DataCall::default())
+            .unwrap();
+        let ids = |run, after, limit| {
+            let calls = store.data_calls(run, after, limit).unwrap();
+            calls.iter().map(|call| call.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(None, 0, 9), [other, row]);
+        assert_eq!(ids(None, 0, 1), [other]);
+        assert_eq!(ids(None, row, 9), [other]);
+        assert_eq!(ids(Some(first), 0, 9), [row]);
+        let of = |number| {
+            let repo = on.key.repo.clone();
+            store.pr_data_calls(&PrKey { repo, number }).unwrap()
+        };
+        assert_eq!((of(7), of(8)), ((true, Some(second)), (false, None)));
         // Another attempt has a session of its own.
         store.record_given(first, &[], &[]).unwrap();
         let context = store.run_context(first).unwrap();
         assert!(context.data_calls.is_empty() && context.data_tools.is_empty());
         assert!(store.settle_data_call(row, None).is_err());
+        assert_eq!(store.data_call(row).unwrap(), None);
     }
 
     #[test]

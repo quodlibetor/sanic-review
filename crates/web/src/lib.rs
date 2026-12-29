@@ -51,6 +51,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 mod threads;
+mod tool_outputs;
 mod transcript;
 
 use std::{
@@ -80,7 +81,7 @@ use sanic_core::{
     skip::SkipRules,
 };
 use sanic_github::Client;
-use sanic_runner::{downloads::Lines, mirror::Mirrors, review::RunSettings};
+use sanic_runner::{downloads::Lines, mirror::Mirrors, outputs::Outputs, review::RunSettings};
 use sanic_store::{Cancelled, Refusal, Store};
 use tokio::sync::watch;
 use tracing::info;
@@ -688,6 +689,7 @@ impl Dashboard {
             .with(&skips)
             .with(&window)
             .with(&local)
+            .with(&Outputs::in_data_dir(&data_dir).changes())
             .and(control_watches);
         let changes = live::Changes::new(changes, watches)?;
         Ok(Self {
@@ -781,6 +783,7 @@ impl Dashboard {
             .merge(links::routes())
             .merge(pr::routes())
             .merge(context::routes())
+            .merge(tool_outputs::routes())
             .merge(files::routes())
             .merge(local::routes())
             .merge(labels::routes())

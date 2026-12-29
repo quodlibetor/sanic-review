@@ -128,7 +128,9 @@ pub use overview::{
 };
 pub use pinned::{MAX_PINNED, Pinned};
 pub use posted::{Posted, draft_span};
-pub use references::{Asked, DataCall, PackageAsked, RunContext, SearchAsked, SessionCheckout};
+pub use references::{
+    Asked, CallOnRecord, DataCall, PackageAsked, RunContext, SearchAsked, SessionCheckout,
+};
 pub use roundup::{RoundupTag, read_roundup_tags};
 pub use runs::{
     Cancelled, Direction, Draft, Moved, QueueEntry, Refusal, Regeneration, RunCounts, RunRecord,

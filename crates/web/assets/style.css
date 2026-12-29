@@ -4220,6 +4220,12 @@ p.seen {
   color: var(--dim);
 }
 
+/* The data tools' part before there's a call to say something of. */
+.strip > :empty,
+.strip:not(:has(> :not(:empty))) {
+  display: none;
+}
+
 .strip b.hot {
   color: var(--fg);
 }
@@ -5605,6 +5611,42 @@ form.qmove {
 :is(#output, .runlog) .tail.live::before {
   content: "● ";
   color: var(--accent);
+}
+
+/* A data tool's call. What it says may have long lines, a login's address
+   among them, which wrap to be seen whole. */
+.toolcall {
+  margin: var(--space-10) 0;
+  padding: var(--space-7) var(--space-10);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.toolcall p {
+  margin: var(--space-4) 0;
+  overflow-wrap: anywhere;
+}
+
+.toolcall summary {
+  cursor: pointer;
+}
+
+.toolcall h3 {
+  margin: var(--space-5) 0 var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.toolcall pre {
+  max-height: 28rem;
+  overflow: auto;
+  margin: 0;
+  padding: var(--space-5) var(--space-7);
+  border-radius: var(--radius-sm);
+  background: var(--raise);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* What a run waits for from GitHub. The button keeps its place while the

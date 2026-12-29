@@ -17563,7 +17563,11 @@ async fn a_runs_context_is_untrusted_text_and_stays_on_its_page() {
     let links: Vec<_> = context.split("href=\"").skip(1).collect();
     assert!(!links.is_empty());
     for link in links {
-        assert!(link.starts_with("https://github.com/org/secret"), "{link}");
+        let own = link.starts_with(&format!("/tool-outputs?run={}\"", f.run));
+        assert!(
+            own || link.starts_with("https://github.com/org/secret"),
+            "{link}"
+        );
     }
     assert!(context.contains(r#"href="https://github.com/org/secret/pull/3""#));
     assert!(context.contains(".claude/&lt;i&gt;.md"), "{context}");
@@ -17992,4 +17996,153 @@ async fn a_download_is_started_over_only_from_its_own_runs_log() {
         .unwrap();
     assert_eq!(f.send(forged).await.status, StatusCode::FORBIDDEN);
     assert_eq!(retried().len(), 1);
+}
+
+/// Has PR 7's run call `log` until what this gives is dropped.
+fn data_call(f: &Fixture) -> sanic_runner::outputs::Call {
+    let call = sanic_store::DataCall {
+        tool: "log".into(),
+        arguments: r#"{"text":"<i>spin</i>"}"#.into(),
+        asked_at: "2026-06-12T12:00:00Z".into(),
+        error: Some("cut_short".into()),
+        ..Default::default()
+    };
+    let outputs = sanic_runner::outputs::Outputs::in_data_dir(f.data.path());
+    let store = f.dashboard.app.store();
+    let record = || store.record_data_call(f.run, &call);
+    outputs.begin(f.run, &key(7), "log", record).unwrap()
+}
+
+fn said(stdout: &str, stderr: &str) -> sanic_runner::outputs::Heard {
+    let mut heard = sanic_runner::outputs::Heard::default();
+    heard.stdout.text = stdout.into();
+    heard.stderr.text = stderr.into();
+    heard
+}
+
+#[tokio::test]
+async fn tool_outputs_show_a_call_while_it_runs_and_how_it_ended() {
+    let f = fixture(false).await;
+    let empty = f.get("/tool-outputs").await.body;
+    assert!(empty.contains("No agent has called a data tool yet."));
+    let token = || crate::live::token(&f.dashboard.app);
+    let before = token();
+
+    let mut call = data_call(&f);
+    let id = call.id();
+    let new = f.get("/tool-outputs/new?after=0").await.body;
+    assert!(
+        new.contains(&format!("/tool-outputs/new?after={id}\"")),
+        "{new}"
+    );
+    assert!(new.contains("waiting its turn"), "{new}");
+    assert!(new.contains("href=\"/pr/org/repo/7?run="), "{new}");
+    assert!(new.contains("&lt;i&gt;spin&lt;/i&gt;"), "{new}");
+    call.runs();
+    let running = token();
+    assert_ne!(before, running);
+    call.keep(said("", "Log in at https://sso.example/?code=RING"));
+    // What's open is told to reread.
+    assert_ne!(token(), running);
+    let from = format!("/tool-outputs/{id}");
+    let live = f.get(&from).await.body;
+    assert!(live.contains(&format!("hx-get=\"{from}\"")), "{live}");
+    assert!(live.contains("running 0s"), "{live}");
+    assert!(
+        live.contains(
+            "<pre>Log in at <a href=\"https://sso.example/?code=RING\" target=\"_blank\" \
+             rel=\"noopener noreferrer nofollow\">https://sso.example/?code=RING</a></pre>"
+        ),
+        "{live}"
+    );
+    // It's open on the page too, without a click.
+    let page = f.get("/tool-outputs").await.body;
+    assert!(page.contains("Log in at"), "{page}");
+
+    call.keep(said(
+        "<script>alert(1)</script>\u{1b}[31m \u{202e}rings",
+        "",
+    ));
+    f.dashboard.app.store().settle_data_call(id, None).unwrap();
+    drop(call);
+    let over = f.get(&from).await.body;
+    assert!(
+        !over.contains("hx-get") && over.contains(">done<"),
+        "{over}"
+    );
+    assert!(
+        over.contains("<pre>&lt;script&gt;alert(1)&lt;/script&gt; rings</pre>"),
+        "{over}"
+    );
+    // One that's over is read once it's opened.
+    let page = f.get(&format!("/tool-outputs?run={}", f.run)).await.body;
+    assert!(
+        page.contains("intersect once") && !page.contains("rings"),
+        "{page}"
+    );
+    let other = f.get("/tool-outputs?run=999").await.body;
+    assert!(!other.contains("toolcall\""), "{other}");
+    // Another attempt at its run has calls of its own.
+    let again = f.dashboard.app.store().record_given(f.run, &[], &[]);
+    again.unwrap();
+    assert_eq!(f.get(&from).await.body, "");
+}
+
+#[tokio::test]
+async fn tool_outputs_say_how_a_call_failed_and_what_cant_be_read() {
+    let f = fixture(false).await;
+    for (error, shown) in [
+        ("command_failed: exit status: 3", ">failed<"),
+        ("timed_out: 60 seconds", ">timed out<"),
+        ("cut_short", ">cut short<"),
+        ("public_pr", ">not run<"),
+    ] {
+        let call = data_call(&f);
+        let settled = (f.dashboard.app.store()).settle_data_call(call.id(), Some(error));
+        settled.unwrap();
+        let id = call.id();
+        drop(call);
+        let over = f.get(&format!("/tool-outputs/{id}")).await.body;
+        assert!(over.contains(shown), "{over}");
+        assert!(over.contains("It said nothing, or didn't run."), "{over}");
+    }
+    let mut call = data_call(&f);
+    call.keep(said("x", ""));
+    let file = format!("tool-outputs/{}/{}.json", f.run, call.id());
+    std::fs::write(f.data.path().join(file), "x".repeat(2 << 20)).unwrap();
+    let long = f.get(&format!("/tool-outputs/{}", call.id())).await.body;
+    assert!(
+        long.contains("can't be read") && long.len() < 4096,
+        "{long}"
+    );
+}
+
+#[tokio::test]
+async fn the_strip_and_the_context_lead_to_tool_outputs() {
+    let f = fixture(false).await;
+    let part = "/pr/org/repo/7/tool-calls";
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(!page.contains("tool-calls"), "{page}");
+    let given = ["log".to_owned()];
+    let given = f.dashboard.app.store().add_given_data_tools(f.run, &given);
+    given.unwrap();
+    // Nothing to say yet, but it asks.
+    let page = f.get("/pr/org/repo/7").await.body;
+    let empty = format!(
+        "<span id=\"tool-calls\" hx-get=\"{part}\" hx-trigger=\"{}\" hx-swap=\"outerHTML\"></span>",
+        crate::live::TRIGGER
+    );
+    assert!(page.contains(&empty), "{page}");
+    let call = data_call(&f);
+    call.runs();
+    let to = format!("href=\"/tool-outputs?run={}\"", f.run);
+    let running = f.get(part).await.body;
+    assert!(running.contains("<code>log</code> is running"), "{running}");
+    assert!(running.contains(&to), "{running}");
+    drop(call);
+    let over = f.get(part).await.body;
+    assert!(!over.contains("running") && over.contains(&to), "{over}");
+    let context = format!("/pr/org/repo/7/runs/{}/beside", f.run);
+    let context = f.get(&context).await.body;
+    assert!(context.contains(&to), "{context}");
 }
