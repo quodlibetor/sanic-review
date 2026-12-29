@@ -2134,116 +2134,14 @@ pub fn progress(row: &MemberRow, manual: &ManualReviews, waiting: bool) -> Progr
     Progress::Left
 }
 
-/// Where one of your PRs in a label stands with its reviewers, as last
-/// polled: what a label of your PRs reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MineState {
-    Draft,
-    /// Open, with no approval, request for changes or feedback standing.
-    Waiting,
-    /// Open, with no approval or request for changes standing, and
-    /// someone's feedback you haven't pushed since.
-    Commented,
-    /// Open and not approved, and you've pushed since the latest
-    /// feedback, changes requested or not: the reviewers' turn.
-    NeedsRereview,
-    ChangesRequested,
-    Approved,
-    Merged,
-    /// Closed without merging, or gone.
-    Closed,
-}
-
-impl MineState {
-    /// In words, lowercase.
-    #[must_use]
-    pub fn words(self) -> &'static str {
-        match self {
-            Self::Draft => "draft",
-            Self::Waiting => "waiting for review",
-            Self::Commented => "commented",
-            Self::NeedsRereview => "needs re-review",
-            Self::ChangesRequested => "changes requested",
-            Self::Approved => "approved",
-            Self::Merged => "merged",
-            Self::Closed => "closed",
-        }
-    }
-}
-
-/// `row`'s [`MineState`], if it's your PR: how it closed, else whether
-/// it's a draft, else its reviews' decision, where a push since the latest
-/// feedback makes it needing re-review, and feedback you haven't pushed
-/// since with no decision makes it commented.
-#[must_use]
-pub fn mine_state(row: &MemberRow) -> Option<MineState> {
-    let Member::Mine(pr) = &row.member else {
-        return None;
-    };
-    Some(match row.closed_as {
-        Some(ClosedAs::Merged) => MineState::Merged,
-        Some(ClosedAs::Closed | ClosedAs::Gone) => MineState::Closed,
-        None => open_state(pr),
-    })
-}
-
-/// [`mine_state`] of an open PR of yours.
-#[must_use]
-pub fn open_state(pr: &MyPr) -> MineState {
-    if pr.is_draft {
-        MineState::Draft
-    } else {
-        reviewed(pr)
-    }
-}
-
 /// Whether your open PR is approved, a draft or not: what hiding approved
 /// PRs hides.
 #[must_use]
 pub fn is_approved(pr: &MyPr) -> bool {
-    reviewed(pr) == MineState::Approved
-}
-
-/// Where your open PR stands with its reviewers, a draft or not.
-fn reviewed(pr: &MyPr) -> MineState {
-    match pr.state.approval {
-        Approval::Mergeable | Approval::Approved(_) => MineState::Approved,
-        _ if pr.state.needs_rereview() => MineState::NeedsRereview,
-        Approval::ChangesRequested => MineState::ChangesRequested,
-        Approval::None if pr.state.commented() => MineState::Commented,
-        Approval::None => MineState::Waiting,
-    }
-}
-
-/// Everything `row` says of itself, if it's your PR: its [`MineState`],
-/// and what that one state leaves out. A draft also has its review
-/// status, and a PR pushed since changes were requested has the request
-/// too, whose verdict stands until the reviewer reviews again. Empty for
-/// someone else's PR.
-#[must_use]
-pub fn mine_marks(row: &MemberRow) -> Vec<MineState> {
-    let (Member::Mine(pr), Some(state)) = (&row.member, mine_state(row)) else {
-        return Vec::new();
-    };
-    if matches!(state, MineState::Merged | MineState::Closed) {
-        return vec![state];
-    }
-    open_marks(pr)
-}
-
-/// [`mine_marks`] of an open PR of yours.
-#[must_use]
-pub fn open_marks(pr: &MyPr) -> Vec<MineState> {
-    let review = reviewed(pr);
-    let mut marks = Vec::new();
-    if pr.is_draft {
-        marks.push(MineState::Draft);
-    }
-    if review == MineState::NeedsRereview && pr.state.approval == Approval::ChangesRequested {
-        marks.push(MineState::ChangesRequested);
-    }
-    marks.push(review);
-    marks
+    matches!(
+        pr.state.approval,
+        Approval::Mergeable | Approval::Approved(_)
+    )
 }
 
 #[cfg(test)]
@@ -4442,80 +4340,6 @@ mod tests {
             MineAdd::NotTracked
         );
         assert!(store.label_named(&name("fresh")).unwrap().is_none());
-    }
-
-    #[test]
-    fn your_pr_marks_a_draft_and_a_standing_request_beside_its_review_status() {
-        use MineState::{
-            Approved, ChangesRequested, Commented, Draft, Merged, NeedsRereview, Waiting,
-        };
-        let mut store = Store::open_in_memory().unwrap();
-        let rings = open_mine(&mut store, "rings");
-        // Reviewed at 11:00; pushed before or since.
-        let reviewed = |number, state: ReviewState, decision: Option<&str>, push: &str| {
-            let commented = state == ReviewState::Commented;
-            PrSnapshot {
-                review_decision: decision.map(str::to_owned),
-                reviews: vec![Review {
-                    id: format!("review-{number}"),
-                    author: "tails".into(),
-                    state,
-                    body: if commented { "Faster." } else { "" }.into(),
-                    submitted_at: "2026-01-01T11:00:00Z".into(),
-                    commit: None,
-                    by_bot: false,
-                }],
-                last_push: Some(push.into()),
-                ..snap(number, ME)
-            }
-        };
-        let (before, since) = ("2026-01-01T10:00:00Z", "2026-01-01T12:00:00Z");
-        let draft = |snap: PrSnapshot| PrSnapshot {
-            is_draft: true,
-            ..snap
-        };
-        let blocked = Some("CHANGES_REQUESTED");
-        let cases = [
-            (snap(1, ME), vec![Waiting]),
-            (draft(snap(2, ME)), vec![Draft, Waiting]),
-            (
-                draft(reviewed(3, ReviewState::Approved, Some("APPROVED"), before)),
-                vec![Draft, Approved],
-            ),
-            (
-                reviewed(4, ReviewState::ChangesRequested, blocked, before),
-                vec![ChangesRequested],
-            ),
-            (
-                reviewed(5, ReviewState::ChangesRequested, blocked, since),
-                vec![ChangesRequested, NeedsRereview],
-            ),
-            (
-                draft(reviewed(6, ReviewState::ChangesRequested, blocked, since)),
-                vec![Draft, ChangesRequested, NeedsRereview],
-            ),
-            (
-                reviewed(7, ReviewState::Commented, None, before),
-                vec![Commented],
-            ),
-            (
-                reviewed(8, ReviewState::Commented, None, since),
-                vec![NeedsRereview],
-            ),
-            (draft(snap(9, ME)), vec![Merged]),
-        ];
-        for (snap, _) in &cases {
-            add(&mut store, snap, &[rings]);
-        }
-        store.mark_closed(&key(9), ClosedAs::Merged, ME).unwrap();
-        let members = store.label_members(rings, ME, &[]).unwrap();
-        let marks: Vec<_> = members.iter().map(mine_marks).collect();
-        let want: Vec<_> = cases.iter().map(|(_, marks)| marks.clone()).collect();
-        assert_eq!(marks, want);
-        // The one it's counted as is always among them.
-        for (row, marks) in members.iter().zip(marks) {
-            assert!(marks.contains(&mine_state(row).unwrap()), "{row:?}");
-        }
     }
 
     #[test]

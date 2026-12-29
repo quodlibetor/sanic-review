@@ -8,14 +8,14 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use maud::{Markup, html};
-use sanic_core::{label::clean_title, run::RunKind};
+use sanic_core::{label::clean_title, run::RunKind, status::Status};
 use sanic_store::{Cancelled, Direction, Moved, QueueEntry, Stale};
 use serde::Deserialize;
 use tracing::info;
 
 use crate::{
     App, Error, Shared, cells,
-    index::{queued_tag, running_tag},
+    index::{queued_status, status_tag},
     output,
     page::{self, Kind, csrf_field, first_line, keycap, pr_ref, row_key},
     pr::short,
@@ -51,7 +51,7 @@ fn list(app: &App) -> Result<Markup, Error> {
     let mut placed: Vec<(usize, &QueueEntry, Tag)> = Vec::with_capacity(entries.len());
     for entry in &entries {
         let tag = if entry.is_running() {
-            running_tag()
+            status_tag(Status::Running)
         } else if entry.is_movable() {
             place += 1;
             let held = manual.holds(&entry.profile, &entry.author);
@@ -65,10 +65,10 @@ fn list(app: &App) -> Result<Markup, Error> {
                 changes |= found;
                 unchecked |= !found;
             }
-            queued_tag(claude.as_ref(), held)
+            status_tag(queued_status(claude.as_ref(), held))
         } else {
             // You started it, so nothing holds it.
-            queued_tag(None, false)
+            status_tag(Status::Queued)
         };
         placed.push((place, entry, tag));
     }

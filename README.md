@@ -198,10 +198,14 @@ sanic-review install-skill       # teach your Claude Code agents to group the PR
 sections by what the PRs want from you. Reviews you owe are **Needs you** (drafts to decide on,
 comments to answer, a review you haven't looked at, a failed run, or
 a PR nobody has approved whose request was cleared by a comment review, yours or a teammate's,
-which leads with `not approved`),
+which leads with `Not approved`, or `Needs re-review` once commits are pushed since your own review),
 **Held** (waiting for you to start them), **In flight** and **Nothing to do
 now**. Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
-Each row leads with its one next thing and says who has reviewed it and how.
+Each row leads with one status: on your PRs what they wait for, such as
+`Needs review`, `Commented` or `Mergeable`, and on others' whether you've
+reviewed them as they are now, such as `Needs re-review` or `You approved`.
+Small tags beside it say `Conflicts`, `Draft` or `Blocked`, and the row says
+who has reviewed the PR and how.
 A group of PRs (pasted from Slack, or added from a row's `group` menu or `labels add`)
 is a box of its own, headed by a bar of how far its PRs have got.
 Only PRs with recent activity are shown; a line over the list says how many

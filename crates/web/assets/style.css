@@ -675,39 +675,10 @@ header.top a:hover {
   white-space: nowrap;
 }
 
-/* A PR state's words, by urgency: act, by weight alone, good news, or
-   quiet. */
-.u-act,
-.state.act {
+/* What needs you, in words, by weight alone. */
+.u-act {
   color: var(--fg);
   font-weight: 600;
-}
-
-/* Changes requested of you, in the red of its tag. */
-.u-changes,
-.state.changes {
-  color: var(--bad);
-  font-weight: 600;
-}
-
-.u-good,
-.state.good {
-  color: var(--ok);
-}
-
-/* As the ready to merge tag, in a green that reads as text. */
-.u-mergeable,
-.state.mergeable {
-  color: var(--mergeable);
-}
-
-.u-quiet,
-.state.quiet {
-  color: var(--dim);
-}
-
-.state {
-  font-size: var(--text-md);
 }
 
 .newdot {
@@ -1660,9 +1631,16 @@ details.grp[open] > summary .group-h::before {
   grid-area: n;
 }
 
+/* What modifies the status wraps under its chip rather than widen the
+   column or be cut short. */
 .ib > .x {
   grid-area: x;
   align-self: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
 }
 
 .ib > .y {
@@ -2022,6 +2000,26 @@ form.gremove .gname {
   background: currentColor;
 }
 
+/* What holds of the PR beside its status: smaller, and with no mark, so
+   the one with a mark is the status. */
+.stag.mod {
+  padding: 0 5px;
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 16px;
+}
+
+.stag.mod::before {
+  content: none;
+}
+
+#prstatus {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .stag.t-need { --tag-bg: var(--tag-need-bg); --tag-fg: var(--tag-need-fg); --tag-line: var(--tag-need-line); }
 .stag.t-good { --tag-bg: var(--tag-good-bg); --tag-fg: var(--tag-good-fg); --tag-line: var(--tag-good-line); }
 .stag.t-mergeable { --tag-bg: var(--tag-mergeable-bg); --tag-fg: var(--tag-mergeable-fg); --tag-line: var(--tag-mergeable-line); }
@@ -2271,22 +2269,13 @@ form.gremove .gname {
   color: var(--dim);
 }
 
-.tagpr {
-  font-size: var(--text-xs);
-  color: var(--dim);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  padding: 0 var(--space-5);
-  white-space: nowrap;
-}
-
 /* Narrower: the lead and status share the first line, and the PR goes
    under them. */
 @media (max-width: 1000px) {
   .ib,
   .quiet .ib,
   .quiet .ib.selected {
-    grid-template-columns: 0.9rem 10rem minmax(0, 1fr);
+    grid-template-columns: 0.9rem 10.5rem minmax(0, 1fr);
     grid-template-areas: "n x y" "n t t" "n m m" "n a a";
     grid-template-rows: none;
   }
@@ -6106,9 +6095,11 @@ details.more > .menu .linkbtn {
   background: var(--bar-closed);
 }
 
-/* Not full: left asks for you, so it's outlined in ink; what waits on
-   someone is outlined in grey; yours and a draft are dashed. So these read
-   without colour. */
+/* Not full: left, or drafts on your PRs, asks for you, so it's outlined in
+   ink; failing CI in red, apart from the full red of changes requested; what
+   waits on someone is outlined in grey; yours and a draft are dashed. So
+   these read without colour. */
+.lb-failing,
 .lb-left,
 .lb-wait,
 .lb-dashed {
@@ -6117,6 +6108,11 @@ details.more > .menu .linkbtn {
   background: var(--card);
   border-color: var(--dim);
   border-style: solid;
+}
+
+.lb-failing {
+  stroke: var(--bar-bad);
+  border-color: var(--bar-bad);
 }
 
 .lb-left {
@@ -6228,7 +6224,7 @@ details.more > .menu .linkbtn {
   vertical-align: -1px;
 }
 
-.lb-sw:is(.lb-left, .lb-wait, .lb-dashed) {
+.lb-sw:is(.lb-failing, .lb-left, .lb-wait, .lb-dashed) {
   border-width: 1.5px;
 }
 

@@ -118,9 +118,8 @@ pub use hold::{MergesInto, Release};
 pub use labels::{
     AddUndo, AddUndone, Cleared, ClosedWhy, Label, LabelId, LabelKind, LabelPin, LabelPins,
     LabelWas, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member, MemberRow, Membership, Merged, MineAdd,
-    MineAdded, MineImport, MineState, MovedPr, Progress, ReadPr, Removal, Renamed, Restored,
-    Reused, StackLeft, StackRow, StackToAdd, UndoneAdd, is_approved, mine_marks, mine_state,
-    open_marks, open_state, progress,
+    MineAdded, MineImport, MovedPr, Progress, ReadPr, Removal, Renamed, Restored, Reused,
+    StackLeft, StackRow, StackToAdd, UndoneAdd, is_approved, progress,
 };
 pub use overview::{
     Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
@@ -614,9 +613,10 @@ impl Store {
             Option<String>,
             String,
             Option<String>,
+            bool,
         );
-        let (decision, merge, checks, author, last_push): Row = self.conn.query_row(
-            "SELECT review_decision, merge_state, checks, author, last_push FROM prs
+        let (decision, merge, checks, author, last_push, is_draft): Row = self.conn.query_row(
+            "SELECT review_decision, merge_state, checks, author, last_push, is_draft FROM prs
              WHERE repo = ?1 AND number = ?2",
             params![key.repo.to_string(), key.number],
             |row| {
@@ -626,6 +626,7 @@ impl Store {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )?;
@@ -660,6 +661,7 @@ impl Store {
             reviews: &reviews,
             me,
             mine,
+            is_draft,
             author: &author,
             last_push: last_push.as_deref(),
             ignore,

@@ -128,7 +128,7 @@ org/other
 <div id="lb-state">
 <span class="barline">
 <span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="lb-bar-pop">
-<span class="lb-bar" role="img" aria-label="1 drafted, 6 left, 0 held, 0 running or queued, 0 posted, 0 ready to merge, 1 yours, 0 merged, 0 closed">
+<span class="lb-bar" role="img" aria-label="1 drafted, 6 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted, 0 mergeable, 1 yours, 0 merged, 0 closed">
 <svg viewBox="0 0 800 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-need" x="4" y="0" width="92" height="10">
 </rect>
@@ -198,7 +198,7 @@ org/other
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#23">
-<span class="stag t-wait s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Not reviewed</span>
 <span class="pop" role="tooltip" id="lead-org/repo#23">
 <table>
 <tr>
@@ -248,7 +248,7 @@ org/other
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#22">
-<span class="stag t-wait s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Not reviewed</span>
 <span class="pop" role="tooltip" id="lead-org/repo#22">
 <table>
 <tr>
@@ -298,7 +298,7 @@ org/other
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#21">
-<span class="stag t-wait s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Not reviewed</span>
 <span class="pop" role="tooltip" id="lead-org/repo#21">
 <table>
 <tr>
@@ -421,8 +421,7 @@ and more detail</pre>
 <a href="/pr/org/repo/8" title="Fix &lt;script&gt; escaping">Fix &lt;script&gt; escaping</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · bob · <span class="u-quiet">changes requested</span>
-</span>
+<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · bob</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -517,13 +516,13 @@ and more detail</pre>
 </table>
 </span>
 </span>
+<span class="stag mod t-wait">Draft</span>
 </span>
 <span class="t">
 <a href="/pr/org/repo/10" title="WIP: try things">WIP: try things</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol · <span class="tagpr">draft PR</span>
-</span>
+<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -561,7 +560,7 @@ and more detail</pre>
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/other#5">
-<span class="stag t-wait s-ring">Waiting</span>
+<span class="stag t-wait s-ring">Not reviewed</span>
 <span class="pop" role="tooltip" id="lead-org/other#5">
 <table>
 <tr>

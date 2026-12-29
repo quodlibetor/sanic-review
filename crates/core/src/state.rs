@@ -30,6 +30,8 @@ pub struct StateFacts<'a> {
     /// Your own PR: every thread can need your answer. On someone else's,
     /// only threads you've commented in can.
     pub mine: bool,
+    /// A draft, which GitHub won't merge whatever else it says.
+    pub is_draft: bool,
     /// The PR's author, whose own reviews and comments aren't feedback.
     pub author: &'a str,
     /// When its head branch last changed, as
@@ -312,12 +314,14 @@ fn approval(facts: &StateFacts<'_>) -> Approval {
         Some("CHANGES_REQUESTED") => Approval::ChangesRequested,
         Some("APPROVED") => {
             // GitHub's own word, when it gave one; else passing checks.
-            // `UNKNOWN` is GitHub not having worked it out yet.
+            // `UNKNOWN` is GitHub not having worked it out yet, so it hasn't
+            // said that it would. Checks polled as failing or pending are
+            // newer than a word that they passed.
             let mergeable = match facts.merge_state {
-                Some("UNKNOWN") | None => facts.checks == Some("SUCCESS"),
-                Some(state) => matches!(state, "CLEAN" | "HAS_HOOKS"),
+                None => facts.checks == Some("SUCCESS"),
+                Some(state) => matches!(state, "CLEAN" | "HAS_HOOKS") && checks == Checks::Other,
             };
-            if mergeable {
+            if mergeable && !facts.is_draft {
                 Approval::Mergeable
             } else {
                 Approval::Approved(checks)
@@ -583,6 +587,7 @@ mod tests {
             reviews: &[],
             me: "me",
             mine: true,
+            is_draft: false,
             author: "author",
             last_push: None,
             ignore: &[],
@@ -598,6 +603,7 @@ mod tests {
             reviews: &[],
             me: "Me",
             mine,
+            is_draft: false,
             author: "author",
             last_push: None,
             ignore: &[],
@@ -626,6 +632,7 @@ mod tests {
             reviews: &reviews,
             me: "me",
             mine: true,
+            is_draft: false,
             author: "author",
             last_push: None,
             ignore: &[],
@@ -671,15 +678,15 @@ mod tests {
             state(Some("APPROVED"), Some("BLOCKED"), Some("PENDING")).status(),
             "approved · ci pending"
         );
-        // Without a merge state, or before GitHub has worked it out,
-        // passing checks make it mergeable.
+        // Without a merge state, passing checks make it mergeable; before
+        // GitHub has worked it out, nothing does.
         assert_eq!(
             state(Some("APPROVED"), None, Some("SUCCESS")).status(),
             "mergeable"
         );
         assert_eq!(
             state(Some("APPROVED"), Some("UNKNOWN"), Some("SUCCESS")).status(),
-            "mergeable"
+            "approved"
         );
         assert_eq!(
             state(Some("CHANGES_REQUESTED"), Some("BLOCKED"), None).status(),
@@ -687,6 +694,39 @@ mod tests {
         );
         assert_eq!(state(Some("REVIEW_REQUIRED"), None, None).status(), "—");
         assert_eq!(state(None, None, None).urgency(), Urgency::Quiet);
+    }
+
+    #[test]
+    fn mergeable_takes_no_draft_and_no_unfinished_checks() {
+        let facts = StateFacts {
+            review_decision: Some("APPROVED"),
+            merge_state: Some("CLEAN"),
+            checks: Some("SUCCESS"),
+            mine: true,
+            is_draft: false,
+            author: "me",
+            me: "me",
+            ignore: &[],
+            last_push: None,
+            reviews: &[],
+            threads: &[],
+        };
+        assert_eq!(PrState::new(&facts).status(), "mergeable");
+        for (merge_state, checks, is_draft, expected) in [
+            (Some("CLEAN"), "SUCCESS", true, "approved"),
+            (None, "SUCCESS", true, "approved"),
+            // Polled apart, the checks can be newer than the merge state.
+            (Some("CLEAN"), "PENDING", false, "approved · ci pending"),
+            (Some("CLEAN"), "FAILURE", false, "approved · ci failing"),
+        ] {
+            let facts = StateFacts {
+                merge_state,
+                checks: Some(checks),
+                is_draft,
+                ..facts
+            };
+            assert_eq!(PrState::new(&facts).status(), expected);
+        }
     }
 
     #[test]
@@ -961,6 +1001,7 @@ mod tests {
                 reviews: &reviews,
                 me: "me",
                 mine: false,
+                is_draft: false,
                 author: "author",
                 last_push: None,
                 ignore: &[],
@@ -1036,6 +1077,7 @@ mod tests {
                 reviews: &reviews,
                 me: "me",
                 mine: self.mine,
+                is_draft: false,
                 author: self.author,
                 last_push: self.last_push,
                 ignore: &self.ignore,

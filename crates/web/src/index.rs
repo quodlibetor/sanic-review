@@ -19,12 +19,12 @@ use sanic_core::{
     hold::ClaudeHold,
     label::clean_title,
     manual::ManualReviews,
-    pr::PrKey,
+    pr::{ClosedAs, PrKey},
     reviewers::ClearedBy,
-    run::RunKind,
     skip::{PrFacts, Skip},
-    start::{ReviewNow, Why},
+    start::{Holding, ReviewNow, Why},
     state::{Approval, Block, Checks, Merge, PrState, Urgency},
+    status::{MineFacts, Modifier, OwedFacts, Standing, Status},
 };
 use sanic_store::{
     Decided, Label, LabelKind, List, Member, MemberRow, MyPr, OwedReview, RowFacts, is_approved,
@@ -39,7 +39,7 @@ use crate::{
     groups,
     groups::GroupRows,
     hold,
-    labels::{Group, closed_tag, loose_copy},
+    labels::{Group, loose_copy},
     output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref, row_key},
     pr_href,
@@ -180,6 +180,20 @@ impl Overview {
         })
     }
 
+    /// The overview of `member` alone, with its facts: what its own page
+    /// says of it, whether or not either list has it.
+    pub(crate) fn load_member(app: &App, member: &Member) -> Result<Self> {
+        let key = member.key();
+        let mut one = Self::load_pr(app, key)?;
+        if let Member::Owed(pr) = member {
+            let (skipped, owed, unlisted) = sort_owed(app, vec![pr.clone()]);
+            (one.skipped, one.owed, one.unlisted) = (skipped, owed, unlisted);
+        }
+        let facts = app.store().row_facts(key, &app.me)?;
+        one.facts.insert(key.clone(), facts);
+        Ok(one)
+    }
+
     /// Reads [`Overview::facts`], which only the index needs.
     pub fn load_facts(&mut self, app: &App) -> Result<()> {
         let store = app.store();
@@ -216,6 +230,49 @@ impl Overview {
     /// Accepted drafts not yet posted.
     fn to_post(&self, key: &PrKey) -> u32 {
         self.decided(key).map_or(0, |d| d.accepted)
+    }
+
+    /// What the status of `pr`, one of yours, is worked out from; `closed`
+    /// is how it ended, if it isn't open.
+    pub(crate) fn mine_facts(&self, pr: &MyPr, closed: Option<ClosedAs>) -> MineFacts {
+        pr.status_facts(closed, self.facts.get(&pr.key))
+    }
+
+    /// [`Overview::mine_facts`] for `pr`, someone else's.
+    pub(crate) fn owed_facts<'a>(
+        &'a self,
+        pr: &'a OwedReview,
+        closed: Option<ClosedAs>,
+    ) -> OwedFacts<'a> {
+        let facts = self.facts.get(&pr.key);
+        OwedFacts {
+            closed,
+            archived: pr.archived,
+            is_draft: pr.is_draft,
+            state: pr.state,
+            merge: facts.map(|f| f.merge),
+            latest_run: pr.latest_status(),
+            holding: pr.holding(&self.manual),
+            claude_hold: pr.claude_hold.as_ref(),
+            skip: self.skipped.get(&pr.key),
+            waiting: self.waiting.contains_key(&pr.key),
+            pending_drafts: pr.pending_drafts,
+            to_post: self.to_post(&pr.key),
+            submit_review: self.submit_review(&pr.key),
+            review_requested: pr.review_requested,
+            request_cleared: pr.request_cleared,
+            approved_by_me: pr.approved_by_me,
+            approved_by_others: facts.is_some_and(|f| f.approved_by_others),
+            yours: facts.and_then(|f| f.yours),
+        }
+    }
+
+    /// Where `member` stands; `closed` as for [`Overview::mine_facts`].
+    pub(crate) fn standing(&self, member: &Member, closed: Option<ClosedAs>) -> Standing {
+        match member {
+            Member::Owed(pr) => self.owed_facts(pr, closed).standing(),
+            Member::Mine(pr) => self.mine_facts(pr, closed).standing(),
+        }
     }
 
     fn merge(&self, key: &PrKey) -> Option<Merge> {
@@ -375,7 +432,7 @@ pub async fn index(
         .filter(|pr| !pr.archived && !held_by.contains_key(&pr.key))
         .collect();
     if !loose.is_empty() {
-        groups.loose = Some(loose_copy(&app, &loose)?);
+        groups.loose = Some(loose_copy(&app, &overview, &loose)?);
     }
     let content = html! {
         (row_groups::note(&app, raw.as_deref(), &query.href()))
@@ -583,6 +640,12 @@ impl OwedGroup {
     }
 }
 
+/// Whether `pr`'s queued review starts only when you start it, not once its
+/// head's `.claude` check is in.
+pub(crate) fn held(pr: &OwedReview, overview: &Overview) -> bool {
+    pr.holding(&overview.manual) == Holding::Held
+}
+
 /// Whose review cleared the request for `pr`, if nobody has approved it: it
 /// still needs review. Archived, it's silent like any other.
 pub(crate) fn request_cleared(pr: &OwedReview) -> Option<ClearedBy> {
@@ -593,8 +656,8 @@ pub(crate) fn request_cleared(pr: &OwedReview) -> Option<ClearedBy> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MyGroup {
     /// Comments to answer, changes requested or feedback you haven't
-    /// pushed since, drafts to decide on or post, or an approval held up
-    /// by failing CI or conflicts.
+    /// pushed since, drafts to decide on or post, conflicts, or an approval
+    /// held up by failing CI.
     NeedsYou,
     /// Mergeable, or approved and waiting only on CI or its base.
     Ready,
@@ -614,10 +677,13 @@ impl MyGroup {
     }
 
     pub fn of(pr: &MyPr, overview: &Overview) -> Self {
+        let merge = overview.merge(&pr.key);
         match pr.state.urgency() {
             Urgency::Act => Self::NeedsYou,
+            // Yours to resolve, whether or not anyone has approved it.
+            _ if merge.is_some_and(|m| m.block == Some(Block::Conflicts)) => Self::NeedsYou,
             _ if pr.pending_drafts > 0 || overview.to_post(&pr.key) > 0 => Self::NeedsYou,
-            Urgency::Good => match approved_block(pr.state, overview.merge(&pr.key)) {
+            Urgency::Good => match approved_block(pr.state, merge) {
                 Some(Block::Conflicts | Block::CiFailing) => Self::NeedsYou,
                 Some(Block::Blocked) => Self::WaitingOnReviewers,
                 Some(Block::CiPending | Block::Behind) | None => Self::Ready,
@@ -663,268 +729,79 @@ fn run_failed(class: &str) -> bool {
     class == "bad"
 }
 
-/// Whether the status [`owed_status`] shows is a queued run something
-/// holds, whether until you start it or only until its head's `.claude`
-/// check is in.
-fn run_held(label: &str, class: &str) -> bool {
-    class == "held" && label == "held"
-}
-
-/// A row's lead: the one thing to look at next, shown as a status tag with
-/// a line saying why.
-struct Lead {
-    tag: Tag,
-    kind: LeadKind,
-}
-
-/// What a lead says, for the cells under it to leave out what it already
-/// shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LeadKind {
-    Drafts,
-    Answer,
-    ChangesRequested,
-    /// Feedback on your PR you haven't pushed since.
-    Commented,
-    /// Your PR, pushed since its latest feedback.
-    Rereview,
-    ToPost,
-    SubmitReview,
-    RequestCleared,
-    /// Conflicts or failing CI holding up an approval.
-    Block(Block),
-    /// Mergeable, or approved and waiting.
-    Approval,
-    DraftPr,
-    /// A run's status, a skip, a wait or an archived PR.
-    Run,
-}
-
-impl Lead {
-    fn new(kind: LeadKind, tag: Tag) -> Self {
-        Self { tag, kind }
-    }
-
-    fn run(tag: Tag) -> Self {
-        Self::new(LeadKind::Run, tag)
-    }
-}
-
-fn capitalised(word: &str) -> String {
-    let mut chars = word.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
-}
-
-/// Whether [`pressing`] has something to lead with: comments to answer,
-/// or changes requested that ask you to act.
-fn is_pressing(state: PrState) -> bool {
-    state.unanswered > 0
-        || (state.approval == Approval::ChangesRequested && state.urgency() == Urgency::Act)
-}
-
-/// What your own PR's state asks of you, as a lead: comments to answer,
-/// else the changes requested.
-fn pressing(state: PrState) -> Lead {
-    if state.unanswered > 0 {
-        let word = format!("{} to answer", state.unanswered);
-        Lead::new(LeadKind::Answer, Tag::new(word, Tone::Need, Shape::Ring))
-    } else {
-        Lead::new(
-            LeadKind::ChangesRequested,
-            Tag::new("Changes requested", Tone::Bad, Shape::Ring),
-        )
+/// The tag of a status: the word of the chip, everywhere it shows. It's the
+/// only place a status gets its words, so one word is one state.
+pub(crate) fn status_tag(status: Status) -> Tag {
+    let done = |word: &str| Tag::new(word, Tone::Done, Shape::Dash);
+    let waits = |word: &str, shape| Tag::new(word, Tone::Wait, shape);
+    match status {
+        Status::Ended(ClosedAs::Merged) => Tag::new("Merged", Tone::Merged, Shape::Dash),
+        Status::Ended(ClosedAs::Closed) => Tag::new("Closed", Tone::Closed, Shape::Dash),
+        Status::Ended(ClosedAs::Gone) => done("Not visible"),
+        Status::NotPolled => done("Not polled"),
+        Status::Archived => done("Archived"),
+        Status::Drafts(n) => Tag::new(drafts(n), Tone::Need, Shape::Check),
+        Status::Answer(n) => Tag::new(format!("{n} to answer"), Tone::Need, Shape::Ring),
+        Status::ToPost(n) => Tag::new(format!("{n} to post"), Tone::Need, Shape::Check),
+        Status::ChangesRequested => Tag::new("Changes requested", Tone::Bad, Shape::Ring),
+        Status::Commented => Tag::new("Commented", Tone::Need, Shape::Ring),
+        Status::CiFailing => Tag::new("CI failing", Tone::Bad, Shape::Dot),
+        Status::CiPending => Tag::new("CI pending", Tone::Run, Shape::Ring),
+        Status::Behind => waits("Behind base", Shape::Ring),
+        Status::Mergeable => Tag::new("Mergeable", Tone::Mergeable, Shape::Check),
+        Status::Approved => Tag::new("Approved", Tone::Good, Shape::Check),
+        Status::Draft => waits("Draft", Shape::Dash),
+        Status::NeedsReview => waits("Needs review", Shape::Ring),
+        // As with `NotApproved`: ink where a cleared request needs you.
+        Status::NeedsRereview { cleared: true } => {
+            Tag::new("Needs re-review", Tone::Need, Shape::Ring)
+        }
+        Status::NeedsRereview { cleared: false } => waits("Needs re-review", Shape::Ring),
+        Status::TouchesClaude => Tag::new("Touches .claude", Tone::Safety, Shape::Warning),
+        Status::ClaudeUnchecked => Tag::new(".claude unchecked", Tone::Safety, Shape::Warning),
+        Status::Failed => Tag::new("Failed", Tone::Bad, Shape::Dot),
+        Status::SubmitReview => Tag::new("Submit review", Tone::Need, Shape::Check),
+        Status::ApprovedByOthers => waits("Approved by others", Shape::Check),
+        Status::Held => Tag::new("Held", Tone::Held, Shape::Pause),
+        Status::Debouncing => waits("Debouncing", Shape::Clock),
+        Status::CheckingClaude => Tag::new("Checking .claude", Tone::Run, Shape::Diamond),
+        Status::Queued => Tag::new("Queued", Tone::Run, Shape::Ring),
+        Status::Running => Tag::new("Running", Tone::Run, Shape::Spinner),
+        Status::YouApproved => Tag::new("You approved", Tone::Good, Shape::Check),
+        // Only a cleared request puts the PR under Needs you, which ink says.
+        Status::NotApproved { cleared: true } => Tag::new("Not approved", Tone::Need, Shape::Ring),
+        Status::NotApproved { cleared: false } => waits("Not approved", Shape::Ring),
+        Status::WaitingOnAuthor => waits("Waiting on author", Shape::Ring),
+        Status::YouCommented => done("You commented"),
+        Status::ReviewedByOthers => done("Reviewed by others"),
+        Status::Skipped => done("Skipped"),
+        Status::NotReviewed => waits("Not reviewed", Shape::Ring),
     }
 }
 
-fn to_post(n: u32) -> Lead {
-    Lead::new(
-        LeadKind::ToPost,
-        Tag::new(format!("{n} to post"), Tone::Need, Shape::Check),
-    )
-}
-
-fn drafts_lead(n: u32) -> Lead {
-    Lead::new(
-        LeadKind::Drafts,
-        Tag::new(drafts(n), Tone::Need, Shape::Check),
-    )
-}
-
-fn archived_tag() -> Tag {
-    Tag::new("Archived", Tone::Done, Shape::Dash)
-}
-
-fn owed_lead(pr: &OwedReview, overview: &Overview, label: &str, class: &str) -> Lead {
-    let decided = overview.decided(&pr.key);
-    // A newer review on its way says more than the last one's drafts.
-    let done = pr.latest_status() == Some("succeeded") && !overview.waiting.contains_key(&pr.key);
-    if run_failed(class) || run_held(label, class) {
-        Lead::run(needs_you_tag(pr, label))
-    } else if pr.pending_drafts > 0 {
-        drafts_lead(pr.pending_drafts)
-    } else if pr.state.urgency() == Urgency::Act {
-        pressing(pr.state)
-    } else if let Some(n) = decided.map(|d| d.accepted).filter(|n| *n > 0) {
-        to_post(n)
-    } else if overview.submit_review(&pr.key) {
-        Lead::new(
-            LeadKind::SubmitReview,
-            Tag::new("Submit review", Tone::Need, Shape::Check),
-        )
-    } else if request_cleared(pr).is_some() {
-        Lead::new(
-            LeadKind::RequestCleared,
-            Tag::new("Not approved", Tone::Need, Shape::Ring),
-        )
-    } else if done && decided.is_some_and(|d| d.posted > 0) {
-        Lead::run(Tag::new("Posted", Tone::Good, Shape::Check))
-    } else {
-        Lead::run(owed_run_tag(pr, overview))
-    }
-}
-
-/// A run that failed or crashed, or one something holds until you start it.
-fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
-    if label != "held" {
-        return Tag::new("Failed", Tone::Bad, Shape::Dot);
-    }
-    queued_tag(pr.claude_hold.as_ref(), true)
-}
-
-/// A queued review's tag, by the PR's `.claude` hold and whether `manual`
-/// reviews hold it. The former wins, as in the popover: it's the one to know
-/// of before you start it.
-pub(crate) fn queued_tag(claude: Option<&ClaudeHold>, manual: bool) -> Tag {
+/// The status of a queued review, by the PR's `.claude` hold and whether
+/// `manual` reviews hold it, in the order [`OwedFacts::status`] has them.
+pub(crate) fn queued_status(claude: Option<&ClaudeHold>, manual: bool) -> Status {
     match claude {
-        Some(hold) if !hold.findings.is_empty() => {
-            Tag::new("Touches .claude", Tone::Safety, Shape::Warning)
-        }
-        Some(hold) if hold.warns() => Tag::new(".claude unchecked", Tone::Safety, Shape::Warning),
-        Some(hold) if hold.waits() => checking_tag(),
-        _ if manual => Tag::new("Held", Tone::Held, Shape::Pause),
-        _ => Tag::new("Queued", Tone::Run, Shape::Ring),
+        Some(hold) if !hold.findings.is_empty() => Status::TouchesClaude,
+        Some(hold) if hold.warns() => Status::ClaudeUnchecked,
+        _ if manual => Status::Held,
+        Some(hold) if hold.waits() => Status::CheckingClaude,
+        _ => Status::Queued,
     }
 }
 
-pub(crate) fn running_tag() -> Tag {
-    Tag::new("Running", Tone::Run, Shape::Spinner)
-}
-
-/// A run waiting for its head's `.claude` check, held or queued to start
-/// once that finds nothing.
-fn checking_tag() -> Tag {
-    Tag::new("Checking .claude", Tone::Run, Shape::Diamond)
-}
-
-/// Whether `pr`'s latest run is a review waiting for its head's `.claude`
-/// check. A regeneration is started by hand, so the check never holds it.
-fn checking(pr: &OwedReview) -> bool {
-    pr.latest_run
-        .as_ref()
-        .is_some_and(|run| run.kind == RunKind::Review)
-        && pr.claude_hold.as_ref().is_some_and(ClaudeHold::waits)
-}
-
-/// An owed review's tag when nothing of yours is pending: the arms follow
-/// [`owed_status`].
-fn owed_run_tag(pr: &OwedReview, overview: &Overview) -> Tag {
-    let key = &pr.key;
-    if pr.archived {
-        return archived_tag();
-    }
-    if let Some(skip) = overview.skipped.get(key) {
-        return skip_tag(skip);
-    }
-    if overview.waiting.contains_key(key) {
-        return Tag::new("Debouncing", Tone::Wait, Shape::Clock);
-    }
-    if not_queued(pr, overview) {
-        return Tag::new("Not queued", Tone::Wait, Shape::Dash);
-    }
-    let quiet = |word: &str, shape| Tag::new(word, Tone::Wait, shape);
-    let done = |word: &str| Tag::new(word, Tone::Done, Shape::Dash);
-    match pr.latest_status() {
-        None => quiet("Waiting", Shape::Ring),
-        Some("queued") if checking(pr) => checking_tag(),
-        Some("queued") => queued_tag(None, false),
-        Some("running") => running_tag(),
-        Some("succeeded") if pr.latest_run.as_ref().is_some_and(|r| r.no_update) => {
-            quiet("No update", Shape::Check)
-        }
-        Some("succeeded") => quiet("Reviewed", Shape::Check),
-        Some("cancelled") => done("Cancelled"),
-        Some("superseded") => done("Superseded"),
-        Some(other) => Tag::new(capitalised(other), Tone::Wait, Shape::Ring),
-    }
-}
-
-/// Why a PR isn't reviewed automatically, as a tag: who settled it, or
-/// `Skipped` for a rule, which the popover names.
-fn skip_tag(skip: &Skip) -> Tag {
-    let done = |word: &str| Tag::new(word, Tone::Done, Shape::Dash);
-    match skip {
-        Skip::Archived => archived_tag(),
-        Skip::Approved => done("You approved"),
-        Skip::Reviewed { by, .. } if by.you => done("You reviewed"),
-        Skip::Reviewed { .. } => done("Reviewed by others"),
-        Skip::Title { .. } | Skip::Author { .. } | Skip::Draft => done("Skipped"),
-    }
-}
-
-fn my_lead(pr: &MyPr, overview: &Overview) -> Lead {
-    if pr.archived {
-        return Lead::run(archived_tag());
-    }
-    let to_post_n = overview.to_post(&pr.key);
-    match pr.state.urgency() {
-        _ if is_pressing(pr.state) => pressing(pr.state),
-        _ if pr.pending_drafts > 0 => drafts_lead(pr.pending_drafts),
-        _ if to_post_n > 0 => to_post(to_post_n),
-        // Neither is ever approved, so neither meets the approved arms.
-        _ if pr.state.commented() => Lead::new(
-            LeadKind::Commented,
-            Tag::new("Commented", Tone::Need, Shape::Ring),
-        ),
-        _ if pr.state.needs_rereview() => Lead::new(
-            LeadKind::Rereview,
-            Tag::new("Needs re-review", Tone::Wait, Shape::Ring),
-        ),
-        Urgency::Good => {
-            let block = approved_block(pr.state, overview.merge(&pr.key));
-            let blocked = |word: &str, block| {
-                Lead::new(
-                    LeadKind::Block(block),
-                    Tag::new(word, Tone::Bad, Shape::Dot),
-                )
+/// The tags of what holds of a PR beside its status, in `standing`'s order.
+pub(crate) fn modifier_tags(standing: &Standing) -> Markup {
+    html! {
+        @for modifier in &standing.modifiers {
+            @let (word, tone) = match modifier {
+                Modifier::Conflicts => ("Conflicts", Tone::Bad),
+                Modifier::Draft => ("Draft", Tone::Wait),
+                Modifier::Blocked => ("Blocked", Tone::Wait),
             };
-            let approved = |word: &str, tone| {
-                Lead::new(LeadKind::Approval, Tag::new(word, tone, Shape::Check))
-            };
-            match (block, pr.state.approval) {
-                (Some(block @ Block::Conflicts), _) => blocked("Conflicts", block),
-                (Some(block @ Block::CiFailing), _) => blocked("CI failing", block),
-                (_, Approval::Mergeable) => approved("Mergeable", Tone::Mergeable),
-                _ => approved("Approved", Tone::Good),
-            }
+            span.stag.mod.(tone.class()) { (word) }
         }
-        // What asks you to act has led by now.
-        _ if pr.is_draft => Lead::new(
-            LeadKind::DraftPr,
-            Tag::new("Draft PR", Tone::Wait, Shape::Dash),
-        ),
-        _ => Lead::run(Tag::new("Waiting", Tone::Wait, Shape::Ring)),
-    }
-}
-
-/// [`owed_status`] as the index words it: a PR skipped because someone
-/// reviewed its head, or you approved it, is just `skipped`, since the row
-/// says who.
-fn index_status(pr: &OwedReview, overview: &Overview) -> (String, &'static str) {
-    match overview.skipped.get(&pr.key) {
-        Some(Skip::Reviewed { .. } | Skip::Approved) if !pr.archived => ("skipped".into(), "dim"),
-        _ => owed_status(pr, overview),
     }
 }
 
@@ -1653,13 +1530,12 @@ pub(crate) fn owed_cells(
     archived_lead: bool,
     folds_hold: bool,
 ) -> Markup {
-    let (label, class) = index_status(pr, overview);
     let now = app.clock.now();
-    let lead = if archived_lead && pr.archived {
-        Lead::run(archived_tag())
-    } else {
-        owed_lead(pr, overview, &label, class)
-    };
+    let mut standing = overview.owed_facts(pr, None).standing();
+    if archived_lead && pr.archived {
+        standing.status = Status::Archived;
+    }
+    let tag = status_tag(standing.status);
     let facts = overview.facts.get(&pr.key);
     let waiting = overview
         .waiting
@@ -1667,7 +1543,7 @@ pub(crate) fn owed_cells(
         .map(|left| format!("queued in {}", countdown(left.as_secs())));
     let lead_pop = LeadPop {
         key: &pr.key,
-        tag: &lead.tag,
+        tag: &tag,
         facts,
         status: pr.latest_status(),
         // Only the latest run's error: an older failure a later run
@@ -1678,13 +1554,14 @@ pub(crate) fn owed_cells(
         waiting: waiting.as_deref(),
         not_queued: not_queued(pr, overview).then_some(pr.author.as_str()),
         request_cleared: request_cleared(pr),
-        manual_reviews: pr.held(&overview.manual),
+        // A `.claude` warning holds it too, and is said before this.
+        manual_reviews: held(pr, overview),
         claude_hold: pr.claude_hold.as_ref(),
         output: pr
             .latest_run
             .as_ref()
             .filter(|run| matches!(run.status.as_str(), "queued" | "running"))
-            .filter(|run| lead.tag.word.eq_ignore_ascii_case(&run.status))
+            .filter(|run| tag.word.eq_ignore_ascii_case(&run.status))
             .map(|run| output::href(&pr.key, run.id)),
         opens_hold: folds_hold.then(|| hold::fold_id(&pr.key)),
         now,
@@ -1692,16 +1569,14 @@ pub(crate) fn owed_cells(
     let row = Row {
         key: &pr.key,
         lead: &lead_pop,
-        lead_kind: lead.kind,
+        standing: &standing,
         head: &pr.head_sha,
         state: pr.state,
         pending: pr.pending_drafts,
         facts,
         submit_review: overview.submit_review(&pr.key),
         author: Some(&pr.author),
-        is_draft: pr.is_draft,
         needs_you: owed_needs_you(pr, overview),
-        finished: false,
     };
     row.cells(app, &pr.title)
 }
@@ -1711,8 +1586,8 @@ pub(crate) fn owed_cells(
 /// unchecked`), which opens it. Under any other lead the
 /// warning shows open, as nothing else on the row would open it.
 fn folds_hold(pr: &OwedReview, overview: &Overview) -> bool {
-    let (label, class) = index_status(pr, overview);
-    owed_lead(pr, overview, &label, class).tag.tone == Tone::Safety
+    let status = overview.owed_facts(pr, None).status();
+    status_tag(status).tone == Tone::Safety
 }
 
 /// `back` is the index's URL, which archiving goes back to.
@@ -1750,7 +1625,7 @@ fn owed_row(
             (owed_cells(app, pr, overview, false, folds))
             span.a { (actions) }
             @if let Some(hold) = &pr.claude_hold {
-                @if folds { (hold::folded_warning(&pr.key, hold)) } @else { (hold::warning(&pr.key, hold)) }
+                @if folds { (hold::folded_warning(&pr.key, hold)) } @else { (hold::warning(&pr.key, hold, held(pr, overview))) }
             }
         }
     }
@@ -1758,12 +1633,13 @@ fn owed_row(
 
 /// Your own PR's row cells, as the index shows them.
 pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
-    let lead = my_lead(pr, overview);
+    let standing = overview.mine_facts(pr, None).standing();
+    let tag = status_tag(standing.status);
     let facts = overview.facts.get(&pr.key);
     let run = facts.and_then(|f| f.latest_run.as_ref());
     let lead_pop = LeadPop {
         key: &pr.key,
-        tag: &lead.tag,
+        tag: &tag,
         facts,
         status: run.map(|run| run.status.as_str()),
         error: None,
@@ -1781,28 +1657,33 @@ pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
     let row = Row {
         key: &pr.key,
         lead: &lead_pop,
-        lead_kind: lead.kind,
+        standing: &standing,
         head: facts.map_or("", |f| f.head_sha.as_str()),
         state: pr.state,
         pending: pr.pending_drafts,
         facts,
         submit_review: overview.submit_review(&pr.key),
         author: None,
-        is_draft: pr.is_draft,
         needs_you: mine_needs_you(pr, overview),
-        finished: false,
     };
     row.cells(app, &pr.title)
 }
 
 /// The row cells of a member a refresh found merged, closed or gone: its
-/// lead is the fixed `tag`, as the home leads assume an open PR.
-pub(crate) fn closed_cells(app: &App, member: &Member, overview: &Overview, tag: &Tag) -> Markup {
+/// chip says `how`, and it has nothing else to say but who reviewed it.
+pub(crate) fn closed_cells(
+    app: &App,
+    member: &Member,
+    overview: &Overview,
+    how: ClosedAs,
+) -> Markup {
+    let standing = overview.standing(member, Some(how));
     let key = member.key();
     let facts = overview.facts.get(key);
+    let tag = status_tag(standing.status);
     let lead_pop = LeadPop {
         key,
-        tag,
+        tag: &tag,
         facts,
         status: None,
         error: None,
@@ -1817,18 +1698,16 @@ pub(crate) fn closed_cells(app: &App, member: &Member, overview: &Overview, tag:
         opens_hold: None,
         now: app.clock.now(),
     };
-    let (title, state, is_draft, author, head) = match member {
+    let (title, state, author, head) = match member {
         Member::Owed(pr) => (
             &pr.title,
             pr.state,
-            pr.is_draft,
             Some(pr.author.as_str()),
             pr.head_sha.as_str(),
         ),
         Member::Mine(pr) => (
             &pr.title,
             pr.state,
-            pr.is_draft,
             None,
             facts.map_or("", |f| f.head_sha.as_str()),
         ),
@@ -1836,16 +1715,14 @@ pub(crate) fn closed_cells(app: &App, member: &Member, overview: &Overview, tag:
     let row = Row {
         key,
         lead: &lead_pop,
-        lead_kind: LeadKind::Run,
+        standing: &standing,
         head,
         state,
         pending: 0,
         facts,
         submit_review: false,
         author,
-        is_draft,
         needs_you: false,
-        finished: true,
     };
     row.cells(app, title)
 }
@@ -1900,7 +1777,7 @@ fn finished_row(
         html! {
             div.ib data-row data-key=(key) data-href=(pr_href(key)) {
                 (unseen(overview, key))
-                (closed_cells(app, &member.member, overview, &closed_tag(how)))
+                (closed_cells(app, &member.member, overview, how))
                 span.a { (rows.group_menu(app, key, LabelKind::Mine, &query.href())) }
             }
         }
@@ -1908,16 +1785,12 @@ fn finished_row(
 }
 
 /// A row's cells: the lead, the status (reviewed by, and what the PR asks
-/// of you or waits on), and the PR (its title, and under it its ref,
-/// author and state words). Each fact is in one of them.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts about the PR"
-)]
+/// of you or waits on), and the PR (its title, and under it its ref and
+/// author). Each fact is in one of them.
 struct Row<'a> {
     key: &'a PrKey,
     lead: &'a LeadPop<'a>,
-    lead_kind: LeadKind,
+    standing: &'a Standing,
     head: &'a str,
     state: PrState,
     pending: u32,
@@ -1926,14 +1799,9 @@ struct Row<'a> {
     submit_review: bool,
     /// Someone else's PR's author; `None` for yours.
     author: Option<&'a str>,
-    is_draft: bool,
     /// Whether it's counted among those that need you, which makes its title
     /// bold.
     needs_you: bool,
-    /// Merged, closed or gone: nothing polls it any more, so what's stored of
-    /// its approval, checks and comments is as it last was, and the row
-    /// leaves it out.
-    finished: bool,
 }
 
 impl Row<'_> {
@@ -1946,15 +1814,14 @@ impl Row<'_> {
             head: self.head,
             facts: self.facts,
             now: app.clock.now(),
-            finished: self.finished,
+            finished: self.finished(),
         };
         html! {
-            span.x { (self.lead.render()) }
+            span.x { (self.lead.render()) (modifier_tags(self.standing)) }
             span.t.wants[self.needs_you] { a href=(href) title=(title) { (title) } }
             span.m {
                 (pr_ref(self.key))
                 @if let Some(author) = self.author { " · " (author) }
-                @for word in self.state_words() { " · " (word) }
             }
             span.y {
                 (reviewed_by.render())
@@ -1963,23 +1830,27 @@ impl Row<'_> {
         }
     }
 
-    fn merge(&self) -> Option<Merge> {
-        self.facts.map(|f| f.merge)
+    /// Merged, closed or gone: nothing polls it any more, so what's stored of
+    /// its approval, checks and comments is as it last was, and the row
+    /// leaves it out.
+    fn finished(&self) -> bool {
+        matches!(self.standing.status, Status::Ended(_))
     }
 
-    /// What the PR asks of you, or waits on, that the lead doesn't say.
+    /// What the PR asks of you, or waits on, that the chip and its modifiers
+    /// don't say.
     fn needs(&self) -> Vec<Markup> {
-        if self.finished {
+        if self.finished() {
             return Vec::new();
         }
-        let lead = self.lead_kind;
+        let status = self.standing.status;
         let decided = self.facts.and_then(|f| f.decided.as_ref());
         let mut out = Vec::new();
-        if self.pending > 0 && lead != LeadKind::Drafts {
+        if self.pending > 0 && !matches!(status, Status::Drafts(_)) {
             out.push(html! { span.cnt { (drafts(self.pending)) } });
         }
         let unanswered = self.state.unanswered;
-        if unanswered > 0 && lead != LeadKind::Answer {
+        if unanswered > 0 && !matches!(status, Status::Answer(_)) {
             out.push(html! {
                 span.sig.you title="comments by others you haven't answered" {
                     (unanswered) " to answer"
@@ -1987,10 +1858,10 @@ impl Row<'_> {
             });
         }
         let to_post = decided.map_or(0, |d| d.accepted);
-        if to_post > 0 && lead != LeadKind::ToPost {
+        if to_post > 0 && !matches!(status, Status::ToPost(_)) {
             out.push(html! { span.sig.post { (to_post) " to post" } });
         }
-        if self.submit_review && lead != LeadKind::SubmitReview {
+        if self.submit_review && status != Status::SubmitReview {
             out.push(html! { span.sig.post { "submit review" } });
         }
         let tip = if self.author.is_some() {
@@ -2003,97 +1874,35 @@ impl Row<'_> {
                 span.sig.them title=(tip) { (waits.threads) " awaiting " b { "@" (waits.login) } }
             });
         }
-        // On your own PR, failing CI and what holds up its approval are
-        // yours to see to.
-        if self.author.is_none()
-            && let Some(merge) = self.merge()
-        {
-            let block = approved_block(self.state, Some(merge));
-            let ci = (merge.ci == Checks::Failing && block != Some(Block::CiFailing))
-                .then_some(Block::CiFailing);
-            for block in ci.into_iter().chain(block) {
-                if lead != LeadKind::Block(block) {
-                    out.push(html! { span.sig.(block_class(block)) { (block.word()) } });
-                }
-            }
-        }
-        out
-    }
-
-    /// Where the PR stands for the PR cell: its approval, and on someone
-    /// else's PR, CI and what holds up the approval; then whether it's a
-    /// draft.
-    fn state_words(&self) -> Vec<Markup> {
-        if self.finished {
-            return Vec::new();
-        }
-        let lead = self.lead_kind;
-        let mut out = Vec::new();
-        let (approval, shown) = match self.state.approval {
-            Approval::Mergeable => (Some("mergeable"), LeadKind::Approval),
-            Approval::Approved(_) => (Some("approved"), LeadKind::Approval),
-            Approval::ChangesRequested => (Some("changes requested"), LeadKind::ChangesRequested),
-            Approval::None => (None, LeadKind::Run),
-        };
-        if let Some(word) = approval.filter(|_| lead != shown) {
-            out.push(html! { span.(approval_class(self.state)) { (word) } });
-        }
-        if self.state.commented() && lead != LeadKind::Commented {
-            out.push(html! { span."u-act" { "commented" } });
-        }
-        if self.state.needs_rereview() && lead != LeadKind::Rereview {
-            out.push(html! { span."u-quiet" { "needs re-review" } });
-        }
-        let merge = self.merge();
-        let block = approved_block(self.state, merge);
-        let ci = merge.map_or(Checks::Other, |m| m.ci);
-        if self.author.is_some() {
-            if let Some(block) = block {
-                out.push(html! { span.sig.(block_class(block)) { (block.word()) } });
-            }
-            for (checks, word) in [
-                (Checks::Failing, "ci failing"),
-                (Checks::Pending, "ci pending"),
+        if let Some(merge) = self.facts.map(|f| f.merge) {
+            // Someone else's PR says only that its checks fail. What else an
+            // approval of yours waits for shows while the chip says something
+            // more pressing.
+            let block = approved_block(self.state, Some(merge)).filter(|_| self.author.is_none());
+            for (word, class, shows) in [
+                (
+                    "ci failing",
+                    "cifail",
+                    (merge.ci == Checks::Failing || block == Some(Block::CiFailing))
+                        && status != Status::CiFailing,
+                ),
+                (
+                    "ci pending",
+                    "cipend",
+                    block == Some(Block::CiPending) && status != Status::CiPending,
+                ),
+                (
+                    "behind",
+                    "cipend",
+                    block == Some(Block::Behind) && status != Status::Behind,
+                ),
             ] {
-                if ci == checks && block.map(Block::word) != Some(word) {
-                    out.push(html! { span.sig.(block_class_of(word)) { (word) } });
+                if shows {
+                    out.push(html! { span.sig.(class) { (word) } });
                 }
             }
-        } else if ci == Checks::Pending && block.is_none() {
-            out.push(html! { span.sig.cipend { "ci pending" } });
-        }
-        if self.is_draft && lead != LeadKind::DraftPr {
-            out.push(html! { span.tagpr { "draft PR" } });
         }
         out
-    }
-}
-
-/// How a block's word is shown: what needs fixing stands out.
-fn block_class(block: Block) -> &'static str {
-    block_class_of(block.word())
-}
-
-fn block_class_of(word: &str) -> &'static str {
-    match word {
-        "ci failing" | "conflicts" => "cifail",
-        _ => "cipend",
-    }
-}
-
-/// The CSS class an approval's word takes, by the state's urgency without
-/// its unanswered comments, which the status cell says.
-fn approval_class(state: PrState) -> &'static str {
-    let approval = PrState {
-        unanswered: 0,
-        ..state
-    };
-    match approval.urgency() {
-        Urgency::Act if approval.approval == Approval::ChangesRequested => "u-changes",
-        Urgency::Act => "u-act",
-        Urgency::Good if state.approval == Approval::Mergeable => "u-mergeable",
-        Urgency::Good => "u-good",
-        Urgency::Quiet => "u-quiet",
     }
 }
 
@@ -2202,37 +2011,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn changes_requested_of_you_are_apart_from_the_rest_that_asks() {
-        let yours = PrState {
-            approval: Approval::ChangesRequested,
-            mine: true,
-            ..PrState::default()
-        };
-        assert_eq!(approval_class(yours), "u-changes");
-        assert!(
-            crate::page::state_cell(yours)
-                .into_string()
-                .contains("state changes")
-        );
-        // To answer comes first in the PR page's words, which it colours.
-        let asked = PrState {
-            unanswered: 1,
-            ..yours
-        };
-        assert_eq!(approval_class(asked), "u-changes");
-        assert!(
-            crate::page::state_cell(asked)
-                .into_string()
-                .contains("state act")
-        );
-        // On someone else's PR they're the author's to make.
-        let theirs = PrState {
-            mine: false,
-            ..yours
-        };
-        assert_eq!(approval_class(theirs), "u-quiet");
     }
 }

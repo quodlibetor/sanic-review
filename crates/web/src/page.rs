@@ -3,11 +3,7 @@
 
 use axum::http::StatusCode;
 use maud::{DOCTYPE, Markup, html};
-use sanic_core::{
-    label::clean_title,
-    pr::PrKey,
-    state::{Approval, Checks, PrState, Urgency},
-};
+use sanic_core::{label::clean_title, pr::PrKey};
 use serde_json::json;
 
 use crate::{
@@ -716,32 +712,6 @@ pub fn elsewhere(target: &str) -> Markup {
                 }
             }
         }
-    }
-}
-
-/// Where a PR stands, in full, styled by how much it asks of you: as the
-/// TUI's state column, which has less room. An approval's checks are left
-/// out: the header has them in their own colour, and failing ones would be
-/// in the approval's here.
-pub fn state_cell(state: PrState) -> Markup {
-    let approval = match state.approval {
-        Approval::Approved(_) => Approval::Approved(Checks::Other),
-        other => other,
-    };
-    let status = PrState { approval, ..state }.status();
-    html! { span.state.(urgency_class(state)) { (status) } }
-}
-
-fn urgency_class(state: PrState) -> &'static str {
-    match state.urgency() {
-        // With comments to answer, the words are theirs.
-        Urgency::Act if state.unanswered == 0 && state.approval == Approval::ChangesRequested => {
-            "changes"
-        }
-        Urgency::Act => "act",
-        Urgency::Good if state.approval == Approval::Mergeable => "mergeable",
-        Urgency::Good => "good",
-        Urgency::Quiet => "quiet",
     }
 }
 

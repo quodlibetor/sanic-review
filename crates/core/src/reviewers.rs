@@ -132,6 +132,48 @@ pub fn approval_stands(reviewers: &[Reviewer], me: &str) -> bool {
         .any(|r| is_login(&r.login, me) && r.stance == Stance::Approved)
 }
 
+/// Your reviews of someone else's PR, summed up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct YourReview {
+    /// Where you stand; `None` when every review of yours was dismissed, as
+    /// GitHub can do to an approval on a push.
+    pub stance: Option<Stance>,
+    /// As [`Reviewer::pushes_since`], from your latest review, dismissed or
+    /// not.
+    pub pushes_since: u32,
+}
+
+/// `me`'s submitted reviews among `reviews`, as [`reviewers`] sums them up,
+/// but with those whose reviews were all dismissed too: they reviewed it,
+/// whatever became of that. `None` if they never did.
+#[must_use]
+pub fn your_review(
+    reviews: &[ReviewRecord<'_>],
+    heads: &[SeenHead<'_>],
+    head: &str,
+    me: &str,
+) -> Option<YourReview> {
+    let latest = reviews
+        .iter()
+        .rfind(|r| is_login(r.author, me) && r.state != "PENDING")?;
+    let stance = reviewers(reviews, heads, head)
+        .iter()
+        .find(|r| is_login(&r.login, me))
+        .map(|r| r.stance);
+    Some(YourReview {
+        stance,
+        pushes_since: pushes_since(latest, heads, head),
+    })
+}
+
+/// Whether the approval of someone other than `me` stands.
+#[must_use]
+pub fn approved_by_others(reviewers: &[Reviewer], me: &str) -> bool {
+    reviewers
+        .iter()
+        .any(|r| !is_login(&r.login, me) && r.stance == Stance::Approved)
+}
+
 /// The lead shown for a PR whose request a review cleared, yours or a
 /// teammate's.
 pub const REQUEST_CLEARED_LEAD: &str = "not approved";
@@ -276,6 +318,60 @@ mod tests {
             seen_at: "2026-01-03T00:00:00Z",
         },
     ];
+
+    #[test]
+    fn your_review_counts_the_pushes_since_it_dismissed_or_not() {
+        let yours = |stance, pushes_since| {
+            Some(YourReview {
+                stance,
+                pushes_since,
+            })
+        };
+        let at = "2026-01-02T01:00:00Z";
+        for (state, head, expected) in [
+            ("COMMENTED", "h2", yours(Some(Stance::Commented), 0)),
+            ("COMMENTED", "h3", yours(Some(Stance::Commented), 1)),
+            (
+                "CHANGES_REQUESTED",
+                "h3",
+                yours(Some(Stance::ChangesRequested), 1),
+            ),
+            // GitHub dismisses a stale approval on a push.
+            ("DISMISSED", "h3", yours(None, 1)),
+            ("DISMISSED", "h2", yours(None, 0)),
+            ("PENDING", "h3", None),
+        ] {
+            let reviews = [
+                review("bob", "APPROVED", at, "h2"),
+                review("Me", state, at, "h2"),
+            ];
+            assert_eq!(
+                your_review(&reviews, HEADS, head, "me"),
+                expected,
+                "{state} at {head}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_approval_by_others_is_neither_yours_nor_taken_back() {
+        let at = "2026-01-02T01:00:00Z";
+        for (reviews, expected) in [
+            (vec![review("bob", "APPROVED", at, "h2")], true),
+            (vec![review("me", "APPROVED", at, "h2")], false),
+            (vec![review("bob", "COMMENTED", at, "h2")], false),
+            (
+                vec![
+                    review("bob", "APPROVED", at, "h2"),
+                    review("bob", "DISMISSED", at, "h2"),
+                ],
+                false,
+            ),
+        ] {
+            let people = reviewers(&reviews, HEADS, "h3");
+            assert_eq!(approved_by_others(&people, "Me"), expected, "{reviews:?}");
+        }
+    }
 
     #[test]
     fn each_reviewer_once_with_where_they_stand() {

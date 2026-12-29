@@ -398,6 +398,21 @@ mod tests {
     }
 
     #[test]
+    fn every_segment_has_its_look() {
+        for kind in [LabelKind::Review, LabelKind::Mine] {
+            for segment in segments(kind) {
+                let class = segment.class;
+                assert!(
+                    [" {", ","]
+                        .iter()
+                        .any(|end| STYLE.contains(&format!("\n.lb-{class}{end}"))),
+                    "{class}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_bars_segments_are_told_apart_wherever_they_touch() {
         let mut close = Vec::new();
         for (kind, dark) in [

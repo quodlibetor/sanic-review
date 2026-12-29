@@ -4,8 +4,14 @@
 //! own PRs' by their reviewers' decision.
 
 use maud::{Markup, html};
-use sanic_core::{config::SlackEmoji, label::clean_title, pr::PrKey, repo::RepoName};
-use sanic_store::{LabelKind, MineState};
+use sanic_core::{
+    config::SlackEmoji,
+    label::clean_title,
+    pr::{ClosedAs, PrKey},
+    repo::RepoName,
+    status::Status,
+};
+use sanic_store::LabelKind;
 
 /// Where a PR in the copy stands, each with its own emoji.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,17 +43,23 @@ pub(crate) enum CopyState {
     Draft,
 }
 
-impl From<MineState> for CopyState {
-    fn from(state: MineState) -> Self {
-        match state {
-            MineState::Draft => Self::Draft,
-            MineState::Waiting => Self::Waiting,
-            MineState::Commented => Self::CommentedOn,
-            MineState::NeedsRereview => Self::NeedsRereview,
-            MineState::ChangesRequested => Self::ChangesRequested,
-            MineState::Approved => Self::Approved,
-            MineState::Merged => Self::Merged,
-            MineState::Closed => Self::Closed,
+impl From<Status> for CopyState {
+    /// For your own PR's public status.
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Draft => Self::Draft,
+            Status::Answer(_) | Status::Commented => Self::CommentedOn,
+            Status::NeedsRereview { .. } => Self::NeedsRereview,
+            Status::ChangesRequested => Self::ChangesRequested,
+            Status::CiFailing
+            | Status::CiPending
+            | Status::Behind
+            | Status::Mergeable
+            | Status::Approved => Self::Approved,
+            Status::Ended(ClosedAs::Merged) => Self::Merged,
+            Status::Ended(ClosedAs::Closed | ClosedAs::Gone) => Self::Closed,
+            // The rest are private, or someone else's PR's.
+            _ => Self::Waiting,
         }
     }
 }

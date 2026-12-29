@@ -15,16 +15,17 @@ use crate::pr::short;
 /// showed it and the PR whose changes it's in when that's another, and a
 /// check of the current head that failed. A hold whose queued review only
 /// waits for its head's check gets a quiet note instead, and one with no
-/// review queued, whose head isn't checked yet, gets nothing.
-pub fn warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
-    warning_box(key, hold, false)
+/// review queued, whose head isn't checked yet, gets nothing. `manual` is
+/// that the queued review waits for you even once a check finds nothing.
+pub fn warning(key: &PrKey, hold: &ClaudeHold, manual: bool) -> Markup {
+    warning_box(key, hold, manual, false)
 }
 
 /// The warning before an agent starts again on a commit a run of `key` reviewed,
 /// by that run's `hold`: [`warning`], and that the commit wasn't checked if so.
 pub fn run_warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
     html! {
-        @if hold.warns() { (warning(key, hold)) }
+        @if hold.warns() { (warning(key, hold, false)) }
         @if hold.unchecked() {
             div.claudehold role="alert" {
                 strong {
@@ -67,8 +68,8 @@ pub fn fold_id(key: &PrKey) -> String {
 /// chip can't open it, so it shows open, as [`warning`].
 pub fn folded_warning(key: &PrKey, hold: &ClaudeHold) -> Markup {
     html! {
-        (warning_box(key, hold, true))
-        noscript { (warning(key, hold)) }
+        (warning_box(key, hold, false, true))
+        noscript { (warning(key, hold, false)) }
     }
 }
 
@@ -95,7 +96,7 @@ fn from(base: Option<&str>) -> Markup {
     }
 }
 
-fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
+fn warning_box(key: &PrKey, hold: &ClaudeHold, manual: bool, folded: bool) -> Markup {
     if !hold.warns() {
         // Only a queued review waits for the check: with nothing queued,
         // nothing checks the head yet, and there's nothing to say.
@@ -103,7 +104,11 @@ fn warning_box(key: &PrKey, hold: &ClaudeHold, folded: bool) -> Markup {
             @if hold.waits() {
                 p.claudewait.dim {
                     "Checking this head's changes for " code { ".claude" }
-                    "; its review waits until that's done."
+                    @if manual {
+                        ". Manual reviews hold its review until you start it (r)."
+                    } @else {
+                        "; its review waits until that's done."
+                    }
                 }
             }
         };

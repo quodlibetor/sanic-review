@@ -443,7 +443,7 @@ fn mine_prs(store: &mut Store, s: &mut Seeded) -> Result<()> {
     record(store, s, &pr, &[("really", 26), ("really-2", 4)])?;
     let pr = PrSnapshot {
         review_decision: Some("APPROVED".into()),
-        merge_state: Some("UNSTABLE".into()),
+        merge_state: Some("DIRTY".into()),
         checks: Some("FAILURE".into()),
         ..mine(
             ("mdserve", 12),

@@ -22,7 +22,7 @@ use crate::{
     App, Error, PrPath, Shared,
     filter::IndexQuery,
     hold,
-    index::{Overview, review_now as offered},
+    index::{self, Overview, review_now as offered},
     page::{self, Card, Kind, Tone, countdown, first_line, keycap, pr_ref},
     pr::{crumb, short},
     pr_href, regenerate,
@@ -131,7 +131,7 @@ pub async fn confirm(State(app): State<Shared>, Path(path): Path<PrPath>) -> Res
         // agents. A revision starts on the commit it revises, and warns of that.
         extra: html! {
             @if let Some(hold) = hold.filter(|_| now != ReviewNow::Revise) {
-                (hold::warning(key, hold))
+                (hold::warning(key, hold, owed.is_some_and(|pr| index::held(pr, &overview))))
             }
             (extra)
         },

@@ -1023,12 +1023,10 @@ async fn index_counts_down_waiting_reviews_and_marks_held_ones() {
     )]));
     let page = f.get("/").await;
     assert!(page.body.contains("manual reviews"), "{}", page.body);
-    // A `.claude` hold, still checking the head, wins over manual reviews.
-    assert!(
-        page.body
-            .contains(&stag("t-run s-diamond", "Checking .claude")),
-        "{}",
-        page.body
+    // Its drafts wait on you now, so they lead over the held review.
+    assert_eq!(
+        lead_of(&page.body, "Add the thing"),
+        owned("t-need s-check", "3 drafts")
     );
     assert!(
         page.body.contains("quiet period: queued in 1:00:00"),
@@ -3255,7 +3253,7 @@ async fn an_approved_pr_is_skipped_as_approved_by_you() {
     assert!(quiet.contains("/pr/org/repo/12"), "{quiet}");
     assert!(quiet.contains(words), "{quiet}");
     assert!(
-        quiet.contains(&stag("t-done s-dash", "You approved")),
+        quiet.contains(&stag("t-good s-check", "You approved")),
         "{quiet}"
     );
     let needs = f.get("/?status=needs-you").await.body;
@@ -3344,7 +3342,6 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
     for cell in [
         // PR 7 leads with its drafts, and says the rest after.
         ">1 to answer</span>",
-        r#"<span class="u-quiet">changes requested</span>"#,
         // Yours leads with it.
         r#"<span class="stag t-mergeable s-check">Mergeable</span><span class="pop""#,
     ] {
@@ -3356,7 +3353,7 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
     // And the PR page says it too.
     let page = f.get("/pr/org/repo/9").await.body;
     assert!(
-        page.contains(r#"<span class="state mergeable">mergeable</span>"#),
+        meta_of(&page).contains(&stag("t-mergeable s-check", "Mergeable")),
         "{page}"
     );
     // Not in either list any more, a PR's page still says where it stands.
@@ -3371,12 +3368,13 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
         .unwrap();
     let page = f.get("/pr/org/repo/8").await.body;
     assert!(
-        page.contains(r#"<span class="state quiet">changes requested</span>"#),
+        meta_of(&page).contains(&stag("t-bad s-dot", "Failed")),
         "{page}"
     );
-    // With nothing to say, the header says nothing.
     let page = f.get("/pr/org/repo/10").await.body;
-    assert!(!page.contains(r#"class="state"#), "{page}");
+    let meta = meta_of(&page);
+    assert!(meta.contains(&stag("t-done s-dash", "Skipped")), "{meta}");
+    assert!(meta.contains(&stag("mod t-wait", "Draft")), "{meta}");
     // Your own PRs too.
     f.dashboard
         .app
@@ -3384,7 +3382,10 @@ async fn prs_show_where_they_stand_as_in_the_tui() {
         .record_whole(&snapshot(11, "me", "Quiet change"), "me", "default", &[])
         .unwrap();
     let page = f.get("/pr/org/repo/11").await.body;
-    assert!(!page.contains(r#"class="state"#), "{page}");
+    assert!(
+        meta_of(&page).contains(&stag("t-wait s-ring", "Needs review")),
+        "{page}"
+    );
     // Archived, a PR of yours says so instead.
     f.post(
         "/pr/org/repo/9/archive",
@@ -3427,13 +3428,12 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     assert_eq!(group("Held one"), "Held");
     assert_eq!(group("Waiting one"), "In flight");
     assert_eq!(group("WIP: try things"), "Nothing to do now");
-    // The held one leads with its check; the waiting one says no review is
-    // queued.
-    assert!(
-        index.contains(&stag("t-run s-diamond", "Checking .claude")),
-        "{index}"
+    // The held one says so; the waiting one, that no review is queued.
+    assert_eq!(lead_of(&index, "Held one"), owned("t-held s-pause", "Held"));
+    assert_eq!(
+        lead_of(&index, "Waiting one"),
+        owned("t-wait s-ring", "Not reviewed")
     );
-    assert!(index.contains(&stag("t-wait s-ring", "Waiting")), "{index}");
     // Rows carry the PR they're about, for selection to follow.
     assert!(index.contains(r#"data-key="org/repo#13""#));
 
@@ -3585,10 +3585,10 @@ async fn decided_drafts_and_blocked_approvals_are_grouped_by_whose_move_it_is() 
     }
     for (classes, word) in [
         ("t-bad s-dot", "CI failing"),
-        ("t-bad s-dot", "Conflicts"),
+        ("mod t-bad", "Conflicts"),
         ("t-need s-check", "2 to post"),
         ("t-need s-check", "Submit review"),
-        ("t-good s-check", "Posted"),
+        ("t-wait s-ring", "Not approved"),
     ] {
         assert!(index.contains(&stag(classes, word)), "{word}: {index}");
     }
@@ -3644,7 +3644,7 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
     assert_eq!(rows(&index).1, "Needs you");
     assert_eq!(group_of(&index, "Listed, but a draft"), "Nothing to do now");
     assert!(
-        index.contains(&stag("t-wait s-dash", "Not queued")),
+        index.contains(&stag("t-wait s-ring", "Not reviewed")),
         "{index}"
     );
     assert!(
@@ -3911,6 +3911,47 @@ async fn a_direct_request_your_comment_cleared_is_needs_you() {
 }
 
 #[tokio::test]
+async fn a_cleared_request_pushed_since_needs_you_in_ink() {
+    let f = fixture(false).await;
+    let mut cleared = cleared_request(
+        71,
+        "Cleared, pushed",
+        backend_team(),
+        ReviewState::Commented,
+    );
+    // Your review commented on the PR, and then it was pushed.
+    cleared.reviews[0].body = "Fast.".into();
+    cleared.reviews[0].commit = Some("old".into());
+    // The same, but nobody asked you.
+    let mut unasked = PrSnapshot {
+        request_events: vec![],
+        asked_at: None,
+        ..cleared_request(
+            72,
+            "Unasked, pushed",
+            backend_team(),
+            ReviewState::Commented,
+        )
+    };
+    unasked.reviews[0].body = "Fast.".into();
+    unasked.reviews[0].commit = Some("old".into());
+    for snap in [&cleared, &unasked] {
+        f.store().record_whole(snap, "me", "default", &[]).unwrap();
+    }
+    let index = f.get("/").await.body;
+    assert_eq!(group_of(&index, "Cleared, pushed"), "Needs you");
+    assert_eq!(
+        lead_of(&index, "Cleared, pushed"),
+        owned("t-need s-ring", "Needs re-review")
+    );
+    assert_ne!(group_of(&index, "Unasked, pushed"), "Needs you");
+    assert_eq!(
+        lead_of(&index, "Unasked, pushed"),
+        owned("t-wait s-ring", "Needs re-review")
+    );
+}
+
+#[tokio::test]
 async fn a_pr_you_only_commented_on_is_unaffected() {
     let f = fixture(true).await;
     let mut snap = cleared_request(66, "Only commented", backend_team(), ReviewState::Commented);
@@ -4040,11 +4081,12 @@ async fn rows_say_who_reviewed_with_their_verdicts() {
     // A review before the latest push is dimmed, and its popover says so.
     assert!(index.contains(r#"<span class="who stale" title="before the latest push">you"#));
     assert!(index.contains("before the latest push · 1 push since"));
-    // Skipped because someone reviewed the head, the lead says only that.
+    // Someone approved the head, which you're asked to review: the lead says
+    // so, and its popover why it isn't reviewed automatically.
     let at = index.find(r#"title="PR 42""#).unwrap();
     let row = &index[index[..at].rfind(r#"<div class="ib"#).unwrap()..at];
     assert!(
-        row.contains(&stag("t-done s-dash", "Reviewed by others")),
+        row.contains(&stag("t-wait s-check", "Approved by others")),
         "{row}"
     );
     assert!(row.contains("someone reviewed the current head"), "{row}");
@@ -8344,7 +8386,7 @@ async fn the_conversation_is_in_the_section_the_status_line_counts() {
     );
     // The heading agrees with the count the status line shows.
     assert!(section.contains("1 waiting on you"), "{section}");
-    assert!(page.body.contains("1 unanswered"), "{}", page.body);
+    assert!(meta_of(&page.body).contains("1 to answer"), "{}", page.body);
 }
 
 /// A PR nothing here has reviewed has no diff and no mirror, so the code
@@ -10198,8 +10240,8 @@ async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
         lead("Manual hold"),
         ("t-held s-pause".into(), "Held".into())
     );
-    // `.claude` holds win over manual reviews: a warning in orange, or
-    // under way while the check runs.
+    // `.claude` holds win over manual reviews, with a warning in orange. A
+    // check under way doesn't: the run is held whatever it finds.
     for (title, classes, word) in [
         ("Claude findings", "t-safety s-warning", "Touches .claude"),
         (
@@ -10207,7 +10249,7 @@ async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
             "t-safety s-warning",
             ".claude unchecked",
         ),
-        ("Claude checking", "t-run s-diamond", "Checking .claude"),
+        ("Claude checking", "t-held s-pause", "Held"),
     ] {
         assert_eq!(lead(title), owned(classes, word), "{title}");
     }
@@ -10522,7 +10564,7 @@ async fn a_held_pr_with_something_to_do_stays_in_needs_you() {
     assert_eq!(group_of(&index, "Held with drafts"), "Needs you", "{index}");
     assert_eq!(
         lead_of(&index, "Held with drafts"),
-        owned("t-run s-diamond", "Checking .claude")
+        owned("t-need s-check", "1 draft")
     );
     assert!(is_bold(&index, "Held with drafts"), "{index}");
 }
@@ -12395,7 +12437,7 @@ async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() 
         "{page}"
     );
     assert!(
-        page.contains(r#"<span class="stag t-wait">Open</span>"#),
+        meta_of(&page).contains(&stag("t-need s-check", "3 drafts")),
         "{page}"
     );
     assert!(page.contains("<span>by <b>alice</b></span>"), "{page}");
@@ -12421,7 +12463,7 @@ async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() 
         assert!(page.contains("<span>1 commit</span>"), "{page}");
     }
 
-    // Failing checks are said once, in red, not in the approval's green.
+    // Failing checks on someone else's PR are said beside the chip, once.
     let failing = PrSnapshot {
         checks: Some("FAILURE".into()),
         review_decision: Some("APPROVED".into()),
@@ -12437,7 +12479,6 @@ async fn the_header_shows_the_number_branches_commits_ci_and_a_link_to_github() 
         meta.contains(r#"<span class="bad">CI failing</span>"#),
         "{meta}"
     );
-    assert!(meta.contains(">approved"), "{meta}");
     assert_eq!(
         meta.to_lowercase().matches("ci failing").count(),
         1,
@@ -13228,7 +13269,10 @@ async fn status_tag_follows_a_review_from_queued_to_done() {
     assert_eq!(tag("Queued one"), owned("t-run s-ring", "Queued"));
     assert_eq!(tag("Running one"), owned("t-run s-spinner", "Running"));
     assert_eq!(tag("Waiting one"), owned("t-wait s-clock", "Debouncing"));
-    assert_eq!(tag("Nothing queued yet"), owned("t-wait s-ring", "Waiting"));
+    assert_eq!(
+        tag("Nothing queued yet"),
+        owned("t-wait s-ring", "Not reviewed")
+    );
     // Drafts: the tag is the count.
     assert_eq!(tag("Add the thing"), owned("t-need s-check", "3 drafts"));
     assert_eq!(tag("Pending one"), owned("t-need s-check", "1 draft"));
@@ -13309,7 +13353,7 @@ async fn status_tag_says_what_is_done_and_what_is_skipped() {
         id: "r65".into(),
         author: "me".into(),
         state: ReviewState::Commented,
-        body: String::new(),
+        body: "Fast.".into(),
         submitted_at: "2026-09-22T00:00:00Z".into(),
         commit: Some("head65".into()),
         by_bot: false,
@@ -13324,13 +13368,14 @@ async fn status_tag_says_what_is_done_and_what_is_skipped() {
         id: "r68".into(),
         author: "me".into(),
         state: ReviewState::Commented,
-        body: String::new(),
+        body: "Fast.".into(),
         submitted_at: "2026-09-22T00:00:00Z".into(),
         commit: Some("head68".into()),
         by_bot: false,
     };
     let reviewed = PrSnapshot {
         reviews: vec![commented],
+        review_requested: false,
         ..snapshot(68, "dave", "Reviewed by you")
     };
     f.store()
@@ -13352,10 +13397,11 @@ async fn status_tag_says_what_is_done_and_what_is_skipped() {
 
     let index = f.get("/?archived=true").await.body;
     let tag = |title| lead_of(&index, title);
-    assert_eq!(tag("Posted one"), owned("t-good s-check", "Posted"));
+    // A comment on the head of a PR you're still asked to approve.
+    assert_eq!(tag("Posted one"), owned("t-wait s-ring", "Not approved"));
     assert_eq!(
         tag("Reviewed by you"),
-        owned("t-done s-dash", "You reviewed")
+        owned("t-done s-dash", "You commented")
     );
     assert_eq!(tag("Archived one"), owned("t-done s-dash", "Archived"));
     assert_eq!(tag("Bump &lt;deps&gt;"), owned("t-done s-dash", "Skipped"));
@@ -13386,7 +13432,7 @@ async fn status_tag_says_a_pr_is_listed_but_not_queued() {
     let index = f.get("/").await.body;
     assert_eq!(
         lead_of(&index, "Listed only"),
-        owned("t-wait s-dash", "Not queued")
+        owned("t-wait s-ring", "Not reviewed")
     );
     assert_eq!(group_of(&index, "Listed only"), "Not queued");
 }
@@ -13473,13 +13519,13 @@ async fn status_tag_says_where_your_prs_stand() {
     let tag = |title| lead_of(&index, title);
     for (title, expected) in [
         ("Mine, ci failing", owned("t-bad s-dot", "CI failing")),
-        ("Mine, conflicts", owned("t-bad s-dot", "Conflicts")),
+        ("Mine, conflicts", owned("t-good s-check", "Approved")),
         ("Mine, blocked", owned("t-good s-check", "Approved")),
-        ("Mine, behind", owned("t-good s-check", "Approved")),
-        ("Mine, ci pending", owned("t-good s-check", "Approved")),
+        ("Mine, behind", owned("t-wait s-ring", "Behind base")),
+        ("Mine, ci pending", owned("t-run s-ring", "CI pending")),
         ("My change", owned("t-mergeable s-check", "Mergeable")),
-        ("Mine, a draft", owned("t-wait s-dash", "Draft PR")),
-        ("Mine, unreviewed", owned("t-wait s-ring", "Waiting")),
+        ("Mine, a draft", owned("t-wait s-dash", "Draft")),
+        ("Mine, unreviewed", owned("t-wait s-ring", "Needs review")),
         ("Mine, changes", owned("t-bad s-ring", "Changes requested")),
     ] {
         assert_eq!(tag(title), expected, "{title}");
@@ -13569,17 +13615,13 @@ async fn status_tag_says_whose_turn_feedback_on_your_prs_says_it_is() {
         assert_eq!(lead_of(&index, title), lead, "{title}");
         assert_eq!(group_of(&index, title), group, "{title}");
     }
-    // The change request still stands, so the row says so under the lead.
-    let row = lead_row(&index, "Mine, changes, pushed since");
-    assert!(row.contains(">changes requested</span>"), "{row}");
-    assert!(!lead_row(&index, "Mine, pushed since").contains("changes requested"));
 
     // An author `ignore_authors` names gives no feedback, from the reload on.
     f.ignore_authors(&["Deploy-Robot"]);
     let index = f.get("/").await.body;
     assert_eq!(
         lead_of(&index, "Mine, by a robot"),
-        owned("t-wait s-ring", "Waiting")
+        owned("t-wait s-ring", "Needs review")
     );
     assert_eq!(
         lead_of(&index, "Mine, commented"),
@@ -13676,32 +13718,40 @@ async fn a_signal_the_lead_already_says_is_not_said_again() {
     // `3 drafts` leads, so reviewed-by doesn't count them again.
     let row = lead_row(&index, "Add the thing");
     assert_eq!(row.matches("3 drafts").count(), 1, "{row}");
-    // `Conflicts` leads: no `conflicts` signal, but the approval still shows.
-    let row = lead_row(&index, "Mine, conflicts");
-    assert!(!row.contains(">conflicts<"), "{row}");
-    assert!(
-        row.contains(r#"<span class="u-good">approved</span>"#),
-        "{row}"
+    // Conflicts and what else blocks an approval are tags beside it, so the
+    // status cell doesn't say them again.
+    let status = |row: &str| row[position(row, r#"<span class="y">"#)..].to_owned();
+    for (title, word) in [
+        ("Mine, conflicts", "Conflicts"),
+        ("Mine, blocked", "Blocked"),
+    ] {
+        let row = lead_row(&index, title);
+        assert_eq!(tags_of(row), ["Approved", word], "{row}");
+        assert!(!status(row).contains(&word.to_lowercase()), "{row}");
+    }
+    // `Draft` leads, so no tag says it too; a skipped draft you owe, whose
+    // lead says `Skipped`, has one.
+    assert_eq!(tags_of(lead_row(&index, "Mine, a draft")), ["Draft"]);
+    assert_eq!(
+        tags_of(lead_row(&index, "WIP: try things")),
+        ["Skipped", "Draft"]
     );
-    // `Approved` leads, and what blocks it is still said.
-    let row = lead_row(&index, "Mine, blocked");
-    assert!(
-        row.contains(r#"<span class="sig cipend">blocked</span>"#),
-        "{row}"
-    );
-    assert!(
-        !row.contains(r#"<span class="u-good">approved</span>"#),
-        "{row}"
-    );
-    // `Draft PR` leads, so the PR cell doesn't say it too; a skipped draft
-    // you owe, whose lead says `Skipped`, does.
-    let row = lead_row(&index, "Mine, a draft");
-    assert!(!row.contains("tagpr"), "{row}");
-    let row = lead_row(&index, "WIP: try things");
-    assert!(
-        row.contains(r#"<span class="tagpr">draft PR</span>"#),
-        "{row}"
-    );
+}
+
+/// The words of every tag in a row's first column: its chip, then what
+/// modifies it.
+fn tags_of(row: &str) -> Vec<&str> {
+    let x = &row[position(row, r#"<span class="x">"#)..position(row, r#"<span class="t"#)];
+    x.split(r#"<span class="stag "#)
+        .skip(1)
+        .map(|tag| &tag[position(tag, ">") + 1..position(tag, "</span>")])
+        .collect()
+}
+
+/// A PR page's meta line, under its title.
+fn meta_of(page: &str) -> &str {
+    let start = position(page, r#"<div class="meta">"#);
+    &page[start..start + position(&page[start..], "</div>")]
 }
 
 #[tokio::test]
@@ -15677,10 +15727,12 @@ async fn group_rows_bar_counts_match_the_group_page() {
         [
             "drafted",
             "left",
+            "needs re-review",
             "held",
             "running or queued",
+            "approved by others",
             "posted",
-            "ready to merge",
+            "mergeable",
             "yours",
             "merged",
             "closed"
@@ -15778,7 +15830,8 @@ async fn a_review_groups_bar_counts_what_others_made_ready_to_merge_apart() {
     let page = f.get(&format!("/labels/{label}")).await.body;
     assert_eq!(
         bar_aria(&page),
-        "0 drafted, 4 left, 0 held, 0 running or queued, 1 posted, 2 ready to merge, \
+        "0 drafted, 4 left, 0 needs re-review, 0 held, 0 running or queued, \
+         0 approved by others, 1 posted, 2 mergeable, \
          0 yours, 1 merged, 2 closed"
     );
     // The sentence keeps to your reviews: the posted one and the held one.
@@ -15894,7 +15947,7 @@ async fn group_members_show_under_their_row_as_the_filter_and_window_leave_them(
     );
     // Its bar counts every member, whatever the filter leaves.
     assert!(
-        row.contains(r#"aria-label="0 drafted, 3 left, 0 held, 0 running or queued, 0 posted"#),
+        row.contains(r#"aria-label="0 drafted, 3 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted"#),
         "{row}"
     );
 }

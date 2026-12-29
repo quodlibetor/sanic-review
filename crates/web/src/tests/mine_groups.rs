@@ -77,7 +77,7 @@ async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() 
         "{body}"
     );
     for words in [
-        "<b>1</b> waiting for review",
+        "<b>1</b> needs review",
         "<b>1</b> changes requested",
         "<b>1</b> approved",
         "<b>1</b> draft",
@@ -95,7 +95,7 @@ async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() 
         ":hourglass_flowing_sand: Spin dash, part 1",
         ":warning: Spin dash, part 2",
         ":white_check_mark: Spin dash, part 3",
-        ":construction: :hourglass_flowing_sand: Spin dash, part 4",
+        ":construction: Spin dash, part 4",
         ":merged: Collect rings",
         ":no_entry_sign: Chili dogs",
     ] {
@@ -126,14 +126,14 @@ async fn a_group_of_your_prs_counts_mergeable_ones_apart_and_as_approved() {
     let body = f.get(&format!("/labels/{label}")).await.body;
     assert_eq!(
         bar_aria(&body),
-        "1 changes requested, 0 commented, 1 waiting for review, 0 needs re-review, \
-         1 approved, 1 ready to merge, 2 draft, 1 merged, 1 closed"
+        "1 changes requested, 0 ci failing, 0 drafted, 0 commented, 1 needs review, \
+         0 needs re-review, 2 approved, 1 mergeable, 1 draft, 1 merged, 1 closed"
     );
     let (_, sentence) = pop_counts(&body, "lb-bar-pop");
-    assert_eq!(sentence, "2 of 6 open PRs approved");
+    assert_eq!(sentence, "3 of 6 open PRs approved");
     // The copy has no such state: both are approved there.
     let panel = slack_panel(&body);
-    assert!(panel.contains("2 approved"), "{panel}");
+    assert!(panel.contains("3 approved"), "{panel}");
     assert!(panel.contains(":white_check_mark: Good to go"), "{panel}");
 }
 
@@ -192,7 +192,7 @@ async fn a_group_of_your_prs_counts_feedback_by_whose_turn_it_is() {
 
     let body = f.get(&format!("/labels/{label}")).await.body;
     for words in [
-        "<b>1</b> waiting for review",
+        "<b>1</b> needs review",
         "<b>2</b> needs re-review",
         "<b>1</b> commented",
         "0 of 4 open PRs approved",
@@ -283,7 +283,7 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
     assert!(!row.contains(r#"class="lb-kind""#), "{row}");
     assert!(row.contains(" data-mine "), "{row}");
     assert!(
-        row.contains(r#"aria-label="1 changes requested, 0 commented, 1 waiting for review, 0 needs re-review, 1 approved, 0 ready to merge, 1 draft, 1 merged, 1 closed""#),
+        row.contains(r#"aria-label="1 changes requested, 0 ci failing, 0 drafted, 0 commented, 1 needs review, 0 needs re-review, 1 approved, 0 mergeable, 1 draft, 1 merged, 1 closed""#),
         "{row}"
     );
     // X clears; there's no Review all left.

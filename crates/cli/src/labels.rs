@@ -26,12 +26,13 @@ use sanic_core::{
     config::{Config, default_config_path, default_data_dir, default_roundup_tags},
     label::{LabelName, clean_title},
     pr::{ClosedAs, PrKey, is_login},
+    status::Status,
 };
 use sanic_github::{Client, PrFetch, Token};
 use sanic_runner::vcs::VcsResolver;
 use sanic_store::{
     GroupRequestState, Label, LabelId, LabelKind, LabelWas, MAX_MINE_PINNED, Member, Merged,
-    MineAdd, ReadPr, Removal, Renamed, Store, mine_state,
+    MineAdd, ReadPr, Removal, Renamed, Store,
 };
 use sanic_web::{MAX_INTAKE_PRS, other_kind_words};
 
@@ -241,12 +242,14 @@ fn list(store: &Store, closed: bool) -> Result<String> {
         );
         for row in store.label_members(label.id, &me, &ignore)? {
             let key = row.member.key();
-            let state = match (mine_state(&row), row.closed_as) {
-                (Some(state), _) => state.words(),
-                (None, Some(ClosedAs::Merged)) => "merged",
-                (None, Some(ClosedAs::Closed | ClosedAs::Gone)) => "closed",
-                (None, None) if row.archived => "archived",
-                (None, None) => "open",
+            let state = match (&row.member, row.closed_as) {
+                (_, Some(ClosedAs::Merged)) => "merged",
+                (_, Some(ClosedAs::Closed | ClosedAs::Gone)) => "closed",
+                (Member::Mine(pr), None) => {
+                    status_words(pr.status_facts(None, None).public().reported().status)
+                }
+                (Member::Owed(_), None) if row.archived => "archived",
+                (Member::Owed(_), None) => "open",
             };
             let title = match &row.member {
                 Member::Owed(pr) => &pr.title,
@@ -257,6 +260,22 @@ fn list(store: &Store, closed: bool) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// How the list says where an open PR of yours stands with its reviewers.
+fn status_words(status: Status) -> &'static str {
+    match status {
+        Status::Draft => "draft",
+        Status::Commented => "commented",
+        Status::ChangesRequested => "changes requested",
+        Status::NeedsRereview { .. } => "needs re-review",
+        Status::CiFailing
+        | Status::CiPending
+        | Status::Behind
+        | Status::Mergeable
+        | Status::Approved => "approved",
+        _ => "waiting for review",
+    }
 }
 
 /// Adds `key` and its tracked stack to `group`: your own PR here, someone
@@ -764,6 +783,57 @@ mod tests {
         store.record_whole(&odd, ME, "default", &[]).unwrap();
         let listed = listed(&mut store);
         assert!(listed.ends_with("  Spin[2K dash\n"), "{listed:?}");
+    }
+
+    /// A comment to answer hides no decision, and makes the rest commented.
+    #[test]
+    fn list_words_a_decision_over_an_unanswered_comment() {
+        use sanic_core::pr::{BodyState, Comment, Placement, Thread};
+        let mut store = store();
+        for (number, decision, is_draft) in [
+            (1, Some("CHANGES_REQUESTED"), false),
+            (2, Some("APPROVED"), false),
+            (3, None, false),
+            (4, None, true),
+        ] {
+            let snap = PrSnapshot {
+                review_decision: decision.map(str::to_owned),
+                is_draft,
+                threads: vec![Thread {
+                    id: format!("t{number}"),
+                    path: Some("src/lib.rs".into()),
+                    line: Some(1),
+                    resolved: false,
+                    diff_hunk: None,
+                    place: Placement::default(),
+                    comments: vec![Comment {
+                        id: format!("c{number}"),
+                        author: "tails".into(),
+                        body: "How fast?".into(),
+                        created_at: "2026-01-01T11:00:00Z".into(),
+                        url: None,
+                        by_bot: false,
+                        reacted_at: None,
+                        reactions: vec![],
+                        edited_at: None,
+                        body_state: BodyState::Current,
+                    }],
+                    first_id: None,
+                    complete: false,
+                }],
+                ..snap(number, ME)
+            };
+            store.record_whole(&snap, ME, "default", &[]).unwrap();
+            cmd(&mut store, &add_cmd(&snap.url, "spin dash")).unwrap();
+        }
+        assert_eq!(
+            cmd(&mut store, &LabelsCommand::List { closed: false }).unwrap(),
+            "spin dash  (your PRs, 4 PRs)\n  \
+             https://github.com/sanic/zone/pull/1  changes requested  Spin dash 1\n  \
+             https://github.com/sanic/zone/pull/2  approved  Spin dash 2\n  \
+             https://github.com/sanic/zone/pull/3  commented  Spin dash 3\n  \
+             https://github.com/sanic/zone/pull/4  commented  Spin dash 4\n"
+        );
     }
 
     #[test]

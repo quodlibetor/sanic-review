@@ -96,11 +96,11 @@ expression: "readable(&f, &page.body)"
 </a>
 </div>
 <div class="meta">
-<span class="stag t-wait">Open</span>
+<span id="prstatus">
+<span class="stag t-need s-check">3 drafts</span>
+</span>
 <span>by <b>alice</b>
 </span>
-<span class="sep" aria-hidden="true">·</span>
-<span class="state act">1 unanswered</span>
 <span id="prrefresh">
 </span>
 </div>

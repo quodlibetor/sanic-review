@@ -2801,7 +2801,7 @@ for without reading:
   limits hold back), and nothing else;
 - **blue**: machine work under way (queued, being checked, running), and
   what you press or have selected;
-- **green**: posted, approved or accepted, and a full green ready to merge;
+- **green**: posted, approved or accepted, and a full green mergeable;
 - **purple** merged and **rose** closed, as on GitHub.
 
 What asks for you is ink, not a hue per kind: the kinds are told apart by
@@ -2864,7 +2864,7 @@ fonttools (run through `uv`, which only this task needs) to
     (list-only PRs; see `other_authors` under Process model) and **Nothing
     to do now** (skipped, archived, posted, or reviewed with nothing
     left). Not queued sits between In flight and Nothing to do now, and
-    isn't Needs you: it asks nothing of you until you want it. Its rows lead with a `Not queued` tag, whose popover says
+    isn't Needs you: it asks nothing of you until you want it. Its rows lead with `Not reviewed`, whose popover says
     "Nothing is queued: <author> isn't in `auto_review_authors`. Review
     now starts a review." A listed PR with a Needs-you signal (an unseen
     review, drafts, unanswered comments) is still Needs you, and a skipped
@@ -2924,8 +2924,8 @@ fonttools (run through `uv`, which only this task needs) to
     A PR whose request your review cleared is Needs you while nobody has
     approved it: it would otherwise fold into Nothing to do now as
     reviewed, though it still needs review. It leads with a `Not approved`
-    tag (after the other Needs-you leads, before `Posted` and the run's
-    status); its popover and the PR page, under the meta line, say "Not
+    tag, or once commits are pushed since your review with `Needs
+    re-review`, both in ink; its popover and the PR page, under the meta line, say "Not
     approved: your review cleared the request for it, and nobody has
     approved it yet." The popover shows that in place of a skip's reason,
     since the skip (reviewed by you) is why no agent runs, not what the PR
@@ -2946,7 +2946,12 @@ fonttools (run through `uv`, which only this task needs) to
     request to you on record, aren't affected.
 
     A PR whose team request a teammate's review cleared, which you never
-    reviewed, is Needs you in the same way, with the same tag. Its note says
+    reviewed, is Needs you in the same way, with the `Not approved` tag in
+    ink, which a push doesn't change: `Needs re-review` is about a review of
+    yours. A review of it that's waiting, queued or running doesn't take the
+    tag's place either, as one does once you've reviewed the PR; one that's
+    held does. A group's bar and Copy for Slack go by your review of it, so
+    it's left while there's none (see Counts under Group page). Its note says
     "Not approved: a teammate's review cleared the request for yours, and
     nobody has approved it or requested changes yet." The same conditions
     hold, but the review since the request is someone else's (see Request
@@ -2965,8 +2970,9 @@ fonttools (run through `uv`, which only this task needs) to
     restarts; a PR stored before asked-at existed shows it from its next
     refresh, which `serve`'s first sync makes;
   - your PRs: **Needs you** (comments to answer, changes requested or
-    feedback you haven't pushed since, drafts to decide on or post, or an
-    approval held up by failing CI or conflicts), **Ready** (mergeable, or
+    feedback you haven't pushed since, drafts to decide on or post,
+    conflicts, approved or not, since they're yours to resolve, or an
+    approval held up by failing CI), **Ready** (mergeable, or
     approved and waiting only on CI or its base), **Waiting on reviewers**
     (not approved, needing re-review, or approved but blocked by something
     else GitHub requires), and, when shown, **Archived**.
@@ -2976,8 +2982,8 @@ fonttools (run through `uv`, which only this task needs) to
   once. The title is beside the tag, as the two are what you scan for, and
   the status cell close after it. The cells have no heads over them: names
   with verdict marks, or `no reviews`, say what they are.
-  - **The lead**: its one next thing, as a status tag whose word names
-    the state; its popover has the run's details. The tag is mono 12px with a 3px radius and a 1px border: a
+  - **The lead**: its one main status, as a tag whose word names
+    the state, and beside it what modifies it (below); its popover has the run's details. The tag is mono 12px with a 3px radius and a 1px border: a
     shape, then a sentence-case word. The tone says what the state means
     (see the colours above); the shape says what kind of state it is, so it reads without
     colour. Shapes: a check (a result is ready), a ring (waiting on
@@ -2987,52 +2993,94 @@ fonttools (run through `uv`, which only this task needs) to
     safety), a dash (won't be reviewed on its own) and a
     filled dot (something went wrong). They're drawn by CSS, so the markup
     holds only the word. Tones (`status::Tone`): need (ink: drafts, to
-    answer, to post, submit review, not approved, commented), bad (red:
-    failed, CI failing, conflicts, changes requested), safety (orange: a
+    answer, to post, submit review, a cleared request nobody approved,
+    commented), bad (red: failed, CI failing, conflicts, changes requested), safety (orange: a
     `.claude` hold stays distinct from a routine one), held (amber: manual
-    reviews), run (blue: queued, being checked, running), good (green:
-    posted, approved), mergeable (a full green, apart from good's: ready to
-    merge), wait (an outline: on someone else, or not started), merged
+    reviews), run (blue: queued, being checked, running, CI pending), good (green:
+    approved), mergeable (a full green, apart from good's), wait (an
+    outline: on someone else, or not started), merged
     (GitHub's purple), closed (a muted rose, apart from bad's red, since
     nothing went wrong) and done (dim, with no box). Each tone has light and
     dark values, every pair at least 4.5:1. The PR page, the paste preview
     and the files list use the same tones.
-    The words are one vocabulary; the same word always means the same
-    state, on both lists. The first match wins, in this order, so a hold, the `.claude`
-    check included, leads over pending drafts. On reviews you owe:
-    - `Failed`; a `.claude` hold ahead of manual reviews: `Touches
-      .claude` (the check found `.claude` changes) or `.claude unchecked`
-      (the check failed), both a warning in the `.claude` tone that opens
-      the row's folded warning (see The `.claude` hold), or `Checking
-      .claude` (run, a diamond) while the check runs; else `Held`, for
-      manual reviews. The popover says what holds it and until when. The
-      words are short because the lead's column is narrow: a longer tag runs
-      over the cell beside it;
-    - `N drafts`; `N to answer`; `Changes requested`; `N to post`;
-      `Submit review`; `Not approved`; `Posted`;
-    - `Archived`; `You approved`; `You reviewed` or `Reviewed by others`
-      (you, or someone else, reviewed this head); else `Skipped` for a
-      rule (title, author, draft PR);
-      `Debouncing` (the quiet period); `Waiting` (no review queued yet);
-      `Not queued`; `Checking .claude` (queued, to start once the `.claude`
-      check finds nothing, as a line under the row says); `Queued`;
-      `Running`; `No update`; `Reviewed`; `Cancelled`; `Superseded`; any
-      other run status, capitalised.
+    The statuses are `sanic_core::status::Status`, worked out from stored
+    facts by `MineFacts` for your PRs and `OwedFacts` for others', and
+    worded by `index::status_tag` alone. The rows, the PR page's header, a
+    group's bar and Copy for Slack all start from them, so they can't
+    disagree. The two lists have their own sets, since they answer
+    different questions, but a word they share means the same. The first
+    that holds wins.
 
-    On your PRs: `Archived`; `N to answer`; `Changes requested` (not
-    pushed since); `N drafts`; `N to post`; `Conflicts`; `Commented`
-    (feedback you haven't pushed since, with no decision standing; the
-    need tone, a ring); `Needs re-review` (pushed since the latest
-    feedback, changes requested or not; wait, a ring, under Waiting on
-    reviewers, with `changes requested` in the PR's dim line when one
-    stands); `CI failing`; `Mergeable`; `Approved` (CI pending, behind its
-    base, blocked, or waiting to merge); `Draft PR`; `Waiting` (on
-    reviewers). Both outrank `CI failing`: some repos have jobs that
-    always fail, and failing CI shows under the status cell anyway.
-    Commented and Needs re-review are never on an approved PR (see PR
-    state under Terminal UI), so today the approved leads around them
-    never compete with them. These words are the
-    dashboard's own; the TUI keeps its
+    On your PRs, what to fix or whom to ask:
+    1. `Merged`, `Closed` or `Not visible`; then `Archived`;
+    2. `N to answer`;
+    3. `Changes requested`, not pushed since;
+    4. `N drafts`, then `N to post`;
+    5. `Commented`: feedback you haven't pushed since, with no decision
+       standing;
+    6. `Needs re-review`: pushed since the latest feedback, changes
+       requested or not;
+    7. approved: `CI failing`, `CI pending`, `Behind base`, `Mergeable`
+       (GitHub says it would merge it now), else `Approved`. While GitHub
+       hasn't worked out whether it can merge it's `Approved`, whatever the
+       checks say;
+    8. `Draft`, with no feedback yet; else `Needs review`.
+
+    Failing CI on a PR nobody has approved isn't the chip, since some repos
+    have jobs that always fail; it's in the status cell.
+
+    On reviews you owe, whether you've verified it or need to:
+    1. `Merged`, `Closed` or `Not visible`;
+    2. `Touches .claude` (the check found `.claude` changes) or `.claude
+       unchecked` (the check failed), both a warning in the `.claude` tone
+       that opens the row's folded warning (see The `.claude` hold); then
+       `Failed`;
+    3. `N drafts`, `N to answer`, `N to post`, `Submit review`; then
+       `Archived`, so what you left undone on an archived PR still shows;
+    4. `Approved by others`: you're asked to review it and haven't approved
+       it, and someone else's approval stands, not a bot's. It waits
+       quietly: it doesn't need you by itself, and changes neither the
+       row's section nor what starts a review;
+    5. `Held`, for manual reviews, which hold it whatever a `.claude` check
+       still under way finds;
+    6. `Debouncing` (the quiet period), `Running`, `Checking .claude`
+       (queued, to start once the check finds nothing, as a line under the
+       row says), `Queued`;
+    7. `You approved`: your approval stands, pushed since or not;
+    8. `Needs re-review`: you reviewed it, no approval of yours stands, and
+       commits were pushed since. An approval GitHub dismissed on the push
+       counts as your review. In ink when your review cleared the request
+       and nobody has approved it, as below, else an outline;
+    9. `Not approved`: you commented on the head and approval was asked of
+       you. In ink when your review cleared the request and nobody has
+       approved it (see above), else an outline, when a request to you is
+       pending again. Where a teammate's review cleared it and you've never
+       reviewed the PR, it's in ink too, on any head, and comes before 6;
+    10. `Waiting on author`: your change request stands, not pushed since;
+    11. `You commented` on the head, with no approval asked of you;
+    12. `Reviewed by others`: someone else reviewed the head, so it isn't
+        reviewed automatically; `Skipped`, for a rule (title, author, draft);
+    13. `Not reviewed`: none of these. The popover says why, such as an
+        author reviews aren't queued for, or a run that was cancelled.
+
+    Your submitted reviews are what 7 to 11 go by, wherever you wrote them.
+    A bare reply in a thread isn't one, though GitHub stores it as an empty
+    review: an empty one counts only if a thread you started came with it,
+    as in a review that's all inline comments. A bare reply still clears a
+    request, so `Not approved` holds of that too.
+    One posted from here counts from then on, as a comment on the commit it
+    was of, until GitHub's own list has one of the head, a dismissed one
+    included. A posted draft that a push review carried over from an older
+    head's isn't posted on the new one. Failing CI on someone else's PR
+    is only ever in the status cell.
+
+    The modifiers are small tags with no shape, on any open PR of either
+    list and any status: `Conflicts` (red), `Draft`, unless that's the
+    status, and `Blocked`: approved, but GitHub won't merge it for something
+    that's neither its checks nor conflicts, such as another review. An
+    unapproved PR is blocked for want of the approval, so it doesn't say so.
+    They wrap under the status when the column has no room beside it.
+    These words are the dashboard's own; the TUI keeps its
     status words. The cells under the lead leave out what it already says
     (a `3 drafts` lead means no `3 drafts` under reviewed by), by what
     kind of lead it is, not by its words. Hovering or focusing the tag, or
@@ -3041,15 +3089,11 @@ fonttools (run through `uv`, which only this task needs) to
     automatically: you approved it, and your approval still stands (a
     re-request or a dismissed approval brings reviews back)"), the latest
     succeeded review's drafts by status (pending, accepted but not posted,
-    rejected, posted and when), and a failed run's whole error. A PR
-    skipped because someone reviewed its head leads with `You reviewed`
-    or `Reviewed by others`, and one you approved with `You approved`: the status
-    cell says who, and your ✓ with the pushes since.
+    rejected, posted and when), and a failed run's whole error. The status
+    cell says who reviewed it, and your ✓ with the pushes since.
   - **The PR**: the title, and under it a dim line with the PR as
-    `owner/name#N ↗`, linking to GitHub, its author, its approval, on
-    your PRs `commented` or `needs re-review` when the lead doesn't say it, on
-    reviews you owe its CI and what holds up an approval (`conflicts`,
-    `behind`, `blocked`, `ci failing`, `ci pending`), and `draft PR`.
+    `owner/name#N ↗`, linking to GitHub, and on reviews you owe its
+    author. Where it stands is the lead's to say.
   - **The status cell**: who reviewed it, always, on both lists: `no
     reviews`, `you`, `@alice`, `you and @alice`, `@alice and @bob`,
     `@alice + 2 others`, `you and 2 others`. Each name has a mark, ✓
@@ -3070,18 +3114,20 @@ fonttools (run through `uv`, which only this task needs) to
     `N to answer`, `N to post`, `submit review`, `N awaiting @author`
     (your comments the PR's author hasn't answered with a comment, or a
     reaction to yours; on your PRs, `N awaiting @reviewer`, whoever you
-    last answered), and on your PRs failing CI and what holds up an
-    approval.
+    last answered), `ci failing`, on either list, and on your PRs what else
+    an approval waits for (`ci pending`, `behind`) while the lead says
+    something more pressing. A merged or closed PR has none of these, in a
+    group, where such rows are.
 
   A title is bold only while its PR needs you, as the tab's count and the
   Needs you section have it, wherever its row is, so bold is worth looking
-  for. That's not always the tag's to say: a hold leads over drafts that
-  are still yours to decide. One whose
+  for. That's not always the tag's to say: a `.claude` warning leads over drafts
+  that are still yours to decide. One whose
   lead has nothing left to do, or that merged or closed, steps back a
   shade. The section headings are in sentence case, a size over the rows'
   small text. Folded rows leave out the PR's dim line. On a narrower window the lead
-  and status share a line over the PR (the lead column is `10rem`, `11rem`
-  on a wide one, so a tag never clips); on a phone the three stack, and
+  and status share a line over the PR (the lead column is `10.5rem`, `11rem`
+  on a wide one, so a tag never clips, and modifiers wrap under it); on a phone the three stack, and
   nothing scrolls sideways. A row's actions show on hover and on the selected
   row, each with its key only on the selected row, where the key
   works: on a wide window over the end of the PR's dim line, which
@@ -3109,11 +3155,7 @@ fonttools (run through `uv`, which only this task needs) to
   or removing loads the page anew. When the PR leaves
   the list, the
   selection passes to the next row left in it, else the one before, else
-  its first. PR state is the TUI's: urgent words
-  bold, with changes requested in red as in its tag, approved ones green, mergeable ones in a green nearer the
-  `Mergeable` tag's, the rest muted. The PR
-  page's header shows it too, for an open PR whether or not either list
-  has it, and leaves out `—`.
+  its first.
 
   **Groups on rows.** Every row of either list, grouped or not, ends its
   actions shown on hover and selection with "group", one menu for its
@@ -3419,22 +3461,24 @@ fonttools (run through `uv`, which only this task needs) to
       asks for you, what's held, waits or is under way, what's settled, then
       merged and closed. A full colour asks for you or is settled or under way;
       an outline waits (left in ink, as it asks for you, a PR that waits on
-      its reviewers in grey), and yours or a draft is dashed;
+      its reviewers in grey), but for the two below, and yours or a draft is dashed;
       and its `aria-label` spells out every count, zeroes included. It is
       an SVG, since the CSP allows no inline `style` to size a flex item,
       and everything in it is an integer. Counts, order and words come from
       the group page's own code (`labels::counts` and `segments()`), so the
-      two can't differ. A group of your PRs counts by its reviewers'
-      decision (`labels::MINE_SEGMENTS`: changes requested, commented,
-      waiting, needs re-review, approved, ready to merge, draft, merged,
-      closed). A segment means what a tag of its colour does:
-      changes requested is red and commented ink, as on your PRs' rows. The
+      two can't differ. A group of your PRs counts each by its
+      chip's status (`labels::MINE_SEGMENTS`: changes requested, ci failing,
+      drafted, commented, needs review, needs re-review, approved,
+      mergeable, draft, merged, closed). A segment means what a tag of its colour does:
+      changes requested and ci failing are red, drafted and commented ink, as
+      on your PRs' rows. No two are full in one colour: ci failing and
+      drafted are outlined in theirs. The
       fills are the bar's own (`--bar-*`), in both themes, as are the
       popover's swatches: a tag's tint has its word on it, and without one
       it disappears into the page. Any two segments can touch, since those
-      between them may be absent, so a test holds every pair apart, to a
-      colour-blind eye too. The bar opens the counts' popover (see Group
-      page, Counts).
+      between them may be absent, so a test holds every pair of full ones
+      apart, to a colour-blind eye too. The bar opens the counts' popover (see
+      Group page, Counts).
     - The filter and the recency window apply to the members, as to any
       row: the bar counts every member, but only the members the filter
       and window leave are listed. With some filtered out the count
@@ -3825,13 +3869,15 @@ fonttools (run through `uv`, which only this task needs) to
   button wouldn't say which run it kills.
 - **PR page.** A header, tabs, and under them the drafts beside a sidebar.
   The header has the title and its `#N`, with View on GitHub; a line of
-  the PR's state (Open, Draft, or how it ended: Merged, Closed or Not
-  visible, or Not polled when a sync didn't return it and nothing says how;
-  and Archived), `by <author>`,
-  `<head> → <base>`, its commit count, its checks (`CI passing`,
-  `CI pending`, or `CI failing` in red) and where it stands for you, which
-  leaves the checks to those words. Neither of the last two shows once the PR
-  isn't open: nothing polls it then, so they'd say how it stood before. The branch
+  the PR's chip and modifiers, as its row on the index or a group's page has
+  them, whether or not either list has it (`index::status_tag`), or `Not
+  polled` alone when a sync didn't return it and nothing says how it ended
+  (see Open PRs only), and
+  `Archived` if the chip doesn't say it; `by <author>`,
+  `<head> → <base>`, its commit count, and its checks (`CI passing`,
+  `CI pending`, or `CI failing` in red), unless the chip says those or the
+  PR isn't open, when nothing polls them. The answer to a decision on a
+  draft brings the chip with the card, since it counts the drafts. The branch
   names, count and checks are as last polled (see Storage), and a piece
   GitHub hasn't sent is left out, not guessed; branch names are text,
   never links. Under it the latest run's status, a shape before its words.
@@ -5075,22 +5121,28 @@ fonttools (run through `uv`, which only this task needs) to
     PRs reviewed by you or on the way": Y counts the members that aren't
     yours, merged, closed, gone or archived, and X those of them posted,
     drafted, running, queued or held. Every state comes from
-    `sanic_store::progress`, and counts, order and words from
-    `labels::counts` and `segments()`. The bar alone has one more, ready to
-    merge: a held or left PR, not a draft, that's `mergeable` (see PR state
-    under Terminal UI) and that a person's approval stands on; a bot's isn't
-    enough. One you approved, or whose head you reviewed, stays posted, and
-    one drafted, running or queued stays that; one pushed since you
-    commented is left again, so it can be ready to merge. It changes only
-    what the bar counts: Review all left still starts such a PR, a hold
-    still holds it, Copy for Slack still gives its progress, it settles
-    nothing, and the sentence counts it only if it's held. The bar's
-    `aria-label` keeps every count, zeroes included, and the focused bar is
-    described by its popover, which is otherwise hidden from screen readers.
-    A popover open as a refresh swaps the bar opens again on the one that
-    comes back. The key beside the group page's bar comes from `segments()`
-    too, so it can't differ from the popover, which adds the sentence; the
-    key is hidden from screen readers, which have the bar's `aria-label`.
+    `sanic_store::progress`, but for two that the chip's status gives and
+    Copy for Slack has too (`labels::reported`): approved by others and
+    needs re-review, each only of a PR that's otherwise held or left, or
+    posted by nothing but drafts carried over from an older head. One like
+    that whose review has other drafts for you is drafted. The sentence
+    keeps to your reviews' progress. A review you posted counts as posted,
+    whatever the chip says of whose turn it is. Counts, order and words are
+    from `labels::counts` and `segments()`. The bar alone has one more,
+    mergeable: a held or left PR, not a draft, that's `mergeable` (see PR
+    state under Terminal UI) and that a person's approval stands on; a bot's
+    isn't enough. One you approved, or whose head you reviewed, stays posted,
+    and one drafted, running or queued stays that; one pushed since you
+    commented is left again, so it can be mergeable. It changes only what the
+    bar counts: Review all left still starts such a PR, a hold still holds
+    it, Copy for Slack still gives its progress, it settles nothing, and the
+    sentence counts it only if it's held. The bar's `aria-label` keeps every
+    count, zeroes included, and the focused bar is described by its popover,
+    which is otherwise hidden from screen readers. A popover open as a
+    refresh swaps the bar opens again on the one that comes back. The key
+    beside the group page's bar comes from `segments()` too, so it can't
+    differ from the popover, which adds the sentence; the key is hidden from
+    screen readers, which have the bar's `aria-label`.
   - **Rows.** Repos in paste order, each with a note ("one stack of 4, top
     first"), then its stacks top first, then its loose PRs
     (`sanic_core::stack::arrange`). In a group of your PRs a repo's stacks
@@ -5230,15 +5282,15 @@ fonttools (run through `uv`, which only this task needs) to
     `Store::clear_all_finished`) clears every open group of your PRs and
     lands on the index, whose note names the groups and has one Undo for
     all of it. A PR that joined another group since stays there, and the
-    note says so. The counts are waiting for review, needs re-review,
-    commented, changes requested, approved, ready to merge (approved and
-    `mergeable`), draft, merged, and closed (`sanic_store::mine_state`,
-    which has ready to merge as approved: GitHub's review decision, with a
-    draft and a settled PR their own states; a push since the latest feedback makes
-    an unapproved PR need re-review, changes requested or not, and
-    feedback you haven't pushed since with no decision makes it
-    commented; see PR state under Terminal UI), then "X of Y open PRs
-    approved", those ready to merge among the X. The rows' cells are those
+    note says so. Each PR is counted once, by its chip's status, but that a
+    comment to answer doesn't hide where the reviewers stand
+    (`MineFacts::reported`): with a change request, a push since the
+    feedback, or an approval standing it's counted as without the comment,
+    and otherwise as commented. `Commented` is commented, `N drafts` and `N to post`
+    as drafted, `CI pending`, `Behind base` and `Approved` as approved,
+    `Mergeable` as mergeable, and an archived one by the status it'd
+    have if it weren't. Then "X of Y open PRs approved", X being every
+    approval that stands, whatever its chip says first. The rows' cells are those
     of the index's Your PRs, with no chips yet; "not polled" names the cap
     of groups of your PRs. Copy for Slack lists every member, by the same
     states: the heading counts "2 waiting, 1 needs re-review, 1
@@ -5249,7 +5301,7 @@ fonttools (run through `uv`, which only this task needs) to
     though the heading and the bar count it once: a draft has `draft` and
     then its review status, and one pushed since changes were requested has
     `changes_requested` and then `needs_rereview`, since that verdict
-    stands until the reviewer reviews again (`sanic_store::mine_marks`).
+    stands until the reviewer reviews again.
     Your own PR's commented is `commented_on`, apart from
     `commented`, your stance on someone else's. The help's actions have `X` for `R`.
 - **Error pages.** When a request a browser is about to show fails, it
@@ -5454,8 +5506,10 @@ fonttools (run through `uv`, which only this task needs) to
   - **Log:** the tracing output.
 
   **PR state** says where a PR stands, in words that combine:
-  - `mergeable`: approved and GitHub's `mergeStateStatus` is `CLEAN` or `HAS_HOOKS`
-    (without one, or while it's `UNKNOWN`, approved with passing checks);
+  - `mergeable`: approved, not a draft, and GitHub's `mergeStateStatus` is
+    `CLEAN` or `HAS_HOOKS` with no check failing or pending (without one at
+    all, approved with passing checks; `UNKNOWN` is GitHub not having said,
+    so it isn't);
   - `approved`, when approved but not mergeable yet, with `ci failing` or
     `ci pending` when that's why;
   - `changes requested`;
@@ -5486,7 +5540,8 @@ fonttools (run through `uv`, which only this task needs) to
   asked for, so it isn't. Narrow columns shorten it (`approved · 2 new`,
   `2 new`, `changes · re-review`).
   `sanic_core::state::PrState` works it out and words it (`status()` in
-  full, `fitted(width)` to fit), for the TUI and the dashboard; the store's
+  full, `fitted(width)` to fit) for the TUI, and the dashboard's chips start
+  from it; the store's
   `pr_state` fills it in for each listed PR.
   "Approved" and "changes requested" are GitHub's `reviewDecision`. A repo
   that doesn't require reviews gives none, so then each reviewer's latest

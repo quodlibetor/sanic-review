@@ -18,7 +18,7 @@ use sanic_core::{
     label::{clean_title, visible_text},
     pr::{PrKey, Thread, is_login},
     run::ProcedureCheck,
-    state::PrState,
+    status::{Standing, Status},
 };
 use sanic_runner::diff::DiffIndex;
 use sanic_store::{
@@ -33,12 +33,10 @@ use crate::{
     filter::IndexQuery,
     head_diff::{self, HeadDiff},
     hold,
-    index::{self, Overview, archive_form, owed_now, owed_status},
-    labels::closed_tag,
+    index::{self, Overview, archive_form, modifier_tags, owed_now, owed_status},
     links, markdown, output,
-    page::{self, Kind, card_key, csrf_field, first_line, keycap, state_cell},
+    page::{self, Kind, card_key, csrf_field, first_line, keycap},
     pr_href, regenerate,
-    status::{self, Tag, Tone},
     strip::{self, Drift},
     submit,
     threads::{self, Existing},
@@ -82,10 +80,9 @@ pub async fn page(
 ) -> Result<Markup, Error> {
     let key = path.key()?;
     let overview = Overview::load(&app).map_err(Error::pr(&key))?;
-    let (pr, state, runs, shown, drafts, threads, posted, reviewers) =
-        load(&app, &key, &query, &overview)
-            .map_err(Error::pr(&key))?
-            .ok_or_else(|| Error::Untracked(key.clone()))?;
+    let (pr, runs, shown, drafts, threads, posted, reviewers) = load(&app, &key, &query)
+        .map_err(Error::pr(&key))?
+        .ok_or_else(|| Error::Untracked(key.clone()))?;
     let diff = shown.as_ref().and_then(|run| read_diff(&app, run.id));
     let succeeded = shown.as_ref().filter(|run| run.status == "succeeded");
     // Only Files changed fetches a head the mirror lacks.
@@ -110,8 +107,7 @@ pub async fn page(
     let (drift, starts) = offers(&app, &pr, &runs, drift_run)?;
     let header = Header {
         pr: &pr,
-        ended: ended_tag(&app, &pr)?,
-        state,
+        standing: standing(&app, &key)?,
         owed: overview.owed_review(&key),
         overview: &overview,
         runs: &runs,
@@ -185,18 +181,44 @@ pub async fn page(
     ))
 }
 
-/// The tag of a `pr` that isn't open: how it ended, or if no refresh found
-/// that, only that nothing polls it. A sync that doesn't return a PR says no
-/// more: it may have merged, or be open and quiet.
-fn ended_tag(app: &App, pr: &PrPage) -> Result<Option<Tag>, Error> {
-    if pr.open {
-        return Ok(None);
+/// Where `key` stands, whether or not a list has it.
+fn standing(app: &App, key: &PrKey) -> Result<Standing, Error> {
+    let load = || -> color_eyre::Result<_> {
+        let (member, open, how) = {
+            let store = app.store();
+            let member = store.tracked(key, &app.me, &app.ignore_authors())?;
+            let open = store.pr_page(key)?.is_some_and(|pr| pr.open);
+            (member, open, store.closed_as(key)?)
+        };
+        let Some(member) = member else {
+            return Ok(None);
+        };
+        if !open && how.is_none() {
+            // A sync that doesn't return a PR says no more: it may have
+            // merged, or be open and quiet. What's stored of it is stale.
+            return Ok(Some(Standing {
+                status: Status::NotPolled,
+                modifiers: Vec::new(),
+            }));
+        }
+        let closed = how.filter(|_| !open);
+        let overview = Overview::load_member(app, &member)?;
+        Ok(Some(overview.standing(&member, closed)))
+    };
+    load()
+        .map_err(Error::pr(key))?
+        .ok_or_else(|| Error::Untracked(key.clone()))
+}
+
+/// The header's chip and its modifiers, in an element that a decision on a
+/// draft replaces: `swapped` marks the copy its answer carries.
+fn status_tags(standing: &Standing, swapped: bool) -> Markup {
+    html! {
+        span #prstatus hx-swap-oob=[swapped.then_some("true")] {
+            (index::status_tag(standing.status).render_tag())
+            (modifier_tags(standing))
+        }
     }
-    let how = app.store().closed_as(&pr.key).map_err(Error::pr(&pr.key))?;
-    Ok(Some(how.map_or_else(
-        || Tag::new("Not polled", Tone::Done, status::Shape::Dash),
-        closed_tag,
-    )))
 }
 
 /// Whether the shown review, `succeeded` if it did, can be revised: that
@@ -212,13 +234,12 @@ fn revisable(app: &App, key: &PrKey, succeeded: Option<&ReviewRun>) -> Result<bo
         .is_some())
 }
 
-/// What the page reads from the store: the PR, where it stands, its runs,
+/// What the page reads from the store: the PR, its runs,
 /// the run shown and that run's drafts, the PR's threads and who has
 /// reviewed it. `None` if it isn't tracked. Opening the page marks it
 /// seen.
 type Loaded = (
     PrPage,
-    Option<PrState>,
     Vec<ReviewRun>,
     Option<ReviewRun>,
     Vec<DraftRow>,
@@ -227,32 +248,10 @@ type Loaded = (
     Vec<Reviewer>,
 );
 
-fn load(
-    app: &App,
-    key: &PrKey,
-    query: &PageQuery,
-    overview: &Overview,
-) -> color_eyre::Result<Option<Loaded>> {
+fn load(app: &App, key: &PrKey, query: &PageQuery) -> color_eyre::Result<Option<Loaded>> {
     let store = app.store();
     let Some(pr) = store.pr_page(key)? else {
         return Ok(None);
-    };
-    // As the lists have it, or else from the store: a PR outside the
-    // lists' recency window still has a state. A closed one has none.
-    let listed = overview.owed_review(key).map(|o| o.state).or_else(|| {
-        overview
-            .mine
-            .iter()
-            .find(|m| m.key == *key)
-            .map(|m| m.state)
-    });
-    let state = match listed {
-        _ if !pr.open => None,
-        Some(state) => Some(state),
-        None => {
-            let mine = is_login(&pr.author, &app.me);
-            Some(store.pr_state(key, &app.me, mine, &app.ignore_authors())?)
-        }
     };
     let runs = store.review_runs(key)?;
     let shown = match query.run {
@@ -267,9 +266,7 @@ fn load(
     let (threads, posted) = threads::load(&store, key, &app.me)?;
     let reviewers = store.pr_reviewers(key)?;
     store.record_view(key)?;
-    Ok(Some((
-        pr, state, runs, shown, drafts, threads, posted, reviewers,
-    )))
+    Ok(Some((pr, runs, shown, drafts, threads, posted, reviewers)))
 }
 
 /// What the page offers to start, decided from this PR alone, whatever
@@ -331,9 +328,8 @@ fn refresh(
 /// What the PR page's header shows.
 struct Header<'a> {
     pr: &'a PrPage,
-    /// Its tag, if it isn't open.
-    ended: Option<Tag>,
-    state: Option<PrState>,
+    /// Its chip and what modifies it, as its row has them.
+    standing: Standing,
     owed: Option<&'a OwedReview>,
     overview: &'a Overview,
     runs: &'a [ReviewRun],
@@ -425,13 +421,6 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
         tracing::warn!(url = %pr.key.url(), "reading the PR's `.claude` hold failed: {err:?}");
         None
     });
-    // `—` fills a column; in a sentence it says nothing.
-    let state = h.state.filter(|state| !state.is_blank());
-    let status = match &h.ended {
-        Some(tag) => tag.render_tag(),
-        None if pr.is_draft => html! { span.stag.t-wait { "Draft" } },
-        None => html! { span.stag.t-wait { "Open" } },
-    };
     let mut cells = vec![html! { span { "by " b { (pr.author) } } }];
     if let (Some(head), Some(base)) = (&pr.head_ref, &pr.base_ref) {
         cells.push(html! { span.mono { (visible_text(head)) " → " (visible_text(base)) } });
@@ -439,13 +428,12 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     if let Some(n) = pr.commits {
         cells.push(html! { span { (n) @if n == 1 { " commit" } @else { " commits" } } });
     }
-    // A finished PR's checks are as they were when it was last polled.
-    let checks = pr.checks.as_deref().filter(|_| pr.open);
+    // A finished PR's checks are as they were when it was last polled, and
+    // an approval's chip can say them already.
+    let said = matches!(h.standing.status, Status::CiFailing | Status::CiPending);
+    let checks = pr.checks.as_deref().filter(|_| pr.open && !said);
     if let Some((words, class)) = checks.and_then(ci_words) {
         cells.push(html! { span.(class) { (words) } });
-    }
-    if let Some(state) = state {
-        cells.push(state_cell(state));
     }
     let status_line = run_status(h, run_wait(app, h.runs.first()));
     html! {
@@ -459,8 +447,8 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
                 }
             }
             div.meta {
-                (status)
-                @if pr.archived { span.stag.t-done { "Archived" } }
+                (status_tags(&h.standing, false))
+                @if pr.archived && h.standing.status != Status::Archived { span.stag.t-done { "Archived" } }
                 @for (i, cell) in cells.iter().enumerate() {
                     @if i > 0 { span.sep aria-hidden="true" { "·" } }
                     (cell)
@@ -474,7 +462,7 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
             }
             (status_line.render(h))
             (shown_notes(app, h))
-            @if let Some(hold) = &hold { (hold::warning(&pr.key, hold)) }
+            @if let Some(hold) = &hold { (hold::warning(&pr.key, hold, h.owed.is_some_and(|pr| index::held(pr, h.overview)))) }
             @if !pr.body.trim().is_empty() {
                 div.subnav {
                     details.description {
@@ -2860,7 +2848,13 @@ fn decided(
             pr_author: &pr_author,
             now: app.clock.now(),
         };
-        return Ok(draft_card(app, &draft, diff.as_ref(), existing, &revise).into_response());
+        // The header's chip counts the drafts, so it goes with the card.
+        let standing = standing(app, &draft.key)?;
+        return Ok(html! {
+            (draft_card(app, &draft, diff.as_ref(), existing, &revise))
+            (status_tags(&standing, true))
+        }
+        .into_response());
     }
     let back = format!("{}?run={}#draft-{id}", pr_href(&draft.key), draft.run_id);
     Ok(Redirect::to(&back).into_response())

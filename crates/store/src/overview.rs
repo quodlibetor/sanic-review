@@ -9,21 +9,22 @@ use rusqlite::{
 use sanic_core::{
     hold::ClaudeHold,
     manual::ManualReviews,
-    pr::{PrKey, is_login},
+    pr::{ClosedAs, PrKey, is_login},
     repo::RepoName,
     reviewers::{
-        ClearedBy, ClearedFacts, ReviewRecord, Reviewer, SeenHead, approval_stands,
-        request_cleared, reviewers,
+        ClearedBy, ClearedFacts, ReviewRecord, Reviewer, SeenHead, Stance, YourReview,
+        approval_stands, approved_by_others, request_cleared, reviewers, your_review,
     },
     run::RunKind,
     skip::{Skip, SkipRules},
     start::{Holding, Owed, ReviewNow},
     state::{Awaiting, Merge, PrState, awaiting},
+    status::MineFacts,
 };
 
 use crate::{
     Store,
-    labels::{PINNED, in_open_label},
+    labels::{Member, PINNED, in_open_label},
 };
 
 /// The run whose drafts the lists and counts count, and you're deciding on:
@@ -113,6 +114,8 @@ pub(crate) enum Scope<'a> {
     One(&'a PrKey),
     /// The members of a label, open or not, whatever the window.
     Label(i64),
+    /// Just this PR, open or not, whether or not a list has it.
+    Tracked(&'a PrKey),
 }
 
 impl Scope<'_> {
@@ -141,6 +144,13 @@ impl Scope<'_> {
                                  WHERE m.label_id = ?2 AND m.repo = p.repo AND m.number = p.number)"
                 ),
                 vec![Value::Integer(*label)],
+            ),
+            Self::Tracked(key) => (
+                format!("lower(p.author) {author} lower(?1) AND p.repo = ?2 AND p.number = ?3"),
+                vec![
+                    Value::Text(key.repo.to_string()),
+                    Value::Integer(i64::from(key.number)),
+                ],
             ),
         }
     }
@@ -358,6 +368,12 @@ pub struct RowFacts {
     pub head_sha: String,
     /// See [`reviewers`].
     pub reviewers: Vec<Reviewer>,
+    /// The approval of someone other than you stands; see
+    /// [`approved_by_others`].
+    pub approved_by_others: bool,
+    /// Your own reviews of it: those GitHub has, and what was posted from
+    /// here that it hasn't said yet. `None` if you never reviewed it.
+    pub yours: Option<YourReview>,
     /// When the poller first saw the current head: the push, give or take
     /// a poll.
     pub head_seen_at: Option<String>,
@@ -392,10 +408,15 @@ pub struct Decided {
     pub accepted: u32,
     pub rejected: u32,
     pub posted: u32,
+    /// Those of them posted from this run, not carried over as posted from
+    /// the run it revised.
+    pub posted_here: u32,
     /// Set aside by a push review as obsolete.
     pub dismissed: u32,
     /// When the last of them was marked posted.
     pub posted_at: Option<String>,
+    /// The run reviewed the PR's head as it stands.
+    pub on_head: bool,
     /// You left a submitted review on the commit the run reviewed.
     pub you_reviewed: bool,
     /// A newer review of the PR is queued or running, and will replace
@@ -444,34 +465,108 @@ pub enum ActivityKind {
     },
 }
 
-/// A PR's seen heads, `(sha, seen_at)`, and its reviews, `(author, state,
-/// submitted_at, commit)`, as stored, but for bots' and its author's.
+/// A PR's seen heads, `(sha, seen_at)`, and its reviews, as stored, but for
+/// bots' and its author's.
 struct ReviewerInputs {
     heads: Vec<(String, String)>,
-    reviews: Vec<(String, String, String, Option<String>)>,
+    reviews: Vec<StoredReview>,
+}
+
+struct StoredReview {
+    author: String,
+    state: String,
+    submitted_at: String,
+    commit: Option<String>,
+    /// A comment with no text of its own: a reply in a thread, or a review
+    /// that's only inline comments.
+    empty: bool,
+}
+
+impl StoredReview {
+    fn record(&self) -> ReviewRecord<'_> {
+        ReviewRecord {
+            author: &self.author,
+            state: &self.state,
+            submitted_at: &self.submitted_at,
+            commit: self.commit.as_deref(),
+        }
+    }
 }
 
 impl ReviewerInputs {
-    fn records(&self) -> Vec<ReviewRecord<'_>> {
-        self.reviews
+    /// Everyone who reviewed, as of PR head `head`.
+    fn reviewers(&self, head: &str) -> Vec<Reviewer> {
+        reviewers(&self.records(), &self.seen(), head)
+    }
+
+    /// `me`'s own reviews, as of PR head `head`, less bare thread replies,
+    /// which GitHub has as empty reviews. An empty one that came with a thread
+    /// you `started`, by when, is a review.
+    fn yours(&self, head: &str, me: &str, started: &[String]) -> Option<YourReview> {
+        let mut last = "";
+        let mut records = Vec::new();
+        let submitted = |r: &&StoredReview| is_login(&r.author, me) && r.state != "PENDING";
+        for review in self.reviews.iter().filter(submitted) {
+            let at = review.submitted_at.as_str();
+            let starts = started
+                .iter()
+                .any(|s| last < s.as_str() && s.as_str() <= at);
+            if !review.empty || starts {
+                records.push(review.record());
+            }
+            last = at;
+        }
+        your_review(&records, &self.seen(), head, me)
+    }
+
+    fn seen(&self) -> Vec<SeenHead<'_>> {
+        self.heads
             .iter()
-            .map(|(author, state, submitted_at, commit)| ReviewRecord {
-                author,
-                state,
-                submitted_at,
-                commit: commit.as_deref(),
-            })
+            .map(|(sha, seen_at)| SeenHead { sha, seen_at })
             .collect()
     }
 
-    /// Everyone who reviewed, as of PR head `head`.
-    fn reviewers(&self, head: &str) -> Vec<Reviewer> {
-        let seen: Vec<SeenHead<'_>> = self
-            .heads
-            .iter()
-            .map(|(sha, seen_at)| SeenHead { sha, seen_at })
-            .collect();
-        reviewers(&self.records(), &seen, head)
+    fn records(&self) -> Vec<ReviewRecord<'_>> {
+        self.reviews.iter().map(StoredReview::record).collect()
+    }
+}
+
+/// `yours`, with what `decided` says was posted from here, which GitHub's
+/// reviews show only from the PR's next refresh. Until then a review posted
+/// with nothing of yours on record stands as a comment. What GitHub has of
+/// the head itself, a dismissal too, says more.
+fn with_posted(yours: Option<YourReview>, decided: Option<&Decided>) -> Option<YourReview> {
+    let Some(posted) = decided.filter(|d| d.posted_here > 0) else {
+        return yours;
+    };
+    match yours {
+        None => Some(YourReview {
+            stance: Some(Stance::Commented),
+            pushes_since: u32::from(!posted.on_head),
+        }),
+        Some(older) if posted.on_head && older.pushes_since > 0 => Some(YourReview {
+            stance: older.stance.or(Some(Stance::Commented)),
+            pushes_since: 0,
+        }),
+        yours => yours,
+    }
+}
+
+impl MyPr {
+    /// What its status is worked out from, with `facts` if they were read.
+    #[must_use]
+    pub fn status_facts(&self, closed: Option<ClosedAs>, facts: Option<&RowFacts>) -> MineFacts {
+        MineFacts {
+            closed,
+            archived: self.archived,
+            is_draft: self.is_draft,
+            state: self.state,
+            merge: facts.map(|f| f.merge),
+            pending_drafts: self.pending_drafts,
+            to_post: facts
+                .and_then(|f| f.decided.as_ref())
+                .map_or(0, |d| d.accepted),
+        }
     }
 }
 
@@ -533,6 +628,17 @@ impl Store {
         rows.into_iter()
             .map(|(repo, number)| key(&repo, number))
             .collect()
+    }
+
+    /// `key` as a list's entry, open or not and whether or not a list has it:
+    /// yours, or someone else's. `None` if it isn't tracked. `ignore` is as
+    /// for [`Store::my_prs`].
+    pub fn tracked(&self, key: &PrKey, me: &str, ignore: &[String]) -> Result<Option<Member>> {
+        if let Some(pr) = self.mine(me, ignore, Scope::Tracked(key))?.pop() {
+            return Ok(Some(Member::Mine(pr)));
+        }
+        let owed = self.owed(me, Scope::Tracked(key))?.pop();
+        Ok(owed.map(Member::Owed))
     }
 
     /// Whether `key` is a review you owe, not archived, that has no review
@@ -838,17 +944,29 @@ impl Store {
                 })
             })
             .optional()?;
+        let reviewers = inputs.reviewers(&head);
+        let decided = self.decided(key, me)?;
+        let threads = self.threads(key)?;
+        let started: Vec<String> = threads
+            .iter()
+            .filter(|t| t.path.is_some() && t.first_id.is_none())
+            .filter_map(|t| t.comments.first())
+            .filter(|c| is_login(&c.author, me))
+            .map(|c| c.created_at.clone())
+            .collect();
         Ok(RowFacts {
-            reviewers: inputs.reviewers(&head),
+            approved_by_others: approved_by_others(&reviewers, me),
+            yours: with_posted(inputs.yours(&head, me, &started), decided.as_ref()),
+            reviewers,
             head_seen_at: inputs
                 .heads
                 .iter()
                 .find(|(sha, _)| *sha == head)
                 .map(|(_, at)| at.clone()),
-            awaiting: awaiting(&self.threads(key)?, me, (!mine).then_some(author.as_str())),
+            awaiting: awaiting(&threads, me, (!mine).then_some(author.as_str())),
             merge: Merge::new(merge_state.as_deref(), checks.as_deref()),
             latest_run,
-            decided: self.decided(key, me)?,
+            decided,
             head_sha: head,
         })
     }
@@ -870,18 +988,21 @@ impl Store {
         let reviews = self
             .conn
             .prepare_cached(&format!(
-                "SELECT author, state, submitted_at, commit_sha FROM reviews
+                "SELECT author, state, submitted_at, commit_sha,
+                        state = 'COMMENTED' AND trim(body, ' ' || char(9, 10, 13)) = ''
+                 FROM reviews
                  WHERE repo = ?1 AND number = ?2 AND NOT by_bot AND {not_author}
                  ORDER BY submitted_at, rowid",
                 not_author = crate::not_pr_author("author")
             ))?
             .query_map(params![repo, key.number], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
+                Ok(StoredReview {
+                    author: row.get(0)?,
+                    state: row.get(1)?,
+                    submitted_at: row.get(2)?,
+                    commit: row.get(3)?,
+                    empty: row.get(4)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(ReviewerInputs { heads, reviews })
@@ -910,7 +1031,13 @@ impl Store {
                                 WHERE n.repo = r.repo AND n.number = r.number
                                       AND n.kind IN (?4, ?5)
                                       AND n.status IN ('queued', 'running')
-                                      AND (n.queued_at, n.id) > (r.queued_at, r.id))
+                                      AND (n.queued_at, n.id) > (r.queued_at, r.id)),
+                        EXISTS (SELECT 1 FROM prs p
+                                WHERE p.repo = r.repo AND p.number = r.number
+                                      AND p.head_sha = r.head_sha),
+                        count(*) FILTER (WHERE d.status = 'posted' AND NOT EXISTS (
+                            SELECT 1 FROM drafts b
+                            WHERE b.id = d.based_on AND b.status = 'posted'))
                  FROM runs r LEFT JOIN drafts d ON d.run_id = r.id
                  WHERE r.id = {current}
                  GROUP BY r.id",
@@ -935,6 +1062,8 @@ impl Store {
                         dismissed: row.get(6)?,
                         you_reviewed: row.get(7)?,
                         newer: row.get(8)?,
+                        on_head: row.get(9)?,
+                        posted_here: row.get(10)?,
                     })
                 },
             )
@@ -1824,6 +1953,7 @@ mod tests {
         // push, then Bob approves h2 and you ask again.
         let mut yours = review("r1", "me", GithubState::Commented, "2026-01-01T00:00:00Z");
         yours.commit = Some("h1".into());
+        yours.body = "Fast.".into();
         snap.reviews = vec![yours];
         let mut asked = comment("c1", "me", "2026-01-01T00:00:00Z");
         asked.reactions = vec![Reaction {
@@ -1874,11 +2004,88 @@ mod tests {
             who,
             [("me", Stance::Commented, 1), ("bob", Stance::Approved, 0)]
         );
+        assert!(facts.approved_by_others);
+        assert_eq!(
+            facts.yours,
+            Some(YourReview {
+                stance: Some(Stance::Commented),
+                pushes_since: 1
+            })
+        );
         assert_eq!(facts.awaiting.len(), 1);
         assert_eq!(facts.awaiting[0].login, "alice");
         // Reactions are stored as last polled.
         let threads = store.threads(&snap.key).unwrap();
         assert_eq!(threads[0].comments[0].reactions.len(), 1);
+    }
+
+    /// What was posted from here counts as your review before GitHub's own
+    /// list has it.
+    #[test]
+    fn a_posted_review_is_yours_until_github_says_so() {
+        let posted = |on_head| Decided {
+            posted: 1,
+            posted_here: 1,
+            on_head,
+            ..Decided::default()
+        };
+        let yours = |stance, pushes_since| {
+            Some(YourReview {
+                stance,
+                pushes_since,
+            })
+        };
+        let commented = Some(Stance::Commented);
+        let asked = Some(Stance::ChangesRequested);
+        let carried = Decided {
+            posted_here: 0,
+            ..posted(true)
+        };
+        for (stored, decided, expected) in [
+            (None, None, None),
+            (None, Some(Decided::default()), None),
+            (None, Some(posted(true)), yours(commented, 0)),
+            (None, Some(posted(false)), yours(commented, 1)),
+            // GitHub's is of an older head than the one just posted on.
+            (yours(asked, 2), Some(posted(true)), yours(asked, 0)),
+            (yours(None, 2), Some(posted(true)), yours(commented, 0)),
+            // It has one, which says more than an older run's.
+            (yours(asked, 0), Some(posted(false)), yours(asked, 0)),
+            // Dismissed on the head it was posted on: taken back.
+            (yours(None, 0), Some(posted(true)), yours(None, 0)),
+            // A push review carried a posted draft over: nothing was posted
+            // on its head.
+            (yours(commented, 1), Some(carried), yours(commented, 1)),
+        ] {
+            assert_eq!(
+                with_posted(stored, decided.as_ref()),
+                expected,
+                "{stored:?}, {decided:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_tracked_pr_can_be_read_as_a_lists_entry() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mine = snapshot(1, "me");
+        // Nobody asked you for it, so no list has it.
+        let theirs = snapshot(2, "alice");
+        assert!(!theirs.review_requested);
+        for snap in [&mine, &theirs] {
+            store.record_whole(snap, "me", "default", &[]).unwrap();
+        }
+        let read = |store: &Store, key: &PrKey| store.tracked(key, "me", &[]).unwrap();
+        assert!(matches!(read(&store, &mine.key), Some(Member::Mine(_))));
+        assert!(matches!(read(&store, &theirs.key), Some(Member::Owed(_))));
+        for snap in [&mine, &theirs] {
+            store
+                .mark_closed(&snap.key, ClosedAs::Merged, "me")
+                .unwrap();
+        }
+        assert!(matches!(read(&store, &mine.key), Some(Member::Mine(_))));
+        assert!(matches!(read(&store, &theirs.key), Some(Member::Owed(_))));
+        assert!(read(&store, &snapshot(3, "me").key).is_none());
     }
 
     /// The author can't review their own PR, so their reviews on it count
