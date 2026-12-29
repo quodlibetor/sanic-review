@@ -1,5 +1,10 @@
 //! Names of the local labels that group PRs.
 
+use icu_properties::{
+    CodePointSetData,
+    props::{EmojiModifier, ExtendedPictographic},
+};
+
 /// The most characters a label name has.
 pub const MAX_NAME_CHARS: usize = 80;
 
@@ -91,24 +96,28 @@ pub fn clean_text(text: &str) -> String {
 /// emoji, which would come apart into several without them.
 #[must_use]
 pub fn clean_title(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let joins = c == '\u{200d}'
-            && kept.chars().next_back().is_some_and(in_emoji)
-            && chars.peek().copied().is_some_and(in_emoji);
-        if joins || !forbidden(c) {
-            kept.push(c);
-        }
-    }
-    kept
+    let chars: Vec<char> = text.chars().collect();
+    let kept = |&at: &usize| !forbidden(chars[at]) || joins_emoji(&chars, at);
+    (0..chars.len()).filter(kept).map(|at| chars[at]).collect()
 }
 
-/// Whether `c` may stand beside a joiner in an emoji: a pictograph, a skin
-/// tone, or what asks for a symbol's emoji form.
-fn in_emoji(c: char) -> bool {
-    matches!(c, '\u{2190}'..='\u{27bf}' | '\u{2900}'..='\u{2bff}' | '\u{fe0f}'
-        | '\u{1f000}'..='\u{1faff}')
+/// Whether the character `at` a place in `chars` is a joiner within an emoji:
+/// after a pictograph, with or without a skin tone or what asks for its emoji
+/// form, and before another.
+fn joins_emoji(chars: &[char], at: usize) -> bool {
+    let after = chars.get(at + 1).copied();
+    let styled = |c| c == '\u{fe0f}' || CodePointSetData::new::<EmojiModifier>().contains(c);
+    let joins = match chars[..at] {
+        [.., before, style] if styled(style) => is_pictograph(before),
+        [.., before] => is_pictograph(before),
+        [] => false,
+    };
+    chars[at] == '\u{200d}' && joins && after.is_some_and(is_pictograph)
+}
+
+/// Whether `c` is a picture that an emoji can be made of.
+fn is_pictograph(c: char) -> bool {
+    CodePointSetData::new::<ExtendedPictographic>().contains(c)
 }
 
 /// `text` in one line with each character that can't be seen, or that reorders
@@ -118,6 +127,15 @@ fn in_emoji(c: char) -> bool {
 #[must_use]
 pub fn visible_text(text: &str) -> String {
     text.replace(|c| forbidden(c) || blank(c), "\u{fffd}")
+}
+
+/// `text` in one line, for a path within text that's posted: line breaks and
+/// controls show as in [`visible_text`], and so does whatever [`hides_text`]
+/// is about, but an ordinary name with an emoji or a wide space is as it is.
+#[must_use]
+pub fn visible_line(text: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    visible_prose(&text.replace(breaks, "\u{fffd}"))
 }
 
 /// Characters besides [`forbidden`]'s that show as nothing or as a space: the
@@ -171,8 +189,8 @@ fn hidden(chars: &[char], at: usize) -> bool {
     let between = |is: fn(char) -> bool| before.is_some_and(is) && after.is_some_and(is);
     match c {
         '\u{200c}' => !between(joins_letters),
-        '\u{200d}' => !(between(joins_letters) || between(in_emoji)),
-        '\u{fe0e}'..='\u{fe0f}' => !before.is_some_and(has_emoji_form),
+        '\u{200d}' => !(between(joins_letters) || joins_emoji(chars, at)),
+        '\u{fe0e}'..='\u{fe0f}' => !before.is_some_and(|c| has_emoji_form(c, after)),
         '\u{fe00}'..='\u{fe02}' | '\u{e0100}'..='\u{e01ef}' => !before.is_some_and(is_ideographic),
         '\u{180b}'..='\u{180f}' => !before.is_some_and(|c| matches!(c, '\u{1820}'..='\u{18aa}')),
         '\u{e0020}'..='\u{e007f}' => !in_flag(chars, at),
@@ -196,25 +214,12 @@ fn joins_letters(c: char) -> bool {
 }
 
 /// Whether `c` has both a text and an emoji form, which the character after
-/// it may pick.
-fn has_emoji_form(c: char) -> bool {
-    (in_emoji(c) && c != '\u{fe0f}')
-        || matches!(
-            c,
-            '0'..='9'
-                | '#'
-                | '*'
-                | '©'
-                | '®'
-                | '‼'
-                | '⁉'
-                | '™'
-                | 'ℹ'
-                | '\u{3030}'
-                | '\u{303d}'
-                | '\u{3297}'
-                | '\u{3299}'
-        )
+/// it may pick. A digit has one only on a key, which `after` that makes of it.
+fn has_emoji_form(c: char, after: Option<char>) -> bool {
+    match c {
+        '0'..='9' | '#' | '*' => after == Some('\u{20e3}'),
+        _ => is_pictograph(c),
+    }
 }
 
 /// Whether `c` is an ideograph, or punctuation set with them, whose variant
@@ -391,6 +396,10 @@ mod tests {
         ] {
             assert_eq!(clean_title(title), title);
         }
+        assert_eq!(
+            clean_title("─\u{200d}─ a\u{fe0f}\u{200d}💻"),
+            "── a\u{fe0f}💻"
+        );
         // A joiner anywhere else, and all else that a name refuses, goes.
         assert_eq!(
             clean_title("\u{200d}a\u{200d}b\u{202e} \u{1b}[2K👩\u{200d}c💻\u{200d}"),
@@ -427,6 +436,13 @@ mod tests {
                 "🏴\u{e0068}\u{e0069}\u{e007f}",
                 "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}\u{e0068}",
                 "❤\u{fe0f}\u{fe0f}",
+                // Symbols that no emoji is made of.
+                "─\u{200d}─",
+                "≤\u{200d}≥",
+                "─\u{fe0f}",
+                "1\u{fe0f}2",
+                "💻\u{200d}─",
+                "a\u{fe0f}\u{200d}💻",
                 "葛\u{e0100}\u{e0101}",
                 "می\u{200c}\u{200c}خ",
             ]
@@ -441,6 +457,17 @@ mod tests {
             );
         }
         assert_eq!(visible_prose("a\u{e0041}b\nc"), "a\u{fffd}b\nc");
+    }
+
+    #[test]
+    fn a_path_in_posted_text_stays_on_its_line() {
+        for plain in ["src/a b_c.rs", "docs/❤\u{fe0f}.md", "資料\u{3000}1.md"] {
+            assert_eq!(visible_line(plain), plain);
+        }
+        assert_eq!(
+            visible_line("a\n\r\t\u{85}\u{2028}\u{2029}\u{1b}b\u{202e}\u{3164}c"),
+            format!("a{}b\u{fffd}\u{fffd}c", "\u{fffd}".repeat(7))
+        );
     }
 
     #[test]

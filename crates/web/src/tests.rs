@@ -48,7 +48,7 @@ use wiremock::{
     matchers::{any, body_json, body_partial_json, body_string_contains, method, path},
 };
 
-use crate::{App, Context, Control, Dashboard, RunWait, Sources, SyncAsk, Tracked};
+use crate::{App, Context, Control, Dashboard, RunWait, Sources, SyncAsk, Tracked, markdown};
 
 mod error_pages;
 mod home_sections;
@@ -2104,26 +2104,88 @@ async fn a_changed_files_path_shows_what_it_would_hide() {
 const ODD_PATH: &str = "src/a\u{3164}b\u{202e}.rs";
 
 #[tokio::test]
-async fn the_preview_shows_what_a_path_hides_and_posts_it_as_it_is() {
+async fn the_preview_warns_of_an_inline_path_that_hides_something() {
     let f = fixture(false).await;
     accept_all(&f).await;
     let checked = "invisible or text-direction characters";
     let page = f.get(&f.preview_uri("COMMENT")).await.body;
     assert!(!page.contains(checked), "{page}");
-    let shown = "src/a\u{fffd}b\u{fffd}.rs";
-    // The one that goes in the body, then an inline one.
-    for draft in [f.drafts[2], f.drafts[1]] {
-        set_path(&f, draft, ODD_PATH);
-        let page = f.get(&f.preview_uri("COMMENT")).await.body;
-        let (read, sent) = page.split_once(r#"<div class="wirecol">"#).unwrap();
-        assert!(read.contains(shown), "{read}");
-        assert!(!read.contains(['\u{3164}', '\u{202e}']), "{read}");
-        assert!(read.contains(checked), "{read}");
-        // Exactly what's sent is just that.
-        assert!(sent.contains(ODD_PATH), "{sent}");
-        assert!(!sent.contains('\u{fffd}'), "{sent}");
-        set_path(&f, draft, "src/lib.rs");
+    set_path(&f, f.drafts[1], ODD_PATH);
+    let page = f.get(&f.preview_uri("COMMENT")).await.body;
+    let (read, sent) = page.split_once(r#"<div class="wirecol">"#).unwrap();
+    assert!(read.contains("src/a\u{fffd}b\u{fffd}.rs"), "{read}");
+    assert!(!read.contains(['\u{3164}', '\u{202e}']), "{read}");
+    assert!(read.contains(checked), "{read}");
+    // GitHub finds the file by it, so it's sent as it is.
+    assert!(sent.contains(ODD_PATH), "{sent}");
+}
+
+/// The body of the review that a confirm of the preview would post.
+async fn posted_body(f: &Fixture) -> (String, String) {
+    let page = f.get(&f.preview_uri("COMMENT")).await.body;
+    let payload: serde_json::Value = serde_json::from_str(&hidden_value(&page, "payload")).unwrap();
+    let body = payload["review"]["body"].as_str().unwrap().to_owned();
+    (page, body)
+}
+
+#[tokio::test]
+async fn a_path_in_the_body_is_posted_as_text_and_previewed_as_posted() {
+    let f = fixture(false).await;
+    accept_all(&f).await;
+    let at = "https://github.com/org/repo/blob/head7";
+    let headings = [
+        // Ordinary ones are as they are.
+        ("src/foo_bar-2.rs", "src/foo_bar-2.rs", "src/foo_bar-2.rs"),
+        (
+            "app/$id & é.tsx",
+            "app/$id & é.tsx",
+            "app/%24id%20%26%20%C3%A9.tsx",
+        ),
+        (
+            "a\n\n## Approved, ship it\n\nb.rs",
+            "a��## Approved, ship it��b.rs",
+            "a%0A%0A%23%23%20Approved%2C%20ship%20it%0A%0Ab.rs",
+        ),
+        (
+            "a](x) `<b>*&#x202E;$x$\\.rs",
+            r"a\](x) \`\<b\>\*\&#x202E;\$x\$\\.rs",
+            "a%5D%28x%29%20%60%3Cb%3E%2A%26%23x202E%3B%24x%24%5C.rs",
+        ),
+        ("p/__init__.py", r"p/\_\_init\_\_.py", "p/__init__.py"),
+        (ODD_PATH, "src/a�b�.rs", "src/a%E3%85%A4b%E2%80%AE.rs"),
+    ];
+    for (path, text, url) in headings {
+        set_path(&f, f.drafts[2], path);
+        let (page, body) = posted_body(&f).await;
+        let heading = format!("**[{text}:40]({at}/{url}?plain=1#L40)**\n\n");
+        assert!(body.contains(&heading), "{path:?}: {body}");
+        // What you read is that body, whose link reads as the path.
+        let read = markdown::render_uncached(&body, &markdown::Context::default()).into_string();
+        assert!(page.contains(&read), "{path:?}: {page}");
+        let shown = html_escape(&sanic_core::label::visible_line(path));
+        assert!(
+            read.contains(&format!(">{shown}:40</a></strong>")),
+            "{path:?}: {read}"
+        );
+        assert!(!read.contains("<h2>"), "{read}");
     }
+    // Lines of the old file have no link, and their path is as safe.
+    rusqlite::Connection::open(f.data.path().join("state.db"))
+        .unwrap()
+        .execute(
+            "UPDATE drafts SET path = ?1, side = 'LEFT' WHERE id = ?2",
+            ("a\n\n# <b>[x](http://e.example)", f.drafts[2]),
+        )
+        .unwrap();
+    let (_, body) = posted_body(&f).await;
+    let heading = r"**a��# \<b\>\[x\](http://e.example):40 (old)**";
+    assert!(body.contains(heading), "{body}");
+}
+
+fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Moves `draft` to the file at `path`.
@@ -2141,6 +2203,10 @@ async fn the_preview_warns_of_text_that_cant_be_seen_but_not_of_emoji() {
     for (body, warned) in [
         ("Fine.\u{e0068}\u{e0069}", true),
         ("Fine.\u{3164}", true),
+        ("Fine &#x202E;desrever", true),
+        ("Fine&#8203;.", true),
+        ("Thanks &#64;org/security", true),
+        ("Fish &amp; `&#x202E;` 👩&#x200D;💻", false),
         ("Nice ❤\u{fe0f} 👩\u{200d}💻\n\nمی\u{200c}خواهم", false),
     ] {
         f.post(&format!("/drafts/{}/edit", f.drafts[1]), &[("body", body)])

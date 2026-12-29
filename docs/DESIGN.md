@@ -313,8 +313,8 @@ reviews of other people's PRs: your own are never checked or held.
   text-direction, invisible and blank character but the ordinary space shows as
   `�` wherever a finding does, and wherever the dashboard names a PR's branches,
   files or the place of a draft or thread (`label::visible_text`). That includes
-  the hidden parts of an emoji. What's stored, compared and posted is what git
-  has. A PR's title, wherever it's shown or copied, loses its control,
+  the hidden parts of an emoji. What's stored and compared is what git has, and so
+  is the path of an inline comment that's posted. A PR's title, wherever it's shown or copied, loses its control,
   text-direction and zero-width characters, but keeps the joiners within an emoji
   (`label::clean_title`); only the pattern that Ignore by title starts from is the
   title as it is, since that has to match it. Text to read, such as a comment, may
@@ -4531,15 +4531,18 @@ fonttools (run through `uv`, which only this task needs) to
   Then: that the reviewed commit is behind
   the PR's head, comments moved into the body, what GitHub's Markdown would
   make easy to miss (mentions, hidden comments, images, HTML tags and
-  invisible characters, those of a path it names included: the preview shows
-  them as `�`, but they're posted as they are), replies and 👍s in existing threads, and drafts
+  invisible characters, also when they're written as HTML entities, and those
+  of an inline comment's path, which shows them as `�` but is posted as it is), replies and 👍s in existing threads, and drafts
   still pending, which aren't sent. The body
   is the summary if you accepted it. Accepted comments go out as inline
   comments in one GitHub review, anchored to the reviewed run's head, and
   accepted comments that aren't on a line of the diff are added to the
   body. Each one there is headed by a link to its lines in the file at
   that head, shown as source even for Markdown, or by its plain
-  `path:line` for lines of the old file. Drafts accepted as replies go
+  `path:line` for lines of the old file. That heading is posted as text: what
+  Markdown would take for markup in the path is escaped, and its line breaks and
+  hidden characters are `�` (`label::visible_line`), while the link has the real
+  path. So the preview renders the very body that's sent. Drafts accepted as replies go
   in that review too. A review without replies is one REST create-review
   call with your verdict, body and comments, and the preview shows that
   one request. A review with replies is created pending (the same call

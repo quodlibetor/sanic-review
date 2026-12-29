@@ -11,7 +11,7 @@ use ratatui::{
 };
 use sanic_core::{
     config::Keys,
-    label::clean_title,
+    label::{clean_title, visible_prose},
     pr::PrKey,
     skip::{TitleFilter, escape_title},
 };
@@ -132,13 +132,13 @@ impl IgnoreEditor {
         .areas(inner);
 
         frame.render_widget(
-            Paragraph::new(self.title.as_str()).block(Block::bordered().title(" Title ")),
+            Paragraph::new(clean_title(&self.title)).block(Block::bordered().title(" Title ")),
             title,
         );
         let description = if self.body.trim().is_empty() {
             Paragraph::new("No description.".dim())
         } else {
-            Paragraph::new(self.body.as_str())
+            Paragraph::new(visible_prose(&self.body))
         };
         frame.render_widget(
             description
@@ -301,6 +301,38 @@ mod tests {
         assert_eq!(numbers("nothing"), Vec::<u32>::new());
         assert!(preview("[", &owed).is_err());
         assert!(preview("", &owed).is_err());
+    }
+
+    #[test]
+    fn the_title_and_description_show_nothing_hidden_but_the_pattern_matches() {
+        let title = "Fix rings \u{202e}gnp.exe";
+        let mut pr = owed(1, title);
+        pr.body = "Gold\u{202e} rings\nFast".into();
+        let editor = IgnoreEditor::new(&pr, Keys::Emacs);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| editor.render(frame, std::slice::from_ref(&pr), &[]))
+            .unwrap();
+        let cells = terminal.backend().buffer().content();
+        let rows: Vec<String> = cells
+            .chunks(80)
+            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .collect();
+        let after = |heading: &str| {
+            let at = rows.iter().position(|row| row.contains(heading)).unwrap();
+            rows[at + 1].clone()
+        };
+        assert!(after(" Title ").contains("Fix rings gnp.exe"), "{rows:#?}");
+        assert!(
+            after(" Description ").contains("Gold\u{fffd} rings"),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("Would skip (1)")),
+            "{rows:#?}"
+        );
+        assert_eq!(editor.pattern.text(), title);
     }
 
     fn press(editor: &mut IgnoreEditor, code: KeyCode, modifiers: KeyModifiers) -> Outcome {
