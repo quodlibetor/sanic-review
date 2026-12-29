@@ -49,7 +49,10 @@ use sanic_core::{
     start::{Coming, ReviewNow, Why},
     state::{PrState, Urgency},
 };
-use sanic_store::{Activity, ActivityKind, MyPr, OwedReview, QueueEntry, RunCounts, Store};
+use sanic_runner::outputs::{Going, Outputs, Stage};
+use sanic_store::{
+    Activity, ActivityKind, CallOnRecord, MyPr, OwedReview, QueueEntry, RunCounts, Store,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::warn;
 
@@ -66,6 +69,7 @@ use crate::{
     sync::Syncs,
 };
 
+mod calls;
 mod config;
 mod ignore;
 mod layout;
@@ -322,6 +326,7 @@ pub enum Page {
     Index,
     Pr(PrKey),
     Queue,
+    ToolOutputs,
 }
 
 impl Page {
@@ -331,6 +336,7 @@ impl Page {
             Self::Index => index.to_owned(),
             Self::Pr(key) => format!("{}{}", index.trim_end_matches('/'), sanic_web::pr_href(key)),
             Self::Queue => format!("{}/queue", index.trim_end_matches('/')),
+            Self::ToolOutputs => format!("{}/tool-outputs", index.trim_end_matches('/')),
         }
     }
 }
@@ -407,7 +413,7 @@ fn open_failed(page: &Page, url: &str, err: &color_eyre::eyre::Report) -> String
         Page::Pr(key) => {
             warn!(url = %key.url(), dashboard = url, "opening the dashboard failed: {err:?}");
         }
-        Page::Index | Page::Queue => {
+        Page::Index | Page::Queue | Page::ToolOutputs => {
             warn!(dashboard = url, "opening the dashboard failed: {err:?}");
         }
     }
@@ -429,6 +435,9 @@ fn run(
     // Counts for the config editor. It outlives each opening, so what it
     // knows, its budget and a rate limit GitHub set it carry over.
     let mut counter: Option<Counter> = None;
+    // What data tools say comes faster than the store is reread.
+    let outputs = Outputs::in_data_dir(&shared.data_dir);
+    let mut said = outputs.changes();
     while !stop.load(Ordering::Relaxed) {
         if let Some(failure) = launcher.failure() {
             app.set_notice(failure);
@@ -465,6 +474,7 @@ fn run(
                 Err(_) => {}
             }
         }
+        show_outputs(app, &outputs, &mut said, store);
         let (lines, dropped) = shared.logs.snapshot();
         app.set_logs(lines, dropped);
         terminal
@@ -524,6 +534,25 @@ fn run(
         }
     }
     Ok(())
+}
+
+/// Has `app` show the calls of data tools as they are, by what `said` tells of
+/// them, and what the one that's open says.
+fn show_outputs(app: &mut App, outputs: &Outputs, said: &mut watch::Receiver<u64>, store: &Store) {
+    let new = said.has_changed().unwrap_or(false);
+    if new {
+        said.mark_unchanged();
+        let going = outputs.going();
+        // How one that's over ended is on record by the time it isn't going. A
+        // failed read shows with the overview's, which comes soon.
+        if let Ok(calls) = store.data_calls(None, 0, calls::MAX_CALLS) {
+            app.loaded.calls = calls;
+        }
+        app.set_going(going);
+    }
+    if let Some(Overlay::Calls(view)) = &mut app.overlay {
+        view.read(outputs, new);
+    }
 }
 
 /// `e`: opens the config editor, or says why it can't.
@@ -729,6 +758,9 @@ pub struct Overview {
     pub keys: Keys,
     /// Queued and running runs, in the order they'll run.
     pub queue: Vec<QueueEntry>,
+    /// Agents' calls of data tools, newest first, and those that aren't over.
+    pub calls: Vec<CallOnRecord>,
+    pub going: Vec<Going>,
 }
 
 impl Overview {
@@ -767,6 +799,8 @@ impl Overview {
         drop(skips);
         let manual_reviews = shared.manual_reviews.borrow().clone();
         let sync = shared.syncs.status();
+        // Before the calls: how one ended is on record once it isn't going.
+        let going = Outputs::in_data_dir(&shared.data_dir).going();
         Ok(Self {
             counts: store.run_counts(|profile, author| manual_reviews.holds(profile, author))?,
             sync: sync.words(shared.clock.now()),
@@ -786,6 +820,8 @@ impl Overview {
             fetching_comments: !shared.detailing.borrow().is_empty(),
             running: store.running_reviews()?,
             queue: store.run_queue()?,
+            calls: store.data_calls(None, 0, calls::MAX_CALLS)?,
+            going,
             waiting,
         })
     }
@@ -906,6 +942,8 @@ enum Overlay {
     Config(Box<ConfigEditor>),
     /// The run queue, which reorders and cancels through `serve`.
     Queue(Box<queue::QueueView>),
+    /// What data tools say.
+    Calls(Box<calls::CallsView>),
     /// `r`'s card for this PR: waiting for a yes when it starts a review,
     /// else saying why it doesn't.
     ConfirmRerun {
@@ -1015,7 +1053,21 @@ impl App {
         if let Some(Overlay::Queue(view)) = &mut self.overlay {
             view.update(self.loaded.queue.clone());
         }
+        self.show_calls();
         self.refilter();
+    }
+
+    /// The calls of data tools that aren't over, as they come and go.
+    fn set_going(&mut self, going: Vec<Going>) {
+        self.overview.going.clone_from(&going);
+        self.loaded.going = going;
+        self.show_calls();
+    }
+
+    fn show_calls(&mut self) {
+        if let Some(Overlay::Calls(view)) = &mut self.overlay {
+            view.update(self.loaded.calls.clone(), self.loaded.going.clone());
+        }
     }
 
     fn refilter(&mut self) {
@@ -1100,6 +1152,10 @@ impl App {
             let outcome = view.handle_key(key);
             return self.queue_did(outcome);
         }
+        if let Some(Overlay::Calls(view)) = &mut self.overlay {
+            let outcome = view.handle_key(key);
+            return self.calls_did(outcome);
+        }
         if let Some(Overlay::ConfirmQuit(_)) = &self.overlay {
             self.overlay = self.behind_quit.take();
             return match key.code {
@@ -1148,18 +1204,11 @@ impl App {
             KeyCode::Char('o') => return Flow::Open(self.selected_page()),
             KeyCode::Char('F') => return Flow::RefreshNow,
             KeyCode::Char('Q') => self.open_queue(),
+            KeyCode::Char('t') => self.open_calls(),
             KeyCode::Char(c) if let Some(pane) = Pane::with_key(c) => return self.jump(pane),
             KeyCode::Char('z') => return self.resize(Sizes::cycle),
             KeyCode::Char('Z') => return self.resize(|sizes, _| *sizes = Sizes::default()),
-            KeyCode::Char('X') => {
-                self.show_archived = !self.show_archived;
-                self.notice = Some(if self.show_archived {
-                    "showing archived PRs".into()
-                } else {
-                    "hiding archived PRs".into()
-                });
-                self.refilter();
-            }
+            KeyCode::Char('X') => self.toggle_archived_shown(),
             KeyCode::Char('?') => {
                 self.overlay = (self.overlay != Some(Overlay::Help)).then_some(Overlay::Help);
             }
@@ -1345,6 +1394,37 @@ impl App {
             queue::Outcome::ClearStale => Flow::Request(Request::ClearStale),
             queue::Outcome::Dashboard => Flow::Open(Page::Queue),
         }
+    }
+
+    /// Carries out what the Tool outputs overlay asked for.
+    fn calls_did(&mut self, outcome: calls::Outcome) -> Flow {
+        match outcome {
+            calls::Outcome::Open => Flow::Continue,
+            calls::Outcome::Dashboard => Flow::Open(Page::ToolOutputs),
+            calls::Outcome::Close => {
+                self.overlay = None;
+                Flow::Continue
+            }
+            calls::Outcome::Quit => {
+                self.overlay = None;
+                self.quit()
+            }
+        }
+    }
+
+    fn open_calls(&mut self) {
+        self.overlay = Some(Overlay::Calls(Box::default()));
+        self.show_calls();
+    }
+
+    fn toggle_archived_shown(&mut self) {
+        self.show_archived = !self.show_archived;
+        self.notice = Some(if self.show_archived {
+            "showing archived PRs".into()
+        } else {
+            "hiding archived PRs".into()
+        });
+        self.refilter();
     }
 
     /// Opens the queue. Not in `acts_on_rows`: it isn't about the focused
@@ -1556,6 +1636,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
         Some(Overlay::Ignore(editor)) => editor.render(frame, &loaded.owed, &overview.profiles),
         Some(Overlay::Config(editor)) => editor.render(frame),
         Some(Overlay::Queue(view)) => view.render(frame),
+        Some(Overlay::Calls(view)) => view.render(frame),
         Some(Overlay::ConfirmRerun { key, now }) => {
             let owed = overview.owed.iter().find(|pr| &pr.key == key);
             *cramped = !render_confirm(frame, key, now, owed);
@@ -1875,10 +1956,14 @@ fn render_status(frame: &mut Frame<'_>, area: Rect, overview: &Overview, notice:
         Constraint::Length(u16::try_from(right.width()).unwrap_or(u16::MAX)),
     ])
     .areas(area);
-    // The key hint makes room while the poller works through a batch or
-    // fetches comments something waits on, and leaves `o` out where it
-    // would be cut off.
+    // The key hint makes room while a data tool runs, which may have opened a
+    // page to log in on, while the poller works through a batch or fetches
+    // comments something waits on, and leaves `o` out where it would be cut
+    // off.
     let left = match overview.refreshing {
+        _ if let Some(tool) = running_tool(&overview.going) => {
+            Span::styled(tool, Style::new().fg(Color::Cyan))
+        }
         Some(p) => Span::styled(
             format!(" refreshing {}/{}", p.done, p.total),
             Style::new().fg(Color::Cyan),
@@ -1894,6 +1979,19 @@ fn render_status(frame: &mut Frame<'_>, area: Rect, overview: &Overview, notice:
     };
     frame.render_widget(Paragraph::new(left), left_area);
     frame.render_widget(Paragraph::new(right), right_area);
+}
+
+/// The data tool that's running, after the key that shows what it says, and the
+/// PR it's for.
+fn running_tool(going: &[Going]) -> Option<String> {
+    let running = |going: &&Going| matches!(going.stage, Stage::Running(_));
+    let mut running = going.iter().filter(running);
+    let one = running.next()?;
+    let more = match running.count() {
+        0 => String::new(),
+        n => format!(" +{n}"),
+    };
+    Some(format!(" t {}{more} · {}", one.tool, one.key.url()))
 }
 
 const HELP: &[(&str, &str)] = &[
@@ -1914,6 +2012,7 @@ const HELP: &[(&str, &str)] = &[
     ("o", "open it in the dashboard, or the index"),
     ("F", "refresh now: sync with GitHub"),
     ("Q", "the queue: K/J reorder, c cancel, S stale"),
+    ("t", "tool outputs: what your data tools say"),
     ("?, Esc", "close this help"),
 ];
 
@@ -4598,5 +4697,95 @@ mod tests {
             Page::Queue.url("http://127.0.0.1:7117/"),
             "http://127.0.0.1:7117/queue"
         );
+    }
+
+    /// An app with a call of `log` that runs, and one before it that failed.
+    fn app_with_calls() -> App {
+        let mut app = app(false);
+        let mut overview = overview();
+        let call = |id, error: &str| CallOnRecord {
+            id,
+            run: 1,
+            key: pr("org/api", 470),
+            call: sanic_store::DataCall {
+                tool: "log".into(),
+                arguments: "{\"zone\":\"\u{1b}[31mhill\"}".into(),
+                error: Some(error.into()),
+                ..Default::default()
+            },
+        };
+        overview.calls = vec![
+            call(2, "cut_short"),
+            call(1, "command_failed: exit status: 3"),
+        ];
+        overview.going = vec![Going {
+            call: 2,
+            run: 1,
+            key: pr("org/api", 470),
+            tool: "log".into(),
+            stage: Stage::Running(Instant::now()),
+        }];
+        app.set_overview(overview);
+        app
+    }
+
+    #[test]
+    fn a_running_data_tool_is_on_the_status_line_with_its_pr() {
+        let mut app = app_with_calls();
+        let last = |app: &mut App| rows(&draw(app, 80, 24)).pop().unwrap();
+        assert!(last(&mut app).starts_with(" t log · https://github.com/org/api/pull/470"));
+        app.set_going(Vec::new());
+        assert!(last(&mut app).starts_with(" ? help"));
+    }
+
+    #[test]
+    fn t_shows_what_data_tools_say_as_text_and_follows_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outputs = Outputs::in_data_dir(tmp.path());
+        let mut call = outputs
+            .begin(1, &pr("org/api", 470), "log", || Ok(2))
+            .unwrap();
+        let mut app = app_with_calls();
+        press(&mut app, KeyCode::Char('t'));
+        let mut keep = |app: &mut App, stdout: &str, stderr: &str| {
+            let mut heard = sanic_runner::outputs::Heard::default();
+            heard.stdout.text = stdout.into();
+            heard.stderr.text = stderr.into();
+            call.keep(heard);
+            let Some(Overlay::Calls(view)) = &mut app.overlay else {
+                panic!("it isn't open");
+            };
+            view.read(&outputs, true);
+        };
+        let login = format!("Log in at https://sso.example/?code={}", "R".repeat(60));
+        keep(&mut app, "\u{1b}[2J\u{202e}rings\ta\n", &login);
+        insta::assert_snapshot!(draw(&mut app, 80, 24).backend());
+        // The end stays in view until you go up from it.
+        let long = (0..100).map(|n| format!("ring {n}")).collect::<Vec<_>>();
+        let long = long.join("\n");
+        keep(&mut app, &long, &login);
+        let shown = |app: &mut App| rows(&draw(app, 80, 24)).join("\n");
+        assert!(shown(&mut app).contains("Log in at"));
+        for _ in 0..20 {
+            press(&mut app, KeyCode::Char('u'));
+        }
+        let top = shown(&mut app);
+        assert!(
+            top.contains("ring 0 ") && !top.contains("Log in at"),
+            "{top}"
+        );
+        // The other one never ran.
+        press(&mut app, KeyCode::Char('j'));
+        let Some(Overlay::Calls(view)) = &mut app.overlay else {
+            panic!("it isn't open");
+        };
+        view.read(&outputs, false);
+        assert!(shown(&mut app).contains("It has said nothing"));
+        assert_eq!(
+            app.handle_key(key(KeyCode::Char('o'))),
+            Flow::Open(Page::ToolOutputs)
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(app.overlay.is_none());
     }
 }
