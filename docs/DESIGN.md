@@ -2322,8 +2322,9 @@ has (`sanic_core::lockfile`):
 - A crate that the head has only from elsewhere, from git say, is refused, though
   the base has it from crates.io: that isn't what the PR builds. The base's copy can
   still be asked for by a version that the head doesn't have. If there's one from
-  crates.io and one from elsewhere, the first is given and the answer says that the
-  other is there.
+  crates.io and one from elsewhere, the first is given. Every answer and refusal
+  about a crate says which versions are there from elsewhere, or one that moved to
+  a fork would seem to be gone.
 - Two checksums for one version are refused (`checksum_mismatch`), and the agent
   is told that it's worth a comment.
 

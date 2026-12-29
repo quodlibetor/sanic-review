@@ -303,7 +303,10 @@ async fn what_the_pr_has_from_elsewhere_is_never_passed_off_as_crates_ios() {
     let ask = json!({ "name": "rings" });
     let p = Pinned::new(Visibility::Public, &ours, &fork).await;
     p.has("rings", "1.0.0");
-    assert_eq!(p.code(ask.clone()).await, "not_from_registry");
+    let refused = p.get(ask.clone()).await.unwrap_err();
+    assert_eq!(refused.code, "not_from_registry");
+    let was = "From crates.io there is, only before the PR 1.0.0.";
+    assert!(refused.message.contains(was), "{}", refused.message);
     assert_eq!(p.asked(), Vec::<String>::new());
 
     let p = Pinned::new(Visibility::Public, &ours, &(ours.clone() + &fork)).await;
@@ -436,4 +439,69 @@ async fn lockfiles_that_couldnt_be_read_arent_tried_again_in_that_run() {
     assert_eq!(p.code(ask.clone()).await, "fetch_failed");
     p.grant(DependencySource::Public).await;
     p.get(ask).await.unwrap();
+}
+
+/// Or a crate that moved to a fork would seem to be gone.
+#[tokio::test]
+async fn every_refusal_and_answer_says_what_there_is_from_elsewhere() {
+    let ours = |version: &str| pin("rings", version);
+    let fork = |version: &str| {
+        ours(version).replace(FROM_CRATES_IO, "git+https://github.com/eggman/rings#abc")
+    };
+    let disputed = ours("1.0.0");
+    let (before, _) = disputed.split_once("checksum").unwrap();
+    let disputed = format!("{before}checksum = \"{}\"\n\n", "0".repeat(64));
+    let (both, moved) = (
+        "at the PR's head 2.0.0; before the PR 2.0.0",
+        "at the PR's head 2.0.0.",
+    );
+    for (base, head, version, code, says) in [
+        (
+            ours("1.0.0"),
+            fork("2.0.0"),
+            "3.0.0",
+            "not_in_lockfile",
+            moved,
+        ),
+        (ours("1.0.0"), fork("2.0.0"), "", "not_from_registry", moved),
+        (
+            fork("2.0.0"),
+            ours("1.0.0") + &ours("1.1.0") + &fork("2.0.0"),
+            "",
+            "several_versions",
+            both,
+        ),
+        (
+            ours("1.0.0"),
+            disputed + &fork("2.0.0"),
+            "",
+            "checksum_mismatch",
+            moved,
+        ),
+        // crates.io doesn't have it.
+        (
+            fork("2.0.0"),
+            ours("1.0.0") + &fork("2.0.0"),
+            "",
+            "fetch_failed",
+            both,
+        ),
+        (fork("2.0.0"), ours("1.2.0") + &fork("2.0.0"), "", "", both),
+    ] {
+        let p = Pinned::new(Visibility::Public, &base, &head).await;
+        p.has("rings", "1.2.0");
+        let mut ask = json!({ "name": "rings" });
+        if !version.is_empty() {
+            ask["version"] = json!(version);
+        }
+        let (got, said) = match p.get(ask).await {
+            Ok(given) => {
+                let said = given["also_from_elsewhere"].as_str();
+                (String::new(), said.unwrap_or_default().to_owned())
+            }
+            Err(refused) => (refused.code, refused.message),
+        };
+        assert_eq!(got, code);
+        assert!(said.contains(says), "{code}: {said}");
+    }
 }

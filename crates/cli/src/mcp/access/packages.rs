@@ -199,7 +199,10 @@ impl Access {
         let krate = &pinned.krate;
         krate.name().clone_into(&mut record.name);
         record.version = Some(krate.version().to_owned());
-        let slot = grant.kept.shelf.slot(&pinned).ok_or_else(limit_reached)?;
+        // Whatever comes of it, so that it isn't taken for all there is.
+        let noted = |refusal| noted(refusal, &pinned.others, &pinned.others_before, unread);
+        let slot = grant.kept.shelf.slot(&pinned);
+        let slot = slot.ok_or_else(|| noted(limit_reached()))?;
 
         let (run, what) = (grant.by.run, What::from(krate));
         self.downloads.need(run, &what, true);
@@ -228,7 +231,7 @@ impl Access {
         };
         self.downloads.got(run, &what, true, got);
         let path = self.extras.package_path(run, krate);
-        Ok(answer(&pinned, unread, &path, made?))
+        Ok(answer(&pinned, unread, &path, made.map_err(noted)?))
     }
 
     /// What `grant`'s PR pins that `record` asks for. Both reading its lockfiles
@@ -362,21 +365,8 @@ fn answer(pinned: &Pinned, unread: (usize, usize), path: &Path, unpacked: Unpack
             answer[key] = json!(list(&others.registry));
         }
     }
-    let elsewhere: Vec<_> = [
-        ("at the PR's head", &pinned.others),
-        ("before the PR", &pinned.others_before),
-    ]
-    .into_iter()
-    .filter(|(_, others)| !others.elsewhere.is_empty())
-    .map(|(at, others)| format!("{at} {}", list(&others.elsewhere)))
-    .collect();
-    if !elsewhere.is_empty() {
-        answer["also_from_elsewhere"] = json!(format!(
-            "`Cargo.lock` also has this crate from git, a path or another registry, or with no \
-             checksum: {}. That may be other code than this, whatever its version says, and may \
-             be what's built. Don't take this for it.",
-            elsewhere.join("; ")
-        ));
+    if let Some(elsewhere) = from_elsewhere(&pinned.others, &pinned.others_before) {
+        answer["also_from_elsewhere"] = json!(format!("{elsewhere} Don't take this for it."));
     }
     if let Some(unread) = not_read(unread) {
         answer["not_read"] = json!(unread);
@@ -390,6 +380,39 @@ fn answer(pinned: &Pinned, unread: (usize, usize), path: &Path, unpacked: Unpack
         ));
     }
     answer
+}
+
+/// Says which versions the `head` and the `base` have from elsewhere.
+fn from_elsewhere(head: &Versions, base: &Versions) -> Option<String> {
+    let said: Vec<_> = [("at the PR's head", head), ("before the PR", base)]
+        .into_iter()
+        .filter(|(_, versions)| !versions.elsewhere.is_empty())
+        .map(|(at, versions)| format!("{at} {}", list(&versions.elsewhere)))
+        .collect();
+    (!said.is_empty()).then(|| {
+        format!(
+            "`Cargo.lock` has this crate from git, a path or another registry, or with no \
+             checksum: {}. That may be other code than crates.io has, whatever its version says, \
+             and may be what's built.",
+            said.join("; ")
+        )
+    })
+}
+
+/// Adds to `refusal` what else there is of the crate, and how many lockfiles
+/// weren't read.
+fn noted(
+    mut refusal: Refusal,
+    head: &Versions,
+    base: &Versions,
+    unread: (usize, usize),
+) -> Refusal {
+    let notes = [from_elsewhere(head, base), not_read(unread)];
+    for note in notes.into_iter().flatten() {
+        refusal.message.push(' ');
+        refusal.message.push_str(&note);
+    }
+    refusal
 }
 
 /// Says that so many lockfiles weren't read, at the head and the base.
@@ -414,7 +437,7 @@ fn list(versions: &[String]) -> String {
 
 /// The versions from crates.io `head` has, and that only the base has.
 fn choice(head: &Versions, base: &Versions) -> String {
-    let said: Vec<_> = [("at the PR's head", head), ("only before it", base)]
+    let said: Vec<_> = [("at the PR's head", head), ("only before the PR", base)]
         .into_iter()
         .filter(|(_, versions)| !versions.registry.is_empty())
         .map(|(at, versions)| format!("{at} {}", list(&versions.registry)))
@@ -443,46 +466,56 @@ fn not_pinned(why: NotPinned, unread: (usize, usize)) -> Refusal {
              which can rename it."
                 .to_owned(),
         ),
-        NotPinned::Names(names) => (
+        NotPinned::Names(ref names) => (
             "several_names",
-            format!("Give the name as `Cargo.lock` has it: {}.", list(&names)),
+            format!("Give the name as `Cargo.lock` has it: {}.", list(names)),
         ),
-        NotPinned::NotFromRegistry => (
-            "not_from_registry",
-            "`Cargo.lock` doesn't have it from crates.io with a checksum: it's a git or path \
-             dependency, from another registry, or the file is in an old format. So what's built \
-             may not be what crates.io has: don't go by that, or by what you remember of it. A \
-             crate of this repository is in your working directory. For another repository's, use \
-             `checkout_repo`."
-                .to_owned(),
-        ),
-        NotPinned::Several(head, base) => (
+        NotPinned::NotFromRegistry(ref head, ref base) => {
+            let others = match &*choice(head, base) {
+                "" => String::new(),
+                others => format!(" From crates.io there is, {others}."),
+            };
+            (
+                "not_from_registry",
+                format!(
+                    "What you asked for isn't in `Cargo.lock` from crates.io with a checksum: it's \
+                     a git or path dependency, from another registry, or the file is in an old \
+                     format. So what's built may not be what crates.io has: don't go by that, or by \
+                     what you remember of it. A crate of this repository is in your working \
+                     directory. For another repository's, use `checkout_repo`.{others}"
+                ),
+            )
+        }
+        NotPinned::Several(ref head, ref base) => (
             "several_versions",
             format!(
                 "Give `version`. `Cargo.lock` has more than one from crates.io: {}. Which one some \
                  code uses is in the `Cargo.lock` that it's built with.",
-                choice(&head, &base)
+                choice(head, base)
             ),
         ),
-        NotPinned::NoSuchVersion(head, base) => (
+        NotPinned::NoSuchVersion(ref head, ref base) => (
             "not_in_lockfile",
             format!(
                 "No `Cargo.lock` that was read has that version from crates.io. They have {}.",
-                choice(&head, &base)
+                choice(head, base)
             ),
         ),
-        NotPinned::Disputed => (
+        NotPinned::Disputed(..) => (
             "checksum_mismatch",
             "This PR's lockfiles have different checksums for that version, though a version on \
              crates.io never changes. That's worth a comment. It isn't downloaded."
                 .to_owned(),
         ),
     };
-    let message = match not_read(unread) {
-        Some(unread) => format!("{message} {unread}"),
-        None => message,
+    let (head, base) = match why {
+        NotPinned::NotFromRegistry(head, base)
+        | NotPinned::Several(head, base)
+        | NotPinned::NoSuchVersion(head, base)
+        | NotPinned::Disputed(head, base) => (head, base),
+        NotPinned::NoLockfile | NotPinned::Unknown | NotPinned::Names(_) => Default::default(),
     };
-    Refusal::new(code, message)
+    noted(Refusal::new(code, message), &head, &base, unread)
 }
 
 /// What the agent and the record are told of `err`. What's for the log goes

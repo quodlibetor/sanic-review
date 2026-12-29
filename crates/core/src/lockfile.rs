@@ -207,12 +207,14 @@ pub struct Pinned {
     /// Whether it's pinned at the PR's head, and where that left its base.
     pub head: Has,
     pub base: Has,
-    /// What else there is of that name at the head, and what only the base has.
+    /// What else there is of that name at the head, and at the base: from
+    /// crates.io, what only that has.
     pub others: Versions,
     pub others_before: Versions,
 }
 
-/// Why there's none to give.
+/// Why there's none to give. With versions, those are what there is of that name
+/// at the head, and at the base: from crates.io, what only that has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotPinned {
     /// There's no lockfile, or none that was read.
@@ -221,13 +223,13 @@ pub enum NotPinned {
     /// It has to be spelled as one of these.
     Names(Vec<String>),
     /// It's there, but not from crates.io, or without a checksum.
-    NotFromRegistry,
-    /// It has to be one of the versions at the head, or that only the base has.
+    NotFromRegistry(Versions, Versions),
+    /// It has to be one of the versions from crates.io.
     Several(Versions, Versions),
     /// These are there, and not the one that was asked for.
     NoSuchVersion(Versions, Versions),
     /// Two entries for one version have different checksums.
-    Disputed,
+    Disputed(Versions, Versions),
 }
 
 /// The versions of `pins`, each once: those named `name` from crates.io, and all
@@ -250,14 +252,10 @@ fn versions(pins: &[Pin], name: &str) -> Versions {
     found
 }
 
-/// Takes out what `known` has.
+/// Takes out what `known` has from crates.io.
 fn without(mut versions: Versions, known: &Versions) -> Versions {
-    let but = |versions: &mut Vec<String>, known: &[String]| {
-        let known: HashSet<_> = known.iter().collect();
-        versions.retain(|version| !known.contains(version));
-    };
-    but(&mut versions.registry, &known.registry);
-    but(&mut versions.elsewhere, &known.elsewhere);
+    let known: HashSet<_> = known.registry.iter().collect();
+    versions.registry.retain(|version| !known.contains(version));
     versions
 }
 
@@ -309,7 +307,8 @@ impl Pins {
             let other = has(&head.elsewhere, version) || has(&base.elsewhere, version);
             let none = head.registry.is_empty() && base.registry.is_empty();
             if !known && (other || none) {
-                return Err(NotPinned::NotFromRegistry);
+                let (head, base) = listed();
+                return Err(NotPinned::NotFromRegistry(head, base));
             }
             if !known {
                 let (head, base) = listed();
@@ -324,7 +323,10 @@ impl Pins {
             };
             match &*choice.registry {
                 [only] => only.clone(),
-                [] => return Err(NotPinned::NotFromRegistry),
+                [] => {
+                    let (head, base) = listed();
+                    return Err(NotPinned::NotFromRegistry(head, base));
+                }
                 _ => {
                     let (head, base) = listed();
                     return Err(NotPinned::Several(head, base));
@@ -339,12 +341,12 @@ impl Pins {
         let (from_head, from_base) = (from(at_head), from(at_base));
         let (is_head, is_base) = (!from_head.is_empty(), !from_base.is_empty());
         let mut all: Vec<_> = from_head.union(&from_base).cloned().collect();
+        let (mut others, mut others_before) = listed();
         let krate = match (all.pop(), all.is_empty()) {
             (Some(krate), true) => krate,
-            (None, _) => return Err(NotPinned::NotFromRegistry),
-            (Some(_), false) => return Err(NotPinned::Disputed),
+            (None, _) => return Err(NotPinned::NotFromRegistry(others, others_before)),
+            (Some(_), false) => return Err(NotPinned::Disputed(others, others_before)),
         };
-        let (mut others, mut others_before) = listed();
         others.registry.retain(|other| *other != version);
         others_before.registry.retain(|other| *other != version);
         Ok(Pinned {
@@ -476,7 +478,8 @@ mod tests {
         ] {
             let pins = pins(&entry("gold-rings", "1.0.0", source, checksum), "");
             let found = pins.find("gold-rings", None);
-            assert_eq!(found, Err(NotPinned::NotFromRegistry), "{source}");
+            let known = NotPinned::NotFromRegistry(from(&[], &["1.0.0"]), from(&[], &[]));
+            assert_eq!(found, Err(known), "{source}");
         }
     }
 
@@ -487,7 +490,8 @@ mod tests {
         ] {
             assert_eq!(Crate::new(name, "1.0.0", SUM), None, "{name}");
             let pins = pins(&entry(name, "1.0.0", CRATES_IO, SUM), "");
-            assert_eq!(pins.find(name, None), Err(NotPinned::NotFromRegistry));
+            let known = NotPinned::NotFromRegistry(from(&[], &["1.0.0"]), from(&[], &[]));
+            assert_eq!(pins.find(name, None), Err(known));
         }
         assert_eq!(Crate::new(&"r".repeat(65), "1.0.0", SUM), None);
         let long = format!("1.0.0-{}", "a".repeat(MAX_VERSION));
@@ -553,14 +557,17 @@ mod tests {
                 let pins = pins(&head, &rings("1.0.0"));
                 for asked in [None, Some(version)] {
                     let found = pins.find("gold-rings", asked);
-                    assert_eq!(found, Err(NotPinned::NotFromRegistry), "{source} {version}");
+                    let known = (from(&[], &[version]), from(&["1.0.0"], &[]));
+                    let known = NotPinned::NotFromRegistry(known.0, known.1);
+                    assert_eq!(found, Err(known), "{source} {version}");
                 }
             }
         }
         // Also if the head spells it otherwise.
         let head = entry("gold_rings", "1.0.0", FORK, "");
         let found = pins(&head, &rings("1.0.0")).find("gold-rings", None);
-        assert_eq!(found, Err(NotPinned::NotFromRegistry));
+        let known = NotPinned::NotFromRegistry(from(&[], &["1.0.0"]), from(&["1.0.0"], &[]));
+        assert_eq!(found, Err(known));
         // What came before can be compared with it, and says what it's not.
         let pins = pins(&fork("1.0.1"), &rings("1.0.0"));
         let was = pins.find("gold-rings", Some("1.0.0")).unwrap();
@@ -598,7 +605,8 @@ mod tests {
     fn a_checksum_that_changes_under_one_version_is_disputed() {
         let changed = entry("gold-rings", "1.0.0", CRATES_IO, OTHER);
         let pins = pins(&changed, &rings("1.0.0"));
-        assert_eq!(pins.find("gold-rings", None), Err(NotPinned::Disputed));
+        let known = NotPinned::Disputed(from(&["1.0.0"], &[]), from(&[], &[]));
+        assert_eq!(pins.find("gold-rings", None), Err(known));
     }
 
     #[test]
