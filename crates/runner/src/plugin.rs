@@ -4,9 +4,11 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use color_eyre::eyre::{Result, WrapErr};
+use color_eyre::eyre::{Result, WrapErr, ensure};
+use sanic_core::data_tools::DataTool;
 
 /// The plugin's name, which prefixes each of its skills: `sanic:<skill>`.
 pub const NAME: &str = "sanic";
@@ -16,7 +18,7 @@ pub const NAME: &str = "sanic";
 pub struct Plugin {
     /// What `--plugin-dir` gets.
     pub dir: PathBuf,
-    /// Each skill's name and the directory it links to.
+    /// Each skill's name and the directory it links to, or its copy's.
     pub skills: BTreeMap<String, PathBuf>,
 }
 
@@ -93,15 +95,126 @@ pub fn build(dir: &Path, sources: &[PathBuf], refused: &Path, url: &str) -> Resu
         std::os::unix::fs::symlink(skill, &link)
             .wrap_err_with(|| format!("linking {} to {}", link.display(), skill.display()))?;
     }
-    std::fs::write(
-        dir.join("skills.json"),
-        serde_json::to_string_pretty(&skills)?,
-    )
-    .wrap_err_with(|| format!("writing {}", dir.join("skills.json").display()))?;
-    Ok(Plugin {
+    let plugin = Plugin {
         dir: dir.to_owned(),
         skills,
-    })
+    };
+    plugin.list()?;
+    Ok(plugin)
+}
+
+impl Plugin {
+    /// Writes down where its skills are from.
+    fn list(&self) -> Result<()> {
+        let path = self.dir.join("skills.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&self.skills)?)
+            .wrap_err_with(|| format!("writing {}", path.display()))
+    }
+
+    /// Adds the skill of each of `tools` that has one: a copy of the files that
+    /// the config names, and nothing else of its directory, which can hold
+    /// credentials. One that can't be copied, or whose name another skill has,
+    /// is left out, with a warning. Returns the skill of each tool that has
+    /// it. `data_dir` and `url` are as in [`skill_files`] and [`build`].
+    pub fn teach(
+        &mut self,
+        tools: &[Arc<DataTool>],
+        data_dir: &Path,
+        url: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut taught = BTreeMap::new();
+        for tool in tools {
+            let (Some(skill), Some(name)) = (&tool.skill, tool.skill_name()) else {
+                continue;
+            };
+            let copy = self.dir.join("skills").join(name);
+            let had = self.skills.get(name);
+            let linked = had.is_some_and(|had| skill.canonicalize().is_ok_and(|s| s == *had));
+            if had.is_some_and(|had| *had != copy) && !linked {
+                tracing::warn!(
+                    url,
+                    tool = tool.name,
+                    skill = name,
+                    "the profile has another skill of this name, so the data tool goes without its \
+                     own"
+                );
+                continue;
+            }
+            if !linked {
+                let copied = skill_files(tool, data_dir).and_then(|files| {
+                    for (from, to) in files {
+                        let to = copy.join(to);
+                        std::fs::create_dir_all(to.parent().unwrap_or(&copy))
+                            .and_then(|()| std::fs::copy(&from, &to))
+                            .wrap_err_with(|| format!("copying {}", from.display()))?;
+                    }
+                    Ok(())
+                });
+                if let Err(err) = copied {
+                    tracing::warn!(
+                        url,
+                        tool = tool.name,
+                        "the data tool goes without its skill: {err:?}"
+                    );
+                    // What another tool with this skill copied stays.
+                    if had.is_none() && copy.exists() {
+                        std::fs::remove_dir_all(&copy)
+                            .wrap_err_with(|| format!("removing {}", copy.display()))?;
+                    }
+                    continue;
+                }
+                warn_if_off_default_branch(skill, url);
+                self.skills.insert(name.to_owned(), copy);
+            }
+            taught.insert(tool.name.clone(), name.to_owned());
+        }
+        self.list()?;
+        Ok(taught)
+    }
+}
+
+/// The files that make up the skill of `tool`, if it has one: where each is,
+/// and its path in the skill. None may lead out of the skill's directory, be the
+/// tool's `env_file`, or be in `data_dir`, where PRs are checked out.
+pub fn skill_files(tool: &DataTool, data_dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let Some(skill) = &tool.skill else {
+        return Ok(Vec::new());
+    };
+    let real = |path: &Path| {
+        path.canonicalize()
+            .wrap_err_with(|| format!("{} can't be opened", path.display()))
+    };
+    let dir = real(skill)?;
+    let data_dir = data_dir.canonicalize().ok();
+    let ours = |path: &Path| data_dir.as_ref().is_some_and(|data| path.starts_with(data));
+    let env_file = tool.env_file.as_ref().and_then(|f| f.canonicalize().ok());
+    let mut files = Vec::new();
+    for file in
+        std::iter::once(Path::new("SKILL.md")).chain(tool.skill_files.iter().map(PathBuf::as_path))
+    {
+        let from = real(&dir.join(file))?;
+        ensure!(
+            from.starts_with(&dir),
+            "{} leads out of its skill's directory",
+            dir.join(file).display()
+        );
+        ensure!(
+            !ours(&from),
+            "{} is in sanic-review's own directory, where PRs are checked out",
+            from.display()
+        );
+        ensure!(from.is_file(), "{} isn't a file", from.display());
+        let hidden = from
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(".env"));
+        ensure!(
+            env_file.as_ref() != Some(&from) && !hidden,
+            "{} holds variables, which agents never get",
+            from.display()
+        );
+        files.push((from, file.to_owned()));
+    }
+    Ok(files)
 }
 
 /// `dir` itself if it holds a `SKILL.md`, else each child that does, by
@@ -125,23 +238,28 @@ fn skill_dirs(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
 /// remote's default: a PR branch checked out there would load the PR's
 /// skills as yours.
 fn warn_if_off_default_branch(dir: &Path, url: &str) {
-    let Some((root, branch)) = checkout_branch(dir) else {
-        return;
-    };
+    if let Some(branch) = off_default_branch(dir) {
+        tracing::warn!(
+            url,
+            dir = %dir.display(),
+            branch,
+            "skills directory is in a checkout that isn't on its default branch; its skills load as yours"
+        );
+    }
+}
+
+/// The branch out in the git checkout that holds `dir`, `(none)` for a commit,
+/// if it isn't its remote's default. `None` outside a checkout too.
+#[must_use]
+pub fn off_default_branch(dir: &Path) -> Option<String> {
+    let (root, branch) = checkout_branch(dir)?;
     let off = match (&branch, default_branch(&root)) {
         (Some(branch), Some(default)) => *branch != default,
         (Some(branch), None) => !matches!(branch.as_str(), "main" | "master"),
         // Detached, as a jj working copy or a checked-out commit is.
         (None, _) => true,
     };
-    if off {
-        tracing::warn!(
-            url,
-            dir = %dir.display(),
-            branch = branch.as_deref().unwrap_or("(none)"),
-            "skills directory is in a checkout that isn't on its default branch; its skills load as yours"
-        );
-    }
+    off.then(|| branch.unwrap_or_else(|| "(none)".to_owned()))
 }
 
 /// The checkout holding `dir` and the branch it has checked out, `None` for
@@ -232,6 +350,76 @@ mod tests {
         let plugin = build(&t.join("plugin"), &sources, &t.join("worktrees"), "u").unwrap();
         let names: Vec<_> = plugin.skills.keys().map(String::as_str).collect();
         assert_eq!(names, ["good"]);
+    }
+
+    #[test]
+    fn a_data_tools_skill_is_copied_file_by_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        skill(&t.join("ops/log"));
+        std::fs::create_dir_all(t.join("ops/log/docs")).unwrap();
+        std::fs::write(t.join("ops/log/docs/indexes.md"), "rings").unwrap();
+        std::fs::write(t.join("ops/log/.env"), "API_TOKEN=x").unwrap();
+        std::fs::write(t.join("ops/log/vars"), "API_TOKEN=x").unwrap();
+        std::fs::write(t.join("ops/secret.md"), "x").unwrap();
+        for (to, link) in [("../secret.md", "out.md"), (".env", "in.md")] {
+            std::os::unix::fs::symlink(to, t.join("ops/log").join(link)).unwrap();
+        }
+        skill(&t.join("data/worktrees/7/log"));
+        let tool = |name: &str, skill: &str, files: &str| {
+            let block = format!(
+                "[data_tools.{name}]\ndescription = \"d\"\ncommand = [\"t\"]\n\
+                 skill = \"{skill}\"\nskill_files = {files}\nenv_file = \"{}/ops/log/vars\"",
+                t.display()
+            );
+            sanic_core::data_tools::parse_block(&block, t)
+                .unwrap()
+                .remove(0)
+        };
+        let teach = |sources: &[PathBuf], tools: &[Arc<DataTool>]| {
+            let mut plugin = build(&t.join("plugin"), sources, &t.join("data"), "u").unwrap();
+            let taught = plugin.teach(tools, &t.join("data"), "u").unwrap();
+            (plugin, taught)
+        };
+
+        let good = tool("log", "ops/log", "[\"docs/indexes.md\"]");
+        let (plugin, taught) = teach(&[], &[Arc::clone(&good), tool("tail", "ops/log", "[]")]);
+        assert_eq!(taught["log"], "log");
+        assert_eq!(taught["tail"], "log");
+        let copy = t.join("plugin/skills/log");
+        assert_eq!(plugin.skills["log"], copy);
+        assert!(!copy.is_symlink() && copy.join("SKILL.md").is_file());
+        assert!(copy.join("docs/indexes.md").is_file());
+        assert_eq!(std::fs::read_dir(&copy).unwrap().count(), 2);
+
+        for (skill, files) in [
+            ("ops/log", "[\"out.md\"]"),
+            ("ops/log", "[\"in.md\"]"),
+            ("ops/log", "[\"gone.md\"]"),
+            ("ops/log", "[\"docs\"]"),
+            ("ops/gone", "[]"),
+            ("data/worktrees/7/log", "[]"),
+        ] {
+            let bad = tool("log", skill, files);
+            assert!(
+                skill_files(&bad, &t.join("data")).is_err(),
+                "{skill} {files}"
+            );
+            let (plugin, taught) = teach(&[], &[bad]);
+            assert!(taught.is_empty() && plugin.skills.is_empty(), "{files}");
+            assert!(!copy.exists());
+        }
+
+        // The profile's own of that name stays.
+        skill(&t.join("mine/log"));
+        let (plugin, taught) = teach(&[t.join("mine")], &[Arc::clone(&good)]);
+        assert!(taught.is_empty());
+        assert_eq!(
+            plugin.skills["log"],
+            t.join("mine/log").canonicalize().unwrap()
+        );
+        let (_, taught) = teach(&[t.join("ops")], &[good]);
+        assert_eq!(taught["log"], "log");
     }
 
     #[test]

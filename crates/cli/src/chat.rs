@@ -474,7 +474,9 @@ impl Asking {
             program: program::own()?,
             data_dir: data_dir.clone(),
             dir: tools.dir.clone(),
+            repositories: true,
             dependencies: false,
+            data: Vec::new(),
             failed: Arc::default(),
             waits: Arc::default(),
         }

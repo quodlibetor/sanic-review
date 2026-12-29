@@ -14,6 +14,7 @@ use color_eyre::eyre::{Report, Result, eyre};
 use sanic_core::{
     clock::{Clock, rfc3339},
     config::{DependencySource, Reach},
+    data_tools::DataTool,
     intake::tidy,
     lockfile::Crate,
     pr::{PrKey, is_login},
@@ -47,6 +48,7 @@ use crate::{
 
 pub(crate) mod back;
 pub(crate) mod chat;
+pub(super) mod data;
 mod packages;
 pub(super) mod search;
 
@@ -78,6 +80,10 @@ pub struct Terms {
     pub head_sha: String,
     /// The base it's reviewed on.
     pub base_sha: String,
+    /// The profile's `agent_github`: whether it may have other repositories.
+    pub repositories: bool,
+    /// The profile's data tools.
+    pub data_tools: Vec<Arc<DataTool>>,
     /// What its profile reaches, before the PR's visibility narrows it:
     /// that's looked up again for each call.
     pub reach: Reach,
@@ -123,6 +129,8 @@ pub struct Access {
     github: Arc<dyn Lookups>,
     held_back: HeldBack,
     searches: Searches,
+    /// The data tools that are running.
+    lanes: data::Lanes,
     runs: Mutex<HashMap<i64, Arc<Running>>>,
     /// By run, the last chat with it that asked, and what that has had.
     chats: Mutex<HashMap<i64, (i64, Arc<Kept>)>>,
@@ -196,6 +204,7 @@ struct Kept {
     /// How long its calls have waited for those.
     waits: Arc<Waits>,
     shelf: packages::Shelf,
+    data: data::Asked,
 }
 
 /// A run whose agent may call the tools.
@@ -249,6 +258,7 @@ impl Access {
             github,
             held_back,
             searches: Searches::default(),
+            lanes: data::Lanes::default(),
             runs: Mutex::default(),
             chats: Mutex::default(),
             told_kept: Mutex::default(),
@@ -298,7 +308,10 @@ impl Access {
             .filter(|given| given.dir.is_none() || given.reference.error.is_some())
             .map(|given| given.reference.repo.clone())
             .collect();
-        let waits = Arc::new(Waits::up_to(references::PATIENCE.cant));
+        // For repositories, and for its turn at the slowest of its data tools.
+        let slowest = terms.data_tools.iter().map(|tool| tool.timeout).max();
+        let limit = references::PATIENCE.cant + slowest.unwrap_or_default();
+        let waits = Arc::new(Waits::up_to(limit));
         let running = Running {
             grant: Grant {
                 by: run.into(),
@@ -313,13 +326,18 @@ impl Access {
             over: watch::Sender::new(false),
             busy: RwLock::new(()),
         };
-        let dependencies = self.offers_packages(&running.grant).await;
+        let terms = &running.grant.terms;
+        let (repositories, data) = (terms.repositories, terms.data_tools.clone());
+        let dependencies = repositories && self.offers_packages(&running.grant).await;
+        self.look_over_data(&running.grant);
         lock(&self.runs).insert(run, Arc::new(running));
         Ok(AgentTools {
             program: self.program.clone(),
             data_dir: self.data_dir.clone(),
             dir,
+            repositories,
             dependencies,
+            data,
             failed: Arc::default(),
             waits,
         })
@@ -367,8 +385,17 @@ impl Access {
     }
 
     async fn answer(&self, grant: &Grant, tool: &str, arguments: Value) -> Result<Value, Refusal> {
+        if let Some(tool) = grant.terms.data_tools.iter().find(|t| t.name == tool) {
+            return Box::pin(self.data_tool(grant, tool, &arguments)).await;
+        }
         if ![CHECKOUT_REPO, SEARCH_CODE, DEPENDENCY_SOURCE].contains(&tool) {
             return Err(Refusal::new("invalid_request", "There's no such tool."));
+        }
+        if !grant.terms.repositories {
+            return Err(Refusal::new(
+                "not_configured",
+                "This review's profile doesn't let agents ask for repositories.",
+            ));
         }
         if grant.kept.calls.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
             return Err(limit_reached());

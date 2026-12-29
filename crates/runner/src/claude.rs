@@ -105,7 +105,7 @@ pub struct Invocation<'a> {
     /// The MCP servers it gets, as a `--mcp-config` file, and the names of
     /// the tools of theirs it may use. None if unset: `--strict-mcp-config`
     /// ignores every other config.
-    pub mcp: Option<(&'a Path, &'a [&'a str])>,
+    pub mcp: Option<(&'a Path, &'a [String])>,
     /// Resumes this session rather than starting a new one.
     pub resume: Option<&'a str>,
 }
@@ -186,7 +186,12 @@ impl Claude {
         let tools = inv.tools.join(",");
         // `--tools` is for built-in ones, and doesn't hide an MCP server's.
         let mut allowed: Vec<&str> = inv.tools.iter().map(String::as_str).collect();
-        allowed.extend(inv.mcp.iter().flat_map(|(_, tools)| *tools));
+        allowed.extend(
+            inv.mcp
+                .iter()
+                .flat_map(|(_, tools)| *tools)
+                .map(String::as_str),
+        );
         let allowed = allowed.join(",");
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(inv.cwd)
@@ -442,7 +447,10 @@ mod tests {
         let tools = ["Read".to_owned()];
         let inv = Invocation {
             tools: &tools,
-            mcp: Some((Path::new("/run/mcp.json"), &["mcp__sanic__checkout_repo"])),
+            mcp: Some((
+                Path::new("/run/mcp.json"),
+                &["mcp__sanic__checkout_repo".into()],
+            )),
             ..invocation(&schema, &[])
         };
         let claude = Claude::new("claude".into(), Duration::from_secs(1));

@@ -150,6 +150,8 @@ impl Pinned {
 
     async fn grant_for(&self, setting: DependencySource, timeout: Duration) -> AgentTools {
         let terms = Terms {
+            repositories: true,
+            data_tools: vec![],
             key: queued(0).request.key,
             reach: reach(),
             private_from_public: false,

@@ -459,7 +459,9 @@ async fn unmarked(printed: bool, before: bool) -> (World, PathBuf) {
         program: "sanic-review".into(),
         data_dir: w.data.clone(),
         dir: w.chats_dir(),
+        repositories: true,
         dependencies: false,
+        data: vec![],
         failed: Arc::default(),
         waits: Arc::default(),
     }
@@ -581,6 +583,8 @@ async fn a_chat_gets_back_what_the_session_had_at_the_commits_it_had() {
 
     let give = async |w: &World, chat: &Chat| {
         let terms = Terms {
+            repositories: true,
+            data_tools: vec![],
             key: queued(0).request.key,
             reach: reach(),
             private_from_public: false,

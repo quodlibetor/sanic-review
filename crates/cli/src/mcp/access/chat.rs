@@ -353,6 +353,8 @@ impl Terms {
         let profile = &settings.profile;
         Self {
             key: run.request.key.clone(),
+            repositories: profile.agent_github,
+            data_tools: profile.data_tools.clone(),
             reach,
             private_from_public: settings.profile.private_reach_from_public,
             trusted_bases: settings.profile.trusted_bases.clone(),

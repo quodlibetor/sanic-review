@@ -1225,6 +1225,9 @@ impl Worker {
             let mut store = self.store();
             store.record_given(run.id, &given, &read_paths)?;
             store.record_reach(run.id, narrowed, &settings.profile.withheld)?;
+            let data_tools = &settings.profile.data_tools;
+            let data_tools: Vec<_> = data_tools.iter().map(|tool| tool.name.clone()).collect();
+            store.add_given_data_tools(run.id, &data_tools)?;
         }
         self.let_ask(run, reach.clone(), settings).await;
         Ok(())
@@ -1245,7 +1248,8 @@ impl Worker {
             return Ok(None);
         }
         let latest = run.revision.is_none();
-        let access = self.access.get().filter(|_| settings.tools.is_some());
+        let can_ask = settings.tools.as_ref().is_some_and(|t| t.repositories);
+        let access = self.access.get().filter(|_| can_ask);
         let Some(access) = access else {
             let own = &settings.profile.reference_repos;
             settings.given_back = none_given_back(&self.runner.extras(), &had, own, NO_TOOLS);
@@ -1306,10 +1310,10 @@ impl Worker {
     }
 
     /// Lets `run`'s agent ask for more in its profile's `reach`, as it was
-    /// before it was narrowed, if its profile does. Failing isn't worth the
-    /// review.
+    /// before it was narrowed, if its profile does, and call its data tools.
+    /// Failing isn't worth the review.
     async fn let_ask(&self, run: &QueuedRun, reach: Reach, settings: &mut RunSettings) {
-        if !settings.profile.agent_github {
+        if !settings.profile.agent_github && settings.profile.data_tools.is_empty() {
             return;
         }
         let unoffered = "serve couldn't offer them; its log says why";
@@ -1322,7 +1326,7 @@ impl Worker {
         match access.grant(run.id, terms, &settings.references).await {
             Ok(tools) => settings.tools = Some(tools),
             Err(err) => {
-                warn!(%url, "the agent can't ask for repositories: {err:?}");
+                warn!(%url, "the agent has none of sanic-review's own tools: {err:?}");
                 self.no_tools(run, unoffered);
             }
         }
@@ -2933,6 +2937,42 @@ pub(crate) mod tests {
     async fn a_regeneration_of_a_session_that_lost_a_directory_never_starts() {
         regenerate_given(Some(&["/gone".into()]), "failed").await;
         regenerate_given(None, "failed").await;
+    }
+
+    /// What it learned from the tool is in its session.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_that_lost_a_data_tool_isnt_gone_on_in() {
+        let had = |worker: &Arc<Worker>, run| {
+            let tools = ["log".to_owned()];
+            worker.store().add_given_data_tools(run, &tools).unwrap();
+        };
+        let said = regenerate_after(Some(&[]), &[], None, "failed", |worker, run| {
+            had(worker, run.revision.as_ref().unwrap().revises);
+        })
+        .await;
+        assert!(said.contains("the data tool `log`"), "{said}");
+
+        let answer = nothing_new();
+        for lost in [false, true] {
+            let pushed = review_a_push_with(
+                "p",
+                "p",
+                Some(&answer),
+                "",
+                Some(&[]),
+                &[],
+                Arc::new(Fake(None)),
+                |_, worker, source| {
+                    if lost {
+                        had(worker, source);
+                    }
+                },
+            )
+            .await;
+            // Only a session it goes on in leaves this.
+            assert_eq!(pushed.fake.join("args").exists(), !lost);
+            assert!(pushed.fake.join("started").exists());
+        }
     }
 
     /// Regenerates a run given `given` to read, or with no record of it,

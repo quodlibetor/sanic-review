@@ -33,12 +33,13 @@ use crate::{
     chat::{self, ChatTools},
     check,
     claude::{Claude, Ended, Invocation, Outcome, mcp_failure},
+    data_tools::definition,
     diff::{DiffIndex, LineMap},
     downloads::{Downloads, Got, What},
     extra::{ClaudeReach, Extras, Pull},
     mirror::{Mirrors, Step, Worktree},
     plugin::{self, Plugin},
-    prompt::{self, MCP_SERVER, Repositories},
+    prompt::{self, Asks, MCP_SERVER, Repositories, Taught, TaughtBy},
     snapshot::{Snapshot, default_branch},
     waits::Waits,
 };
@@ -85,8 +86,12 @@ pub struct AgentTools {
     pub data_dir: PathBuf,
     /// Where what it asks for lands, empty as it starts.
     pub dir: PathBuf,
+    /// Whether it may ask for other repositories.
+    pub repositories: bool,
     /// Whether it may ask for the source of what the PR depends on.
     pub dependencies: bool,
+    /// The data tools it may call.
+    pub data: Vec<Arc<DataTool>>,
     /// Set if Claude Code didn't connect to the bridge, to the status it
     /// gave, for whoever kept a clone.
     pub failed: Arc<OnceLock<String>>,
@@ -101,7 +106,8 @@ impl AgentTools {
         let path = run_dir.join("mcp.json");
         let run = run.to_string();
         let args = ["--run", &run, "--dependencies"];
-        self.write_bridge(&args[..if dependencies { 3 } else { 2 }], &path)
+        let data = run_dir.join("data-tools.json");
+        self.write_bridge(&args[..if dependencies { 3 } else { 2 }], &data, &path)
             .await?;
         Ok(path)
     }
@@ -111,14 +117,25 @@ impl AgentTools {
     pub async fn write_chat_config(&self, chat: i64, allow_edits: bool, path: &Path) -> Result<()> {
         let chat = chat.to_string();
         let args = ["--chat", &chat, "--search-only"];
-        self.write_bridge(&args[..if allow_edits { 3 } else { 2 }], path)
+        let data = path.with_file_name("chat-data-tools.json");
+        self.write_bridge(&args[..if allow_edits { 3 } else { 2 }], &data, path)
             .await
     }
 
-    /// The agent can read what this writes: it holds no secret.
-    async fn write_bridge(&self, whose: &[&str], path: &Path) -> Result<()> {
+    /// The agent can read what this writes: it holds no secret. What the data
+    /// tools are goes at `data`, so that the bridge can list them without
+    /// `serve`.
+    async fn write_bridge(&self, whose: &[&str], data: &Path, path: &Path) -> Result<()> {
         let mut args = vec![json!("mcp-bridge")];
         args.extend(whose.iter().map(|arg| json!(arg)));
+        if !self.repositories {
+            args.push(json!("--no-repositories"));
+        }
+        if !self.data.is_empty() {
+            let definitions: Vec<_> = self.data.iter().map(|tool| definition(tool)).collect();
+            write(data, &json!(definitions).to_string()).await?;
+            args.extend([json!("--data-tools"), json!(data)]);
+        }
         args.extend([json!("--data-dir"), json!(self.data_dir)]);
         let config = json!({ "mcpServers": { MCP_SERVER: {
             "type": "stdio",
@@ -612,14 +629,15 @@ impl ReviewRunner {
 
         let effort = run.effort.unwrap_or(profile.effort);
         let read_paths = existing_dirs(&profile.read_paths);
-        let plugin = plugin::build(
+        let mut plugin = plugin::build(
             &run_dir.join("plugin"),
             &profile.skills,
             worktree.path().parent().unwrap_or(worktree.path()),
             &ctx.url,
         )?;
-        let dependencies = has_dependencies(settings, worktree, &ctx.url).await;
-        let with = (&*read_paths, &plugin, dependencies);
+        let data = data_taught(settings, &mut plugin, &ctx.url)?;
+        let asks = asks_of(settings, worktree, &data, &ctx.url).await;
+        let with = (&*read_paths, &plugin, asks);
         let (system_prompt, required) =
             system_prompt(run, settings, effort, &diff_path, with).await?;
         let args = prompt::finder_args(effort, &diff_path);
@@ -636,8 +654,7 @@ impl ReviewRunner {
         write(&run_dir.join("prompt.md"), &brief).await?;
 
         let add_dirs = add_dirs(run, run_dir, settings, &read_paths);
-        let mcp = write_mcp(settings, run.id, dependencies, run_dir).await?;
-        let mcp = mcp.as_ref().map(|(config, tools)| (&**config, *tools));
+        let mcp = write_mcp(settings, run.id, asks, run_dir).await?;
         let schema = schema(run, target, &required);
         let index = DiffIndex::parse(&diff);
         let mut transcripts = vec![run_dir.join("transcript.jsonl")];
@@ -672,7 +689,7 @@ impl ReviewRunner {
                     } else {
                         format!("stderr.{attempt}.log")
                     }),
-                    mcp,
+                    mcp: mcp.as_ref().map(|(config, tools)| (&**config, &**tools)),
                     resume: session.as_deref(),
                 })
                 .await;
@@ -952,18 +969,55 @@ async fn has_dependencies(settings: &RunSettings, worktree: &Worktree, url: &str
     })
 }
 
+/// What the agent can ask for, `data` tools included.
+async fn asks_of<'a>(
+    settings: &'a RunSettings,
+    worktree: &Worktree,
+    data: &'a [Taught],
+    url: &str,
+) -> Asks<'a> {
+    let tools = settings.tools.as_ref().filter(|tools| tools.repositories);
+    Asks {
+        reach: tools.map(|_| &settings.profile.reach),
+        dependencies: has_dependencies(settings, worktree, url).await,
+        data,
+    }
+}
+
+/// Gives `plugin` the skills of the data tools the agent has, and says how it
+/// learns to use each.
+fn data_taught(settings: &RunSettings, plugin: &mut Plugin, url: &str) -> Result<Vec<Taught>> {
+    let Some(tools) = settings.tools.as_ref().filter(|t| !t.data.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let skills = plugin.teach(&tools.data, &tools.data_dir, url)?;
+    let invokes = settings.profile.tools.iter().any(|tool| tool == "Skill");
+    let by = |skill: &String| {
+        if invokes {
+            TaughtBy::Skill(Plugin::invocable(skill))
+        } else {
+            TaughtBy::File(plugin.dir.join("skills").join(skill).join("SKILL.md"))
+        }
+    };
+    let taught = tools.data.iter().map(|tool| Taught {
+        name: tool.name.clone(),
+        skill: skills.get(&tool.name).map(by),
+    });
+    Ok(taught.collect())
+}
+
 /// Writes the config of run `run`'s own tools, if it has any, and names them.
 async fn write_mcp(
     settings: &RunSettings,
     run: i64,
-    dependencies: bool,
+    asks: Asks<'_>,
     run_dir: &Path,
-) -> Result<Option<(PathBuf, &'static [&'static str])>> {
+) -> Result<Option<(PathBuf, Vec<String>)>> {
     let Some(tools) = &settings.tools else {
         return Ok(None);
     };
-    let config = tools.write_config(run, dependencies, run_dir).await?;
-    Ok(Some((config, prompt::tools(dependencies))))
+    let config = tools.write_config(run, asks.dependencies, run_dir).await?;
+    Ok(Some((config, asks.tools())))
 }
 
 /// The system prompt for `run` with `settings` at `effort` on the diff at
@@ -974,7 +1028,7 @@ async fn system_prompt(
     settings: &RunSettings,
     effort: Effort,
     diff_path: &Path,
-    (read_paths, plugin, dependencies): (&[&Path], &Plugin, bool),
+    (read_paths, plugin, asks): (&[&Path], &Plugin, Asks<'_>),
 ) -> Result<(String, Vec<String>)> {
     let profile = &settings.profile;
     let mut instructions = Vec::new();
@@ -1018,8 +1072,7 @@ async fn system_prompt(
         },
         &profile.withheld,
         read_paths,
-        settings.tools.as_ref().map(|_| &profile.reach),
-        dependencies,
+        asks,
     );
     Ok((prompt, required))
 }
@@ -1446,7 +1499,9 @@ mod tests {
             program: "sanic-review".into(),
             data_dir: "/data".into(),
             dir: "/data/extra/1".into(),
+            repositories: true,
             dependencies: false,
+            data: vec![],
             failed: Arc::default(),
             waits: Arc::new(Waits::up_to(Duration::from_secs(5))),
         });
@@ -1494,8 +1549,12 @@ mod tests {
         };
         let told = async |run: &QueuedRun| {
             let diff = Path::new("/pr.diff");
+            let asks = Asks {
+                reach: Some(&settings.profile.reach),
+                ..Asks::default()
+            };
             let told =
-                system_prompt(run, &settings, Effort::High, diff, (&[], &plugin, false)).await;
+                system_prompt(run, &settings, Effort::High, diff, (&[], &plugin, asks)).await;
             told.unwrap().0
         };
         assert!(told(&run).await.contains("sanic/rings: not here yet"));

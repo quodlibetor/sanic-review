@@ -58,6 +58,7 @@ use crate::{
 
 mod back;
 mod chats;
+mod data;
 mod own;
 mod packages;
 mod pulls;
@@ -350,6 +351,8 @@ impl World {
         references: &[ReferenceDir],
     ) {
         let terms = Terms {
+            repositories: true,
+            data_tools: vec![],
             key: queued(0).request.key,
             reach: reach(),
             private_from_public,
@@ -376,6 +379,8 @@ impl World {
         let config = PROFILE.replace("reach = [", &more);
         let config = Config::parse(&config, Path::new("/"), &VcsResolver).unwrap();
         let terms = Terms {
+            repositories: true,
+            data_tools: vec![],
             key: queued(0).request.key,
             reach: config.profiles[0].whole_reach(),
             private_from_public,
@@ -393,6 +398,8 @@ impl World {
     /// Starts the run over, under a profile that trusts `bases`.
     async fn trust(&self, bases: &[&str]) {
         let terms = Terms {
+            repositories: true,
+            data_tools: vec![],
             key: queued(0).request.key,
             reach: reach(),
             private_from_public: false,
@@ -697,6 +704,8 @@ async fn hanging(w: &World) -> std::net::TcpListener {
     let (listener, git_url) = silent();
     w.github.is("org/rings", "org/rings", Visibility::Private);
     let terms = Terms {
+        repositories: true,
+        data_tools: vec![],
         key: queued(0).request.key,
         reach: reach(),
         private_from_public: false,
@@ -780,6 +789,8 @@ fn answer(root: &Path, stream: TcpStream) {
 async fn grant_slow(w: &World, git_url: String, timeout: Duration) {
     w.github.is("org/rings", "org/rings", Visibility::Private);
     let terms = Terms {
+        repositories: true,
+        data_tools: vec![],
         key: queued(0).request.key,
         reach: reach(),
         private_from_public: false,
@@ -855,6 +866,8 @@ async fn joins_the_fetch_under_way(asked: &str, now: &str) {
         w.github.is(name, now, Visibility::Private);
     }
     let terms = Terms {
+        repositories: true,
+        data_tools: vec![],
         key: queued(0).request.key,
         reach: reach(),
         private_from_public: false,

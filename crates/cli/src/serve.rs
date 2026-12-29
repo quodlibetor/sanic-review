@@ -233,6 +233,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let (front, interrupts) = front::front();
     let (due_tx, due) = watch::channel(DueTimes::new());
     let config = Arc::new(config);
+    warn_of_exposed(&config);
     let mut live = Live::new(&config, store.window_choice()?);
     // Clones of the client share its record of the rate limits.
     live.syncs = Syncs::new(&config, github.budget().clone(), Arc::new(SystemClock));
@@ -2747,6 +2748,13 @@ async fn check_heads(
     }
 }
 
+/// Says what of its data tools' files `config` lets agents read by themselves.
+fn warn_of_exposed(config: &Config) {
+    for exposed in config.exposed() {
+        warn!("{exposed}");
+    }
+}
+
 /// Swaps in the config at `path`, keeping the current one if the new one
 /// doesn't load. Returns whether it changed.
 fn reload<G: GithubApi>(poller: &mut Poller<G>, path: &Path, worker: &Worker, live: &Live) -> bool {
@@ -2757,6 +2765,7 @@ fn reload<G: GithubApi>(poller: &mut Poller<G>, path: &Path, worker: &Worker, li
             }
             let was = live.skips.borrow().clone();
             let config = Arc::new(config);
+            warn_of_exposed(&config);
             // The worker first: a review manual reviews held, and
             // turning them off releases, asks it whether they still hold.
             worker.configure(&config);

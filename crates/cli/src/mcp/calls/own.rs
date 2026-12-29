@@ -82,6 +82,8 @@ async fn start(w: &World) {
     let config = PROFILE.replace("repos = [", &named);
     let config = Config::parse(&config, Path::new("/"), &VcsResolver).unwrap();
     let terms = Terms {
+        repositories: true,
+        data_tools: vec![],
         key: queued(0).request.key,
         reach: config.profiles[0].whole_reach(),
         private_from_public: false,

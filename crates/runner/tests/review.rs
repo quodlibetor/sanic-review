@@ -245,7 +245,9 @@ async fn an_agent_gets_packages_only_if_it_may_and_the_pr_has_a_lockfile() {
             program: "sanic-review".into(),
             data_dir: s.data.path().into(),
             dir: s.data.path().join("extra/3"),
+            repositories: true,
             dependencies: may,
+            data: vec![],
             failed: Arc::default(),
             waits: Arc::default(),
         });

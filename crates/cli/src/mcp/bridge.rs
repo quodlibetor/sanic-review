@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use color_eyre::eyre::{Result, WrapErr, bail};
+use color_eyre::eyre::{Report, Result, WrapErr, bail};
 use sanic_runner::prompt::{CHECKOUT_REPO, DEPENDENCY_SOURCE, MCP_SERVER, SEARCH_CODE};
 use serde_json::{Value, json};
 use tokio::{
@@ -49,6 +49,14 @@ pub struct BridgeArgs {
     #[arg(long, conflicts_with = "chat")]
     dependencies: bool,
 
+    /// Offer no other repositories.
+    #[arg(long)]
+    no_repositories: bool,
+
+    /// A file with the data tools to offer, as MCP lists tools.
+    #[arg(long)]
+    data_tools: Option<PathBuf>,
+
     /// Where `serve` keeps its data.
     #[arg(long)]
     data_dir: PathBuf,
@@ -62,8 +70,10 @@ pub async fn run(args: &BridgeArgs) -> Result<()> {
         (None, None) => bail!("which run or chat is it for?"),
     };
     let offered = Offered {
-        checkouts: !args.search_only,
+        searches: !args.no_repositories,
+        checkouts: !args.no_repositories && !args.search_only,
         dependencies: args.dependencies,
+        data: args.data_tools.as_deref().map_or(Ok(Vec::new()), listed)?,
     };
     // It runs as long as the chat's `claude`, so what that reads stays too.
     let _files = args.chat.and_then(|chat| in_use(&args.data_dir, chat));
@@ -88,7 +98,7 @@ pub async fn run(args: &BridgeArgs) -> Result<()> {
     {
         while calls.try_join_next().is_some() {}
         by_id.retain(|_, call| !call.is_finished());
-        match message(&line, offered) {
+        match message(&line, &offered) {
             Message::Answer(answer) => {
                 let _ = answers.send(answer);
             }
@@ -118,12 +128,22 @@ pub async fn run(args: &BridgeArgs) -> Result<()> {
     Ok(())
 }
 
-/// The tools it lists besides code search. `serve` holds a caller to what it may
-/// have by itself.
-#[derive(Debug, Clone, Copy)]
+/// The tools it lists. `serve` holds a caller to what it may have by itself.
+#[derive(Debug)]
 struct Offered {
+    searches: bool,
     checkouts: bool,
     dependencies: bool,
+    /// The data tools, as they're listed.
+    data: Vec<Value>,
+}
+
+/// The data tools that `file` lists.
+fn listed(file: &Path) -> Result<Vec<Value>> {
+    std::fs::read(file)
+        .map_err(Report::from)
+        .and_then(|text| Ok(serde_json::from_slice(&text)?))
+        .wrap_err_with(|| format!("reading the data tools in {}", file.display()))
 }
 
 /// What one line from Claude Code comes to.
@@ -140,7 +160,7 @@ enum Message {
     Nothing,
 }
 
-fn message(line: &[u8], offered: Offered) -> Message {
+fn message(line: &[u8], offered: &Offered) -> Message {
     if line.trim_ascii().is_empty() {
         return Message::Nothing;
     }
@@ -173,13 +193,17 @@ fn message(line: &[u8], offered: Offered) -> Message {
         }
         "ping" => Message::Answer(result(id, &json!({}))),
         "tools/list" => {
-            let mut tools = vec![search_code()];
+            let mut tools = Vec::new();
+            if offered.searches {
+                tools.push(search_code());
+            }
             if offered.checkouts {
                 tools.push(checkout_repo());
             }
             if offered.dependencies {
                 tools.push(dependency_source());
             }
+            tools.extend(offered.data.iter().cloned());
             Message::Answer(result(id, &json!({ "tools": tools })))
         }
         "tools/call" => match message["params"]["name"].as_str() {
@@ -364,9 +388,11 @@ mod tests {
         }
     }
 
-    const REPOSITORIES: Offered = Offered {
+    const REPOSITORIES: &Offered = &Offered {
+        searches: true,
         checkouts: true,
         dependencies: false,
+        data: Vec::new(),
     };
 
     fn answer(line: &Value) -> Value {
@@ -391,15 +417,24 @@ mod tests {
         let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
         assert_eq!(names, [SEARCH_CODE, CHECKOUT_REPO]);
         let list = json!({ "id": "a", "method": "tools/list" }).to_string();
-        for (checkouts, dependencies, names) in [
-            (false, false, &[SEARCH_CODE][..]),
-            (true, true, &[SEARCH_CODE, CHECKOUT_REPO, DEPENDENCY_SOURCE]),
+        for (searches, checkouts, dependencies, data, names) in [
+            (true, false, false, false, &[SEARCH_CODE][..]),
+            (
+                true,
+                true,
+                true,
+                true,
+                &[SEARCH_CODE, CHECKOUT_REPO, DEPENDENCY_SOURCE, "log"],
+            ),
+            (false, false, false, true, &["log"]),
         ] {
             let offered = Offered {
+                searches,
                 checkouts,
                 dependencies,
+                data: data.then(|| json!({ "name": "log" })).into_iter().collect(),
             };
-            let Message::Answer(listed) = message(list.as_bytes(), offered) else {
+            let Message::Answer(listed) = message(list.as_bytes(), &offered) else {
                 panic!("listed nothing");
             };
             let tools = listed["result"]["tools"].as_array().unwrap();
