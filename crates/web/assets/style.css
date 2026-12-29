@@ -145,6 +145,7 @@
   --bar-mergeable: #1a7f37;
   --bar-merged: #8250df;
   --bar-closed: #d3a0a9;
+  --bar-unpolled: #807d77;
   color-scheme: light dark;
   accent-color: var(--accent);
 }
@@ -215,6 +216,7 @@
     --bar-mergeable: #62dd74;
     --bar-merged: #8957e5;
     --bar-closed: #aa7583;
+    --bar-unpolled: #524f49;
   }
 }
 
@@ -6105,6 +6107,11 @@ details.more > .menu .linkbtn {
 .lb-closed {
   fill: var(--bar-closed);
   background: var(--bar-closed);
+}
+
+.lb-unpolled {
+  fill: var(--bar-unpolled);
+  background: var(--bar-unpolled);
 }
 
 /* Not full: left, or drafts on your PRs, asks for you, so it's outlined in

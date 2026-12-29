@@ -248,9 +248,9 @@ pub struct ReviewedBy<'a> {
     pub head: &'a str,
     pub facts: Option<&'a RowFacts>,
     pub now: SystemTime,
-    /// The PR is merged, closed or gone, so the pushes since your review
-    /// ask nothing of you, and only the popover counts them.
-    pub finished: bool,
+    /// The PR is merged, closed or gone, or isn't polled, so the pushes since
+    /// your review ask nothing of you, and only the popover counts them.
+    pub settled: bool,
 }
 
 impl ReviewedBy<'_> {
@@ -265,7 +265,7 @@ impl ReviewedBy<'_> {
         html! {
             span.rb tabindex="0" aria-describedby=(pid) {
                 (self.names(reviewers))
-                @if since_yours > 0 && !self.finished {
+                @if since_yours > 0 && !self.settled {
                     " " span.dim { "·" } " "
                     span.since { (plural(since_yours, "push", "pushes")) " since your review" }
                 }

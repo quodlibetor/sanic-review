@@ -199,6 +199,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     // Before any review it would let start.
     store.recheck(&me)?;
     store.set_ignore_authors(&config.github.ignore_authors)?;
+    store.set_window_default(config.poll.updated_within_days)?;
 
     let mut watcher = ConfigWatcher::new(&config_path)?;
     let (updates, updates_rx) = mpsc::unbounded_channel();
@@ -2775,6 +2776,14 @@ fn reload<G: GithubApi>(poller: &mut Poller<G>, path: &Path, worker: &Worker, li
             {
                 warn!(
                     "recording `github.ignore_authors` for `sanic-review labels` failed: {err:?}"
+                );
+            }
+            if let Err(err) = poller
+                .store()
+                .set_window_default(config.poll.updated_within_days)
+            {
+                warn!(
+                    "recording `poll.updated_within_days` for `sanic-review labels` failed: {err:?}"
                 );
             }
             poller.set_config(config);

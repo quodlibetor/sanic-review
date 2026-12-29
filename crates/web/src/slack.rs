@@ -53,6 +53,9 @@ pub(crate) enum CopyState {
     Conflicts,
     /// Beside another state.
     Blocked,
+    /// Nothing polls it, so what GitHub said of it may no longer hold. It has
+    /// no emoji, and the heading counts it.
+    NotPolled,
 }
 
 impl From<Status> for CopyState {
@@ -66,6 +69,7 @@ impl From<Status> for CopyState {
             Status::CiFailing => Self::CiFailing,
             Status::Mergeable => Self::Mergeable,
             Status::CiPending | Status::Behind | Status::Approved => Self::Approved,
+            Status::NotPolled => Self::NotPolled,
             Status::Ended(ClosedAs::Merged) => Self::Merged,
             Status::Ended(ClosedAs::Closed | ClosedAs::Gone) => Self::Closed,
             // The rest are private, or someone else's PR's.
@@ -94,7 +98,7 @@ impl CopyState {
             Self::Left => &emoji.left,
             Self::Merged => &emoji.merged,
             Self::Closed => &emoji.closed,
-            Self::Yours => "",
+            Self::Yours | Self::NotPolled => "",
             Self::Waiting => &emoji.waiting,
             Self::CommentedOn => &emoji.commented_on,
             Self::NeedsRereview => &emoji.needs_rereview,
@@ -289,10 +293,18 @@ impl Item {
         }
     }
 
+    /// Its emoji and the space after them, if it has any.
+    fn lead(&self) -> String {
+        if self.marks.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", self.marks)
+        }
+    }
+
     /// `<emoji>... <title> <url>`.
     fn write_plain(&self, plain: &mut String) {
-        plain.push_str(&self.marks);
-        plain.push(' ');
+        plain.push_str(&self.lead());
         if !self.title.is_empty() {
             plain.push_str(&self.title);
             plain.push(' ');
@@ -308,7 +320,7 @@ impl Item {
         } else {
             &self.title
         };
-        html! { (self.marks) " " a href=(self.url) { (text) } }
+        html! { (self.lead()) a href=(self.url) { (text) } }
     }
 }
 
@@ -368,6 +380,7 @@ fn heading(blocks: &[Shown], kind: LabelKind) -> Option<String> {
             (count(&[CopyState::NeedsRereview]), "needs re-review"),
             (count(&[CopyState::ApprovedByOthers]), "approved by others"),
             (count(&[CopyState::Left]), "left"),
+            (count(&[CopyState::NotPolled]), "not polled"),
             (count(&[CopyState::Merged]), "merged"),
             (count(&[CopyState::Closed]), "closed"),
         ],
@@ -380,6 +393,7 @@ fn heading(blocks: &[Shown], kind: LabelKind) -> Option<String> {
             (count(&[CopyState::Approved]), "approved"),
             (count(&[CopyState::Mergeable]), "mergeable"),
             (count(&[CopyState::Draft]), "draft"),
+            (count(&[CopyState::NotPolled]), "not polled"),
             (count(&[CopyState::Merged]), "merged"),
             (count(&[CopyState::Closed]), "closed"),
         ],

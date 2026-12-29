@@ -66,6 +66,10 @@ pub struct Overview {
     /// How many PRs of each list the recency window hides, as the last
     /// reconcile under it counted; also loaded by `load_facts`.
     pub hidden: Hidden,
+    /// PRs nothing polls, with no known ending: what GitHub said of them may
+    /// no longer hold. Only a group or a PR's own page has any, as the lists
+    /// have only what's polled.
+    pub(crate) not_polled: HashSet<PrKey>,
     /// What manual reviews hold, read once so a reload midway can't split
     /// the page.
     pub manual: ManualReviews,
@@ -100,6 +104,7 @@ impl Overview {
             waiting,
             facts: HashMap::new(),
             hidden: Hidden::default(),
+            not_polled: HashSet::new(),
             manual: app.manual_reviews(),
         })
     }
@@ -127,14 +132,15 @@ impl Overview {
             unseen: HashSet::new(),
             facts: HashMap::new(),
             hidden: Hidden::default(),
+            not_polled: HashSet::new(),
             manual: app.manual_reviews(),
         })
     }
 
     /// [`Overview::load`] for the `members` of a label, whatever the
     /// recency window: only `owed` (listed and unlisted alike), `mine`,
-    /// `skipped`, `waiting`, `unseen`, `facts` and `manual` are filled in,
-    /// and only for them.
+    /// `skipped`, `waiting`, `unseen`, `facts`, `not_polled` and `manual` are
+    /// filled in, and only for them.
     pub(crate) fn load_label(app: &App, members: &[MemberRow]) -> Result<Self> {
         let due = app.due.borrow();
         let now = Instant::now();
@@ -161,6 +167,13 @@ impl Overview {
             })
             .collect();
         let (skipped, owed, unlisted) = sort_owed(app, owed);
+        let mut not_polled = HashSet::new();
+        for member in members {
+            let key = member.member.key();
+            if is_unpolled(app, key)? {
+                not_polled.insert(key.clone());
+            }
+        }
         let store = app.store();
         let mut facts = HashMap::new();
         for member in members {
@@ -176,6 +189,7 @@ impl Overview {
             unseen: store.unseen()?,
             facts,
             hidden: Hidden::default(),
+            not_polled,
             manual: app.manual_reviews(),
         })
     }
@@ -191,6 +205,9 @@ impl Overview {
         }
         let facts = app.store().row_facts(key, &app.me)?;
         one.facts.insert(key.clone(), facts);
+        if is_unpolled(app, key)? {
+            one.not_polled.insert(key.clone());
+        }
         Ok(one)
     }
 
@@ -235,7 +252,10 @@ impl Overview {
     /// What the status of `pr`, one of yours, is worked out from; `closed`
     /// is how it ended, if it isn't open.
     pub(crate) fn mine_facts(&self, pr: &MyPr, closed: Option<ClosedAs>) -> MineFacts {
-        pr.status_facts(closed, self.facts.get(&pr.key))
+        MineFacts {
+            not_polled: self.not_polled.contains(&pr.key),
+            ..pr.status_facts(closed, self.facts.get(&pr.key))
+        }
     }
 
     /// [`Overview::mine_facts`] for `pr`, someone else's.
@@ -247,6 +267,7 @@ impl Overview {
         let facts = self.facts.get(&pr.key);
         OwedFacts {
             closed,
+            not_polled: self.not_polled.contains(&pr.key),
             archived: pr.archived,
             is_draft: pr.is_draft,
             state: pr.state,
@@ -316,6 +337,15 @@ pub(crate) fn sort_owed(
         .into_iter()
         .partition(|pr| !skips.unlisted(&pr.profile, &pr.author));
     (skipped, owed, unlisted)
+}
+
+/// Whether nothing polls `key` and nothing says how it ended: what's stored
+/// of what GitHub said of it may no longer hold. A sync that doesn't return
+/// a PR says no more of it, which may have merged, or be open and quiet.
+pub(crate) fn is_unpolled(app: &App, key: &PrKey) -> Result<bool> {
+    let since = since(app);
+    let store = app.store();
+    Ok(store.closed_as(key)?.is_none() && !store.is_polled(key, since.as_deref())?)
 }
 
 /// The start of the recency window the lists are cut to.
@@ -1541,6 +1571,7 @@ pub(crate) fn owed_cells(
         .waiting
         .get(&pr.key)
         .map(|left| format!("queued in {}", countdown(left.as_secs())));
+    let not_polled = overview.not_polled.contains(&pr.key);
     let lead_pop = LeadPop {
         key: &pr.key,
         tag: &tag,
@@ -1550,10 +1581,13 @@ pub(crate) fn owed_cells(
         // replaced doesn't need attention.
         error: pr.latest_run.as_ref().and_then(|run| run.error.as_deref()),
         no_update: pr.latest_run.as_ref().is_some_and(|run| run.no_update),
-        skip: overview.skipped.get(&pr.key),
+        skip: overview
+            .skipped
+            .get(&pr.key)
+            .filter(|skip| !not_polled || rests_on_you(skip)),
         waiting: waiting.as_deref(),
         not_queued: not_queued(pr, overview).then_some(pr.author.as_str()),
-        request_cleared: request_cleared(pr),
+        request_cleared: request_cleared(pr).filter(|_| !not_polled),
         // A `.claude` warning holds it too, and is said before this.
         manual_reviews: held(pr, overview),
         claude_hold: pr.claude_hold.as_ref(),
@@ -1577,10 +1611,19 @@ pub(crate) fn owed_cells(
         pending: pr.pending_drafts,
         facts,
         submit_review: overview.submit_review(&pr.key),
+        not_polled,
         author: Some(&pr.author),
         needs_you: owed_needs_you(pr, overview),
     };
     row.cells(app, &pr.title)
+}
+
+/// Whether `skip` is by your word or your config, not by what GitHub said.
+fn rests_on_you(skip: &Skip) -> bool {
+    matches!(
+        skip,
+        Skip::Archived | Skip::Author { .. } | Skip::Title { .. }
+    )
 }
 
 /// Whether `pr`'s index row folds its `.claude` warning under its lead:
@@ -1668,6 +1711,7 @@ pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
         pending: pr.pending_drafts,
         facts,
         submit_review: overview.submit_review(&pr.key),
+        not_polled: overview.not_polled.contains(&pr.key),
         author: None,
         needs_you: mine_needs_you(pr, overview),
     };
@@ -1728,6 +1772,7 @@ pub(crate) fn closed_cells(
         pending: 0,
         facts,
         submit_review: false,
+        not_polled: false,
         author,
         needs_you: false,
     };
@@ -1806,6 +1851,8 @@ struct Row<'a> {
     facts: Option<&'a RowFacts>,
     /// [`Overview::submit_review`].
     submit_review: bool,
+    /// [`Overview::not_polled`]'s.
+    not_polled: bool,
     /// Someone else's PR's author; `None` for yours.
     author: Option<&'a str>,
     /// Whether it's counted among those that need you, which makes its title
@@ -1823,7 +1870,7 @@ impl Row<'_> {
             head: self.head,
             facts: self.facts,
             now: app.clock.now(),
-            finished: self.finished(),
+            settled: self.finished() || self.not_polled,
         };
         html! {
             span.x { (self.lead.render()) (modifier_tags(self.standing)) (self.local) }
@@ -1859,7 +1906,7 @@ impl Row<'_> {
             out.push(html! { span.cnt { (drafts(self.pending)) } });
         }
         let unanswered = self.state.unanswered;
-        if unanswered > 0 && !matches!(status, Status::Answer(_)) {
+        if unanswered > 0 && !self.not_polled && !matches!(status, Status::Answer(_)) {
             out.push(html! {
                 span.sig.you title="comments by others you haven't answered" {
                     (unanswered) " to answer"
@@ -1872,6 +1919,10 @@ impl Row<'_> {
         }
         if self.submit_review && status != Status::SubmitReview {
             out.push(html! { span.sig.post { "submit review" } });
+        }
+        // The rest is as GitHub last said.
+        if self.not_polled {
+            return out;
         }
         let tip = if self.author.is_some() {
             "your comments the author hasn't answered"

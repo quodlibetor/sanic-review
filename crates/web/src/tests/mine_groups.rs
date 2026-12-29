@@ -127,7 +127,7 @@ async fn a_group_of_your_prs_counts_mergeable_ones_apart_and_as_approved() {
     assert_eq!(
         bar_aria(&body),
         "1 changes requested, 0 ci failing, 0 drafted, 0 commented, 1 needs review, \
-         0 needs re-review, 2 approved, 1 mergeable, 1 draft, 1 merged, 1 closed"
+         0 needs re-review, 2 approved, 1 mergeable, 1 draft, 0 not polled, 1 merged, 1 closed"
     );
     let (_, sentence) = pop_counts(&body, "lb-bar-pop");
     assert_eq!(sentence, "3 of 6 open PRs approved");
@@ -283,7 +283,7 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
     assert!(!row.contains(r#"class="lb-kind""#), "{row}");
     assert!(row.contains(" data-mine "), "{row}");
     assert!(
-        row.contains(r#"aria-label="1 changes requested, 0 ci failing, 0 drafted, 0 commented, 1 needs review, 0 needs re-review, 1 approved, 0 mergeable, 1 draft, 1 merged, 1 closed""#),
+        row.contains(r#"aria-label="1 changes requested, 0 ci failing, 0 drafted, 0 commented, 1 needs review, 0 needs re-review, 1 approved, 0 mergeable, 1 draft, 0 not polled, 1 merged, 1 closed""#),
         "{row}"
     );
     // X clears; there's no Review all left.

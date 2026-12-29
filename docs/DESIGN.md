@@ -431,7 +431,9 @@ agents, as pr-roundup's `tags` does: `list` (`--closed` for the closed
 ones), `add <PR> <group>`, `remove <PR> [<group>]`, `rename <old> <new>`,
 `ungroup <group>`, and `import`. A PR is a URL or `owner/repo#123`. `remove` without
 a group takes the PR out of the one open group it's in; with one, it fails
-if the PR isn't in it.
+if the PR isn't in it. `list` says `not polled` of an open PR nothing polls,
+by the recency window `serve` last had, in place of the state last polled,
+unless it's someone else's that you archived.
 A PR is in one group at most, so `add` of a PR in another group moves it
 (see One group per PR). Renaming an open group to the name of another
 open group of the same kind merges the two (`Store::merge_label`): the
@@ -2785,7 +2787,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `group_requests` | PRs `sanic-review labels add` asked the running `serve` to add to a group by name: when `serve` took each, and its answer (whether the PR joined, in words), which the command reads and deletes |
 | `views` | last time you looked at each PR in the dashboard. Drives "unseen" |
 | `reactions` | everyone's latest reaction to each comment, as last polled |
-| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, whether approved PRs are hidden from Your PRs, each list's hidden count, and your login as `serve` resolved it, for the commands that write the store without asking GitHub, and `github.ignore_authors` as `serve` last loaded it, for `sanic-review labels list` |
+| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, whether approved PRs are hidden from Your PRs, each list's hidden count, and your login as `serve` resolved it, for the commands that write the store without asking GitHub, and `github.ignore_authors` and `poll.updated_within_days` as `serve` last loaded them, for `sanic-review labels list` |
 
 **Comment bodies.** A comment's body is current when the version held
 (`body_at`, GitHub's `lastEditedAt` for it, else its `created_at`) is at
@@ -3151,6 +3153,24 @@ fonttools (run through `uv`, which only this task needs) to
     included. A posted draft that a push review carried over from an older
     head's isn't posted on the new one. Failing CI on someone else's PR
     is only ever in the status cell.
+
+    A PR nothing polls, with no known ending, says `Not polled`, in the done
+    tone, in place of all that GitHub said of it, which may no longer hold: it
+    may have merged since. That's one over its group's cap of pins, one no
+    profile covers, or one gone quiet past the recency window or that a sync
+    didn't return, with no pin (`Store::is_polled`). The lists have only
+    what's polled, so only a group's page, a group's bar and copy, and the
+    PR's own page say it. What's known without GitHub still leads, in the
+    order above: `Archived`, your drafts and what's to post, `Submit review`,
+    and a run that's held, queued, running or failed, its `.claude` warnings
+    included. Whichever leads, it has no modifiers and no local tags, the
+    status cell keeps who reviewed it and your drafts, with no checks,
+    comments to answer or pushes since your review, and the popover leaves
+    out why it's skipped where GitHub's word is the reason. The line on its
+    page about its latest run says whether that's held, as the chip does, but
+    not why no other comes. A skip counts
+    against a run as it does while polled. Needs you, what's started and
+    what's polled go on as they were: only what's said changes.
 
     The modifiers are small tags with no shape, on any open PR of either
     list and any status: `Conflicts` (red), `Draft`, unless that's the
@@ -3536,8 +3556,9 @@ fonttools (run through `uv`, which only this task needs) to
       bar's popover (see Group page, Counts), the key to its colours: after
       the counts by state, where the group came from ("Quinn · pasted Dec
       9", each part left out when absent; a group of your PRs, which nothing
-      pasted, says "created Dec 9"), and "1 not polled" while a refresh
-      should poll a member and doesn't. On a narrower window it's still one
+      pasted, says "created Dec 9"), and "1 more not polled" for members a
+      refresh should poll and doesn't that the bar counts by your drafts or a
+      run instead. On a narrower window it's still one
       line, with a shorter bar, and where the actions would reach over the
       name they leave out their keys; on a phone the bar goes under the
       name, and the selected row's actions under that. There's no "mine"
@@ -3547,8 +3568,8 @@ fonttools (run through `uv`, which only this task needs) to
     - The bar has one segment per state with members, as wide as it is
       many, with a gap between two, so neighbours part without relying on
       their colours. They run from what's left to do to what's over: what
-      asks for you, what's held, waits or is under way, what's settled, then
-      merged and closed. A full colour asks for you or is settled or under way;
+      asks for you, what's held, waits or is under way, what's settled, what
+      isn't polled, in a quiet grey, then merged and closed. A full colour asks for you or is settled or under way;
       an outline waits (left in ink, as it asks for you, a PR that waits on
       its reviewers in grey), but for the two below, and yours or a draft is dashed;
       and its `aria-label` spells out every count, zeroes included. It is
@@ -3558,7 +3579,7 @@ fonttools (run through `uv`, which only this task needs) to
       two can't differ. A group of your PRs counts each by its
       chip's status (`labels::MINE_SEGMENTS`: changes requested, ci failing,
       drafted, commented, needs review, needs re-review, approved,
-      mergeable, draft, merged, closed). A segment means what a tag of its colour does:
+      mergeable, draft, not polled, merged, closed). A segment means what a tag of its colour does:
       changes requested and ci failing are red, drafted and commented ink, as
       on your PRs' rows. No two are full in one colour: ci failing and
       drafted are outlined in theirs. The
@@ -3961,13 +3982,11 @@ fonttools (run through `uv`, which only this task needs) to
   the PR's chip and modifiers, as its row on the index or a group's page has
   them, whether or not either list has it (`index::status_tag`), with your own
   PR's local tags in a part that rereads itself (`Local copy` when there are
-  none, over the same popover), or `Not
-  polled` alone when a sync didn't return it and nothing says how it ended
-  (see Open PRs only), and
+  none, over the same popover), and
   `Archived` if the chip doesn't say it; `by <author>`,
   `<head> → <base>`, its commit count, and its checks (`CI passing`,
-  `CI pending`, or `CI failing` in red), unless the chip says those or the
-  PR isn't open, when nothing polls them. The answer to a decision on a
+  `CI pending`, or `CI failing` in red), unless the chip says those or
+  nothing polls the PR. The answer to a decision on a
   draft brings the chip with the card, since it counts the drafts. The branch
   names, count and checks are as last polled (see Storage), and a piece
   GitHub hasn't sent is left out, not guessed; branch names are text,
@@ -5216,7 +5235,11 @@ fonttools (run through `uv`, which only this task needs) to
     Copy for Slack has too (`labels::reported`): approved by others and
     needs re-review, each only of a PR that's otherwise held or left, or
     posted by nothing but drafts carried over from an older head. One like
-    that whose review has other drafts for you is drafted. The sentence
+    that whose review has other drafts for you is drafted. One that isn't
+    polled is counted by its chip: not polled, or by the drafts or the run
+    that leads it, an archived one as if it weren't, and one of yours in a
+    review group is still yours. "X of Y open PRs approved" never has one
+    among the approved. The sentence
     keeps to your reviews' progress. A review you posted counts as posted,
     whatever the chip says of whose turn it is. Counts, order and words are
     from `labels::counts` and `segments()`. The bar alone has one more,
@@ -5252,7 +5275,9 @@ fonttools (run through `uv`, which only this task needs) to
     `Merged`, `Closed` or `Not visible` (not visible with your token, in the
     done tone, as in the paste preview) tag instead, and beside it only who
     reviewed it: what's stored of its approval, checks, threads and drafts
-    is as it was last polled, and asks nothing of you any more; an archived one shows
+    is as it was last polled, and asks nothing of you any more; one that
+    isn't polled, in an open group or a past one, says `Not polled` (see The
+    lead); an archived one shows
     `Archived` in its lead's place. Under the ref, while the group is open, "not polled:
     over the 60-PR group cap" or "not polled: no profile covers <repo>" for
     a member the poller doesn't poll (no pin, and nothing the lists have
@@ -5325,7 +5350,10 @@ fonttools (run through `uv`, which only this task needs) to
     left, merged, closed; or, from the chip's status, `needs_rereview` and
     `approved_by_others`. After it come those of the chip's modifiers,
     `conflicts`, `draft` and `blocked`. The heading counts a PR once, by the
-    first.
+    first. A PR that isn't polled has no emoji, and the heading counts it,
+    "1 not polled", unless a review of yours says more; in a group of your
+    PRs it's copied though Your PRs hides approved ones, as it may not be
+    approved any more.
     Your own PRs are left out, as are the drafts,
     notes and run output: a line says `:memo:`, never what the drafts say.
     The plain text has no Slack markup, which would make Slack paste it in

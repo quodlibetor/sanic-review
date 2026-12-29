@@ -366,8 +366,9 @@ fn about(label: &Label, c: &Counts) -> Vec<String> {
     if !source.is_empty() {
         lines.push(source.join(" · "));
     }
-    if c.not_polled > 0 {
-        lines.push(format!("{} not polled", c.not_polled));
+    if c.also_not_polled > 0 {
+        let more = if c.not_polled > 0 { " more" } else { "" };
+        lines.push(format!("{}{more} not polled", c.also_not_polled));
     }
     lines
 }

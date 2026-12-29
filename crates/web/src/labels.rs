@@ -36,7 +36,6 @@ use crate::{
     groups::{self, LIST, back_to_list},
     index::{
         Overview, archive_form_in_group, closed_cells, my_cells, needs_you, owed_cells, owed_now,
-        since,
     },
     page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref, row_key},
     pr_href,
@@ -132,20 +131,13 @@ impl Group {
             (label, members, hide)
         };
         let overview = Overview::load_label(app, &members).map_err(Error::internal)?;
-        let since = since(app);
-        let mut polled = HashSet::new();
-        if label.is_open() {
-            let store = app.store();
-            for member in &members {
-                let key = member.member.key();
-                if store
-                    .is_polled(key, since.as_deref())
-                    .map_err(Error::internal)?
-                {
-                    polled.insert(key.clone());
-                }
-            }
-        }
+        let polled = members
+            .iter()
+            .filter(|m| label.is_open() && m.closed_as.is_none())
+            .map(|m| m.member.key())
+            .filter(|key| !overview.not_polled.contains(key))
+            .cloned()
+            .collect();
         Ok(Self {
             label,
             members,
@@ -168,6 +160,12 @@ impl Group {
         self.label.kind == LabelKind::Mine
     }
 
+    /// Whether nothing polls the member and nothing says it ended, so what
+    /// GitHub said of it may no longer hold: in an ungrouped group too.
+    fn stale(&self, member: &MemberRow) -> bool {
+        self.overview.not_polled.contains(member.member.key())
+    }
+
     /// Whether a refresh should be polling the member, and isn't: it's open,
     /// of the group's kind and not archived, in a label that's open, with
     /// no pin.
@@ -176,11 +174,7 @@ impl Group {
             Member::Owed(_) => !self.is_mine(),
             Member::Mine(_) => self.is_mine(),
         };
-        self.label.is_open()
-            && member.closed_as.is_none()
-            && !member.archived
-            && of_kind
-            && !self.polled.contains(member.member.key())
+        self.label.is_open() && !member.archived && of_kind && self.stale(member)
     }
 
     /// The cap on the pins of a group of this kind.
@@ -218,10 +212,12 @@ impl Group {
     }
 
     /// Whether the copy leaves `member` out: an open, approved PR of yours
-    /// while Your PRs hides those.
+    /// while Your PRs hides those. One that isn't polled may not be approved
+    /// any more.
     pub(crate) fn left_out(&self, member: &MemberRow) -> bool {
         self.hide_approved
             && member.closed_as.is_none()
+            && !self.stale(member)
             && matches!(&member.member, Member::Mine(pr) if is_approved(pr))
     }
 
@@ -565,8 +561,11 @@ pub(crate) struct Counts {
     /// Open PRs of yours, and of them those approved, whatever leads.
     open: u32,
     open_approved: u32,
-    /// Members a refresh should be polling and isn't.
+    /// Nothing polls it, and nothing else says where it stands.
     pub(crate) not_polled: u32,
+    /// Members a refresh should be polling and isn't, but counted by what's
+    /// known of them without GitHub.
+    pub(crate) also_not_polled: u32,
 }
 
 impl Counts {
@@ -589,7 +588,7 @@ impl Counts {
 /// are coloured by what a state means, as its tag is (see
 /// [`crate::status::Tone`]): a segment asks for you, waits or is settled,
 /// and they run in that order.
-pub(crate) const MINE_SEGMENTS: [Segment; 11] = [
+pub(crate) const MINE_SEGMENTS: [Segment; 12] = [
     Segment {
         class: "bad",
         word: "changes requested",
@@ -631,6 +630,7 @@ pub(crate) const MINE_SEGMENTS: [Segment; 11] = [
         word: "draft",
         count: |c| c.draft,
     },
+    NOT_POLLED,
     MERGED,
     CLOSED,
 ];
@@ -640,6 +640,11 @@ const MERGEABLE: Segment = Segment {
     class: "mergeable",
     word: "mergeable",
     count: |c| c.mergeable,
+};
+const NOT_POLLED: Segment = Segment {
+    class: "unpolled",
+    word: "not polled",
+    count: |c| c.not_polled,
 };
 const MERGED: Segment = Segment {
     class: "merged",
@@ -681,7 +686,7 @@ impl Segment {
     }
 }
 
-pub(crate) const SEGMENTS: [Segment; 11] = [
+pub(crate) const SEGMENTS: [Segment; 12] = [
     Segment {
         class: "need",
         word: "drafted",
@@ -723,27 +728,49 @@ pub(crate) const SEGMENTS: [Segment; 11] = [
         word: "yours",
         count: |c| c.yours,
     },
+    NOT_POLLED,
     MERGED,
     CLOSED,
 ];
 
 /// Where a member of a review group stands, as its bar counts it and Copy
-/// for Slack reports it: how far your review of it is, but for the two
+/// for Slack reports it: how far your review of it is, but for the
 /// statuses that say more than that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reported {
     Progress(Progress),
     NeedsRereview,
     ApprovedByOthers,
+    NotPolled,
 }
 
 /// `member`'s [`Reported`]: its progress, but where nothing of yours is on
-/// its head or on the way, its chip's status, comments to answer aside.
+/// its head or on the way, its chip's status, comments to answer aside. One
+/// that isn't polled has its chip's, archived or not: a review you posted is
+/// GitHub's to vouch for.
 fn reported(group: &Group, member: &MemberRow) -> Reported {
     let progress = group.progress(member);
     let (Member::Owed(pr), None) = (&member.member, member.closed_as) else {
         return Reported::Progress(progress);
     };
+    let mut facts = group.overview.owed_facts(pr, None);
+    if group.stale(member) {
+        facts.archived = false;
+        return match facts.status() {
+            Status::NotPolled => Reported::NotPolled,
+            Status::Drafts(_) | Status::ToPost(_) | Status::SubmitReview => {
+                Reported::Progress(Progress::Drafted)
+            }
+            Status::Running => Reported::Progress(Progress::Running),
+            Status::Queued | Status::CheckingClaude | Status::Debouncing => {
+                Reported::Progress(Progress::Queued)
+            }
+            Status::Held | Status::TouchesClaude | Status::ClaudeUnchecked => {
+                Reported::Progress(Progress::Held)
+            }
+            _ => Reported::Progress(Progress::Left),
+        };
+    }
     // Its progress has it as posted by drafts a push review carried over from
     // an older head's.
     let carried = progress == Progress::Posted
@@ -753,7 +780,6 @@ fn reported(group: &Group, member: &MemberRow) -> Reported {
     if !carried && !matches!(progress, Progress::Held | Progress::Left) {
         return Reported::Progress(progress);
     }
-    let mut facts = group.overview.owed_facts(pr, None);
     if facts
         .yours
         .is_some_and(|yours| yours.pushes_since == 0 && yours.stance.is_some())
@@ -827,6 +853,7 @@ pub(crate) fn counts(group: &Group) -> Counts {
         others: 0,
         on_way: 0,
         not_polled: 0,
+        also_not_polled: 0,
         waiting: 0,
         rereview: 0,
         commented: 0,
@@ -840,11 +867,12 @@ pub(crate) fn counts(group: &Group) -> Counts {
     };
     if group.is_mine() {
         for member in &group.members {
+            let before = c.not_polled;
             if let Some(facts) = mine_facts(group, member) {
                 count_mine(&mut c, facts);
             }
-            if group.not_polled(member) {
-                c.not_polled += 1;
+            if group.not_polled(member) && c.not_polled == before {
+                c.also_not_polled += 1;
             }
         }
         return c;
@@ -859,12 +887,14 @@ pub(crate) fn counts(group: &Group) -> Counts {
             | Reported::ApprovedByOthers
             | Reported::Progress(Progress::Held | Progress::Left)
                 if matches!(state, Progress::Held | Progress::Left)
+                    && !group.stale(member)
                     && others_made_mergeable(group, member) =>
             {
                 c.mergeable += 1;
             }
             Reported::NeedsRereview => c.rereview += 1,
             Reported::ApprovedByOthers => c.approved_by_others += 1,
+            Reported::NotPolled => c.not_polled += 1,
             Reported::Progress(progress) => match progress {
                 Progress::Posted => c.posted += 1,
                 Progress::Drafted => c.drafted += 1,
@@ -876,8 +906,8 @@ pub(crate) fn counts(group: &Group) -> Counts {
                 Progress::Yours => c.yours += 1,
             },
         }
-        if group.not_polled(member) {
-            c.not_polled += 1;
+        if group.not_polled(member) && reported != Reported::NotPolled {
+            c.also_not_polled += 1;
         }
         if matches!(state, Progress::Yours | Progress::Merged | Progress::Closed) || member.archived
         {
@@ -908,10 +938,12 @@ fn count_mine(c: &mut Counts, facts: MineFacts) {
     };
     if facts.closed.is_none() {
         c.open += 1;
-        if matches!(
-            facts.state.approval,
-            Approval::Mergeable | Approval::Approved(_)
-        ) {
+        if !facts.not_polled
+            && matches!(
+                facts.state.approval,
+                Approval::Mergeable | Approval::Approved(_)
+            )
+        {
             c.open_approved += 1;
         }
     }
@@ -926,6 +958,7 @@ fn count_mine(c: &mut Counts, facts: MineFacts) {
         Status::CiPending | Status::Behind | Status::Approved => &mut c.approved,
         Status::Mergeable => &mut c.mergeable,
         Status::Draft => &mut c.draft,
+        Status::NotPolled => &mut c.not_polled,
         // The rest are someone else's PRs'.
         _ => &mut c.waiting,
     };
@@ -1169,6 +1202,7 @@ fn owed_copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
     let progress = match reported(group, member) {
         Reported::ApprovedByOthers => return CopyState::ApprovedByOthers,
         Reported::NeedsRereview => return CopyState::NeedsRereview,
+        Reported::NotPolled => return CopyState::NotPolled,
         Reported::Progress(progress) => progress,
     };
     match progress {

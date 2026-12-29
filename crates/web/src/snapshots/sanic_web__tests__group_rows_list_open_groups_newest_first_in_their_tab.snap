@@ -12,7 +12,7 @@ expression: "readable(&f, &shown)"
 </span>
 <span class="gbar">
 <span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="gbar-2">
-<span class="lb-bar" role="img" aria-label="0 drafted, 2 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted, 0 mergeable, 0 yours, 0 merged, 0 closed">
+<span class="lb-bar" role="img" aria-label="0 drafted, 2 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted, 0 mergeable, 0 yours, 0 not polled, 0 merged, 0 closed">
 <svg viewBox="0 0 200 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-left" x="1" y="1" width="198" height="8">
 </rect>
@@ -206,7 +206,7 @@ org/repo
 </span>
 <span class="gbar">
 <span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="gbar-1">
-<span class="lb-bar" role="img" aria-label="0 drafted, 1 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted, 0 mergeable, 0 yours, 0 merged, 0 closed">
+<span class="lb-bar" role="img" aria-label="0 drafted, 1 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted, 0 mergeable, 0 yours, 0 not polled, 0 merged, 0 closed">
 <svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-left" x="1" y="1" width="98" height="8">
 </rect>

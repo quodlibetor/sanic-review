@@ -55,6 +55,7 @@ mod home_sections;
 mod labels_table;
 mod local;
 mod mine_groups;
+mod not_polled;
 mod row_groups;
 mod status_chips;
 
@@ -14981,7 +14982,7 @@ async fn group_page_shows_closed_member_tags_and_not_polled_reasons() {
     );
     assert!(!card.contains("Poll again first"), "{card}");
     let page = f.get(&format!("/labels/{label}")).await.body;
-    assert!(!page.contains("not polled"), "{page}");
+    assert!(!page.contains(" not polled: "), "{page}");
     // Its rows are its history: no PR leaves it.
     assert!(!page.contains("remove from group"), "{page}");
 }
@@ -15740,6 +15741,7 @@ async fn group_rows_bar_counts_match_the_group_page() {
             "posted",
             "mergeable",
             "yours",
+            "not polled",
             "merged",
             "closed"
         ],
@@ -15838,7 +15840,7 @@ async fn a_review_groups_bar_counts_what_others_made_ready_to_merge_apart() {
         bar_aria(&page),
         "0 drafted, 4 left, 0 needs re-review, 0 held, 0 running or queued, \
          0 approved by others, 1 posted, 2 mergeable, \
-         0 yours, 1 merged, 2 closed"
+         0 yours, 0 not polled, 1 merged, 2 closed"
     );
     // The sentence keeps to your reviews: the posted one and the held one.
     let (_, sentence) = pop_counts(&page, "lb-bar-pop");
@@ -15953,7 +15955,7 @@ async fn group_members_show_under_their_row_as_the_filter_and_window_leave_them(
     );
     // Its bar counts every member, whatever the filter leaves.
     assert!(
-        row.contains(r#"aria-label="0 drafted, 3 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted"#),
+        row.contains(r#"aria-label="0 drafted, 2 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted, 0 mergeable, 0 yours, 1 not polled"#),
         "{row}"
     );
 }
@@ -15970,14 +15972,14 @@ async fn group_rows_count_members_not_polled() {
 
     let page = f.get("/").await.body;
     let row = group_row(list_of(&page, "owed"), label);
-    assert!(
-        row.contains(r#"<p class="lb-about">1 not polled</p>"#),
-        "{row}"
-    );
+    assert!(bar_aria(row).contains(", 1 not polled, "), "{row}");
+    assert!(row.contains("<b>1</b> not polled"), "{row}");
     let covered = f.new_label("Covered", None);
     f.label_pr(covered, &quiet_snapshot(73, "Fine"));
     let page = f.get("/").await.body;
-    assert!(!group_row(list_of(&page, "owed"), covered).contains("not polled"));
+    let row = group_row(list_of(&page, "owed"), covered);
+    assert!(bar_aria(row).contains(", 0 not polled, "), "{row}");
+    assert!(!row.contains("</b> not polled"), "{row}");
 }
 
 #[tokio::test]

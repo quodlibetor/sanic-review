@@ -79,7 +79,6 @@ pub async fn page(
     Query(query): Query<PageQuery>,
 ) -> Result<Markup, Error> {
     let key = path.key()?;
-    let overview = Overview::load(&app).map_err(Error::pr(&key))?;
     let (pr, runs, shown, drafts, threads, posted, reviewers) = load(&app, &key, &query)
         .map_err(Error::pr(&key))?
         .ok_or_else(|| Error::Untracked(key.clone()))?;
@@ -105,9 +104,11 @@ pub async fn page(
     let refresh = refresh(&app, &key, &query, &views)?;
     let drift_run = succeeded.or(other.as_ref().map(|other| &other.run));
     let (drift, starts) = offers(&app, &pr, &runs, drift_run)?;
+    let (standing, not_polled, overview) = header_facts(&app, &key)?;
     let header = Header {
         pr: &pr,
-        standing: standing(&app, &key)?,
+        standing,
+        not_polled,
         owed: overview.owed_review(&key),
         overview: &overview,
         runs: &runs,
@@ -183,6 +184,11 @@ pub async fn page(
 
 /// Where `key` stands, whether or not a list has it.
 fn standing(app: &App, key: &PrKey) -> Result<Standing, Error> {
+    Ok(stand(app, key)?.0)
+}
+
+/// [`standing`], and the overview of `key` alone that it's from.
+fn stand(app: &App, key: &PrKey) -> Result<(Standing, Overview), Error> {
     let load = || -> color_eyre::Result<_> {
         let (member, open, how) = {
             let store = app.store();
@@ -193,21 +199,25 @@ fn standing(app: &App, key: &PrKey) -> Result<Standing, Error> {
         let Some(member) = member else {
             return Ok(None);
         };
-        if !open && how.is_none() {
-            // A sync that doesn't return a PR says no more: it may have
-            // merged, or be open and quiet. What's stored of it is stale.
-            return Ok(Some(Standing {
-                status: Status::NotPolled,
-                modifiers: Vec::new(),
-            }));
-        }
         let closed = how.filter(|_| !open);
         let overview = Overview::load_member(app, &member)?;
-        Ok(Some(overview.standing(&member, closed)))
+        Ok(Some((overview.standing(&member, closed), overview)))
     };
     load()
         .map_err(Error::pr(key))?
         .ok_or_else(|| Error::Untracked(key.clone()))
+}
+
+/// Where `key` stands, whether nothing polls it, and what the header reads of
+/// it: as the lists have it, or on its own if it isn't polled, as they don't
+/// have it then and its latest run may still be held.
+fn header_facts(app: &App, key: &PrKey) -> Result<(Standing, bool, Overview), Error> {
+    let (standing, own) = stand(app, key)?;
+    if own.not_polled.contains(key) {
+        return Ok((standing, true, own));
+    }
+    let lists = Overview::load(app).map_err(Error::pr(key))?;
+    Ok((standing, false, lists))
 }
 
 /// The header's chip and its modifiers, in an element that a decision on a
@@ -326,10 +336,16 @@ fn refresh(
 }
 
 /// What the PR page's header shows.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the PR"
+)]
 struct Header<'a> {
     pr: &'a PrPage,
     /// Its chip and what modifies it, as its row has them.
     standing: Standing,
+    /// What GitHub said of it may no longer hold; see [`index::is_unpolled`].
+    not_polled: bool,
     owed: Option<&'a OwedReview>,
     overview: &'a Overview,
     runs: &'a [ReviewRun],
@@ -428,10 +444,13 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     if let Some(n) = pr.commits {
         cells.push(html! { span { (n) @if n == 1 { " commit" } @else { " commits" } } });
     }
-    // A finished PR's checks are as they were when it was last polled, and
-    // an approval's chip can say them already.
+    // The checks of a PR that's finished or isn't polled are as they last
+    // were, and an approval's chip can say them already.
     let said = matches!(h.standing.status, Status::CiFailing | Status::CiPending);
-    let checks = pr.checks.as_deref().filter(|_| pr.open && !said);
+    let checks = pr
+        .checks
+        .as_deref()
+        .filter(|_| pr.open && !h.not_polled && !said);
     if let Some((words, class)) = checks.and_then(ci_words) {
         cells.push(html! { span.(class) { (words) } });
     }
@@ -458,7 +477,7 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
                     @if h.refresh.is_some() { span.stag.t-run { "refreshing…" } }
                 }
             }
-            @if let Some(by) = h.owed.and_then(index::request_cleared) {
+            @if let Some(by) = h.owed.filter(|_| !h.not_polled).and_then(index::request_cleared) {
                 p.note.dim { (by.note()) }
             }
             (status_line.render(h))
@@ -572,7 +591,12 @@ fn run_buttons(h: &Header<'_>) -> Markup {
 /// hasn't started.
 fn run_status(h: &Header<'_>, wait: Option<RunWait>) -> RunStatus {
     let pr = h.pr;
-    let status = h.owed.map(|o| owed_status(o, h.overview));
+    // With nothing polling it, why no review comes may no longer hold, but
+    // whether its run is held does.
+    let status = h
+        .owed
+        .map(|o| owed_status(o, h.overview))
+        .filter(|(_, class)| !h.not_polled || *class != "dim");
     // What stops the PR being reviewed again, which a finished run's words
     // don't say: skipped, waiting, archived.
     let why = status
@@ -1662,7 +1686,9 @@ impl Side<'_> {
         let h = self.header;
         let pr = h.pr;
         let href = pr_href(&pr.key);
-        let ignorable = h.owed.filter(|o| h.overview.is_listed(&o.key));
+        let ignorable = h
+            .owed
+            .filter(|o| !h.not_polled && h.overview.is_listed(&o.key));
         html! {
             div.pract #pr-actions
                 data-review-now={ (href) "/review-now" }

@@ -1713,6 +1713,27 @@ impl Store {
             None => Ok(Vec::new()),
         }
     }
+
+    /// Records `poll.updated_within_days` as `serve` last loaded it, for the
+    /// commands that say which PRs are polled without the config.
+    pub fn set_window_default(&self, days: Option<u32>) -> Result<()> {
+        self.set_poll_state(WINDOW_DEFAULT_KEY, &serde_json::to_string(&days)?)
+    }
+
+    /// The recency window in days as `serve` last had it: the one picked on
+    /// the dashboard, else what [`Store::set_window_default`] recorded. No
+    /// window if it never has.
+    pub fn last_window(&self) -> Result<Option<u32>> {
+        if let Some(choice) = self.window_choice()? {
+            return Ok(choice.days());
+        }
+        match self.poll_state(WINDOW_DEFAULT_KEY)? {
+            Some(text) => {
+                serde_json::from_str(&text).wrap_err("reading the recorded recency window")
+            }
+            None => Ok(None),
+        }
+    }
 }
 
 /// [`Store::add_mine`], in a transaction, which the caller commits only if
@@ -1911,6 +1932,8 @@ fn stack_siblings(
 
 const VIEWER_KEY: &str = "viewer_login";
 const IGNORE_AUTHORS_KEY: &str = "ignore_authors";
+/// `poll_state` key for the recency window the config sets.
+const WINDOW_DEFAULT_KEY: &str = "updated_within_days";
 
 /// Opens `label` again and takes back the members it released, but for
 /// those in another open label now, whose rows it drops; then pins them.

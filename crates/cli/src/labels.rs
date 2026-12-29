@@ -14,7 +14,7 @@ use std::{
     fmt::Write as _,
     io::Write as _,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use clap::Subcommand;
@@ -23,6 +23,7 @@ use color_eyre::{
     eyre::{Report, Result, WrapErr, bail, eyre},
 };
 use sanic_core::{
+    clock::{Clock, SystemClock, window_start},
     config::{Config, default_config_path, default_data_dir, default_roundup_tags},
     label::{LabelName, clean_title},
     pr::{ClosedAs, PrKey, is_login},
@@ -176,7 +177,7 @@ async fn run_on<G: GithubApi>(
     reader: impl FnOnce() -> Result<Reader<G>>,
 ) -> Result<String> {
     match command {
-        LabelsCommand::List { closed } => list(store, *closed),
+        LabelsCommand::List { closed } => list(store, *closed, SystemClock.now()),
         LabelsCommand::Add { pr, group } => add(store, &pr_key(pr)?, group, waits, reader).await,
         LabelsCommand::Remove { pr, group } => remove(store, &pr_key(pr)?, group.as_deref()),
         LabelsCommand::Rename { old, new } => rename(store, old, new),
@@ -218,8 +219,10 @@ fn kind_words(kind: LabelKind) -> &'static str {
     }
 }
 
-/// Each group and its PRs, as last polled.
-fn list(store: &Store, closed: bool) -> Result<String> {
+/// Each group and its PRs, as last polled, or that they aren't polled as of
+/// `now`.
+fn list(store: &Store, closed: bool, now: SystemTime) -> Result<String> {
+    let since = window_start(now, store.last_window()?);
     let me = store.viewer()?.unwrap_or_default();
     let ignore = store.ignore_authors()?;
     let labels = store.labels(closed)?;
@@ -245,10 +248,11 @@ fn list(store: &Store, closed: bool) -> Result<String> {
             let state = match (&row.member, row.closed_as) {
                 (_, Some(ClosedAs::Merged)) => "merged",
                 (_, Some(ClosedAs::Closed | ClosedAs::Gone)) => "closed",
+                (Member::Owed(_), None) if row.archived => "archived",
+                (_, None) if !store.is_polled(key, since.as_deref())? => "not polled",
                 (Member::Mine(pr), None) => {
                     status_words(pr.status_facts(None, None).public().reported().status)
                 }
-                (Member::Owed(_), None) if row.archived => "archived",
                 (Member::Owed(_), None) => "open",
             };
             let title = match &row.member {
@@ -834,6 +838,61 @@ mod tests {
              https://github.com/sanic/zone/pull/3  commented  Spin dash 3\n  \
              https://github.com/sanic/zone/pull/4  commented  Spin dash 4\n"
         );
+    }
+
+    /// Whichever way it came to be: quiet for longer than the window, or
+    /// dropped by a sync.
+    #[test]
+    fn list_says_which_prs_arent_polled() {
+        let mut store = store();
+        store.set_window_default(Some(14)).unwrap();
+        for (kind, group, author) in [
+            (LabelKind::Mine, "spin dash", ME),
+            (LabelKind::Review, "chili dogs", "tails"),
+        ] {
+            let name = LabelName::parse(group).unwrap();
+            let (label, _) = store.create_or_reuse_label(&name, None, kind).unwrap();
+            let first = if author == ME { 1 } else { 4 };
+            for (number, updated) in (first..).zip(["2026-01-01", "2026-01-20", "2026-01-20"]) {
+                let snap = PrSnapshot {
+                    review_decision: Some("APPROVED".into()),
+                    updated_at: Some(format!("{updated}T10:00:00Z")),
+                    ..snap(number, author)
+                };
+                store.record_whole(&snap, ME, "default", &[]).unwrap();
+                store.add_member(label, &snap.key, ME).unwrap();
+            }
+        }
+        let listed = |store: &Store| {
+            let now = sanic_core::clock::parse_rfc3339("2026-01-21T00:00:00Z").unwrap();
+            list(store, false, now).unwrap()
+        };
+        // In a group they're all polled, quiet or not.
+        assert!(!listed(&store).contains("not polled"), "{}", listed(&store));
+
+        for number in 1..=6 {
+            store.unpin(&key(number)).unwrap();
+        }
+        store.keep_open(&[1, 2, 4, 5].map(key)).unwrap();
+        let out = listed(&store);
+        for (number, state) in [
+            (1, "not polled"),
+            (2, "approved"),
+            (3, "not polled"),
+            (4, "not polled"),
+            (5, "open"),
+            (6, "not polled"),
+        ] {
+            let line = format!("/pull/{number}  {state}  Spin dash {number}\n");
+            assert!(out.contains(&line), "{line}: {out}");
+        }
+
+        // The window picked on the dashboard counts over the config's.
+        let all = sanic_core::clock::WindowChoice::All;
+        store.set_window_choice(Some(all)).unwrap();
+        let out = listed(&store);
+        assert!(out.contains("/pull/1  approved  "), "{out}");
+        assert!(out.contains("/pull/3  not polled  "), "{out}");
     }
 
     #[test]

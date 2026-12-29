@@ -21,8 +21,8 @@ use crate::{
 pub enum Status {
     /// It isn't open, for this reason.
     Ended(ClosedAs),
-    /// It's no longer polled as an open PR, and nothing says whether or how
-    /// it ended.
+    /// It isn't polled, nothing says whether or how it ended, and nothing
+    /// known without GitHub says more.
     NotPolled,
     Archived,
     /// Drafts of yours to decide on.
@@ -119,7 +119,13 @@ pub struct Standing {
 }
 
 impl Standing {
-    fn new(status: Status, is_draft: bool, state: PrState, merge: Option<Merge>) -> Self {
+    fn new(
+        status: Status,
+        not_polled: bool,
+        is_draft: bool,
+        state: PrState,
+        merge: Option<Merge>,
+    ) -> Self {
         let block = merge.and_then(|merge| merge.block);
         let holds = [
             (Modifier::Conflicts, block == Some(Block::Conflicts)),
@@ -129,12 +135,12 @@ impl Standing {
                 block == Some(Block::Blocked) && is_approved(state),
             ),
         ];
-        let open = !matches!(status, Status::Ended(_));
+        let current = !not_polled && !matches!(status, Status::Ended(_));
         Self {
             status,
             modifiers: holds
                 .into_iter()
-                .filter_map(|(modifier, holds)| (open && holds).then_some(modifier))
+                .filter_map(|(modifier, holds)| (current && holds).then_some(modifier))
                 .collect(),
         }
     }
@@ -150,6 +156,9 @@ fn is_approved(state: PrState) -> bool {
 pub struct MineFacts {
     /// How it ended, if it isn't open.
     pub closed: Option<ClosedAs>,
+    /// Nothing polls it, so what GitHub said of it may no longer hold, and
+    /// only what's known without GitHub counts.
+    pub not_polled: bool,
     pub archived: bool,
     pub is_draft: bool,
     pub state: PrState,
@@ -183,6 +192,9 @@ impl MineFacts {
     /// re-review. With neither they make it commented.
     #[must_use]
     pub fn reported(&self) -> Standing {
+        if self.not_polled {
+            return self.standing();
+        }
         let mut quiet = *self;
         quiet.state.unanswered = 0;
         let undecided = self.state.approval == Approval::None && !self.state.needs_rereview();
@@ -195,7 +207,13 @@ impl MineFacts {
     }
 
     fn standing_as(&self, status: Status) -> Standing {
-        Standing::new(status, self.is_draft, self.state, self.merge)
+        Standing::new(
+            status,
+            self.not_polled,
+            self.is_draft,
+            self.state,
+            self.merge,
+        )
     }
 
     /// The first of these that holds.
@@ -206,6 +224,12 @@ impl MineFacts {
             Status::Ended(how)
         } else if self.archived {
             Status::Archived
+        } else if self.not_polled {
+            match (self.pending_drafts, self.to_post) {
+                (0, 0) => Status::NotPolled,
+                (0, to_post) => Status::ToPost(to_post),
+                (drafts, _) => Status::Drafts(drafts),
+            }
         } else if state.unanswered > 0 {
             Status::Answer(state.unanswered)
         } else if state.approval == Approval::ChangesRequested && !state.needs_rereview() {
@@ -259,6 +283,8 @@ impl MineFacts {
 pub struct OwedFacts<'a> {
     /// How it ended, if it isn't open.
     pub closed: Option<ClosedAs>,
+    /// As [`MineFacts::not_polled`].
+    pub not_polled: bool,
     pub archived: bool,
     pub is_draft: bool,
     pub state: PrState,
@@ -292,7 +318,13 @@ pub struct OwedFacts<'a> {
 impl OwedFacts<'_> {
     #[must_use]
     pub fn standing(&self) -> Standing {
-        Standing::new(self.status(), self.is_draft, self.state, self.merge)
+        Standing::new(
+            self.status(),
+            self.not_polled,
+            self.is_draft,
+            self.state,
+            self.merge,
+        )
     }
 
     /// The first of these that holds.
@@ -317,7 +349,7 @@ impl OwedFacts<'_> {
             Status::Failed
         } else if self.pending_drafts > 0 {
             Status::Drafts(self.pending_drafts)
-        } else if self.state.unanswered > 0 {
+        } else if self.state.unanswered > 0 && !self.not_polled {
             Status::Answer(self.state.unanswered)
         } else if self.to_post > 0 {
             Status::ToPost(self.to_post)
@@ -326,6 +358,10 @@ impl OwedFacts<'_> {
         } else if self.archived {
             // What you archived is silent, but for what you left undone.
             Status::Archived
+        } else if self.not_polled {
+            // The rest is GitHub's to say, but for a review on its way.
+            let held = held.then_some(Status::Held);
+            held.or_else(|| self.coming()).unwrap_or(Status::NotPolled)
         } else if self.review_requested && !self.approved_by_me && self.approved_by_others {
             Status::ApprovedByOthers
         } else if held {
@@ -415,6 +451,7 @@ mod tests {
     fn mine() -> MineFacts {
         MineFacts {
             closed: None,
+            not_polled: false,
             archived: false,
             is_draft: false,
             state: PrState {
@@ -431,6 +468,7 @@ mod tests {
     fn owed<'a>() -> OwedFacts<'a> {
         OwedFacts {
             closed: None,
+            not_polled: false,
             archived: false,
             is_draft: false,
             state: PrState::default(),
@@ -648,6 +686,78 @@ mod tests {
         );
         facts.closed = Some(ClosedAs::Merged);
         assert_eq!(facts.standing().modifiers, []);
+    }
+
+    /// What GitHub said of a PR nothing polls may no longer hold; what's
+    /// known without it does.
+    #[test]
+    fn an_unpolled_pr_says_only_whats_known_without_github() {
+        let alone = |status| Standing {
+            status,
+            modifiers: vec![],
+        };
+        for approval in [
+            Approval::None,
+            Approval::ChangesRequested,
+            Approval::Mergeable,
+        ] {
+            let mut facts = MineFacts {
+                not_polled: true,
+                is_draft: true,
+                merge: Some(blocked_by(Block::Conflicts)),
+                ..mine()
+            };
+            facts.state.approval = approval;
+            facts.state.unanswered = 1;
+            for (set, status) in [
+                ((|_| {}) as fn(&mut MineFacts), Status::NotPolled),
+                (|f| f.to_post = 2, Status::ToPost(2)),
+                (|f| f.pending_drafts = 1, Status::Drafts(1)),
+                (|f| f.archived = true, Status::Archived),
+                (
+                    |f| f.closed = Some(ClosedAs::Merged),
+                    Status::Ended(ClosedAs::Merged),
+                ),
+            ] {
+                set(&mut facts);
+                assert_eq!(facts.standing(), alone(status));
+                assert_eq!(facts.reported(), alone(status));
+            }
+            facts.closed = None;
+            assert_eq!(facts.public().reported(), alone(Status::NotPolled));
+        }
+
+        let steps: [Step<OwedFacts>; 10] = [
+            (Status::Failed, |f| f.latest_run = Some("failed")),
+            (Status::Drafts(1), |f| f.pending_drafts = 1),
+            (Status::ToPost(1), |f| f.to_post = 1),
+            (Status::SubmitReview, |f| f.submit_review = true),
+            (Status::Held, |f| {
+                f.latest_run = Some("queued");
+                f.holding = Holding::Held;
+            }),
+            (Status::Debouncing, |f| f.waiting = true),
+            (Status::Running, |f| f.latest_run = Some("running")),
+            (Status::CheckingClaude, |f| {
+                f.latest_run = Some("queued");
+                f.holding = Holding::Check;
+            }),
+            (Status::Queued, |f| f.latest_run = Some("queued")),
+            (Status::NotPolled, |f| f.approved_by_me = true),
+        ];
+        for (status, set) in steps {
+            let mut facts = OwedFacts {
+                not_polled: true,
+                merge: Some(blocked_by(Block::Conflicts)),
+                review_requested: true,
+                approved_by_others: true,
+                request_cleared: Some(ClearedBy::Teammate),
+                ..owed()
+            };
+            facts.state.unanswered = 1;
+            set(&mut facts);
+            assert_eq!(facts.standing(), alone(status));
+        }
     }
 
     #[test]

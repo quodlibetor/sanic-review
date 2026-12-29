@@ -3,6 +3,9 @@
 //! no list is sorted, counted or filtered by them, and Copy for Slack leaves
 //! them out.
 //!
+//! A PR that isn't polled has none, since what's stored of it to compare with
+//! may not be what's pushed.
+//!
 //! What a checkout's tool says is text from outside, so all of it is shown
 //! on one line, cut to a length, with nothing in it a link.
 
@@ -21,7 +24,9 @@ use sanic_core::{
     pr::PrKey,
 };
 
-use crate::{App, Error, PrPath, Shared, pr_href, status::Tone, threads::excerpt_of};
+use crate::{
+    App, Error, PrPath, Shared, index::is_unpolled, pr_href, status::Tone, threads::excerpt_of,
+};
 
 /// The most of a tool's words that's shown, in characters.
 const MAX_WORDS: usize = 300;
@@ -42,7 +47,7 @@ pub(crate) struct Shown {
 }
 
 /// What to say of your local copies of `key`: nothing unless it's an open PR
-/// of yours.
+/// of yours that's polled.
 pub(crate) fn of(app: &App, key: &PrKey) -> Shown {
     let locals = Arc::clone(&app.local.borrow());
     if !locals
@@ -52,7 +57,13 @@ pub(crate) fn of(app: &App, key: &PrKey) -> Shown {
     {
         return Shown::default();
     }
-    let stored = match app.store().described(key, &app.me) {
+    let stored = is_unpolled(app, key).and_then(|unpolled| {
+        if unpolled {
+            return Ok(None);
+        }
+        app.store().described(key, &app.me)
+    });
+    let stored = match stored {
         Ok(Some(stored)) => stored,
         Ok(None) => return Shown::default(),
         Err(err) => {

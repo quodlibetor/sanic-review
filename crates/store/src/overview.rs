@@ -574,11 +574,13 @@ fn with_posted(yours: Option<YourReview>, decided: Option<&Decided>) -> Option<Y
 }
 
 impl MyPr {
-    /// What its status is worked out from, with `facts` if they were read.
+    /// What its status is worked out from, with `facts` if they were read,
+    /// taking it as polled.
     #[must_use]
     pub fn status_facts(&self, closed: Option<ClosedAs>, facts: Option<&RowFacts>) -> MineFacts {
         MineFacts {
             closed,
+            not_polled: false,
             archived: self.archived,
             is_draft: self.is_draft,
             state: self.state,

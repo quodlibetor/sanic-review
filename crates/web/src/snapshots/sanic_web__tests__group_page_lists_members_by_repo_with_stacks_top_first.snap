@@ -128,7 +128,7 @@ org/other
 <div id="lb-state">
 <span class="barline">
 <span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="lb-bar-pop">
-<span class="lb-bar" role="img" aria-label="1 drafted, 6 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted, 0 mergeable, 1 yours, 0 merged, 0 closed">
+<span class="lb-bar" role="img" aria-label="1 drafted, 6 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted, 0 mergeable, 1 yours, 0 not polled, 0 merged, 0 closed">
 <svg viewBox="0 0 800 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-need" x="4" y="0" width="92" height="10">
 </rect>

@@ -8,10 +8,10 @@ use super::*;
 
 /// What GitHub last said of a PR: its review decision, merge state and
 /// checks.
-type LastSaid = (&'static str, &'static str, &'static str);
+pub(super) type LastSaid = (&'static str, &'static str, &'static str);
 
 /// Each way a PR can have stood when it merged, as last polled.
-const STALE: [(&str, LastSaid); 3] = [
+pub(super) const STALE: [(&str, LastSaid); 3] = [
     ("Collect every ring", ("APPROVED", "CLEAN", "SUCCESS")),
     ("Run the loop", ("CHANGES_REQUESTED", "BLOCKED", "FAILURE")),
     ("Bounce on a spring", ("APPROVED", "BLOCKED", "PENDING")),
@@ -19,7 +19,7 @@ const STALE: [(&str, LastSaid); 3] = [
 
 /// `snap` with a question of dave's that waits on `me`, reviewed by carol
 /// and by you before the head.
-fn stale(snap: PrSnapshot, (decision, merge, checks): LastSaid) -> PrSnapshot {
+pub(super) fn stale(snap: PrSnapshot, (decision, merge, checks): LastSaid) -> PrSnapshot {
     let said = |id: &str, author: &str, at: &str| Comment {
         id: format!("{id}-{}", snap.key.number),
         author: author.into(),
@@ -97,7 +97,7 @@ impl Fixture {
 }
 
 /// Words that only an open PR's row may say.
-const OPEN_WORDS: [&str; 11] = [
+pub(super) const OPEN_WORDS: [&str; 11] = [
     "mergeable",
     "approved<",
     "changes requested<",
@@ -112,7 +112,7 @@ const OPEN_WORDS: [&str; 11] = [
 ];
 
 /// `row`, less its popovers' tables, which say what was.
-fn outside_popovers(row: &str) -> String {
+pub(super) fn outside_popovers(row: &str) -> String {
     let mut out = String::new();
     let mut rest = row;
     while let Some(at) = rest.find("<table>") {
@@ -200,7 +200,7 @@ fn review(author: &str, state: ReviewState, commit: &str) -> Review {
 }
 
 /// The same chip and tags lead a PR's row and its page.
-async fn chips(f: &Fixture, index: &str, snap: &PrSnapshot) -> Vec<String> {
+pub(super) async fn chips(f: &Fixture, index: &str, snap: &PrSnapshot) -> Vec<String> {
     let row = tags_of(lead_row(index, &snap.title));
     let href = format!("/pr/org/repo/{}", snap.key.number);
     let page = f.get(&href).await.body;
@@ -659,7 +659,7 @@ async fn a_queued_review_of_a_pr_a_teammate_cleared_leads_only_while_held() {
 }
 
 /// Queues a review of `snap`'s head, and says which run it is.
-fn queue(f: &Fixture, snap: &PrSnapshot) -> i64 {
+pub(super) fn queue(f: &Fixture, snap: &PrSnapshot) -> i64 {
     f.store()
         .queue_review(&ReviewRequest {
             key: snap.key.clone(),
@@ -822,7 +822,7 @@ async fn a_group_of_yours_reports_a_decision_over_an_unanswered_comment() {
     assert_eq!(
         bar_aria(&page),
         "1 changes requested, 1 ci failing, 0 drafted, 2 commented, 0 needs review, \
-         1 needs re-review, 1 approved, 1 mergeable, 0 draft, 0 merged, 0 closed"
+         1 needs re-review, 1 approved, 1 mergeable, 0 draft, 0 not polled, 0 merged, 0 closed"
     );
     let panel = slack_panel(&page);
     for (title, emoji) in [
