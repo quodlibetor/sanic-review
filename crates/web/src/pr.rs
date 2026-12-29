@@ -566,7 +566,7 @@ fn shown_notes(app: &App, h: &Header<'_>) -> Markup {
         @if context::had_no_tools(app, &h.pr.key, run) {
             p.runnote {
                 b.bad { "The agent had no tools" }
-                " to search or ask for repositories. Run details says why."
+                " to ask for repositories or data. Run details says why."
             }
         }
     }

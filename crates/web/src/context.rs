@@ -19,7 +19,7 @@ use sanic_core::{
     run::Reference,
 };
 use sanic_runner::chat::is_open;
-use sanic_store::{Asked, OpenChat, ReviewRun, RunContext, SearchAsked};
+use sanic_store::{Asked, DataCall, OpenChat, ReviewRun, RunContext, SearchAsked};
 
 use crate::{
     App, Error, Shared,
@@ -127,13 +127,13 @@ fn shown(run: i64, context: &RunContext, asking: &Asking) -> Markup {
         details.runctx id={ "context-" (run) } {
             summary { "Context it had: " (summary.join(", ")) }
             @if let Some(why) = &context.tools_error {
-                p { span.stag.t-bad { "no tools" } " The agent couldn't search or ask for "
-                    "repositories: " (text(why)) "." }
+                p { span.stag.t-bad { "no tools" } " The agent couldn't use "
+                    "sanic-review's own: " (text(why)) "." }
             }
             @if context.narrowed {
                 p {
                     "Anyone may read a review of this PR, or GitHub didn't say who may, so its "
-                    "agent got only public repositories."
+                    "agent got only public repositories, and no data tools."
                 }
             }
             (list("Left out, which the agent wasn't told by name", &context.withheld, repo_link))
@@ -141,6 +141,8 @@ fn shown(run: i64, context: &RunContext, asking: &Asking) -> Markup {
             (list("Given back from the session it goes on in", &back, |a| checkout(a, asking)))
             (list("Asked for", &asked, |a| checkout(a, asking)))
             (list("Searches", &context.searches, |s| search(s, asking)))
+            (list("Data tools it could call", &context.data_tools, |t| html! { code { (text(t)) } }))
+            (list("Calls of data tools", &context.data_calls, |c| data_call(c, asking)))
         }
     }
 }
@@ -156,7 +158,10 @@ fn summary(context: &RunContext, asking: &Asking) -> Vec<String> {
             .filter(|a| a.reference.at.is_none() && a.reference.error.as_deref() != Some(STALE))
             .count()
         + (context.searches.iter())
-            .filter(|s| s.error.is_some() && !under_way(s, asking))
+            .filter(|s| s.error.is_some() && !under_way(s.error.as_deref(), s.chat, asking))
+            .count()
+        + (context.data_calls.iter())
+            .filter(|c| c.error.is_some() && !under_way(c.error.as_deref(), c.chat, asking))
             .count();
     let landing = |can| {
         let one = |a: &&Asked| a.reference.at.is_some() && !a.landed && asking.can(a.chat) == can;
@@ -164,10 +169,14 @@ fn summary(context: &RunContext, asking: &Asking) -> Vec<String> {
     };
     let under_way = landing(true)
         + (context.searches.iter())
-            .filter(|s| under_way(s, asking))
+            .filter(|s| under_way(s.error.as_deref(), s.chat, asking))
+            .count()
+        + (context.data_calls.iter())
+            .filter(|c| under_way(c.error.as_deref(), c.chat, asking))
             .count();
     let snapshots = context.references.iter().filter(|r| r.at.is_some()).count();
     let searches = context.searches.len();
+    let calls = context.data_calls.len();
     let mut said: Vec<String> = [
         (
             snapshots,
@@ -180,6 +189,14 @@ fn summary(context: &RunContext, asking: &Asking) -> Vec<String> {
         (had(true), "given back"),
         (had(false), "checked out"),
         (searches, if searches == 1 { "search" } else { "searches" }),
+        (
+            calls,
+            if calls == 1 {
+                "data tool call"
+            } else {
+                "data tool calls"
+            },
+        ),
         (under_way, "under way"),
         (landing(false), "cut short"),
         (refused, "not given"),
@@ -193,6 +210,9 @@ fn summary(context: &RunContext, asking: &Asking) -> Vec<String> {
     }
     if context.tools_error.is_some() {
         said.push("no tools".into());
+    }
+    if said.is_empty() && !context.data_tools.is_empty() {
+        said.push("data tools".into());
     }
     said
 }
@@ -272,7 +292,7 @@ fn search(s: &SearchAsked, asking: &Asking) -> Markup {
         }
         @if s.page > 1 { " page " (s.page) }
         " "
-        @if under_way(s, asking) {
+        @if under_way(s.error.as_deref(), s.chat, asking) {
             span.stag.t-run { "under way" }
         } @else if let Some(error) = &s.error {
             span.stag.(refusal_tone(error)) { "no answer" } " " (text(&why(error)))
@@ -285,6 +305,22 @@ fn search(s: &SearchAsked, asking: &Asking) -> Markup {
             @if s.dropped > 0 { "; " (s.dropped) " left out, as not the agent's to have" }
         }
         (by(s.chat))
+    }
+}
+
+/// What it answered isn't on record: only the transcript has it.
+fn data_call(call: &DataCall, asking: &Asking) -> Markup {
+    let error = call.error.as_deref();
+    html! {
+        code { (text(&call.tool)) } " " code { (text(&call.arguments)) } " "
+        @if under_way(error, call.chat, asking) {
+            span.stag.t-run { "under way" }
+        } @else if let Some(error) = error {
+            span.stag.(refusal_tone(error)) { "no answer" } " " (text(&why(error)))
+        } @else {
+            span.dim { "→" } " answered"
+        }
+        (by(call.chat))
     }
 }
 
@@ -303,18 +339,18 @@ fn refusal_tone(recorded: &str) -> &'static str {
     match recorded.split_once(": ").map_or(recorded, |(code, _)| code) {
         "not_in_reach" | "not_available" | "not_found" | "pr_not_open" | "claude_hold"
         | "limit_reached" | "not_in_this_chat" | "invalid_query" | "invalid_arguments"
-        | "chat_over" | "run_over" | CUT_SHORT => "t-wait",
+        | "chat_over" | "run_over" | "public_pr" | CUT_SHORT => "t-wait",
         _ => "t-bad",
     }
 }
 
 /// What `serve` records of a checkout that's older than what was asked for.
 const STALE: &str = "stale";
-/// What it records as a search starts, until it has ended.
+/// What it records as a search or a data tool starts, until it has ended.
 const CUT_SHORT: &str = "cut_short";
 
-fn under_way(s: &SearchAsked, asking: &Asking) -> bool {
-    s.error.as_deref() == Some(CUT_SHORT) && asking.can(s.chat)
+fn under_way(error: Option<&str>, chat: Option<i64>, asking: &Asking) -> bool {
+    error == Some(CUT_SHORT) && asking.can(chat)
 }
 
 /// A refusal as `serve` records it, a code and for some a detail, in words.
@@ -340,6 +376,11 @@ fn why(recorded: &str) -> String {
         "invalid_query" => "GitHub wouldn't run it",
         "invalid_arguments" => "it wasn't a valid request",
         "search_failed" => "searching failed; serve's log says why",
+        "public_pr" => "anyone may read this review, or GitHub didn't say who may",
+        "command_failed" => "its command failed",
+        "timed_out" => "its command ran for longer than it may",
+        "tool_unavailable" => "its command couldn't be run; serve's log says why",
+        "busy" => "other calls were still running",
         "chat_over" | "run_over" => "the agent's session had ended",
         CUT_SHORT => "it was cut short",
         "" => "it isn't known why",

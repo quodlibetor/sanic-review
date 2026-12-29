@@ -17534,6 +17534,13 @@ async fn a_runs_context_is_untrusted_text_and_stays_on_its_page() {
             };
             store.record_search(f.run, &search).unwrap();
         }
+        let call = sanic_store::DataCall {
+            tool: "log".into(),
+            arguments: format!("{{\"text\":\"<img src=x>\u{202e}{}\"}}", "e".repeat(5000)),
+            error: Some("command_failed: <b>exit".into()),
+            ..Default::default()
+        };
+        store.record_data_call(f.run, &call).unwrap();
     }
     let page = f.get("/pr/org/repo/7").await.body;
     let start = position(&page, r#"<div id="runcontext""#);
@@ -17626,6 +17633,44 @@ async fn a_runs_context_follows_what_can_still_ask() {
     // One that isn't this PR's has none.
     let other = f.get("/pr/org/repo/8/runs/999/beside").await.body;
     assert_eq!(other, r#"<div id="runcontext"></div>"#);
+}
+
+#[tokio::test]
+async fn a_runs_context_shows_its_data_tools_and_how_each_call_ended() {
+    let f = fixture(false).await;
+    let from = format!("/pr/org/repo/7/runs/{}/beside", f.run);
+    let given = ["log".to_owned(), "rings".to_owned()];
+    let given = f.dashboard.app.store().add_given_data_tools(f.run, &given);
+    given.unwrap();
+    let context = f.get(&from).await.body;
+    assert!(context.contains("Context it had: data tools<"), "{context}");
+    assert!(context.contains("<li><code>rings</code></li>"), "{context}");
+    for error in [
+        None,
+        Some("command_failed: exit status: 3"),
+        Some("public_pr"),
+        Some("cut_short"),
+    ] {
+        let call = sanic_store::DataCall {
+            tool: "log".into(),
+            arguments: r#"{"text":"spin_dash"}"#.into(),
+            error: error.map(Into::into),
+            ..Default::default()
+        };
+        let store = f.dashboard.app.store();
+        store.record_data_call(f.run, &call).unwrap();
+    }
+    let context = f.get(&from).await.body;
+    for said in [
+        "Context it had: 4 data tool calls, 3 not given<",
+        "{&quot;text&quot;:&quot;spin_dash&quot;}",
+        "→</span> answered",
+        "its command failed: exit status: 3",
+        "anyone may read this review",
+        "it was cut short",
+    ] {
+        assert!(context.contains(said), "{said}: {context}");
+    }
 }
 
 /// The agent may have read some of it, so it's said even with nothing else to
