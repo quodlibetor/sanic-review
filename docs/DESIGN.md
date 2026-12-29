@@ -3856,9 +3856,11 @@ fonttools (run through `uv`, which only this task needs) to
   stays, and text you'd typed and not saved is kept in its box, open; where a
   draft that has it can't be edited any more, the drafts are others, or some
   have been posted, the notice says to copy the text and reload. If there's no
-  answer, the notice says the drafts may be out of date. Nothing else on the
-  page is live, but for what Live refresh names: a run queued from elsewhere
-  isn't picked up until a reload.
+  answer, the notice says the drafts may be out of date. A note to the agent
+  that you haven't sent is kept the same way as you leave, and is back in its
+  box, open, on the page's next load. Nothing else on the page is live, but
+  for what Live refresh names: a run queued from elsewhere isn't picked up
+  until a reload.
   The **run log** is the shown run's agent output as a CI-style log: a
   fixed-height (`min(28rem, 60vh)`), scrollable, dark monospace box, a
   code panel the same in both themes, headed "Agent output" with the
@@ -4400,8 +4402,11 @@ fonttools (run through `uv`, which only this task needs) to
   saved, neither what you asked of that draft since nor a waiting Accept all
   or Undo of it is done: the page says so, and your text stays in its open
   box, to be saved as you next leave it, or before the next thing you ask of
-  the draft, or of all of them. What you type in a draft's box while a change is being answered stays
-  there, as does your place in it. An edit is sent with the text
+  the draft, or of all of them. An answer that redraws a draft, or all of `main`, puts back what's
+  typed there and not saved or sent, a note to the agent included, in its box,
+  open, with your place in it if you're in it; if there's no box for it any
+  more, nothing is redrawn and the notice says to copy the text and reload. An
+  edit is sent with the text
   it was made on, and refused if the draft's text is no longer that, so it
   never silently replaces a change made elsewhere meanwhile: the draft is
   shown as it is now over your text, and nothing is saved or decided on it
@@ -5242,7 +5247,13 @@ fonttools (run through `uv`, which only this task needs) to
   dialog, dropping the text; `y` sends neither. `q` closes the help, or else goes back to
   the index. A confirm, page or dialog, takes `y`, and `Esc` or `q`
   cancels; on a result page `Esc` takes its way back. Keys are
-  ignored while you type in a draft; `Esc` leaves it. Like every key, `/` and `b` are ignored
+  ignored while the focus is in a text field, and only then: text left unsaved
+  on the page doesn't turn them off, and none of them drops it (a PR's page
+  keeps its own, above). `Esc` leaves the field. Once you've typed in a card,
+  the keys that would cancel it leave it open and say to press Cancel, and one
+  whose `y` is refused stays too; only `Esc` in the paste box drops its text.
+  An address typed in the top bar's Review any PR box and not sent is there on
+  the tab's next page. Like every key, `/` and `b` are ignored
   while a dialog or the help is open. Pages carry no key hints of their own beyond
   the selected row's actions and their buttons: the top bar's `? keys`
   is the way in. The help shows only the keys the

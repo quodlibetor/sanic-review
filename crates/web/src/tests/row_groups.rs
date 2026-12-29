@@ -676,11 +676,12 @@ async fn the_group_menu_opens_by_plus_and_closes_by_esc_before_the_selection() {
         assert!(script.contains(closes), "{closes}");
     }
     // The refresh doesn't wait while it's open, nor on hover or focus
-    // (only a saved draft card waits for a press to end): it opens the
-    // menu again on its row, with what was typed in it.
+    // (only a saved draft card waits for a press to end, and only a PR's
+    // page keeps out an answer with no box for what's typed there): it
+    // opens the menu again on its row, with what was typed in it.
     assert_eq!(
         script.matches("e.detail.shouldSwap = false;").count(),
-        1,
+        2,
         "the refresh doesn't wait on an open menu"
     );
     assert!(

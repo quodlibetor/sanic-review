@@ -217,9 +217,25 @@
     if (href) window.location.href = href;
   }
 
-  function typing(target) {
+  // Whether `target` is a field you type in or pick from, whose keys are its
+  // own.
+  function inTextField(target) {
     if (target.tagName === "INPUT") return !/^(checkbox|radio|button|submit)$/.test(target.type);
     return target.isContentEditable || /^(TEXTAREA|SELECT)$/.test(target.tagName);
+  }
+
+  // Whether a box in `root` holds text you typed that isn't saved or sent.
+  function hasUnsavedText(root) {
+    return Array.from(root.querySelectorAll('textarea:not([hidden]), input[type="text"], input:not([type])')).some(
+      (box) => box.value !== box.defaultValue,
+    );
+  }
+  // Whether to leave what's typed in `root` rather than cancel it by a key,
+  // which could be a slip; says so if it does.
+  function keepsTyped(root) {
+    if (!hasUnsavedText(root)) return false;
+    say("That would drop what you typed: press the Cancel button if you mean to");
+    return true;
   }
 
   // What r, x, c and i act on: the selected row on the index, the PR itself
@@ -432,6 +448,7 @@
     })
       .then(function (resp) {
         if (resp.redirected) {
+          form.dataset.landed = "true";
           if (landed) landed();
           follow(resp.url, form);
           return;
@@ -496,7 +513,9 @@
         const card = answer.querySelector(".cf");
         // Closed, or another opened, while it was sent: don't bring it back.
         const current = form.isConnected;
-        if (card) {
+        // A refusal's card has no box for what you typed in this one.
+        const refused = current && !resp.ok && hasUnsavedText(dialogPopup());
+        if (card && !refused) {
           if (current) {
             showCard(card);
             dialog.dataset.result = "true";
@@ -507,7 +526,9 @@
           stay(form, trouble(resp, answer));
           return;
         }
-        if (current) closeDialog();
+        // Text typed in the card stays, to send again.
+        if (refused) unspend(form);
+        else if (current) closeDialog();
         say(trouble(resp, answer));
       },
       function (err) {
@@ -522,7 +543,9 @@
           );
           return;
         }
-        if (form.isConnected) closeDialog();
+        // It may have been sent all the same, so text typed in the card stays
+        // only to copy.
+        if (form.isConnected && !hasUnsavedText(dialogPopup())) closeDialog();
         failed(err);
       }
     );
@@ -665,7 +688,7 @@
         Array.from(document.querySelectorAll(":is(" + dropdown() + ")[open]")).find(function (dd) {
           return dd.getClientRects().length > 0;
         });
-      const dd = e.target.closest(dropdown()) || (typing(e.target) ? null : shownOpen());
+      const dd = e.target.closest(dropdown()) || (inTextField(e.target) ? null : shownOpen());
       if (dd && dd.open) {
         e.preventDefault();
         dd.open = false;
@@ -675,7 +698,7 @@
     }
     // Keys typed into a box act on nothing, so they needn't settle: the
     // Agent card's box, focused as it opens, keeps its first letters.
-    if (typing(e.target)) {
+    if (inTextField(e.target)) {
       // Esc leaves a draft's text box, which saves it, and the filter's,
       // which a search box would otherwise empty.
       if (e.key === "Escape" && !e.repeat) {
@@ -709,7 +732,9 @@
     if (dialogOpen()) {
       const confirm = dialog.querySelector("#confirm");
       if (e.key === "y" && confirm) confirm.requestSubmit();
-      else if (e.key === "Escape" || e.key === "q" || e.key === "n") closeDialog();
+      else if (e.key === "Escape" || e.key === "q" || e.key === "n") {
+        if (!keepsTyped(dialogPopup())) closeDialog();
+      }
       else if (e.key === "Tab") return;
       else if (e.key === "Enter" || e.key === " ") {
         // They press only the button you've moved to.
@@ -724,10 +749,12 @@
       const confirm = document.getElementById("confirm");
       const cancel = document.getElementById("cancel");
       if (e.key === "y" && confirm) confirm.requestSubmit();
-      else if (e.key === "Escape" || e.key === "q" || e.key === "n") go(cancel && cancel.href);
-      else if (e.key === "?") openHelp();
-      else if (e.key === "b" && document.getElementById("paste-batch")) go("/intake");
-      else if (e.key === "/" && document.getElementById("review-any-pr")) {
+      else if (e.key === "Escape" || e.key === "q" || e.key === "n") {
+        if (!keepsTyped(document.querySelector("main"))) go(cancel && cancel.href);
+      } else if (e.key === "?") openHelp();
+      else if (e.key === "b" && document.getElementById("paste-batch")) {
+        if (!keepsTyped(document.querySelector("main"))) go("/intake");
+      } else if (e.key === "/" && document.getElementById("review-any-pr")) {
         document.getElementById("review-any-pr").focus();
         document.getElementById("review-any-pr").select();
       } else return;
@@ -1106,7 +1133,8 @@
 
   // A draft's body turns into its box, which saves as you leave it. The box
   // starts as tall as the text it replaces, and grows to fit what you type.
-  function editDraft(card) {
+  // `unfocused` leaves the keys with the page.
+  function editDraft(card, unfocused) {
     const box = card.querySelector(".edit textarea");
     if (!box) return false;
     // An accepted draft collapsed to one line opens before it's edited.
@@ -1115,7 +1143,7 @@
     box.dataset.minHeight = body ? body.offsetHeight : 0;
     card.classList.add("editing");
     fit(box);
-    box.focus();
+    if (!unfocused) box.focus();
     return true;
   }
 
@@ -1267,13 +1295,17 @@
   function putLeftBack(restored) {
     const left = leftUnsaved();
     if (left.length === 0) return false;
-    const forms = Array.from(document.querySelectorAll(".dc form.edit"));
+    const forms = Array.from(document.querySelectorAll(".dc form.edit, .dc .revise form"));
     const formOf = (edit) => forms.find((form) => form.getAttribute("action") === edit.action);
     const here = left.filter(formOf);
     keepUnsaved(left.filter((edit) => !formOf(edit)));
     if (restored) return false;
     here.forEach(function (mine) {
       const form = formOf(mine);
+      if (mine.note !== undefined) {
+        form.elements.instruction.value = mine.note;
+        return;
+      }
       if (mine.body === form.elements.body.defaultValue) return;
       form.elements.body.value = mine.body;
       form.elements.was.value = mine.was;
@@ -1283,16 +1315,23 @@
   // Leaving the page from inside a box, by a shortcut or by closing the tab,
   // leaves the box without the browser saying so: save its text then too, and
   // any whose save the page's going may have cut short. Nothing waits on the
-  // answer. One waiting for you to choose is only kept, as you haven't.
+  // answer. One waiting for you to choose is only kept, as you haven't, and so
+  // is a note to the agent you haven't sent.
   window.addEventListener("pagehide", function () {
     const unsaved = Array.from(document.querySelectorAll(".dc form.edit")).filter(function (form) {
       return form.elements.body.value !== form.elements.body.defaultValue;
     });
-    if (unsaved.length === 0) return;
+    const notes = Array.from(document.querySelectorAll(".dc .revise form")).filter(function (form) {
+      return form.elements.instruction.value !== "" && !form.dataset.landed;
+    });
+    if (unsaved.length === 0 && notes.length === 0) return;
     const left = unsaved.map(function (form) {
       return { action: form.getAttribute("action"), was: form.elements.was.value, body: form.elements.body.value };
     });
-    keepUnsaved(leftUnsaved().concat(left));
+    const unsent = notes.map(function (form) {
+      return { action: form.getAttribute("action"), note: form.elements.instruction.value };
+    });
+    keepUnsaved(leftUnsaved().concat(left, unsent));
     unsaved.forEach(function (form) {
       if (form.closest(".dc.clash")) return;
       fetch(form.action, {
@@ -1305,6 +1344,25 @@
       });
     });
   });
+
+  // An address typed in the top bar's Review any PR box, and not sent, goes
+  // with you to the tab's next page, which has the box too.
+  const REVIEW_ANY_KEY = "sanic-review.review-any";
+  const reviewAny = document.getElementById("review-any-pr");
+  if (reviewAny) {
+    try {
+      reviewAny.value = window.sessionStorage.getItem(REVIEW_ANY_KEY) || reviewAny.value;
+    } catch (err) {
+      // Without storage, the box starts empty.
+    }
+    window.addEventListener("pagehide", function () {
+      try {
+        window.sessionStorage.setItem(REVIEW_ANY_KEY, reviewAny.form.dataset.landed ? "" : reviewAny.value);
+      } catch (err) {
+        console.error("sanic: keeping the PR to review failed", err);
+      }
+    });
+  }
 
   // A click goes where the pointer went down and came up; if the drafts
   // move in between, as when the box you leave folds or its save swaps in,
@@ -1345,60 +1403,51 @@
   document.addEventListener("pointerup", release, true);
   document.addEventListener("pointercancel", release, true);
   window.addEventListener("blur", release);
+  // An answer that redraws a draft, or all of `main`, keeps what's typed
+  // there: Accept, Accept all and a saved edit bring none of it. One with no
+  // box for some of it isn't swapped in.
+  const carried = new WeakMap();
   document.body.addEventListener("htmx:beforeSwap", function (e) {
     const target = e.detail.target;
-    if (!target.matches(".dc, .dls") || !e.detail.shouldSwap) return;
+    if (!target.matches(".dc, .dls, main") || !e.detail.shouldSwap) return;
     const sent = e.detail.requestConfig;
     if (target.matches(".dc") && isEdit(sent.path)) editSaved(target, sent.parameters.body);
-    if (!pressed && !typingIn(target)) {
-      // Settled at once: later, htmx would undo what opened the card since.
-      if (target.matches(".dc")) e.detail.swapOverride = "outerHTML settle:0";
+    const content = e.detail.serverResponse;
+    if (pressed && !target.matches("main")) {
+      e.detail.shouldSwap = false;
+      heldSwaps.set(target, function () {
+        if (target.isConnected) swapKeeping(target, content);
+      });
       return;
     }
-    e.detail.shouldSwap = false;
-    const content = e.detail.serverResponse;
-    if (!pressed) return land(target, content);
-    heldSwaps.set(target, function () {
-      if (target.isConnected) land(target, content);
-    });
+    if (target.matches(".dls")) return;
+    const kept = carryTyped(target, content);
+    if (!kept) {
+      e.detail.shouldSwap = false;
+      return;
+    }
+    if (kept.length > 0) carried.set(e.detail.xhr, kept);
+    // Settled at once: later, htmx would undo what opened the card since, and
+    // drop keys typed meanwhile.
+    e.detail.swapOverride = "outerHTML settle:0";
   });
-  // The box under `root` that you're in, if it holds text not yet saved.
-  function typingIn(root) {
-    return boxesOf(root).find((box) => box === document.activeElement && unsaved(box));
-  }
-  // What puts you back in `box`, with your text and your place in it, once
-  // its card has been drawn again.
-  function returnTo(box) {
-    const at = [box.selectionStart, box.selectionEnd, box.selectionDirection];
-    const text = box.value;
-    const was = box.form.elements.was;
-    return function () {
-      const now = boxesOf(document).find(function (b) {
-        return b.name === box.name && b.form.getAttribute("action") === box.form.getAttribute("action");
-      });
-      if (!now) return say("The draft you were typing in can't be edited any more, so your text is gone", true);
-      if (now.value !== text) {
-        now.value = text;
-        if (was) now.form.elements.was.value = was.value;
-        reopenBox(now);
-      }
-      now.focus({ preventScroll: true });
-      now.setSelectionRange(...at);
-    };
-  }
-  // Swaps a card's answer in, keeping what you've typed in it since you
-  // asked, and your place in it.
-  function land(target, content) {
-    const box = typingIn(target);
-    if (!box) return swapWhole(target, content);
-    const back = returnTo(box);
-    const fresh = new DOMParser().parseFromString(content, "text/html").querySelector(".dc");
-    if (!bringUp(target, fresh)) return say(COPY_FIRST, true);
-    back();
-  }
+  document.body.addEventListener("htmx:afterSettle", function (e) {
+    const kept = e.detail.xhr && e.target.matches(".dc, main") && carried.get(e.detail.xhr);
+    if (!kept) return;
+    carried.delete(e.detail.xhr);
+    putTyped(kept, e.target, true);
+  });
   // Puts `content` in place of `target`, as an answer to a request would.
   function swapWhole(target, content) {
     htmx.swap(target, content, { swapStyle: "outerHTML" }, { eventInfo: { target: target } });
+  }
+  // As swapWhole, keeping what's typed in `target`.
+  function swapKeeping(target, content) {
+    const kept = carryTyped(target, content);
+    if (!kept) return;
+    const id = target.id;
+    swapWhole(target, content);
+    putTyped(kept, document.getElementById(id), true);
   }
   // A newer request for the card answers with it as it is then, so a
   // save still waiting would only swap in something older.
@@ -1459,17 +1508,8 @@
       } else if (xhr.status === 0) {
         say("The server didn't answer, so that may not have been done: reload the page to see", true);
       }
-      if (ask.back) ask.back();
       sendWaiting();
     });
-  });
-  // Accept all's answer redraws the box you may have started typing in.
-  document.body.addEventListener("htmx:beforeSwap", function (e) {
-    if (!asking || asking.id || !e.detail.target.matches("main") || !e.detail.shouldSwap) return;
-    if (e.detail.requestConfig.path !== asking.path) return;
-    e.detail.swapOverride = "outerHTML settle:0";
-    const box = typingIn(e.detail.target);
-    if (box) asking.back = returnTo(box);
   });
   function sendWaiting() {
     // One that isn't sent, as for a draft whose text you're to choose first,
@@ -2669,7 +2709,7 @@
         form.requestSubmit();
         return;
       }
-      if (e.key === "Escape" && typing(e.target) && !e.repeat) {
+      if (e.key === "Escape" && inTextField(e.target) && !e.repeat) {
         if (e.target === combo.input && combo.menu) return;
         e.preventDefault();
         e.stopPropagation();
@@ -3383,6 +3423,11 @@
   // not showing a spent card.
   window.addEventListener("pageshow", function (e) {
     if (e.persisted && dialogOpen()) closeDialog();
+    // What's typed from here on hasn't been sent.
+    document.querySelectorAll("form[data-landed]").forEach(function (form) {
+      if (form.id === "review-any") form.reset();
+      delete form.dataset.landed;
+    });
     // Back to a page that was left in the middle of an action.
     if (e.persisted) acting = false;
   });
@@ -4455,14 +4500,11 @@
   document.body.addEventListener("htmx:sendError", function () {
     if (flipping) say("The results didn't load: the server didn't answer. Reload the page to see them.");
   });
-  function typing(main) {
+  // Whether redrawing `main` would interrupt you: you're in one of its fields,
+  // or left text in one that's not saved.
+  function midEdit(main) {
     const field = document.activeElement;
-    if (field && main.contains(field) && field.matches('textarea, input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"]), select, [contenteditable]')) {
-      return true;
-    }
-    return Array.from(main.querySelectorAll('textarea, input[type="text"], input:not([type])')).some(function (f) {
-      return f.value !== f.defaultValue;
-    });
+    return (field && main.contains(field) && inTextField(field)) || hasUnsavedText(main);
   }
 
   // Going back to a PR's page, the browser shows it as it first loaded, or
@@ -4493,16 +4535,18 @@
     return copy;
   }
   // Opens `box`, which holds text you haven't saved, and says so. Leaving it
-  // saves a draft's own, as ever.
-  function reopenBox(box) {
-    const revise = box.closest("details");
+  // saves a draft's own, as ever. `unfocused` as for `editDraft`.
+  function reopenBox(box, unfocused) {
+    const revise = box.closest("details.revise");
     if (revise) {
+      // An accepted draft collapsed to one line would hide it.
+      box.closest(".dc").classList.add("expanded");
       revise.open = true;
       return;
     }
-    box.dataset.putBack = "true";
+    if (unsaved(box)) box.dataset.putBack = "true";
     const y = window.scrollY;
-    editDraft(box.closest(".dc"));
+    editDraft(box.closest(".dc"), unfocused);
     window.scrollTo(window.scrollX, y);
   }
   // Brings `card` up to `fresh`, keeping what's typed in it. Whether it
@@ -4519,38 +4563,77 @@
       showTyped();
       return true;
     }
-    const kept = typed.map(function (box) {
-      const to = boxesOf(fresh).find(function (b) {
-        return b.name === box.name && b.form.getAttribute("action") === box.form.getAttribute("action");
-      });
-      const was = box.form.elements.was;
-      return { to: to, text: box.value, was: was && was.value };
-    });
-    if (kept.some((k) => !k.to)) {
+    const kept = typedIn(card, fresh);
+    if (kept.some((k) => k.lost)) {
       showTyped();
       return false;
     }
-    const at = kept.map((k) => boxesOf(fresh).indexOf(k.to));
     const id = card.id;
     const expanded = card.classList.contains("expanded");
     swapWhole(card, fresh.outerHTML);
     const now = document.getElementById(id);
     if (expanded) now.classList.add("expanded");
-    kept.forEach(function (k, i) {
-      const box = boxesOf(now)[at[i]];
-      if (box.value === k.text) return;
-      box.value = k.text;
-      const was = box.form.elements.was;
-      if (was && was.value !== k.was) {
-        // Typed over text the draft no longer has. `was` stays what it was
-        // typed over, which the server refuses, until you choose.
-        box.form.dataset.now = was.value;
-        was.value = k.was;
-        now.classList.add("clash");
-      }
-      reopenBox(box);
-    });
+    putTyped(kept, now);
     return true;
+  }
+  // The boxes of `root` that you've typed in, or are in, each with where it
+  // is among those of `fresh`, which is to take `root`'s place; `lost` if
+  // it's not there to take the text.
+  function typedIn(root, fresh) {
+    const boxes = boxesOf(fresh);
+    return boxesOf(root)
+      .filter((box) => unsaved(box) || box === document.activeElement)
+      .map(function (box) {
+        const at = boxes.findIndex(function (b) {
+          return b.name === box.name && b.form.getAttribute("action") === box.form.getAttribute("action");
+        });
+        const was = box.form.elements.was;
+        return {
+          at: at,
+          lost: at < 0 && unsaved(box),
+          text: box.value,
+          unsaved: unsaved(box),
+          was: was && was.value,
+          caret: box === document.activeElement && [box.selectionStart, box.selectionEnd, box.selectionDirection],
+        };
+      });
+  }
+  // Puts `kept` back in `now`'s boxes.
+  function putTyped(kept, now, unfocused) {
+    const boxes = boxesOf(now);
+    kept.forEach(function (k) {
+      const box = boxes[k.at];
+      if (!box) return;
+      const typed = k.unsaved && box.value !== k.text;
+      if (!typed && !k.caret) return;
+      if (typed) {
+        box.value = k.text;
+        const was = box.form.elements.was;
+        if (was && was.value !== k.was) {
+          // Typed over text the draft no longer has. `was` stays what it was
+          // typed over, which the server refuses, until you choose.
+          box.form.dataset.now = was.value;
+          was.value = k.was;
+          box.closest(".dc").classList.add("clash");
+        }
+      }
+      reopenBox(box, unfocused);
+      if (k.caret) {
+        box.focus({ preventScroll: true });
+        box.setSelectionRange(...k.caret);
+      }
+    });
+  }
+  // What's typed in `target`, for `putTyped` once `content`, an answer's page
+  // or card, takes its place. Null, and it says so, if some has no box there.
+  function carryTyped(target, content) {
+    const fresh = new DOMParser().parseFromString(content, "text/html").querySelector(target.matches("main") ? "main" : ".dc");
+    const kept = fresh ? typedIn(target, fresh) : [];
+    if (kept.some((k) => k.lost)) {
+      say(COPY_FIRST, true);
+      return null;
+    }
+    return kept;
   }
   const COPY_FIRST = "These drafts have changed: copy what you typed, then reload the page to see them";
   function draftsAgain(restored) {
@@ -4584,7 +4667,7 @@
           cards.every((card, i) => card.id === now[i].id) &&
           previews(document) === previews(served) &&
           !morePosted;
-        if (!same && !typing(main) && !dialogOpen()) {
+        if (!same && !midEdit(main) && !dialogOpen()) {
           showResults(morePosted ? "Drafts here have been posted since" : "This PR has other drafts now");
           return;
         }
@@ -4624,7 +4707,7 @@
       ended.removeAttribute("data-run-ended");
       if (flipping) return;
       const words = ended.textContent;
-      if (!typing(main) && !dialogOpen()) {
+      if (!midEdit(main) && !dialogOpen()) {
         showResults(words);
         return;
       }

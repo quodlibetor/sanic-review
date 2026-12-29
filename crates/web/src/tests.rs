@@ -12083,7 +12083,9 @@ async fn the_script_saves_the_box_you_leave_the_page_from() {
         // Never over a draft you've yet to choose the text of.
         r#"if (form.closest(".dc.clash")) return;"#,
         // Kept for the next load, in case it's refused.
-        "keepUnsaved(leftUnsaved().concat(left));",
+        "keepUnsaved(leftUnsaved().concat(left, unsent));",
+        // With notes to the agent, but for one that was sent.
+        r#"return form.elements.instruction.value !== "" && !form.dataset.landed;"#,
         // Or the browser drops it with the page.
         "keepalive: true,",
     ] {
@@ -12102,6 +12104,51 @@ async fn the_script_saves_the_box_you_leave_the_page_from() {
         )),
         "{page}"
     );
+}
+
+/// The script is one function, so a second function of a name silently takes
+/// the first's place everywhere: once, that turned every shortcut off while
+/// the page held unsaved text.
+#[tokio::test]
+async fn no_two_of_the_scripts_functions_share_a_name() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let mut seen = std::collections::HashSet::new();
+    for line in script.lines() {
+        let Some(rest) = line.strip_prefix("  function ") else {
+            continue;
+        };
+        let (name, _) = rest.split_once('(').unwrap();
+        assert!(seen.insert(name), "two functions are named {name}");
+    }
+    assert!(seen.contains("inTextField"), "{seen:?}");
+}
+
+/// Accept, Accept all and a saved edit redraw a draft or the whole page:
+/// what's typed there goes back in its box, or nothing is redrawn.
+#[tokio::test]
+async fn the_script_keeps_typed_text_over_a_redraw() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    for part in [
+        r#"if (!target.matches(".dc, .dls, main") || !e.detail.shouldSwap) return;"#,
+        "const kept = carryTyped(target, content);",
+        "if (!kept) {\n      e.detail.shouldSwap = false;",
+        "putTyped(kept, e.target, true);",
+        // One that waited for a click to end, too.
+        "if (target.isConnected) swapKeeping(target, content);",
+        // Keys that would cancel a card you've typed in don't.
+        "if (!keepsTyped(dialogPopup())) closeDialog();",
+        // Nor does a refusal's own card take its place.
+        "if (card && !refused) {",
+    ] {
+        assert!(script.contains(part), "{part}");
+    }
+    // What it finds the boxes by: the note's form, and the edit's.
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<textarea name="body""#), "{page}");
+    assert!(page.contains(r#"<details class="revise""#), "{page}");
+    assert!(page.contains(r#"<textarea name="instruction""#), "{page}");
 }
 
 #[tokio::test]
@@ -16008,7 +16055,7 @@ async fn esc_clears_the_selection_when_nothing_else_takes_it() {
     for earlier in [
         "if (!help.hidden) {",
         r#"if (e.key === "Escape" && e.target instanceof Element) {"#,
-        "if (typing(e.target)) {",
+        "if (inTextField(e.target)) {",
         r##"if (e.target.closest && e.target.closest("#filter")) {"##,
         "if (dialogOpen()) {",
         r#"if (page === "confirm") {"#,
