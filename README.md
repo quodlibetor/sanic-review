@@ -18,7 +18,7 @@ Nothing is posted until you click.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/index-dark.png">
-  <img src="docs/images/index.png" alt="The dashboard index: reviews you owe grouped into needs you, in flight and nothing to do now, then your PRs grouped into needs you, ready and waiting on reviewers. Each row leads with its next step, such as drafts to decide on, drafts to post, a comment to answer or a failed run, and says who has reviewed it.">
+  <img src="docs/images/index.png" alt="The dashboard index: filters beside the reviews you owe, with your PRs in a second tab. The reviews are in sections: needs you, groups of related PRs, held, in flight and nothing to do now. Each row leads with its next step, such as drafts to decide on, drafts to post, a comment to answer or a failed run, then the PR's title, and ends with who has reviewed it.">
 </picture>
 
 ## What it isn't
@@ -194,16 +194,17 @@ sanic-review install-skill       # teach your Claude Code agents to group the PR
 
 ## A short tour
 
-**The index** lists "Reviews you owe" and "Your PRs", grouped by what they
-want from you. Reviews you owe are **Needs you** (drafts to decide on,
-comments to answer, a review you haven't looked at, a failed or held run, or
+**The index** has two tabs, "Reviews you owe" and "Your PRs", each in
+sections by what the PRs want from you. Reviews you owe are **Needs you** (drafts to decide on,
+comments to answer, a review you haven't looked at, a failed run, or
 a PR your comment review cleared the request for that nobody has approved,
 which leads with `not approved`),
-**In flight** and **Nothing to do now**. Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
+**Held** (waiting for you to start them), **In flight** and **Nothing to do
+now**. Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
 Each row leads with its one next thing and says who has reviewed it and how.
 A group of PRs (pasted from Slack, or added from a row's `group` menu or `labels add`)
-is a row of its own, with a bar of how far its PRs have got, heading them.
-Only PRs with recent activity are shown; a line under each list says how many
+is a box of its own, headed by a bar of how far its PRs have got.
+Only PRs with recent activity are shown; a line over the list says how many
 older ones are hidden and lets you widen the window.
 
 **Drafts.** A PR page shows the latest review's summary and comments, each
@@ -213,7 +214,7 @@ accepts, `n` rejects, `u` undoes, and `Y` accepts every pending draft at once
 be sent, and confirm. Drafts on lines that aren't in the diff go into the
 review body instead of being dropped.
 
-![A PR page: the review's Markdown summary with a code block and a private reviewer note, then drafts on their diff lines, one with a suggested change, and one that overlaps an existing review thread, offering to post it separately, react in the thread or reply there.](docs/images/drafts.png)
+![A PR page: the review's Markdown summary with a code block and a private reviewer note, then drafts on their diff lines, one with a suggested change, and one that overlaps an existing review thread, offering to post it separately, react in the thread or reply there. Beside them, Your review lists every draft and whether it's decided, over the verdict and the button that previews the review.](docs/images/drafts.png)
 
 **Regenerate with instructions.** "Agent…" resumes the review's agent session
 with your instruction ("drop the nits", "you misread the locking, look
