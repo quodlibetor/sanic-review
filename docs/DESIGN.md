@@ -2057,12 +2057,18 @@ what it would have had by waiting:
 - What was settled as the run started, that the profile reaches the repository
   and that the PR's readers may see it, stands for its default branch while
   GitHub can't be asked, as during a rate limit. When GitHub does answer, that
-  answer goes: one that was made private or moved out of reach is refused, and
-  stays refused if GitHub can't be asked later.
+  answer goes: one that was made private is refused, and stays refused for the
+  rest of the run.
 - Its checkout doesn't count toward the limit on them.
 
 Each of these ends once the run has the repository's latest; after that a
-call for it is like any other. A run waits longer if the profile's
+call for it is like any other. A repository is one thing here, by the name the
+profile has for it, whatever GitHub calls it now (`mcp/access/own.rs`): either
+name leads to the same state, and what's fetched and recorded goes by the
+profile's, so a call joins the download that the run stopped waiting for. The
+name GitHub has now is learned from its answers, so by that name alone, a call
+that GitHub doesn't answer before it has said so once is refused. A run waits
+longer if the profile's
 `agent_github` is off or this `serve` can't offer the tools, and for a
 revision, whose session read commits that the tool wouldn't give. A revision's
 prompt never says to ask for one: it says where the run has what its session
@@ -2141,7 +2147,8 @@ server out.
 checks every call (`mcp/access.rs`):
 - The name must be one GitHub allows, before it's part of a path or a query.
 - The profile must reach the repository, under the name GitHub has for it now
-  too: one that was renamed or transferred out of reach is refused.
+  too: one that was renamed or transferred out of reach is refused, unless the
+  profile names it itself, as when a run starts (`still_reaches`).
 - The PR's repository and the one asked for are looked up on GitHub each time.
   Unless GitHub says that the PR's is private, or the profile sets
   `private_reach_from_public`, only public repositories are given. No answer

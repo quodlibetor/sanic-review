@@ -67,7 +67,7 @@ impl World {
         (w, profile)
     }
 
-    fn git_url(&self) -> String {
+    pub(super) fn git_url(&self) -> String {
         self.dir.path().join("github").display().to_string()
     }
 

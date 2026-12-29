@@ -350,13 +350,14 @@ impl Terms {
     /// What `run` may have with `settings`, whose profile reaches `reach`
     /// before the PR's visibility narrows it.
     pub fn of(run: &QueuedRun, reach: sanic_core::config::Reach, settings: &RunSettings) -> Self {
+        let profile = &settings.profile;
         Self {
             key: run.request.key.clone(),
             reach,
             private_from_public: settings.profile.private_reach_from_public,
             trusted_bases: settings.profile.trusted_bases.clone(),
-            references: settings.profile.reference_repos.clone(),
-            dependency_source: settings.profile.dependency_source,
+            references: [&profile.reference_repos[..], &profile.withheld].concat(),
+            dependency_source: profile.dependency_source,
             head_sha: run.request.head_sha.clone(),
             base_sha: run.request.base_sha.clone(),
             git_url: settings.git_url.clone(),

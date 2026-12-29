@@ -78,6 +78,15 @@ impl Access {
         // it won't get back included.
         let repos: Vec<_> = had.iter().map(|had| had.repo.clone()).collect();
         let allowed = self.allowed_all(grant, &repos).await?;
+        let own = &grant.terms.references;
+        // One it had by yet another name is told by the lookup.
+        let is_own = |(had, allowed): (&SessionCheckout, &Result<Allowed, Refusal>)| {
+            let named = allowed
+                .as_ref()
+                .is_ok_and(|allowed| allowed.named.is_some());
+            named || own.contains(&had.repo) || grant.kept.own.named(&had.repo).is_some()
+        };
+        let over = over(had, had.iter().zip(&allowed).map(is_own));
         let mut lost = Vec::new();
         note_lost(
             &mut lost,
@@ -87,7 +96,6 @@ impl Access {
         if !lost.is_empty() && !go_on {
             return Ok((Vec::new(), Some(Lost::Dirs(lost))));
         }
-        let over = over(had, &grant.terms.references);
         let until = Instant::now() + BACK_LIMIT.min(grant.terms.timeout / 2);
         let given = had
             .iter()
@@ -135,10 +143,7 @@ impl Access {
         which: Which<'_>,
         until: Instant,
     ) -> Result<Value, Refusal> {
-        let wanted = Wanted {
-            repo: allowed.repo.clone(),
-            pr: had.pr,
-        };
+        let wanted = allowed.wanted(had.pr);
         let left = until.saturating_duration_since(Instant::now());
         self.check_out(grant, allowed, &wanted, which, left).await
     }
@@ -189,13 +194,14 @@ pub const NO_TOOLS: &str = "This run can't get other repositories.";
 const OVER: &str = "The session had more than is given back, and this is older.";
 
 /// Which of what a session `had`, newest first, are more than are given back.
-/// The default branches of `references`, the profile's own, never are: a run
-/// may have got those beside what it may ask for.
-fn over(had: &[SessionCheckout], references: &[RepoName]) -> Vec<bool> {
+/// The default branches of the profile's own, by `own`, never are: a run may
+/// have got those beside what it may ask for.
+fn over(had: &[SessionCheckout], own: impl Iterator<Item = bool>) -> Vec<bool> {
     let mut others = 0;
     had.iter()
-        .map(|had| {
-            let own = had.pr.is_none() && references.contains(&had.repo);
+        .zip(own)
+        .map(|(had, own)| {
+            let own = own && had.pr.is_none();
             others += usize::from(!own);
             !own && others > MAX_CHECKOUTS
         })
@@ -210,8 +216,9 @@ pub fn none_given_back(
     references: &[RepoName],
     why: &str,
 ) -> Vec<GivenBack> {
+    let own = had.iter().map(|had| references.contains(&had.repo));
     had.iter()
-        .zip(over(had, references))
+        .zip(over(had, own))
         .map(|(had, over)| {
             let why = if over { OVER } else { why };
             given_back(extras, had, Err(why.to_owned()), over)

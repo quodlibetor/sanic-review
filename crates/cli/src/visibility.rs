@@ -5,7 +5,7 @@ use std::{collections::HashMap, pin::Pin, time::Duration};
 
 use color_eyre::eyre::{Report, Result, eyre};
 use sanic_core::{
-    config::Scope,
+    config::{Reach, Scope},
     pr::PrKey,
     repo::{RepoName, Visibility},
 };
@@ -134,6 +134,18 @@ impl Lookups for Client {
     }
 }
 
+/// Whether a profile that reaches `reach` and names `own` itself still reaches
+/// what it reached as `repo`, which GitHub calls `now`. One it names itself
+/// stays, whatever it's called; who may see it is another question.
+pub(crate) fn still_reaches(
+    reach: &Reach,
+    own: &[RepoName],
+    repo: &RepoName,
+    now: &RepoName,
+) -> bool {
+    own.contains(repo) || reach.covers(now)
+}
+
 /// What narrowing a profile to what a PR's readers may see came to.
 #[derive(Debug, Default)]
 pub struct Narrowed {
@@ -224,11 +236,12 @@ pub async fn narrow(
         .into_iter()
         .map(|repo| (repo, found.next().flatten()))
         .collect();
+    let kept = &profile.reference_repos;
     profile.gone = looked
         .iter()
         .filter(|(repo, seen)| {
-            let elsewhere = seen.as_ref().is_some_and(|seen| !reach.covers(&seen.repo));
-            read_before.contains(repo) && (elsewhere || failed.is_some())
+            let elsewhere = |seen: &SeenRepo| !still_reaches(&reach, kept, repo, &seen.repo);
+            read_before.contains(repo) && (failed.is_some() || seen.as_ref().is_some_and(elsewhere))
         })
         .map(|(repo, _)| repo.clone())
         .collect();

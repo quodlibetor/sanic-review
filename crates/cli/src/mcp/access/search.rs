@@ -16,9 +16,9 @@ use tokio::time::Instant;
 
 use super::{
     Access, Deserialize, Duration, Grant, HashSet, LOOK_LIMIT, Mutex, Ordering, Refusal, RepoName,
-    SeenRepo, Value, Visibility, info, json, limit_reached, lock, rfc3339, unanswered, warn,
+    SeenRepo, Terms, Value, Visibility, info, json, limit_reached, lock, rfc3339, unanswered, warn,
 };
-use crate::mcp::turns::Turns;
+use crate::{mcp::turns::Turns, visibility::still_reaches};
 use sanic_core::config::Scope;
 use sanic_github::ApiError;
 
@@ -402,16 +402,14 @@ impl Access {
         let trusted = trusted(grant, seen[0].as_ref());
         let own_now = seen[0].as_ref().map_or(own, |seen| &seen.repo);
         let mut within = vec![own_now.clone()];
-        let may = |seen: &&SeenRepo| {
-            reach.covers(&seen.repo) && (trusted || seen.visibility == Visibility::Public)
+        let own = &grant.terms.references;
+        let may = |(repo, seen): (&RepoName, &Option<SeenRepo>)| {
+            let seen = seen.as_ref()?;
+            let ok = still_reaches(reach, own, repo, &seen.repo)
+                && (trusted || seen.visibility == Visibility::Public);
+            ok.then(|| seen.repo.clone())
         };
-        within.extend(
-            seen[1..]
-                .iter()
-                .flatten()
-                .filter(may)
-                .map(|s| s.repo.clone()),
-        );
+        within.extend(repos.iter().zip(&seen).skip(1).filter_map(may));
         let mut left_out = false;
         let mut remembered = Vec::new();
         if !trusted {
@@ -523,7 +521,17 @@ impl Access {
                 }
                 let now = seen.as_ref()?;
                 let open = trusted || now.visibility == Visibility::Public;
-                let ok = open && now.repo == *repo && grant.terms.reach.covers(repo);
+                // By the name GitHub has it by, so one of the profile's own may
+                // have moved out of reach under that.
+                let by = grant.kept.own.named(repo);
+                let by = by.as_ref().unwrap_or(repo);
+                let Terms {
+                    reach, references, ..
+                } = &grant.terms;
+                let ok = open
+                    && now.repo == *repo
+                    && still_reaches(reach, references, by, repo)
+                    && grant.kept.own.refused(repo).is_none();
                 ok.then(|| (repo, repo.clone()))
             })
             .collect();

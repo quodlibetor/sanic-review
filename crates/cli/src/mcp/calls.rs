@@ -40,6 +40,7 @@ use tempfile::TempDir;
 use tokio::{
     io::{AsyncWriteExt, BufReader},
     net::UnixStream,
+    sync::oneshot,
 };
 
 use super::{
@@ -57,6 +58,7 @@ use crate::{
 
 mod back;
 mod chats;
+mod own;
 mod packages;
 mod pulls;
 mod searches;
@@ -90,6 +92,8 @@ pub(crate) struct GitHub {
     searched: Mutex<Vec<(Vec<CodeScope>, u32)>>,
     /// How long polling holds lookups back.
     held_back: Mutex<Option<Duration>>,
+    /// What the next lookup of repositories waits for before it's answered.
+    until: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl GitHub {
@@ -129,7 +133,11 @@ impl GitHub {
 impl Visibilities for GitHub {
     fn look<'a>(&'a self, repos: &'a [RepoName]) -> Looked<'a> {
         Box::pin(async move {
+            let until = self.until.lock().unwrap().take();
             self.asked.lock().unwrap().push(repos.len());
+            if let Some(until) = until {
+                until.await.unwrap();
+            }
             self.up()?;
             let known = self.repos.lock().unwrap();
             Ok(repos.iter().map(|repo| known.get(repo).cloned()).collect())
@@ -806,6 +814,18 @@ async fn a_fetch_that_outlasts_its_call_is_there_for_the_next() {
 /// Its agent asks for it, and waits for that fetch rather than begin another.
 #[tokio::test]
 async fn what_a_run_stopped_waiting_for_is_there_for_its_agent_to_ask_for() {
+    for (asked, now) in [
+        ("org/rings", "org/rings"),
+        ("org/rings", "org/zone"),
+        ("chaos/zone", "chaos/zone"),
+    ] {
+        joins_the_fetch_under_way(asked, now).await;
+    }
+}
+
+/// `org/rings` is fetched for the run, GitHub calls it `now`, and its agent
+/// asks for `asked`.
+async fn joins_the_fetch_under_way(asked: &str, now: &str) {
     let w = World::new(Visibility::Private).await;
     let commit = w.push("org/rings", "one");
     let (url, held, connections) = slow(&w, 1);
@@ -819,13 +839,15 @@ async fn what_a_run_stopped_waiting_for_is_there_for_its_agent_to_ask_for() {
     assert!(without[0].dir.is_none() && without[0].reference.error.is_some());
     let fetch = held.recv_timeout(Duration::from_secs(20)).unwrap();
 
-    w.github.is("org/rings", "org/rings", Visibility::Private);
+    for name in ["org/rings", now] {
+        w.github.is(name, now, Visibility::Private);
+    }
     let terms = Terms {
         key: queued(0).request.key,
         reach: reach(),
         private_from_public: false,
         trusted_bases: vec![],
-        references: vec![],
+        references: vec![RepoName::new("org", "rings")],
         dependency_source: DependencySource::Public,
         git_url: url,
         head_sha: "h1".into(),
@@ -842,7 +864,9 @@ async fn what_a_run_stopped_waiting_for_is_there_for_its_agent_to_ask_for() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         answer(&w.dir.path().join("github"), fetch);
     };
-    let (given, ()) = tokio::join!(w.checkout("org/rings"), let_go);
+    let both = async { tokio::join!(w.checkout(asked), let_go) };
+    let both = tokio::time::timeout(Duration::from_secs(20), both).await;
+    let (given, ()) = both.expect("it joins that fetch");
     let given = given.unwrap();
     assert_eq!(connections.load(Ordering::SeqCst), 3);
     assert_eq!(
@@ -853,11 +877,17 @@ async fn what_a_run_stopped_waiting_for_is_there_for_its_agent_to_ask_for() {
     let waited = tools.waits.total();
     assert!(waited >= Duration::from_millis(300), "{waited:?}");
     // What it asks for by itself is on its own time.
-    w.checkout("org/rings").await.unwrap();
+    w.checkout(asked).await.unwrap();
     assert_eq!(tools.waits.total(), waited);
     // Its log keeps both: that it began without it, and that it came.
     let lines = downloads.lines(w.run).unwrap().lines;
-    let got = |asked| &lines.iter().find(|line| line.asked == asked).unwrap().got;
+    let got = |by_agent| {
+        &lines
+            .iter()
+            .find(|line| line.asked == by_agent)
+            .unwrap()
+            .got
+    };
     assert!(matches!(got(false), Got::Without { older: false, .. }));
     assert_eq!(got(true), &Got::Yes);
 }
@@ -906,50 +936,6 @@ async fn what_a_run_started_without_is_given_though_github_doesnt_answer() {
     w.grant(false, &[without("org/rings", None)]).await;
     let refused = w.pull("org/rings", 3).await.unwrap_err();
     assert_eq!(refused.code, "rate_limited");
-}
-
-/// What GitHub says now goes before what was settled as the run started.
-#[tokio::test]
-async fn what_a_run_started_without_is_refused_once_it_may_not_have_it() {
-    let w = World::new(Visibility::Public).await;
-    w.push("org/rings", "one");
-    let limit = |by: Option<u64>| {
-        *w.github.held_back.lock().unwrap() = by.map(Duration::from_secs);
-    };
-    for (own, named, now, code) in [
-        (
-            Visibility::Public,
-            "org/rings",
-            Visibility::Private,
-            "not_available",
-        ),
-        (
-            Visibility::Private,
-            "chaos/rings",
-            Visibility::Public,
-            "not_in_reach",
-        ),
-    ] {
-        w.github.is("org/repo", "org/repo", own);
-        w.github.is("org/rings", named, now);
-        w.grant(false, &[without("org/rings", None)]).await;
-        assert_eq!(w.code("org/rings").await, code);
-        // That isn't forgotten when it next doesn't answer.
-        limit(Some(40));
-        assert_eq!(w.code("org/rings").await, "rate_limited");
-        limit(None);
-    }
-
-    // By another name it's still the one it started without, until it has it.
-    w.push("org/zone", "one");
-    w.github.is("org/rings", "org/zone", Visibility::Private);
-    w.github.is("org/zone", "org/zone", Visibility::Private);
-    w.grant(false, &[without("org/rings", None)]).await;
-    assert_eq!(w.checkout("org/rings").await.unwrap()["repo"], "org/zone");
-    limit(Some(40));
-    for name in ["org/rings", "org/zone"] {
-        assert_eq!(w.code(name).await, "rate_limited", "{name}");
-    }
 }
 
 #[tokio::test]

@@ -1366,7 +1366,7 @@ impl Worker {
             drop(theirs);
             // What it was given back is that session's, not a new one's.
             if let Some(access) = self.access.get() {
-                access.end(run.id).await;
+                access.start_over(run.id).await;
             }
             settings.tools = None;
             settings.given_back.clear();
