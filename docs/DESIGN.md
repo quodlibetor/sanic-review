@@ -2284,9 +2284,9 @@ removes what a killed one left as it starts.
 
 **What the PR depends on.** `mcp__sanic__dependency_source` takes the `name` of a
 crate, and its `version` if there are several, and answers with a path to read
-its source at. It's for Rust and crates.io only. The answer also says whether the
-PR adds or removes that version and which others there are, so that an agent can
-compare the two sides of an update.
+its source at. It's for Rust and crates.io only. The answer also says whether a
+lockfile has that version at the PR's head and before it, and which others there
+are, so that an agent can compare the two sides of an update.
 
 A run has the tool only if its profile lets it and the PR has a `Cargo.lock`, and
 only then does its prompt mention it. A download tells crates.io that someone at
@@ -2304,11 +2304,21 @@ has (`sanic_core::lockfile`):
   head and where it left its base, up to a number and size, each file that's read
   counting whatever is in it. A symlink isn't followed. That's done once in a run:
   if it fails, later calls are told so and don't start over.
+- One with too many entries, or too many of one name, isn't read, so that looking
+  one up can't take long.
+- The agent is told how many weren't read, for whatever reason, with every answer
+  and refusal that rests on them. A version is said not to be at the head, or
+  before it, only if all there were read.
 - An entry counts only if its `source` is exactly what Cargo writes for crates.io,
   it has a checksum, and its name and version are ones crates.io could have. Any
   other is refused (`not_from_registry`), as one in the lockfile format that keeps
   checksums apart is.
 - The agent's name only picks an entry. What's sent is the entry's.
+- A crate that the head has only from elsewhere, from git say, is refused, though
+  the base has it from crates.io: that isn't what the PR builds. The base's copy can
+  still be asked for by a version that the head doesn't have. If there's one from
+  crates.io and one from elsewhere, the first is given and the answer says that the
+  other is there.
 - Two checksums for one version are refused (`checksum_mismatch`), and the agent
   is told that it's worth a comment.
 
@@ -2338,8 +2348,8 @@ it is ever built or run:
   are left out.
 - So is what could pass for instructions, skills or settings: `.claude` and
   anything else that begins so, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.git` and
-  the like, in any case and at any depth. The answer says how many entries that
-  was.
+  the like, in any case and at any depth. A name with a backslash, a colon or
+  control characters is too. The answer says how many entries that was.
 
 It's unpacked beside the archives and then put in place whole, at
 `extra/<run id>/crates.io/<name>-<version>`, a copy for each run. It goes with the

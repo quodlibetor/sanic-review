@@ -193,9 +193,14 @@ async fn a_package_that_the_lockfile_pins_can_be_read() {
     let path = p.w.extra().join("crates.io/rings-2.0.0");
     assert_eq!(now["path"], json!(path));
     assert_eq!(
-        (&now["version"], &now["in_this_pr"], &now["other_versions"]),
-        (&json!("2.0.0"), &json!("added"), &json!(["1.0.0"]))
+        (&now["version"], &now["other_versions_only_before_pr"]),
+        (&json!("2.0.0"), &json!("1.0.0"))
     );
+    let pinned = |answer: &Value| {
+        let at = |key: &str| answer[key].as_str().unwrap().to_owned();
+        (at("pinned_at_pr_head"), at("pinned_before_pr"))
+    };
+    assert_eq!(pinned(&now), ("yes".into(), "no".into()));
     assert!(
         now["untrusted"]
             .as_str()
@@ -211,7 +216,8 @@ async fn a_package_that_the_lockfile_pins_can_be_read() {
     // It's there already.
     assert_eq!(p.get(json!({ "name": "rings" })).await.unwrap(), now);
     let was = json!({ "name": "rings", "version": "1.0.0" });
-    assert_eq!(p.get(was).await.unwrap()["in_this_pr"], "removed");
+    let was = p.get(was).await.unwrap();
+    assert_eq!(pinned(&was), ("no".into(), "yes".into()));
     assert_eq!(p.asked(), ["rings 2.0.0", "rings 1.0.0"]);
 
     let asked = p.w.store.lock().unwrap().run_packages(p.w.run).unwrap();
@@ -243,7 +249,7 @@ async fn nothing_but_what_the_lockfile_pins_is_asked_for() {
         (json!({ "name": "tails" }), "several_versions"),
         (
             json!({ "name": "rings", "version": "9.0.0" }),
-            "several_versions",
+            "not_in_lockfile",
         ),
         (json!({ "name": "../rings" }), "invalid_arguments"),
         (
@@ -269,12 +275,42 @@ async fn nothing_but_what_the_lockfile_pins_is_asked_for() {
 }
 
 #[tokio::test]
-async fn a_pr_without_a_lockfile_that_can_be_read_is_told_so() {
-    let p = Pinned::new(Visibility::Public, "", "<<<<<<< ours").await;
-    // The base's is empty, which is one that has nothing.
-    assert_eq!(p.code(json!({ "name": "rings" })).await, "not_in_lockfile");
+async fn a_lockfile_that_couldnt_be_read_is_never_taken_for_one_without_it() {
+    let ask = json!({ "name": "rings" });
     let p = Pinned::new(Visibility::Public, "=======", "<<<<<<< ours").await;
-    assert_eq!(p.code(json!({ "name": "rings" })).await, "no_lockfile");
+    let refused = p.get(ask.clone()).await.unwrap_err();
+    assert_eq!(refused.code, "lockfile_not_read");
+    assert!(refused.message.contains("1 at the PR's head and 1 from"));
+    // The base's is empty, which is one that has nothing.
+    let p = Pinned::new(Visibility::Public, "", "<<<<<<< ours").await;
+    let refused = p.get(ask.clone()).await.unwrap_err();
+    assert_eq!(refused.code, "not_in_lockfile");
+    assert!(refused.message.contains("1 at the PR's head and 0 from"));
+
+    let p = Pinned::new(Visibility::Public, &pin("rings", "1.0.0"), "<<<<<<< ours").await;
+    p.has("rings", "1.0.0");
+    let given = p.get(ask).await.unwrap();
+    let has = given["pinned_at_pr_head"].as_str().unwrap();
+    assert!(has.starts_with("unknown"), "{has}");
+    assert!(given["not_read"].as_str().unwrap().contains("1 at the PR"));
+}
+
+/// A fork can have the name and version that crates.io has.
+#[tokio::test]
+async fn what_the_pr_has_from_elsewhere_is_never_passed_off_as_crates_ios() {
+    let ours = pin("rings", "1.0.0");
+    let fork = ours.replace(FROM_CRATES_IO, "git+https://github.com/eggman/rings#abc");
+    let ask = json!({ "name": "rings" });
+    let p = Pinned::new(Visibility::Public, &ours, &fork).await;
+    p.has("rings", "1.0.0");
+    assert_eq!(p.code(ask.clone()).await, "not_from_registry");
+    assert_eq!(p.asked(), Vec::<String>::new());
+
+    let p = Pinned::new(Visibility::Public, &ours, &(ours.clone() + &fork)).await;
+    p.has("rings", "1.0.0");
+    let given = p.get(ask).await.unwrap();
+    let says = given["also_from_elsewhere"].as_str().unwrap();
+    assert!(says.contains("at the PR's head 1.0.0"), "{says}");
 }
 
 #[tokio::test]
