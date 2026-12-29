@@ -3679,23 +3679,23 @@ details.prmore summary {
     margin: 0;
   }
 
-  .sidesec > .yourreview .verdict {
+  :is(.sidesec > .yourreview, .yourreview.compact) .verdict {
     flex-flow: row wrap;
     margin: 0 0 0 auto;
     gap: var(--space-4);
   }
 
-  .sidesec > .yourreview .vcard {
+  :is(.sidesec > .yourreview, .yourreview.compact) .vcard {
     align-items: center;
     padding: var(--space-2) var(--space-7);
     font-size: var(--text-md);
   }
 
-  .sidesec > .yourreview .vcard b {
+  :is(.sidesec > .yourreview, .yourreview.compact) .vcard b {
     font-weight: 500;
   }
 
-  .sidesec > .yourreview .vcard input {
+  :is(.sidesec > .yourreview, .yourreview.compact) .vcard input {
     margin: 0;
   }
 
@@ -3703,6 +3703,14 @@ details.prmore summary {
     width: auto;
     min-height: 30px;
     margin: 0;
+  }
+}
+
+/* The tally beside it says as much, and the line stays short enough for the
+   scroll margin above. */
+@media (max-width: 640px) {
+  .yourreview.compact .decided {
+    display: none;
   }
 }
 

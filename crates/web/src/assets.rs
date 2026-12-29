@@ -539,6 +539,10 @@ mod tests {
                 assert!(!narrow.contains(&hidden), "{part}");
             }
         }
+        // Over the files as over the drafts, the verdicts wrap whole.
+        assert!(STYLE.contains(
+            "  :is(.sidesec > .yourreview, .yourreview.compact) .verdict {\n    flex-flow: row wrap;"
+        ));
     }
 
     #[test]
