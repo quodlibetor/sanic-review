@@ -92,10 +92,11 @@ fn main() {
 }
 
 /// Runs git in `dir`, returning its trimmed stdout, or `None` if git is
-/// missing or fails.
+/// missing or fails. Starts no file watcher, whatever your config says: it
+/// would outlive the build, and the checkout.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
-        .arg("-C")
+        .args(["-c", "core.fsmonitor=false", "-C"])
         .arg(dir)
         .args(args)
         .output()
