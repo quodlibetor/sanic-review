@@ -18,7 +18,7 @@ Nothing is posted until you click.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/index-dark.png">
-  <img src="docs/images/index.png" alt="The dashboard index: filters beside the reviews you owe, with your PRs in a second tab. The reviews are in sections: needs you, groups of related PRs, held, in flight and nothing to do now. Each row leads with its next step, such as drafts to decide on, drafts to post, a comment to answer or a failed run, then the PR's title, and ends with who has reviewed it.">
+  <img src="docs/images/index.png" alt="The dashboard index: filters beside the reviews you owe, with your PRs in a second tab. The reviews are in sections: needs you, groups of related PRs, held, in flight and nothing to do now. Each row leads with a status chip, such as 4 drafts, 3 to post, 1 to answer, Failed, Held, Running or You approved, then the PR's title, and ends with who has reviewed it. A group is a box whose header is one line: its name, a bar with a coloured segment for each state its PRs are in, how many need you and how many it has.">
 </picture>
 
 ## What it isn't
@@ -201,13 +201,21 @@ a PR nobody has approved whose request was cleared by a comment review, yours or
 which leads with `Not approved`, or `Needs re-review` once commits are pushed since your own review),
 **Held** (waiting for you to start them), **In flight** and **Nothing to do
 now**. Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
-Each row leads with one status: on your PRs what they wait for, such as
-`Needs review`, `Commented` or `Mergeable`, and on others' whether you've
-reviewed them as they are now, such as `Needs re-review` or `You approved`.
-Small tags beside it say `Conflicts`, `Draft` or `Blocked`, and the row says
-who has reviewed the PR and how.
+Each row leads with one status: what you have to do, such as `4 drafts` or
+`1 to answer`, or else on your PRs what they wait for, such as
+`Needs review`, `Commented` or `Mergeable`, and on others' where the review
+is, such as `Held` or `Running`, or whether you've reviewed them as they are
+now, such as `Needs re-review` or `You approved`.
+Small tags with it say `Conflicts`, `Draft` or `Blocked`, and on your own PRs
+what your local copy has that the PR doesn't: `Unpushed`, `Local differs`,
+`Local conflict` or `Description differs` (see [Configuration](#configuration)).
+The row ends with who has reviewed the PR and how.
 A group of PRs (pasted from Slack, or added from a row's `group` menu or `labels add`)
-is a box of its own, headed by a bar of how far its PRs have got.
+is a box of its own, under a one-line header: its name, a bar of how far its
+PRs have got, how many need you and how many it has. Click the header to fold
+it, or the name for the group's own page. A PR there that sanic-review isn't
+polling, such as one in a repo no profile covers, says `Not polled` rather than
+what GitHub last said of it.
 Only PRs with recent activity are shown; a line over the list says how many
 older ones are hidden and lets you widen the window.
 
