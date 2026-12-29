@@ -15,7 +15,7 @@ use std::{
 
 use common::{key, remote};
 use sanic_core::{
-    config::{Config, Effort, Reach, RunnerSettings},
+    config::{Config, DependencySource, Effort, Reach, RunnerSettings},
     manual::{AutoAuthors, OtherAuthors},
     repo::RepoName,
     run::{
@@ -178,6 +178,7 @@ fn profile(instructions: Vec<PathBuf>) -> AgentProfile {
         withheld: vec![],
         gone: vec![],
         agent_github: true,
+        dependency_source: DependencySource::Never,
         trusted_bases: vec![],
     }
 }

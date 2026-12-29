@@ -16,7 +16,7 @@ use std::{
 
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use sanic_core::{
-    config::{Effort, Profile, Reach, RunnerSettings},
+    config::{DependencySource, Effort, Profile, Reach, RunnerSettings},
     pr::PrKey,
     repo::{RepoName, Visibility},
     run::{
@@ -66,6 +66,8 @@ pub struct AgentProfile {
     pub gone: Vec<RepoName>,
     /// See [`Profile::agent_github`].
     pub agent_github: bool,
+    /// See [`Profile::dependency_source`].
+    pub dependency_source: DependencySource,
     /// See [`Profile::trusted_bases`].
     pub trusted_bases: Vec<String>,
 }
@@ -195,6 +197,7 @@ impl From<&Profile> for AgentProfile {
             withheld: Vec::new(),
             gone: Vec::new(),
             agent_github: profile.agent_github,
+            dependency_source: profile.dependency_source,
             trusted_bases: profile.trusted_bases.clone(),
         }
     }

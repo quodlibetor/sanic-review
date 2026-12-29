@@ -658,6 +658,7 @@ skip_titles = ["wip*"]                 # added to review_requests.skip_titles
 # reach = ["my-org/shared", "my-libs"] # repos and orgs to reach, never watched
 # private_reach_from_public = true     # see PRs in public repositories
 # agent_github = false                 # its agents can't ask for repositories
+# dependency_source = "always"         # or "never": see What the PR depends on
 # trusted_bases = ["develop"]          # its .claude may run as you: see The .claude hold
 repos = [{ github = "my-org" }]
 

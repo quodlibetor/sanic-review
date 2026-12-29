@@ -5,8 +5,8 @@ use sanic_core::config::{
     AUTO_MODEL, DEFAULT_API_URL, DEFAULT_AUTHORS, DEFAULT_CLAUDE, DEFAULT_CONFIRM_LOCAL_ACTIONS,
     DEFAULT_GIT_URL, DEFAULT_MANUAL_REVIEWS, DEFAULT_MAX_RUNS, DEFAULT_MIN_NOTIFICATION_POLL,
     DEFAULT_MIN_REFRESH, DEFAULT_QUIET, DEFAULT_RECONCILE, DEFAULT_RUN_TIMEOUT,
-    DEFAULT_SKIP_DRAFTS, DEFAULT_TEAMS, DEFAULT_TOOLS, DEFAULT_UPDATED_WITHIN_DAYS, Effort,
-    SAFE_TOOLS,
+    DEFAULT_SKIP_DRAFTS, DEFAULT_TEAMS, DEFAULT_TOOLS, DEFAULT_UPDATED_WITHIN_DAYS,
+    DependencySource, Effort, SAFE_TOOLS,
 };
 
 use sanic_core::manual::OtherAuthors;
@@ -356,6 +356,13 @@ pub const PROFILE: &[Field] = &[
         Fallback::Value(|| "true".into()),
         "let agents search and check out more repos in reach",
     ),
+    Field::new(
+        "dependency_source",
+        Kind::Text,
+        Fallback::Value(|| "public".into()),
+        "PRs whose crates agents may read, which tells crates.io their names",
+    )
+    .choices(DependencySource::NAMES),
     Field::new(
         "trusted_bases",
         Kind::List,

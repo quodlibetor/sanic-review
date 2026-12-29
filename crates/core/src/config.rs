@@ -467,6 +467,34 @@ impl FromStr for Effort {
     }
 }
 
+/// For which PRs' reviews agents may have the source of the packages that the
+/// PR's lockfile pins. The registry learns which ones, so by default only for
+/// those that anyone can read there.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DependencySource {
+    #[default]
+    Public,
+    Always,
+    Never,
+}
+
+impl DependencySource {
+    /// The names the config has for them.
+    pub const NAMES: &[&str] = &["public", "always", "never"];
+
+    /// Whether it's for a PR in a repository that `visibility` can read. One
+    /// that isn't known counts as private.
+    #[must_use]
+    pub fn covers(self, visibility: Option<Visibility>) -> bool {
+        match self {
+            Self::Public => visibility == Some(Visibility::Public),
+            Self::Always => true,
+            Self::Never => false,
+        }
+    }
+}
+
 impl Keys {
     /// As the config writes it.
     #[must_use]
@@ -523,6 +551,9 @@ pub struct Profile {
     /// Whether its agents may ask `serve` for more repositories in its reach
     /// while they run.
     pub agent_github: bool,
+    /// Which PRs' packages its agents may ask `serve` for the source of. None
+    /// without [`Profile::agent_github`].
+    pub dependency_source: DependencySource,
     /// The branches, besides each repository's default one, whose `.claude`
     /// doesn't hold a PR that is to be merged into them. By exact name, in the
     /// PR's own repository, whichever that is.
@@ -1288,6 +1319,7 @@ fn resolve_profile(
             .wrap_err("in `reach`")?,
         private_reach_from_public: raw.private_reach_from_public,
         agent_github: raw.agent_github.unwrap_or(true),
+        dependency_source: raw.dependency_source.unwrap_or_default(),
         trusted_bases: raw
             .trusted_bases
             .into_iter()
@@ -1564,6 +1596,7 @@ struct RawProfile {
     #[serde(default)]
     private_reach_from_public: bool,
     agent_github: Option<bool>,
+    dependency_source: Option<DependencySource>,
     #[serde(default)]
     trusted_bases: Vec<String>,
     // Entries are converted by hand so errors can say which shape was meant.
@@ -2237,6 +2270,31 @@ mod tests {
             let err = format!("{err:?}");
             assert!(err.contains("trusted_bases"), "{bad}: {err}");
         }
+    }
+
+    #[test]
+    fn packages_are_for_public_prs_unless_a_profile_says_otherwise() {
+        let set = |line: &str| {
+            let text = format!("[profile.p]\n{line}\nrepos = [{{ github = \"org\" }}]\n");
+            let config = Config::parse(&text, Path::new("/base"), &FakeResolver::new(&[]))?;
+            Ok::<_, color_eyre::Report>(config.profiles[0].dependency_source)
+        };
+        let public = Some(Visibility::Public);
+        for (line, covered) in [
+            ("", [true, false, false]),
+            ("dependency_source = \"public\"", [true, false, false]),
+            ("dependency_source = \"always\"", [true; 3]),
+            ("dependency_source = \"never\"", [false; 3]),
+        ] {
+            let set = set(line).unwrap();
+            let asked = [public, Some(Visibility::Private), None];
+            assert_eq!(asked.map(|seen| set.covers(seen)), covered, "{line}");
+        }
+        for name in DependencySource::NAMES {
+            assert!(set(&format!("dependency_source = {name:?}")).is_ok());
+        }
+        assert!(set("dependency_source = true").is_err());
+        assert!(set("dependency_source = \"private\"").is_err());
     }
 
     #[test]
