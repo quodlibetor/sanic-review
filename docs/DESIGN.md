@@ -2327,9 +2327,14 @@ it is ever built or run:
 - Its size packed and unpacked, its number of entries, and the length and depth of
   a path have limits, counted while it unpacks and not taken from what it says.
 - Everything has to be under the one directory a crate's archive has. An absolute
-  path, a `..`, one path twice or a second size for a file spoils all of it.
-- Only regular files and directories are made, none of them executable. Links and
-  special files are left out.
+  path, a `..` or one path twice spoils all of it.
+- An archive is refused if programs could read it in different ways, since what the
+  agent reads has to be what cargo builds: a name or size given twice, a header for
+  all files, a sparse file, a kind of entry that only some know, a file under a
+  link, or anything after its end. A test compares what's unpacked of odd archives
+  with what the tar crate makes of them, which cargo uses.
+- Only regular files and directories are made, none of them executable. Symlinks
+  are left out.
 - So is what could pass for instructions, skills or settings: `.claude` and
   anything else that begins so, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.git` and
   the like, in any case and at any depth. The answer says how many entries that
