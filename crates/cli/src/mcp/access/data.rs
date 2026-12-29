@@ -8,11 +8,12 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
+    path::Path,
     sync::{Arc, Mutex, atomic::AtomicU32},
 };
 
 use color_eyre::eyre::Report;
-use sanic_core::data_tools::{DataTool, MAX_VALUE};
+use sanic_core::data_tools::DataTool;
 use sanic_runner::{
     data_tools::{MAX_ESCAPED, Ran, ready},
     plugin::off_default_branch,
@@ -34,9 +35,6 @@ const ALL_AT_ONCE: usize = 4;
 /// How much longer than its tool's own timeout a call waits for its turn, so that
 /// one behind a call that takes all of that gets it.
 const TURN_GRACE: Duration = Duration::from_secs(2);
-
-/// The most of a call's arguments, in bytes, that is put on record.
-const MAX_RECORDED: usize = 4 * MAX_VALUE;
 
 /// What goes beside the output has to fit too.
 const _: () = assert!(MAX_ESCAPED + 4096 <= MAX_ANSWER);
@@ -109,7 +107,7 @@ impl Access {
             chat: grant.by.chat,
             asked_at: rfc3339(self.clock.now()),
             tool: tool.name.clone(),
-            arguments: recorded(arguments),
+            arguments: arguments.to_string(),
             error: Some("cut_short".into()),
         };
         let row = lock(&self.store).record_data_call(grant.by.run, &call);
@@ -164,18 +162,13 @@ impl Access {
         };
         // Once nothing is left to wait for.
         self.may_have_data(grant).await?;
-        let ran = async {
-            let own: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-            ready(tool, &self.data_dir, &own)?.run(&args).await
-        };
-        let ran = ran.await.map_err(|err| {
+        attempt(tool, &args, &self.data_dir).await.map_err(|err| {
             warn!(url = %grant.terms.key.url(), tool = tool.name, "running a data tool failed: {err:?}");
             Refusal::new(
                 "tool_unavailable",
                 "sanic-review couldn't run it; its log says why. Go on without it.",
             )
-        })?;
-        answered(ran, tool)
+        })?
     }
 
     /// Refuses an agent whose review anyone may read, or may do for all GitHub
@@ -232,14 +225,29 @@ fn past_limit() -> Refusal {
     )
 }
 
-/// `arguments` for the record, cut to [`MAX_RECORDED`].
-fn recorded(arguments: &Value) -> String {
-    let mut text = arguments.to_string();
-    if text.len() > MAX_RECORDED {
-        text.truncate(text.floor_char_boundary(MAX_RECORDED));
-        text.push('…');
+/// Runs `tool` with `args`, from [`DataTool::render`]: what its agent gets, or
+/// why it couldn't be run at all.
+async fn attempt(
+    tool: &DataTool,
+    args: &[String],
+    data_dir: &Path,
+) -> Result<Result<Value, Refusal>, Report> {
+    let own: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let ran = ready(tool, data_dir, &own)?.run(args).await?;
+    Ok(answered(ran, tool))
+}
+
+/// What an agent would get for calling `tool` with `arguments`, by any run that
+/// may.
+pub(in crate::mcp) async fn try_out(
+    tool: &DataTool,
+    arguments: &Value,
+    data_dir: &Path,
+) -> Result<Result<Value, Refusal>, Report> {
+    match tool.render(arguments) {
+        Ok(args) => attempt(tool, &args, data_dir).await,
+        Err(why) => Ok(Err(Refusal::new("invalid_arguments", why))),
     }
-    text
 }
 
 /// What the agent gets of what `tool`'s command came to.

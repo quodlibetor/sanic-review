@@ -248,6 +248,71 @@ fn labels_and_its_groups_alias_list_groups() {
     }
 }
 
+#[test]
+fn what_stops_tools_try_stops_its_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let block = dir.path().join("block.toml");
+    let pid = dir.path().join("pid");
+    let script = "echo $$ > \\\"$1\\\"; sleep 300";
+    let tool = format!(
+        "[data_tools.rings]\ndescription = \"d\"\ndir = \"/\"\n\
+         command = [\"/bin/sh\", \"-c\", \"{script}\", \"sh\", \"{}\"]\n",
+        pid.display()
+    );
+    std::fs::write(&block, tool).unwrap();
+    let kill = |sig: &str, pid: &str| {
+        let mut kill = Command::new("kill");
+        kill.args([sig, pid]).stderr(std::process::Stdio::null());
+        kill.status().unwrap().success()
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..600 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("not in time: {what}");
+    };
+    for sig in ["-INT", "-TERM", "-HUP"] {
+        let _ = std::fs::remove_file(&pid);
+        let mut attempt = Command::new(env!("CARGO_BIN_EXE_sanic-review"));
+        attempt
+            .args(["tools", "try", "rings", "--file"])
+            .arg(&block);
+        attempt.env("HOME", dir.path());
+        let mut attempt = attempt.spawn().unwrap();
+        let started = || std::fs::read_to_string(&pid).unwrap_or_default();
+        until("it started", &|| started().ends_with('\n'));
+        assert!(kill(sig, &attempt.id().to_string()));
+        assert!(!attempt.wait().unwrap().success());
+        until("its command ended", &|| !kill("-0", started().trim()));
+    }
+}
+
+/// An agent of yours can run `tools add`, but can't say yes for you.
+#[test]
+fn a_data_tool_isnt_added_without_a_terminal_to_ask_in() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let config = dir.path().join("config.toml");
+    let text = "[profile.default]\nrepos = [{ github = \"quodlibetor\" }]\n";
+    std::fs::write(&config, text).unwrap();
+    let block = dir.path().join("block.toml");
+    let tool = "[data_tools.rings]\ndescription = \"d\"\ncommand = [\"/bin/echo\"]\n";
+    std::fs::write(&block, tool).unwrap();
+    let mut add = sanic_review();
+    add.args(["tools", "add"]).arg(&block);
+    add.arg("--config").arg(&config);
+    add.arg("--data-dir").arg(dir.path().join("data"));
+    // Piped, as an agent's commands are.
+    let output = add.env("NO_COLOR", "1").output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("only you can say yes"), "{said}");
+    assert!(said.contains("/bin/echo"), "{said}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+}
+
 /// Installs under the home it's given, never this machine's.
 #[test]
 fn install_skill_writes_under_the_home_directory() {
@@ -263,6 +328,10 @@ fn install_skill_writes_under_the_home_directory() {
     let skill = home.path().join(".claude/skills/sanic-review/SKILL.md");
     let text = std::fs::read_to_string(&skill).unwrap();
     assert!(text.starts_with("---\nname: sanic-review\n"), "{text}");
+    let tools = home
+        .path()
+        .join(".claude/skills/sanic-review-tools/SKILL.md");
+    assert!(tools.is_file());
 
     let config = tempfile::TempDir::new().unwrap();
     let output = sanic_review()

@@ -21,6 +21,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use color_eyre::eyre::Result;
+use sanic_core::data_tools::DataTool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
@@ -92,6 +94,20 @@ impl Refusal {
             None => code.clone(),
         }
     }
+}
+
+/// Calls `tool` with `arguments`, and gives what an agent that may would read.
+/// An error if it can't be run.
+pub async fn try_data_tool(
+    tool: &DataTool,
+    arguments: &Value,
+    data_dir: &Path,
+) -> Result<bridge::Told> {
+    let answer = access::data::try_out(tool, arguments, data_dir).await?;
+    Ok(bridge::told(match answer {
+        Ok(given) => Answer::Given(given),
+        Err(refusal) => Answer::Refused(refusal),
+    }))
 }
 
 /// Where the socket and what guards it are.

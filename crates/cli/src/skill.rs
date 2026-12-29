@@ -1,8 +1,8 @@
-//! `sanic-review install-skill`: writes the Claude Code skill that teaches
-//! agents to group the PRs they open with `labels add`, under the user's
-//! own skills. It's the user's skill, run by their own agents: a review
-//! run never loads it, since only the skills a profile names are linked
-//! into a run's `sanic` plugin.
+//! `sanic-review install-skill`: writes the Claude Code skills that teach
+//! agents to group the PRs they open with `labels add`, and to write a data
+//! tool, under the user's own skills. They're the user's, for their own
+//! agents: a review run never loads them, since only the skills a profile
+//! names, and its data tools', are in a run's `sanic` plugin.
 
 use std::path::{Path, PathBuf};
 
@@ -11,8 +11,17 @@ use color_eyre::{
     eyre::{Result, WrapErr, eyre},
 };
 
-/// The skill `install-skill` writes, as checked in.
-pub const SKILL: &str = include_str!("../../../.claude/skills/sanic-review/SKILL.md");
+/// The skills `install-skill` writes, as checked in, by name.
+const SKILLS: [(&str, &str); 2] = [
+    (
+        "sanic-review",
+        include_str!("../../../.claude/skills/sanic-review/SKILL.md"),
+    ),
+    (
+        "sanic-review-tools",
+        include_str!("../../../.claude/skills/sanic-review-tools/SKILL.md"),
+    ),
+];
 
 /// Claude Code's config directory: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
 fn claude_dir() -> Result<PathBuf> {
@@ -29,29 +38,39 @@ pub fn install(force: bool) -> Result<()> {
     Ok(())
 }
 
-/// Writes the skill under `base`'s `skills/sanic-review/`. A copy there
-/// that differs, perhaps edited, is only replaced with `force`. Returns
-/// what to print.
+/// Writes each skill under `base`'s `skills/<name>/`. A copy there that
+/// differs, perhaps edited, is only replaced with `force`, and keeps none of the
+/// others from being written. Returns what to print.
 fn install_in(base: &Path, force: bool) -> Result<String> {
-    let path = base.join("skills").join("sanic-review").join("SKILL.md");
-    match std::fs::read_to_string(&path) {
-        Ok(existing) if existing == SKILL => {
-            return Ok(format!("{} is already up to date", path.display()));
+    let mut said = Vec::new();
+    let mut differ = Vec::new();
+    for (name, skill) in SKILLS {
+        let path = base.join("skills").join(name).join("SKILL.md");
+        match std::fs::read_to_string(&path) {
+            Ok(existing) if existing == skill => {
+                said.push(format!("{} is already up to date", path.display()));
+                continue;
+            }
+            Ok(_) if !force => {
+                differ.push(path.display().to_string());
+                continue;
+            }
+            _ => {}
         }
-        Ok(_) if !force => {
-            return Err(eyre!(
-                "{} exists and differs from this version's skill",
-                path.display()
-            )
-            .suggestion("pass --force to replace it"));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).wrap_err_with(|| format!("creating {}", dir.display()))?;
         }
-        _ => {}
+        std::fs::write(&path, skill).wrap_err_with(|| format!("writing {}", path.display()))?;
+        said.push(format!("Wrote {}", path.display()));
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).wrap_err_with(|| format!("creating {}", dir.display()))?;
+    if differ.is_empty() {
+        return Ok(said.join("\n"));
     }
-    std::fs::write(&path, SKILL).wrap_err_with(|| format!("writing {}", path.display()))?;
-    Ok(format!("Wrote {}", path.display()))
+    said.push(format!(
+        "{} exists and differs from this version's skill",
+        differ.join(" and ")
+    ));
+    Err(eyre!("{}", said.join("\n")).suggestion("pass --force to replace it"))
 }
 
 #[cfg(test)]
@@ -59,26 +78,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_skill_has_frontmatter_claude_code_reads() {
-        assert!(SKILL.starts_with("---\nname: sanic-review\ndescription: "));
-        assert!(SKILL.contains("sanic-review labels add"));
+    fn the_skills_have_frontmatter_claude_code_reads() {
+        for (name, skill) in SKILLS {
+            assert!(skill.starts_with(&format!("---\nname: {name}\ndescription: ")));
+        }
+        assert!(SKILLS[0].1.contains("sanic-review labels add"));
+    }
+
+    /// Its example has to be a block that `tools check` would take.
+    #[test]
+    fn the_data_tool_that_the_skill_shows_is_one() {
+        let (_, example) = SKILLS[1].1.split_once("```toml\n").unwrap();
+        let (example, _) = example.split_once("```").unwrap();
+        let tools = sanic_core::data_tools::parse_block(example, Path::new("/")).unwrap();
+        assert_eq!(tools[0].params.len(), 3);
     }
 
     #[test]
     fn install_writes_once_and_replaces_an_edited_copy_only_when_forced() {
         let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("skills/sanic-review/SKILL.md");
+        let path = |name: &str| dir.path().join(format!("skills/{name}/SKILL.md"));
+        let read = |name| std::fs::read_to_string(path(name)).unwrap();
         let out = install_in(dir.path(), false).unwrap();
-        assert_eq!(out, format!("Wrote {}", path.display()));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), SKILL);
+        for (name, skill) in SKILLS {
+            assert!(out.contains(&format!("Wrote {}", path(name).display())));
+            assert_eq!(read(name), skill);
+        }
         let out = install_in(dir.path(), false).unwrap();
-        assert!(out.ends_with("is already up to date"), "{out}");
+        assert!(!out.contains("Wrote"), "{out}");
 
-        std::fs::write(&path, "edited").unwrap();
+        let [(edited, skill), (other, others)] = SKILLS;
+        std::fs::write(path(edited), "edited").unwrap();
+        std::fs::remove_file(path(other)).unwrap();
         let err = install_in(dir.path(), false).unwrap_err();
         assert!(err.to_string().contains("differs"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited");
+        assert_eq!((&*read(edited), &*read(other)), ("edited", others));
         install_in(dir.path(), true).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), SKILL);
+        assert_eq!(read(edited), skill);
     }
 }

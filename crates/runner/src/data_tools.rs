@@ -334,7 +334,8 @@ impl Ready<'_> {
 }
 
 /// The password in `url`, if it's a URL with one.
-fn url_password(url: &str) -> Option<&str> {
+#[must_use]
+pub fn url_password(url: &str) -> Option<&str> {
     let (_, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let (user, _) = authority.rsplit_once('@')?;

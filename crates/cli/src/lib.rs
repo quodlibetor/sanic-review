@@ -24,6 +24,7 @@ mod serve;
 mod setup;
 mod skill;
 mod sync;
+mod tools;
 mod tui;
 mod version;
 mod visibility;
@@ -66,6 +67,9 @@ enum Command {
     /// review.
     #[command(alias = "groups")]
     Labels(labels::LabelsArgs),
+    /// Set up the commands of yours that review agents can call to look things
+    /// up in your own systems.
+    Tools(tools::ToolsArgs),
     /// Ask review agents what in their environment got in the way, to improve
     /// sanic-review. Nothing is posted.
     #[cfg(feature = "critique")]
@@ -74,10 +78,11 @@ enum Command {
     /// starts it; it's no use by hand.
     #[command(hide = true)]
     McpBridge(mcp::bridge::BridgeArgs),
-    /// Install the skill that teaches Claude Code agents to group the PRs
-    /// they open, under ~/.claude/skills (or `$CLAUDE_CONFIG_DIR/skills`).
+    /// Install the skills that teach Claude Code agents to group the PRs they
+    /// open and to write data tools, under ~/.claude/skills (or
+    /// `$CLAUDE_CONFIG_DIR/skills`).
     InstallSkill {
-        /// Replace an installed copy that differs from this version's.
+        /// Replace installed copies that differ from this version's.
         #[arg(long)]
         force: bool,
     },
@@ -199,6 +204,10 @@ impl Cli {
             Command::Labels(args) => {
                 logging::init_stdout();
                 labels::run(&args).await
+            }
+            Command::Tools(args) => {
+                logging::init_stderr();
+                tools::run(args).await
             }
             #[cfg(feature = "critique")]
             Command::Critique(args) => {

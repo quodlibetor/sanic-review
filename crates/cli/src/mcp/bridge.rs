@@ -322,16 +322,30 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
+/// What an agent reads of a call's answer.
+pub struct Told {
+    pub text: String,
+    /// Whether that's why it got nothing.
+    pub refused: bool,
+}
+
+pub(super) fn told(answer: Answer) -> Told {
+    match answer {
+        Answer::Given(given) => Told {
+            text: given.to_string(),
+            refused: false,
+        },
+        Answer::Refused(Refusal { code, message, .. }) => Told {
+            text: json!({ "code": code, "message": message }).to_string(),
+            refused: true,
+        },
+    }
+}
+
 /// A call's answer as MCP has it. A refusal is a result too, one the agent
 /// reads and acts on; it never fails the run.
 fn called(answer: Answer) -> Value {
-    let (text, refused) = match answer {
-        Answer::Given(given) => (given.to_string(), false),
-        Answer::Refused(Refusal { code, message, .. }) => (
-            json!({ "code": code, "message": message }).to_string(),
-            true,
-        ),
-    };
+    let Told { text, refused } = told(answer);
     json!({ "content": [{ "type": "text", "text": text }], "isError": refused })
 }
 

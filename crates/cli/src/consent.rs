@@ -1,6 +1,7 @@
 //! Asking you before a command starts an agent past a `.claude` warning.
 
 use std::{
+    fs::File,
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     os::fd::AsFd,
     time::Duration,
@@ -28,6 +29,22 @@ pub(crate) fn past_hold(given: bool, question: &str) -> Result<()> {
     can_ask()?;
     put(question, std::io::stderr())?;
     heed(is_yes(std::io::stdin().lock())?)
+}
+
+/// Goes on only if you answer `question` with a yes in the terminal: nothing
+/// else can say it for you. It's asked there even if stdin is something else.
+pub(crate) fn in_terminal(question: &str) -> Result<()> {
+    let terminal = File::options().read(true).write(true).open("/dev/tty");
+    let terminal = terminal
+        .ok()
+        .filter(|_| std::io::stderr().is_terminal())
+        .ok_or_else(|| eyre!("not done: only you can say yes, and there's no terminal to ask in"))
+        .suggestion("run it yourself, in a terminal")?;
+    tcflush(&terminal, QueueSelector::IFlush).wrap_err("clearing what was typed before")?;
+    put(question, &terminal)?;
+    is_yes(BufReader::new(&terminal))?
+        .then_some(())
+        .ok_or_else(|| eyre!("not done, as you asked"))
 }
 
 /// [`past_hold`] once something listens for Ctrl-C, which then no longer ends
@@ -97,7 +114,7 @@ fn can_ask() -> Result<()> {
 fn put(question: &str, mut to: impl Write) -> Result<()> {
     write!(to, "{question} [y/N] ")
         .and_then(|()| to.flush())
-        .wrap_err("asking whether to start it")
+        .wrap_err("asking you")
 }
 
 fn heed(yes: bool) -> Result<()> {

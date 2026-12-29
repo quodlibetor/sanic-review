@@ -8,7 +8,7 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use color_eyre::eyre::{Result, WrapErr, bail};
+use color_eyre::eyre::{Result, WrapErr, bail, ensure};
 use sanic_core::{
     config::{CheckoutResolver, Config, Unloadable},
     manual::ManualReviews,
@@ -455,6 +455,72 @@ pub fn set_confirm_local_actions_in_file(
         Err(err) => return Ok(Err(Unloadable(err))),
     };
     edit_text(path, &text, |doc| set_confirm_local_actions(doc, on)).map(Ok)
+}
+
+/// Lets the agents of `[profile.<profile>]` call the data tool `name`.
+pub fn grant_data_tool(doc: &mut DocumentMut, profile: &str, name: &str) -> Result<()> {
+    let table = doc
+        .get_mut("profile")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|profiles| profiles.get_mut(profile))
+        .and_then(Item::as_table_like_mut);
+    let Some(table) = table else {
+        bail!("there's no `[profile.{profile}]` in the config");
+    };
+    let item = table
+        .entry("data_tools")
+        .or_insert(Item::Value(Value::Array(Array::new())));
+    let Some(names) = item.as_array_mut() else {
+        bail!("`data_tools` in `[profile.{profile}]` is not a list");
+    };
+    if !names.iter().any(|had| had.as_str() == Some(name)) {
+        push_on_own_line(names, name.into());
+    }
+    Ok(())
+}
+
+/// Adds `block`, tables that the config file at `path` doesn't have, at its
+/// end, and applies `edit`. The file is only written if it then loads, has
+/// `block` as it reads by itself, and lost nothing.
+pub fn add_text_to_file(
+    path: &Path,
+    block: &str,
+    resolver: &dyn CheckoutResolver,
+    edit: impl FnOnce(&mut DocumentMut) -> Result<()>,
+) -> Result<()> {
+    let _turn = take_turn();
+    let (_, text) = Config::load_with_text(path, resolver)?;
+    let mut doc: DocumentMut = text
+        .parse()
+        .wrap_err_with(|| format!("parsing config {}", path.display()))?;
+    edit(&mut doc)?;
+    let edited = doc.to_string();
+    let new = format!("{}\n\n{}\n", edited.trim_end(), block.trim());
+    let mut expected: toml::Table = toml::from_str(&edited)?;
+    merge(&mut expected, toml::from_str(block)?)?;
+    let found: toml::Table = toml::from_str(&new).wrap_err("adding it to the config")?;
+    ensure!(
+        found == expected,
+        "at the end of the config, it would mean something else; write each as a `[table]` of its \
+         own"
+    );
+    let base = path.parent().unwrap_or(Path::new("/"));
+    Config::parse(&new, base, resolver).wrap_err("with it, the config wouldn't load")?;
+    write_atomically(path, &new)
+}
+
+/// Adds what `more` has to `table`, which can't have any of it but tables.
+fn merge(table: &mut toml::Table, more: toml::Table) -> Result<()> {
+    for (key, value) in more {
+        match (table.get_mut(&key), value) {
+            (None, value) => {
+                table.insert(key, value);
+            }
+            (Some(toml::Value::Table(had)), toml::Value::Table(value)) => merge(had, value)?,
+            _ => bail!("the config has `{key}` already"),
+        }
+    }
+    Ok(())
 }
 
 /// Applies `edit` to the config file at `path`, writing it back if `edit`

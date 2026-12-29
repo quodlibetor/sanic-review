@@ -3124,6 +3124,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "toml",
  "toml_edit",
  "tracing",
  "tracing-error",

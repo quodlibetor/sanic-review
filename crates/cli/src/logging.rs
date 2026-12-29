@@ -43,7 +43,6 @@ pub fn init_stdout() {
 }
 
 /// Logs to stderr, for a command whose stdout is its result.
-#[cfg(feature = "critique")]
 pub fn init_stderr() {
     let ansi = color() && io::stderr().is_terminal();
     tracing_subscriber::registry()
