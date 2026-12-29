@@ -50,6 +50,7 @@ use super::{
     read_line, socket_dir,
 };
 use crate::{
+    references::References,
     visibility::{Listed, Looked, Lookups, Pulled, Searched, Visibilities},
     work::tests::{gated_pr, queued},
 };
@@ -756,6 +757,46 @@ async fn a_fetch_that_outlasts_its_call_is_there_for_the_next() {
         (&given["commit"], lib(&given)),
         (&json!(commit), "one".into())
     );
+}
+
+/// A run went on without a reference repository that was still being fetched.
+/// Its agent asks for it, and waits for that fetch rather than begin another.
+#[tokio::test]
+async fn what_a_run_stopped_waiting_for_is_there_for_its_agent_to_ask_for() {
+    let w = World::new(Visibility::Private).await;
+    let commit = w.push("org/rings", "one");
+    let (url, held, connections) = slow(&w, 1);
+    let clock = Arc::new(SystemClock);
+    let references = References::new(&w.data, Arc::clone(&w.store), clock);
+    let references = Arc::new(references.waiting(Duration::from_secs(4)));
+    let downloads = Downloads::in_data_dir(&w.data);
+    downloads.begin_run(w.run);
+    let rings = [RepoName::new("org", "rings")];
+    let without = references.latest(w.run, &url, &rings, true).await;
+    assert!(without[0].dir.is_none() && without[0].reference.error.is_some());
+    let fetch = held.recv_timeout(Duration::from_secs(20)).unwrap();
+
+    grant_slow(&w, url, Duration::from_mins(1)).await;
+    let let_go = async {
+        // The agent's look, which comes before its fetch would.
+        while connections.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        answer(&w.dir.path().join("github"), fetch);
+    };
+    let (given, ()) = tokio::join!(w.checkout("org/rings"), let_go);
+    let given = given.unwrap();
+    assert_eq!(connections.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        (&given["commit"], lib(&given)),
+        (&json!(commit), "one".into())
+    );
+    // Its log keeps both: that it began without it, and that it came.
+    let lines = downloads.lines(w.run).unwrap().lines;
+    let got = |asked| &lines.iter().find(|line| line.asked == asked).unwrap().got;
+    assert!(matches!(got(false), Got::Without { older: false, .. }));
+    assert_eq!(got(true), &Got::Yes);
 }
 
 #[tokio::test]

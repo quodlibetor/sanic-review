@@ -2044,7 +2044,14 @@ lacks it. This costs no API rate limit. Runs that need the same repository
 at once share one look, a failed one included, which also stands for the runs
 that start shortly after it. A run waits a limited time for all of its
 repositories (`PATIENCE`), then goes on with what's already on disk; the
-fetch carries on for the next run. The run's log shows how far each is (see
+fetch carries on for the next run. It waits less if its agent can ask for
+repositories (see The agent's own tools): one that calls `checkout_repo` for a
+repository still being fetched waits for that same fetch, and the prompt tells
+it to for one that isn't there. It waits longer if the profile's
+`agent_github` is off or this `serve` can't offer the tools, and for a
+revision, whose session read commits that the tool wouldn't give. The tools
+can still fail once the wait is over, as when Claude Code can't connect; the
+run then goes on without them. The run's log shows how far each is (see
 Downloads under Dashboard), and one that failed and that you have started over
 reaches a run that still waits for others. A fetch or checkout has a limit too, and
 gives up sooner on an HTTP remote that stays silent, for longer than one
@@ -3947,9 +3954,8 @@ fonttools (run through `uv`, which only this task needs) to
   page showed, and does nothing if that isn't the last any more, so two
   clicks, or two tabs, drop one attempt. It acts only on this `serve`'s
   downloads: one that another process makes shows only as a wait. A run
-  that already went on without the repository doesn't get it, which the
-  line says; later ones do, and so does its own agent if it was the one to
-  ask and asks again. The line rereads as the numbers change, so
+  that already went on without the repository doesn't get it by itself, which
+  the line says; later ones do, and so does its own agent if it asks for it. The line rereads as the numbers change, so
   while a pointer is down on the page `app.js` holds that swap, and the
   click lands.
 

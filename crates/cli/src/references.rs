@@ -31,7 +31,19 @@ const FAILED: Duration = Duration::from_secs(60);
 
 /// How long a run waits for its reference repositories, all together. A
 /// first fetch that takes longer goes on without it.
-const PATIENCE: Duration = Duration::from_secs(300);
+#[derive(Debug, Clone, Copy)]
+struct Patience {
+    /// If its agent can ask for one that comes later. Long enough for a fetch
+    /// that crawls to be dropped, and for another to finish.
+    can_ask: Duration,
+    /// If it has to do without for good.
+    cant: Duration,
+}
+
+const PATIENCE: Patience = Patience {
+    can_ask: Duration::from_mins(2),
+    cant: Duration::from_mins(5),
+};
 
 pub struct References {
     snapshots: Snapshots,
@@ -45,7 +57,7 @@ pub struct References {
     /// When each repository's last look failed and why, until one succeeds.
     failed: Mutex<HashMap<RepoName, Failure>>,
     /// [`PATIENCE`], but for tests.
-    patience: Duration,
+    patience: Patience,
 }
 
 /// Why a look failed.
@@ -74,6 +86,16 @@ impl References {
         }
     }
 
+    /// Has every run wait `patience`, whatever its agent can do.
+    #[cfg(test)]
+    pub(crate) fn waiting(mut self, patience: Duration) -> Self {
+        self.patience = Patience {
+            can_ask: patience,
+            cant: patience,
+        };
+        self
+    }
+
     fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -91,12 +113,14 @@ impl References {
     /// Those not looked at lately are refreshed, at once; one that can't be,
     /// or not in time, is as it last was, or missing. The refreshes go on
     /// without this, since stopping git midway would leave a checkout half
-    /// made; each ends by itself. Run `run`'s log shows them.
+    /// made; each ends by itself. Run `run`'s log shows them. It waits less if
+    /// its agent `can_ask` for what comes later.
     pub async fn latest(
         self: &Arc<Self>,
         run: i64,
         git_url: &str,
         repos: &[RepoName],
+        can_ask: bool,
     ) -> Vec<ReferenceDir> {
         let refresh = |i: usize| {
             let (this, git_url) = (Arc::clone(self), git_url.to_owned());
@@ -107,7 +131,12 @@ impl References {
                 this.waited(run, dir, latest)
             })
         };
-        self.gather(run, repos, refresh, |i| {
+        let patience = if can_ask {
+            self.patience.can_ask
+        } else {
+            self.patience.cant
+        };
+        self.gather(run, repos, patience, refresh, |i| {
             let repo = &repos[i];
             let at = self.last(repo);
             let dir = as_it_is(&self.snapshots, repo, at, LATE);
@@ -120,7 +149,9 @@ impl References {
         .await
     }
 
-    /// `recorded`, which an earlier run had, at the commits it had them.
+    /// `recorded`, which an earlier run had, at the commits it had them. An
+    /// agent that asks gets the latest, not those, so this always waits as for
+    /// one that can't.
     pub async fn again(
         self: &Arc<Self>,
         run: i64,
@@ -138,7 +169,7 @@ impl References {
                 this.waited(run, dir, had)
             })
         };
-        self.gather(run, &repos, check_out, |i| {
+        self.gather(run, &repos, self.patience.cant, check_out, |i| {
             let Reference { repo, at, .. } = &recorded[i];
             as_it_is(&self.snapshots, repo, at.clone(), LATE)
         })
@@ -164,16 +195,17 @@ impl References {
     }
 
     /// What `start`ing each of `repos`, by index, comes to, or `otherwise` for
-    /// one that isn't done in time. One whose download failed and that you had
-    /// started over since is started again, while there's time.
+    /// one that isn't done within `patience`. One whose download failed and
+    /// that you had started over since is started again, while there's time.
     async fn gather(
         &self,
         run: i64,
         repos: &[RepoName],
+        patience: Duration,
         start: impl Fn(usize) -> tokio::task::JoinHandle<Waited>,
         otherwise: impl Fn(usize) -> ReferenceDir,
     ) -> Vec<ReferenceDir> {
-        let deadline = tokio::time::Instant::now() + self.patience;
+        let deadline = tokio::time::Instant::now() + patience;
         let whats: Vec<_> = repos.iter().map(What::branch).collect();
         let begin = |i: usize| {
             self.downloads.need(run, &whats[i], false);
@@ -531,13 +563,12 @@ mod tests {
             let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
             let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_181_231);
             let clock = Arc::new(Hand(Mutex::new(start)));
-            let mut references = References::new(
+            let references = References::new(
                 &dir.path().join("data"),
                 Arc::clone(&store),
                 Arc::clone(&clock) as Arc<dyn Clock>,
             );
-            references.patience = patience;
-            let references = Arc::new(references);
+            let references = Arc::new(references.waiting(patience));
             Self {
                 dir,
                 clock,
@@ -577,7 +608,7 @@ mod tests {
         async fn latest(&self) -> ReferenceDir {
             let mut dirs = self
                 .references
-                .latest(1, &self.git_url(), &[tornado()])
+                .latest(1, &self.git_url(), &[tornado()], false)
                 .await;
             assert_eq!(dirs.len(), 1);
             dirs.remove(0)
@@ -642,7 +673,7 @@ mod tests {
         let gone = RepoName::new("quodlibetor", "emeralds");
         let dirs = w
             .references
-            .latest(1, &w.git_url(), &[gone.clone(), tornado()])
+            .latest(1, &w.git_url(), &[gone.clone(), tornado()], false)
             .await;
         assert_eq!(dirs[0].reference.repo, gone);
         assert!(dirs[0].dir.is_none() && dirs[0].reference.at.is_none());
@@ -722,8 +753,8 @@ mod tests {
         let url = w.git_url();
         let repos = [tornado()];
         let (a, b) = tokio::join!(
-            w.references.latest(1, &url, &repos),
-            w.references.latest(1, &url, &repos)
+            w.references.latest(1, &url, &repos, false),
+            w.references.latest(1, &url, &repos, false)
         );
         assert_eq!(a[0].reference, b[0].reference);
         let recorded = vec![a[0].reference.clone()];
@@ -816,7 +847,7 @@ mod tests {
             .await;
             drop(held);
         };
-        let (dirs, ()) = tokio::join!(w.references.latest(7, &url, &repos), watch);
+        let (dirs, ()) = tokio::join!(w.references.latest(7, &url, &repos, false), watch);
         for dir in &dirs {
             assert_eq!(commit(dir), first);
             assert_eq!(dir.reference.error, None);

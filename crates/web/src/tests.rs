@@ -17250,11 +17250,11 @@ async fn a_runs_log_shows_its_downloads_from_before_its_agent_starts() {
     assert!(said.contains("started over, since"), "{said}");
     assert!(!said.contains("failed"), "{said}");
 
-    // It went on without it: a retry is no use to it, and the page says so.
+    // It went on without it: only its agent can still get it, and the page says so.
     show(vec![failed.clone()], None);
     let said = text_of(&f.get(&url).await.body);
     assert!(said.contains("reviewed before this finished"), "{said}");
-    assert!(said.contains("for later reviews, not this one"), "{said}");
+    assert!(said.contains("this one only if its agent asks"), "{said}");
 
     // Over, it's read from the store once `serve` has forgotten it.
     f.serve.downloads.lock().unwrap().clear();

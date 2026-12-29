@@ -405,7 +405,7 @@ pub fn system_prompt(
             let _ = writeln!(out, "- {}", dir.display());
         }
     }
-    out.push_str(&reference_section(references, read_paths));
+    out.push_str(&reference_section(references, read_paths, reach.is_some()));
     out.push_str(withheld_section(withheld));
     if let Some(reach) = reach {
         out.push_str(&asking_section(reach));
@@ -512,8 +512,9 @@ pub fn given_back(given: &[GivenBack]) -> String {
 
 /// What the agent may read beside the PR, and what it couldn't be given, so
 /// it doesn't take that for an answer. Why a look failed is left out: git's
-/// errors name the URL, which can hold credentials.
-fn reference_section(references: &[ReferenceDir], read_paths: &[&Path]) -> String {
+/// errors name the URL, which can hold credentials. One that isn't here may
+/// only have taken too long, so an agent that `can_ask` is told to.
+fn reference_section(references: &[ReferenceDir], read_paths: &[&Path], can_ask: bool) -> String {
     let mut out = String::new();
     if !references.is_empty() {
         out.push_str(
@@ -527,6 +528,15 @@ fn reference_section(references: &[ReferenceDir], read_paths: &[&Path]) -> Strin
         for ReferenceDir { reference, dir } in references {
             let repo = &reference.repo;
             let (Some(at), Some(dir)) = (&reference.at, dir) else {
+                if can_ask {
+                    let _ = writeln!(
+                        out,
+                        "- {repo}: not here yet, since it couldn't be fetched before you started. \
+                         If the review needs it, ask for it with `{CHECKOUT_TOOL}`. If that fails \
+                         too, say so where it matters, rather than guess what's in it."
+                    );
+                    continue;
+                }
                 let _ = writeln!(
                     out,
                     "- {repo}: unavailable, since it couldn't be fetched. Say so where it matters, \
@@ -1689,6 +1699,15 @@ mod tests {
             &[Path::new("/notes")],
             None,
         ));
+    }
+
+    #[test]
+    fn an_agent_that_can_ask_is_told_to_for_a_repository_that_isnt_here() {
+        let missing = [reference("emeralds", None, Some("it took too long"))];
+        let can = reference_section(&missing, &[], true);
+        assert!(can.contains("ask for it with `mcp__sanic__checkout_repo`"));
+        let cant = reference_section(&missing, &[], false);
+        assert!(cant.contains("emeralds: unavailable") && !cant.contains(CHECKOUT_TOOL));
     }
 
     /// What a public PR's agent is told of what it can ask for doesn't name

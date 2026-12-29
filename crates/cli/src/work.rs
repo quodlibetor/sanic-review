@@ -1547,7 +1547,10 @@ impl Worker {
             return Ok(self.references.again(run.id, git_url, recorded).await);
         }
         let repos = &settings.profile.reference_repos;
-        Ok(self.references.latest(run.id, git_url, repos).await)
+        // As `let_ask` will have it, if nothing goes wrong there.
+        let can_ask = settings.profile.agent_github && self.access.get().is_some();
+        let references = &self.references;
+        Ok(references.latest(run.id, git_url, repos, can_ask).await)
     }
 
     /// `run` under its PR's profile as last recorded, which may not be the
@@ -3626,6 +3629,76 @@ pub(crate) mod tests {
             () = tokio::time::sleep(Duration::from_secs(10)) => panic!("its strip never said"),
         }
         assert!(poller.waits.borrow().is_empty());
+    }
+
+    /// One that takes too long can still be asked for, unless the profile or
+    /// this `serve` lets no agent ask. A revision's agent would get another
+    /// commit than its session read.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_waits_longer_for_repositories_its_agent_cant_ask_for() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let git_url = format!("git://{}", silent.local_addr().unwrap());
+        let lib = RepoName::new("org", "lib");
+        let (short, long) = (Duration::from_mins(2), Duration::from_mins(5));
+        for (profile_lets, serve_lets, revises, expected) in [
+            (true, true, false, short),
+            (false, true, false, long),
+            (true, false, false, long),
+            (true, true, true, long),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, store, mut run, _) = gated(true, &[]);
+            let config = config(1, "p");
+            let worker = Worker::new(dir.path(), Arc::clone(&store), &config, "me");
+            if serve_lets {
+                worker.set_access(Arc::new(Access::new(
+                    worker.data_dir(),
+                    "sanic-review".into(),
+                    Arc::clone(&store),
+                    Arc::new(sanic_core::clock::SystemClock),
+                    Arc::new(crate::mcp::calls::GitHub::default()),
+                    Box::new(|| None),
+                )));
+            }
+            if revises {
+                let had = given_reference("lib");
+                store
+                    .lock()
+                    .unwrap()
+                    .record_given(run.id, &[had], &[])
+                    .unwrap();
+                run.revision = Some(Revision {
+                    revises: run.id,
+                    source_run: run.id,
+                    session_id: String::new(),
+                    instruction: String::new(),
+                    baseline: vec![],
+                    draft: None,
+                });
+            }
+            let mut settings = worker.run_settings("p").unwrap();
+            settings.git_url.clone_from(&git_url);
+            settings.profile.agent_github = profile_lets;
+            settings.profile.reference_repos = vec![lib.clone()];
+            worker.downloads.begin_run(run.id);
+            let left = async {
+                loop {
+                    let lines = worker.downloads.lines(run.id).unwrap();
+                    if let Some(left) = lines.left {
+                        return left;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let left = tokio::select! {
+                got = worker.references_for(&run, &settings) => {
+                    panic!("it didn't wait: {:?}", got.map(drop))
+                }
+                left = left => left,
+                () = tokio::time::sleep(Duration::from_secs(20)) => panic!("its log never said"),
+            };
+            assert!(left <= expected && left + Duration::from_secs(30) > expected);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

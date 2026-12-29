@@ -167,7 +167,7 @@ fn words(line: &Line, waits: bool) -> Markup {
                     @if let Some(fetch) = going { " · " (progress(fetch)) }
                     @if fetch.is_some_and(|fetch| fetch.can_retry) {
                         @if line.asked { " · its agent gets a retry only if it asks again" }
-                        @else { " · a retry is for later reviews, not this one" }
+                        @else { " · a retry is for later reviews, and this one only if its agent asks for it" }
                     }
                 }
             },
