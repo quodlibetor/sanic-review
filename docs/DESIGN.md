@@ -6689,8 +6689,8 @@ which runs `scripts/screenshots.mjs` under a pinned Node. The banner,
   run.
 - Headless Chrome (`$CHROME`, else `google-chrome`), driven over the
   DevTools protocol, captures each page in light or dark mode, cropped to
-  what it shows. The index goes first, since opening a PR's page marks its
-  review seen. PNGs go through `oxipng` when it's installed.
+  what it shows. The index's two tabs go first, since opening a PR's page
+  marks its review seen. PNGs go through `oxipng` when it's installed.
 - The dashboard serves its own emoji font, so the shots need no emoji
   font installed and come out the same on every platform.
 - The config editor's shots come from a test of `sanic-review`,

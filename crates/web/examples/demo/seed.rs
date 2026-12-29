@@ -408,7 +408,8 @@ fn owed(store: &mut Store, s: &mut Seeded) -> Result<()> {
     Ok(())
 }
 
-/// Your PRs: ready, waiting on reviewers, and two that need you.
+/// Your PRs: ready, waiting on reviewers, and three that need you, one of
+/// them approved with comments still to answer.
 fn mine_prs(store: &mut Store, s: &mut Seeded) -> Result<()> {
     let pr = PrSnapshot {
         review_decision: Some("APPROVED".into()),
@@ -487,7 +488,51 @@ fn mine_prs(store: &mut Store, s: &mut Seeded) -> Result<()> {
         ..pr
     };
     record(store, s, &pr, &[("pancakes", 9)])?;
-    Ok(())
+    approved_with_questions(store, s)
+}
+
+/// A PR of yours that's approved, by someone who still asks about it.
+fn approved_with_questions(store: &mut Store, s: &mut Seeded) -> Result<()> {
+    let pr = mine(
+        ("sanic-review", 274),
+        "Wait for Tails before leaving the zone",
+        2,
+    );
+    let pr = PrSnapshot {
+        review_decision: Some("APPROVED".into()),
+        merge_state: Some("CLEAN".into()),
+        checks: Some("SUCCESS".into()),
+        reviews: vec![review(&pr, "ringcollector", ReviewState::Approved, 1)],
+        threads: vec![
+            thread(
+                &pr,
+                "tails-1",
+                ("src/zone.rs", 21),
+                &[
+                    (' ', "    let tails = party.join(\"tails\");"),
+                    ('+', "    tails.catch_up(Duration::from_secs(8)).await;"),
+                ],
+                &[(
+                    "ringcollector",
+                    1,
+                    "Eight seconds is a long time on a loop. Could he fly?",
+                )],
+            ),
+            thread(
+                &pr,
+                "tails-2",
+                ("src/zone.rs", 34),
+                &[('+', "    goal.spin();")],
+                &[(
+                    "ringcollector",
+                    1,
+                    "Does the sign still spin if he never makes it?",
+                )],
+            ),
+        ],
+        ..pr
+    };
+    record(store, s, &pr, &[("tails", 6)])
 }
 
 /// The PR the README shows in full: a finished review with pending

@@ -18,8 +18,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 const OUT = "docs/images";
 const SHOWCASE = "/pr/quodlibetor/frobnicator/42";
 
-// In order: opening a PR's page marks its review seen, so the index goes
-// first.
+// In order: opening a PR's page marks its review seen, so the index's
+// tabs go first.
 // `prepare` runs in the page first; `until`, if it finds an element, is
 // where the shot stops, else it's the whole page. With `tall`, the window
 // is as tall as the page, so what's capped at its height, like the
@@ -27,10 +27,13 @@ const SHOWCASE = "/pr/quodlibetor/frobnicator/42";
 // the shot is cropped to. `scale` is device pixels per CSS pixel, 1
 // unless given.
 const openQuiet = `document.querySelector("#owed-quiet").open = true`;
+const yourPrs = `document.querySelector("button[data-tab=mine]").click()`;
 const terminal = `document.querySelector("pre")`;
 const SHOTS = [
   { file: "index.png", path: "/", width: 1440, tall: true, prepare: openQuiet },
   { file: "index-dark.png", path: "/", width: 1440, tall: true, dark: true, prepare: openQuiet },
+  { file: "your-prs.png", path: "/", width: 1440, tall: true, prepare: yourPrs },
+  { file: "your-prs-dark.png", path: "/", width: 1440, tall: true, dark: true, prepare: yourPrs },
   // The summary and the drafts on the first file, the last of them
   // accepted; the second file's draft is next.
   { file: "drafts.png", path: SHOWCASE, width: 1100, until: `document.querySelectorAll("article.draft")[4]` },

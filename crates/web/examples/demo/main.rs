@@ -340,6 +340,16 @@ mod tests {
             assert!(index.contains(title), "no {title:?} in the index:\n{index}");
         }
 
+        // What the README shows on your PRs.
+        let asked = get(&url, "/pr/quodlibetor/sanic-review/274").await;
+        for tag in [">Approved<", ">2 to answer<", ">Unpushed<"] {
+            assert!(asked.contains(tag), "no {tag:?} in:\n{asked}");
+        }
+        let spr = get(&url, "/pr/quodlibetor/jj-spr/77").await;
+        for tag in [">Local differs<", ">Description differs<"] {
+            assert!(spr.contains(tag), "no {tag:?} in:\n{spr}");
+        }
+
         // Its groups: the ticket's stack, and the rollout's PR nothing polls.
         let group = get(&url, "/labels/1").await;
         assert!(group.starts_with("HTTP/1.1 200"), "{group}");

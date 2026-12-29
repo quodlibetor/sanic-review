@@ -223,6 +223,12 @@ that's approved, one says how many comments wait on your answer, such as
 `2 to answer`, and on any of your own, what your local copy has that the PR
 doesn't: `Unpushed`, `Local differs`, `Local conflict` or `Description differs`
 (see [Configuration](#configuration)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/your-prs-dark.png">
+  <img src="docs/images/your-prs.png" alt="The Your PRs tab. Under Needs you, a PR is tagged Approved, with 2 to answer and Unpushed under it. A group below holds PRs tagged Draft, Mergeable, Merged, Closed, Needs review, CI failing and 1 to answer. Some have smaller tags under those: Conflicts, Local conflict, Local differs and Description differs. Last, under Waiting on reviewers, is a PR tagged Needs review and Unpushed.">
+</picture>
+
 The row ends with who has reviewed the PR and how.
 A group of PRs (pasted from Slack, or added from a row's `group` menu or `labels add`)
 is a box of its own, under a one-line header: its name, a bar of how far its
