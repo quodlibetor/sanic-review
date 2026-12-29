@@ -133,7 +133,25 @@
       if (i === focus && at >= 0) all[at].classList.add("selected");
     });
     const row = currentRow();
+    if (page === "pr") markInOutline(row);
     if (row && scroll) row.scrollIntoView({ block: "nearest" });
+  }
+
+  // Marks the selected draft `card` in Your review's list, and as the mark
+  // moves, scrolls that list alone to show it.
+  function markInOutline(card) {
+    const list = document.querySelector("#review-bar .outline");
+    if (!list) return;
+    const link = card && list.querySelector('a[href="#' + card.id + '"]');
+    const was = list.querySelector("a[aria-current]");
+    if (link === was) return;
+    if (was) was.removeAttribute("aria-current");
+    if (!link) return;
+    link.setAttribute("aria-current", "true");
+    const line = link.parentElement.getBoundingClientRect();
+    const box = list.getBoundingClientRect();
+    if (line.top < box.top) list.scrollTop -= box.top - line.top;
+    else if (line.bottom > box.bottom) list.scrollTop += line.bottom - box.bottom;
   }
 
   function moveTo(target) {

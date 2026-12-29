@@ -3485,7 +3485,7 @@ details.prmore summary {
   grid-template-columns: 1.1rem minmax(0, 1fr) auto;
   gap: var(--space-4);
   align-items: baseline;
-  padding: var(--space-3) 0;
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
   border-top: 1px solid var(--line-soft);
 }
 
@@ -3529,9 +3529,22 @@ details.prmore summary {
   font-weight: 600;
 }
 
+/* The one you're on: the bar and the weight say it without the colour. */
+.outline li:has(> a[aria-current]) {
+  background: var(--select);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.outline li > a[aria-current] {
+  font-weight: 700;
+}
+
 /* Decided, it steps back. */
 .outline li:not(.pending) :is(a, .sv) {
   color: var(--dim);
+}
+
+.outline li:not(.pending) .sv {
   font-weight: normal;
 }
 

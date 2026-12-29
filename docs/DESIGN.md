@@ -3810,9 +3810,11 @@ fonttools (run through `uv`, which only this task needs) to
   status (the word, to a screen reader), its `path:line` and its severity,
   red for a blocker or major one, and a decided one steps back, so it says
   which are left and not just how many. A click goes to that draft and
-  selects it. The script keeps the marks current as you decide, and a long
-  list scrolls so the verdict stays in view. The lines that have no room for
-  it, over the drafts on a narrow window and over the files, have the
+  selects it. The selected draft's line has a bar at its side and bold type,
+  and `aria-current`. The script keeps the marks current as you decide and
+  move, and a long list scrolls so the verdict stays in view, by itself to
+  the selected draft, leaving the page where it is. The lines that have no room for
+  the list, over the drafts on a narrow window and over the files, have the
   tally of each status instead. The main column has then the drafts of the shown run. A shown
   run that hasn't succeeded (queued, running, failed, crashed or
   cancelled) has none, and no Your review. Its tabs are still there when

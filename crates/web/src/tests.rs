@@ -7153,6 +7153,26 @@ async fn the_file_list_has_no_legend_when_no_file_has_a_tag() {
 }
 
 #[tokio::test]
+async fn the_script_marks_the_selected_draft_in_the_list_without_moving_the_page() {
+    let f = fixture(false).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    for draft in f.drafts {
+        assert!(page.contains(&format!(r##"<a href="#draft-{draft}">"##)));
+        assert!(page.contains(&format!(r#"id="draft-{draft}""#)));
+    }
+    let script = f.get("/assets/app.js").await.body;
+    let mark = &script[position(&script, "function markInOutline(card)")..];
+    let mark = &mark[..position(mark, "\n  }\n")];
+    assert!(
+        mark.contains(r#"link.setAttribute("aria-current", "true");"#),
+        "{mark}"
+    );
+    assert!(mark.contains("list.scrollTop"), "{mark}");
+    // It would scroll the page too.
+    assert!(!mark.contains("scrollIntoView"), "{mark}");
+}
+
+#[tokio::test]
 async fn the_files_view_keeps_the_hooks_the_script_uses() {
     let f = fixture(false).await;
     for layout in ["unified", "split"] {
