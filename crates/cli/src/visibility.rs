@@ -611,7 +611,7 @@ pub mod tests {
             let named = profile.reach.named().unwrap();
             let repos: Vec<_> = named.repos.iter().map(ToString::to_string).collect();
             let owners: Vec<_> = named.owners.iter().map(ToString::to_string).collect();
-            let prompt = chat_environment(&ChatAsks::Searches, &profile.reach);
+            let prompt = chat_environment(&ChatAsks::Searches, &[], &profile.reach);
             for name in ["secret", "eggman", "older", "newer", "absent", "mobius"] {
                 assert_eq!(
                     prompt.contains(name),

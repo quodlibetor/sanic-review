@@ -56,6 +56,10 @@ pub struct ChatCommand {
 pub struct ChatTools {
     /// Its `--mcp-config`.
     pub config: PathBuf,
+    /// Whether it may ask for other repositories.
+    pub repositories: bool,
+    /// The names of the data tools it may call.
+    pub data: Vec<String>,
     /// Where what it asks for lands, in its run's directory.
     pub dir: PathBuf,
     /// Where what runs ask for lands, until they end.
@@ -63,7 +67,7 @@ pub struct ChatTools {
 }
 
 impl ChatTools {
-    /// Those of a chat with run `run`.
+    /// Those of a chat with run `run` that has the repository tools alone.
     #[must_use]
     pub fn of(data_dir: &Path, run: i64) -> Self {
         let extras = Extras::in_data_dir(data_dir);
@@ -72,6 +76,8 @@ impl ChatTools {
                 .join("runs")
                 .join(run.to_string())
                 .join("chat.json"),
+            repositories: true,
+            data: Vec::new(),
             dir: extras.dir(Owner::Chat(run)),
             runs_had: extras.root().to_owned(),
         }
@@ -93,14 +99,17 @@ impl ChatCommand {
         };
         let asks = match &self.asks {
             None => ChatAsks::Nothing,
+            Some(tools) if !tools.repositories => ChatAsks::Nothing,
             Some(_) if self.allow_edits => ChatAsks::Searches,
             Some(tools) => ChatAsks::Everything {
                 given_back: tools.given_back(),
                 gone: tools.runs_had.clone(),
             },
         };
-        let mut allowed = vec![&*tools];
-        allowed.extend(asks.tools());
+        let data = self.asks.as_ref().map_or(&[][..], |tools| &tools.data);
+        let mut allowed = vec![tools.clone()];
+        allowed.extend(asks.tools().iter().map(ToString::to_string));
+        allowed.extend(data.iter().map(|name| prompt::data_tool(name)));
         let mut args: Vec<String> = [
             "--resume",
             &self.session_id,
@@ -114,7 +123,7 @@ impl ChatCommand {
             &allowed.join(","),
             // The review's system prompt isn't kept with its session.
             "--append-system-prompt",
-            &prompt::chat_environment(&asks, &self.reach),
+            &prompt::chat_environment(&asks, data, &self.reach),
         ]
         .map(String::from)
         .into();
@@ -323,13 +332,41 @@ mod tests {
             gone: "/data/extra".into(),
         };
         for asks in [ChatAsks::Nothing, ChatAsks::Searches, everything] {
-            let told = prompt::chat_environment(&asks, &Reach::default());
+            let told = prompt::chat_environment(&asks, &[], &Reach::default());
             assert!(!told.contains(['\n', '\'']), "{told}");
             let whole = matches!(asks, ChatAsks::Everything { .. });
             assert_eq!(told.contains("given-back.md"), whole);
             // A regeneration in its session said where things were then.
             assert_eq!(told.contains("Everything under `/data/extra`"), whole);
             assert_eq!(told.contains("serve_unavailable"), !asks.tools().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_chat_can_have_data_tools_with_other_repositories_or_without() {
+        for (repositories, names) in [
+            (
+                true,
+                "mcp__sanic__search_code,mcp__sanic__checkout_repo,mcp__sanic__log",
+            ),
+            (false, "mcp__sanic__log"),
+        ] {
+            let data = vec!["log".to_owned()];
+            let chat = ChatCommand {
+                asks: Some(ChatTools {
+                    repositories,
+                    data,
+                    ..ChatTools::of(Path::new("/data"), 3)
+                }),
+                ..chat(false)
+            };
+            let args = args(&chat);
+            assert!(args.contains(&format!("Read,Grep,Glob,Agent,Skill,{names}")));
+            assert!(args.contains(&"/data/runs/3/chat.json".to_owned()));
+            let told = args.iter().find(|arg| arg.contains("`mcp__sanic__log`"));
+            let told = told.unwrap();
+            assert!(!told.contains(['\n', '\'']), "{told}");
+            assert_eq!(told.contains("given-back.md"), repositories);
         }
     }
 
@@ -354,7 +391,7 @@ mod tests {
                 "--allowedTools",
                 "Read,Grep,Glob,Agent,Skill",
                 "--append-system-prompt",
-                &*prompt::chat_environment(&ChatAsks::Nothing, &Reach::default()),
+                &*prompt::chat_environment(&ChatAsks::Nothing, &[], &Reach::default()),
                 "--add-dir",
                 "/data/runs/3",
                 "--add-dir",
@@ -421,6 +458,7 @@ mod tests {
                  --plugin-dir /data/runs/3/plugin",
                 quote(&prompt::chat_environment(
                     &ChatAsks::Nothing,
+                    &[],
                     &Reach::default()
                 ))
             )

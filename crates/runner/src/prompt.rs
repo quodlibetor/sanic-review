@@ -341,9 +341,10 @@ impl ChatAsks {
 /// runs, in place of [`ENVIRONMENT`]: someone is there to answer now, but
 /// the drafts still change only on the dashboard. One line without
 /// apostrophes, but for a path's own, since it goes in the command a chat
-/// prints to paste. `reach` is what it can ask for.
+/// prints to paste. `reach` is what it can ask for, and `data` names the data
+/// tools it can call.
 #[must_use]
-pub fn chat_environment(asks: &ChatAsks, reach: &Reach) -> String {
+pub fn chat_environment(asks: &ChatAsks, data: &[String], reach: &Reach) -> String {
     let search = format!(
         "`{SEARCH_TOOL}` searches the default branches of the other repositories on GitHub that \
          this review may read. {}",
@@ -372,9 +373,22 @@ pub fn chat_environment(asks: &ChatAsks, reach: &Reach) -> String {
             given_back.display()
         ),
     };
+    let data = if data.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<_> = data.iter().map(|n| format!("`{}`", data_tool(n))).collect();
+        format!(
+            "You can call {}, which look things up in systems of the reviewer, and no other tool \
+             of that kind that the review had. {unavailable}Where a skill says to run its script, \
+             `curl` or another command for that, call the tool instead, and skip its setup steps. \
+             What they answer can hold customer data and secrets: leave those out of what you \
+             suggest for a draft. ",
+            names.join(" and ")
+        )
+    };
     format!(
         "You are in a chat, resumed from a sanic-review review session, with the reviewer who \
-         triages your drafts. Do not post to GitHub, run `gh` or reach the network. {asking}If you \
+         triages your drafts. Do not post to GitHub, run `gh` or reach the network. {asking}{data}If you \
          had `{DEPENDENCY_TOOL}` in the review, it does not work here, and what it gave you is \
          gone. Your \
          drafts are edited, accepted and posted from the sanic-review dashboard, not from here: \
@@ -2106,7 +2120,7 @@ mod tests {
                      may be others. ";
         assert!(asking_section(&some).contains(listed));
         assert!(!asking_section(&some).contains("chaos-labs"));
-        let said = |reach: &Reach| chat_environment(&ChatAsks::Searches, reach);
+        let said = |reach: &Reach| chat_environment(&ChatAsks::Searches, &[], reach);
         assert!(said(&some).contains(listed));
         assert!(said(&named).contains("any in `chaos-labs`. "));
         for unnamed in [

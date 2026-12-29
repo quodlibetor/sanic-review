@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use maud::{Markup, html};
-use sanic_core::pr::PrKey;
+use sanic_core::{pr::PrKey, repo::Visibility};
 use sanic_runner::{
     chat::quote,
     review::{ReferenceDir, ReviewRunner, SnapshotDir},
@@ -47,18 +47,21 @@ fn claude_line(app: &App, session: &SessionRun) -> Result<String, String> {
         .control
         .run_settings(&run.request.profile)
         .map_err(|err| format!("{err:#}"))?;
-    let (recorded, given, visible) = {
+    let (recorded, given, data_tools, visible) = {
         let store = app.store();
         store
             .run_references(run.id)
             .and_then(|references| {
                 let given = store.given_read_paths(run.id)?;
-                Ok((references, given, store.visibilities()?))
+                let data_tools = store.given_data_tools(run.id)?;
+                Ok((references, given, data_tools, store.visibilities()?))
             })
             .map_err(|err| format!("{err:#}"))?
     };
     // As last looked up, which a run or `--print-command` does.
     settings.profile.narrow(&run.request.key.repo, &visible);
+    let private = visible.get(&run.request.key.repo) == Some(&Visibility::Private);
+    (settings.profile.data_tools).retain(|tool| private && data_tools.contains(&tool.name));
     // Which says too little to name them by.
     settings.profile.reach = settings.profile.reach.unnamed();
     if let Some(given) = given {

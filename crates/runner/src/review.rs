@@ -574,6 +574,12 @@ impl ReviewRunner {
         settings: &RunSettings,
         allow_edits: bool,
     ) -> chat::ChatCommand {
+        let profile = &settings.profile;
+        // What they answer is kept from an agent that could write it into the
+        // checkout.
+        let data = profile.data_tools.iter().filter(|_| !allow_edits);
+        let data: Vec<_> = data.map(|tool| tool.name.clone()).collect();
+        let repositories = profile.agent_github;
         chat::ChatCommand {
             program: settings.claude.clone(),
             session_id: session_id.to_owned(),
@@ -588,10 +594,11 @@ impl ReviewRunner {
             .filter(|dir| dir.is_dir()),
             tools: settings.profile.tools.clone(),
             allow_edits,
-            asks: settings
-                .profile
-                .agent_github
-                .then(|| ChatTools::of(&self.data_dir, run.id)),
+            asks: (repositories || !data.is_empty()).then(|| ChatTools {
+                repositories,
+                data,
+                ..ChatTools::of(&self.data_dir, run.id)
+            }),
             reach: settings.profile.reach.clone(),
         }
     }

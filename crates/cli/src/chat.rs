@@ -286,13 +286,16 @@ impl Chat {
             Store::open(&paths.data_dir.join("state.db"))?
                 .add_given_read_paths(run.id, &read_paths)?;
             settings.references = references(paths, run.id, &settings).await?;
+            let data_tools = &settings.profile.data_tools;
+            let names: Vec<_> = data_tools.iter().map(|tool| tool.name.clone()).collect();
+            Store::open(&paths.data_dir.join("state.db"))?.add_given_data_tools(run.id, &names)?;
         }
         let command = runner.chat_command(run, &session.session_id, &settings, allow_edits);
         if command.asks.is_some() {
             // First, so that what's checked out next is cleaned up whatever
             // becomes of this process.
             *opened = Some(
-                Asking::open(paths, run, kind).wrap_err("letting the chat ask for repositories")?,
+                Asking::open(paths, run, kind).wrap_err("letting the chat ask `serve` for more")?,
             );
         }
         let req = &run.request;
@@ -317,7 +320,7 @@ impl Chat {
             asking
                 .ready(tools, terms, github, lost.as_ref())
                 .await
-                .wrap_err("letting the chat ask for repositories")?;
+                .wrap_err("letting the chat ask `serve` for more")?;
         }
         Ok((command, settings.references))
     }
@@ -421,7 +424,7 @@ const PLACE_LIMIT: Duration = Duration::from_secs(2);
 /// How long a chat that ended waits for `serve` to be done with its files.
 const LAST_USE: Duration = Duration::from_secs(10);
 
-/// A chat whose agent can ask `serve` for repositories, from its record there.
+/// A chat whose agent can ask `serve` for more, from its record there.
 struct Asking {
     data_dir: PathBuf,
     store: Arc<Mutex<Store>>,
@@ -470,13 +473,15 @@ impl Asking {
         if let Some(dir) = tools.config.parent() {
             std::fs::create_dir_all(dir).wrap_err_with(|| format!("creating {}", dir.display()))?;
         }
+        let data = terms.data_tools.iter();
+        let data = data.filter(|tool| tools.data.contains(&tool.name));
         AgentTools {
             program: program::own()?,
             data_dir: data_dir.clone(),
             dir: tools.dir.clone(),
-            repositories: true,
+            repositories: tools.repositories,
             dependencies: false,
-            data: Vec::new(),
+            data: data.cloned().collect(),
             failed: Arc::default(),
             waits: Arc::default(),
         }
@@ -484,7 +489,7 @@ impl Asking {
         .await?;
         let extras = Extras::in_data_dir(data_dir);
         extras.prepare(Owner::Chat(chat.run)).await?;
-        if chat.allow_edits {
+        if chat.allow_edits || !tools.repositories {
             return Ok(());
         }
         let had = lock(store).session_checkouts(chat.run)?;

@@ -129,11 +129,12 @@ impl Access {
             info!(url = %run.request.key.url(), "a chat's call was refused: {err}");
             off("The profile that this review ran under is no longer configured.")
         })?;
-        if !settings.profile.agent_github {
-            return Err(off(
-                "This review's profile no longer lets agents ask for repositories.",
-            ));
-        }
+        let mut terms = Terms::of(&run, settings.profile.reach.clone(), &settings);
+        // Only those that its session is on record as having had, and none for
+        // an agent that may edit the checkout.
+        let given = lock(&self.store).given_data_tools(chat.run);
+        let given = given.map_err(|err| failed("reading a chat's data tools", &err))?;
+        (terms.data_tools).retain(|tool| !chat.allow_edits && given.contains(&tool.name));
         let kept = self
             .chat_kept(chat)
             .map_err(|err| failed("reading what a chat has", &err))?;
@@ -142,7 +143,7 @@ impl Access {
                 run: chat.run,
                 chat: Some(chat.id),
             },
-            terms: Terms::of(&run, settings.profile.reach.clone(), &settings),
+            terms,
             kept,
         })
     }
@@ -156,18 +157,21 @@ impl Access {
         {
             return Ok(Arc::clone(kept));
         }
-        let (asked, searches) = {
+        let (asked, searches, data) = {
             let store = lock(&self.store);
             let mut asked = store.run_checkouts(chat.run)?;
             asked.retain(|asked| asked.chat == Some(chat.id));
             let searches = store.run_searches(chat.run)?.into_iter();
             let searches: Vec<_> = searches.filter(|s| s.chat == Some(chat.id)).collect();
-            (asked, searches)
+            let data = store.run_data_calls(chat.run)?.into_iter();
+            let data = data.filter(|call| call.chat == Some(chat.id)).count();
+            (asked, searches, data)
         };
         let kept = Kept::default();
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let calls = asked.iter().filter(|asked| !asked.given_back).count() + searches.len();
         kept.calls.store(count(calls), Ordering::SeqCst);
+        kept.data.calls.store(count(data), Ordering::SeqCst);
         let made = searches.iter().filter(|s| s.error.is_none()).count();
         kept.searches.store(count(made), Ordering::SeqCst);
         let owner = Owner::Chat(chat.run);

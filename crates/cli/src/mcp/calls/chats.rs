@@ -241,6 +241,63 @@ async fn each_of_a_chats_calls_goes_by_how_things_are_then() {
     w.checkout("org/rings").await.unwrap();
 }
 
+/// By what its session is on record as having had, and by the config as it is.
+#[tokio::test]
+async fn a_chat_calls_the_data_tools_on_record_unless_it_may_edit() {
+    let (mut w, profile) = World::chatting(Visibility::Private).await;
+    let tool = |name: &str| {
+        format!("[data_tools.{name}]\ndescription = \"d\"\ncommand = [\"/bin/echo\", \"{name}\"]\n")
+    };
+    let configure = |more: &str| {
+        let with = PROFILE.replace("[profile.p]\n", &format!("[profile.p]\n{more}"));
+        *profile.lock().unwrap() = format!("{with}\n{}{}", tool("rings"), tool("zones"));
+    };
+    configure("data_tools = [\"rings\", \"zones\"]\nagent_github = false\n");
+    let given = ["rings".to_owned()];
+    let store = Arc::clone(&w.store);
+    let record = store.lock().unwrap().add_given_data_tools(w.run, &given);
+    record.unwrap();
+
+    let chat = w.opened(false, false);
+    let answer = w.ask("rings", json!({})).await.unwrap();
+    assert_eq!(answer["output"], "rings\n");
+    let code = async |w: &World, tool| w.ask(tool, json!({})).await.unwrap_err().code;
+    assert_eq!(code(&w, "zones").await, "invalid_request");
+    assert_eq!(w.code("org/rings").await, "not_configured");
+    let calls = store.lock().unwrap().run_data_calls(w.run).unwrap();
+    assert_eq!((calls.len(), calls[0].chat), (1, w.chat));
+
+    // What it called counts after a restart.
+    for _ in 1..crate::mcp::access::data::MAX_DATA_CALLS {
+        w.ask("rings", json!({})).await.unwrap();
+    }
+    // Nor does one past the limit get another row for each `serve`.
+    for _ in 0..2 {
+        w.restart(&profile).await;
+        for _ in 0..2 {
+            assert_eq!(code(&w, "rings").await, "limit_reached");
+        }
+    }
+    let calls = store.lock().unwrap().run_data_calls(w.run).unwrap();
+    assert_eq!(
+        calls.len(),
+        crate::mcp::access::data::MAX_DATA_CALLS as usize + 1
+    );
+    drop(chat);
+
+    let _next = w.opened(false, false);
+    w.ask("rings", json!({})).await.unwrap();
+    w.github.is("org/repo", "org/repo", Visibility::Public);
+    assert_eq!(code(&w, "rings").await, "public_pr");
+    w.github.is("org/repo", "org/repo", Visibility::Private);
+    configure("");
+    assert_eq!(code(&w, "rings").await, "invalid_request");
+    configure("data_tools = [\"rings\"]\n");
+    w.ask("rings", json!({})).await.unwrap();
+    let _edits = w.opened(true, false);
+    assert_eq!(code(&w, "rings").await, "invalid_request");
+}
+
 #[tokio::test]
 async fn a_chat_keeps_what_it_has_and_its_limits_as_serve_restarts() {
     let (mut w, profile) = World::chatting(Visibility::Private).await;
