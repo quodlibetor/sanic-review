@@ -2024,13 +2024,24 @@ form.gremove .gname {
 .localtags {
   display: inline-flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
+}
+
+#prlocal {
+  display: inline-flex;
+}
+
+/* Words rather than a tag, so they stand off from the tags. */
+.localtags > .dim {
+  margin-left: calc(var(--space-9) - var(--space-2));
 }
 
 .localrow code {
   overflow-wrap: anywhere;
 }
 
+.prtags,
 #prstatus {
   display: inline-flex;
   flex-wrap: wrap;

@@ -106,6 +106,21 @@ async fn your_prs_row_and_page_say_what_isnt_pushed() {
 }
 
 #[tokio::test]
+async fn the_page_lines_local_tags_up_with_the_prs_others() {
+    let f = fixture(false).await;
+    f.says(copy(Code::Changed));
+    let page = f.get("/pr/org/repo/9").await.body;
+    let tags = position(&page, r#"<span class="prtags"><span id="prstatus">"#);
+    let line = &page[tags..tags + position(&page[tags..], r#"<span class="pop""#)];
+    // Still in the box the status opened: as many spans are open as the
+    // box, the part that rereads itself, its popover's button and the tags.
+    assert!(line.contains(r#"<span id="prlocal""#), "{line}");
+    assert!(line.contains(">Local differs<"), "{line}");
+    let open = line.matches("<span").count() - line.matches("</span>").count();
+    assert_eq!(open, 3, "{line}");
+}
+
+#[tokio::test]
 async fn a_copy_compared_with_another_head_has_no_tag_and_says_to_fetch() {
     let f = fixture(false).await;
     let old = LocalCopy {

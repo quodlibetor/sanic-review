@@ -96,8 +96,10 @@ expression: "readable(&f, &page.body)"
 </a>
 </div>
 <div class="meta">
+<span class="prtags">
 <span id="prstatus">
 <span class="stag t-need s-check">3 drafts</span>
+</span>
 </span>
 <span>by <b>alice</b>
 </span>
