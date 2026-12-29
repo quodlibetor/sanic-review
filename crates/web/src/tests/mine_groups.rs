@@ -126,7 +126,7 @@ async fn a_group_of_your_prs_counts_mergeable_ones_apart_and_as_approved() {
     let body = f.get(&format!("/labels/{label}")).await.body;
     assert_eq!(
         bar_aria(&body),
-        "1 waiting for review, 0 needs re-review, 0 commented, 1 changes requested, \
+        "1 changes requested, 0 commented, 1 waiting for review, 0 needs re-review, \
          1 approved, 1 ready to merge, 2 draft, 1 merged, 1 closed"
     );
     let (_, sentence) = pop_counts(&body, "lb-info");
@@ -283,7 +283,7 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
     assert!(!row.contains(r#"class="lb-kind""#), "{row}");
     assert!(row.contains(" data-mine "), "{row}");
     assert!(
-        row.contains(r#"aria-label="1 waiting for review, 0 needs re-review, 0 commented, 1 changes requested, 1 approved, 0 ready to merge, 1 draft, 1 merged, 1 closed""#),
+        row.contains(r#"aria-label="1 changes requested, 0 commented, 1 waiting for review, 0 needs re-review, 1 approved, 0 ready to merge, 1 draft, 1 merged, 1 closed""#),
         "{row}"
     );
     // X clears; there's no Review all left.

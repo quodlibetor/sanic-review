@@ -34,7 +34,10 @@ use crate::{
     App, Error, PrPath, Shared,
     cells::plural,
     groups::{self, LIST, back_to_list},
-    index::{Overview, archive_form_in_group, closed_cells, my_cells, owed_cells, owed_now, since},
+    index::{
+        Overview, archive_form_in_group, closed_cells, my_cells, needs_you, owed_cells, owed_now,
+        since,
+    },
     page::{self, Card, Kind, Tone, csrf_field, keycap, pr_ref, row_key},
     pr_href,
     review_now::{COST, RESUME},
@@ -232,6 +235,14 @@ impl Group {
             .collect()
     }
 
+    /// How many of its PRs need you, the ones whose titles are bold.
+    pub(crate) fn needs_you(&self) -> usize {
+        self.members
+            .iter()
+            .filter(|m| needs_you(m, &self.overview))
+            .count()
+    }
+
     /// How many PRs Review all left would start.
     pub(crate) fn left(&self) -> usize {
         review_left(&self.members, &self.overview, &self.polled)
@@ -315,7 +326,7 @@ pub(crate) fn short_date(at: &str) -> Option<String> {
     Some(format!("{} {day}", MONTHS.get(month.checked_sub(1)?)?))
 }
 
-/// The page's head: the name and "(i)", then the group row's actions,
+/// The page's head: the name, "(i)" and how many need you, then the group row's actions,
 /// whose keys work here, then the bar. A past group says how it ended.
 fn header(app: &App, group: &Group) -> Markup {
     let label = &group.label;
@@ -327,6 +338,7 @@ fn header(app: &App, group: &Group) -> Markup {
                 h1 #lb-name {
                     (label.name) " " (groups::info(label.kind, &c, "lb-info"))
                     @if group.is_mine() { " " span.lb-kind title="A group of your own PRs" { "mine" } }
+                    (groups::for_you(group.needs_you()))
                 }
                 @match (label.closed_at.as_deref().and_then(short_date), label.closed_why) {
                     (None, _) => {}
@@ -575,8 +587,19 @@ impl Counts {
 
 /// A group of your PRs' states, as [`SEGMENTS`] are a review group's. Both
 /// are coloured by what a state means, as its tag is (see
-/// [`crate::status::Tone`]): a segment asks for you, waits or is settled.
+/// [`crate::status::Tone`]): a segment asks for you, waits or is settled,
+/// and they run in that order.
 pub(crate) const MINE_SEGMENTS: [Segment; 9] = [
+    Segment {
+        class: "bad",
+        word: "changes requested",
+        count: |c| c.changes,
+    },
+    Segment {
+        class: "need",
+        word: "commented",
+        count: |c| c.commented,
+    },
     Segment {
         class: "wait",
         word: "waiting for review",
@@ -586,16 +609,6 @@ pub(crate) const MINE_SEGMENTS: [Segment; 9] = [
         class: "wait",
         word: "needs re-review",
         count: |c| c.rereview,
-    },
-    Segment {
-        class: "need",
-        word: "commented",
-        count: |c| c.commented,
-    },
-    Segment {
-        class: "bad",
-        word: "changes requested",
-        count: |c| c.changes,
     },
     Segment {
         class: "good",
@@ -660,20 +673,14 @@ impl Segment {
 
 pub(crate) const SEGMENTS: [Segment; 9] = [
     Segment {
-        class: "good",
-        word: "posted",
-        count: |c| c.posted,
-    },
-    READY,
-    Segment {
         class: "need",
         word: "drafted",
         count: |c| c.drafted,
     },
     Segment {
-        class: "run",
-        word: "running or queued",
-        count: |c| c.active,
+        class: "left",
+        word: "left",
+        count: |c| c.left,
     },
     Segment {
         class: "held",
@@ -681,17 +688,23 @@ pub(crate) const SEGMENTS: [Segment; 9] = [
         count: |c| c.held,
     },
     Segment {
-        class: "left",
-        word: "left",
-        count: |c| c.left,
+        class: "run",
+        word: "running or queued",
+        count: |c| c.active,
     },
-    MERGED,
-    CLOSED,
+    Segment {
+        class: "good",
+        word: "posted",
+        count: |c| c.posted,
+    },
+    READY,
     Segment {
         class: "dashed",
         word: "yours",
         count: |c| c.yours,
     },
+    MERGED,
+    CLOSED,
 ];
 
 /// Whether others have made `member`, a held or left PR, ready to merge:

@@ -156,7 +156,9 @@
     // Onto a folded group opens it, for now, to move into its nearest row:
     // its first going down, its last going up.
     if (page === "index" && at >= 0) {
-      const every = Array.from(list.querySelectorAll("[data-row]"));
+      const every = Array.from(list.querySelectorAll("[data-row]")).filter(function (row) {
+        return !row.closest(".lgroup.folded > .lmembers");
+      });
       const next = every[every.indexOf(rows(list)[at]) + delta];
       const group = next && next.closest("details.grp[id]");
       if (group && !group.open) {
@@ -2849,7 +2851,17 @@
   // the ticked.
   function chosen(row) {
     if (page !== "index") return row ? [row] : [];
-    return copyRows().filter((r) => r === row || ticks.has(idOf(r)));
+    // Groups go in a post newest first, not with the ones that need you
+    // leading as the list has them: that's no news to who reads it.
+    const place = function (r) {
+      return [lists().indexOf(r.closest(".list")), -Number(r.dataset.group || 0)];
+    };
+    return copyRows()
+      .filter((r) => r === row || ticks.has(idOf(r)))
+      .sort(function (a, b) {
+        const [p, q] = [place(a), place(b)];
+        return p[0] - q[0] || p[1] - q[1];
+      });
   }
   // Whether `row` has PRs to copy. A group of only approved PRs that Your PRs
   // hides carries its name in place of its text.
@@ -3569,9 +3581,17 @@
     groupState[group.id] = open;
     remember(GROUPS_KEY, JSON.stringify(groupState));
   }
+  function holdsSelected(group) {
+    return Array.from(group.querySelectorAll(".lmembers [data-row]")).some(function (row) {
+      return selected.includes(idOf(row));
+    });
+  }
   function applyGroups() {
     document.querySelectorAll("details.grp[id], .lgroup[id]").forEach(function (group) {
       if (typeof groupState[group.id] === "boolean") setOpen(group, groupState[group.id]);
+      // One of PRs you've left alone starts folded when none need you, but
+      // never on the PR you've selected.
+      else if (group.matches("[data-starts-folded]")) setOpen(group, holdsSelected(group));
       // The refresh swaps a group motion opened in folded; the selection is still in it.
       if (peeked.has(group.id)) setOpen(group, true);
     });
@@ -3592,7 +3612,8 @@
         return;
       }
       const heading = e.target.closest && e.target.closest("details.grp[id] > summary");
-      if (!heading) return;
+      // A link in a heading is followed; it folds nothing.
+      if (!heading || e.target.closest("a")) return;
       // The click lands before the toggle, so the group's state is still the old one.
       const group = heading.parentElement;
       recordGroup(group, !group.open);

@@ -2762,7 +2762,17 @@ fonttools (run through `uv`, which only this task needs) to
   the last tab picked (`localStorage`, like the PR page's view); the
   server renders both lists either way, so the refresh, the filter and
   every back link are the same on both tabs. Without the script the lists
-  stack. The groups:
+  stack. The tabs' line also has, on its right, the open list's link to show
+  or hide archived PRs, which each list's heading has without the script,
+  and the window's note.
+
+  A list leads with what needs you: the Needs you section, then its groups
+  of PRs (see Group rows), those with some that need you first, then the
+  other sections. A PR in a group shows only there, so the section's heading
+  adds "and 2 in <group> below", a link to it, or "in 3 groups below". One
+  test says a PR needs you (`index::needs_you`): it makes its title bold, puts
+  it in the section, orders and badges its group, and is what the headings
+  and the tab count, so they can't disagree. The sections:
   - reviews you owe: **Needs you** (pending drafts, accepted drafts not
     yet posted, every draft rejected with no review of yours on that
     commit, a review you haven't looked at, comments to answer, a run
@@ -3253,8 +3263,12 @@ fonttools (run through `uv`, which only this task needs) to
     column.
   - The TUI has no filter.
   - **Group rows.** The open groups are rows of the tabs: review groups
-    in Reviews you owe, groups of your PRs in Your PRs, most recently
-    created first, above the status sections. Each group is a group row with the rows of its members
+    in Reviews you owe, groups of your PRs in Your PRs, under a "Groups"
+    heading with how many, after Needs you and before the other sections.
+    Those with a PR that needs you come first, each saying "2 for you" by
+    its name, and then the rest, both most recently created first: a group
+    pasted lately that asks nothing of you yet doesn't push down one that
+    does. Each group is a group row with the rows of its members
     the tab lists under it, in the group page's order (repos in
     paste order, stacks top first, then loose PRs); those PRs show only
     there, not in a status section too, and the PRs in no group of the
@@ -3302,7 +3316,9 @@ fonttools (run through `uv`, which only this task needs) to
       groups says "yours" in its Kind column.
     - The bar has one segment per state with members, as wide as it is
       many, with a gap between two, so neighbours part without relying on
-      their colours. A full colour asks for you or is settled or under way;
+      their colours. They run from what's left to do to what's over: what
+      asks for you, what's held, waits or is under way, what's settled, then
+      merged and closed. A full colour asks for you or is settled or under way;
       an outline waits (left in ink, as it asks for you, a PR that waits on
       its reviewers in grey), and yours or a draft is dashed;
       and its `aria-label` spells out every count, zeroes included. It is
@@ -3310,9 +3326,9 @@ fonttools (run through `uv`, which only this task needs) to
       and everything in it is an integer. Counts, order and words come from
       the group page's own code (`labels::counts` and `segments()`), so the
       two can't differ. A group of your PRs counts by its reviewers'
-      decision (`labels::MINE_SEGMENTS`: waiting, needs re-review,
-      commented, changes requested, approved, ready to merge, draft,
-      merged, closed). A segment means what a tag of its colour does:
+      decision (`labels::MINE_SEGMENTS`: changes requested, commented,
+      waiting, needs re-review, approved, ready to merge, draft, merged,
+      closed). A segment means what a tag of its colour does:
       changes requested is red and commented ink, as on your PRs' rows. The
       fills are the bar's own (`--bar-*`), in both themes, as are the
       popover's swatches: a tag's tint has its word on it, and without one
@@ -3347,10 +3363,17 @@ fonttools (run through `uv`, which only this task needs) to
       a member folds the group and selects its row. A folded group keeps
       its row, and `j`/`k` skip its members. The fold is remembered for
       this browser with the status sections' (the `sanic-review.groups`
-      map, by the group's `label-<id>`); groups start unfolded.
+      map, by the group's `label-<id>`), and wins from then on. One you've
+      never folded or unfolded starts folded when none of its shown PRs need
+      you, as its row already says what there is, and unfolded when some do,
+      while a filter is on, so what it finds is in view, and while the PR
+      you've selected is in it. The server says which
+      (`data-starts-folded`) and the script folds it; without the script
+      every group is open, since nothing there could unfold one.
     - **Ticks.** Each group row has a box to tick (`t`), and Copy for Slack
       from any row, by its button or `C`, takes that row and every ticked
-      one, of either tab, in page order, as one post; the buttons then say
+      one, as one post: Reviews you owe's, then Your PRs', each newest first
+      and then Ungrouped, whichever of them need you; the buttons then say
       how many ("Copy 3 groups"). While any are ticked a bar in the corner
       says how many, copies just those, and unticks them all (`T`), and
       `C` with no group selected copies them too. The script keeps the
@@ -3375,7 +3398,9 @@ fonttools (run through `uv`, which only this task needs) to
       escaping alone.
   - `/labels` is where groups are managed: one table of the open groups,
     then the empty ones of your PRs under "Empty", then the past ones under
-    "Past", most recently ended first. `/labels?closed=1`, once a page of the
+    "Past", most recently ended first. The open ones are ordered and say
+    "2 for you" as on the index, but by all their PRs, as the group page
+    does, whatever the index's window hides. `/labels?closed=1`, once a page of the
     past ones, redirects to `/labels#past`; any other `closed` value but 0 is
     a 400. Every group has the same columns: its name (a link to its page,
     cut short with the whole name as its `title`), whether it's yours or a

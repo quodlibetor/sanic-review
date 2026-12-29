@@ -1428,9 +1428,7 @@ html:not(.js) .tab {
 
 .wnote {
   display: none;
-  align-self: center;
   align-items: center;
-  margin-left: auto;
   color: var(--dim);
   font-size: var(--text-md);
 }
@@ -1439,6 +1437,27 @@ html:not(.js) .tab {
 .js[data-tab="mine"] .wnote[data-for="mine"],
 html:not(.js) .wnote[data-for="both"] {
   display: inline-flex;
+}
+
+/* What the tabs' line has on their right. */
+.tabtools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-10);
+  align-items: center;
+  margin-left: auto;
+}
+
+/* The open tab's archived PRs; without the script, each heading has them. */
+.atoggle {
+  display: none;
+  color: var(--dim);
+  font-size: var(--text-md);
+}
+
+.js:not([data-tab="mine"]) .atoggle[data-for="owed"],
+.js[data-tab="mine"] .atoggle[data-for="mine"] {
+  display: inline;
 }
 
 .wmenu {
@@ -1489,8 +1508,13 @@ html:not(.js) .wnote[data-for="both"] {
   padding-bottom: 0;
 }
 
-.js .list > h2:not(:has(.toggle-archived, .gclear-all, .happroved)) {
+.js .list > h2:not(:has(.gclear-all, .happroved)) {
   margin: 0;
+}
+
+/* It's in the tabs' line. */
+.js .list > h2 .sp {
+  display: none;
 }
 
 /* Still a heading to a screen reader. */
@@ -1528,6 +1552,31 @@ html:not(.js) .wnote[data-for="both"] {
 
 .group-h .dim {
   font-weight: normal;
+}
+
+/* Over the groups of PRs, which each fold by themselves. */
+.group-h.plain {
+  margin-bottom: var(--space-6);
+}
+
+/* The PRs that need you but are in a group, by a link to it. */
+.group-h .more-in {
+  margin-left: var(--space-5);
+  font-weight: normal;
+  font-size: var(--text-md);
+}
+
+/* How many of a group's PRs need you, solid as their tags are. */
+.gyou {
+  display: inline-block;
+  padding: 0 var(--space-5);
+  border-radius: var(--radius-xs);
+  background: var(--tag-need-bg);
+  color: var(--tag-need-fg);
+  font-weight: 600;
+  font-size: var(--text-sm);
+  font-family: var(--font-mono);
+  white-space: nowrap;
 }
 
 details.grp > summary {
@@ -2293,7 +2342,7 @@ form.gremove .gname {
     flex-wrap: wrap;
   }
 
-  .group-h .dim {
+  .group-h:not(.plain) .dim {
     display: block;
   }
 
@@ -6173,6 +6222,11 @@ html:not(.js) .gloose {
   background: var(--card);
 }
 
+/* Folded, there's nothing in it to stand out from the page. */
+.lgroup.folded {
+  background: none;
+}
+
 .lgroup > .ib.grow {
   border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
 }
@@ -6361,6 +6415,18 @@ html:not(.js) .gtable .pop {
   min-width: 11rem;
   max-width: 0;
   background: var(--bg);
+}
+
+/* A name with no room beside the badge has it under it, not cut short. */
+.gtable .gname .gn {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-6);
+  align-items: baseline;
+}
+
+.gtable .gname .gyou {
+  flex: none;
 }
 
 .gtable .gname .lb-name {

@@ -108,25 +108,38 @@ fn is_empty(label: &Label) -> bool {
     label.kind == LabelKind::Mine && label.members == 0
 }
 
-/// A group in a tab: its row, then the rows of its members the tab shows
-/// (`rows`, in the group page's order). The script folds it by the
-/// `folded` class, remembered by its id; without the script it's open.
-/// `listed` is how many of its members the tab lists before the filter.
-pub(crate) fn block(
-    app: &App,
-    group: &Group,
-    c: &Counts,
-    rows: &[Markup],
-    listed: usize,
-    back: &str,
-) -> Markup {
-    let id = group.label.id;
+/// What a tab shows of a group.
+pub(crate) struct Shows<'a> {
+    /// The rows of its members, in the group page's order.
+    pub(crate) rows: &'a [Markup],
+    /// How many of its members the tab lists before the filter.
+    pub(crate) listed: usize,
+    /// How many of `rows` need you.
+    pub(crate) for_you: usize,
+    /// Whether it starts folded.
+    pub(crate) folded: bool,
+}
+
+/// The id of a group in a tab.
+pub(crate) fn row_id(label: LabelId) -> String {
+    format!("label-{label}")
+}
+
+/// A group in a tab: its row, then the rows of its members. The script folds
+/// it by the `folded` class: as you left it, which it remembers by its id, or
+/// else as `data-starts-folded` says. Without the script it's open.
+pub(crate) fn block(app: &App, group: &Group, c: &Counts, shows: &Shows<'_>, back: &str) -> Markup {
     html! {
-        div.lgroup #(format!("label-{id}")) {
-            (row(app, group, c, rows.len(), listed, back))
-            div.lmembers { @for row in rows { (row) } }
+        div.lgroup #(row_id(group.label.id)) data-starts-folded[shows.folded] {
+            (row(app, group, c, shows, back))
+            div.lmembers { @for row in shows.rows { (row) } }
         }
     }
+}
+
+/// How many of a group's PRs need you, by its name.
+pub(crate) fn for_you(n: usize) -> Markup {
+    html! { @if n > 0 { " " span.gyou { (n) " for you" } } }
 }
 
 /// What a group's keys act on, which the script reads from the element
@@ -287,9 +300,11 @@ pub(crate) fn ticks_bar() -> Markup {
     }
 }
 
-/// A group's row: its name and "(i)", how many of its PRs the tab shows
-/// when that's not all, its source and its bar; then its actions.
-fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize, back: &str) -> Markup {
+/// A group's row: its name, "(i)" and how many of its PRs need you, how many
+/// the tab shows when that's not all, its source and its bar; then its
+/// actions.
+fn row(app: &App, group: &Group, c: &Counts, shows: &Shows<'_>, back: &str) -> Markup {
+    let (shown, all) = (shows.rows.len(), shows.listed);
     let label = &group.label;
     let id = label.id;
     let page = href(id);
@@ -306,6 +321,7 @@ fn row(app: &App, group: &Group, c: &Counts, shown: usize, all: usize, back: &st
                 (tick(&label.name))
                 a href=(page) title=(label.name) { (label.name) }
                 " " (info(label.kind, c, &format!("gpop-{id}")))
+                (for_you(shows.for_you))
             }
             span.m {
                 (source_line(label))
@@ -483,9 +499,9 @@ struct ListQuery {
     over: Option<u32>,
 }
 
-/// The open groups of `labels`, each with what its bar and copy read of it,
-/// unless it has no PRs to read. One deleted or closed since they were read
-/// is left out: the next refresh has it right.
+/// The open groups of `labels`, those with something for you first, each with
+/// what its bar and copy read of it, unless it has no PRs to read. One deleted
+/// or closed since they were read is left out: the next refresh has it right.
 fn load_open(app: &App, labels: Vec<Label>) -> Result<Vec<(Label, Option<Loaded>)>, Error> {
     let mut open = Vec::with_capacity(labels.len());
     for label in labels {
@@ -506,6 +522,11 @@ fn load_open(app: &App, labels: Vec<Label>) -> Result<Vec<(Label, Option<Loaded>
             Err(err) => return Err(err),
         }
     }
+    open.sort_by_key(|(_, loaded)| {
+        loaded
+            .as_ref()
+            .is_none_or(|(group, _)| group.needs_you() == 0)
+    });
     Ok(open)
 }
 
@@ -642,7 +663,12 @@ fn table_row(app: &App, label: &Label, loaded: Option<&Loaded>) -> Markup {
         tr data-row data-key={ "group:" (id) } data-href=(page) data-group=(id)
             data-copy[loaded.is_some() || elsewhere] data-copy-from=[elsewhere.then_some(&page)]
             data-paste=[&paste] {
-            td.gname { a.lb-name href=(page) title=(name) { (name) } }
+            td.gname {
+                div.gn {
+                    a.lb-name href=(page) title=(name) { (name) }
+                    (for_you(loaded.map_or(0, |(group, _)| group.needs_you())))
+                }
+            }
             td {
                 @match label.kind {
                     LabelKind::Mine => { span.lb-kind title="A group of your own PRs" { "yours" } }

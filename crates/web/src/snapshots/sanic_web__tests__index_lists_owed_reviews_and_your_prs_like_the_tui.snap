@@ -86,6 +86,7 @@ expression: "readable(&f, &page.body)"
 </button>
 <button class="tab" type="button" data-tab="mine" aria-controls="mine" aria-pressed="false">Your PRs <span class="dim">1</span>
 </button>
+<div class="tabtools">
 <div class="wnote" data-for="owed">
 <details class="wmenu" id="wmenu-owed">
 <summary id="wmenu-owed-open" title="Recency window">
@@ -211,6 +212,7 @@ expression: "readable(&f, &page.body)"
 </div>
 </div>
 </details>
+</div>
 </div>
 </div>
 <div class="ftoolbar">

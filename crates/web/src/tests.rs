@@ -10385,6 +10385,86 @@ async fn a_title_is_bold_for_the_prs_the_tab_counts_as_needing_you() {
     }
 }
 
+/// The PRs that need you lead: their section, then the groups with some,
+/// which say how many, and every count of them agrees with the tab's.
+#[tokio::test]
+async fn groups_with_prs_that_need_you_come_first_and_the_rest_start_folded() {
+    let f = fixture(false).await;
+    let wants = f.new_label("Wants you", None);
+    let quiet = f.new_label("Quiet", None);
+    f.store().add_member(wants, &key(7), "me").unwrap();
+    f.label_pr(quiet, &quiet_snapshot(61, "Left alone"));
+    let at = |page: &str, id: i64| position(page, &format!(r#"id="label-{id}""#));
+    let badge = r#"<span class="gyou">1 for you</span>"#;
+
+    let page = f.get("/").await.body;
+    let owed = list_of(&page, "owed");
+    let section = position(owed, r#"id="owed-needs-you""#);
+    let groups = position(
+        owed,
+        r#"<h3 class="group-h plain" id="owed-groups">Groups "#,
+    );
+    assert!(section < groups && groups < at(owed, wants), "{owed}");
+    // Though the other is newer.
+    assert!(at(owed, wants) < at(owed, quiet), "{owed}");
+    assert!(group_row(owed, wants).contains(badge), "{owed}");
+    assert!(!group_row(owed, quiet).contains("gyou"), "{owed}");
+    let folds =
+        |page: &str, id: i64| page.contains(&format!(r#"id="label-{id}" data-starts-folded>"#));
+    assert!(!folds(owed, wants) && folds(owed, quiet), "{owed}");
+    // The heading says where the rest are, and the two make the tab's count.
+    assert!(
+        owed.contains(&format!(
+            r##"<a class="more-in" href="#label-{wants}">and 1 in Wants you below</a>"##
+        )),
+        "{owed}"
+    );
+    let tab: usize = owed_need_chip(&page)
+        .and_then(|chip| chip.split(' ').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(owed.matches(r#"<span class="t wants">"#).count(), tab);
+    let heading = headings(owed).remove(0);
+    let alone: usize = heading["Needs you · ".len()..].trim().parse().unwrap();
+    assert_eq!(alone + 1, tab, "{heading}");
+
+    // While you filter, no group hides what you asked for.
+    let page = f.get("/?q=alone").await.body;
+    assert!(!folds(&page, quiet), "{page}");
+    assert!(page.contains("Left alone"), "{page}");
+
+    // The table of groups, and the group's page, say the same.
+    let page = f.get("/labels").await.body;
+    assert!(page.contains(badge), "{page}");
+    assert!(
+        position(&page, ">Wants you<") < position(&page, ">Quiet<"),
+        "{page}"
+    );
+    let page = f.get(&format!("/labels/{wants}")).await.body;
+    assert!(page.contains(badge), "{page}");
+    let page = f.get(&format!("/labels/{quiet}")).await.body;
+    assert!(!page.contains("gyou"), "{page}");
+}
+
+/// The script folds a group as the server says only where you haven't, and
+/// never over the row you've selected.
+#[tokio::test]
+async fn the_script_folds_a_group_with_nothing_for_you_unless_you_unfolded_it() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    for needle in [
+        "if (typeof groupState[group.id] === \"boolean\") setOpen(group, groupState[group.id]);",
+        "else if (group.matches(\"[data-starts-folded]\")) setOpen(group, holdsSelected(group));",
+        // Following a heading's link isn't folding it.
+        "if (!heading || e.target.closest(\"a\")) return;",
+        // A post keeps the groups newest first, whichever need you.
+        "-Number(r.dataset.group || 0)",
+    ] {
+        assert!(script.contains(needle), "{needle}");
+    }
+}
+
 #[tokio::test]
 async fn the_status_facet_offers_held_and_filters_to_it() {
     let f = fixture(true).await;
@@ -15243,15 +15323,15 @@ async fn group_rows_bar_counts_match_the_group_page() {
             .map(|w| w.split_once(' ').unwrap().1)
             .collect::<Vec<_>>(),
         [
+            "drafted",
+            "left",
+            "held",
+            "running or queued",
             "posted",
             "ready to merge",
-            "drafted",
-            "running or queued",
-            "held",
-            "left",
+            "yours",
             "merged",
-            "closed",
-            "yours"
+            "closed"
         ],
         "{aria}"
     );
@@ -15346,8 +15426,8 @@ async fn a_review_groups_bar_counts_what_others_made_ready_to_merge_apart() {
     let page = f.get(&format!("/labels/{label}")).await.body;
     assert_eq!(
         bar_aria(&page),
-        "1 posted, 2 ready to merge, 0 drafted, 0 running or queued, 0 held, 4 left, \
-         1 merged, 2 closed, 0 yours"
+        "0 drafted, 4 left, 0 held, 0 running or queued, 1 posted, 2 ready to merge, \
+         0 yours, 1 merged, 2 closed"
     );
     // The sentence keeps to your reviews: the posted one and the held one.
     let (_, sentence) = pop_counts(&page, "lb-info");
@@ -15473,7 +15553,7 @@ async fn group_members_show_under_their_row_as_the_filter_and_window_leave_them(
     );
     // Its bar counts every member, whatever the filter leaves.
     assert!(
-        row.contains(r#"aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 3 left"#),
+        row.contains(r#"aria-label="0 drafted, 3 left, 0 held, 0 running or queued, 0 posted"#),
         "{row}"
     );
 }

@@ -2,7 +2,7 @@
 source: crates/web/src/tests.rs
 expression: "readable(&f, &shown)"
 ---
-<div class="lgroup" id="label-<newer>">
+<div class="lgroup" id="label-<newer>" data-starts-folded>
 <div class="ib grow" data-row data-key="group:<newer>" data-href="/labels/<newer>" data-group="<newer>" data-copy data-paste="/intake?group=<newer>" data-review-left="/labels/<newer>/review-left">
 <button class="gfold" type="button" aria-expanded="true" aria-label="PRs of Newer">
 </button>
@@ -30,7 +30,7 @@ expression: "readable(&f, &shown)"
 <span class="gbar">
 <span class="barline">
 <span class="lbb" tabindex="-1" data-pop="gbar-2">
-<span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 2 left, 0 merged, 0 closed, 0 yours">
+<span class="lb-bar" role="img" aria-label="0 drafted, 2 left, 0 held, 0 running or queued, 0 posted, 0 ready to merge, 0 yours, 0 merged, 0 closed">
 <svg viewBox="0 0 200 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-left" x="1" y="1" width="198" height="8">
 </rect>
@@ -217,7 +217,7 @@ org/repo
 </div>
 </div>
 </div>
-<div class="lgroup" id="label-<older>">
+<div class="lgroup" id="label-<older>" data-starts-folded>
 <div class="ib grow" data-row data-key="group:<older>" data-href="/labels/<older>" data-group="<older>" data-copy data-paste="/intake?group=<older>" data-review-left="/labels/<older>/review-left">
 <button class="gfold" type="button" aria-expanded="true" aria-label="PRs of Older">
 </button>
@@ -245,7 +245,7 @@ org/repo
 <span class="gbar">
 <span class="barline">
 <span class="lbb" tabindex="-1" data-pop="gbar-1">
-<span class="lb-bar" role="img" aria-label="0 posted, 0 ready to merge, 0 drafted, 0 running or queued, 0 held, 1 left, 0 merged, 0 closed, 0 yours">
+<span class="lb-bar" role="img" aria-label="0 drafted, 1 left, 0 held, 0 running or queued, 0 posted, 0 ready to merge, 0 yours, 0 merged, 0 closed">
 <svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-left" x="1" y="1" width="98" height="8">
 </rect>
