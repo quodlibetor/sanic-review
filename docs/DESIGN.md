@@ -4393,7 +4393,15 @@ fonttools (run through `uv`, which only this task needs) to
   grows to fit what you type, and only its border says it's a box; htmx
   saves on change, or a Save button without the script; a box you leave
   by clicking another draft folds, and its save swaps in, only after that
-  click, so the drafts don't move under it). An edit is sent with the text
+  click, so the drafts don't move under it). What you ask of the drafts is
+  sent one thing at a time, in the order you asked, Accept all and its Undo
+  included, so an Accept clicked to leave the box accepts the text you typed,
+  and your last word on a draft is the one that counts. If an edit isn't
+  saved, neither what you asked of that draft since nor a waiting Accept all
+  or Undo of it is done: the page says so, and your text stays in its open
+  box, to be saved as you next leave it, or before the next thing you ask of
+  the draft, or of all of them. What you type in a draft's box while a change is being answered stays
+  there, as does your place in it. An edit is sent with the text
   it was made on, and refused if the draft's text is no longer that, so it
   never silently replaces a change made elsewhere meanwhile: the draft is
   shown as it is now over your text, and nothing is saved or decided on it

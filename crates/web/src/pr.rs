@@ -2284,8 +2284,9 @@ fn draft_body(app: &App, draft: &DraftRow, diff: Option<&DiffIndex>, editable: b
             (markdown::render(draft.body(), &markdown::Context::draft(diff, draft)))
         }
         @if editable {
-            // Queued behind each other, so an edit saved on blur lands
-            // before the Accept click that caused the blur.
+            // Behind each other, so an edit saved on blur lands before the
+            // Accept click that caused the blur. The script keeps what
+            // waits, since htmx drops it as the saved card swaps in.
             form.edit method="post" action=(edit) hx-post=(edit) hx-trigger="change"
                 hx-target="closest article" hx-swap="outerHTML"
                 hx-sync="closest article:queue all" {

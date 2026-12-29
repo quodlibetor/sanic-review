@@ -1347,13 +1347,55 @@
   window.addEventListener("blur", release);
   document.body.addEventListener("htmx:beforeSwap", function (e) {
     const target = e.detail.target;
-    if (!pressed || !target.matches(".dc, .dls") || !e.detail.shouldSwap) return;
+    if (!target.matches(".dc, .dls") || !e.detail.shouldSwap) return;
+    const sent = e.detail.requestConfig;
+    if (target.matches(".dc") && isEdit(sent.path)) editSaved(target, sent.parameters.body);
+    if (!pressed && !typingIn(target)) {
+      // Settled at once: later, htmx would undo what opened the card since.
+      if (target.matches(".dc")) e.detail.swapOverride = "outerHTML settle:0";
+      return;
+    }
     e.detail.shouldSwap = false;
     const content = e.detail.serverResponse;
+    if (!pressed) return land(target, content);
     heldSwaps.set(target, function () {
-      if (target.isConnected) swapWhole(target, content);
+      if (target.isConnected) land(target, content);
     });
   });
+  // The box under `root` that you're in, if it holds text not yet saved.
+  function typingIn(root) {
+    return boxesOf(root).find((box) => box === document.activeElement && unsaved(box));
+  }
+  // What puts you back in `box`, with your text and your place in it, once
+  // its card has been drawn again.
+  function returnTo(box) {
+    const at = [box.selectionStart, box.selectionEnd, box.selectionDirection];
+    const text = box.value;
+    const was = box.form.elements.was;
+    return function () {
+      const now = boxesOf(document).find(function (b) {
+        return b.name === box.name && b.form.getAttribute("action") === box.form.getAttribute("action");
+      });
+      if (!now) return say("The draft you were typing in can't be edited any more, so your text is gone", true);
+      if (now.value !== text) {
+        now.value = text;
+        if (was) now.form.elements.was.value = was.value;
+        reopenBox(now);
+      }
+      now.focus({ preventScroll: true });
+      now.setSelectionRange(...at);
+    };
+  }
+  // Swaps a card's answer in, keeping what you've typed in it since you
+  // asked, and your place in it.
+  function land(target, content) {
+    const box = typingIn(target);
+    if (!box) return swapWhole(target, content);
+    const back = returnTo(box);
+    const fresh = new DOMParser().parseFromString(content, "text/html").querySelector(".dc");
+    if (!bringUp(target, fresh)) return say(COPY_FIRST, true);
+    back();
+  }
   // Puts `content` in place of `target`, as an answer to a request would.
   function swapWhole(target, content) {
     htmx.swap(target, content, { swapStyle: "outerHTML" }, { eventInfo: { target: target } });
@@ -1363,6 +1405,140 @@
   document.body.addEventListener("htmx:beforeRequest", function (e) {
     heldSwaps.delete(e.detail.target);
   });
+
+  // What you ask of the drafts goes to the server one thing at a time, in the
+  // order you asked, Accept all and its Undo included, so your last word on a
+  // draft is the one that counts: the click that leaves a box both saves it
+  // and, on Accept, decides on the draft. htmx queues a card's second itself,
+  // but drops it, saying nothing, once the first's answer has replaced the
+  // card with the form in it. So what waits is kept here, as it was when you
+  // asked, and is sent from the page as it is by then. `id` is the card's, or
+  // null for Accept all and its Undo.
+  let asking = null;
+  let waiting = [];
+  const isEdit = (path) => path.endsWith("/edit");
+  const asksMain = (detail) => detail.target.matches("main") && detail.verb === "post";
+  document.body.addEventListener("htmx:confirm", function (e) {
+    const form = e.detail.elt;
+    if (!form.matches("form")) return;
+    const card = form.closest(".dc");
+    if (!card && !asksMain(e.detail)) return;
+    const by = e.detail.triggeringEvent;
+    const data = new FormData(form, by && by.submitter);
+    // Text that isn't saved, as when its save failed, is sent before
+    // anything is decided over it.
+    if (!isEdit(e.detail.path)) (card ? [card] : e.detail.target.querySelectorAll(".dc")).forEach(saveFirst);
+    if (!asking) return;
+    e.preventDefault();
+    // A double click on Accept all would accept nothing the second time, and
+    // its answer would replace the first's Undo.
+    const last = waiting.at(-1) || asking;
+    if (!card && !last.id && last.path === e.detail.path) return;
+    waiting.push({ id: card && card.id, form: form, path: e.detail.path, data: data });
+  });
+  function saveFirst(card) {
+    const box = card.querySelector(".edit textarea");
+    if (!box || card.matches(".clash") || !unsaved(box)) return;
+    const last = [asking].concat(waiting).findLast((ask) => ask && ask.id === card.id && isEdit(ask.path));
+    if (!last || last.data.get("body") !== box.value) box.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  document.body.addEventListener("htmx:beforeRequest", function (e) {
+    const target = e.detail.target;
+    const sent = e.detail.requestConfig;
+    if (e.defaultPrevented || sent.verb !== "post" || !target.matches("main, .dc")) return;
+    const xhr = e.detail.xhr;
+    const ask = { id: target.id || null, path: sent.path, data: sent.formData };
+    asking = ask;
+    // Unlike htmx's own events, this comes after the swap, and however the
+    // request ends.
+    xhr.addEventListener("loadend", function () {
+      asking = null;
+      if (isEdit(ask.path)) {
+        if (xhr.status >= 200 && xhr.status < 300) editSaved(target, ask.data.get("body"));
+        else editFailed(ask.id, xhr.status);
+      } else if (xhr.status === 0) {
+        say("The server didn't answer, so that may not have been done: reload the page to see", true);
+      }
+      if (ask.back) ask.back();
+      sendWaiting();
+    });
+  });
+  // Accept all's answer redraws the box you may have started typing in.
+  document.body.addEventListener("htmx:beforeSwap", function (e) {
+    if (!asking || asking.id || !e.detail.target.matches("main") || !e.detail.shouldSwap) return;
+    if (e.detail.requestConfig.path !== asking.path) return;
+    e.detail.swapOverride = "outerHTML settle:0";
+    const box = typingIn(e.detail.target);
+    if (box) asking.back = returnTo(box);
+  });
+  function sendWaiting() {
+    // One that isn't sent, as for a draft whose text you're to choose first,
+    // has said so, and the next has its turn.
+    while (!asking && waiting.length > 0) {
+      const next = waiting.shift();
+      const target = next.id ? document.getElementById(next.id) : document.querySelector("main");
+      if (!target) {
+        say("That draft isn't on the page any more, so what you asked of it wasn't done", true);
+        continue;
+      }
+      const edit = isEdit(next.path) && target.querySelector("form.edit");
+      // The card it was typed in may be gone, so the text goes in this one's
+      // box, to be there still if it isn't saved.
+      if (edit && !unsaved(edit.elements.body)) {
+        const last = waiting.findLast((ask) => ask.id === next.id && isEdit(ask.path)) || next;
+        edit.elements.body.value = last.data.get("body");
+        edit.elements.was.value = next.data.get("was");
+      }
+      const how = { source: target, target: target, swap: "outerHTML", values: next.data };
+      if (!next.id) how.select = "main";
+      htmx.ajax("POST", next.path, how);
+    }
+  }
+  // Until the saved card swaps in, the old one's box holds nothing unsaved;
+  // and a later edit waiting to be sent was made over this text.
+  function editSaved(card, body) {
+    const form = card.querySelector("form.edit");
+    if (form) {
+      form.elements.was.value = body;
+      form.elements.body.defaultValue = body;
+    }
+    waiting.forEach(function (ask) {
+      if (ask.id === card.id && isEdit(ask.path)) ask.data.set("was", body);
+    });
+  }
+  // Nothing is decided over text that wasn't saved, on that draft or on all
+  // of them, and the text stays in sight.
+  function editFailed(id, status) {
+    const dropped = waiting.filter((ask) => !ask.id || ask.id === id);
+    waiting = waiting.filter((ask) => !dropped.includes(ask));
+    dropped.forEach(function (ask) {
+      if (ask.form.matches("form.choose")) ask.form.reset();
+    });
+    const card = document.getElementById(id);
+    const all = dropped.find((ask) => !ask.id);
+    const undone = all
+      ? ", so " + (all.path.endsWith("/undo") ? "the Undo of Accept all" : "Accept all") + " wasn't done"
+      : dropped.some((ask) => !isEdit(ask.path))
+        ? ", so nothing else you asked of this draft was done"
+        : "";
+    if (status === 412) {
+      // Without the choice, `COPY_FIRST` has been said.
+      if (undone && card && card.matches(".clash")) {
+        say("The draft was changed elsewhere" + undone + ". First choose which text it keeps", true);
+      }
+      return;
+    }
+    say("Your edit wasn't saved (" + (status ? "status " + status : "the server didn't answer") + ")" + undone, true);
+    const box = card && card.querySelector(".edit textarea");
+    // After the fold that leaving the box may still be waiting to do.
+    whenReleased(function () {
+      if (!box || !box.isConnected) return;
+      card.classList.add("expanded", "editing");
+      // Leaving the box again tries again, though you type no more in it.
+      box.dataset.putBack = "true";
+      fit(box);
+    });
+  }
 
   // Run times in your own time zone: "today 10:42", else the date.
   function localTimes(root) {

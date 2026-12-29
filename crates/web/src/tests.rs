@@ -4688,6 +4688,39 @@ async fn settling_copies_no_inline_style_the_csp_would_block() {
     assert!(settled.contains(&serde_json::json!("class")), "{config}");
 }
 
+/// An Accept clicked to leave an edited box is kept by the script while the
+/// edit saves, and sent once it has, or not at all if it hasn't. htmx would
+/// queue it on the card, and drop it as the saved one swaps in. Only a
+/// browser runs the race itself.
+#[tokio::test]
+async fn a_decision_waits_for_the_edit_before_it() {
+    let f = fixture(false).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    // What the script goes by: a card with an id, its forms, and the edit's
+    // path and fields.
+    let card = format!(r#"id="draft-{}""#, f.drafts[1]);
+    assert!(page.contains(&card), "{page}");
+    let edit = format!("/drafts/{}/edit", f.drafts[1]);
+    let form = format!(r#"<form class="edit" method="post" action="{edit}" hx-post="{edit}""#);
+    assert!(page.contains(&form), "{page}");
+    let all = r#"/accept-all" hx-target="main""#;
+    assert!(page.contains(all), "{page}");
+
+    let script = f.get("/assets/app.js").await.body;
+    for part in [
+        r#"document.body.addEventListener("htmx:confirm", function (e) {"#,
+        "if (!asking) return;\n    e.preventDefault();",
+        r#"xhr.addEventListener("loadend", function () {"#,
+        "else editFailed(ask.id, xhr.status);",
+        // What wasn't saved is sent again as you next leave the box.
+        "box.dataset.putBack = \"true\";\n      fit(box);",
+        // Accept all, which redraws `main`, waits its turn with the cards'.
+        r#"detail.target.matches("main") && detail.verb === "post""#,
+    ] {
+        assert!(script.contains(part), "{part}");
+    }
+}
+
 /// The dialog's card goes into its popup even when a browser extension, such
 /// as Grammarly, has put elements of its own in the overlay ahead of it.
 #[tokio::test]
