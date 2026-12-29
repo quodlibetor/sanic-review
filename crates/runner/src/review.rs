@@ -17,6 +17,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use sanic_core::{
     config::{DependencySource, Effort, Profile, Reach, RunnerSettings},
+    data_tools::DataTool,
     lockfile::CARGO_LOCK,
     pr::PrKey,
     repo::{RepoName, Visibility},
@@ -71,6 +72,9 @@ pub struct AgentProfile {
     pub dependency_source: DependencySource,
     /// See [`Profile::trusted_bases`].
     pub trusted_bases: Vec<String>,
+    /// See [`Profile::data_tools`]. Only for a PR in a private repository, which
+    /// its caller sees to.
+    pub data_tools: Vec<Arc<DataTool>>,
 }
 
 /// How a run's agent asks `serve` for more while it runs.
@@ -137,7 +141,8 @@ impl AgentProfile {
 
     /// What a session given `given` may quote that this profile's reviews
     /// may no longer read, if anything: a repository out of its reach, or a
-    /// path that none of its `read_paths` is or holds. Those are compared as
+    /// path that none of its `read_paths` is or holds, or a data tool it
+    /// doesn't have. Those paths are compared as
     /// they resolve now, so neither `..` nor a link makes one look as if it's
     /// inside another; one that doesn't resolve holds nothing.
     #[must_use]
@@ -155,6 +160,13 @@ impl AgentProfile {
         let lost: Vec<String> = repos
             .map(ToString::to_string)
             .chain(paths.map(|path| path.display().to_string()))
+            .chain(
+                given
+                    .data_tools
+                    .iter()
+                    .filter(|name| !self.data_tools.iter().any(|tool| tool.name == **name))
+                    .map(|name| format!("the data tool `{name}`")),
+            )
             .collect();
         (!lost.is_empty()).then_some(Lost::Dirs(lost))
     }
@@ -205,6 +217,7 @@ impl From<&Profile> for AgentProfile {
             agent_github: profile.agent_github,
             dependency_source: profile.dependency_source,
             trusted_bases: profile.trusted_bases.clone(),
+            data_tools: profile.data_tools.clone(),
         }
     }
 }

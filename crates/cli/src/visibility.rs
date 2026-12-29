@@ -153,7 +153,8 @@ pub struct Narrowed {
     pub looked: Vec<(RepoName, Option<Visibility>)>,
     /// Why the lookup failed as a whole, if it did, so all of it is a guess.
     pub failed: Option<ApiError>,
-    /// Whether any repository besides the PR's own went by the answer.
+    /// Whether any repository besides the PR's own, or a data tool, went by the
+    /// answer.
     /// Otherwise it only decides what the agent is told it can ask for.
     pub at_stake: bool,
 }
@@ -172,10 +173,51 @@ impl Narrowed {
 /// are looked up. Nothing is with none, unless the agent can ask for more.
 /// Without an answer the PR's counts as public and any other as private.
 ///
+/// It keeps its data tools only if GitHub says that the PR's own repository is
+/// private, whatever else it lifts.
+///
 /// One of `others` that the profile doesn't name itself, so that only a
 /// session has read, is `gone` if it goes by a name out of reach now. A
 /// profile that lifts the rule looks only those up.
 pub async fn narrow(
+    profile: &mut AgentProfile,
+    key: &PrKey,
+    others: &[RepoName],
+    github: Option<&dyn Visibilities>,
+) -> Narrowed {
+    let mut narrowed = narrow_reach(profile, key, others, github).await;
+    if profile.data_tools.is_empty() {
+        return narrowed;
+    }
+    narrowed.at_stake = true;
+    let own = &key.repo;
+    if narrowed.failed.is_none() && !narrowed.looked.iter().any(|(repo, _)| repo == own) {
+        let found = match github {
+            Some(github) => {
+                tokio::time::timeout(LOOK_LIMIT, github.look(std::slice::from_ref(own)))
+                    .await
+                    .unwrap_or_else(|_| Err(eyre!("GitHub didn't answer in time").into()))
+            }
+            None => Err(eyre!("there's no GitHub to ask").into()),
+        };
+        match found {
+            Ok(found) => {
+                let found = found.into_iter().next().flatten();
+                let found = found.map(|seen| seen.visibility);
+                narrowed.looked.push((own.clone(), found));
+            }
+            Err(err) => narrowed.failed = Some(err),
+        }
+    }
+    let private = (own.clone(), Some(Visibility::Private));
+    if narrowed.failed.is_some() || !narrowed.looked.contains(&private) {
+        profile.data_tools.clear();
+    }
+    narrowed
+}
+
+/// [`narrow`], but for the data tools.
+async fn narrow_reach(
     profile: &mut AgentProfile,
     key: &PrKey,
     others: &[RepoName],
@@ -685,7 +727,7 @@ pub mod tests {
                 let mut profile = AgentProfile::from(&config.profiles[0]);
                 let given = Given {
                     repos: vec![repo(read)],
-                    read_paths: vec![],
+                    ..Given::default()
                 };
                 narrow(&mut profile, &key, &given.repos, Some(github)).await;
                 profile.lost(Some(&given))
@@ -695,6 +737,38 @@ pub mod tests {
             assert_eq!(lost("kept", &Transferred).await, None, "{rule}");
             // Not known isn't kept.
             assert_eq!(lost("read", &Fake(None)).await, gone, "{rule}");
+        }
+    }
+
+    #[tokio::test]
+    async fn data_tools_are_only_for_what_github_says_is_private() {
+        let lifted = "private_reach_from_public = true\n";
+        let off = "agent_github = false\n";
+        for rule in ["", lifted, off] {
+            let config = format!(
+                "[data_tools.log]\ndescription = \"d\"\ncommand = [\"t\"]\n\
+                 [profile.p]\ndata_tools = [\"log\"]\n{rule}repos = [{{ github = \"sanic\" }}]"
+            );
+            let config = Config::parse(&config, Path::new("/"), &VcsResolver).unwrap();
+            let key = PrKey {
+                repo: repo("own"),
+                number: 7,
+            };
+            let own = |found| Fake(Some(HashMap::from([(repo("own"), found)])));
+            for (github, kept, failed) in [
+                (Some(own(Visibility::Private)), 1, false),
+                (Some(own(Visibility::Public)), 0, false),
+                (Some(Fake(Some(HashMap::new()))), 0, false),
+                (Some(Fake(None)), 0, true),
+                (None, 0, true),
+            ] {
+                let mut profile = AgentProfile::from(&config.profiles[0]);
+                let github = github.as_ref().map(|github| github as &dyn Visibilities);
+                let narrowed = narrow(&mut profile, &key, &[], github).await;
+                assert_eq!(profile.data_tools.len(), kept, "{rule}");
+                assert_eq!(narrowed.failed.is_some(), failed, "{rule}");
+                assert!(narrowed.at_stake);
+            }
         }
     }
 

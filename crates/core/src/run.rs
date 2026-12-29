@@ -280,6 +280,8 @@ pub enum DownloadGot {
 pub struct Given {
     pub repos: Vec<RepoName>,
     pub read_paths: Vec<PathBuf>,
+    /// By name.
+    pub data_tools: Vec<String>,
 }
 
 /// Why a session may quote what its profile's reviews may no longer read.

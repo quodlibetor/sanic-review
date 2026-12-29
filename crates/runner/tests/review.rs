@@ -182,6 +182,7 @@ fn profile(instructions: Vec<PathBuf>) -> AgentProfile {
         agent_github: true,
         dependency_source: DependencySource::Never,
         trusted_bases: vec![],
+        data_tools: vec![],
     }
 }
 
@@ -697,6 +698,7 @@ fn a_session_has_lost_what_its_profile_no_longer_covers() {
     let given = |repos: &[(&str, &str)], paths: &[&str]| Given {
         repos: repos.iter().map(|(o, n)| RepoName::new(o, n)).collect(),
         read_paths: paths.iter().map(PathBuf::from).collect(),
+        data_tools: vec![],
     };
     let kept = given(
         &[
@@ -719,6 +721,17 @@ fn a_session_has_lost_what_its_profile_no_longer_covers() {
             at("notes-old")
         ]))
     );
+
+    let asked = Given {
+        data_tools: vec!["log".into()],
+        ..Given::default()
+    };
+    let lost = Some(Lost::Dirs(vec!["the data tool `log`".into()]));
+    assert_eq!(now.lost(Some(&asked)), lost);
+    let mut has = now.clone();
+    let block = "[data_tools.log]\ndescription = \"d\"\ncommand = [\"t\"]";
+    has.data_tools = sanic_core::data_tools::parse_block(block, &root).unwrap();
+    assert_eq!(has.lost(Some(&asked)), None);
 
     // Paths are compared by where they lead, not how they're written.
     let private = given(&[], &[&at("private")]);

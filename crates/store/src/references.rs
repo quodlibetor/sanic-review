@@ -122,6 +122,19 @@ pub struct SearchAsked {
     pub error: Option<String>,
 }
 
+/// A data tool an agent called.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DataCall {
+    /// As in [`Asked`].
+    pub chat: Option<i64>,
+    pub asked_at: String,
+    pub tool: String,
+    /// As the agent gave them, as JSON.
+    pub arguments: String,
+    /// Why it got no output.
+    pub error: Option<String>,
+}
+
 /// What a run's agent had beyond the PR, and what it went without.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunContext {
@@ -139,6 +152,25 @@ pub struct RunContext {
     pub searches: Vec<SearchAsked>,
     /// The packages its agent asked for the source of.
     pub packages: Vec<PackageAsked>,
+    /// The data tools it was given, and its calls of them.
+    pub data_tools: Vec<String>,
+    pub data_calls: Vec<DataCall>,
+}
+
+fn given_data_tools(conn: &Connection, id: i64) -> Result<Vec<String>> {
+    let names = conn
+        .query_row("SELECT data_tools FROM runs WHERE id = ?1", [id], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .optional()?
+        .flatten();
+    names.map_or_else(
+        || Ok(Vec::new()),
+        |names| {
+            serde_json::from_str(&names)
+                .wrap_err_with(|| format!("reading which data tools run {id} was given"))
+        },
+    )
 }
 
 fn given_read_paths(conn: &Connection, id: i64) -> Result<Option<Vec<PathBuf>>> {
@@ -236,6 +268,7 @@ impl Store {
         tx.execute("DELETE FROM run_checkouts WHERE run_id = ?1", [id])?;
         tx.execute("DELETE FROM run_searches WHERE run_id = ?1", [id])?;
         tx.execute("DELETE FROM run_packages WHERE run_id = ?1", [id])?;
+        tx.execute("DELETE FROM run_data_calls WHERE run_id = ?1", [id])?;
         for reference in references {
             let at = reference.at.as_ref();
             tx.execute(
@@ -252,7 +285,7 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE runs SET read_paths = ?2 WHERE id = ?1",
+            "UPDATE runs SET read_paths = ?2, data_tools = NULL WHERE id = ?1",
             params![id, serde_json::to_string(&read_paths)?],
         )?;
         tx.commit()
@@ -405,6 +438,8 @@ impl Store {
             asked: self.run_checkouts(id)?,
             searches: self.run_searches(id)?,
             packages: self.run_packages(id)?,
+            data_tools: self.given_data_tools(id)?,
+            data_calls: self.run_data_calls(id)?,
         })
     }
 
@@ -436,6 +471,32 @@ impl Store {
     /// `None` if there's no record.
     pub fn given_read_paths(&self, id: i64) -> Result<Option<Vec<PathBuf>>> {
         given_read_paths(&self.conn, id)
+    }
+
+    /// Records that run `id`'s session is given the data tools with these
+    /// `names`, beside those it has: before its agent, or that of a chat with
+    /// it, can call them.
+    pub fn add_given_data_tools(&mut self, id: i64, names: &[String]) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut given = given_data_tools(&tx, id)?;
+        for name in names {
+            if !given.contains(name) {
+                given.push(name.clone());
+            }
+        }
+        tx.execute(
+            "UPDATE runs SET data_tools = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(&given)?],
+        )?;
+        tx.commit()
+            .wrap_err_with(|| format!("recording which data tools run {id} has"))
+    }
+
+    /// The data tools run `id` was given, a chat with it included.
+    pub fn given_data_tools(&self, id: i64) -> Result<Vec<String>> {
+        given_data_tools(&self.conn, id)
     }
 
     /// The reference repositories run `id` was given, or couldn't be.
@@ -655,6 +716,54 @@ impl Store {
         Ok(asked.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Records run `id`'s agent's `call` of a data tool, before it's made, for
+    /// [`Store::settle_data_call`] to say what came of it.
+    pub fn record_data_call(&self, id: i64, call: &DataCall) -> Result<i64> {
+        self.conn
+            .execute(
+                "INSERT INTO run_data_calls (run_id, chat, asked_at, tool, arguments, error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    call.chat,
+                    call.asked_at,
+                    call.tool,
+                    call.arguments,
+                    call.error
+                ],
+            )
+            .wrap_err_with(|| format!("recording what run {id} asks a data tool"))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Records why the call recorded as `row` got no output, or that it did.
+    pub fn settle_data_call(&self, row: i64, error: Option<&str>) -> Result<()> {
+        let settled = self.conn.execute(
+            "UPDATE run_data_calls SET error = ?2 WHERE id = ?1",
+            params![row, error],
+        )?;
+        ensure!(settled == 1, "data tool call {row} isn't on record");
+        Ok(())
+    }
+
+    /// The calls of data tools run `id`'s agent made, in order.
+    pub fn run_data_calls(&self, id: i64) -> Result<Vec<DataCall>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT chat, asked_at, tool, arguments, error FROM run_data_calls
+             WHERE run_id = ?1 ORDER BY id",
+        )?;
+        let calls = stmt.query_map([id], |row| {
+            Ok(DataCall {
+                chat: row.get(0)?,
+                asked_at: row.get(1)?,
+                tool: row.get(2)?,
+                arguments: row.get(3)?,
+                error: row.get(4)?,
+            })
+        })?;
+        Ok(calls.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Records a search run `id`'s agent asks for, before it's made, for
     /// [`Store::settle_search`] to say what came of it.
     pub fn record_search(&self, id: i64, search: &SearchAsked) -> Result<i64> {
@@ -759,6 +868,11 @@ impl Store {
             for path in read_paths {
                 if !given.read_paths.contains(&path) {
                     given.read_paths.push(path);
+                }
+            }
+            for name in self.given_data_tools(run)? {
+                if !given.data_tools.contains(&name) {
+                    given.data_tools.push(name);
                 }
             }
             let asked_for = self.run_checkouts(run)?.into_iter().map(|a| a.reference);
@@ -1166,6 +1280,88 @@ pub(crate) mod tests {
         assert_eq!(store.run_context(run).unwrap().packages, all);
         store.record_given(run, &[], &[]).unwrap();
         assert!(store.run_packages(run).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_session_has_the_data_tools_of_all_its_runs_and_chats() {
+        let mut store = store();
+        let [first, second] = ["h1", "h2"].map(|head| queue(&mut store, head));
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET resumed_from = ?1 WHERE id = ?2",
+                [first, second],
+            )
+            .unwrap();
+        for (run, names) in [(first, vec!["log".into()]), (second, vec!["rings".into()])] {
+            store.record_given(run, &[], &[]).unwrap();
+            store.add_given_data_tools(run, &names).unwrap();
+            store.add_given_data_tools(run, &names).unwrap();
+        }
+        let given = store.session_given(second).unwrap().unwrap();
+        assert_eq!(given.data_tools, ["rings", "log"]);
+
+        let mut call = DataCall {
+            tool: "log".into(),
+            asked_at: "2026-01-01T00:00:01Z".into(),
+            arguments: "{\"zone\":\"hill\"}".into(),
+            error: Some("cut_short".into()),
+            ..DataCall::default()
+        };
+        let row = store.record_data_call(first, &call).unwrap();
+        assert_eq!(store.run_data_calls(first).unwrap(), [call.clone()]);
+        call.error = None;
+        store.settle_data_call(row, None).unwrap();
+        let context = store.run_context(first).unwrap();
+        assert_eq!(
+            (context.data_calls, context.data_tools),
+            (vec![call], vec!["log".into()])
+        );
+        // Another attempt has a session of its own.
+        store.record_given(first, &[], &[]).unwrap();
+        let context = store.run_context(first).unwrap();
+        assert!(context.data_calls.is_empty() && context.data_tools.is_empty());
+        assert!(store.settle_data_call(row, None).is_err());
+    }
+
+    #[test]
+    fn an_existing_databases_runs_had_no_data_tools_and_can_have_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sanic.db");
+        let before = crate::MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE TABLE run_data_calls"))
+            .unwrap();
+        let conn = Connection::open(&path).unwrap();
+        for sql in &crate::MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", u32::try_from(before).unwrap())
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO prs (repo, number, title, url, author, head_sha, base_sha, is_draft,
+                              review_requested, profile, first_seen_at, updated_at)
+             VALUES ('org/repo', 7, 't', 'u', 'alice', 'h1', 'b1', 0, 0, 'default', 'x', 'x');
+             INSERT INTO runs (id, repo, number, kind, trigger, idem_key, profile, head_sha,
+                               base_sha, status, session_id, queued_at)
+             VALUES (3, 'org/repo', 7, 'review', 'push', 'h1', 'default', 'h1', 'b1',
+                     'succeeded', 's1', '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = Store::open(&path).unwrap();
+        assert!(store.given_data_tools(3).unwrap().is_empty());
+        assert!(store.run_data_calls(3).unwrap().is_empty());
+        let call = DataCall {
+            tool: "log".into(),
+            ..DataCall::default()
+        };
+        store.record_data_call(3, &call).unwrap();
+        drop(store);
+        // Only once.
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.run_data_calls(3).unwrap(), [call]);
     }
 
     /// Part of a file is something it can quote, as a checkout is.

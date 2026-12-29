@@ -98,6 +98,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0061_run_downloads.sql"),
     include_str!("migrations/0062_run_downloads_crate.sql"),
     include_str!("migrations/0063_run_packages.sql"),
+    include_str!("migrations/0064_data_tools.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -127,7 +128,7 @@ pub use overview::{
 };
 pub use pinned::{MAX_PINNED, Pinned};
 pub use posted::{Posted, draft_span};
-pub use references::{Asked, PackageAsked, RunContext, SearchAsked, SessionCheckout};
+pub use references::{Asked, DataCall, PackageAsked, RunContext, SearchAsked, SessionCheckout};
 pub use roundup::{RoundupTag, read_roundup_tags};
 pub use runs::{
     Cancelled, Direction, Draft, Moved, QueueEntry, Refusal, Regeneration, RunCounts, RunRecord,
