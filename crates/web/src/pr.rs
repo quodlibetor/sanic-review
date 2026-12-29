@@ -400,8 +400,7 @@ fn took(run: &ReviewRun) -> Option<String> {
 
 /// The title and its number, with a link to the PR on GitHub; what it is,
 /// who from, its branches, commits and checks; the status of its latest
-/// run; its `.claude` hold, if it has one; then its description and runs,
-/// folded.
+/// run; its `.claude` hold, if it has one; then its description, folded.
 fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     let pr = h.pr;
     let hold = app.store().claude_hold(&pr.key).unwrap_or_else(|err| {
@@ -430,10 +429,12 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     if let Some(state) = state {
         cells.push(state_cell(state));
     }
+    let status_line = run_status(h, run_wait(app, h.runs.first()));
     html! {
         div.prh {
             div.title {
                 h1 { (clean_title(&pr.title)) " " span.num { "#" (pr.key.number) } }
+                @if status_line.is_quiet() { (run_buttons(h)) }
                 a.btn.ghbtn href=(pr.url) target="_blank" rel="noopener noreferrer" {
                     "View on GitHub"
                     (icon("ext", &html! { path d="M6 3H3v10h10v-3M9 2h5v5M14 2 7 9" {} }))
@@ -453,23 +454,22 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
             @if h.owed.is_some_and(index::request_cleared) {
                 p.note.dim { (REQUEST_CLEARED_NOTE) }
             }
-            (run_banner(h, run_wait(app, h.runs.first())))
+            (status_line.render(h))
+            (shown_notes(app, h))
             @if let Some(hold) = &hold { (hold::warning(&pr.key, hold)) }
-            div.subnav {
-                @if !pr.body.trim().is_empty() {
+            @if !pr.body.trim().is_empty() {
+                div.subnav {
                     details.description {
                         summary { "Description" }
                         (markdown::render(&pr.body, &markdown::Context::default()))
                     }
                 }
-                @if !h.runs.is_empty() { (run_list(&pr.key, h.runs, h.shown)) }
-                @if let Some(run) = h.shown { (context::section(app, &pr.key, run)) }
             }
         }
     }
 }
 
-/// What a succeeded run's banner says: which run, when, on what commit,
+/// What a succeeded run's status line says: which run, when, on what commit,
 /// and how it went.
 fn ready_words(h: &Header<'_>, run: &ReviewRun, why: &Markup) -> Markup {
     let n = run_number(h.runs, run.id);
@@ -492,12 +492,79 @@ fn ready_words(h: &Header<'_>, run: &ReviewRun, why: &Markup) -> Markup {
     }
 }
 
-/// Where the PR's latest run stands, and what the page offers to do about
-/// it: chat with the agent, or start a review again; `wait` is what it
-/// waits for, if it's running and its agent hasn't started.
-fn run_banner(h: &Header<'_>, wait: Option<RunWait>) -> Markup {
+/// Where the PR's latest run stands.
+struct RunStatus {
+    tone: &'static str,
+    icon: Shape,
+    words: Markup,
+}
+
+impl RunStatus {
+    /// Nothing about the run is under way, held or wrong, so it's a line of
+    /// text, not a banner that asks to be read before the drafts.
+    fn is_quiet(&self) -> bool {
+        matches!(self.tone, "ready" | "idle")
+    }
+
+    /// The line, or a banner with the page's [`run_buttons`], which are in
+    /// the title's row otherwise.
+    fn render(&self, h: &Header<'_>) -> Markup {
+        html! {
+            @if self.is_quiet() {
+                div.runline role="status" { (shape(self.icon)) span.words { (self.words) } }
+            } @else {
+                div.runbanner.(self.tone) role="status" {
+                    (shape(self.icon))
+                    span.words { (self.words) }
+                    (run_buttons(h))
+                }
+            }
+        }
+    }
+}
+
+/// What to know of the shown run before you rely on its drafts, which the
+/// latest run's status doesn't say and Run details may be folded or far down
+/// for: that it isn't the latest, and that its agent went without its tools.
+fn shown_notes(app: &App, h: &Header<'_>) -> Markup {
+    let (Some(run), Some(latest)) = (h.shown, h.runs.first()) else {
+        return html! {};
+    };
+    html! {
+        @if run.id != latest.id {
+            p.runnote {
+                b { "Showing run " (run_number(h.runs, run.id)) " of " (h.runs.len()) }
+                ", not the latest. " a href={ (pr_href(&h.pr.key)) "?run=" (latest.id) } { "Show the latest" }
+            }
+        }
+        @if context::had_no_tools(app, &h.pr.key, run) {
+            p.runnote {
+                b.bad { "The agent had no tools" }
+                " to search or ask for repositories. Run details says why."
+            }
+        }
+    }
+}
+
+/// What the page offers to do about its runs: chat with the agent, or start
+/// a review again.
+fn run_buttons(h: &Header<'_>) -> Markup {
+    html! {
+        @if h.chat {
+            a.btn.sm href="#chat" { "Chat with the agent" (keycap("c")) }
+        }
+        @if h.starts {
+            a.btn.sm href={ (pr_href(&h.pr.key)) "/review-now" } data-dialog {
+                "Re-run" (keycap("r"))
+            }
+        }
+    }
+}
+
+/// `wait` is what the latest run waits for, if it's running and its agent
+/// hasn't started.
+fn run_status(h: &Header<'_>, wait: Option<RunWait>) -> RunStatus {
     let pr = h.pr;
-    let href = pr_href(&pr.key);
     let status = h.owed.map(|o| owed_status(o, h.overview));
     // What stops the PR being reviewed again, which a finished run's words
     // don't say: skipped, waiting, archived.
@@ -510,7 +577,7 @@ fn run_banner(h: &Header<'_>, wait: Option<RunWait>) -> Markup {
     let output = |run: &ReviewRun, words: &'static str| {
         html! { a href=(output::href(&pr.key, run.id)) { (words) } }
     };
-    let (tone, icon, body) = match h.runs.first() {
+    let (tone, icon, words) = match h.runs.first() {
         Some(run)
             if run.status == "queued"
                 && status.as_ref().is_some_and(|(label, _)| label == "held") =>
@@ -562,18 +629,7 @@ fn run_banner(h: &Header<'_>, wait: Option<RunWait>) -> Markup {
             },
         ),
     };
-    html! {
-        div.runbanner.(tone) role="status" {
-            (shape(icon))
-            span.words { (body) }
-            @if h.chat {
-                a.btn.sm href="#chat" { "Chat with the agent" (keycap("c")) }
-            }
-            @if h.starts {
-                a.btn.sm href={ (href) "/review-now" } data-dialog { "Re-run" (keycap("r")) }
-            }
-        }
-    }
+    RunStatus { tone, icon, words }
 }
 
 /// The banner of a queued review something holds. A `.claude` hold wins over
@@ -615,19 +671,10 @@ pub fn when(at: &str) -> Markup {
 
 fn run_list(key: &PrKey, runs: &[ReviewRun], shown: Option<&ReviewRun>) -> Markup {
     let href = pr_href(key);
-    let count = runs.len();
     let number = |id: i64| run_number(runs, id);
     html! {
         details.runs #runs {
-            summary {
-                @if let Some(run) = shown {
-                    "Run " (number(run.id)) " of " (count) " · "
-                    (when(run.finished_at.as_deref().unwrap_or(&run.queued_at)))
-                    " · reviewed " code { (short(&run.head_sha)) }
-                } @else {
-                    "Runs (" (count) ")"
-                }
-            }
+            summary { "Run history (" (runs.len()) ")" }
             ol reversed {
                 @for run in runs {
                     li.current[shown.is_some_and(|s| s.id == run.id)] {
@@ -1005,7 +1052,7 @@ fn head_files(u: &Unfinished<'_>, at_head: &HeadDiff, files: Option<usize>) -> M
             @match at_head {
                 HeadDiff::Ready(diff) => {
                     @let existing = whole_pr(u.app, u.pr, None, u.threads, Some(diff));
-                    (strip::strip(None, threads::summary(existing, &[])))
+                    (strip::strip(None, threads::Summary::of(existing, &[]).as_ref().map(threads::Summary::line)))
                     (files::section(&files::Files {
                         app: u.app,
                         source: files::Source::head(key, head, &u.pr.base_sha),
@@ -1105,7 +1152,7 @@ impl OtherDiff {
             html! { "The diff " (run) ", the latest that succeeded, reviewed" }
         };
         html! {
-            (strip::strip(drift, threads::summary(existing, &self.drafts)))
+            (strip::strip(drift, threads::Summary::of(existing, &self.drafts).as_ref().map(threads::Summary::line)))
             (files::section(&files::Files {
                 app,
                 source: files::Source::run_as(key, &self.run, label),
@@ -1148,10 +1195,11 @@ fn unfinished(u: &Unfinished<'_>, side: &Side<'_>, after: &Markup) -> Markup {
         (None, None) => None,
     };
     let actions = html! {
-        // The sidebar's actions, which have no room beside the diff.
+        // The sidebar's, which have no room beside the diff.
         details.prmore {
-            summary { "PR actions" }
+            summary { "PR actions and run details" }
             (side.actions())
+            (side.run())
         }
     };
     html! {
@@ -1266,9 +1314,12 @@ struct Side<'a> {
 /// the files.
 fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
     let key = &r.pr.key;
+    let threads = threads::Summary::of(r.existing, r.drafts);
+    // The Review view has them by its comments' heading, if it has one.
+    let in_strip = (r.views.shown == View::Files && r.diff.is_some()) || r.drafts.is_empty();
     let notes = html! {
         (accept_all_after_bar(r.app, key, r.run, r.drafts, r.views))
-        (strip::strip(r.drift, threads::summary(r.existing, r.drafts)))
+        (strip::strip(r.drift, threads.as_ref().filter(|_| in_strip).map(threads::Summary::line)))
         @if let Some(n) = r.run.in_progress_comments.filter(|&n| n > 0) {
             p.seen {
                 "The agent saw " (n) " of your pending review "
@@ -1304,10 +1355,11 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
                         revise: r.revise,
                     }))
                 }
-                // The sidebar's actions, which have no room beside the diff.
+                // The sidebar's, which have no room beside the diff.
                 details.prmore {
-                    summary { "PR actions" }
+                    summary { "PR actions and run details" }
                     (side.actions())
+                    (side.run())
                 }
                 (after)
             }
@@ -1326,7 +1378,7 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
                                 @for draft in r.drafts.iter().filter(|d| d.kind == "summary") {
                                     (draft_card(r.app, draft, r.diff, r.existing, r.revise))
                                 }
-                                (comments_heading(r.drafts))
+                                (comments_heading(r.drafts, threads.as_ref()))
                                 @for draft in r.drafts.iter().filter(|d| d.kind != "summary") {
                                     (draft_card(r.app, draft, r.diff, r.existing, r.revise))
                                 }
@@ -1345,21 +1397,17 @@ fn review(r: &Review<'_>, side: &Side<'_>, after: &Markup) -> Markup {
     }
 }
 
-/// The heading over the drafts: what the cards are, and what the strips on
-/// them are not.
+/// The heading over the drafts. What isn't posted says so where it is, and
+/// so does Preview, of when the rest is.
 fn posting_heading() -> Markup {
-    html! {
-        div.posting-h {
-            h2 { "What will be posted" }
-            p { "The cards are posted to GitHub when you submit. Strips marked " em { "Private note · not posted" } " are the agent's reasoning, for you only." }
-        }
-    }
+    html! { div.posting-h { h2 { "What will be posted" } } }
 }
 
-/// The heading over the comment drafts, with how many are in each status.
+/// The heading over the comment drafts, with how many are in each status,
+/// and the PR's existing `threads`.
 /// `retally` keeps the `data-ccount` numbers current as you decide. Posted
 /// and dismissed show only when there are some.
-fn comments_heading(drafts: &[DraftRow]) -> Markup {
+fn comments_heading(drafts: &[DraftRow], threads: Option<&threads::Summary>) -> Markup {
     let count = |status: &str| {
         drafts
             .iter()
@@ -1382,6 +1430,7 @@ fn comments_heading(drafts: &[DraftRow]) -> Markup {
             (tag("rejected", "t-done", true))
             (tag("posted", "t-done", false))
             (tag("dismissed", "t-done", false))
+            @if let Some(threads) = threads { (threads.note()) }
         }
     }
 }
@@ -1517,8 +1566,24 @@ impl Side<'_> {
                     section.sidesec { (review_form(r, false)) }
                 }
                 (self.reviewers())
-                @if let Some(run) = h.shown { (run_details(h, run)) }
+                @if !h.runs.is_empty() { (self.run()) }
                 section.sidesec { (self.actions()) }
+            }
+        }
+    }
+
+    /// The shown run, then the PR's runs and what the shown one had beyond
+    /// the PR, each folded: for when you wonder how the drafts came to be.
+    fn run(&self) -> Markup {
+        let h = self.header;
+        let key = &h.pr.key;
+        html! {
+            section.sidesec {
+                @if let Some(run) = h.shown { (run_details(h, run)) }
+                div.runmore {
+                    @if !h.runs.is_empty() { (run_list(key, h.runs, h.shown)) }
+                    @if let Some(run) = h.shown { (context::section(self.app, key, run)) }
+                }
             }
         }
     }
@@ -1584,8 +1649,8 @@ impl Side<'_> {
     }
 }
 
-/// The shown run: its commit, profile, effort and skills, how long it took,
-/// and the way to the runs and its output.
+/// The shown run: which it is, when there are more, its commit, profile,
+/// effort and skills, how long it took, and the way to its output.
 fn run_details(h: &Header<'_>, run: &ReviewRun) -> Markup {
     let pr = h.pr;
     let skills = run
@@ -1593,34 +1658,36 @@ fn run_details(h: &Header<'_>, run: &ReviewRun) -> Markup {
         .as_ref()
         .map_or_default(|c| &c.report[..]);
     html! {
-        section.sidesec {
-            h3 { "Run details" }
-            dl.rundl {
-                dt { "Commit" }
+        h3 { "Run details" }
+        dl.rundl {
+            @if h.runs.len() > 1 {
+                dt { "Run" }
                 dd {
-                    code { (short(&run.head_sha)) }
-                    @if run.head_sha == pr.head_sha { " " span.ok { "head" } }
+                    (run_number(h.runs, run.id)) " of " (h.runs.len()) ", "
+                    (when(run.finished_at.as_deref().unwrap_or(&run.queued_at)))
                 }
-                dt { "Profile" } dd { (run.profile) }
-                dt { "Effort" }
+            }
+            dt { "Commit" }
+            dd {
+                code { (short(&run.head_sha)) }
+                @if run.head_sha == pr.head_sha { " " span.ok { "head" } }
+            }
+            dt { "Profile" } dd { (run.profile) }
+            dt { "Effort" }
+            dd {
+                @if let Some(effort) = run.effort { (effort.name()) } @else { "profile's" }
+            }
+            @if !skills.is_empty() {
+                dt { "Skills" }
                 dd {
-                    @if let Some(effort) = run.effort { (effort.name()) } @else { "profile's" }
-                }
-                @if !skills.is_empty() {
-                    dt { "Skills" }
-                    dd {
-                        @for skill in skills {
-                            div { code { (skill.skill) } " " (skill.status.as_str()) }
-                        }
+                    @for skill in skills {
+                        div { code { (skill.skill) } " " (skill.status.as_str()) }
                     }
                 }
-                @if let Some(took) = took(run) { dt { "Took" } dd { (took) } }
             }
-            p.rundl-links {
-                a href="#runs" { "Run history (" (h.runs.len()) ")" }
-                " · " a href=(output::href(&pr.key, run.id)) { "Output" }
-            }
+            @if let Some(took) = took(run) { dt { "Took" } dd { (took) } }
         }
+        p.rundl-links { a href=(output::href(&pr.key, run.id)) { "Output" } }
     }
 }
 

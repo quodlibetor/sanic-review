@@ -3710,28 +3710,33 @@ fonttools (run through `uv`, which only this task needs) to
   leaves the checks to those words. The branch
   names, count and checks are as last polled (see Storage), and a piece
   GitHub hasn't sent is left out, not guessed; branch names are text,
-  never links. Under it a status banner for the latest run, a shape
-  before its words: `Review ready.` (run N, when it finished, its commit
+  never links. Under it the latest run's status, a shape before its words.
+  With nothing about it under way, held or wrong, it's a plain line, so the
+  drafts start as high on the page as they can: `Review ready.` (run N, when it finished, its commit
   and whether that's still the PR's head, its effort if set, how long it
-  took, and a word for what stops another review, such as a skip); `Review
+  took, and a word for what stops another review, such as a skip), `Not
+  reviewed yet.` with the PR's status word, or a cancelled or superseded
+  run's status. Otherwise it's a banner in its state's colours: `Review
   running` since it started, or `Review queued.`, linking its output;
   `Held: manual reviews.`, or for a `.claude` hold, which wins, `Held:
   .claude changes.` or `Held: .claude unchecked.` in that hold's colour, or
   `Review queued.` while the check runs, with a line under it that says so;
-  the first line of a failed run's error with its
-  output; or `Not reviewed yet.` with the PR's status word. Its buttons:
+  or the first line of a failed run's error with its
+  output. The buttons are in the banner, or by View on GitHub when there's
+  only the line:
   Chat with the agent (`c`), when the PR has a chat, and Re-run (`r`),
   when Review now would start a review. Re-run is the Review now link: it
   opens the same confirm card, which goes through the `.claude` hold, and
-  starts nothing itself. A `.claude` hold's warning, unchanged, follows the
-  banner. Then the description and the review runs folded away, the runs'
-  summary saying which run is shown ("Run 2 of 3", when it finished and
-  the commit it reviewed). The page shows the newest run by default,
+  starts nothing itself. Under the status, unfolded over both views, a line
+  says when the shown run isn't the latest, with a link to that, and one when
+  its agent couldn't use sanic-review's tools. A `.claude` hold's warning, unchanged, follows the
+  status. Then the description, folded. The page shows the newest run by default,
   whatever its status; `?run=N` picks another, so a run that is queued or
   running is what you see while it goes, and the drafts of the run before
-  it stay at its `?run=` link and in the list. The list (`#runs`, which the
-  sidebar's Run history link opens) numbers the runs the same
-  way, and a regeneration says which run it revises, linked, or for one
+  it stay at its `?run=` link and in the list. The list (`#runs`, "Run
+  history (3)", folded in Run details, since it's for when you wonder how
+  the drafts came to be; a page opened at `#runs` unfolds it) numbers the
+  runs as Run details does, and a regeneration says which run it revises, linked, or for one
   draft, which draft of which run, and your instruction's first line,
   which opens to all of it. A run with no update says so in place of its
   status, with its note's first line, which opens to all of it. Then the
@@ -3752,9 +3757,11 @@ fonttools (run through `uv`, which only this task needs) to
   and "Nothing is posted until you confirm the preview."); Reviewers (each
   person's latest submitted review, newest first, bots left out, and
   you as Requested while a request to you stands; none, no section);
-  Run details (the shown run's commit and whether it's the head, profile,
+  Run details (which run is shown, "2 of 3" and when it finished, if there
+  are more, its commit and whether it's the head, profile,
   effort or "profile's", the skills its procedure check reported, how
-  long it took, a link to the run list and one to its output); and the
+  long it took, a link to its output, and folded, the run list and what it
+  had, see Context); and the
   actions: Agent…, Ignore by title, the effort and Archive. They are in
   `#pr-actions`, which `r`, `x`, `i` and `c` act on, as they did in the
   header. The main column has then the drafts of the shown run. A shown
@@ -3811,14 +3818,15 @@ fonttools (run through `uv`, which only this task needs) to
   a `role="log"` with `aria-live="off"`, focusable for keyboard scrolling,
   and without JS shows "Loading the output…" and a link to the output
   page. A succeeded run's drafts open with
-  "What will be posted" and a line saying the cards are posted when you
-  submit and the strips marked "Private note · not posted" are the
-  agent's reasoning, for you only (in words, as colour alone wouldn't say
-  it in both themes). Under it is the summary, as the "Review body" card
+  "What will be posted", with no line under it to explain: what isn't
+  posted says so on its own strip ("Private note · not posted", in words, as
+  colour alone wouldn't say it in both themes), and that nothing is until
+  you confirm the preview is under Preview and submit. Under it is the summary, as the "Review body" card
   ("from you, as the top of the review", with its private-note strip),
   then "Comments on the code" with how many of the comments are pending, accepted and
   rejected (and posted or dismissed, when some are; the summary is in
-  none of them), which the script keeps current as you decide, and the
+  none of them), which the script keeps current as you decide, and at the
+  right the PR's existing threads (see Existing threads), and the
   comment cards; a run with none says so. A run with no drafts has no
   headings. Each comment draft shows the lines around its anchor from
   the run's `pr.diff`; one that isn't on a line of the diff is flagged as
@@ -3873,7 +3881,8 @@ fonttools (run through `uv`, which only this task needs) to
   the PR has moved on since. It has no sidebar, so the diff has the width:
   Your review is one line above it instead (progress, tally, Accept all,
   the verdict and Preview, the same form and rules), which stays in view,
-  and the actions are in a folded "PR actions" under the files. The
+  and the actions and Run details are in a folded "PR actions and run
+  details" under the files. The
   Review body card and the drafts that aren't on a line of the diff come
   first, with no headings of the Review view's;
   every other draft is under the line it ends on, its lines marked, with
@@ -3933,10 +3942,10 @@ fonttools (run through `uv`, which only this task needs) to
   fetch says why, and a page load tries it again only after a while. The
   diff of a succeeded run is shown even once the PR has moved past its
   head; the head's diff is only for a PR with none.
-- **Context.** Under a PR's description and runs, a folded line sums up what
+- **Context.** At the end of Run details, a folded line sums up what
   the shown run's agent had beyond the PR and what it went without
-  (`crates/web/src/context.rs`), such as "2 snapshots · 3 searches · 1 not
-  given". A run with none of it has no line. Unfolded, it lists:
+  (`crates/web/src/context.rs`), such as "Context it had: 2 snapshots, 3 searches,
+  1 not given". A run with none of it has no line. Unfolded, it lists:
   - why its agent couldn't use sanic-review's tools, when `serve` couldn't
     offer them or Claude Code didn't connect to the bridge, as recorded once the
     agent has ended;
@@ -4190,9 +4199,10 @@ fonttools (run through `uv`, which only this task needs) to
   sequence in the store.
 - **Status strip.** Over the drafts in the main column, and over the
   files, one line says which head they're of and what's become of the PR's since,
-  then sums up its existing review threads (see Existing threads). While
-  the shown run's head is still the PR's, it's only the threads part, and
-  with no threads either, there's no strip. Once the PR has moved on, it
+  then, unless the comments' heading does, sums up its existing review
+  threads (see Existing threads). While the shown run's head is still the
+  PR's, it's only the threads part, and without that either, there's no
+  strip. Once the PR has moved on, it
   starts `Showing <old head>`, whose comments post against that commit,
   then the newest review of the PR's head, or what's coming instead:
   - waiting out the quiet period, which a review a hold will catch
@@ -4233,12 +4243,14 @@ fonttools (run through `uv`, which only this task needs) to
   as the strip says), whose button goes on to the preview, where
   Confirm still posts as ever. Nothing is posted or started without a
   click.
-- **Existing threads.** In the status strip, a summary of the PR's review
-  threads says how many there are, how many overlap your drafts, how
+- **Existing threads.** By the heading Comments on the code, a summary of
+  the PR's review threads, "4 existing threads, 1 overlapping 2 drafts, 1
+  resolved", says how many there are, how many overlap your drafts, how
   many are resolved, and how many others the drafts shown were posted
-  as or posted a reply or 👍 in; the threads no draft overlaps link to
-  the Review threads section, and those posted from here are with their
-  drafts. A thread posted
+  as or posted a reply or 👍 in, and links to the Review threads section;
+  those posted from here are with their drafts. With no such heading, over
+  the files or with no drafts, it's in the status strip instead, so the
+  strip is over the drafts only while the PR has moved on. A thread posted
   from here is its draft's posted form: the thread whose first comment
   is the one recorded for the draft, or, for a draft posted before that
   was recorded, the one whose first comment is yours, word for word the

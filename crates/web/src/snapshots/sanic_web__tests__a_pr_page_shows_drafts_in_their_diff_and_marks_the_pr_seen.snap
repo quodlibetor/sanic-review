@@ -87,6 +87,8 @@ expression: "readable(&f, &page.body)"
 <div class="title">
 <h1>Add the thing <span class="num">#7</span>
 </h1>
+<a class="btn sm" href="#chat">Chat with the agent<span class="k">c</span>
+</a>
 <a class="btn ghbtn" href="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">View on GitHub<svg class="ext" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
 <path d="M6 3H3v10h10v-3M9 2h5v5M14 2 7 9">
 </path>
@@ -102,7 +104,7 @@ expression: "readable(&f, &page.body)"
 <span id="prrefresh">
 </span>
 </div>
-<div class="runbanner ready" role="status">
+<div class="runline" role="status">
 <svg class="shape" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
 <circle cx="8" cy="8" r="6.5">
 </circle>
@@ -111,8 +113,6 @@ expression: "readable(&f, &page.body)"
 </svg>
 <span class="words">
 <b>Review ready.</b> Run 1 finished <time> on <code>head7</code>, the current head, in 0s.</span>
-<a class="btn sm" href="#chat">Chat with the agent<span class="k">c</span>
-</a>
 </div>
 <div class="subnav">
 <details class="description">
@@ -121,17 +121,6 @@ expression: "readable(&f, &page.body)"
 <p>Add the thing, in detail.</p>
 </div>
 </details>
-<details class="runs" id="runs">
-<summary>Run 1 of 1 · <time> · reviewed <code>head7</code>
-</summary>
-<ol reversed>
-<li class="current">
-<a href="/pr/org/repo/7?run=1">run 1</a> at <code>head7</code> · <time> · <span class="ok">succeeded</span> · <a href="/pr/org/repo/7/runs/1/output">output</a>
-</li>
-</ol>
-</details>
-<div id="runcontext">
-</div>
 </div>
 </div>
 <nav class="views" id="views" role="tablist" data-remember>
@@ -149,16 +138,9 @@ expression: "readable(&f, &page.body)"
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="since" value="0">
 </form>
-<div class="strip" id="strip">
-<span class="threads" id="existing">
-<span class="lead">💬 </span>
-<b>1</b> existing review thread · <b>0</b> overlap your drafts · <a class="threads-rest" href="#threads">1 thread doesn't overlap a draft</a>
-</span>
-</div>
 <section id="drafts">
 <div class="posting-h">
 <h2>What will be posted</h2>
-<p>The cards are posted to GitHub when you submit. Strips marked <em>Private note · not posted</em> are the agent's reasoning, for you only.</p>
 </div>
 <article class="draft dc pending summary" id="draft-1">
 <div class="h">
@@ -220,6 +202,7 @@ expression: "readable(&f, &page.body)"
 <span data-ccount="accepted">0</span> accepted</span>
 <span class="stag t-done">
 <span data-ccount="rejected">0</span> rejected</span>
+<a class="threads-note" id="existing" href="#threads">1 existing thread</a>
 </div>
 <article class="draft dc pending" id="draft-2">
 <div class="h">
@@ -561,8 +544,20 @@ expression: "readable(&f, &page.body)"
 <dd>0s</dd>
 </dl>
 <p class="rundl-links">
-<a href="#runs">Run history (1)</a> · <a href="/pr/org/repo/7/runs/1/output">Output</a>
+<a href="/pr/org/repo/7/runs/1/output">Output</a>
 </p>
+<div class="runmore">
+<details class="runs" id="runs">
+<summary>Run history (1)</summary>
+<ol reversed>
+<li class="current">
+<a href="/pr/org/repo/7?run=1">run 1</a> at <code>head7</code> · <time> · <span class="ok">succeeded</span> · <a href="/pr/org/repo/7/runs/1/output">output</a>
+</li>
+</ol>
+</details>
+<div id="runcontext">
+</div>
+</div>
 </section>
 <section class="sidesec">
 <div class="pract" id="pr-actions" data-review-now="/pr/org/repo/7/review-now" data-ignore="/pr/org/repo/7/ignore" data-chat="#chat">

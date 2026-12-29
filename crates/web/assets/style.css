@@ -3046,6 +3046,11 @@ main:has(> .prh) {
   padding: 0 10px;
 }
 
+/* As tall as View on GitHub, beside it. */
+.prh .title .btn.sm {
+  min-height: 32px;
+}
+
 .ghbtn .ext {
   width: 14px;
   height: 14px;
@@ -3057,8 +3062,8 @@ main:has(> .prh) {
   gap: var(--space-3) var(--space-9);
   align-items: center;
   color: var(--dim);
-  font-size: var(--text-body);
-  padding: var(--space-8) 0 var(--space-10);
+  font-size: var(--text-lg);
+  padding: var(--space-5) 0;
 }
 
 .prh .meta b {
@@ -3073,7 +3078,29 @@ main:has(> .prh) {
   font-size: var(--text-md);
 }
 
-/* The latest run's status: a shape before the words, a tone behind. */
+/* The latest run's status when there's nothing to it but the drafts: a line
+   like the one over it. */
+.runline {
+  display: flex;
+  gap: var(--space-8);
+  padding-bottom: var(--space-8);
+  color: var(--fg-2);
+  font-size: var(--text-lg);
+}
+
+.runline .shape {
+  flex: none;
+  margin-top: 0.15rem;
+}
+
+/* What else to know of the shown run, under its status. */
+.runnote {
+  margin: 0;
+  padding-bottom: var(--space-8);
+  font-size: var(--text-lg);
+}
+
+/* Under way, held or gone wrong: a shape before the words, a tone behind. */
 .runbanner {
   display: flex;
   flex-wrap: wrap;
@@ -3102,14 +3129,6 @@ main:has(> .prh) {
 
 .runbanner .shape .track {
   opacity: 0.3;
-}
-
-.runbanner.ready {
-  border-color: var(--line);
-}
-
-.runbanner.ready .shape {
-  color: var(--fg);
 }
 
 .runbanner.run {
@@ -3324,19 +3343,17 @@ details.prmore summary {
   }
 }
 
-.subnav {
-  display: flex;
-  gap: 1.25rem;
+.subnav,
+.runmore {
   font-size: var(--text-md);
-  margin: var(--space-6) 0 0;
-  flex-wrap: wrap;
 }
 
-.subnav details[open] {
-  flex-basis: 100%;
+.runmore details {
+  margin-top: var(--space-4);
 }
 
-.subnav summary {
+.subnav summary,
+.runmore summary {
   color: var(--accent);
 }
 
@@ -3347,24 +3364,18 @@ details.prmore summary {
   margin: var(--space-7) 0;
 }
 
-.subnav ol {
+.runmore ol {
   margin: var(--space-5) 0;
   padding-left: 1.2rem;
 }
 
-.subnav li.current {
+.runmore li.current {
   font-weight: 600;
 }
 
-.subnav .instruction summary {
+.runmore .instruction summary {
   font-style: italic;
   color: inherit;
-}
-
-/* What the shown run had beyond the PR: a part of its own, which rereads
-   itself, so the fold's own rules don't reach it. */
-.subnav #runcontext:has(details[open]) {
-  flex-basis: 100%;
 }
 
 .runctx h3 {
@@ -3741,15 +3752,18 @@ p.seen {
 .posting-h h2,
 .comments-h h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: 1.05rem;
   font-weight: 600;
   color: var(--fg);
 }
 
-.posting-h p {
-  margin: 0;
-  font-size: var(--text-sm);
-  color: var(--dim);
+.posting-h {
+  margin-top: 0;
+}
+
+.threads-note {
+  margin-left: auto;
+  font-size: var(--text-md);
 }
 
 .comments-h {
@@ -4376,7 +4390,7 @@ nav.views {
   gap: var(--space-3) var(--space-11);
   align-items: baseline;
   border-bottom: 1px solid var(--line);
-  margin: var(--space-11) 0 0;
+  margin: var(--space-8) 0 0;
   font-size: var(--text-body);
 }
 

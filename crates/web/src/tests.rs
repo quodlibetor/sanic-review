@@ -1623,7 +1623,7 @@ async fn a_run_with_no_update_is_listed_with_the_drafts_it_carried() {
         "{page}"
     );
     // The run before's drafts, carried to it, still to decide on.
-    assert!(page.contains("Run 2 of 2"), "{page}");
+    assert!(page.contains("<dt>Run</dt><dd>2 of 2, "), "{page}");
     assert!(page.contains("Mostly fine."), "{page}");
     let index = f.get("/").await.body;
     assert!(
@@ -5089,8 +5089,9 @@ async fn the_run_list_says_what_each_revision_revises_and_how() {
     let revision = regeneration.id;
     let page = f.get(&format!("/pr/org/repo/7?run={}", f.run)).await.body;
     // Until it finishes, the page shows the run it revises.
-    assert!(page.contains("Run 1 of 2"), "{page}");
-    let runs = &page[page.find("<ol").unwrap()..page.find("</ol>").unwrap()];
+    assert!(page.contains("<dt>Run</dt><dd>1 of 2, "), "{page}");
+    let runs = &page[position(&page, "<ol reversed>")..];
+    let runs = &runs[..position(runs, "</ol>")];
     // Numbered as the summary numbers them, linking by id.
     assert!(runs.contains(&format!(
         r#"<a href="/pr/org/repo/7?run={revision}">run 2</a>"#
@@ -5129,7 +5130,7 @@ async fn the_run_list_says_what_each_revision_revises_and_how() {
             .unwrap();
     }
     let page = f.get("/pr/org/repo/7").await.body;
-    assert!(page.contains("Run 2 of 2"), "{page}");
+    assert!(page.contains("<dt>Run</dt><dd>2 of 2, "), "{page}");
     assert!(
         page.contains(&format!(
             r##"<a class="edited" href="#draft-{0}">revised from #{0}</a>"##,
@@ -5504,8 +5505,16 @@ async fn existing_threads_are_summed_up_and_shown_beside_the_drafts_they_overlap
     let page = f.get("/pr/org/repo/7").await;
     assert_eq!(page.status, StatusCode::OK);
     let body = &page.body;
-    let summary =
-        &body[body.find(r#"id="existing""#).unwrap()..body.find(r#"id="drafts""#).unwrap()];
+    // By the comments' heading, a link to all of them.
+    let summary = threads_summary(body);
+    assert!(summary.contains(r##"href="#threads""##), "{summary}");
+    assert!(
+        summary.ends_with(">6 existing threads, 2 overlapping 1 draft, 1 resolved"),
+        "{summary}"
+    );
+    assert!(!body.contains(r#"id="strip""#), "{body}");
+    // The files have no such heading, so there it's in the strip over them.
+    let summary = strip_of(&f, "/pr/org/repo/7?view=files").await;
     assert!(
         summary.contains("<b>6</b> existing review threads · <b class=\"hot\">2</b> overlap your drafts · 1 resolved"),
         "{summary}"
@@ -6547,8 +6556,6 @@ async fn the_review_tab_heads_what_will_be_posted_before_the_review_body() {
     let mut from = 0;
     for want in [
         "What will be posted",
-        "The cards are posted to GitHub when you submit.",
-        "Private note · not posted",
         "Review body",
         "from you, as the top of the review",
         r#"<aside class="pnote">"#,
@@ -7404,7 +7411,8 @@ async fn an_expander_keeps_its_hunk_header_when_the_mirror_loses_the_file() {
 
 /// The PR page's summary of its review threads.
 fn threads_summary(body: &str) -> &str {
-    &body[body.find(r#"id="existing""#).unwrap()..body.find(r#"id="drafts""#).unwrap()]
+    let note = &body[position(body, r#"<a class="threads-note" id="existing""#)..];
+    &note[..position(note, "</a>")]
 }
 
 /// The whole-PR threads section, below the drafts.
@@ -7472,9 +7480,7 @@ async fn a_posted_comments_thread_is_its_draft_and_not_an_existing_thread() {
     let page = f.get("/pr/org/repo/7").await;
     let summary = threads_summary(&page.body);
     assert!(
-        summary.contains(
-            "<b>2</b> existing review threads · <b>0</b> overlap your drafts · <b>1</b> posted from here"
-        ),
+        summary.contains(">2 existing threads, 1 posted from here"),
         "{summary}"
     );
     assert!(!summary.contains("#discussion_t-mine"), "{summary}");
@@ -7499,9 +7505,7 @@ async fn a_thread_posted_before_its_comment_was_recorded_is_matched_by_its_text(
     let page = f.get("/pr/org/repo/7").await;
     let summary = threads_summary(&page.body);
     assert!(
-        summary.contains(
-            "<b>2</b> existing review threads · <b>0</b> overlap your drafts · <b>1</b> posted from here"
-        ),
+        summary.contains(">2 existing threads, 1 posted from here"),
         "{summary}"
     );
     let section = threads_section(&page.body);
@@ -7520,9 +7524,7 @@ async fn your_own_thread_written_on_github_is_yours_and_still_overlaps() {
     let page = f.get("/pr/org/repo/7").await;
     let summary = threads_summary(&page.body);
     assert!(
-        summary.contains(
-            "<b>2</b> existing review threads · <b class=\"hot\">1</b> overlaps your drafts"
-        ),
+        summary.contains(">2 existing threads, 1 overlapping 1 draft"),
         "{summary}"
     );
     assert!(!summary.contains("posted from here"), "{summary}");
@@ -7545,10 +7547,7 @@ async fn a_rejected_draft_overlaps_nothing() {
     .await;
     let page = f.get("/pr/org/repo/7").await;
     let summary = threads_summary(&page.body);
-    assert!(
-        summary.contains("<b>2</b> existing review threads · <b>0</b> overlap your drafts"),
-        "{summary}"
-    );
+    assert!(summary.contains(">2 existing threads"), "{summary}");
 }
 
 #[tokio::test]
@@ -7572,9 +7571,7 @@ async fn a_thread_you_posted_is_its_drafts_and_an_existing_thread_to_the_rest() 
     let page = f.get(&format!("/pr/org/repo/7?run={regeneration}")).await;
     let summary = threads_summary(&page.body);
     assert!(
-        summary.contains(
-            "<b>2</b> existing review threads · <b class=\"hot\">1</b> overlaps your drafts"
-        ),
+        summary.contains(">2 existing threads, 1 overlapping 1 draft"),
         "{summary}"
     );
     let other = card_of_draft(&page.body, ids[2]);
@@ -7591,9 +7588,7 @@ async fn a_thread_you_posted_is_its_drafts_and_an_existing_thread_to_the_rest() 
     let page = f.get(&format!("/pr/org/repo/7?run={}", f.run)).await;
     let summary = threads_summary(&page.body);
     assert!(
-        summary.contains(
-            "<b>1</b> existing review thread · <b>0</b> overlap your drafts · <b>1</b> posted from here"
-        ),
+        summary.contains(">1 existing thread, 1 posted from here"),
         "{summary}"
     );
     assert!(!summary.contains("#discussion_t-mine"), "{summary}");
@@ -7626,9 +7621,7 @@ async fn a_draft_that_chose_a_thread_but_went_inline_is_not_in_it() {
     let page = f.get("/pr/org/repo/7").await;
     let summary = threads_summary(&page.body);
     assert!(
-        summary.contains(
-            "<b>2</b> existing review threads · <b>0</b> overlap your drafts · <b>1</b> posted from here"
-        ),
+        summary.contains(">2 existing threads, 1 posted from here"),
         "{summary}"
     );
     let section = threads_section(&page.body);
@@ -7649,9 +7642,7 @@ async fn a_thread_a_posted_reply_went_in_is_with_its_draft() {
     let page = f.get("/pr/org/repo/7").await;
     let summary = threads_summary(&page.body);
     assert!(
-        summary.contains(
-            "<b>1</b> existing review thread · <b>0</b> overlap your drafts · <b>1</b> posted from here"
-        ),
+        summary.contains(">1 existing thread, 1 posted from here"),
         "{summary}"
     );
     assert!(!summary.contains("#discussion_t-bob"), "{summary}");
@@ -8306,8 +8297,10 @@ async fn strip_of(f: &Fixture, uri: &str) -> String {
 #[tokio::test]
 async fn the_strip_says_the_pr_moved_on_and_offers_reviewing_its_head() {
     let f = fixture(false).await;
-    // At the PR's head the strip is only the threads.
-    let strip = strip_of(&f, "/pr/org/repo/7").await;
+    // At the PR's head the strip is only the threads, which the drafts have
+    // by their heading instead.
+    assert_eq!(strip_of(&f, "/pr/org/repo/7").await, "");
+    let strip = strip_of(&f, "/pr/org/repo/7?view=files").await;
     assert!(strip.contains(r#"id="existing""#), "{strip}");
     assert!(!strip.contains("run-state"), "{strip}");
     // Nothing at all without threads: 8 has none, reviewed again.
@@ -11483,7 +11476,7 @@ async fn the_pr_page_shows_the_newest_run_even_while_it_runs() {
     let f = fixture(false).await;
     let run = queue_pr7(&f, "newer");
     let queued = f.get("/pr/org/repo/7").await.body;
-    assert!(queued.contains("Run 2 of 2"), "{queued}");
+    assert!(queued.contains("<dt>Run</dt><dd>2 of 2, "), "{queued}");
     assert!(
         queued.contains("is <span class=\"running\">queued</span>"),
         "{queued}"
@@ -11491,7 +11484,7 @@ async fn the_pr_page_shows_the_newest_run_even_while_it_runs() {
     f.store().claim_run(run).unwrap();
 
     let page = f.get("/pr/org/repo/7").await.body;
-    assert!(page.contains("Run 2 of 2"), "{page}");
+    assert!(page.contains("<dt>Run</dt><dd>2 of 2, "), "{page}");
     let main = main_column(&page);
     assert!(
         main.contains(r#"<section class="runpending" id="drafts">"#),
@@ -11530,8 +11523,18 @@ async fn the_pr_page_shows_the_newest_run_even_while_it_runs() {
 
     // The older run's drafts are one link away, with everything to act on them.
     let older = f.get(&format!("/pr/org/repo/7?run={}", f.run)).await.body;
-    assert!(older.contains("Run 1 of 2"), "{older}");
+    assert!(older.contains("<dt>Run</dt><dd>1 of 2, "), "{older}");
     assert!(!older.contains("runpending"), "{older}");
+    // Both views say so, where nothing folds it.
+    let latest = format!(r#"<a href="/pr/org/repo/7?run={run}">Show the latest</a>"#);
+    let files = format!("/pr/org/repo/7?run={}&view=files", f.run);
+    for older in [&older, &f.get(&files).await.body] {
+        let header = &older[position(older, r#"<div class="prh">"#)..];
+        let header = &header[..position(header, r#"<nav class="views""#)];
+        assert!(header.contains("<b>Showing run 1 of 2</b>"), "{header}");
+        assert!(header.contains(&latest), "{header}");
+    }
+    assert!(!page.contains("<b>Showing run"), "{page}");
     for draft in &f.drafts {
         assert!(older.contains(&format!(r#"id="draft-{draft}""#)), "{older}");
     }
@@ -11544,7 +11547,7 @@ async fn a_queued_newest_run_shows_the_current_runs_diff_under_files_changed() {
     push_pr7(&f, "newer");
     queue_pr7(&f, "newer");
     let page = f.get("/pr/org/repo/7?view=files").await.body;
-    assert!(page.contains("Run 2 of 2"), "{page}");
+    assert!(page.contains("<dt>Run</dt><dd>2 of 2, "), "{page}");
     let tabs = &page[page.find(r#"<nav class="views""#).unwrap()..];
     let tabs = &tabs[..tabs.find("</nav>").unwrap()];
     assert!(
@@ -11953,7 +11956,7 @@ async fn a_failed_newest_run_shows_its_error_and_links_the_drafts_before_it() {
     f.store().fail_run(run, "boom\nmore").unwrap();
 
     let page = f.get("/pr/org/repo/7").await.body;
-    assert!(page.contains("Run 2 of 2"), "{page}");
+    assert!(page.contains("<dt>Run</dt><dd>2 of 2, "), "{page}");
     let main = main_column(&page);
     assert!(main.contains("<span class=\"bad\">failed</span>"), "{main}");
     assert!(main.contains("so it has no drafts."), "{main}");
@@ -12409,14 +12412,32 @@ async fn run_details_name_the_commit_profile_effort_and_the_way_to_the_runs() {
     );
     assert!(page.contains("<dt>Profile</dt><dd>default</dd>"), "{page}");
     assert!(page.contains("<dt>Effort</dt><dd>profile's</dd>"), "{page}");
+    // With the runs, and what it had, under them, out of the header.
+    let details = &page[position(&page, "<h3>Run details</h3>")..];
     assert!(
-        page.contains(r##"<a href="#runs">Run history (1)</a>"##),
+        details.contains(r#"<details class="runs" id="runs"><summary>Run history (1)</summary>"#),
         "{page}"
     );
-    assert!(
-        page.contains(r#"<details class="runs" id="runs">"#),
-        "{page}"
-    );
+    assert!(details.contains(r#"id="runcontext""#), "{page}");
+    // There's one run, so which it is goes without saying.
+    assert!(!details.contains("<dt>Run</dt>"), "{page}");
+    // The files have no sidebar, so there they're folded under them.
+    let files = f.get("/pr/org/repo/7?view=files").await.body;
+    let more = &files[position(&files, r#"<details class="prmore">"#)..];
+    for part in ["<h3>Run details</h3>", r#"id="runs""#, r#"id="runcontext""#] {
+        assert!(more.contains(part), "{part}: {files}");
+    }
+    // That its agent had no tools isn't left to the fold.
+    assert!(!page.contains("The agent had no tools"), "{page}");
+    f.store().record_tools_error(f.run, "no bridge").unwrap();
+    for uri in ["/pr/org/repo/7", "/pr/org/repo/7?view=files"] {
+        let body = f.get(uri).await.body;
+        let said = position(&body, "The agent had no tools");
+        assert!(
+            said < position(&body, r#"<nav class="views""#),
+            "{uri}: {body}"
+        );
+    }
     // Where the keys act, in the sidebar.
     let actions = page.find(r#"<div class="pract" id="pr-actions""#).unwrap();
     assert!(
@@ -17220,7 +17241,10 @@ async fn a_checkout_cut_short_is_context_of_its_own() {
         .record_checkout(f.run, &lib, None, &at, None, false)
         .unwrap();
     let context = f.get(&from).await.body;
-    assert!(context.contains("Context: 1 cut short<"), "{context}");
+    assert!(
+        context.contains("Context it had: 1 cut short<"),
+        "{context}"
+    );
     assert!(context.contains("may have read some of it"), "{context}");
 }
 
@@ -17250,7 +17274,10 @@ async fn a_checkout_that_failed_is_said_once() {
         assert!(given.repos.contains(&lib));
     }
     let context = f.get(&from).await.body;
-    assert!(context.contains("Context: 1 not given<"), "{context}");
+    assert!(
+        context.contains("Context it had: 1 not given<"),
+        "{context}"
+    );
     // Red, as it failed; what a rule refuses isn't.
     assert!(
         context.contains(r#"<span class="stag t-bad">not given</span>"#),

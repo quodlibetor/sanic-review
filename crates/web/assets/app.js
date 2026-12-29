@@ -4036,16 +4036,13 @@
     );
   }
 
-  // The run list folds under the header; the sidebar's link to it, or a
-  // page opened at #runs, opens it.
-  function openRuns() {
-    const runs = page === "pr" && document.getElementById("runs");
-    if (runs && "open" in runs) runs.open = true;
+  // The run list is folded, over the files in a fold of its own; a page
+  // opened at #runs opens it.
+  if (page === "pr" && window.location.hash === "#runs") {
+    const runs = document.getElementById("runs");
+    for (let fold = runs; fold; fold = fold.parentElement.closest("details")) fold.open = true;
+    if (runs) runs.scrollIntoView();
   }
-  if (window.location.hash === "#runs") openRuns();
-  document.addEventListener("click", function (e) {
-    if (e.target.closest("a[href='#runs']")) openRuns();
-  });
 
   // A run's output, followed live: stay at the bottom while you were
   // there, and leave the view alone once you've scrolled up to read.

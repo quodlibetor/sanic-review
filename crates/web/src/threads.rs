@@ -209,73 +209,129 @@ pub fn lines(draft: &DraftRow) -> Option<(&str, Side, (u32, u32))> {
     Some((path, side, (start, line)))
 }
 
-/// The threads part of the status strip over the drafts (see
-/// [`crate::strip`]): how many existing threads the PR has and how many
-/// overlap a draft, with a link to the ones that don't, and how many of
-/// the rest the drafts shown were posted as or posted in, which are with
-/// their drafts: one a draft overlaps counts as overlapping. `None` when
-/// the PR has no review threads.
-pub fn summary(existing: Existing<'_>, drafts: &[DraftRow]) -> Option<Markup> {
-    let overlapped: HashSet<&str> = drafts
-        .iter()
-        .flat_map(|d| existing.overlapping(d))
-        .map(|t| t.id.as_str())
-        .collect();
-    // Threads the drafts shown were posted as, or a posted reply or 👍
-    // went in, which their cards link to or show.
-    let posted_here: HashSet<&str> = drafts
-        .iter()
-        .filter(|d| d.status == "posted")
-        .filter_map(|d| {
-            existing
-                .posted
-                .thread_of(d.id)
-                .or_else(|| d.choice.as_ref().map(ThreadChoice::thread))
-        })
-        .collect();
-    let (mut overlapping, mut rest, mut posted) = (Vec::new(), Vec::new(), Vec::new());
-    for thread in existing.with_comments() {
-        if overlapped.contains(thread.id.as_str()) {
-            overlapping.push(thread);
-        } else if posted_here.contains(thread.id.as_str()) {
-            posted.push(thread);
-        } else {
-            rest.push(thread);
+/// The PR's existing review threads in numbers: how many there are, how
+/// many overlap a draft, and how many of the rest the drafts shown were
+/// posted as or posted in, which are with their drafts: one a draft overlaps
+/// counts as overlapping.
+pub struct Summary {
+    overlapping: u32,
+    /// How many drafts those overlap.
+    drafts: u32,
+    /// The ones no draft overlaps or was posted in.
+    rest: u32,
+    /// How many of both are resolved.
+    resolved: u32,
+    posted: u32,
+}
+
+impl Summary {
+    /// `None` when the PR has no review threads.
+    pub fn of(existing: Existing<'_>, drafts: &[DraftRow]) -> Option<Self> {
+        let mut overlapped: HashSet<&str> = HashSet::new();
+        let mut overlapping_drafts = 0;
+        for draft in drafts {
+            let threads = existing.overlapping(draft);
+            overlapping_drafts += u32::from(!threads.is_empty());
+            overlapped.extend(threads.iter().map(|t| t.id.as_str()));
         }
+        // Threads the drafts shown were posted as, or a posted reply or 👍
+        // went in, which their cards link to or show.
+        let posted_here: HashSet<&str> = drafts
+            .iter()
+            .filter(|d| d.status == "posted")
+            .filter_map(|d| {
+                existing
+                    .posted
+                    .thread_of(d.id)
+                    .or_else(|| d.choice.as_ref().map(ThreadChoice::thread))
+            })
+            .collect();
+        let mut summary = Self {
+            overlapping: 0,
+            drafts: overlapping_drafts,
+            rest: 0,
+            resolved: 0,
+            posted: 0,
+        };
+        for thread in existing.with_comments() {
+            let count = if overlapped.contains(thread.id.as_str()) {
+                &mut summary.overlapping
+            } else if posted_here.contains(thread.id.as_str()) {
+                summary.posted += 1;
+                continue;
+            } else {
+                &mut summary.rest
+            };
+            *count += 1;
+            summary.resolved += u32::from(thread.resolved);
+        }
+        (summary.threads() > 0 || summary.posted > 0).then_some(summary)
     }
-    let threads = overlapping.len() + rest.len();
-    if threads == 0 && posted.is_empty() {
-        return None;
+
+    fn threads(&self) -> u32 {
+        self.overlapping + self.rest
     }
-    let resolved = overlapping
-        .iter()
-        .chain(&rest)
-        .filter(|t| t.resolved)
-        .count();
-    let hint = (!overlapping.is_empty()).then_some("Each is shown beside the drafts it overlaps.");
-    Some(html! {
-        span.threads #existing title=[hint] {
-            span.lead { "💬 " }
-            @if threads > 0 {
-                b { (threads) } @if threads == 1 { " existing review thread" } @else { " existing review threads" }
-                " · "
-                @if overlapping.is_empty() { b { "0" } } @else { b.hot { (overlapping.len()) } }
-                " overlap" @if overlapping.len() == 1 { "s" } " your drafts"
-                @if resolved > 0 { " · " (resolved) " resolved" }
-                @if !posted.is_empty() { " · " }
-            }
-            @if !posted.is_empty() {
-                b { (posted.len()) } " posted from here"
-            }
-            @if !rest.is_empty() {
-                " · "
-                a.threads-rest href="#threads" {
-                    (rest.len()) @if rest.len() == 1 { " thread doesn't" } @else { " threads don't" }
-                    " overlap a draft"
+
+    fn hint(&self) -> Option<&'static str> {
+        (self.overlapping > 0).then_some("Each is shown beside the drafts it overlaps.")
+    }
+
+    /// The threads part of the status strip (see [`crate::strip`]), with a
+    /// link to the ones no draft overlaps.
+    pub fn line(&self) -> Markup {
+        let (threads, rest) = (self.threads(), self.rest);
+        html! {
+            span.threads #existing title=[self.hint()] {
+                span.lead { "💬 " }
+                @if threads > 0 {
+                    b { (threads) } @if threads == 1 { " existing review thread" } @else { " existing review threads" }
+                    " · "
+                    @if self.overlapping == 0 { b { "0" } } @else { b.hot { (self.overlapping) } }
+                    " overlap" @if self.overlapping == 1 { "s" } " your drafts"
+                    @if self.resolved > 0 { " · " (self.resolved) " resolved" }
+                    @if self.posted > 0 { " · " }
+                }
+                @if self.posted > 0 {
+                    b { (self.posted) } " posted from here"
+                }
+                @if rest > 0 {
+                    " · "
+                    a.threads-rest href="#threads" {
+                        (rest) @if rest == 1 { " thread doesn't" } @else { " threads don't" }
+                        " overlap a draft"
+                    }
                 }
             }
         }
-    })
+    }
+
+    /// The same by the heading of the comments they'd be among, as one link
+    /// to them.
+    pub fn note(&self) -> Markup {
+        let mut said = Vec::new();
+        let threads = self.threads();
+        if threads > 0 {
+            let threads = cells::plural(threads, "existing thread", "existing threads");
+            let overlap = match self.overlapping {
+                0 => String::new(),
+                n if n == self.threads() => ", overlapping ".into(),
+                n => format!(", {n} overlapping "),
+            };
+            let drafts = if self.overlapping > 0 {
+                cells::plural(self.drafts, "draft", "drafts")
+            } else {
+                String::new()
+            };
+            said.push(format!("{threads}{overlap}{drafts}"));
+        }
+        if self.resolved > 0 {
+            said.push(format!("{} resolved", self.resolved));
+        }
+        if self.posted > 0 {
+            said.push(format!("{} posted from here", self.posted));
+        }
+        html! { a.threads-note #existing href="#threads" title=[self.hint()] { (said.join(", ")) } }
+    }
 }
 
 /// How a thread box is marked out from the others.

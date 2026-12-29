@@ -57,7 +57,7 @@ impl Asking {
     }
 }
 
-/// `run`'s Context line, folded, which rereads itself while its agent or a
+/// `run`'s line of what it had, folded, which rereads itself while its agent or a
 /// chat with it can ask for more. Empty for one with nothing to say.
 pub fn section(app: &App, key: &PrKey, run: &ReviewRun) -> Markup {
     let read = || {
@@ -93,6 +93,18 @@ pub fn section(app: &App, key: &PrKey, run: &ReviewRun) -> Markup {
     }
 }
 
+/// Whether `run`'s agent couldn't use sanic-review's tools, which is on record
+/// once it has ended.
+pub fn had_no_tools(app: &App, key: &PrKey, run: &ReviewRun) -> bool {
+    app.store().run_context(run.id).map_or_else(
+        |err| {
+            tracing::warn!(url = %key.url(), "reading what run {} had failed: {err:?}", run.id);
+            false
+        },
+        |context| context.tools_error.is_some(),
+    )
+}
+
 /// The same alone, for its rereads. They don't load the page, which would
 /// record a view each time. A run that's gone has none, which ends them.
 async fn fragment(State(app): State<Shared>, Path(path): Path<RunPath>) -> Result<Markup, Error> {
@@ -113,7 +125,7 @@ fn shown(run: i64, context: &RunContext, asking: &Asking) -> Markup {
     let (back, asked): (Vec<_>, Vec<_>) = context.asked.iter().partition(|a| a.given_back);
     html! {
         details.runctx id={ "context-" (run) } {
-            summary { "Context: " (summary.join(" · ")) }
+            summary { "Context it had: " (summary.join(", ")) }
             @if let Some(why) = &context.tools_error {
                 p { span.stag.t-bad { "no tools" } " The agent couldn't search or ask for "
                     "repositories: " (text(why)) "." }

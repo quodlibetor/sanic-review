@@ -356,7 +356,7 @@ mod tests {
         assert!(page.contains("Asking for a friend"), "{page}");
         assert!(page.contains("Left out, which the agent wasn't told by name"));
         let failed = get(&url, "/pr/quodlibetor/s3glob/131").await;
-        assert!(failed.contains("1 not given · no tools"), "{failed}");
+        assert!(failed.contains("1 not given, no tools"), "{failed}");
         let settings = get(&url, "/settings").await;
         assert!(settings.contains("quodlibetor/hedgehogs"), "{settings}");
         let files = get(&url, &format!("/pr/{owner}/{name}/{number}?view=files")).await;
