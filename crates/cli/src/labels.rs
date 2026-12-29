@@ -277,7 +277,7 @@ fn status_words(status: Status) -> &'static str {
         | Status::CiPending
         | Status::Behind
         | Status::Mergeable
-        | Status::Approved => "approved",
+        | Status::Approved { .. } => "approved",
         _ => "waiting for review",
     }
 }

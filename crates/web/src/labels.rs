@@ -955,7 +955,7 @@ fn count_mine(c: &mut Counts, facts: MineFacts) {
         Status::ChangesRequested => &mut c.changes,
         Status::NeedsRereview { .. } => &mut c.rereview,
         Status::CiFailing => &mut c.ci_failing,
-        Status::CiPending | Status::Behind | Status::Approved => &mut c.approved,
+        Status::CiPending | Status::Behind | Status::Approved { .. } => &mut c.approved,
         Status::Mergeable => &mut c.mergeable,
         Status::Draft => &mut c.draft,
         Status::NotPolled => &mut c.not_polled,
@@ -1245,7 +1245,8 @@ fn copied_mine(facts: MineFacts) -> Copied {
 }
 
 fn with_modifiers(mut marks: Vec<CopyState>, standing: &Standing) -> Vec<CopyState> {
-    marks.extend(standing.modifiers.iter().map(|&m| CopyState::from(m)));
+    let beside = standing.modifiers.iter().copied();
+    marks.extend(beside.filter_map(CopyState::of_modifier));
     marks
 }
 

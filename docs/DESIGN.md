@@ -3077,7 +3077,8 @@ fonttools (run through `uv`, which only this task needs) to
     commented), bad (red: failed, CI failing, conflicts, changes requested), safety (orange: a
     `.claude` hold stays distinct from a routine one), held (amber: manual
     reviews), run (blue: queued, being checked, running, CI pending), good (green:
-    approved), mergeable (a full green, apart from good's), wait (an
+    approved), asked (a card with a green ring: approved, with comments to
+    answer), mergeable (a full green, apart from good's), wait (an
     outline: on someone else, or not started), merged
     (GitHub's purple), closed (a muted rose, apart from bad's red, since
     nothing went wrong) and done (dim, with no box). Each tone has light and
@@ -3093,7 +3094,8 @@ fonttools (run through `uv`, which only this task needs) to
 
     On your PRs, what to fix or whom to ask:
     1. `Merged`, `Closed` or `Not visible`; then `Archived`;
-    2. `N to answer`;
+    2. `N to answer`, unless an approval stands: then it's a tag beside
+       whatever status the PR has;
     3. `Changes requested`, not pushed since;
     4. `N drafts`, then `N to post`;
     5. `Commented`: feedback you haven't pushed since, with no decision
@@ -3101,7 +3103,10 @@ fonttools (run through `uv`, which only this task needs) to
     6. `Needs re-review`: pushed since the latest feedback, changes
        requested or not;
     7. approved: `CI failing`, `CI pending`, `Behind base`, `Mergeable`
-       (GitHub says it would merge it now), else `Approved`. While GitHub
+       (GitHub says it would merge it now, and no comments wait on your
+       answer), else `Approved`. With comments to answer `Approved` is a card
+       with a green ring, and its popover says whether GitHub would merge it
+       now. While GitHub
        hasn't worked out whether it can merge it's `Approved`, whatever the
        checks say;
     8. `Draft`, with no feedback yet; else `Needs review`.
@@ -3173,8 +3178,9 @@ fonttools (run through `uv`, which only this task needs) to
     what's polled go on as they were: only what's said changes.
 
     The modifiers are small tags with no shape, on any open PR of either
-    list and any status: `Conflicts` (red), `Draft`, unless that's the
-    status, and `Blocked`: approved, but GitHub won't merge it for something
+    list and any status: `N to answer` (ink), on your PR while an approval
+    stands, and only there; `Conflicts` (red); `Draft`, unless that's the
+    status; and `Blocked`: approved, but GitHub won't merge it for something
     that's neither its checks nor conflicts, such as another review. An
     unapproved PR is blocked for want of the approval, so it doesn't say so.
     They wrap under the status when the column has no room beside it.
@@ -3219,7 +3225,8 @@ fonttools (run through `uv`, which only this task needs) to
     out; the popover doesn't say so.
     With nobody reviewed, `no reviews` is plain text with no popover, and
     `v` says what it shows rather than opening anything. Under
-    it are what the PR asks of you or waits on, besides the lead:
+    it are what the PR asks of you or waits on, besides what the lead and
+    the tags beside it say:
     `N to answer`, `N to post`, `submit review`, `N awaiting @author`
     (your comments the PR's author hasn't answered with a comment, or a
     reaction to yours; on your PRs, `N awaiting @reviewer`, whoever you
@@ -5349,7 +5356,8 @@ fonttools (run through `uv`, which only this task needs) to
     approved, posted otherwise, drafted, running, queued or held,
     left, merged, closed; or, from the chip's status, `needs_rereview` and
     `approved_by_others`. After it come those of the chip's modifiers,
-    `conflicts`, `draft` and `blocked`. The heading counts a PR once, by the
+    `conflicts`, `draft` and `blocked`; `N to answer` is yours alone, and has
+    none. The heading counts a PR once, by the
     first. A PR that isn't polled has no emoji, and the heading counts it,
     "1 not polled", unless a review of yours says more; in a group of your
     PRs it's copied though Your PRs hides approved ones, as it may not be

@@ -1,6 +1,7 @@
 //! The index: reviews you owe and your PRs, as the TUI shows them.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
@@ -759,6 +760,14 @@ fn run_failed(class: &str) -> bool {
     class == "bad"
 }
 
+/// How many threads wait on your answer.
+fn to_answer(n: u32) -> String {
+    format!("{n} to answer")
+}
+
+/// What [`to_answer`] counts.
+const TO_ANSWER: &str = "comments by others you haven't answered";
+
 /// The tag of a status: the word of the chip, everywhere it shows. It's the
 /// only place a status gets its words, so one word is one state.
 pub(crate) fn status_tag(status: Status) -> Tag {
@@ -771,7 +780,7 @@ pub(crate) fn status_tag(status: Status) -> Tag {
         Status::NotPolled => done("Not polled"),
         Status::Archived => done("Archived"),
         Status::Drafts(n) => Tag::new(drafts(n), Tone::Need, Shape::Check),
-        Status::Answer(n) => Tag::new(format!("{n} to answer"), Tone::Need, Shape::Ring),
+        Status::Answer(n) => Tag::new(to_answer(n), Tone::Need, Shape::Ring),
         Status::ToPost(n) => Tag::new(format!("{n} to post"), Tone::Need, Shape::Check),
         Status::ChangesRequested => Tag::new("Changes requested", Tone::Bad, Shape::Ring),
         Status::Commented => Tag::new("Commented", Tone::Need, Shape::Ring),
@@ -779,7 +788,9 @@ pub(crate) fn status_tag(status: Status) -> Tag {
         Status::CiPending => Tag::new("CI pending", Tone::Run, Shape::Ring),
         Status::Behind => waits("Behind base", Shape::Ring),
         Status::Mergeable => Tag::new("Mergeable", Tone::Mergeable, Shape::Check),
-        Status::Approved => Tag::new("Approved", Tone::Good, Shape::Check),
+        Status::Approved { questions: false } => Tag::new("Approved", Tone::Good, Shape::Check),
+        // GitHub may merge it, but not a full green while someone waits.
+        Status::Approved { questions: true } => Tag::new("Approved", Tone::Asked, Shape::Ring),
         Status::Draft => waits("Draft", Shape::Dash),
         Status::NeedsReview => waits("Needs review", Shape::Ring),
         // As with `NotApproved`: ink where a cleared request needs you.
@@ -825,12 +836,13 @@ pub(crate) fn queued_status(claude: Option<&ClaudeHold>, manual: bool) -> Status
 pub(crate) fn modifier_tags(standing: &Standing) -> Markup {
     html! {
         @for modifier in &standing.modifiers {
-            @let (word, tone) = match modifier {
-                Modifier::Conflicts => ("Conflicts", Tone::Bad),
-                Modifier::Draft => ("Draft", Tone::Wait),
-                Modifier::Blocked => ("Blocked", Tone::Wait),
+            @let (word, tone, tip) = match modifier {
+                Modifier::Answer(n) => (to_answer(*n).into(), Tone::Need, Some(TO_ANSWER)),
+                Modifier::Conflicts => (Cow::Borrowed("Conflicts"), Tone::Bad, None),
+                Modifier::Draft => ("Draft".into(), Tone::Wait, None),
+                Modifier::Blocked => ("Blocked".into(), Tone::Wait, None),
             };
-            span.stag.mod.(tone.class()) { (word) }
+            span.stag.mod.(tone.class()) title=[tip] { (word) }
         }
     }
 }
@@ -1588,6 +1600,7 @@ pub(crate) fn owed_cells(
         waiting: waiting.as_deref(),
         not_queued: not_queued(pr, overview).then_some(pr.author.as_str()),
         request_cleared: request_cleared(pr).filter(|_| !not_polled),
+        approved: None,
         // A `.claude` warning holds it too, and is said before this.
         manual_reviews: held(pr, overview),
         claude_hold: pr.claude_hold.as_ref(),
@@ -1676,6 +1689,18 @@ fn owed_row(
     }
 }
 
+/// What the popover of an approved PR's chip says while someone waits on your
+/// answer: the ring alone would leave out whether it can merge.
+fn approved_note(status: Status, state: PrState) -> Option<&'static str> {
+    (status == Status::Approved { questions: true }).then(|| {
+        if state.approval == Approval::Mergeable {
+            "approved, and GitHub would merge it now, but someone waits on your answer"
+        } else {
+            "approved, but someone waits on your answer"
+        }
+    })
+}
+
 /// Your own PR's row cells, as the index shows them.
 pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
     let standing = overview.mine_facts(pr, None).standing();
@@ -1694,6 +1719,7 @@ pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
         waiting: None,
         not_queued: None,
         request_cleared: None,
+        approved: approved_note(standing.status, pr.state),
         manual_reviews: run.is_some_and(|run| overview.manual.holds(&run.profile, &app.me)),
         claude_hold: None,
         output: None,
@@ -1741,6 +1767,7 @@ pub(crate) fn closed_cells(
         waiting: None,
         not_queued: None,
         request_cleared: None,
+        approved: None,
         manual_reviews: false,
         claude_hold: None,
         output: None,
@@ -1906,12 +1933,14 @@ impl Row<'_> {
             out.push(html! { span.cnt { (drafts(self.pending)) } });
         }
         let unanswered = self.state.unanswered;
-        if unanswered > 0 && !self.not_polled && !matches!(status, Status::Answer(_)) {
-            out.push(html! {
-                span.sig.you title="comments by others you haven't answered" {
-                    (unanswered) " to answer"
-                }
-            });
+        let said = matches!(status, Status::Answer(_))
+            || self
+                .standing
+                .modifiers
+                .iter()
+                .any(|m| matches!(m, Modifier::Answer(_)));
+        if unanswered > 0 && !self.not_polled && !said {
+            out.push(html! { span.sig.you title=(TO_ANSWER) { (to_answer(unanswered)) } });
         }
         let to_post = decided.map_or(0, |d| d.accepted);
         if to_post > 0 && !matches!(status, Status::ToPost(_)) {

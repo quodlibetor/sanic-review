@@ -68,7 +68,7 @@ impl From<Status> for CopyState {
             Status::ChangesRequested => Self::ChangesRequested,
             Status::CiFailing => Self::CiFailing,
             Status::Mergeable => Self::Mergeable,
-            Status::CiPending | Status::Behind | Status::Approved => Self::Approved,
+            Status::CiPending | Status::Behind | Status::Approved { .. } => Self::Approved,
             Status::NotPolled => Self::NotPolled,
             Status::Ended(ClosedAs::Merged) => Self::Merged,
             Status::Ended(ClosedAs::Closed | ClosedAs::Gone) => Self::Closed,
@@ -78,17 +78,18 @@ impl From<Status> for CopyState {
     }
 }
 
-impl From<Modifier> for CopyState {
-    fn from(modifier: Modifier) -> Self {
+impl CopyState {
+    /// What the copy says of `modifier`. Comments that wait on your answer are
+    /// yours alone, so it says nothing of them.
+    pub(crate) fn of_modifier(modifier: Modifier) -> Option<Self> {
         match modifier {
-            Modifier::Conflicts => Self::Conflicts,
-            Modifier::Draft => Self::Draft,
-            Modifier::Blocked => Self::Blocked,
+            Modifier::Answer(_) => None,
+            Modifier::Conflicts => Some(Self::Conflicts),
+            Modifier::Draft => Some(Self::Draft),
+            Modifier::Blocked => Some(Self::Blocked),
         }
     }
-}
 
-impl CopyState {
     fn emoji(self, emoji: &SlackEmoji) -> &str {
         match self {
             Self::Approved => &emoji.approved,

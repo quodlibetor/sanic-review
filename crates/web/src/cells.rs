@@ -72,6 +72,8 @@ pub struct LeadPop<'a> {
     /// Whose review cleared the request for it, if nobody has approved it;
     /// the note says so in place of why no review runs.
     pub request_cleared: Option<ClearedBy>,
+    /// What to say of the approval of your own PR, if the chip can't.
+    pub approved: Option<&'static str>,
     /// Manual reviews hold its latest run, queued, by the profile it was
     /// queued under.
     pub manual_reviews: bool,
@@ -152,6 +154,8 @@ impl LeadPop<'_> {
                     table {
                         @if let Some(by) = self.request_cleared {
                             tr { td.when { "status" } td { (by.note()) } }
+                        } @else if let Some(note) = self.approved {
+                            tr { td.when { "status" } td { (note) } }
                         } @else if let Some(skip) = self.skip {
                             tr { td.when { "status" } td { (skip_words(skip)) } }
                         } @else if let Some(author) = self.not_queued {

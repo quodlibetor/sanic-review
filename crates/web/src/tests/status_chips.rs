@@ -355,6 +355,90 @@ async fn conflicts_on_your_pr_need_you_approved_or_not() {
     );
 }
 
+/// Questions on your approved PR go beside what its approval says, and it
+/// still needs you wherever it did.
+#[tokio::test]
+async fn your_approved_pr_with_questions_says_approved_and_still_needs_you() {
+    let f = fixture(false).await;
+    let asked = |number, title: &str, merge, checks| {
+        stale(snapshot(number, "me", title), ("APPROVED", merge, checks))
+    };
+    let mut draft = asked(166, "Unfinished loop", "CLEAN", "SUCCESS");
+    draft.is_draft = true;
+    let cases = [
+        (
+            asked(161, "Clean loop", "CLEAN", "SUCCESS"),
+            &["Approved", "1 to answer"][..],
+            "mergeable",
+        ),
+        (
+            asked(162, "Broken loop", "UNSTABLE", "FAILURE"),
+            &["CI failing", "1 to answer"],
+            "approved",
+        ),
+        (
+            asked(163, "Slow loop", "BLOCKED", "PENDING"),
+            &["CI pending", "1 to answer"],
+            "approved",
+        ),
+        (
+            asked(164, "Late loop", "BEHIND", "SUCCESS"),
+            &["Behind base", "1 to answer"],
+            "approved",
+        ),
+        (
+            asked(165, "Walled loop", "DIRTY", "SUCCESS"),
+            &["Approved", "1 to answer", "Conflicts"],
+            "approved",
+        ),
+        (draft, &["Approved", "1 to answer", "Draft"], "approved"),
+        (
+            asked(167, "Drafted loop", "CLEAN", "SUCCESS"),
+            &["1 draft", "1 to answer"],
+            "mergeable",
+        ),
+        (
+            asked(168, "Accepted loop", "CLEAN", "SUCCESS"),
+            &["1 to post", "1 to answer"],
+            "mergeable",
+        ),
+    ];
+    for (snap, ..) in &cases {
+        f.store().record_whole(snap, "me", "default", &[]).unwrap();
+    }
+    reviewed_pr(&f, &cases[6].0, &["pending"]);
+    reviewed_pr(&f, &cases[7].0, &["accepted"]);
+    let index = f.get("/").await.body;
+    let needs = f.get("/?status=needs-you").await.body;
+    for (snap, tags, state) in &cases {
+        let title = &snap.title;
+        assert_eq!(chips(&f, &index, snap).await, *tags, "{title}");
+        assert_eq!(group_of(&index, title), "Needs you", "{title}");
+        let row = lead_row(&index, title);
+        assert!(row.contains(r#"<span class="t wants">"#), "{row}");
+        // The tag says it, so the status cell doesn't.
+        assert_eq!(row.matches("to answer").count(), 1, "{row}");
+        assert!(needs.contains(&format!(r#"title="{title}""#)), "{title}");
+        let by_state = f.get(&format!("/?state={state}")).await.body;
+        assert!(by_state.contains(&format!(r#"title="{title}""#)), "{title}");
+    }
+    assert_eq!(
+        lead_of(&index, "Clean loop"),
+        owned("t-asked s-ring", "Approved")
+    );
+    let tag = r#"<span class="stag mod t-need" title="comments by others you haven't answered">1 to answer</span>"#;
+    assert!(lead_row(&index, "Clean loop").contains(tag), "{index}");
+    // The chip's popover keeps what `Mergeable` would have said.
+    let would = "approved, and GitHub would merge it now, but someone waits on your answer";
+    assert!(lead_row(&index, "Clean loop").contains(would), "{index}");
+    assert!(!lead_row(&index, "Walled loop").contains(would), "{index}");
+
+    // Hiding approved PRs hides it with them, as before.
+    f.store().set_hide_approved(true).unwrap();
+    let index = f.get("/").await.body;
+    assert!(!index.contains(r#"title="Clean loop""#), "{index}");
+}
+
 #[tokio::test]
 async fn deciding_a_draft_redraws_the_headers_chip_with_it() {
     let f = fixture(false).await;
@@ -809,15 +893,23 @@ async fn a_held_review_whose_head_is_unchecked_says_you_start_it() {
     }
 }
 
-/// An unanswered comment leads your PR's chip, but the bar and Copy for Slack
-/// go by its reviewers' decision while there is one.
+/// An unanswered comment leads your PR's chip unless an approval stands, but
+/// the bar and Copy for Slack go by its reviewers' decision while there is one.
 #[tokio::test]
 async fn a_group_of_yours_reports_a_decision_over_an_unanswered_comment() {
     let f = fixture(false).await;
     let label = unanswered_group(&f);
     let page = f.get(&format!("/labels/{label}")).await.body;
-    for (title, ..) in UNANSWERED {
-        assert_eq!(lead_of(&page, title).1, "1 to answer", "{title}");
+    for (title, tags) in [
+        ("Act one", &["1 to answer"][..]),
+        ("Act two", &["1 to answer"]),
+        ("Act three", &["Approved", "1 to answer"]),
+        ("Act four", &["CI failing", "1 to answer"]),
+        ("Act five", &["Behind base", "1 to answer"]),
+        ("Act six", &["1 to answer"]),
+        ("Act seven", &["1 to answer", "Draft"]),
+    ] {
+        assert_eq!(tags_of(lead_row(&page, title)), tags, "{title}");
     }
     assert_eq!(
         bar_aria(&page),

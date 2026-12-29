@@ -203,12 +203,14 @@ which leads with `Not approved`, or `Needs re-review` once commits are pushed si
 now**. Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
 Each row leads with one status: what you have to do, such as `4 drafts` or
 `1 to answer`, or else on your PRs what they wait for, such as
-`Needs review`, `Commented` or `Mergeable`, and on others' where the review
+`Needs review`, `Commented`, `Approved` or `Mergeable`, and on others' where the review
 is, such as `Held` or `Running`, or whether you've reviewed them as they are
 now, such as `Needs re-review` or `You approved`.
-Small tags with it say `Conflicts`, `Draft` or `Blocked`, and on your own PRs
-what your local copy has that the PR doesn't: `Unpushed`, `Local differs`,
-`Local conflict` or `Description differs` (see [Configuration](#configuration)).
+Small tags with it say `Conflicts`, `Draft` or `Blocked`. On a PR of yours
+that's approved, one says how many comments wait on your answer, such as
+`2 to answer`, and on any of your own, what your local copy has that the PR
+doesn't: `Unpushed`, `Local differs`, `Local conflict` or `Description differs`
+(see [Configuration](#configuration)).
 The row ends with who has reviewed the PR and how.
 A group of PRs (pasted from Slack, or added from a row's `group` menu or `labels add`)
 is a box of its own, under a one-line header: its name, a bar of how far its

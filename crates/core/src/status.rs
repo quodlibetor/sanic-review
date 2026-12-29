@@ -27,7 +27,8 @@ pub enum Status {
     Archived,
     /// Drafts of yours to decide on.
     Drafts(u32),
-    /// Threads that wait on your answer.
+    /// Threads that wait on your answer, unless it's your PR and an approval
+    /// of it stands: see [`Modifier::Answer`].
     Answer(u32),
     /// Accepted drafts to post.
     ToPost(u32),
@@ -43,9 +44,12 @@ pub enum Status {
     CiPending,
     /// Approved, and behind a base it has to be up to date with.
     Behind,
-    /// Approved, and GitHub would merge it now.
+    /// Approved, GitHub would merge it now, and nobody waits on your answer.
     Mergeable,
-    Approved,
+    Approved {
+        /// Threads wait on your answer, whether or not GitHub would merge it.
+        questions: bool,
+    },
     /// A draft with no feedback: nobody is to be asked yet.
     Draft,
     /// Nobody has said anything of it yet.
@@ -100,9 +104,12 @@ pub enum Status {
     NotReviewed,
 }
 
-/// What holds of an open PR beside its main status, whatever that is.
+/// What holds of an open PR beside its main status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modifier {
+    /// Threads that wait on your answer, on a PR of yours whose approval
+    /// stands: there they don't pick the status.
+    Answer(u32),
     Conflicts,
     Draft,
     /// Approved, and something other than its checks or conflicts keeps
@@ -127,13 +134,15 @@ impl Standing {
         merge: Option<Merge>,
     ) -> Self {
         let block = merge.and_then(|merge| merge.block);
+        let approved = is_approved(state);
         let holds = [
+            (
+                Modifier::Answer(state.unanswered),
+                state.mine && approved && state.unanswered > 0,
+            ),
             (Modifier::Conflicts, block == Some(Block::Conflicts)),
             (Modifier::Draft, is_draft && status != Status::Draft),
-            (
-                Modifier::Blocked,
-                block == Some(Block::Blocked) && is_approved(state),
-            ),
+            (Modifier::Blocked, block == Some(Block::Blocked) && approved),
         ];
         let current = !not_polled && !matches!(status, Status::Ended(_));
         Self {
@@ -189,7 +198,8 @@ impl MineFacts {
 
     /// Where its reviewers stand, for a count or a report: [`Self::standing`],
     /// but comments to answer don't hide a decision, or that it needs
-    /// re-review. With neither they make it commented.
+    /// re-review, and aren't said beside one. With neither they make it
+    /// commented.
     #[must_use]
     pub fn reported(&self) -> Standing {
         if self.not_polled {
@@ -203,7 +213,8 @@ impl MineFacts {
             _ if self.state.unanswered > 0 && undecided => Status::Commented,
             status => status,
         };
-        self.standing_as(status)
+        // Without the questions, which wait on you alone.
+        quiet.standing_as(status)
     }
 
     fn standing_as(&self, status: Status) -> Standing {
@@ -230,7 +241,7 @@ impl MineFacts {
                 (0, to_post) => Status::ToPost(to_post),
                 (drafts, _) => Status::Drafts(drafts),
             }
-        } else if state.unanswered > 0 {
+        } else if state.unanswered > 0 && !is_approved(state) {
             Status::Answer(state.unanswered)
         } else if state.approval == Approval::ChangesRequested && !state.needs_rereview() {
             Status::ChangesRequested
@@ -251,7 +262,8 @@ impl MineFacts {
         }
     }
 
-    /// What an approved PR waits for, if anything.
+    /// What an approved PR waits for, if anything. Checks and the base keep it
+    /// from merging, so they're said before that someone waits on an answer.
     fn approved(&self) -> Status {
         let checks = match self.state.approval {
             Approval::Approved(checks) => checks,
@@ -266,10 +278,12 @@ impl MineFacts {
             Status::CiPending
         } else if block == Some(Block::Behind) {
             Status::Behind
+        } else if self.state.unanswered > 0 {
+            Status::Approved { questions: true }
         } else if self.state.approval == Approval::Mergeable && !self.is_draft {
             Status::Mergeable
         } else {
-            Status::Approved
+            Status::Approved { questions: false }
         }
     }
 }
@@ -564,14 +578,26 @@ mod tests {
                 Some("CLEAN"),
                 pass,
                 true,
-                Status::Approved,
+                Status::Approved { questions: false },
                 &[Modifier::Draft],
             ),
             // GitHub hasn't said, whatever the checks do.
-            (Some("UNKNOWN"), pass, false, Status::Approved, &[]),
+            (
+                Some("UNKNOWN"),
+                pass,
+                false,
+                Status::Approved { questions: false },
+                &[],
+            ),
             // Nothing stored of it: passing checks are all there is to go by.
             (None, pass, false, Status::Mergeable, &[]),
-            (None, None, false, Status::Approved, &[]),
+            (
+                None,
+                None,
+                false,
+                Status::Approved { questions: false },
+                &[],
+            ),
             (Some("BLOCKED"), fail, false, Status::CiFailing, &[]),
             (Some("UNSTABLE"), None, false, Status::CiFailing, &[]),
             (Some("CLEAN"), fail, false, Status::CiFailing, &[]),
@@ -582,14 +608,14 @@ mod tests {
                 Some("BLOCKED"),
                 pass,
                 false,
-                Status::Approved,
+                Status::Approved { questions: false },
                 &[Modifier::Blocked],
             ),
             (
                 Some("BLOCKED"),
                 pass,
                 true,
-                Status::Approved,
+                Status::Approved { questions: false },
                 &[Modifier::Draft, Modifier::Blocked],
             ),
             // Conflicts don't hide what the checks say.
@@ -597,7 +623,7 @@ mod tests {
                 Some("DIRTY"),
                 pass,
                 false,
-                Status::Approved,
+                Status::Approved { questions: false },
                 &[Modifier::Conflicts],
             ),
             (
@@ -779,7 +805,132 @@ mod tests {
         assert_eq!(answers.public().status(), Status::Answer(1));
     }
 
-    /// Comments to answer lead the chip, and hide no decision from a report.
+    /// An approval that stands is said before the questions left on it, which
+    /// go beside whatever the PR waits for.
+    #[test]
+    fn questions_go_beside_the_status_of_your_approved_pr() {
+        type Set = fn(&mut MineFacts);
+        let checks: fn(Checks) -> Approval = Approval::Approved;
+        let asked = Status::Approved { questions: true };
+        let cases: [(Approval, Set, Status, &[Modifier]); 12] = [
+            (Approval::Mergeable, |_| {}, asked, &[]),
+            (checks(Checks::Other), |_| {}, asked, &[]),
+            (
+                checks(Checks::Other),
+                |f| f.merge = Some(blocked_by(Block::Blocked)),
+                asked,
+                &[Modifier::Blocked],
+            ),
+            (
+                checks(Checks::Other),
+                |f| f.merge = Some(blocked_by(Block::Conflicts)),
+                asked,
+                &[Modifier::Conflicts],
+            ),
+            (
+                checks(Checks::Other),
+                |f| f.is_draft = true,
+                asked,
+                &[Modifier::Draft],
+            ),
+            (checks(Checks::Failing), |_| {}, Status::CiFailing, &[]),
+            (checks(Checks::Pending), |_| {}, Status::CiPending, &[]),
+            (
+                checks(Checks::Other),
+                |f| f.merge = Some(blocked_by(Block::Behind)),
+                Status::Behind,
+                &[],
+            ),
+            (
+                Approval::Mergeable,
+                |f| f.to_post = 3,
+                Status::ToPost(3),
+                &[],
+            ),
+            (
+                checks(Checks::Failing),
+                |f| f.to_post = 3,
+                Status::ToPost(3),
+                &[],
+            ),
+            (
+                Approval::Mergeable,
+                |f| {
+                    f.to_post = 3;
+                    f.pending_drafts = 1;
+                },
+                Status::Drafts(1),
+                &[],
+            ),
+            (
+                Approval::Mergeable,
+                |f| f.archived = true,
+                Status::Archived,
+                &[],
+            ),
+        ];
+        for (n, (approval, set, status, beside)) in cases.into_iter().enumerate() {
+            let mut facts = mine();
+            facts.state.approval = approval;
+            facts.state.unanswered = 2;
+            set(&mut facts);
+            let mut modifiers = vec![Modifier::Answer(2)];
+            modifiers.extend(beside);
+            assert_eq!(facts.standing(), Standing { status, modifiers }, "{n}");
+            // A report is as if there were none.
+            for facts in [facts, facts.public()] {
+                let mut quiet = facts;
+                quiet.state.unanswered = 0;
+                assert_eq!(facts.reported(), quiet.standing(), "{n}");
+            }
+        }
+    }
+
+    #[test]
+    fn questions_lead_or_go_unsaid_where_no_approval_stands_for_them() {
+        type Set = fn(&mut MineFacts);
+        for approval in [
+            Approval::Mergeable,
+            Approval::Approved(Checks::Other),
+            Approval::Approved(Checks::Failing),
+            Approval::Approved(Checks::Pending),
+        ] {
+            let mut facts = mine();
+            facts.state.approval = approval;
+            assert_eq!(facts.standing().modifiers, []);
+            // Ended or unpolled, what GitHub said of them is old.
+            facts.state.unanswered = 2;
+            for set in [(|f| f.closed = Some(ClosedAs::Merged)) as Set, |f| {
+                f.not_polled = true;
+            }] {
+                let mut old = facts;
+                set(&mut old);
+                assert_eq!(old.standing().modifiers, []);
+            }
+        }
+        // With no approval, or on someone else's PR, they lead alone.
+        for approval in [Approval::None, Approval::ChangesRequested] {
+            let mut facts = mine();
+            facts.state.approval = approval;
+            facts.state.unanswered = 2;
+            facts.pending_drafts = 1;
+            assert_eq!(facts.standing(), leads_alone());
+        }
+        let mut facts = owed();
+        facts.state.approval = Approval::Mergeable;
+        facts.state.unanswered = 2;
+        facts.approved_by_me = true;
+        assert_eq!(facts.standing(), leads_alone());
+    }
+
+    fn leads_alone() -> Standing {
+        Standing {
+            status: Status::Answer(2),
+            modifiers: vec![],
+        }
+    }
+
+    /// Comments to answer hide no decision from a report.
     #[test]
     fn an_unanswered_comment_is_reported_only_with_no_decision() {
         type Set = fn(&mut MineFacts);
@@ -808,7 +959,7 @@ mod tests {
                 |f| f.state.feedback = Feedback::Rereview,
                 Status::NeedsRereview { cleared: false },
             ),
-            (approved, Status::Approved),
+            (approved, Status::Approved { questions: false }),
             (
                 |f| f.state.approval = Approval::Approved(Checks::Failing),
                 Status::CiFailing,
@@ -849,7 +1000,10 @@ mod tests {
                 &[]
             };
             assert_eq!(reported.modifiers, draft, "{n}");
-            assert_eq!(facts.status(), Status::Answer(1), "{n}");
+            // The chip says it first only where no approval stands.
+            if !is_approved(facts.state) {
+                assert_eq!(facts.status(), Status::Answer(1), "{n}");
+            }
             // With nothing to answer, a report is the chip.
             facts.state.unanswered = 0;
             assert_eq!(facts.reported().status, quiet, "{n}");

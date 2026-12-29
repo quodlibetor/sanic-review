@@ -108,6 +108,10 @@
   --tag-good-bg: #dff0e2;
   --tag-good-fg: #1f5c2c;
   --tag-good-line: #a4cfae;
+  --tag-asked-bg: var(--card);
+  --tag-asked-fg: var(--fg);
+  --tag-asked-line: var(--tag-good-line);
+  --tag-asked-mark: var(--mergeable);
   --tag-run-bg: #e1ebfb;
   --tag-run-fg: #234b86;
   --tag-run-line: #a9c4ec;
@@ -2036,6 +2040,8 @@ form.gremove .gname {
 
 .stag.t-need { --tag-bg: var(--tag-need-bg); --tag-fg: var(--tag-need-fg); --tag-line: var(--tag-need-line); }
 .stag.t-good { --tag-bg: var(--tag-good-bg); --tag-fg: var(--tag-good-fg); --tag-line: var(--tag-good-line); }
+.stag.t-asked { --tag-bg: var(--tag-asked-bg); --tag-fg: var(--tag-asked-fg); --tag-line: var(--tag-asked-line); }
+.stag.t-asked::before { border-color: var(--tag-asked-mark); }
 .stag.t-mergeable { --tag-bg: var(--tag-mergeable-bg); --tag-fg: var(--tag-mergeable-fg); --tag-line: var(--tag-mergeable-line); }
 .stag.t-run { --tag-bg: var(--tag-run-bg); --tag-fg: var(--tag-run-fg); --tag-line: var(--tag-run-line); }
 .stag.t-bad { --tag-bg: var(--tag-bad-bg); --tag-fg: var(--tag-bad-fg); --tag-line: var(--tag-bad-line); }

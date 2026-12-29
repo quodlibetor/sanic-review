@@ -240,6 +240,7 @@ mod tests {
             "held",
             "run",
             "good",
+            "asked",
             "mergeable",
             "merged",
             "closed",
@@ -299,6 +300,22 @@ mod tests {
         }
     }
 
+    /// The approval of a PR with questions is in its chip's ring alone.
+    #[test]
+    fn an_approval_with_questions_has_a_green_ring_seen_on_a_card() {
+        let ring = ".stag.t-asked::before { border-color: var(--tag-asked-mark); }";
+        let at = STYLE.find(ring).unwrap();
+        // The ring's own border comes later, and must leave its colour be.
+        assert!(STYLE[at..].contains("\n.s-ring::before {"));
+        for dark in [false, true] {
+            let mark = themed("--tag-asked-mark", dark);
+            assert!(mark[1] > mark[0] && mark[1] > mark[2], "dark {dark}");
+            let ratio = contrast(mark, themed("--tag-asked-bg", dark));
+            assert!(ratio >= 3.0, "dark {dark}: {ratio:.2}");
+            assert_eq!(themed("--tag-asked-bg", dark), themed("--card", dark));
+        }
+    }
+
     /// Every tone a tag can have is drawn.
     #[test]
     fn every_tone_has_its_colours() {
@@ -310,6 +327,7 @@ mod tests {
             Tone::Held,
             Tone::Run,
             Tone::Good,
+            Tone::Asked,
             Tone::Mergeable,
             Tone::Wait,
             Tone::Merged,

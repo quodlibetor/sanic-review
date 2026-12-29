@@ -21,6 +21,9 @@ pub enum Tone {
     Run,
     /// Posted or approved.
     Good,
+    /// Your PR is approved, and someone waits on your answer: good's green in
+    /// its mark alone.
+    Asked,
     /// Your PR is ready to merge.
     Mergeable,
     /// Waiting on someone else, or not started.
@@ -42,6 +45,7 @@ impl Tone {
             Self::Held => "t-held",
             Self::Run => "t-run",
             Self::Good => "t-good",
+            Self::Asked => "t-asked",
             Self::Mergeable => "t-mergeable",
             Self::Wait => "t-wait",
             Self::Merged => "t-merged",
