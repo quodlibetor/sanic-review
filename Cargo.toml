@@ -37,6 +37,9 @@ icu_properties = "2"
 indexmap = { version = "2.14", features = ["serde"] }
 insta = "1.48"
 maud = { version = "0.27", features = ["axum"] }
+# Starts data tools' commands in sessions of their own: the standard library can
+# only do that with `unsafe`.
+process-wrap = { version = "11.1", default-features = false, features = ["process-session", "tokio1"] }
 # Data tools' `pattern`s, which the config gives and an agent's text is held to.
 regex = "1.13"
 reqwest = { version = "0.13", features = ["json", "query"] }

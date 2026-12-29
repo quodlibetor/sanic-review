@@ -3,6 +3,7 @@
 pub mod chat;
 pub mod check;
 pub mod claude;
+pub mod data_tools;
 pub mod diff;
 pub mod downloads;
 pub mod extra;
