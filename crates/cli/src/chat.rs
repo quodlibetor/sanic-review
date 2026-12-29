@@ -16,6 +16,8 @@
 use std::{
     fs::File,
     path::{Path, PathBuf},
+    pin::Pin,
+    process::ExitStatus,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -24,6 +26,7 @@ use color_eyre::{
     Section,
     eyre::{Report, Result, WrapErr, bail, eyre},
 };
+use rustix::process::{Pid, kill_process};
 use sanic_core::{
     clock::SystemClock,
     config::{Config, default_config_path, default_data_dir},
@@ -42,10 +45,14 @@ use sanic_runner::{
     vcs::VcsResolver,
 };
 use sanic_store::{OpenChat, SessionCheckout, SessionRun, Store};
-use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::{
+    process::Child,
+    signal::unix::{Signal, SignalKind, signal},
+};
 
 use crate::{
     consent,
+    ended::{self, tell},
     mcp::{
         access::{Access, Terms, back::none_given_back},
         chats,
@@ -142,16 +149,19 @@ pub async fn run(args: ChatArgs) -> Result<()> {
         printed: args.print_command,
         past_hold: args.past_hold,
     };
-    let chat = Chat::prepare(&paths, &target, kind).await?;
+    let mut ended = ended::Ended::listen();
+    let ended = ended.recv();
+    tokio::pin!(ended);
+    let chat = Chat::prepare(&paths, &target, kind, ended.as_mut()).await?;
     if args.print_command {
         println!("{}", chat.command.shell_line());
-        eprintln!(
+        tell!(
             "the worktree stays; remove it with `sanic-review chat --cleanup {}`",
             chat.session.run.id
         );
         return Ok(());
     }
-    chat.run().await
+    chat.run(ended).await
 }
 
 /// What sort of chat to start.
@@ -181,28 +191,33 @@ impl Chat {
     /// while someone has that path, or something is there: another chat, or a
     /// run that resumed a session there. A run gets its session when it
     /// finishes, so it's never still running itself. Interrupted, it leaves
-    /// nothing behind.
-    pub async fn prepare(paths: &Paths, target: &Target, kind: Kind) -> Result<Self> {
+    /// nothing behind. `ended` resolving interrupts it as Ctrl-C does.
+    pub async fn prepare(
+        paths: &Paths,
+        target: &Target,
+        kind: Kind,
+        mut ended: Pin<&mut impl Future<Output = ()>>,
+    ) -> Result<Self> {
         let config = Config::load(&paths.config, &VcsResolver)?;
         let session = find(paths, target)?;
         // From here on Ctrl-C is only what this makes of it: one that comes while
         // nothing waits for it counts once something does.
         let mut interrupt = signal(SignalKind::interrupt()).wrap_err("listening for Ctrl-C")?;
         let shown = warn_of_claude(paths, &session.run, None, kind.printed, async || {
-            ask(kind, &mut interrupt).await
+            ask(kind, interrupted(&mut interrupt, ended.as_mut())).await
         })
         .await?;
         let place = Placed::take(paths, &session.run).await?;
         let mut asking = None;
         let ready = tokio::select! {
             ready = Self::ready(paths, &config, &session, kind, &mut asking) => ready,
-            _ = interrupt.recv() => Err(eyre!("interrupted")),
+            () = interrupted(&mut interrupt, ended.as_mut()) => Err(eyre!("interrupted")),
         };
         // That took a while, and more may have been found meanwhile.
         let ready = match ready {
             Ok(ready) => {
                 warn_of_claude(paths, &session.run, Some(shown), kind.printed, async || {
-                    ask(kind, &mut interrupt).await
+                    ask(kind, interrupted(&mut interrupt, ended.as_mut())).await
                 })
                 .await
                 .map(|_| ready)
@@ -218,7 +233,7 @@ impl Chat {
                 place,
             }),
             Err(err) => {
-                eprintln!("removing {}", place.path.display());
+                tell!("removing {}", place.path.display());
                 place.clear(asking).await;
                 Err(err)
             }
@@ -284,12 +299,12 @@ impl Chat {
         let dir = runner.worktree_path(run);
         runner
             .chat_worktree(run, &settings.git_url, |step| match step {
-                Step::Waiting => eprintln!(
+                Step::Waiting => tell!(
                     "waiting for the {} mirror, which a review or another chat is checking out from",
                     req.key.repo
                 ),
-                Step::Fetching => eprintln!("fetching {}", req.key.url()),
-                Step::CheckingOut => eprintln!(
+                Step::Fetching => tell!("fetching {}", req.key.url()),
+                Step::CheckingOut => tell!(
                     "checking out {} into {}",
                     req.head_sha.get(..8).unwrap_or(&req.head_sha),
                     dir.display()
@@ -308,21 +323,20 @@ impl Chat {
     }
 
     /// Runs the chat in the foreground, then removes the worktree. Ctrl-C
-    /// belongs to the agent meanwhile.
-    pub async fn run(self) -> Result<()> {
+    /// belongs to the agent meanwhile. `ended` resolving ends the agent.
+    pub async fn run(self, ended: impl Future<Output = ()>) -> Result<()> {
         let mut command = tokio::process::Command::from(self.command.command());
         let program = self.command.program.display().to_string();
-        eprintln!("starting `{program}`");
+        tell!("starting `{program}`");
         let ignore_interrupts =
             tokio::spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
         let status = match command.spawn() {
-            Ok(mut child) => child
-                .wait()
+            Ok(child) => over(child, ended)
                 .await
                 .wrap_err_with(|| format!("waiting for `{program}`")),
             Err(err) => Err(err).wrap_err_with(|| format!("starting `{program}`")),
         };
-        eprintln!("removing {}", self.place.path.display());
+        tell!("removing {}", self.place.path.display());
         self.place.clear(self.asking).await;
         ignore_interrupts.abort();
         let status = status?;
@@ -331,6 +345,27 @@ impl Chat {
         }
         Ok(())
     }
+}
+
+/// How long an agent gets to stop before it's killed.
+const STOP_LIMIT: Duration = Duration::from_secs(3);
+
+/// Waits for the agent to end, or ends it once `ended` resolves.
+async fn over(mut child: Child, ended: impl Future<Output = ()>) -> std::io::Result<ExitStatus> {
+    tokio::select! {
+        status = child.wait() => return status,
+        () = ended => {}
+    }
+    let pid = child.id().and_then(|id| Pid::from_raw(id.try_into().ok()?));
+    if let Some(pid) = pid {
+        // It may be gone by now.
+        let _ = kill_process(pid, rustix::process::Signal::TERM);
+    }
+    if let Ok(status) = tokio::time::timeout(STOP_LIMIT, child.wait()).await {
+        return status;
+    }
+    child.kill().await?;
+    child.wait().await
 }
 
 /// A chat's hold on its worktree path, where nothing was when it took it, so
@@ -372,7 +407,7 @@ impl Placed {
         };
         self.runner.discard_worktree(&self.run).await;
         if self.path.exists() {
-            eprintln!("couldn't remove {}", self.path.display());
+            tell!("couldn't remove {}", self.path.display());
         }
         if let Some(ended) = ended {
             ended.close(&self.path);
@@ -476,13 +511,13 @@ impl Asking {
     ) -> Result<Vec<GivenBack>> {
         for had in had {
             let pr = had.pr.map_or_else(String::new, |pr| format!(" PR #{pr}"));
-            eprintln!("getting {}{pr} as the session had it", had.repo);
+            tell!("getting {}{pr} as the session had it", had.repo);
         }
         let unknown = "GitHub couldn't be asked whether you may still have it. `checkout_repo` \
                        can try again.";
         let own = terms.references.clone();
         let Some(github) = github else {
-            eprintln!("going on without them: there's no GitHub token to ask with");
+            tell!("going on without them: there's no GitHub token to ask with");
             return Ok(none_given_back(extras, had, &own, unknown));
         };
         let access = Access::new(
@@ -496,13 +531,13 @@ impl Asking {
         let (given, lost) = match access.give_chat_back(&self.chat, terms, had).await {
             Ok(back) => back,
             Err(err) => {
-                eprintln!("going on without them: GitHub couldn't be asked about them: {err}");
+                tell!("going on without them: GitHub couldn't be asked about them: {err}");
                 return Ok(none_given_back(extras, had, &own, unknown));
             }
         };
         for GivenBack { repo, now, .. } in &given {
             if let Err(why) = now {
-                eprintln!("going on without {repo}: {why}");
+                tell!("going on without {repo}: {why}");
             }
         }
         if let Some(lost) = lost
@@ -523,7 +558,7 @@ impl Asking {
             _lock: lock,
         } = self;
         if let Err(err) = chats::end(&data_dir, chat.id) {
-            eprintln!("ending the chat's access failed: {err:#}");
+            tell!("ending the chat's access failed: {err:#}");
         }
         drop(lock);
         let unused = chats::unused(&data_dir, chat.id, LAST_USE).await;
@@ -560,11 +595,11 @@ impl Ended {
     /// of its checkouts for `serve` to remove.
     fn close(self, worktree: &Path) {
         if worktree.exists() || self.extra.exists() {
-            eprintln!("`serve` will try again to remove what the chat left");
+            tell!("`serve` will try again to remove what the chat left");
             return;
         }
         if let Err(err) = lock(&self.store).close_chat(self.chat) {
-            eprintln!("closing the chat failed: {err:#}");
+            tell!("closing the chat failed: {err:#}");
         }
         chats::forget(&self.data_dir, self.chat);
     }
@@ -583,7 +618,7 @@ fn told_of(lost: &Lost, warned: Option<&Lost>) -> bool {
 /// Says that run `id`'s session may quote what's `lost`. A chat isn't refused
 /// for that: only you read it.
 fn warn_lost(id: i64, lost: &Lost) {
-    eprintln!("warning: mind what you copy out of run {id}'s session: {lost}");
+    tell!("warning: mind what you copy out of run {id}'s session: {lost}");
 }
 
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -636,7 +671,7 @@ async fn narrow_for(
     let narrowed = narrow(profile, &run.request.key, &given.repos, github).await;
     // Otherwise all it costs the chat is the names of what it can ask for.
     if let Some(err) = narrowed.failed.as_ref().filter(|_| narrowed.at_stake) {
-        eprintln!(
+        tell!(
             "couldn't ask GitHub which repositories are public, so private ones can't be told \
              apart; leaving out all but the PR's own: {err}"
         );
@@ -655,7 +690,7 @@ async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Ve
         let profile = &settings.profile;
         let covered = profile.reach.covers(&r.repo) && !profile.gone.contains(&r.repo);
         if !covered {
-            eprintln!(
+            tell!(
                 "leaving out {}, which a review of this PR may not read now",
                 r.repo
             );
@@ -663,7 +698,7 @@ async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Ve
         covered
     });
     for reference in &recorded {
-        eprintln!("getting {} as the review had it", reference.repo);
+        tell!("getting {} as the review had it", reference.repo);
     }
     let store = Arc::new(Mutex::new(store));
     let references = Arc::new(References::new(
@@ -675,7 +710,7 @@ async fn references(paths: &Paths, id: i64, settings: &RunSettings) -> Result<Ve
     for ReferenceDir { reference, dir } in &dirs {
         if dir.is_none() {
             let why = reference.error.as_deref().unwrap_or("it couldn't be had");
-            eprintln!("going on without {}: {why}", reference.repo);
+            tell!("going on without {}: {why}", reference.repo);
         }
     }
     Ok(dirs)
@@ -701,7 +736,7 @@ pub(crate) async fn warn_of_claude(
         }
         let warnings = claude_warnings(hold.as_ref(), run);
         for warning in &warnings {
-            eprintln!("{warning}");
+            tell!("{warning}");
         }
         if warnings.is_empty() || printed {
             return Ok(now);
@@ -711,11 +746,16 @@ pub(crate) async fn warn_of_claude(
     }
 }
 
+/// Resolves at a Ctrl-C, or once something else ends the chat.
+async fn interrupted(interrupt: &mut Signal, ended: impl Future<Output = ()>) {
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        () = ended => {}
+    }
+}
+
 /// Asks whether to start a chat past the warning just printed.
-async fn ask(kind: Kind, interrupt: &mut Signal) -> Result<()> {
-    let interrupted = async {
-        interrupt.recv().await;
-    };
+async fn ask(kind: Kind, interrupted: impl Future<Output = ()>) -> Result<()> {
     consent::past_hold_unless(kind.past_hold, "Start the chat anyway?", interrupted).await
 }
 

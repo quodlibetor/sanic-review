@@ -16,6 +16,8 @@ use rustix::{
     termios::{QueueSelector, tcflush},
 };
 
+use crate::ended::tell;
+
 /// Goes on past the `.claude` warning just printed only if you say so: with
 /// `--past-hold` (`given`), or by answering `question` in the terminal. An
 /// error, which starts nothing, if you don't or there's no terminal to ask in.
@@ -56,7 +58,7 @@ async fn answer(from: impl AsFd + Read, interrupted: impl Future<Output = ()>) -
     tokio::select! {
         biased;
         () = interrupted => {
-            eprintln!();
+            tell!("");
             return Err(eyre!("interrupted"));
         }
         typed = typed => typed?,

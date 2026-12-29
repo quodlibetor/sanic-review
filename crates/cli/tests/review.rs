@@ -425,7 +425,13 @@ async fn sanic_review_review_starts_a_held_review() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn ctrl_c_cancels_a_running_review_and_requeues_it() {
+async fn what_stops_serve_cancels_a_running_review_and_requeues_it() {
+    for sig in ["-INT", "-TERM", "-HUP"] {
+        stopped_by(sig).await;
+    }
+}
+
+async fn stopped_by(sig: &str) {
     let w = world().await;
     // The agent hangs, as a long review would.
     std::fs::write(w.fake.join("hang"), "").unwrap();
@@ -470,7 +476,7 @@ async fn ctrl_c_cancels_a_running_review_and_requeues_it() {
             .unwrap()
             .success()
     };
-    assert!(signal("-INT", &child.id().to_string()));
+    assert!(signal(sig, &child.id().to_string()));
 
     let begun = std::time::Instant::now();
     let status = loop {
@@ -497,6 +503,66 @@ async fn ctrl_c_cancels_a_running_review_and_requeues_it() {
     let store = Store::open(&w.data.join("state.db")).unwrap();
     assert_eq!(queued(&store), 1);
     assert!(!w.data.join("worktrees/1").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_started_by_nohup_outlives_its_terminal() {
+    let w = world().await;
+    std::fs::write(w.fake.join("hang"), "").unwrap();
+    // `exec`, so it's the process that's signalled.
+    let mut serve = Command::new("sh")
+        .args(["-c", "trap '' HUP; exec \"$@\"", "sh"])
+        .arg(env!("CARGO_BIN_EXE_sanic-review"))
+        .args(["serve", "--port", "0", "--config"])
+        .arg(&w.config)
+        .arg("--data-dir")
+        .arg(&w.data)
+        .env("GITHUB_TOKEN", "t0ken")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = serve.id().to_string();
+    until("the review started", || w.fake.join("pid").exists()).await;
+    let kill = |sig: &str| Command::new("kill").args([sig, &pid]).status().unwrap();
+    assert!(kill("-HUP").success());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(serve.try_wait().unwrap().is_none());
+    assert!(kill("-TERM").success());
+    assert!(serve.wait().unwrap().success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_ends_its_agent_and_removes_its_worktree_when_its_stopped() {
+    let w = world().await;
+    w.serve_until("drafted").await;
+    std::fs::write(w.fake.join("hang"), "").unwrap();
+    let pid_file = w.fake.join("pid");
+    for sig in ["-TERM", "-HUP"] {
+        let _ = std::fs::remove_file(&pid_file);
+        let mut chat = Command::new(env!("CARGO_BIN_EXE_sanic-review"))
+            .args(["chat", "1", "--config"])
+            .arg(&w.config)
+            .arg("--data-dir")
+            .arg(&w.data)
+            .env("GITHUB_TOKEN", "t0ken")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        until("the chat started", || {
+            std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n'))
+        })
+        .await;
+        let agent = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(w.data.join("worktrees/1").exists());
+        let kill = |sig: &str, pid: &str| {
+            let sent = Command::new("kill").args([sig, pid]).status();
+            sent.unwrap().success()
+        };
+        assert!(kill(sig, &chat.id().to_string()));
+        chat.wait().unwrap();
+        assert!(!kill("-0", agent.trim()), "the agent outlived the chat");
+        assert!(!w.data.join("worktrees/1").exists());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

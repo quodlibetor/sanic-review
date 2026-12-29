@@ -29,7 +29,9 @@ It runs these tasks in one process:
 | terminal  | `logs`: tracing output. `tui`: ratatui summary of items you haven't looked at |
 
 Running it as a daemon means wrapping `serve` in a systemd user unit. There is
-no separate daemon mode.
+no separate daemon mode. With `KillMode=mixed`, stopping the unit tells only
+`serve`, which stops its agents itself. By default systemd signals those at the
+same time, so a review could end as failed before `serve` cancels it.
 
 Without `--ui`, `serve` runs the TUI when stdout is a terminal it has the
 foreground of, and logs otherwise, so the same command suits a shell, a
@@ -401,7 +403,7 @@ whatever the profile's tools, so no skill or subagent runs beside edits,
 and drops the `--add-dir`s and plugin, so only the worktree can change. It
 leaves the agent code searches, but no checkouts. The
 worktree is removed when the chat ends, however it ends, Ctrl-C while it gets
-ready included; it's refused while that path is someone's (a running review or
+ready, SIGTERM and SIGHUP included; it's refused while that path is someone's (a running review or
 another chat; see Runner). `--print-command`
 prints the `cd <worktree> && …` line instead and leaves the worktree for it
 until `sanic-review chat --cleanup <run id>`, which refuses while that chat is
@@ -2828,11 +2830,14 @@ draft recorded. Where a page waits on a fetch that gave up, it says
 the old text, with GitHub's error on hover.
 
 A run's summary is stored as a `summary` draft, so it can be edited like any
-other draft. When `serve` exits (Ctrl-C, or quitting the TUI), running
+other draft. When `serve` exits (Ctrl-C, SIGTERM, SIGHUP, or quitting the
+TUI), running
 reviews are cancelled rather than waited for: their agents are killed,
 their worktrees removed, and their runs queued again, which is logged with
 their PRs. The next start runs them, or holds them under manual
-reviews. A second Ctrl-C exits without waiting for that. Runs
+reviews. A second Ctrl-C or SIGTERM exits without waiting for that. A `serve`
+started to ignore SIGHUP, as by `nohup`, goes on ignoring it. SIGTERM and
+SIGHUP also end a chat that has the TUI's terminal, to which Ctrl-C belongs. Runs
 left `running` by a previous process are requeued at
 startup, unless the same PR also has a run queued after it: that one is for
 a newer head, so the older run is marked `superseded` instead. Queued

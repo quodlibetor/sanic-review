@@ -3,6 +3,8 @@
 //!
 //! Both hear every one, in either order. So a chat's end is told to what listens
 //! for `serve`, which first drops what came before it: the chat has had that.
+//!
+//! What ends `serve` from outside, such as SIGTERM, ends the chat with it.
 
 use std::{
     future::poll_fn,
@@ -15,14 +17,17 @@ use std::{
 
 use tokio::{
     signal::unix::{Signal, SignalKind, signal},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
 };
+
+use crate::ended::{Ended, next};
 
 /// The UI's end.
 #[derive(Debug)]
 pub struct Front {
     chatting: Arc<AtomicBool>,
     over: mpsc::UnboundedSender<oneshot::Sender<()>>,
+    ended: watch::Receiver<bool>,
 }
 
 /// `serve`'s end.
@@ -30,16 +35,24 @@ pub struct Front {
 pub struct Interrupts {
     chatting: Arc<AtomicBool>,
     over: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    ended: watch::Sender<bool>,
 }
 
 pub fn front() -> (Front, Interrupts) {
     let chatting = Arc::new(AtomicBool::new(false));
     let (tell, over) = mpsc::unbounded_channel();
+    let (end, ended) = watch::channel(false);
     let front = Front {
         chatting: Arc::clone(&chatting),
         over: tell,
+        ended,
     };
-    (front, Interrupts { chatting, over })
+    let interrupts = Interrupts {
+        chatting,
+        over,
+        ended: end,
+    };
+    (front, interrupts)
 }
 
 impl Front {
@@ -56,19 +69,36 @@ impl Front {
             let _ = done.blocking_recv();
         }
     }
+
+    /// Resolves once something other than a key ends `serve`, and so a chat in
+    /// its terminal.
+    pub async fn ended(&self) {
+        let mut ended = self.ended.clone();
+        if ended.wait_for(|ended| *ended).await.is_err() {
+            // `serve` has quit some other way.
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 impl Interrupts {
-    /// Resolves at a Ctrl-C that's no chat's.
+    /// Resolves at a Ctrl-C that's no chat's, or once something else ends
+    /// `serve`.
     pub async fn quit(self) {
-        self.quit_at(SignalKind::interrupt()).await;
+        let mut ended = Ended::listen();
+        self.quit_at(SignalKind::interrupt(), ended.recv()).await;
     }
 
-    async fn quit_at(mut self, kind: SignalKind) {
+    async fn quit_at(mut self, kind: SignalKind, ended: impl Future<Output = ()>) {
+        tokio::pin!(ended);
         let mut heard = signal(kind).ok();
         loop {
             tokio::select! {
                 biased;
+                () = &mut ended => {
+                    self.ended.send_replace(true);
+                    return;
+                }
                 () = next(&mut heard) => {
                     if !self.chatting.load(Ordering::SeqCst) {
                         return;
@@ -82,16 +112,6 @@ impl Interrupts {
             }
         }
     }
-}
-
-/// The next signal; never, if they can't be listened for.
-async fn next(heard: &mut Option<Signal>) {
-    if let Some(signal) = heard
-        && signal.recv().await.is_some()
-    {
-        return;
-    }
-    std::future::pending::<()>().await;
 }
 
 /// Drops what has come so far. Tokio hands a signal to all who listen at once, so
@@ -127,7 +147,7 @@ mod tests {
         // Not SIGINT, which would end the other tests of this process.
         let kind = SignalKind::user_defined2();
         let (front, interrupts) = front();
-        let quit = interrupts.quit_at(kind);
+        let quit = interrupts.quit_at(kind, std::future::pending());
         tokio::pin!(quit);
         let soon = Duration::from_millis(50);
         assert!(tokio::time::timeout(soon, &mut quit).await.is_err());
@@ -149,6 +169,18 @@ mod tests {
         raise("USR2");
         let limit = Duration::from_secs(10);
         tokio::time::timeout(limit, &mut quit).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_ends_serve_ends_a_chat_too() {
+        let (front, interrupts) = front();
+        front.take();
+        let kind = SignalKind::user_defined2();
+        interrupts.quit_at(kind, std::future::ready(())).await;
+        front.ended().await;
+        // A chat that only starts now hears of it too.
+        front.ended().await;
+        front.give_back();
     }
 
     #[test]

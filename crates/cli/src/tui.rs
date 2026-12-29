@@ -156,11 +156,12 @@ pub(crate) fn init_terminal() -> std::io::Result<DefaultTerminal> {
 }
 
 /// Gives the terminal back as [`init_terminal`] found it: no focus
-/// reports, as [`ratatui::restore`] leaves them.
+/// reports, as [`ratatui::try_restore`] leaves them.
 pub(crate) fn restore() {
     // A terminal that never reported focus ignores this too.
     let _ = execute!(std::io::stdout(), DisableFocusChange);
-    ratatui::restore();
+    // Nor `ratatui::restore`, which panics if the terminal is gone.
+    let _ = ratatui::try_restore();
 }
 
 /// The key pressed within a tick, if any, telling `syncs` what it says of
@@ -212,13 +213,16 @@ fn chat(terminal: &mut DefaultTerminal, shared: &Shared, key: &PrKey) -> Result<
     shared.syncs.tui_gone();
     restore();
     let outcome = shared.runtime.block_on(async {
+        let ended = shared.front.ended();
+        tokio::pin!(ended);
         let chat = chat::Chat::prepare(
             &paths,
             &chat::Target::Pr(key.clone()),
             chat::Kind::default(),
+            ended.as_mut(),
         )
         .await?;
-        chat.run().await
+        chat.run(ended).await
     });
     shared.front.give_back();
     enable_raw_mode()

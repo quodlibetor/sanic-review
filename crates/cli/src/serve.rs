@@ -61,6 +61,7 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use crate::{
     ServeArgs, Stdout, Ui, config_edit,
     details::DetailQueue,
+    ended::{again, tell},
     front,
     gate::{Gate, Replace, Summarized, SummaryAsk},
     intake::{self, Added, IntakeAsk, Queue, StoreRequest, Target},
@@ -497,7 +498,7 @@ pub(crate) const CANCEL_LIMIT: Duration = Duration::from_secs(10);
 
 /// Stops running reviews on the way out: their agents are killed, their
 /// worktrees removed, and their runs queued again for the next start. A
-/// second Ctrl-C exits without waiting; dropping the reviews then still
+/// second Ctrl-C or SIGTERM exits without waiting; dropping the reviews then still
 /// kills the agents.
 async fn cancel_running(worker: &Worker, tell_terminal: bool) {
     let cancelled = worker.cancel_all();
@@ -506,7 +507,7 @@ async fn cancel_running(worker: &Worker, tell_terminal: bool) {
     }
     let urls: Vec<String> = cancelled.iter().map(PrKey::url).collect();
     if tell_terminal {
-        eprintln!("cancelling running reviews: {}", urls.join(" "));
+        tell!("cancelling running reviews: {}", urls.join(" "));
     }
     info!(
         reviews = %urls.join(" "),
@@ -520,7 +521,7 @@ async fn cancel_running(worker: &Worker, tell_terminal: bool) {
                 warn!("reviews didn't stop in {CANCEL_LIMIT:?}; exiting anyway");
             }
         }
-        _ = tokio::signal::ctrl_c() => warn!("exiting without waiting for reviews to stop"),
+        () = again() => warn!("exiting without waiting for reviews to stop"),
     }
 }
 
