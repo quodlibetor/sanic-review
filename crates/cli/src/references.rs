@@ -829,7 +829,9 @@ mod tests {
         downloads.begin_run(7);
         let line = |repo: &RepoName| {
             let lines = downloads.lines(7).unwrap().lines;
-            lines.into_iter().find(|line| line.what.repo == *repo)
+            lines
+                .into_iter()
+                .find(|line| line.what == What::branch(repo))
         };
         let (url, repos) = (w.git_url(), [tornado(), slow.clone()]);
         let watch = async {

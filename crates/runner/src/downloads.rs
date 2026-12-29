@@ -1,5 +1,5 @@
-//! The fetches from GitHub that go on in this process, and which runs wait for
-//! which, for the runs' logs.
+//! The fetches from GitHub and crates.io that go on in this process, and which
+//! runs wait for which, for the runs' logs.
 //!
 //! A fetch belongs to no run: two that need the same one see the same. It's all
 //! in memory, one [`Downloads`] for each data dir; what a run's log keeps is
@@ -13,10 +13,7 @@ use std::{
     time::Duration,
 };
 
-use sanic_core::{
-    repo::RepoName,
-    run::{DownloadGot, Downloaded},
-};
+use sanic_core::run::{DownloadGot, Downloaded};
 use tokio::{sync::watch, time::Instant};
 use tracing::{info, warn};
 
@@ -39,31 +36,8 @@ const QUIET: Duration = Duration::from_secs(3);
 /// A download that takes less isn't logged.
 const NOTABLE: Duration = Duration::from_secs(5);
 
-/// What a fetch is of: a repository's default branch, or one of its PRs.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct What {
-    pub repo: RepoName,
-    pub pull: Option<u32>,
-}
-
-impl What {
-    #[must_use]
-    pub fn branch(repo: &RepoName) -> Self {
-        Self {
-            repo: repo.clone(),
-            pull: None,
-        }
-    }
-
-    #[must_use]
-    pub fn url(&self) -> String {
-        let repo = format!("https://github.com/{}", self.repo);
-        match self.pull {
-            Some(number) => format!("{repo}/pull/{number}"),
-            None => repo,
-        }
-    }
-}
+/// What a fetch is of.
+pub use sanic_core::run::Needed as What;
 
 /// Why an attempt was given up for another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,8 +140,7 @@ impl Line {
     pub fn kept(&self) -> Downloaded {
         let fetch = self.fetch.as_ref();
         Downloaded {
-            repo: self.what.repo.clone(),
-            pull: self.what.pull,
+            what: self.what.clone(),
             asked: self.asked,
             got: match &self.got {
                 Got::Yes => DownloadGot::Had,
@@ -188,10 +161,7 @@ impl Line {
 impl From<Downloaded> for Line {
     /// What was kept of one, which nothing more can be done about.
     fn from(kept: Downloaded) -> Self {
-        let what = What {
-            repo: kept.repo,
-            pull: kept.pull,
-        };
+        let what = kept.what;
         let progress = Progress {
             received: kept.received,
             ..Progress::default()
@@ -716,6 +686,8 @@ impl Drop for Download {
 
 #[cfg(test)]
 mod tests {
+    use sanic_core::repo::RepoName;
+
     use super::*;
 
     fn what(name: &str) -> What {

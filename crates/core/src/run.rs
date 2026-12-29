@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::Effort,
+    lockfile::Crate,
     pr::{InProgressReview, PrKey, Thread},
     repo::RepoName,
 };
@@ -169,12 +170,84 @@ pub struct BranchCommit {
     pub looked_at: String,
 }
 
-/// Something a run waited for from GitHub, as its log keeps it.
+/// Something a run needs from elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Needed {
+    /// From GitHub: the head of the PR `pull`, or else the default branch.
+    Repo { repo: RepoName, pull: Option<u32> },
+    /// From crates.io.
+    Crate { name: String, version: String },
+}
+
+impl Needed {
+    #[must_use]
+    pub fn branch(repo: &RepoName) -> Self {
+        Self::Repo {
+            repo: repo.clone(),
+            pull: None,
+        }
+    }
+
+    #[must_use]
+    pub fn pull(repo: &RepoName, number: u32) -> Self {
+        Self::Repo {
+            repo: repo.clone(),
+            pull: Some(number),
+        }
+    }
+
+    /// Its page.
+    #[must_use]
+    pub fn url(&self) -> String {
+        match self {
+            Self::Repo { repo, pull: None } => format!("https://github.com/{repo}"),
+            Self::Repo {
+                repo,
+                pull: Some(number),
+            } => format!("https://github.com/{repo}/pull/{number}"),
+            Self::Crate { name, version } => {
+                let version = version.replace('+', "%2B");
+                format!("https://crates.io/crates/{name}/{version}")
+            }
+        }
+    }
+
+    /// Where it comes from.
+    #[must_use]
+    pub fn host(&self) -> &'static str {
+        match self {
+            Self::Repo { .. } => "GitHub",
+            Self::Crate { .. } => "crates.io",
+        }
+    }
+}
+
+impl From<&Crate> for Needed {
+    fn from(krate: &Crate) -> Self {
+        Self::Crate {
+            name: krate.name().to_owned(),
+            version: krate.version().to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for Needed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Repo { repo, pull: None } => write!(f, "{repo}"),
+            Self::Repo {
+                repo,
+                pull: Some(number),
+            } => write!(f, "{repo}#{number}"),
+            Self::Crate { name, version } => write!(f, "{name} {version}"),
+        }
+    }
+}
+
+/// Something a run waited for from elsewhere, as its log keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Downloaded {
-    pub repo: RepoName,
-    /// The PR whose head it was, or `None` for the default branch.
-    pub pull: Option<u32>,
+    pub what: Needed,
     /// Its agent asked for it, rather than its profile.
     pub asked: bool,
     pub got: DownloadGot,

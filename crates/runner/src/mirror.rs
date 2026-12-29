@@ -362,10 +362,7 @@ impl Mirrors {
         head_sha: &str,
         base_sha: &str,
     ) -> Result<()> {
-        let what = What {
-            repo: key.repo.clone(),
-            pull: Some(key.number),
-        };
+        let what = What::pull(&key.repo, key.number);
         let _taken = self.take_for(&what, &self.mirror_path(&key.repo)).await?;
         self.fetch(git_url, key, head_sha, base_sha, &mut |_| {})
             .await?;
@@ -474,10 +471,7 @@ impl Mirrors {
             }
             let url = repo_url(git_url, &key.repo);
             let pull_ref = format!("+refs/pull/{0}/head:refs/pull/{0}/head", key.number);
-            let what = What {
-                repo: key.repo.clone(),
-                pull: Some(key.number),
-            };
+            let what = What::pull(&key.repo, key.number);
             let again = Refetch::Pull {
                 git_url: git_url.to_owned(),
                 key: key.clone(),

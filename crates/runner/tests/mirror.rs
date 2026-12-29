@@ -709,13 +709,7 @@ async fn a_download_goes_on_record_and_a_failed_one_can_be_started_over() {
     let git_url = remote.root.path().to_string_lossy();
     let mirrors = Mirrors::in_data_dir(data.path());
     let downloads = Downloads::in_data_dir(data.path());
-    let (repo, pull) = (
-        What::branch(&key().repo),
-        What {
-            repo: key().repo,
-            pull: Some(7),
-        },
-    );
+    let (repo, pull) = (What::branch(&key().repo), What::pull(&key().repo, 7));
     let checkout = |dest: &str| {
         let (mirrors, key) = (&mirrors, key());
         let (git_url, dest) = (&git_url, data.path().join(dest));

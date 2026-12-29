@@ -7,6 +7,7 @@ pub mod diff;
 pub mod downloads;
 pub mod extra;
 pub mod mirror;
+pub mod packages;
 pub mod place;
 pub mod plugin;
 pub mod program;

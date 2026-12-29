@@ -1,4 +1,4 @@
-//! What a run waits for from GitHub, in its log: how far each download is, and
+//! What a run waits for from GitHub or crates.io, in its log: how far each download is, and
 //! a button to start one over.
 //!
 //! Two blocks, each rereading itself: what the run starts with comes before
@@ -15,7 +15,7 @@ use axum::{
 use maud::{Markup, html};
 use sanic_core::pr::PrKey;
 use sanic_runner::{
-    downloads::{Again, Fetch, Got, Line, Lines},
+    downloads::{Again, Fetch, Got, Line, Lines, What},
     progress::Phase,
 };
 use sanic_store::ReviewRun;
@@ -96,9 +96,7 @@ pub fn block(app: &App, key: &PrKey, run: &ReviewRun, asked: bool) -> Result<Mar
             @for line in &lines {
                 div.dl {
                     div.dl-what {
-                        a href=(line.what.url()) {
-                            (line.what.repo) @if let Some(pull) = line.what.pull { "#" (pull) }
-                        }
+                        a href=(line.what.url()) { (line.what) }
                         " " (words(line, left.is_some()))
                     }
                     @if let Some(fetch) = &line.fetch && fetch.can_retry {
@@ -109,7 +107,7 @@ pub fn block(app: &App, key: &PrKey, run: &ReviewRun, asked: bool) -> Result<Mar
                             input type="hidden" name="attempt" value=(fetch.attempt);
                             input type="hidden" name="asked" value=(part);
                             button.dl-retry type="submit"
-                                aria-label={ "Retry downloading " (line.what.repo) }
+                                aria-label={ "Retry downloading " (line.what) }
                                 title="Drops this attempt, if it's still going, and starts over on a new connection" {
                                 "Retry"
                             }
@@ -140,8 +138,8 @@ fn words(line: &Line, waits: bool) -> Markup {
                 @else if let Some(Err(why)) = fetch.and_then(|fetch| fetch.ended.as_ref()) {
                     span.dl-bad { "failed: " (why) }
                 }
-                @else if done { (downloaded(fetch)) " · checking it out" }
-                @else { "looking it up on GitHub" }
+                @else if done { (downloaded(fetch)) " · " (setting_up(&line.what)) }
+                @else { "looking it up on " (line.what.host()) }
             },
             Got::Without { why, .. } if waits && going.is_some() => {
                 @if let Some(fetch) = going { (progress(fetch)) }
@@ -179,6 +177,14 @@ fn words(line: &Line, waits: bool) -> Markup {
     }
 }
 
+/// What's done with a download once it's here.
+fn setting_up(what: &What) -> &'static str {
+    match what {
+        What::Repo { .. } => "checking it out",
+        What::Crate { .. } => "unpacking it",
+    }
+}
+
 /// What came of a download that's done.
 fn downloaded(fetch: Option<&Fetch>) -> Markup {
     let Some(fetch) = fetch else {
@@ -197,7 +203,7 @@ fn progress(fetch: &Fetch) -> Markup {
     let at = fetch.progress;
     html! {
         @match at.phase {
-            Phase::Preparing => "GitHub is preparing it",
+            Phase::Preparing => { (fetch.what.host()) " is preparing it" },
             Phase::Receiving => {
                 "downloading "
                 @if let Some(percent) = at.percent {
@@ -256,8 +262,8 @@ pub async fn fragment(
     }
 }
 
-/// Starts one of the run's downloads over. Nothing goes to GitHub but the
-/// fetch, and a page that's out of date changes nothing.
+/// Starts one of the run's downloads over. Nothing is sent but the fetch, and a
+/// page that's out of date changes nothing.
 pub async fn retry(
     State(app): State<Shared>,
     Path(path): Path<RunPath>,

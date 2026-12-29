@@ -25,6 +25,8 @@ color-eyre = "0.6"
 comrak = { version = "1.3", default-features = false }
 # The config editor's text fields: no system clipboard or highlighting.
 edtui = { version = "0.11", default-features = false }
+# In the tree already, through the PNG decoder and others.
+flate2 = "1.1"
 getrandom = "0.4"
 globset = "0.4"
 html5ever = "0.40.1"
@@ -47,6 +49,8 @@ sha2 = "0.11"
 similar = "3.2"
 # The pure-Rust regex engine, so nothing links against Oniguruma.
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "html", "regex-fancy"] }
+# Only to read archives: extended attributes are never restored.
+tar = { version = "0.4", default-features = false }
 tempfile = "3.27"
 tokio = { version = "1.53", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = { version = "1.1", features = ["preserve_order"] }

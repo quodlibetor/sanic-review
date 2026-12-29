@@ -17296,6 +17296,35 @@ async fn a_download_its_agent_asked_for_can_still_reach_a_run() {
 }
 
 #[tokio::test]
+async fn a_package_its_agent_asked_for_says_that_its_from_crates_io() {
+    let f = fixture(false).await;
+    let run = queue_pr7(&f, "newer");
+    f.store().claim_run(run).unwrap();
+    let mut line = download("rings", 3, Phase::Preparing);
+    line.asked = true;
+    line.what = What::Crate {
+        name: "gold-rings".into(),
+        version: "1.0.0+sha.5".into(),
+    };
+    if let Some(fetch) = &mut line.fetch {
+        fetch.what = line.what.clone();
+    }
+    let lines = Lines {
+        lines: vec![line],
+        left: None,
+    };
+    f.serve.downloads.lock().unwrap().insert(run, lines);
+    let url = format!("/pr/org/repo/7/runs/{run}/downloads?asked=1");
+    let body = f.get(&url).await.body;
+    let href = r#"href="https://crates.io/crates/gold-rings/1.0.0%2Bsha.5""#;
+    assert!(body.contains(href), "{body}");
+    let said = text_of(&body);
+    assert!(said.contains("gold-rings 1.0.0+sha.5"), "{said}");
+    assert!(said.contains("crates.io is preparing it"), "{said}");
+    assert!(!said.contains("GitHub"), "{said}");
+}
+
+#[tokio::test]
 async fn a_download_is_started_over_only_from_its_own_runs_log() {
     let f = fixture(false).await;
     let run = queue_pr7(&f, "newer");

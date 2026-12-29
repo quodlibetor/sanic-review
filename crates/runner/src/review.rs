@@ -381,10 +381,7 @@ impl ReviewRunner {
         // Until then, whatever is at `dest` is someone else's.
         let ours = AtomicBool::new(false);
         let downloads = Downloads::in_data_dir(&self.data_dir);
-        let what = What {
-            repo: req.key.repo.clone(),
-            pull: Some(req.key.number),
-        };
+        let what = What::pull(&req.key.repo, req.key.number);
         downloads.need(run.id, &what, false);
         let waits = Mutex::new(None);
         let started = |step| {

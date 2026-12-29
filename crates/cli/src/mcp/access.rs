@@ -428,7 +428,7 @@ impl Access {
         which: Which<'_>,
         limit: Duration,
     ) -> Result<Value, Refusal> {
-        let what = What {
+        let what = What::Repo {
             repo: wanted.repo.clone(),
             pull: wanted.pr,
         };
