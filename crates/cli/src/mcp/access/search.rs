@@ -16,8 +16,8 @@ use tokio::time::Instant;
 
 use super::{
     Access, Allowed, Deserialize, Duration, Grant, HashSet, LOOK_LIMIT, Mutex, Ordering, Refusal,
-    RepoName, SeenRepo, Value, Visibility, info, json, limit_reached, lock, rfc3339, trusted,
-    unanswered, warn,
+    RepoName, SeenRepo, Value, Visibility, info, json, limit_reached, lock, no_answer, rfc3339,
+    trusted, unanswered, warn,
 };
 use crate::{mcp::turns::Turns, visibility::still_reaches};
 use sanic_core::config::Scope;
@@ -312,7 +312,7 @@ impl Access {
         by: Instant,
         counted: &mut bool,
     ) -> Result<Option<Found>, Refusal> {
-        let limited = |retry_after| unanswered(grant, Some(ApiError::RateLimited { retry_after }));
+        let limited = |retry_after| no_answer(Some(&ApiError::RateLimited { retry_after }));
         if !*counted && grant.kept.searches.load(Ordering::SeqCst) >= MAX_SEARCHES {
             return Err(limit_reached());
         }
@@ -334,7 +334,7 @@ impl Access {
                 if let ApiError::RateLimited { retry_after } = err {
                     self.searches.turns.limited(sent, retry_after);
                 }
-                return Err(unanswered(grant, Some(err)));
+                return Err(unanswered(grant, Some(&err)));
             }
             Err(_) => return Err(unanswered(grant, None)),
         };
@@ -488,7 +488,7 @@ impl Access {
             return Ok((known, false));
         }
         let found = self.lookup(self.github.public_repos(owner)).await;
-        let found = found.map_err(|err| unanswered(grant, err))?;
+        let found = found.map_err(|err: Option<ApiError>| unanswered(grant, err.as_ref()))?;
         self.searches.public.keep(key, found.clone());
         Ok((found, true))
     }
@@ -509,12 +509,15 @@ impl Access {
                 repos.push(repo.clone());
             }
         }
-        let late = |err| unanswered(grant, Some(err));
-        let allowed = self.allowed_all(grant, &repos).await.map_err(late)?;
+        let late = |err: ApiError| unanswered(grant, Some(&err));
+        let judged = self.allowed_all(grant, &repos).await.map_err(late)?;
+        // A hit is in what was searched, which GitHub called public where the
+        // PR is, so saying that one's missing tells of nothing withheld.
+        let undecided = judged.unanswered.map(|err| no_answer(Some(&err)));
         // One that's called something else now isn't what was found.
         let may: HashMap<&RepoName, Allowed> = repos
             .iter()
-            .zip(allowed)
+            .zip(judged.each)
             .filter_map(|(repo, allowed)| Some((repo, allowed.ok()?)))
             .filter(|(repo, allowed)| allowed.repo == *own || allowed.called == **repo)
             .collect();
@@ -560,6 +563,11 @@ impl Access {
             }
         }
         let given = results.len();
+        match undecided {
+            Some(refusal) if given == 0 => return Err(refusal),
+            Some(_) => incomplete = true,
+            None => {}
+        }
         let mut answer = json!({
             "results": results,
             "page": page,

@@ -185,9 +185,94 @@ async fn trouble_with_the_profiles_names_is_no_trouble_for_another() {
     Says::Moved.tell(&w);
     w.checkout(NAMED).await.unwrap();
     assert_eq!(looks(), [2]);
-    // Without an answer it's as any other that's out of reach.
+}
+
+/// Whether it's the profile's own decides whether it's had, and GitHub didn't
+/// say.
+#[tokio::test]
+async fn what_only_the_profiles_names_could_let_in_is_unanswered_without_them() {
+    let w = world().await;
+    start(&w).await;
+    Says::Moved.tell(&w);
+    for asked in ["chaos/zone", "org/zone"] {
+        w.github.fails_after(1);
+        assert_eq!(w.code(asked).await, "github_unavailable", "{asked}");
+        w.checkout(asked).await.unwrap();
+    }
+    // One that no name of the profile's could let in is refused all the same.
+    Says::Private.tell(&w);
     w.github.fails_after(1);
-    assert_eq!(w.code("chaos/zone").await, "not_available");
+    assert_eq!(w.code("org/zone").await, "not_available");
+}
+
+/// Whichever lookup fails, a search never passes for one that found less.
+#[tokio::test]
+async fn a_search_says_what_it_couldnt_be_told_of() {
+    let w = world().await;
+    start(&w).await;
+    Says::Moved.tell(&w);
+    w.github.is("org/tails", "org/tails", Visibility::Public);
+    let hit = |repo: &str| CodeHit {
+        repo: Some(RepoName::parse(repo).unwrap()),
+        path: "lib.rs".into(),
+        commit: None,
+        fragments: vec!["spin".into()],
+    };
+    for others in [vec![], vec![hit("org/tails")]] {
+        let all = others.len() + 1;
+        *w.github.code.lock().unwrap() = [others, vec![hit("chaos/zone")]].concat();
+        let query = json!({ "query": format!("spin{all}") });
+        // What GitHub found is remembered from here on, and what each
+        // repository is isn't.
+        w.search(query.clone()).await.unwrap();
+        let mut incomplete = 0;
+        for fine in 0.. {
+            w.github.fails_after(fine);
+            match w.search(query.clone()).await {
+                Err(refused) => assert_eq!(refused.code, "github_unavailable", "{fine}"),
+                Ok(found) => {
+                    let given = found["results"].as_array().unwrap().len();
+                    if given == all {
+                        assert_eq!(found["incomplete"], false);
+                        break;
+                    }
+                    assert_ne!(given, 0, "{fine}");
+                    assert_eq!(found["incomplete"], true, "{fine}");
+                    incomplete += 1;
+                }
+            }
+        }
+        assert_eq!(incomplete, all - 1);
+        w.github.fine.lock().unwrap().take();
+    }
+}
+
+/// Its session is kept for when GitHub answers, unless it's lost anyway.
+#[tokio::test]
+async fn a_session_isnt_lost_for_want_of_the_profiles_names() {
+    use super::super::access::back::NotBack;
+
+    let mut w = world().await;
+    w.push("org/zone", "one");
+    w.push("org/tails", "one");
+    Says::Public.tell(&w);
+    w.github.is("org/tails", "org/tails", Visibility::Public);
+    w.checkout("org/zone").await.unwrap();
+    w.checkout("org/tails").await.unwrap();
+    let had = w.go_on().await;
+    Says::Moved.tell(&w);
+    start(&w).await;
+    w.github.fails_after(1);
+    let back = w.access.give_back(w.run, &had, true).await;
+    assert!(matches!(back, Err(NotBack::Unanswered(_))), "{back:?}");
+    let back = w.access.give_back(w.run, &had, true).await.unwrap();
+    assert!(back.iter().all(|given| given.now.is_ok()));
+
+    w.github.is("org/tails", "org/tails", Visibility::Private);
+    start(&w).await;
+    w.github.fails_after(1);
+    let back = w.access.give_back(w.run, &had, true).await;
+    assert!(matches!(back, Err(NotBack::Lost(_))), "{back:?}");
 }
 
 /// A PR's checkout and what a search finds are on record as the default

@@ -158,6 +158,14 @@ pub struct Narrowed {
     pub at_stake: bool,
 }
 
+impl Narrowed {
+    /// Whether GitHub was asked and answered. It isn't asked what nothing goes
+    /// by.
+    pub fn answered(&self) -> bool {
+        self.failed.is_none() && !self.looked.is_empty()
+    }
+}
+
 /// Narrows `profile` to what an agent for the PR `key` may be given, if
 /// that's less than its reach: public repositories only, unless the PR's own
 /// is private. `others` are the repositories in play besides that: only they
@@ -396,7 +404,7 @@ pub mod tests {
             profile.reference_repos,
             [repo("own"), repo("open"), repo("closed")]
         );
-        assert!(profile.withheld.is_empty() && narrowed.failed.is_none());
+        assert!(profile.withheld.is_empty() && narrowed.answered());
         assert!(profile.reach.covers(&repo("never-looked-up")));
     }
 
@@ -424,8 +432,12 @@ pub mod tests {
             let (profile, narrowed) = narrowed("", &[], github).await;
             assert_eq!(profile.reference_repos, [repo("own")]);
             assert_eq!(profile.withheld, [repo("open"), repo("closed")]);
-            assert!(narrowed.failed.is_some());
+            assert!(narrowed.failed.is_some() && !narrowed.answered());
         }
+        // There was nothing to ask.
+        let lifted = "private_reach_from_public = true\n";
+        let (_, narrowed) = narrowed(lifted, &[], Some(&known(Visibility::Public))).await;
+        assert!(narrowed.failed.is_none() && !narrowed.answered());
     }
 
     /// Only GitHub's word that a managed user's repository is private gives a

@@ -161,6 +161,15 @@ struct Allowed {
     named: bool,
 }
 
+/// What [`Access::allowed_all`] comes to.
+struct Judged {
+    /// For each repository, in order.
+    each: Vec<Result<Allowed, Refusal>>,
+    /// Why GitHub didn't say whether some of them are the profile's own, if
+    /// that's what they're refused for. They may be asked for again.
+    unanswered: Option<ApiError>,
+}
+
 /// Whose call it is, what that may have and what it's had.
 struct Grant {
     by: Asker,
@@ -660,7 +669,7 @@ impl Access {
         key: &PrKey,
     ) -> Result<SeenPull, Refusal> {
         let seen = self.lookup(self.github.pull(key)).await;
-        let seen = seen.map_err(|err| unanswered(grant, err))?;
+        let seen = seen.map_err(|err| unanswered(grant, err.as_ref()))?;
         let seen = seen.ok_or_else(|| {
             Refusal::new(
                 "not_found",
@@ -854,20 +863,15 @@ impl Access {
     /// is the same, and comes after the same question to GitHub: it mustn't
     /// tell whoever wrote the PR's text which private repositories exist.
     async fn allowed(&self, grant: &Grant, asked: &RepoName) -> Result<Allowed, Refusal> {
-        let mut judged = self
-            .allowed_all(grant, std::slice::from_ref(asked))
-            .await
-            .map_err(|err| unanswered(grant, Some(err)))?;
-        judged.pop().unwrap_or_else(|| Err(out_of_reach()))
+        let judged = self.allowed_all(grant, std::slice::from_ref(asked)).await;
+        let mut judged = judged.map_err(|err| unanswered(grant, Some(&err)))?;
+        judged.each.pop().unwrap_or_else(|| Err(out_of_reach()))
     }
 
     /// [`Access::allowed`] for each of `asked`, in order, by one lookup of
-    /// them all. Fails if GitHub didn't answer it, so none of them is known.
-    async fn allowed_all(
-        &self,
-        grant: &Grant,
-        asked: &[RepoName],
-    ) -> Result<Vec<Result<Allowed, Refusal>>, ApiError> {
+    /// them all. Fails if GitHub didn't answer it, so none of them is known. The
+    /// profile's names are another lookup: what doesn't need it goes on without.
+    async fn allowed_all(&self, grant: &Grant, asked: &[RepoName]) -> Result<Judged, ApiError> {
         let Terms {
             key,
             reach,
@@ -876,7 +880,10 @@ impl Access {
         } = &grant.terms;
         let own = &key.repo;
         if asked.iter().all(|repo| repo == own) {
-            return Ok(asked.iter().map(|_| Ok(Allowed::own(own))).collect());
+            return Ok(Judged {
+                each: asked.iter().map(|_| Ok(Allowed::own(own))).collect(),
+                unanswered: None,
+            });
         }
         let mut repos = vec![own.clone()];
         for repo in asked {
@@ -902,13 +909,21 @@ impl Access {
                 && !references.contains(asked)
                 && found(asked).map_or(!reach.covers(asked), open)
         };
-        let called = if !references.is_empty() && asked.iter().any(unnamed) {
-            // Without an answer it's as any other.
-            let called = self.seen(grant, references).await;
-            called.unwrap_or_else(|_| vec![None; references.len()])
+        let (called, failed) = if !references.is_empty() && asked.iter().any(unnamed) {
+            match self.seen(grant, references).await {
+                Ok(called) => (called, None),
+                Err(err) => (Vec::new(), Some(err.unwrap_or_else(late))),
+            }
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
+        if let Some(err) = &failed {
+            warn!(
+                url = %key.url(),
+                "looking up what GitHub calls the repositories the profile names failed: {err}"
+            );
+        }
+        let mut undecided = false;
         let judged = asked.iter().map(|asked| {
             let seen = found(asked);
             if is_own(asked) || seen.is_some_and(|seen| is_own(&seen.repo)) {
@@ -920,9 +935,20 @@ impl Access {
             let named = references.iter().find(|name| *name == asked);
             let named = named.or(known.map(|(name, _)| name));
             let seen = seen.or(known.and_then(|(_, seen)| seen.as_ref()));
-            judge(&grant.terms, trusted, asked, named, seen)
+            let judged = judge(&grant.terms, trusted, asked, named, seen);
+            match &failed {
+                Some(err) if judged.is_err() && unnamed(asked) => {
+                    undecided = true;
+                    Err(no_answer(Some(err)))
+                }
+                _ => judged,
+            }
         });
-        Ok(judged.collect())
+        let each = judged.collect();
+        Ok(Judged {
+            each,
+            unanswered: failed.filter(|_| undecided),
+        })
     }
 
     /// Asks GitHub what `repos` are, keeping the answer for what goes by the
@@ -933,7 +959,7 @@ impl Access {
         repos: &[RepoName],
     ) -> Result<Vec<Option<SeenRepo>>, Refusal> {
         let seen = self.seen(grant, repos).await;
-        seen.map_err(|err| unanswered(grant, err))
+        seen.map_err(|err| unanswered(grant, err.as_ref()))
     }
 
     /// [`Access::look`], with why there's no answer, as [`Access::lookup`]
@@ -1024,26 +1050,34 @@ impl Allowed {
     }
 }
 
-/// The refusal for when GitHub couldn't say, because of `err`, or in time.
-fn unanswered(grant: &Grant, err: Option<ApiError>) -> Refusal {
+/// [`no_answer`], logged unless it's a rate limit.
+fn unanswered(grant: &Grant, err: Option<&ApiError>) -> Refusal {
     let why = match err {
-        Some(ApiError::RateLimited { retry_after }) => {
-            return Refusal::new(
-                "rate_limited",
-                format!(
-                    "GitHub's rate limit is used up for {} seconds. Go on without it, or ask \
-                     again later.",
-                    retry_after.as_secs()
-                ),
-            );
-        }
-        Some(err) => err.to_string(),
-        None => "it didn't answer in time".to_owned(),
+        Some(ApiError::RateLimited { .. }) => None,
+        Some(err) => Some(err.to_string()),
+        None => Some("it didn't answer in time".to_owned()),
     };
-    warn!(
-        url = %grant.terms.key.url(),
-        "asking GitHub about what an agent wants failed: {why}"
-    );
+    if let Some(why) = why {
+        warn!(
+            url = %grant.terms.key.url(),
+            "asking GitHub about what an agent wants failed: {why}"
+        );
+    }
+    no_answer(err)
+}
+
+/// The refusal for when GitHub couldn't say, because of `err`, or in time.
+fn no_answer(err: Option<&ApiError>) -> Refusal {
+    if let Some(ApiError::RateLimited { retry_after }) = err {
+        return Refusal::new(
+            "rate_limited",
+            format!(
+                "GitHub's rate limit is used up for {} seconds. Go on without it, or ask again \
+                 later.",
+                retry_after.as_secs()
+            ),
+        );
+    }
     Refusal::new(
         "github_unavailable",
         "GitHub couldn't be asked about that. Ask again later, or go on without it.",

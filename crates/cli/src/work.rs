@@ -159,6 +159,16 @@ impl Stopper {
     }
 }
 
+/// Whether GitHub said what a run may be given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Answer,
+    /// It wasn't asked: nothing the run is given goes by it.
+    NotAsked,
+    /// It didn't, so what may be private is left out.
+    Nothing,
+}
+
 /// How a run asks again which repositories are public, when it couldn't.
 #[derive(Debug, Clone, Copy)]
 struct Asking {
@@ -1154,11 +1164,12 @@ impl Worker {
         let req = &run.request;
         let mut settings = self.run_settings(&req.profile)?;
         let reach = settings.profile.reach.clone();
-        let failed = tokio::select! {
-            failed = self.narrow(run, &mut settings.profile) => failed?,
+        let resumes = self.session_to_resume(run)?;
+        let heard = tokio::select! {
+            heard = self.narrow(run, resumes, &mut settings.profile) => heard?,
             () = stop.stopped() => return Ok(None),
         };
-        if failed {
+        if heard == Heard::Nothing {
             self.keep_session(run, &settings.profile)?;
         }
         if let Some(revision) = &run.revision {
@@ -1189,7 +1200,7 @@ impl Worker {
             self.store().record_in_progress_shown(run.id, shown)?;
         }
         settings.references = tokio::select! {
-            references = self.references_for(run, &settings, !failed) => references?,
+            references = self.references_for(run, &settings, heard) => references?,
             () = stop.stopped() => return Ok(None),
         };
         self.give(run, &reach, &mut settings).await?;
@@ -1372,8 +1383,9 @@ impl Worker {
             settings = self.run_settings(&run.request.profile)?;
             let reach = settings.profile.reach.clone();
             let settled = async {
-                let failed = self.narrow(run, &mut settings.profile).await?;
-                self.references_for(run, &settings, !failed).await
+                // What that session read is no concern of a new one.
+                let heard = self.narrow(run, None, &mut settings.profile).await?;
+                self.references_for(run, &settings, heard).await
             };
             settings.references = tokio::select! {
                 references = settled => references?,
@@ -1493,28 +1505,39 @@ impl Worker {
 
     /// Narrows `profile`, `run`'s, to what an agent for its PR may be given;
     /// see [`narrow`]. Goes by the repositories the profile gives it and
-    /// those a session it could resume was given. A lookup that fails is
+    /// those that the session it `resumes`, if it may, was given. A lookup that fails is
     /// made again, for as long as [`Asking`] says, holding the run's slot as
     /// the gate does, with its strip saying what it waits for, unless nothing
-    /// it's given goes by the answer. `true` if it got no answer by then.
-    async fn narrow(&self, run: &QueuedRun, profile: &mut AgentProfile) -> Result<bool> {
+    /// it's given goes by the answer.
+    async fn narrow(
+        &self,
+        run: &QueuedRun,
+        resumes: Option<i64>,
+        profile: &mut AgentProfile,
+    ) -> Result<Heard> {
         let key = &run.request.key;
         let mut others = profile.reference_repos.clone();
-        if let Some(session) = self.session_to_resume(run)? {
+        if let Some(session) = resumes {
             let given = self.store().session_given(session)?;
             others.extend(given.into_iter().flat_map(|given| given.repos));
         }
         let github = self.visibilities.get().map(AsRef::as_ref);
         let mut patience = Patience::new(self.asking);
-        let (narrowed, looked, failed) = loop {
+        let (narrowed, looked, heard) = loop {
             let mut narrowed = profile.clone();
+            let came_to = narrow(&mut narrowed, key, &others, github).await;
+            let heard = if came_to.answered() {
+                Heard::Answer
+            } else {
+                Heard::NotAsked
+            };
             let Narrowed {
                 looked,
                 failed,
                 at_stake,
-            } = narrow(&mut narrowed, key, &others, github).await;
+            } = came_to;
             let Some(err) = failed else {
-                break (narrowed, looked, false);
+                break (narrowed, looked, heard);
             };
             let futile = !at_stake || github.is_none();
             if futile || !self.wait_for_github(run, &mut patience, &err).await {
@@ -1523,7 +1546,7 @@ impl Worker {
                     "looking up which repositories are public failed, so any but the PR's own may \
                      be private and are left out: {err}"
                 );
-                break (narrowed, looked, true);
+                break (narrowed, looked, Heard::Nothing);
             }
         };
         *profile = narrowed;
@@ -1536,18 +1559,19 @@ impl Worker {
                  this PR's review"
             );
         }
-        Ok(failed)
+        Ok(heard)
     }
 
     /// The reference repositories `run` gets: for a regeneration, those of
     /// the run it revises, at the commits its session read them at, and
-    /// otherwise its profile's, as they are now. `answered` is whether GitHub
-    /// just said what the run may have, as it must for its agent to ask.
+    /// otherwise its profile's, as they are now. They're waited for as long as
+    /// for an agent that can't ask unless GitHub was just `heard` to answer, as
+    /// it would have to for one that does.
     async fn references_for(
         &self,
         run: &QueuedRun,
         settings: &RunSettings,
-        answered: bool,
+        heard: Heard,
     ) -> Result<Vec<ReferenceDir>> {
         let git_url = &settings.git_url;
         let gate = self.gate.get();
@@ -1561,7 +1585,7 @@ impl Worker {
         let repos = &settings.profile.reference_repos;
         // As `let_ask` will have it, if nothing goes wrong there.
         let can_look = self.access.get().is_some_and(|access| access.can_look());
-        let can_ask = settings.profile.agent_github && can_look && answered;
+        let can_ask = settings.profile.agent_github && can_look && heard == Heard::Answer;
         let references = &self.references;
         Ok(references.latest(run.id, git_url, repos, can_ask).await)
     }
@@ -3594,6 +3618,41 @@ pub(crate) mod tests {
         }
     }
 
+    /// What only the session it left had read has no say in what it starts
+    /// with, or in how long it waits for an answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_reviewed_afresh_asks_only_about_what_its_given() {
+        struct Asked(Arc<Mutex<Vec<Vec<RepoName>>>>);
+        impl Visibilities for Asked {
+            fn look<'a>(&'a self, repos: &'a [RepoName]) -> crate::visibility::Looked<'a> {
+                self.0.lock().unwrap().push(repos.to_vec());
+                Box::pin(
+                    async move { Fake(Some(answering(Visibility::Private))).look(repos).await },
+                )
+            }
+        }
+        let asked = Arc::default();
+        let read_before = |_: &Path, worker: &Arc<Worker>, source| {
+            let had = [given_reference("repo"), given_reference("lib")];
+            worker.store().record_given(source, &had, &[]).unwrap();
+        };
+        let (own, lib) = (RepoName::new("org", "repo"), RepoName::new("org", "lib"));
+        let pushed = review_a_push_with(
+            "p",
+            "p",
+            None,
+            "",
+            Some(&[]),
+            &[given_reference("repo")],
+            Arc::new(Asked(Arc::clone(&asked))),
+            read_before,
+        )
+        .await;
+        assert!(pushed.fake.join("args").exists());
+        let asked = asked.lock().unwrap();
+        assert_eq!(*asked, [vec![own.clone(), lib], vec![own]]);
+    }
+
     /// The PR's repository is made public while its session is tried, which
     /// turns out to be gone.
     #[tokio::test(flavor = "multi_thread")]
@@ -3661,7 +3720,7 @@ pub(crate) mod tests {
         let mut profile = worker.run_settings("p").unwrap().profile;
         profile.reference_repos = vec![RepoName::new("org", "lib")];
         let mut waits = poller.waits.subscribe();
-        let narrowing = worker.narrow(&run, &mut profile);
+        let narrowing = worker.narrow(&run, None, &mut profile);
         let shown = async {
             let shown = waits.wait_for(|w| w.get(&run.id) == Some(&RunWait::Visibility));
             shown.await.map(drop).unwrap();
@@ -3681,16 +3740,23 @@ pub(crate) mod tests {
     async fn a_run_waits_longer_for_repositories_its_agent_cant_ask_for() {
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let git_url = format!("git://{}", silent.local_addr().unwrap());
-        let lib = RepoName::new("org", "lib");
+        let own = queued(0).request.key.repo;
         let (short, long) = (Duration::from_mins(2), Duration::from_mins(5));
-        // Whether GitHub just answered for it, and holds nothing back.
-        let (up, silent_now, held_back) = ((true, false), (false, false), (true, true));
-        for (profile_lets, serve_lets, revises, (answered, held), expected) in [
+        // Whether GitHub answers, whether the profile has it asked at all, and
+        // whether its limit is held back.
+        let up = (true, true, false);
+        let (silent_now, unasked, held_back) = (
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        );
+        for (profile_lets, serve_lets, revises, (answers, asks, held), expected) in [
             (true, true, false, up, short),
             (false, true, false, up, long),
             (true, false, false, up, long),
             (true, true, true, up, long),
             (true, true, false, silent_now, long),
+            (true, true, false, unasked, long),
             (true, true, false, held_back, long),
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -3708,7 +3774,7 @@ pub(crate) mod tests {
                 )));
             }
             if revises {
-                let had = given_reference("lib");
+                let had = given_reference("repo");
                 store
                     .lock()
                     .unwrap()
@@ -3726,7 +3792,15 @@ pub(crate) mod tests {
             let mut settings = worker.run_settings("p").unwrap();
             settings.git_url.clone_from(&git_url);
             settings.profile.agent_github = profile_lets;
-            settings.profile.reference_repos = vec![lib.clone()];
+            settings.profile.reference_repos = vec![own.clone()];
+            settings.profile.private_reach_from_public = !asks;
+            worker.set_visibilities(Arc::new(Fake(
+                answers.then(|| answering(Visibility::Private)),
+            )));
+            let heard = worker
+                .narrow(&run, None, &mut settings.profile)
+                .await
+                .unwrap();
             worker.downloads.begin_run(run.id);
             let left = async {
                 loop {
@@ -3738,7 +3812,7 @@ pub(crate) mod tests {
                 }
             };
             let left = tokio::select! {
-                got = worker.references_for(&run, &settings, answered) => {
+                got = worker.references_for(&run, &settings, heard) => {
                     panic!("it didn't wait: {:?}", got.map(drop))
                 }
                 left = left => left,

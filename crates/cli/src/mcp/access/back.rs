@@ -17,7 +17,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::{Access, Allowed, Grant, MAX_CHECKOUTS, Refusal, Wanted, lock, rfc3339};
+use super::{Access, Allowed, Grant, Judged, MAX_CHECKOUTS, Refusal, Wanted, lock, rfc3339};
 
 /// How long a run waits for all of it before its agent starts, or half the
 /// run's own limit if that's less. Fetches go on after it, as for a call.
@@ -77,7 +77,10 @@ impl Access {
         // All of them before any is where the agent could read it, those that
         // it won't get back included.
         let repos: Vec<_> = had.iter().map(|had| had.repo.clone()).collect();
-        let allowed = self.allowed_all(grant, &repos).await?;
+        let Judged {
+            each: allowed,
+            unanswered,
+        } = self.allowed_all(grant, &repos).await?;
         let is_own = |(had, allowed): (&SessionCheckout, &Result<Allowed, Refusal>)| {
             let named = allowed.as_ref().is_ok_and(|allowed| allowed.named);
             named || grant.terms.references.contains(&had.repo)
@@ -91,6 +94,10 @@ impl Access {
         );
         if !lost.is_empty() && !go_on {
             return Ok((Vec::new(), Some(Lost::Dirs(lost))));
+        }
+        // One that goes on is told of those as of any it doesn't get.
+        if let Some(err) = unanswered.filter(|_| !go_on) {
+            return Err(err);
         }
         let until = Instant::now() + BACK_LIMIT.min(grant.terms.timeout / 2);
         let given = had

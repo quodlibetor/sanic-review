@@ -2061,8 +2061,9 @@ like any other. Neither has a say in whether the agent may have the repository:
 GitHub is asked that for each call (see The agent's own tools), so an agent that
 GitHub doesn't answer goes without. That's why a run waits longer if, as the wait
 begins, polling holds back what's left of GitHub's limits, or GitHub didn't
-answer the run's own look at its repositories: fetching them takes no API call,
-so the run still gets them. It also waits longer if the profile's
+just answer the run's own look at its repositories, whether it failed or none was
+needed, as with `private_reach_from_public`: fetching them takes no API call, so
+the run still gets them. It also waits longer if the profile's
 `agent_github` is off or this `serve` can't offer the tools, and for a
 revision, whose session read commits that the tool wouldn't give. A revision's
 prompt never says to ask for one: it says where the run has what its session
@@ -2156,8 +2157,10 @@ checks every call (`mcp/access.rs`):
   asked for: it's fetched, shared with other runs, recorded and left out of the
   limits by the profile's name, and the agent is told the one GitHub has. For a
   name that isn't among the profile's, `serve` looks those up too, apart from
-  it, to see whether one is the same repository. Without an answer to that, it's
-  held to the same rules as any other.
+  it, to see whether one is the same repository. If that lookup fails, it's logged,
+  and what may be had without it still is. What only it could have let in counts
+  as unanswered: a checkout can be asked for again, a search says it's incomplete,
+  or fails if it has nothing else, and a session waits rather than be given up.
 - On such a PR, one refusal stands for a repository that's private, out of
   reach or doesn't exist. The PR's text can come from anyone and the review is
   public, so the difference would tell its author which private repositories
@@ -2410,7 +2413,8 @@ whether it's at the same commit:
 - Paths hold the run and the commit, and a diff's the base too, so one the
   session remembers never shows other contents. A push review that ends up
   starting afresh gets an empty directory and a record without what was given
-  back, and what it starts with is looked up and settled again.
+  back, and what it starts with is looked up and settled again, without what
+  only the session had read.
 
 **Tools in chats.** `sanic-review chat` is a process of yours, which `serve`
 didn't start, may not see end, and may start after. Its bridge is told a chat's
