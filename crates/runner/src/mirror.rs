@@ -1171,6 +1171,21 @@ pub(crate) async fn remove_worktree(mirror: &Path, path: &Path) {
     let _ = git(mirror, &["worktree", "prune"]).await;
 }
 
+/// Moves `mirror`'s worktree at `from` to `to`, in place of what's there.
+pub(crate) async fn move_worktree(mirror: &Path, from: &Path, to: &Path) -> Result<()> {
+    remove_worktree(mirror, to).await;
+    if let Some(dir) = to.parent() {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .wrap_err_with(|| format!("creating {}", dir.display()))?;
+    }
+    let (from_arg, to_arg) = (from.to_string_lossy(), to.to_string_lossy());
+    git(mirror, &["worktree", "move", &from_arg, &to_arg])
+        .await
+        .wrap_err_with(|| format!("moving {} to {}", from.display(), to.display()))?;
+    Ok(())
+}
+
 /// What a head's `.claude` check reads from the mirror.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaudeTree {

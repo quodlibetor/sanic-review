@@ -2054,21 +2054,15 @@ what it would have had by waiting:
 - The time its calls wait for those repositories doesn't count toward
   `runner.timeout_secs`, for as long in all as a run waits whose agent can't
   ask.
-- What was settled as the run started, that the profile reaches the repository
-  and that the PR's readers may see it, stands for its default branch while
-  GitHub can't be asked, as during a rate limit. When GitHub does answer, that
-  answer goes: one that was made private is refused, and stays refused for the
-  rest of the run.
 - Its checkout doesn't count toward the limit on them.
 
-Each of these ends once the run has the repository's latest; after that a
-call for it is like any other. A repository is one thing here, by the name the
-profile has for it, whatever GitHub calls it now (`mcp/access/own.rs`): either
-name leads to the same state, and what's fetched and recorded goes by the
-profile's, so a call joins the download that the run stopped waiting for. The
-name GitHub has now is learned from its answers, so by that name alone, a call
-that GitHub doesn't answer before it has said so once is refused. A run waits
-longer if the profile's
+Both end once the run has the repository's latest; after that a call for it is
+like any other. Neither has a say in whether the agent may have the repository:
+GitHub is asked that for each call (see The agent's own tools), so an agent that
+GitHub doesn't answer goes without. That's why a run waits longer if, as the wait
+begins, polling holds back what's left of GitHub's limits, or GitHub didn't
+answer the run's own look at its repositories: fetching them takes no API call,
+so the run still gets them. It also waits longer if the profile's
 `agent_github` is off or this `serve` can't offer the tools, and for a
 revision, whose session read commits that the tool wouldn't give. A revision's
 prompt never says to ask for one: it says where the run has what its session
@@ -2151,9 +2145,19 @@ checks every call (`mcp/access.rs`):
   profile names it itself, as when a run starts (`still_reaches`).
 - The PR's repository and the one asked for are looked up on GitHub each time.
   Unless GitHub says that the PR's is private, or the profile sets
-  `private_reach_from_public`, only public repositories are given. No answer
-  gives nothing, but for the default branch of a reference repository that the
-  run started without (see Reference snapshots).
+  `private_reach_from_public`, only public repositories are given. No answer, a
+  rate limit included, gives nothing, and can be asked for again. Nothing is
+  remembered of an answer: not that the run may have a repository, nor that it
+  mayn't.
+- What GitHub says goes for the call it was asked for, to its end. A repository
+  that's made private after that, while the call fetches it, is still given: the
+  same call a moment earlier would have been.
+- A repository that the profile names itself is one thing by whatever name it's
+  asked for: it's fetched, shared with other runs, recorded and left out of the
+  limits by the profile's name, and the agent is told the one GitHub has. For a
+  name that isn't among the profile's, `serve` looks those up too, apart from
+  it, to see whether one is the same repository. Without an answer to that, it's
+  held to the same rules as any other.
 - On such a PR, one refusal stands for a repository that's private, out of
   reach or doesn't exist. The PR's text can come from anyone and the review is
   public, so the difference would tell its author which private repositories
@@ -2170,7 +2174,8 @@ and never to the agent, since they name the URL.
 
 The checkout is a detached worktree of the repository's mirror, at
 `extra/<run id>/<owner>/<name>/<commit>` in the data dir, which is one of the
-run's `--add-dir`s from the start. It belongs to the run, so nothing else
+run's `--add-dir`s from the start. It's made under `extra/.making`, which no
+agent can read, and moved there whole, after every check. It belongs to the run, so nothing else
 removes it. Asking again for a branch that hasn't moved gives the path the run
 has, a reference snapshot's included. One that moved gives a new path, and
 says which commit and path the run had; the old files stay as they were. When
@@ -2404,7 +2409,7 @@ whether it's at the same commit:
 - Paths hold the run and the commit, and a diff's the base too, so one the
   session remembers never shows other contents. A push review that ends up
   starting afresh gets an empty directory and a record without what was given
-  back.
+  back, and what it starts with is looked up and settled again.
 
 **Tools in chats.** `sanic-review chat` is a process of yours, which `serve`
 didn't start, may not see end, and may start after. Its bridge is told a chat's

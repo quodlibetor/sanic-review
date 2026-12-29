@@ -3,9 +3,10 @@
 //! Each is a detached worktree of its repository's mirror at
 //! `extra/<run>/<owner>/<name>/<commit>`, or for a chat under
 //! `runs/<run>/chat`, in a directory of its own: an agent can read all of
-//! what it's let into, and `references/` holds other profiles' snapshots. A
-//! directory never changes once it's checked out, and all of a run's or a
-//! chat's go when it ends.
+//! what it's let into, and `references/` holds other profiles' snapshots. Each
+//! is made under `extra/.making`, which no agent is let into, and moved there
+//! whole. It never changes after that, and all of a run's or a chat's go when it
+//! ends.
 //!
 //! A run's directory has the packages its agent asks for too, unpacked in
 //! `extra/<run>/crates.io/<name>-<version>`.
@@ -31,13 +32,16 @@ use sanic_core::{
 };
 
 use crate::{
-    mirror::{Mirrors, remove_worktree},
+    mirror::{Mirrors, move_worktree, remove_worktree},
     snapshot::{DEFAULT_REF, branch_tip, check_commit, check_name, check_out},
 };
 
 /// What packages are in, beside the owners of checkouts. GitHub has no owner with
 /// a `.` in its name.
 const CRATES_IO: &str = "crates.io";
+
+/// What checkouts are made in, beside the runs' directories.
+const MAKING: &str = ".making";
 
 /// An open PR's head, as GitHub last had it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -105,6 +109,15 @@ impl Extras {
         match owner {
             Owner::Run(run) => self.root.join(run.to_string()),
             Owner::Chat(run) => self.runs.join(run.to_string()).join("chat"),
+        }
+    }
+
+    /// Where `owner`'s are made, out of its agent's sight.
+    fn making(&self, owner: Owner) -> PathBuf {
+        let making = self.root.join(MAKING);
+        match owner {
+            Owner::Run(run) => making.join(run.to_string()),
+            Owner::Chat(run) => making.join(format!("chat-{run}")),
         }
     }
 
@@ -248,24 +261,39 @@ impl Extras {
     }
 
     /// Checks `repo` out for `owner` as it is at `commit`, which its mirror
-    /// has. Replaces what a checkout that was cut short left there, so the
-    /// caller mustn't ask again for one that's whole. Giving up on this
-    /// partway is safe.
+    /// has, and moves it to where its agent can read it once it's whole. The
+    /// caller mustn't ask again for one that's there: this replaces it. What
+    /// giving up on this partway leaves goes with the rest of `owner`'s, or as
+    /// it's asked for again.
     pub async fn check_out(&self, owner: Owner, repo: &RepoName, commit: &str) -> Result<PathBuf> {
         check_name(repo)?;
         check_commit(commit)?;
         let path = self.path(owner, repo, commit);
+        let within = path.strip_prefix(self.dir(owner))?;
+        let making = self.making(owner).join(within);
         let _taken = self.mirrors.take(repo, &mut |_| {}).await?;
-        check_out(&self.mirrors, repo, commit, &path).await?;
-        Ok(path)
+        check_out(&self.mirrors, repo, commit, &making).await?;
+        let mirror = self.mirrors.mirror_path(repo);
+        let moved = move_worktree(&mirror, &making, &path).await;
+        if moved.is_err() {
+            remove_worktree(&mirror, &making).await;
+        }
+        moved.map(|()| path)
     }
 
     /// Removes `owner`'s directory, whole checkouts and cut short ones
     /// alike. What can't be removed is left for the next time.
     pub async fn remove(&self, owner: Owner) {
-        let dir = self.dir(owner);
+        // Its own directory last: it's what a later sweep finds it by.
+        for dir in [self.making(owner), self.dir(owner)] {
+            self.remove_all(owner, &dir).await;
+        }
+    }
+
+    /// Removes `dir`, one of `owner`'s, with the checkouts in it.
+    async fn remove_all(&self, owner: Owner, dir: &Path) {
         let packages = dir.join(CRATES_IO);
-        for login in dirs(&dir).into_iter().filter(|dir| *dir != packages) {
+        for login in dirs(dir).into_iter().filter(|dir| *dir != packages) {
             for name in dirs(&login) {
                 let part = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned());
                 let (Some(login), Some(repo)) = (part(&login), part(&name)) else {
@@ -277,7 +305,7 @@ impl Extras {
                 }
             }
         }
-        match tokio::fs::remove_dir_all(&dir).await {
+        match tokio::fs::remove_dir_all(dir).await {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!(%owner, "removing {} failed: {err}", dir.display());
             }

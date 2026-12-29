@@ -78,13 +78,9 @@ impl Access {
         // it won't get back included.
         let repos: Vec<_> = had.iter().map(|had| had.repo.clone()).collect();
         let allowed = self.allowed_all(grant, &repos).await?;
-        let own = &grant.terms.references;
-        // One it had by yet another name is told by the lookup.
         let is_own = |(had, allowed): (&SessionCheckout, &Result<Allowed, Refusal>)| {
-            let named = allowed
-                .as_ref()
-                .is_ok_and(|allowed| allowed.named.is_some());
-            named || own.contains(&had.repo) || grant.kept.own.named(&had.repo).is_some()
+            let named = allowed.as_ref().is_ok_and(|allowed| allowed.named);
+            named || grant.terms.references.contains(&had.repo)
         };
         let over = over(had, had.iter().zip(&allowed).map(is_own));
         let mut lost = Vec::new();
@@ -143,7 +139,10 @@ impl Access {
         which: Which<'_>,
         until: Instant,
     ) -> Result<Value, Refusal> {
-        let wanted = allowed.wanted(had.pr);
+        let wanted = Wanted {
+            repo: allowed.repo.clone(),
+            pr: had.pr,
+        };
         let left = until.saturating_duration_since(Instant::now());
         self.check_out(grant, allowed, &wanted, which, left).await
     }

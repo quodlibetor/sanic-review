@@ -71,6 +71,8 @@ pub(crate) struct GitHub {
     down: AtomicBool,
     /// How many more lookups fail.
     failures: AtomicU32,
+    /// How many more are answered before one fails, if one is to.
+    fine: Mutex<Option<u32>>,
     /// Whether what PRs are is never answered.
     hangs_on_pulls: AtomicBool,
     limited: AtomicBool,
@@ -110,6 +112,11 @@ impl GitHub {
         self.failures.store(times, Ordering::SeqCst);
     }
 
+    /// Fails one lookup, after `fine` more that are answered.
+    fn fails_after(&self, fine: u32) {
+        *self.fine.lock().unwrap() = Some(fine);
+    }
+
     pub(crate) fn hangs_on_pulls(&self) {
         self.hangs_on_pulls.store(true, Ordering::SeqCst);
     }
@@ -119,7 +126,10 @@ impl GitHub {
         let failing = self
             .failures
             .try_update(Ordering::SeqCst, Ordering::SeqCst, left);
-        if failing.is_ok() || self.down.load(Ordering::SeqCst) {
+        let fine = &mut *self.fine.lock().unwrap();
+        let fails = *fine == Some(0);
+        *fine = fine.and_then(left);
+        if failing.is_ok() || fails || self.down.load(Ordering::SeqCst) {
             return Err(ApiError::Other(eyre!("GitHub is down")));
         }
         if self.limited.load(Ordering::SeqCst) {
@@ -906,36 +916,6 @@ fn without(repo: &str, old: Option<&str>) -> ReferenceDir {
         },
         dir: old.map(|_| SnapshotDir::Unheld("/snapshot".into())),
     }
-}
-
-/// What it may read was settled before it started, and it would have had these
-/// by then if it had waited. So that stands for as long as GitHub doesn't say.
-#[tokio::test]
-async fn what_a_run_started_without_is_given_though_github_doesnt_answer() {
-    let w = World::new(Visibility::Public).await;
-    for repo in ["org/rings", "org/zone", "org/other"] {
-        w.github.is(repo, repo, Visibility::Public);
-        w.push(repo, "one");
-    }
-    w.grant(
-        false,
-        &[without("org/rings", None), without("org/zone", Some("c0"))],
-    )
-    .await;
-    *w.github.held_back.lock().unwrap() = Some(Duration::from_secs(40));
-    for repo in ["org/rings", "org/zone"] {
-        assert_eq!(lib(&w.checkout(repo).await.unwrap()), "one", "{repo}");
-    }
-    assert!(w.github.asked.lock().unwrap().is_empty());
-    // It has those now, so for anything newer it's as for any other.
-    for repo in ["org/rings", "org/zone", "org/other"] {
-        assert_eq!(w.code(repo).await, "rate_limited", "{repo}");
-    }
-
-    // Only the default branch was settled.
-    w.grant(false, &[without("org/rings", None)]).await;
-    let refused = w.pull("org/rings", 3).await.unwrap_err();
-    assert_eq!(refused.code, "rate_limited");
 }
 
 #[tokio::test]

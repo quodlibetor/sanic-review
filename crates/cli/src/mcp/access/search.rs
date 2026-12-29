@@ -15,8 +15,9 @@ use sanic_web::source_url;
 use tokio::time::Instant;
 
 use super::{
-    Access, Deserialize, Duration, Grant, HashSet, LOOK_LIMIT, Mutex, Ordering, Refusal, RepoName,
-    SeenRepo, Terms, Value, Visibility, info, json, limit_reached, lock, rfc3339, unanswered, warn,
+    Access, Allowed, Deserialize, Duration, Grant, HashSet, LOOK_LIMIT, Mutex, Ordering, Refusal,
+    RepoName, SeenRepo, Value, Visibility, info, json, limit_reached, lock, rfc3339, trusted,
+    unanswered, warn,
 };
 use crate::{mcp::turns::Turns, visibility::still_reaches};
 use sanic_core::config::Scope;
@@ -366,7 +367,7 @@ impl Access {
     ) -> Result<Scopes, Refusal> {
         let own = &grant.terms.key.repo;
         if let Some(repo) = repo {
-            let mut repo = self.allowed(grant, repo).await?.repo;
+            let mut repo = self.allowed(grant, repo).await?.called;
             if repo == *own {
                 let seen = self.look(grant, std::slice::from_ref(own)).await?;
                 repo = seen.into_iter().flatten().next().map_or(repo, |s| s.repo);
@@ -502,38 +503,20 @@ impl Access {
         left_out: bool,
     ) -> Result<Searched, Refusal> {
         let own = &grant.terms.key.repo;
-        let mut repos = vec![own.clone()];
+        let mut repos: Vec<RepoName> = Vec::new();
         for (repo, _) in found.iter().flat_map(|found| &found.hits) {
             if !repos.contains(repo) {
                 repos.push(repo.clone());
             }
         }
-        let seen = self.look(grant, &repos).await?;
-        let trusted = trusted(grant, seen[0].as_ref());
-        let own_now = seen[0].as_ref().map(|seen| &seen.repo);
-        // What each may be given as.
-        let may: HashMap<&RepoName, RepoName> = repos
+        let late = |err| unanswered(grant, Some(err));
+        let allowed = self.allowed_all(grant, &repos).await.map_err(late)?;
+        // One that's called something else now isn't what was found.
+        let may: HashMap<&RepoName, Allowed> = repos
             .iter()
-            .zip(&seen)
-            .filter_map(|(repo, seen)| {
-                if repo == own || own_now == Some(repo) {
-                    return Some((repo, own.clone()));
-                }
-                let now = seen.as_ref()?;
-                let open = trusted || now.visibility == Visibility::Public;
-                // By the name GitHub has it by, so one of the profile's own may
-                // have moved out of reach under that.
-                let by = grant.kept.own.named(repo);
-                let by = by.as_ref().unwrap_or(repo);
-                let Terms {
-                    reach, references, ..
-                } = &grant.terms;
-                let ok = open
-                    && now.repo == *repo
-                    && still_reaches(reach, references, by, repo)
-                    && grant.kept.own.refused(repo).is_none();
-                ok.then(|| (repo, repo.clone()))
-            })
+            .zip(allowed)
+            .filter_map(|(repo, allowed)| Some((repo, allowed.ok()?)))
+            .filter(|(repo, allowed)| allowed.repo == *own || allowed.called == **repo)
             .collect();
 
         let mut results = Vec::new();
@@ -557,8 +540,8 @@ impl Access {
             // about those that were dropped.
             more |= hits.len() >= CODE_PAGE as usize && page < LAST_CODE_PAGE;
             incomplete |= unfinished && withheld == 0;
-            for (repo, hit) in hits {
-                let mut result = result(repo, &hit);
+            for (allowed, hit) in hits {
+                let mut result = result(&allowed.called, &hit);
                 if size + result.to_string().len() > MAX_RESULTS {
                     result["fragments"] = json!([]);
                     cut = true;
@@ -568,6 +551,8 @@ impl Access {
                     continue;
                 }
                 size += length;
+                // As a checkout is, so that the session can go on by it.
+                let repo = &allowed.repo;
                 if repo != own && !from.contains(repo) {
                     from.push(repo.clone());
                 }
@@ -600,12 +585,6 @@ impl Access {
             repos: from,
         })
     }
-}
-
-/// Whether whoever reads the review may read all its profile reaches, given
-/// the PR's own repository as GitHub has it.
-fn trusted(grant: &Grant, own: Option<&SeenRepo>) -> bool {
-    grant.terms.private_from_public || own.is_some_and(|own| own.visibility == Visibility::Private)
 }
 
 fn result(repo: &RepoName, hit: &CodeHit) -> Value {

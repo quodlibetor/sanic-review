@@ -76,6 +76,50 @@ async fn a_runs_checkouts_are_its_own_and_go_together() {
     extras.remove(Owner::Run(7)).await;
 }
 
+/// One is made out of its agent's sight, so one that isn't finished was never
+/// where that could read it.
+#[tokio::test]
+async fn a_checkout_that_isnt_finished_leaves_nothing() {
+    let dir = TempDir::new().unwrap();
+    let (url, sha) = remote(dir.path());
+    let repo = RepoName::new("quodlibetor", "tornado");
+    let data = dir.path().join("data");
+    let extras = Extras::in_data_dir(&data);
+    let owner = Owner::Run(1);
+    let own = extras.prepare(owner).await.unwrap();
+    extras.fetch(&url, &repo, &sha).await.unwrap();
+    let mirror = data.join("mirrors/quodlibetor/tornado.git");
+    let entries = || git(&mirror, &["worktree", "list"]).lines().count();
+    let making = data.join("extra/.making/1/quodlibetor/tornado").join(&sha);
+
+    // It can't be moved into place.
+    std::fs::write(own.join("quodlibetor"), "").unwrap();
+    assert!(extras.check_out(owner, &repo, &sha).await.is_err());
+    assert!(!making.exists());
+    assert_eq!(entries(), 1);
+    std::fs::remove_file(own.join("quodlibetor")).unwrap();
+
+    // It was killed before that.
+    let killed = || {
+        let making = making.to_str().unwrap();
+        git(
+            &mirror,
+            &["worktree", "add", "-q", "--detach", making, &sha],
+        );
+        std::fs::remove_file(format!("{making}/lib.rs")).unwrap();
+    };
+    killed();
+    let path = extras.check_out(owner, &repo, &sha).await.unwrap();
+    assert!(path.join("lib.rs").is_file());
+    assert!(!making.exists());
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]).trim(), sha);
+    killed();
+    assert_eq!(extras.owners(), [owner]);
+    extras.remove(owner).await;
+    assert!(!making.exists() && !own.exists());
+    assert_eq!(entries(), 1);
+}
+
 /// Another checkout that's killed after this one's fetch leaves an entry that
 /// fails every `git worktree` command in the mirror.
 #[tokio::test]

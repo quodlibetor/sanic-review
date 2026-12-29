@@ -37,7 +37,6 @@ use tokio::sync::{RwLock, watch};
 use tracing::{info, warn};
 
 use back::Which;
-use own::Own;
 use search::Searches;
 
 use super::{Caller, Refusal, fetches::Fetches};
@@ -48,7 +47,6 @@ use crate::{
 
 pub(crate) mod back;
 pub(crate) mod chat;
-mod own;
 mod packages;
 pub(super) mod search;
 
@@ -126,8 +124,6 @@ pub struct Access {
     held_back: HeldBack,
     searches: Searches,
     runs: Mutex<HashMap<i64, Arc<Running>>>,
-    /// What a run that starts over was refused before.
-    refused: Mutex<HashMap<i64, HashMap<RepoName, Refusal>>>,
     /// By run, the last chat with it that asked, and what that has had.
     chats: Mutex<HashMap<i64, (i64, Arc<Kept>)>>,
     /// The chats that are over whose worktree you were told is kept.
@@ -153,25 +149,16 @@ struct Wanted {
 
 /// A repository a run may have.
 struct Allowed {
-    /// As GitHub calls it now, or for the PR's own, as the run does, whichever
-    /// of its names was asked for.
+    /// The name it's fetched, kept and recorded by: the profile's for one that
+    /// it names itself, so that a call joins the download that the run stopped
+    /// waiting for, the run's for the PR's own, and else GitHub's.
     repo: RepoName,
+    /// What GitHub calls it now, but for the PR's own.
+    called: RepoName,
     /// Whether it may only for being public.
     as_public: bool,
-    /// The name its profile has it by, if it's one of [`Own`]'s.
-    named: Option<RepoName>,
-}
-
-impl Allowed {
-    /// It, or its `pr`. A default branch goes by the name the profile has, as
-    /// what the run started with and is still downloading does.
-    fn wanted(&self, pr: Option<u32>) -> Wanted {
-        let named = self.named.as_ref().filter(|_| pr.is_none());
-        Wanted {
-            repo: named.unwrap_or(&self.repo).clone(),
-            pr,
-        }
-    }
+    /// Whether the profile names it itself.
+    named: bool,
 }
 
 /// Whose call it is, what that may have and what it's had.
@@ -193,9 +180,11 @@ struct Kept {
     searches: AtomicU32,
     /// What it's had checked out, or tried to.
     checkouts: Mutex<HashSet<Commit>>,
-    /// The profile's own repositories.
-    own: Own,
-    /// How long its calls have waited for those it's owed.
+    /// The reference repositories that it started without the latest of, until
+    /// it has that. They cost it neither time nor a checkout. Whether it may
+    /// have them is asked as for any other.
+    without: Mutex<HashSet<RepoName>>,
+    /// How long its calls have waited for those.
     waits: Arc<Waits>,
     shelf: packages::Shelf,
 }
@@ -252,7 +241,6 @@ impl Access {
             held_back,
             searches: Searches::default(),
             runs: Mutex::default(),
-            refused: Mutex::default(),
             chats: Mutex::default(),
             told_kept: Mutex::default(),
             settings: OnceLock::new(),
@@ -296,7 +284,11 @@ impl Access {
                 })
             })
             .collect();
-        let refused = lock(&self.refused).remove(&run).unwrap_or_default();
+        let without = references
+            .iter()
+            .filter(|given| given.dir.is_none() || given.reference.error.is_some())
+            .map(|given| given.reference.repo.clone())
+            .collect();
         let waits = Arc::new(Waits::up_to(references::PATIENCE.cant));
         let running = Running {
             grant: Grant {
@@ -304,7 +296,7 @@ impl Access {
                 terms,
                 kept: Arc::new(Kept {
                     had: Mutex::new(had),
-                    own: Own::starting_with(references, refused),
+                    without: Mutex::new(without),
                     waits: Arc::clone(&waits),
                     ..Kept::default()
                 }),
@@ -327,7 +319,6 @@ impl Access {
     /// Ends run `run`'s access: stops its calls and removes its checkouts.
     /// Does nothing for one that has none.
     pub async fn end(&self, run: i64) {
-        lock(&self.refused).remove(&run);
         let Some(running) = lock(&self.runs).remove(&run) else {
             return;
         };
@@ -336,16 +327,10 @@ impl Access {
         self.extras.remove(Owner::Run(run)).await;
     }
 
-    /// [`Access::end`] for a run that's to be let ask again, in another
-    /// session. What it was refused of its profile's own stays refused.
-    pub async fn start_over(&self, run: i64) {
-        let refused = lock(&self.runs)
-            .get(&run)
-            .map(|running| running.grant.kept.own.all_refused());
-        self.end(run).await;
-        if let Some(refused) = refused.filter(|refused| !refused.is_empty()) {
-            lock(&self.refused).insert(run, refused);
-        }
+    /// Whether an agent that asked now would be answered, as far as is known:
+    /// not while polling needs what's left of GitHub's limits.
+    pub fn can_look(&self) -> bool {
+        (self.held_back)().is_none()
     }
 
     /// Answers `caller`'s call of `tool`.
@@ -427,23 +412,13 @@ impl Access {
 
     /// What `asked` is now, checked out where the agent can read it.
     async fn checkout_repo(&self, grant: &Grant, asked: &Wanted) -> Result<Value, Refusal> {
-        // What it started without was settled for it before that, and it would
-        // have had it by now if it had waited. So that stands while GitHub
-        // doesn't say, and the wait doesn't count.
-        let own = &grant.kept.own;
-        let wait = || grant.kept.waits.begin();
-        let mut waiting = (asked.pr.is_none() && own.owes(&asked.repo)).then(wait);
-        let allowed = match self.allowed(grant, &asked.repo).await {
-            Err(refusal) if refusal.is_unanswered() => own.stands(asked, refusal)?,
-            answered => answered?,
+        let allowed = self.allowed(grant, &asked.repo).await?;
+        let wanted = &Wanted {
+            repo: allowed.repo.clone(),
+            pr: asked.pr,
         };
-        let wanted = &allowed.wanted(asked.pr);
-        // It may have had another name, or have come meanwhile.
-        if asked.pr.is_none() && own.owes(&wanted.repo) {
-            waiting.get_or_insert_with(wait);
-        } else {
-            waiting = None;
-        }
+        // It would have had this by now if it had waited.
+        let waiting = grant.is_without(wanted).then(|| grant.kept.waits.begin());
         let limit = CALL_LIMIT.min(grant.terms.timeout / 2);
         let answer = self.check_out(grant, &allowed, wanted, Which::Asked, limit);
         let answer = answer.await;
@@ -470,18 +445,12 @@ impl Access {
             self.downloads.need(run, &what, true);
         }
         let mut answer = Box::pin(self.check_out_now(grant, allowed, wanted, which, limit)).await;
-        if let Some(named) = &allowed.named {
-            // It may have been refused while this went on.
-            if let Some(refusal) = grant.kept.own.refused(named) {
-                answer = Err(refusal);
-            }
-            if wanted.pr.is_none()
-                && let Ok(given) = &mut answer
-            {
-                given["repo"] = json!(allowed.repo.to_string());
-                if given["stale"].is_null() {
-                    grant.kept.own.came(named);
-                }
+        if let Ok(given) = &mut answer {
+            given["repo"] = json!(allowed.called.to_string());
+            // One that a session had may be older than the latest.
+            let latest = !matches!(which, Which::Recorded(_)) && given["stale"].is_null();
+            if wanted.pr.is_none() && latest {
+                lock(&grant.kept.without).remove(&wanted.repo);
             }
         }
         if let Some(run) = run {
@@ -561,7 +530,7 @@ impl Access {
         if let Some(had) = grant.had_at(wanted, &at.commit, None) {
             return Ok(had.answer());
         }
-        if which.counts() && !grant.kept.own.owes(repo) && !grant.may_have(repo, &at.commit) {
+        if which.counts() && !grant.is_without(wanted) && !grant.may_have(repo, &at.commit) {
             return Err(limit_reached());
         }
         let fetch = {
@@ -701,7 +670,7 @@ impl Access {
         // It may have been renamed or made private since it was let in.
         let hidden = allowed.as_public && seen.repo.visibility != Visibility::Public;
         // The PR's own keeps the name it was found by, which still leads to it.
-        let renamed = seen.repo.repo != key.repo && key.repo != grant.terms.key.repo;
+        let renamed = seen.repo.repo != allowed.called && key.repo != grant.terms.key.repo;
         if renamed || hidden {
             return Err(if allowed.as_public {
                 not_available()
@@ -799,9 +768,6 @@ impl Access {
         which: Which<'_>,
     ) -> Result<Value, Refusal> {
         let repo = &wanted.repo;
-        if let Some(refusal) = grant.kept.own.refused(repo) {
-            return Err(refusal);
-        }
         let previous = grant.latest(wanted);
         // Before any of it is where the agent can read it, which it can as it
         // lands.
@@ -881,8 +847,9 @@ impl Access {
         }
     }
 
-    /// The repository `asked` is, as GitHub calls it now, if `grant`'s run
-    /// may have it. Its reach goes by the config, and the PR's audience by
+    /// The repository `asked` is, if `grant`'s run may have it. That takes
+    /// GitHub's word each time, and nothing is remembered of it: not that it may,
+    /// nor that it mayn't. Its reach goes by the config, and the PR's audience by
     /// GitHub as it is now. While anyone may read the review, every refusal
     /// is the same, and comes after the same question to GitHub: it mustn't
     /// tell whoever wrote the PR's text which private repositories exist.
@@ -895,9 +862,7 @@ impl Access {
     }
 
     /// [`Access::allowed`] for each of `asked`, in order, by one lookup of
-    /// them all. Fails if GitHub didn't answer it, so none of them is known. One
-    /// of the profile's own is the same whichever of its names is asked for, so
-    /// what those are called now is looked up along with them.
+    /// them all. Fails if GitHub didn't answer it, so none of them is known.
     async fn allowed_all(
         &self,
         grant: &Grant,
@@ -906,42 +871,56 @@ impl Access {
         let Terms {
             key,
             reach,
-            private_from_public,
+            references,
             ..
         } = &grant.terms;
         let own = &key.repo;
-        let names = grant.kept.own.names(&grant.terms.references);
-        let undecided = |repo: &RepoName| {
-            repo != own && (!*private_from_public || reach.covers(repo) || !names.is_empty())
-        };
+        if asked.iter().all(|repo| repo == own) {
+            return Ok(asked.iter().map(|_| Ok(Allowed::own(own))).collect());
+        }
         let mut repos = vec![own.clone()];
-        for repo in asked.iter().chain(&names) {
+        for repo in asked {
             if reach.covers(repo) && !repos.contains(repo) {
                 repos.push(repo.clone());
             }
         }
-        let seen = if asked.iter().any(undecided) {
-            let late = || eyre!("it didn't answer in time").into();
-            let seen = self.seen(grant, &repos).await;
-            seen.map_err(|err| err.unwrap_or_else(late))?
+        let late = || eyre!("it didn't answer in time").into();
+        let seen = self.seen(grant, &repos).await;
+        let seen = seen.map_err(|err| err.unwrap_or_else(late))?;
+        let own_seen = seen[0].as_ref();
+        let trusted = trusted(grant, own_seen);
+        let is_own = |name: &RepoName| name == own || own_seen.is_some_and(|o| o.repo == *name);
+        let found = |name: &RepoName| {
+            let at = repos.iter().position(|repo| repo == name)?;
+            seen[at].as_ref()
+        };
+        // It may be one that the profile has by an older name. Not worth asking
+        // for one it can't have anyway, which would show in how long it takes.
+        let unnamed = |asked: &RepoName| {
+            let open = |seen: &SeenRepo| trusted || seen.visibility == Visibility::Public;
+            !is_own(asked)
+                && !references.contains(asked)
+                && found(asked).map_or(!reach.covers(asked), open)
+        };
+        let called = if !references.is_empty() && asked.iter().any(unnamed) {
+            // Without an answer it's as any other.
+            let called = self.seen(grant, references).await;
+            called.unwrap_or_else(|_| vec![None; references.len()])
         } else {
-            vec![None; repos.len()]
+            Vec::new()
         };
         let judged = asked.iter().map(|asked| {
-            let found = |name: &RepoName| {
-                let at = repos.iter().position(|repo| repo == name)?;
-                seen[at].as_ref()
-            };
-            let now = found(asked).map_or(asked, |seen| &seen.repo);
-            let called = |name: &&RepoName| found(name).is_some_and(|seen| seen.repo == *now);
-            let known = names.iter().find(|name| *name == asked);
-            let known = known.or_else(|| names.iter().find(called)).cloned();
-            // Without a lookup, by what the last one said.
-            let known = known.or_else(|| grant.kept.own.named(asked));
-            // The PR's own needs no other name to be had.
-            let by = known.as_ref().filter(|_| asked != own).unwrap_or(asked);
-            let may = judge(&grant.terms, by, seen[0].as_ref(), found(by));
-            grant.kept.own.settle(known, may)
+            let seen = found(asked);
+            if is_own(asked) || seen.is_some_and(|seen| is_own(&seen.repo)) {
+                return Ok(Allowed::own(own));
+            }
+            let now = seen.map_or(asked, |seen| &seen.repo);
+            let mut known = references.iter().zip(&called);
+            let known = known.find(|(_, seen)| seen.as_ref().is_some_and(|s| s.repo == *now));
+            let named = references.iter().find(|name| *name == asked);
+            let named = named.or(known.map(|(name, _)| name));
+            let seen = seen.or(known.and_then(|(_, seen)| seen.as_ref()));
+            judge(&grant.terms, trusted, asked, named, seen)
         });
         Ok(judged.collect())
     }
@@ -977,14 +956,6 @@ impl Access {
         if let Err(err) = lock(&self.store).record_visibilities(&found) {
             warn!(%url, "recording which repositories are public failed: {err:?}");
         }
-        let names = grant.kept.own.names(&grant.terms.references);
-        for (repo, seen) in repos.iter().zip(&seen) {
-            if let Some(seen) = seen
-                && names.contains(repo)
-            {
-                grant.kept.own.called(repo, &seen.repo);
-            }
-        }
         Ok(seen)
     }
 
@@ -1004,55 +975,53 @@ impl Access {
     }
 }
 
-/// Whether a run on `terms` may have `asked`, by what GitHub says the PR's
-/// repository and that one are, `own_seen` and `found`; see
-/// [`Access::allowed`].
+/// Whether whoever reads the review may read all its profile reaches, given
+/// the PR's own repository as GitHub has it.
+fn trusted(grant: &Grant, own: Option<&SeenRepo>) -> bool {
+    grant.terms.private_from_public || own.is_some_and(|own| own.visibility == Visibility::Private)
+}
+
+/// Whether a run on `terms` may have `asked`, which GitHub has as `seen` and
+/// the profile names as `named`, if it does. See [`Access::allowed`].
 fn judge(
     terms: &Terms,
+    trusted: bool,
     asked: &RepoName,
-    own_seen: Option<&SeenRepo>,
-    found: Option<&SeenRepo>,
+    named: Option<&RepoName>,
+    seen: Option<&SeenRepo>,
 ) -> Result<Allowed, Refusal> {
-    let allowed = |repo: &RepoName, as_public| Allowed {
-        repo: repo.clone(),
-        as_public,
-        named: None,
-    };
-    let own = &terms.key.repo;
-    if asked == own {
-        return Ok(allowed(own, false));
-    }
-    let covered = terms.reach.covers(asked);
-    if terms.private_from_public && !covered {
-        return Err(out_of_reach());
-    }
-    let found = found.filter(|_| covered);
-    // The PR's own can be asked for by the name it has now, too.
-    let own_now = own_seen.map(|seen| &seen.repo);
-    if own_now == Some(asked) {
-        return Ok(allowed(own, false));
-    }
-    let private = own_seen.map(|seen| seen.visibility) == Some(Visibility::Private);
-    if found.is_some_and(|found| found.repo == *own || own_now == Some(&found.repo)) {
-        return Ok(allowed(own, false));
-    }
     // One that was renamed or transferred goes by what it's called now.
-    let within =
-        found.filter(|found| still_reaches(&terms.reach, &terms.references, asked, &found.repo));
-    if private || terms.private_from_public {
-        return match (found, within) {
-            (_, Some(within)) => Ok(allowed(&within.repo, false)),
-            (None, None) if covered => Err(Refusal::new(
-                "not_found",
-                "GitHub has no such repository, or sanic-review's token can't read it.",
-            )),
-            _ => Err(out_of_reach()),
-        };
+    let within = seen.filter(|seen| {
+        let by = named.unwrap_or(asked);
+        still_reaches(&terms.reach, &terms.references, by, &seen.repo)
+            && (trusted || seen.visibility == Visibility::Public)
+    });
+    match within {
+        Some(seen) => Ok(Allowed {
+            repo: named.unwrap_or(&seen.repo).clone(),
+            called: seen.repo.clone(),
+            as_public: !trusted,
+            named: named.is_some(),
+        }),
+        None if !trusted => Err(not_available()),
+        None if seen.is_none() && terms.reach.covers(asked) => Err(Refusal::new(
+            "not_found",
+            "GitHub has no such repository, or sanic-review's token can't read it.",
+        )),
+        None => Err(out_of_reach()),
     }
-    within
-        .filter(|found| found.visibility == Visibility::Public)
-        .map(|found| allowed(&found.repo, true))
-        .ok_or_else(not_available)
+}
+
+impl Allowed {
+    /// The PR's own, which goes by the name that the run has it by.
+    fn own(own: &RepoName) -> Self {
+        Self {
+            repo: own.clone(),
+            called: own.clone(),
+            as_public: false,
+            named: false,
+        }
+    }
 }
 
 /// The refusal for when GitHub couldn't say, because of `err`, or in time.
@@ -1143,13 +1112,6 @@ fn limit_reached() -> Refusal {
     )
 }
 
-impl Refusal {
-    /// Whether it's [`unanswered`]'s.
-    fn is_unanswered(&self) -> bool {
-        ["rate_limited", "github_unavailable"].contains(&&*self.code)
-    }
-}
-
 impl Wanted {
     fn url(&self) -> String {
         match self.pr {
@@ -1200,6 +1162,11 @@ impl Grant {
             Some(_) => Owner::Chat(self.by.run),
             None => Owner::Run(self.by.run),
         }
+    }
+
+    /// Whether `wanted` is what it started without, and still is.
+    fn is_without(&self, wanted: &Wanted) -> bool {
+        wanted.pr.is_none() && lock(&self.kept.without).contains(&wanted.repo)
     }
 
     /// `wanted` at `commit`, and for a PR, on the base it has as `seen`.

@@ -16,7 +16,9 @@ the PR's lockfile pins there, checked against its checksum and never run. A URL,
 host or name from a PR, a package or an agent never decides where `serve`
 connects, and a name goes to a registry only if the lockfile says that it came
 from there. Every new tool there checks reach in `serve`, on results as well as
-requests. Skills and subagents are trusted: with Skill or Agent in an agent's tools, the
+requests, by GitHub's own answer to that call: without one it gives nothing but
+the PR's own repository, and no answer lets another call have anything. Skills
+and subagents are trusted: with Skill or Agent in an agent's tools, the
 skills and agents Claude Code loads (your `skills`, linked into each run's
 `sanic` plugin, and possibly the PR's own `.claude/` and those of each
 `--add-dir` checkout) run as the user and could reach credentials stored

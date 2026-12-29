@@ -1189,11 +1189,11 @@ impl Worker {
             self.store().record_in_progress_shown(run.id, shown)?;
         }
         settings.references = tokio::select! {
-            references = self.references_for(run, &settings) => references?,
+            references = self.references_for(run, &settings, !failed) => references?,
             () = stop.stopped() => return Ok(None),
         };
         self.give(run, &reach, &mut settings).await?;
-        let reviewed = self.review_as(run, &ctx, &reach, settings, stop).await;
+        let reviewed = self.review_as(run, &ctx, settings, stop).await;
         if let Some(access) = self.access.get() {
             access.end(run.id).await;
         }
@@ -1330,7 +1330,6 @@ impl Worker {
         &self,
         run: &QueuedRun,
         ctx: &PrContext,
-        reach: &Reach,
         mut settings: RunSettings,
         stop: &Stopper,
     ) -> Result<Option<Reviewed>> {
@@ -1364,13 +1363,23 @@ impl Worker {
                 reviewed => return Ok(reviewed),
             }
             drop(theirs);
-            // What it was given back is that session's, not a new one's.
+            // What it was given back is that session's, not a new one's. What it
+            // starts with is settled anew: a repository may have been made
+            // private since, which can be why the session can't go on.
             if let Some(access) = self.access.get() {
-                access.start_over(run.id).await;
+                access.end(run.id).await;
             }
-            settings.tools = None;
-            settings.given_back.clear();
-            self.give(run, reach, &mut settings).await?;
+            settings = self.run_settings(&run.request.profile)?;
+            let reach = settings.profile.reach.clone();
+            let settled = async {
+                let failed = self.narrow(run, &mut settings.profile).await?;
+                self.references_for(run, &settings, !failed).await
+            };
+            settings.references = tokio::select! {
+                references = settled => references?,
+                () = stop.stopped() => return Ok(None),
+            };
+            self.give(run, &reach, &mut settings).await?;
         }
         if place.is_none() {
             place = self.place(run, stop).await?;
@@ -1532,11 +1541,13 @@ impl Worker {
 
     /// The reference repositories `run` gets: for a regeneration, those of
     /// the run it revises, at the commits its session read them at, and
-    /// otherwise its profile's, as they are now.
+    /// otherwise its profile's, as they are now. `answered` is whether GitHub
+    /// just said what the run may have, as it must for its agent to ask.
     async fn references_for(
         &self,
         run: &QueuedRun,
         settings: &RunSettings,
+        answered: bool,
     ) -> Result<Vec<ReferenceDir>> {
         let git_url = &settings.git_url;
         let gate = self.gate.get();
@@ -1549,7 +1560,8 @@ impl Worker {
         }
         let repos = &settings.profile.reference_repos;
         // As `let_ask` will have it, if nothing goes wrong there.
-        let can_ask = settings.profile.agent_github && self.access.get().is_some();
+        let can_look = self.access.get().is_some_and(|access| access.can_look());
+        let can_ask = settings.profile.agent_github && can_look && answered;
         let references = &self.references;
         Ok(references.latest(run.id, git_url, repos, can_ask).await)
     }
@@ -3582,6 +3594,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// The PR's repository is made public while its session is tried, which
+    /// turns out to be gone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_reviewed_afresh_starts_with_what_it_may_have_by_then() {
+        struct Published(AtomicBool);
+        impl Visibilities for Published {
+            fn look<'a>(&'a self, repos: &'a [RepoName]) -> crate::visibility::Looked<'a> {
+                let own = if self.0.swap(true, Ordering::SeqCst) {
+                    Visibility::Public
+                } else {
+                    Visibility::Private
+                };
+                Box::pin(async move { Fake(Some(answering(own))).look(repos).await })
+            }
+        }
+        let visible = Arc::new(Published(AtomicBool::new(false)));
+        let references = [given_reference("repo"), given_reference("lib")];
+        let pushed = review_a_push_seen("p", "p", None, "", Some(&[]), &references, visible).await;
+        assert!(pushed.fake.join("args").exists());
+        let store = pushed.store.lock().unwrap();
+        assert_eq!(store.run(pushed.run).unwrap().unwrap().status, "succeeded");
+        let given = store.run_references(pushed.run).unwrap();
+        let names: Vec<_> = given.iter().map(|r| r.repo.name.as_str()).collect();
+        assert_eq!(names, ["repo"]);
+    }
+
     /// A lookup that fails isn't a repository that went private: the run
     /// asks again, and with no answer in time it fails rather than leave
     /// the session behind.
@@ -3637,7 +3675,7 @@ pub(crate) mod tests {
     }
 
     /// One that takes too long can still be asked for, unless the profile or
-    /// this `serve` lets no agent ask. A revision's agent would get another
+    /// this `serve` lets no agent ask, or GitHub wouldn't answer. A revision's agent would get another
     /// commit than its session read.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_run_waits_longer_for_repositories_its_agent_cant_ask_for() {
@@ -3645,11 +3683,15 @@ pub(crate) mod tests {
         let git_url = format!("git://{}", silent.local_addr().unwrap());
         let lib = RepoName::new("org", "lib");
         let (short, long) = (Duration::from_mins(2), Duration::from_mins(5));
-        for (profile_lets, serve_lets, revises, expected) in [
-            (true, true, false, short),
-            (false, true, false, long),
-            (true, false, false, long),
-            (true, true, true, long),
+        // Whether GitHub just answered for it, and holds nothing back.
+        let (up, silent_now, held_back) = ((true, false), (false, false), (true, true));
+        for (profile_lets, serve_lets, revises, (answered, held), expected) in [
+            (true, true, false, up, short),
+            (false, true, false, up, long),
+            (true, false, false, up, long),
+            (true, true, true, up, long),
+            (true, true, false, silent_now, long),
+            (true, true, false, held_back, long),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let (_, store, mut run, _) = gated(true, &[]);
@@ -3662,7 +3704,7 @@ pub(crate) mod tests {
                     Arc::clone(&store),
                     Arc::new(sanic_core::clock::SystemClock),
                     Arc::new(crate::mcp::calls::GitHub::default()),
-                    Box::new(|| None),
+                    Box::new(move || held.then_some(Duration::from_secs(40))),
                 )));
             }
             if revises {
@@ -3696,7 +3738,7 @@ pub(crate) mod tests {
                 }
             };
             let left = tokio::select! {
-                got = worker.references_for(&run, &settings) => {
+                got = worker.references_for(&run, &settings, answered) => {
                     panic!("it didn't wait: {:?}", got.map(drop))
                 }
                 left = left => left,
