@@ -6292,9 +6292,10 @@ details.more > .menu .linkbtn {
   white-space: nowrap;
 }
 
-/* The actions cover the bar and the counts, in the accent's tint. The strip
-   itself lets the mouse through to the bar under it, so between the actions
-   a hover still opens its popover and a click still folds the group. */
+/* The actions cover the counts and the end of the bar, in the accent's tint,
+   no further left than they need. The strip itself lets the mouse through to
+   the bar under it, so between the actions a hover still opens its popover
+   and a click still folds the group. */
 .ib.grow > .a {
   position: relative;
   display: flex;
@@ -6306,9 +6307,8 @@ details.more > .menu .linkbtn {
   justify-self: end;
   box-sizing: border-box;
   width: max-content;
-  min-width: 100%;
   margin-block: calc(-1 * var(--space-2));
-  padding: 0 var(--space-8);
+  padding: 0 var(--space-8) 0 1em;
   border-radius: var(--radius-sm);
   background: var(--select);
   white-space: nowrap;
@@ -6338,6 +6338,15 @@ details.more > .menu .linkbtn {
 
 .ib.grow:has(> .a > details.more[open]) > .gbar .lbb:not(:focus) .pop {
   display: none;
+}
+
+/* A click selects the row, or focuses what it's on, but was made with the
+   mouse: the actions go when it does. They stay for the keys' selection
+   and focus. */
+@media (width > 640px) {
+  .ib.grow:is(.clicked, :not(.selected)):not(:hover, .hov, :has(:focus-visible), :has(> .a > details.more[open])) > .a {
+    visibility: hidden;
+  }
 }
 
 /* The bar focused, as by `d`, shows itself under its popover. Its actions

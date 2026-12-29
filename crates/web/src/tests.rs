@@ -16067,6 +16067,10 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         // But not the click that closes a More menu, nor does More keep the
         // focus from a click, so Enter still folds the row.
         "if (!e.altKey && dismissed !== e) toggleGroup(row);",
+        // A mouse's click selects the row, whose actions then go with the mouse.
+        r#"clicked = e.detail > 0 && e.pointerType !== "touch" ? idOf(row) : null;"#,
+        "if (!selected.includes(clicked)) clicked = null;",
+        "if (e.detail > 0) fold.blur();",
         "if (more) more.blur();",
         r#"row.querySelector(".gclear")"#,
         // What a group row starts on the index lands with a push, so Back

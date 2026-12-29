@@ -3442,11 +3442,13 @@ fonttools (run through `uv`, which only this task needs) to
       the filter, as the section headings count. A group with none shown
       still shows its row, so its actions stay in reach.
     - The row is a list row: `j`/`k` select it, with a PR row's hover and
-      selected look, and its actions show on hover, focus or selection, and
-      while its More menu is open, their keys only on the selected row. They
-      cover the bar and the counts, on an opaque strip in the accent's tint
-      (`--select`), a stronger one (towards `--sel`) where a selection
-      already tints the row. The strip lets the mouse through between the
+      selected look, and its actions show on hover, on the keyboard's focus
+      or selection, and while its More menu is open, their keys only on the
+      selected row. A mouse click selects the row too, but its actions go
+      when the mouse leaves it, until the keys select it. They cover the
+      counts and the end of the bar, on an opaque strip in the accent's tint
+      (`--select`) no wider than they need, a stronger one (towards `--sel`)
+      where a selection already tints the row. The strip lets the mouse through between the
       actions, so a hover there still opens the bar's popover and a click
       still folds the group; with the bar focused, as by `d`, and the mouse
       elsewhere, the strip gives way to it. Copy for Slack (`C`), then

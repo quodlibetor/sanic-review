@@ -119,6 +119,10 @@
     });
   }
 
+  // The group row a click selected, not the keys: its actions show only
+  // while the mouse is on it, as you were pointing, or they'd stay after it.
+  let clicked = null;
+
   function draw(scroll) {
     if (page === "index") refold();
     lists().forEach(function (list, i) {
@@ -128,10 +132,15 @@
       // A row that's gone, or folded away, leaves nothing selected.
       if (at < 0) selected[i] = undefined;
       list.querySelectorAll(".selected").forEach(function (row) {
-        row.classList.remove("selected");
+        row.classList.remove("selected", "clicked");
       });
-      if (i === focus && at >= 0) all[at].classList.add("selected");
+      if (i === focus && at >= 0) {
+        all[at].classList.add("selected");
+        if (idOf(all[at]) === clicked) all[at].classList.add("clicked");
+      }
     });
+    // Once the selection has left it, keys that bring it back show them.
+    if (!selected.includes(clicked)) clicked = null;
     const row = currentRow();
     if (page === "pr") markInOutline(row);
     if (row && scroll) row.scrollIntoView({ block: "nearest" });
@@ -160,6 +169,7 @@
     const all = rows(list);
     if (all.length === 0) return;
     selected[focus] = idOf(all[Math.max(0, Math.min(target, all.length - 1))]);
+    clicked = null;
     // Moving on leaves a Copy that c focused, or a `.claude` hold's chip
     // a click focused, so Enter opens the row rather than pressing it again.
     const active = document.activeElement;
@@ -3265,6 +3275,9 @@
         selected[i] = idOf(row);
       }
     });
+    // Your ungrouped PRs' row folds nothing, but has the same actions. Enter
+    // on a name is no pointer, and a tap has no hover to show them.
+    clicked = e.detail > 0 && e.pointerType !== "touch" ? idOf(row) : null;
     if (folds) {
       if (!e.altKey && dismissed !== e) toggleGroup(row);
       draw(false);
@@ -4092,6 +4105,8 @@
         const open = !isOpen(group);
         setOpen(group, open);
         recordGroup(group, open);
+        // Kept, the focus would keep the row's actions out after the mouse.
+        if (e.detail > 0) fold.blur();
         draw(false);
         return;
       }

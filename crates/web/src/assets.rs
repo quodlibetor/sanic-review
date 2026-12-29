@@ -568,6 +568,12 @@ mod tests {
         ] {
             assert!(strip.contains(rule), "{rule}: {strip}");
         }
+        // No wider than its actions, so the rest of the bar shows.
+        assert!(strip.contains("width: max-content;") && !strip.contains("min-width"));
+        // A click's selection or focus doesn't hold them there.
+        assert!(STYLE.contains(
+            ".ib.grow:is(.clicked, :not(.selected)):not(:hover, .hov, :has(:focus-visible), :has(> .a > details.more[open])) > .a {\n    visibility: hidden;"
+        ));
         assert!(STYLE.contains(
             ".ib.grow.selected > .a {\n  background: color-mix(in srgb, var(--sel) 70%, var(--select));\n}"
         ));
