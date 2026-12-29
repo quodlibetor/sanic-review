@@ -53,6 +53,7 @@ use crate::{App, Context, Control, Dashboard, RunWait, Sources, SyncAsk, Tracked
 mod error_pages;
 mod home_sections;
 mod labels_table;
+mod local;
 mod mine_groups;
 mod row_groups;
 mod status_chips;
@@ -508,6 +509,8 @@ struct Fixture {
     /// Stands for `serve`'s state the control answers pages from that
     /// isn't in the store, such as what's being fetched.
     in_memory: watch::Sender<u64>,
+    /// How your local copies compare, as `serve` last asked.
+    local: watch::Sender<Arc<sanic_core::local::Locals>>,
     /// The run of PR 7 with drafts: summary, an inline comment and an
     /// unanchored one, in that order.
     run: i64,
@@ -678,6 +681,7 @@ async fn fixture(manual_reviews: bool) -> Fixture {
     let mirror = Arc::new(FakeMirror::default());
     let (skips, skips_rx) = watch::channel(skip_rules());
     let (in_memory, in_memory_rx) = watch::channel(0);
+    let local = watch::Sender::new(Arc::default());
     let dashboard = Dashboard::new(Context {
         me: "me".into(),
         manual_reviews: manual_rx,
@@ -695,6 +699,7 @@ async fn fixture(manual_reviews: bool) -> Fixture {
         due: due_rx,
         skips: skips_rx,
         window: window_rx,
+        local: local.subscribe(),
         clock: Arc::clone(&clock) as Arc<dyn Clock>,
     })
     .unwrap();
@@ -706,6 +711,7 @@ async fn fixture(manual_reviews: bool) -> Fixture {
         due,
         skips,
         in_memory,
+        local,
         run,
         drafts: [ids[0], ids[1], ids[2]],
         data,

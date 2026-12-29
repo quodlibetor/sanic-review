@@ -1676,3 +1676,19 @@ fn the_first_profile_added_shows_why_order_matters_over_it() {
 }
 
 mod screenshot;
+
+#[test]
+fn local_tools_are_listed_as_set_by_hand_once_the_file_has_them() {
+    let profile = "[profile.first]\nrepos = [{ github = \"org\" }]\n";
+    let shown = |text: &str| {
+        let mut terminal = Terminal::new(TestBackend::new(80, 150)).unwrap();
+        terminal.draw(|f| editor(text).render(f)).unwrap();
+        terminal.backend().to_string()
+    };
+    assert!(!shown(profile).contains("[local]"));
+    let with = shown(&format!("[local]\ncommand = [\"spin\"]\n{profile}"));
+    let at = with.find("[local]").unwrap();
+    let after = &with[at..];
+    assert!(after.contains("set by hand in the file:"), "{with}");
+    assert!(after.contains("command = [\"spin\"]"), "{with}");
+}

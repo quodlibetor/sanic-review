@@ -122,8 +122,8 @@ pub use labels::{
     StackLeft, StackRow, StackToAdd, UndoneAdd, is_approved, progress,
 };
 pub use overview::{
-    Activity, ActivityKind, Decided, HeadRuns, LatestRun, MyPr, OwedReview, RowFacts, RunTimes,
-    Unqueued,
+    Activity, ActivityKind, Decided, Described, HeadRuns, LatestRun, MyPr, OpenHead, OwedReview,
+    RowFacts, RunTimes, Unqueued,
 };
 pub use pinned::{MAX_PINNED, Pinned};
 pub use posted::{Posted, draft_span};

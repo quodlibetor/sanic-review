@@ -110,6 +110,7 @@ async fn demo(dir: &Path, port: u16) -> Result<Bound> {
         due: watch::channel(HashMap::new()).1,
         skips: watch::channel(skips).1,
         window: window_rx,
+        local: watch::channel(Arc::new(seed::locals(&Store::open(&db)?)?)).1,
         clock: Arc::new(DemoClock),
     })?;
     dashboard.bind(port).await

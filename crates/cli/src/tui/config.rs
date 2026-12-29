@@ -253,7 +253,9 @@ impl ConfigEditor {
             Table::Profile(name) => Showing::Profile(name),
             Table::ReviewRequests => Showing::ReviewRequests(&teams),
             Table::Poll => Showing::Poll,
-            Table::Github | Table::Runner | Table::Tui | Table::Dashboard => Showing::Other,
+            Table::Github | Table::Runner | Table::Tui | Table::Dashboard | Table::Local => {
+                Showing::Other
+            }
         };
         self.plan = Plan::new(watched, showing, now);
         self.wanted = self.plan.queries();
@@ -711,6 +713,7 @@ impl ConfigEditor {
     fn tables(&self) -> Vec<Table> {
         Table::SECTIONS
             .into_iter()
+            .filter(|table| self.doc.lists(table))
             .chain(self.doc.profiles().into_iter().map(Table::Profile))
             .collect()
     }

@@ -15,6 +15,7 @@ use sanic_core::{
     clock::rfc3339,
     hold::Finding,
     label::LabelName,
+    local::{Answer, Asked, Code, LocalCheckout, LocalCopy, LocalTool, Locals, Report},
     pr::{BodyState, ClosedAs, Comment, Placement, PrKey, PrSnapshot, Review, ReviewState, Thread},
     repo::RepoName,
     run::{
@@ -1442,4 +1443,55 @@ pub fn pin_times(db: &Path, seeded: &Seeded) -> Result<()> {
 fn pinned(changed: usize, what: &str) -> Result<()> {
     ensure!(changed == 1, "pinning {what} changed {changed} rows");
     Ok(())
+}
+
+/// What a checkout of each repo with PRs of yours says of them: a local copy
+/// of each kind in turn.
+pub fn locals(store: &Store) -> Result<Locals> {
+    let heads = store.my_open_heads(ME)?;
+    let mut repos: Vec<RepoName> = heads.iter().map(|head| head.key.repo.clone()).collect();
+    repos.dedup();
+    let kinds = [
+        Code::Ahead,
+        Code::Changed,
+        Code::Conflict,
+        Code::Same,
+        Code::Unknown,
+        Code::Rebased,
+    ];
+    let copies: Vec<(PrKey, LocalCopy)> = heads
+        .into_iter()
+        .zip(kinds.into_iter().cycle())
+        .map(|(head, code)| {
+            let edited = matches!(code, Code::Changed | Code::Same);
+            let unknown = code == Code::Unknown;
+            let copy = LocalCopy {
+                commit: Some(sha(&format!("{} here", head.head_sha))),
+                pushed_head: (!unknown).then_some(head.head_sha),
+                change: Some("npsmskrwzryo".into()),
+                body: edited.then(|| "It spins the other way now.".into()),
+                copies: (code == Code::Conflict).then_some(2),
+                reason: unknown.then(|| "the pushed head isn't fetched".into()),
+                ..LocalCopy::new(code)
+            };
+            (head.key, copy)
+        })
+        .collect();
+    let asked = repos.into_iter().map(|repo| {
+        let of_repo = copies.iter().filter(|(key, _)| key.repo == repo);
+        let report = Report {
+            copies: of_repo.cloned().collect(),
+            sections: Vec::new(),
+        };
+        Asked {
+            checkout: LocalCheckout {
+                path: format!("/home/quodlibetor/src/{}", repo.name).into(),
+                repos: vec![repo],
+                tool: LocalTool::Command(vec!["jj-spr".into()]),
+            },
+            answer: Some(Answer::new(report, now() - Duration::from_secs(120), None)),
+            failed: None,
+        }
+    });
+    Ok(Locals(asked.collect()))
 }

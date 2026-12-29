@@ -362,6 +362,27 @@ pub struct MyPr {
     pub state: PrState,
 }
 
+/// An open PR of yours, by its commits and branches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenHead {
+    pub key: PrKey,
+    pub head_sha: String,
+    pub base_sha: String,
+    /// `None` until a poll has said.
+    pub head_ref: Option<String>,
+    pub base_ref: Option<String>,
+}
+
+/// An open PR of yours as GitHub last gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Described {
+    pub head_sha: String,
+    pub title: String,
+    pub body: String,
+    /// When that was; `None` if what's stored isn't GitHub's whole answer.
+    pub fetched_at: Option<String>,
+}
+
 /// What the dashboard's index shows of a listed PR beyond its list entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowFacts {
@@ -913,6 +934,57 @@ impl Store {
             }
         }
         Ok(total)
+    }
+
+    /// Your open PRs, whatever the recency window, to find your local copies
+    /// of.
+    pub fn my_open_heads(&self, me: &str) -> Result<Vec<OpenHead>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT repo, number, head_sha, base_sha, head_ref, base_ref FROM prs
+             WHERE open AND lower(author) = lower(?1) ORDER BY repo, number",
+        )?;
+        let rows = stmt.query_map([me], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                OpenHead {
+                    key: PrKey {
+                        repo: RepoName::new("", ""),
+                        number: row.get(1)?,
+                    },
+                    head_sha: row.get(2)?,
+                    base_sha: row.get(3)?,
+                    head_ref: row.get(4)?,
+                    base_ref: row.get(5)?,
+                },
+            ))
+        })?;
+        rows.map(|row| {
+            let (repo, mut head) = row?;
+            head.key.repo = RepoName::parse(&repo)?;
+            Ok(head)
+        })
+        .collect()
+    }
+
+    /// What a local copy of `key` is held against; `None` unless it's an open
+    /// PR of yours.
+    pub fn described(&self, key: &PrKey, me: &str) -> Result<Option<Described>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT head_sha, title, body, CASE WHEN partial THEN NULL ELSE updated_at END
+                 FROM prs
+                 WHERE repo = ?1 AND number = ?2 AND open AND lower(author) = lower(?3)",
+            )?
+            .query_row(params![key.repo.to_string(), key.number, me], |row| {
+                Ok(Described {
+                    head_sha: row.get(0)?,
+                    title: row.get(1)?,
+                    body: row.get(2)?,
+                    fetched_at: row.get(3)?,
+                })
+            })
+            .optional()?)
     }
 
     /// What the index shows of `key` beyond its list entry, for `me`.
@@ -1915,6 +1987,37 @@ mod tests {
         assert_eq!(owed[0].head_reviewers, Vec::<String>::new());
         assert_eq!(owed[0].latest_run.as_ref().unwrap().status, "succeeded");
         assert_eq!(owed[0].pending_drafts, 1);
+    }
+
+    #[test]
+    fn only_your_open_prs_are_held_against_local_copies() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut mine = snapshot(1, "Me");
+        mine.head_ref = Some("spin".into());
+        mine.body = "Fast.".into();
+        let closed = snapshot(2, "me");
+        let theirs = snapshot(3, "tails");
+        for snap in [&mine, &closed, &theirs] {
+            store.record_whole(snap, "me", "default", &[]).unwrap();
+        }
+        store
+            .mark_closed(&closed.key, ClosedAs::Merged, "me")
+            .unwrap();
+        let heads = store.my_open_heads("me").unwrap();
+        assert_eq!(heads.len(), 1);
+        assert_eq!(heads[0].key, mine.key);
+        assert_eq!(heads[0].head_ref.as_deref(), Some("spin"));
+        assert_eq!(store.described(&closed.key, "me").unwrap(), None);
+        assert_eq!(store.described(&theirs.key, "me").unwrap(), None);
+        let whole = store.described(&mine.key, "me").unwrap().unwrap();
+        assert_eq!(whole.body, "Fast.");
+        assert!(whole.fetched_at.is_some());
+        store
+            .conn
+            .execute("UPDATE prs SET partial = 1", [])
+            .unwrap();
+        let part = store.described(&mine.key, "me").unwrap().unwrap();
+        assert_eq!(part.fetched_at, None);
     }
 
     #[test]

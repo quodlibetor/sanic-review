@@ -111,6 +111,8 @@ struct State {
     again: bool,
     /// A Refresh now was asked, and the sync it asked for isn't over.
     refreshing: bool,
+    /// When Refresh now was last asked, whatever came of it.
+    refreshed: Option<Instant>,
     /// Each resource's quota as the running sync started.
     measuring: HashMap<&'static str, Quota>,
     /// The `used` each recent whole sync moved, by resource.
@@ -211,6 +213,7 @@ impl Syncs {
                 asked: None,
                 again: false,
                 refreshing: false,
+                refreshed: None,
                 measuring: HashMap::new(),
                 costs: HashMap::new(),
             }),
@@ -449,6 +452,9 @@ impl Syncs {
     pub(crate) fn ask(&self, force: bool) -> SyncAsk {
         let now = Instant::now();
         let mut state = self.state();
+        if force {
+            state.refreshed = Some(now);
+        }
         if let Some(left) = state
             .paused_until
             .and_then(|until| until.checked_duration_since(now))
@@ -582,6 +588,17 @@ impl Syncs {
         }
     }
 
+    /// What says how current your local copies should be.
+    pub(crate) fn looks(&self) -> Looks {
+        let now = Instant::now();
+        let state = self.state();
+        Looks {
+            front: state.tabs.values().any(|tab| tab.in_front(now)),
+            synced: state.finished,
+            refreshed: state.refreshed,
+        }
+    }
+
     /// Whether anything is focused now.
     #[cfg(test)]
     pub(crate) fn focused(&self) -> bool {
@@ -617,6 +634,17 @@ impl Syncs {
             SyncStatus::Never
         }
     }
+}
+
+/// Who looks at the dashboard, and what of it is new; see [`Syncs::looks`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Looks {
+    /// A tab is in front.
+    pub(crate) front: bool,
+    /// When the last good sync finished.
+    pub(crate) synced: Option<Instant>,
+    /// When Refresh now was last asked.
+    pub(crate) refreshed: Option<Instant>,
 }
 
 /// The longest error gist [`SyncStatus::Failed`] carries, in characters:

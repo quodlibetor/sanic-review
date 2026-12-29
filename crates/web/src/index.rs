@@ -40,7 +40,7 @@ use crate::{
     groups::GroupRows,
     hold,
     labels::{Group, loose_copy},
-    output,
+    local, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref, row_key},
     pr_href,
     row_groups::{self, RowGroups},
@@ -1564,11 +1564,13 @@ pub(crate) fn owed_cells(
             .filter(|run| tag.word.eq_ignore_ascii_case(&run.status))
             .map(|run| output::href(&pr.key, run.id)),
         opens_hold: folds_hold.then(|| hold::fold_id(&pr.key)),
+        local: None,
         now,
     };
     let row = Row {
         key: &pr.key,
         lead: &lead_pop,
+        local: html! {},
         standing: &standing,
         head: &pr.head_sha,
         state: pr.state,
@@ -1637,6 +1639,7 @@ pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
     let tag = status_tag(standing.status);
     let facts = overview.facts.get(&pr.key);
     let run = facts.and_then(|f| f.latest_run.as_ref());
+    let local = local::of(app, &pr.key);
     let lead_pop = LeadPop {
         key: &pr.key,
         tag: &tag,
@@ -1652,11 +1655,13 @@ pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
         claude_hold: None,
         output: None,
         opens_hold: None,
+        local: local.rows,
         now: app.clock.now(),
     };
     let row = Row {
         key: &pr.key,
         lead: &lead_pop,
+        local: local.tags,
         standing: &standing,
         head: facts.map_or("", |f| f.head_sha.as_str()),
         state: pr.state,
@@ -1696,6 +1701,7 @@ pub(crate) fn closed_cells(
         claude_hold: None,
         output: None,
         opens_hold: None,
+        local: None,
         now: app.clock.now(),
     };
     let (title, state, author, head) = match member {
@@ -1715,6 +1721,7 @@ pub(crate) fn closed_cells(
     let row = Row {
         key,
         lead: &lead_pop,
+        local: html! {},
         standing: &standing,
         head,
         state,
@@ -1790,6 +1797,8 @@ fn finished_row(
 struct Row<'a> {
     key: &'a PrKey,
     lead: &'a LeadPop<'a>,
+    /// The tags of your local copies.
+    local: Markup,
     standing: &'a Standing,
     head: &'a str,
     state: PrState,
@@ -1817,7 +1826,7 @@ impl Row<'_> {
             finished: self.finished(),
         };
         html! {
-            span.x { (self.lead.render()) (modifier_tags(self.standing)) }
+            span.x { (self.lead.render()) (modifier_tags(self.standing)) (self.local) }
             span.t.wants[self.needs_you] { a href=(href) title=(title) { (title) } }
             span.m {
                 (pr_ref(self.key))

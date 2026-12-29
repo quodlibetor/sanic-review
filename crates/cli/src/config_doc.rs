@@ -34,18 +34,20 @@ pub enum Table {
     Runner,
     Tui,
     Dashboard,
+    Local,
     Profile(String),
 }
 
 impl Table {
     /// The tables every config has, in the order the editor lists them.
-    pub const SECTIONS: [Self; 6] = [
+    pub const SECTIONS: [Self; 7] = [
         Self::Github,
         Self::Poll,
         Self::ReviewRequests,
         Self::Runner,
         Self::Tui,
         Self::Dashboard,
+        Self::Local,
     ];
 
     #[must_use]
@@ -57,16 +59,19 @@ impl Table {
             Self::Runner => schema::RUNNER,
             Self::Tui => schema::TUI,
             Self::Dashboard => schema::DASHBOARD,
+            Self::Local => &[],
             Self::Profile(_) => schema::PROFILE,
         }
     }
 
-    /// Nested tables the config takes that the editor doesn't edit: it shows
-    /// them as the file writes them, to set by hand.
+    /// Nested tables, and keys that take more than one shape, that the config
+    /// takes and the editor doesn't edit: it shows them as the file writes
+    /// them, to set by hand.
     #[must_use]
     pub fn subtables(&self) -> &'static [&'static str] {
         match self {
             Self::Dashboard => &["slack_emoji"],
+            Self::Local => &["command", "checkouts"],
             _ => &[],
         }
     }
@@ -79,6 +84,7 @@ impl Table {
             Self::Runner => Some("runner"),
             Self::Tui => Some("tui"),
             Self::Dashboard => Some("dashboard"),
+            Self::Local => Some("local"),
             Self::Profile(_) => None,
         }
     }
@@ -595,6 +601,13 @@ impl ConfigDoc {
             .filter(|(name, _)| !table.subtables().contains(name))
             .filter_map(|(name, item)| Some(self.raw_item(found.key(name)?, item)))
             .collect()
+    }
+
+    /// Whether the editor lists `table`: one with nothing to edit in it is
+    /// listed only once the file has it.
+    #[must_use]
+    pub fn lists(&self, table: &Table) -> bool {
+        !table.fields().is_empty() || self.table(table).is_some()
     }
 
     /// The nested tables `table` takes but the editor doesn't edit
@@ -1281,6 +1294,32 @@ repos = [{ github = "org" }]
         ))
         .unwrap();
         assert!(clean.unknown_keys(&Table::Dashboard).is_empty());
+    }
+
+    #[test]
+    fn local_tools_are_set_by_hand_and_kept() {
+        let local = "[local]\ncommand = [\"spin\", \"--json\"]\nstale = 1\n\n[local.checkouts]\n\"~/src/rings\" = \"off\"\n";
+        let mut doc = ConfigDoc::parse(Some(&format!("{local}{CONFIG}"))).unwrap();
+        let lines = |all: Vec<RawLines>| -> String {
+            let lines = all.iter().flatten().map(|(line, _)| line.as_str());
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        let unknown = lines(doc.unknown_keys(&Table::Local));
+        assert_eq!(unknown.trim(), "stale = 1");
+        assert!(doc.lists(&Table::Local) && !self::doc().lists(&Table::Local));
+        let by_hand = lines(doc.subtable_items(&Table::Local));
+        for part in [
+            "command = [\"spin\", \"--json\"]",
+            "\"~/src/rings\" = \"off\"",
+        ] {
+            assert!(by_hand.contains(part), "{by_hand}");
+        }
+        doc.apply(Op::Set {
+            key: key(Table::Poll, "quiet_secs"),
+            value: Scalar::Number(5),
+        })
+        .unwrap();
+        assert!(doc.text().contains(local), "{}", doc.text());
     }
 
     #[test]

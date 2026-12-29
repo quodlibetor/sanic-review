@@ -34,7 +34,7 @@ use crate::{
     head_diff::{self, HeadDiff},
     hold,
     index::{self, Overview, archive_form, modifier_tags, owed_now, owed_status},
-    links, markdown, output,
+    links, local, markdown, output,
     page::{self, Kind, card_key, csrf_field, first_line, keycap},
     pr_href, regenerate,
     strip::{self, Drift},
@@ -448,6 +448,7 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
             }
             div.meta {
                 (status_tags(&h.standing, false))
+                @if pr.open && is_login(&pr.author, &app.me) { (local::on_page(app, &pr.key)) }
                 @if pr.archived && h.standing.status != Status::Archived { span.stag.t-done { "Archived" } }
                 @for (i, cell) in cells.iter().enumerate() {
                     @if i > 0 { span.sep aria-hidden="true" { "·" } }

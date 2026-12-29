@@ -28,6 +28,7 @@ use sanic_core::{
     },
     hold::{HeadCheck, Shown},
     label::LabelName,
+    local::Locals,
     manual::{ManualReviews, TeamMembers},
     pr::{PrKey, TeamRef, is_login},
     run::{QueuedRun, ReviewRequest, ReviewTrigger},
@@ -63,7 +64,7 @@ use crate::{
     front,
     gate::{Gate, Replace, Summarized, SummaryAsk},
     intake::{self, Added, IntakeAsk, Queue, StoreRequest, Target},
-    logging,
+    local, logging,
     mcp::{access::Access, endpoint::Endpoint},
     poll::{Fetched, GithubApi, Poller, Priority, Progress, RefreshQueue, Refreshed},
     schedule::{DueTimes, Update, schedule, standing_request},
@@ -314,6 +315,15 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     };
 
     let me_for_scheduler = me.clone();
+    let local_copies = local::Follow {
+        me: me.clone(),
+        config: live.config.subscribe(),
+        store: Arc::clone(&run_store),
+        syncs: live.syncs.clone(),
+        asks: Arc::new(sanic_runner::local::Programs::default()),
+        clock: Arc::new(SystemClock),
+        said: live.local.clone(),
+    };
     worker.prepare_references();
     let mut poller = Poller::new(github, store, config, me);
     // Kept past the `select!`, so running reviews can wind down cleanly
@@ -361,6 +371,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
             skips: live.skips.subscribe(),
         }) => Ok(()),
         () = &mut reviews => Ok(()),
+        () = local::follow(local_copies) => Ok(()),
         () = handle_group_requests(group_control, group_store) => Ok(()),
         result = web.serve() => result,
         () = interrupts.quit() => {
@@ -554,6 +565,9 @@ struct Live {
     run_waits: Arc<watch::Sender<HashMap<i64, RunWait>>>,
     /// Who's looking, and when the poller syncs.
     syncs: Syncs,
+    /// How your local copies of your PRs compare, as last asked; only the
+    /// dashboard reads it, never an agent.
+    local: watch::Sender<Arc<Locals>>,
 }
 
 impl Live {
@@ -580,6 +594,7 @@ impl Live {
             written: watch::Sender::new(0),
             run_waits: Arc::new(watch::Sender::new(HashMap::new())),
             syncs: Syncs::detached(config),
+            local: watch::Sender::new(Arc::default()),
         }
     }
 
@@ -706,6 +721,7 @@ impl Live {
             due: due.clone(),
             skips: self.skips.subscribe(),
             window: self.recency.subscribe(),
+            local: self.local.subscribe(),
             clock: Arc::new(SystemClock),
         })
     }

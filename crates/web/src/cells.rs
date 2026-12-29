@@ -84,6 +84,8 @@ pub struct LeadPop<'a> {
     /// The id of the folded `.claude` warning under the row, when the
     /// tag is that hold's chip: the tag is then a button that opens it.
     pub opens_hold: Option<String>,
+    /// Your own PR's local copies, as rows; see [`crate::local`].
+    pub local: Option<Markup>,
     pub now: SystemTime,
 }
 
@@ -165,6 +167,7 @@ impl LeadPop<'_> {
                         @if let Some(decided) = decided.filter(|d| has_drafts(d)) {
                             tr { td.when { "drafts" } td { (self.drafts(decided)) } }
                         }
+                        @if let Some(local) = &self.local { (local) }
                     }
                     @if let Some(error) = self.error {
                         pre.error.perr { (error) }

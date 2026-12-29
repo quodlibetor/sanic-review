@@ -644,6 +644,17 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # ci_failing = ":x:"                    # approved, with failing checks
 # mergeable = ":rocket:"                # approved, and GitHub would merge it now
 
+# What says how your local copies of your own PRs compare with what's pushed;
+# see Local state. A program and its arguments, never a shell string; "git",
+# for a branch per PR, unless set; or "off". The config editor shows it as set
+# by hand in the file and doesn't edit it.
+# [local]
+# command = ["jj-spr", "list", "--local", "--format", "json"]
+# For a checkout that some profile's `repos` name, the same in its place:
+# [local.checkouts]
+# "~/github/sanic-cli" = "git"
+# "~/github/services" = "off"
+
 # When several `repos` entries match a PR, the most specific wins:
 # path-scoped, then repo, then org. Between equally specific ones, the
 # first in the file wins, so order matters; the config editor's K/J
@@ -705,8 +716,8 @@ an entry that names one repository, by a local checkout or as
 `owner/name`, has the profile's review agents given a snapshot of that
 repository's default branch (see Reference snapshots under Runner). An
 org entry gives none. A local entry also provides the default auto-fix
-checkout for its repo. The review runner never reads or touches your
-checkout: it uses its own bare mirror.
+checkout for its repo, and is where local state looks (below). The review
+runner never reads or touches your checkout: it uses its own bare mirror.
 
 **A profile is a group of repositories with mutual trust.** Its reviews may
 draw on any of them, so put repositories in one profile only when
@@ -790,6 +801,64 @@ leaves out all but the PR's own repository, and says so. The answers are
 stored (`repo_visibility`) for the dashboard's `claude` line, which asks
 nothing: it leaves out what the last answers rule out, or what has none, and
 can be behind GitHub until the next run or chat.
+
+**Local state.** On your own open PRs, the dashboard says when your local
+copy isn't what's pushed (see The lead and PR page under Dashboard for how it
+shows). `serve` finds out in each checkout that a profile's `repos` name by
+path, with what `[local]` says:
+
+- **A command** prints how that checkout's copies compare, as JSON in the
+  contract that [local-state.md](local-state.md) and its JSON Schema publish.
+  It's for tools that don't keep a branch per PR; that document has jj-spr's
+  setup. It's an argument list, so no shell reads it, run with the checkout as
+  its working directory. A program with a `/` in it is a path like the
+  config's others, and a bare name is looked up in the absolute directories of
+  `PATH` alone, so nothing in the checkout is ever run for being there.
+- **`"git"`**, the default, is built in (`runner::local::branches`). A PR's
+  local copy is the branch that tracks it, as `git push -u` and `gh pr
+  checkout` set it up: its `refs/pull/N/head`, or its branch in a fork of yours.
+  A branch that only has the name of the PR's, or tracks that name in the PR's
+  own repository, counts if its commits say so: it has one of the PR's that the
+  base doesn't, was once at the PR's head, or has the PR's diff. Otherwise a
+  branch with the same name isn't a copy. It's `ahead`, `behind` or `same` by its commits;
+  where the two diverge, `same` or `rebased` if their diffs from the base
+  match, line numbers aside, and `changed` if not. A branch that's where the
+  PR's branch was last pushed or fetched is `same` as that, which the reader
+  takes as out of date until a sync brings the new head. If the PR's head, or
+  the base it takes to compare them, was never fetched, or git can't read
+  either side, that PR is `unknown`. It sees commits only, so edits you haven't
+  committed don't show, and it says nothing of titles or bodies, which git
+  doesn't have.
+- **`"off"`** asks nothing.
+
+`local.checkouts` gives one checkout any of those in place of
+`local.command`. A path there that no profile names is an error.
+
+Nothing is fetched to find out, and the built-in writes nothing: it runs only
+git commands that read, with optional locks, replace refs, hooks, file
+watchers, external diffs, textconv, attributes in the tree, pagers, prompts
+and fetches of what a partial clone lacks all off. A checkout without a `.git` of its own, such as a
+jj repository that isn't colocated, needs a command.
+
+A checkout is asked (`cli::local`) as `serve` starts, after each sync, on
+Refresh now, as a dashboard tab comes to the front, and every so often while
+one stays there. One that takes long rests longer before a sync or an open tab
+has it asked again; Refresh now doesn't wait. It's asked one question at a time and only
+while it has an open PR of yours. An answer that takes too long is given up,
+and the program is killed with what it started; so is one that prints too much. No page waits for
+any of it: what's known is in memory, and pages reread themselves when it
+says something new. When asking fails, the last answer stays, the popover
+says that it's old and why, the log warns once until it works again, and it's
+tried again at the next of those times.
+
+An answer is held against the PR as stored (`core::local`). One that compared
+another head than the stored one is out of date: it has no tag, and the
+popover says to fetch. A conflict is the exception: it's said whatever was
+pushed. A title or body is compared only if GitHub has given the PR whole
+since the tool first gave those words, so an edit you make and push at once
+isn't called a difference while the next sync is on its way. Where several
+checkouts have a copy, the tag is for the one that asks the most of you, and
+the popover has them all.
 
 **`sanic-review setup`** opens the config editor (see Terminal UI) on
 its own, without `serve`, on the config file or `--config`'s, which it
@@ -2033,6 +2102,8 @@ and any other name, an MCP tool's or a miscased one, isn't one
 sanic-review knows to be safe. An empty list passes `--tools ""`, which
 Claude Code documents as no tools. A chat with `--allow-edits` ignores
 them; see `sanic-review chat` under Process model.
+None of `serve`'s own tools runs `local.command` or tells what it found (see
+Local state): that's only on the dashboard.
 
 Skill and Agent trust what they load. They're allowed by default because
 sanic-review trusts your skills, and with them the PR author's:
@@ -3087,6 +3158,17 @@ fonttools (run through `uv`, which only this task needs) to
     that's neither its checks nor conflicts, such as another review. An
     unapproved PR is blocked for want of the approval, so it doesn't say so.
     They wrap under the status when the column has no room beside it.
+
+    After them, on your own open PRs, come tags for what your local copy has
+    that the PR doesn't (see Local state under Configuration), as quiet as
+    `Draft`: `Unpushed` (it has all that's pushed, and more), `Local differs`,
+    `Local conflict` and `Description differs` (the title or body your tool
+    would write isn't the PR's). A copy that's the same, only rebased, behind,
+    or that couldn't be compared has none, and the popover says which, with
+    the checkout, the change or branch, what checked it and how long ago.
+    They're about your machine, not the PR, so they aren't modifiers: they
+    never change a section, Needs you, the order, a count, a filter or
+    Copy for Slack.
     These words are the dashboard's own; the TUI keeps its
     status words. The cells under the lead leave out what it already says
     (a `3 drafts` lead means no `3 drafts` under reviewed by), by what
@@ -3877,7 +3959,9 @@ fonttools (run through `uv`, which only this task needs) to
 - **PR page.** A header, tabs, and under them the drafts beside a sidebar.
   The header has the title and its `#N`, with View on GitHub; a line of
   the PR's chip and modifiers, as its row on the index or a group's page has
-  them, whether or not either list has it (`index::status_tag`), or `Not
+  them, whether or not either list has it (`index::status_tag`), with your own
+  PR's local tags in a part that rereads itself (`Local copy` when there are
+  none, over the same popover), or `Not
   polled` alone when a sync didn't return it and nothing says how it ended
   (see Open PRs only), and
   `Archived` if the chip doesn't say it; `by <author>`,
@@ -5975,6 +6059,17 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   page names repositories that a public PR's agent wasn't told of, since only
   you see it; nothing of it goes into a prompt, a draft, a submit or Copy for
   Slack.
+- `local.command` runs as you, in your checkouts, with GitHub token variables
+  taken out of its environment. It comes only from your config: nothing from a
+  PR, a repository or an agent chooses it, its arguments or where it runs, and
+  no agent, chat or MCP tool can start it or see what it said. A checkout can
+  have a PR's commit out, so a tool of yours that runs what it finds there
+  would run that too; the built-in runs nothing but git. What a command prints
+  is untrusted, since a branch's name or a description can come from anyone:
+  its size is bounded, what doesn't fit the contract is refused whole, a PR
+  counts only if its URL is one of yours in a repository the checkout is
+  of, and the rest is only compared, or shown as escaped text cut to a length. It's never a path, a
+  link or an argument.
 - Opening a PR page can fetch into the repo's mirror, for the diff of a
   PR no run has one of (see Files changed): only a tracked PR's head and
   base, from `<git_url>`, as a review's checkout fetches them, and never
@@ -6632,6 +6727,11 @@ downcast.
 - VCS tests create real jj and git repos in tempdirs. They cover remote
   discovery, workspace and worktree creation and cleanup, and fix amend and
   discard.
+- Local state's built-in runs against real git repositories in tempdirs, one
+  of them set to run a program at every chance git gives, to see that nothing
+  runs and no file changes. When checkouts are asked is tested with a fake
+  that answers and paused time. The published schema, the examples in
+  local-state.md and the parser are held to each other.
 - SQLite tests get a fresh database per test, with migrations applied.
 - `app.js` has no test harness, since adding Node to the gate is a toolchain
   change. The notifications' signal is tested at the store (`ended_runs`

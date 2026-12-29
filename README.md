@@ -347,6 +347,19 @@ repos = [
 ]
 ```
 
+Your own PRs say when your local copy isn't what's pushed, for checkouts that
+`repos` name by path. That works by itself with a git branch per PR. With
+another tool, name a command that prints
+[this JSON](docs/local-state.md), such as jj-spr's:
+
+```toml
+[local]
+command = ["jj-spr", "list", "--local", "--format", "json"]
+
+[local.checkouts]                 # a checkout that uses something else
+"~/src/your-repo" = "git"         # or "off"
+```
+
 Instruction files are appended to the agent's system prompt, so that's where
 your house style and pet peeves go. A `procedure` skill's `SKILL.md` is
 appended too, as the steps the agent follows, where `skills` are only

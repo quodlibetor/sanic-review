@@ -13,6 +13,7 @@ mod gate;
 mod import;
 mod intake;
 mod labels;
+mod local;
 pub mod logging;
 mod mcp;
 pub mod poll;

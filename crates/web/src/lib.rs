@@ -29,6 +29,7 @@ mod intake;
 mod labels;
 mod links;
 mod live;
+mod local;
 mod markdown;
 mod notify;
 mod output;
@@ -72,6 +73,7 @@ use sanic_core::{
     config::{Config, SlackEmoji, Unloadable},
     hold::Shown,
     label::LabelName,
+    local::Locals,
     manual::ManualReviews,
     pr::PrKey,
     repo::RepoName,
@@ -540,6 +542,9 @@ pub struct Context {
     pub skips: watch::Receiver<SkipRules>,
     /// The recency window: PRs quiet for longer are left out.
     pub window: watch::Receiver<RecencyWindow>,
+    /// How your local copies of your PRs compare with what's pushed, as last
+    /// asked. Only pages show it.
+    pub local: watch::Receiver<Arc<Locals>>,
     pub clock: Arc<dyn Clock>,
 }
 
@@ -560,6 +565,7 @@ struct App {
     due: watch::Receiver<HashMap<PrKey, Instant>>,
     skips: watch::Receiver<SkipRules>,
     window: watch::Receiver<RecencyWindow>,
+    local: watch::Receiver<Arc<Locals>>,
     clock: Arc<dyn Clock>,
     csrf: Csrf,
     /// Approvals picked on the PR page's verdict form, by pick id; see
@@ -670,6 +676,7 @@ impl Dashboard {
             due,
             skips,
             window,
+            local,
             clock,
         } = ctx;
         let watches = live::Watches::default()
@@ -680,6 +687,7 @@ impl Dashboard {
             .with(&due)
             .with(&skips)
             .with(&window)
+            .with(&local)
             .and(control_watches);
         let changes = live::Changes::new(changes, watches)?;
         Ok(Self {
@@ -699,6 +707,7 @@ impl Dashboard {
                 due,
                 skips,
                 window,
+                local,
                 clock,
                 csrf: Csrf::generate()?,
                 picks: Mutex::new(HashMap::new()),
@@ -773,6 +782,7 @@ impl Dashboard {
             .merge(pr::routes())
             .merge(context::routes())
             .merge(files::routes())
+            .merge(local::routes())
             .merge(labels::routes())
             .merge(groups::routes())
             .merge(row_groups::routes())
