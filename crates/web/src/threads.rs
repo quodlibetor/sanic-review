@@ -10,6 +10,7 @@ use std::{
 
 use maud::{Markup, html};
 use sanic_core::{
+    label::visible_text,
     pr::{BodyState, CONVERSATION_THREAD, Comment, PrKey, Thread, is_login},
     run::Side,
     state::is_unanswered,
@@ -554,10 +555,10 @@ pub fn thread_head_with(at: At<'_>, thread: &Thread, mine: Mine, waiting: bool) 
             {
                 a.anc href=(url)
                     title="On GitHub, at the reviewed commit" {
-                    (path) @if let Some(lines) = &lines { (lines) }
+                    (visible_text(path)) @if let Some(lines) = &lines { (lines) }
                 }
             } @else {
-                span.anc { (path) @if let Some(lines) = &lines { (lines) } }
+                span.anc { (visible_text(path)) @if let Some(lines) = &lines { (lines) } }
             }
             @if elsewhere {
                 span.dim title="Lines of another commit than the one reviewed, so they aren't compared with the drafts'." {

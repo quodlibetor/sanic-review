@@ -41,7 +41,7 @@ use sanic_core::{
     clock::{Clock, window_start},
     config::{CheckoutResolver, Keys, Unloadable},
     hold::{ClaudeHold, HeadCheck, Shown},
-    label::{clean_text, visible_text},
+    label::{clean_title, visible_text},
     manual::ManualReviews,
     pr::PrKey,
     reviewers::REQUEST_CLEARED_LEAD,
@@ -1714,7 +1714,7 @@ fn owed_row<'a>(pr: &'a OwedReview, overview: &Overview) -> ListItem<'a> {
         drafts(pr.pending_drafts),
         Span::raw(pr.key.url()),
         Span::raw("  "),
-        Span::raw(clean_text(&pr.title)),
+        Span::raw(clean_title(&pr.title)),
         Span::raw(format!(" ({})", pr.author)).dim(),
     ])];
     // A hold with no review queued, whose head isn't checked yet, has
@@ -1784,7 +1784,7 @@ fn my_row(pr: &MyPr) -> ListItem<'_> {
     if pr.is_draft {
         spans.push("[draft] ".dim());
     }
-    spans.push(Span::raw(clean_text(&pr.title)));
+    spans.push(Span::raw(clean_title(&pr.title)));
     dim_if_archived(ListItem::new(Line::from(spans)), pr.archived)
 }
 

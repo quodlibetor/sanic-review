@@ -87,13 +87,50 @@ pub fn clean_text(text: &str) -> String {
     text.chars().filter(|c| !forbidden(*c)).collect()
 }
 
-/// `text` in one line with each of those characters, and each line break, seen
-/// for what it is: for a path or a branch's name in a warning, where one that's
-/// left out would make it read as another.
+/// A PR's title in a terminal: [`clean_text`], but for the joiners within an
+/// emoji, which would come apart into several without them.
+#[must_use]
+pub fn clean_title(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let joins = c == '\u{200d}'
+            && kept.chars().next_back().is_some_and(in_emoji)
+            && chars.peek().copied().is_some_and(in_emoji);
+        if joins || !forbidden(c) {
+            kept.push(c);
+        }
+    }
+    kept
+}
+
+/// Whether `c` may stand beside a joiner in an emoji: a pictograph, a skin
+/// tone, or what asks for a symbol's emoji form.
+fn in_emoji(c: char) -> bool {
+    matches!(c, '\u{2190}'..='\u{27bf}' | '\u{2900}'..='\u{2bff}' | '\u{fe0f}'
+        | '\u{1f000}'..='\u{1faff}')
+}
+
+/// `text` in one line with each character that can't be seen, or that reorders
+/// what's around it, seen for what it is: for a path or a branch's name, where
+/// one that's left out would make it read as another. An emoji's hidden parts
+/// show too, since a name with them isn't the name without.
 #[must_use]
 pub fn visible_text(text: &str) -> String {
-    let odd = |c| forbidden(c) || matches!(c, '\u{2028}' | '\u{2029}');
-    text.replace(odd, "\u{fffd}")
+    text.replace(|c| forbidden(c) || blank(c), "\u{fffd}")
+}
+
+/// Characters besides [`forbidden`]'s that show as nothing or as a space: the
+/// rest of Unicode's `Default_Ignorable_Code_Point`, the blank braille pattern,
+/// and every line break and space but the ordinary one. Not all of them are
+/// wrong in a label's name or a title: emoji and some scripts use them.
+fn blank(c: char) -> bool {
+    (c.is_whitespace() && c != ' ')
+        || matches!(c,
+            '\u{034f}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{2800}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}'
+            | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Control characters (Cc) and Unicode's format characters (Cf), which
@@ -190,6 +227,68 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_shown_name_hides_no_character() {
+        // Unicode's Default_Ignorable_Code_Point, then blanks and controls.
+        let ranges = [
+            (0x00ad, 0x00ad),
+            (0x034f, 0x034f),
+            (0x061c, 0x061c),
+            (0x115f, 0x1160),
+            (0x17b4, 0x17b5),
+            (0x180b, 0x180f),
+            (0x200b, 0x200f),
+            (0x202a, 0x202e),
+            (0x2060, 0x206f),
+            (0x3164, 0x3164),
+            (0xfe00, 0xfe0f),
+            (0xfeff, 0xfeff),
+            (0xffa0, 0xffa0),
+            (0xfff0, 0xfff8),
+            (0x1bca0, 0x1bca3),
+            (0x1d173, 0x1d17a),
+            (0xe0000, 0xe0fff),
+            (0x00, 0x1f),
+            (0x7f, 0xa0),
+            (0x1680, 0x1680),
+            (0x2000, 0x200a),
+            (0x2028, 0x2029),
+            (0x202f, 0x202f),
+            (0x205f, 0x205f),
+            (0x2800, 0x2800),
+            (0x3000, 0x3000),
+        ];
+        for code in ranges.into_iter().flat_map(|(from, to)| from..=to) {
+            let c = char::from_u32(code).unwrap();
+            assert_eq!(
+                visible_text(&format!("main{c}")),
+                "main\u{fffd}",
+                "U+{code:04X}"
+            );
+        }
+        let plain = "src/日本/é ü/한글/a-b_c.md";
+        assert_eq!(visible_text(plain), plain);
+    }
+
+    #[test]
+    fn a_title_keeps_its_emoji_whole() {
+        for title in [
+            "✨ Add rings",
+            "❤\u{fe0f} rings",
+            "👩\u{200d}💻 rings",
+            "👩🏽\u{200d}💻 rings",
+            "🏳\u{fe0f}\u{200d}🌈 rings",
+            "🤷\u{200d}♂\u{fe0f} rings",
+        ] {
+            assert_eq!(clean_title(title), title);
+        }
+        // A joiner anywhere else, and all else that a name refuses, goes.
+        assert_eq!(
+            clean_title("\u{200d}a\u{200d}b\u{202e} \u{1b}[2K👩\u{200d}c💻\u{200d}"),
+            "ab [2K👩c💻"
+        );
     }
 
     #[test]

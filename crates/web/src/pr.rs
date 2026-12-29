@@ -15,6 +15,7 @@ use sanic_core::{
     clock::parse_rfc3339,
     config::Effort,
     hold::ClaudeHold,
+    label::visible_text,
     pr::{PrKey, Thread, is_login},
     reviewers::REQUEST_CLEARED_NOTE,
     run::ProcedureCheck,
@@ -418,7 +419,7 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     };
     let mut cells = vec![html! { span { "by " b { (pr.author) } } }];
     if let (Some(head), Some(base)) = (&pr.head_ref, &pr.base_ref) {
-        cells.push(html! { span.mono { (head) " → " (base) } });
+        cells.push(html! { span.mono { (visible_text(head)) " → " (visible_text(base)) } });
     }
     if let Some(n) = pr.commits {
         cells.push(html! { span { (n) @if n == 1 { " commit" } @else { " commits" } } });
@@ -1818,9 +1819,9 @@ pub fn draft_card(
                 } @else {
                     (icon("fileicon", &html! { path d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3" {} }))
                     @if let Some(url) = line_link(draft, existing.at()) {
-                        a.anc href=(url) title="On GitHub, at the reviewed commit" { (anchor(draft)) }
+                        a.anc href=(url) title="On GitHub, at the reviewed commit" { (visible_text(&anchor(draft))) }
                     } @else {
-                        span.anc { (anchor(draft)) }
+                        span.anc { (visible_text(&anchor(draft))) }
                     }
                     @if !overlapping.is_empty() {
                         a.tag-overlap href={ "#draft-" (draft.id) "-threads" }

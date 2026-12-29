@@ -310,9 +310,13 @@ reviews of other people's PRs: your own are never checked or held.
   it's held for something you weren't shown.
 - **What a PR names it by.** Its paths and branch names may hold anything, such as
   escape sequences that would have a terminal wipe the warning. Each control,
-  text-direction and invisible character shows as `�` wherever a finding does
-  (`label::visible_text`). What's stored and compared is what git has. The titles that the
-  TUI and `sanic-review labels` print lose such characters.
+  text-direction, invisible and blank character but the ordinary space shows as
+  `�` wherever a finding does, and wherever the dashboard names a PR's branches,
+  files or the place of a draft or thread (`label::visible_text`). That includes
+  the hidden parts of an emoji. What's stored, compared and posted is what git
+  has. The titles that the TUI and `sanic-review labels` print lose control,
+  text-direction and zero-width characters, but keep the joiners within an emoji
+  (`label::clean_title`).
 - **Revisions and chats** start on a commit that was reviewed, which nothing
   checks again, so what's compared is what's on record of that commit
   (`Shown::of_run`), and that includes that it was never checked by the branches

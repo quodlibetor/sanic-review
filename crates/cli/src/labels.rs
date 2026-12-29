@@ -24,7 +24,7 @@ use color_eyre::{
 };
 use sanic_core::{
     config::{Config, default_config_path, default_data_dir, default_roundup_tags},
-    label::{LabelName, clean_text},
+    label::{LabelName, clean_title},
     pr::{ClosedAs, PrKey, is_login},
 };
 use sanic_github::{Client, PrFetch, Token};
@@ -252,7 +252,7 @@ fn list(store: &Store, closed: bool) -> Result<String> {
                 Member::Owed(pr) => &pr.title,
                 Member::Mine(pr) => &pr.title,
             };
-            let title = clean_text(title);
+            let title = clean_title(title);
             let _ = writeln!(out, "  {}  {state}  {title}", key.url());
         }
     }

@@ -15,6 +15,7 @@ use axum::{
 use color_eyre::eyre::WrapErr;
 use maud::{Markup, html};
 use sanic_core::{
+    label::visible_text,
     pr::{PrKey, Thread},
     run::Side,
 };
@@ -308,10 +309,10 @@ fn tree(f: &Files<'_>, placed: &HashSet<i64>) -> Markup {
                 @for ((file, (drafts, threads)), heading) in files.iter().zip(&counts).zip(headings) {
                     @let (adds, dels) = file.stats();
                     @let name = file.path.rsplit_once('/').map_or(file.path.as_str(), |(_, n)| n);
-                    @if let Some(dir) = heading { li.dir { (dir) } }
+                    @if let Some(dir) = heading { li.dir { (visible_text(dir)) } }
                     li {
-                        a href={ "#" (links::file_anchor(&file.path)) } title=(file.path) {
-                            span.nm { (name) }
+                        a href={ "#" (links::file_anchor(&file.path)) } title=(visible_text(&file.path)) {
+                            span.nm { (visible_text(name)) }
                             (icon_check())
                             span.marks {
                                 @if *drafts > 0 {
@@ -433,8 +434,8 @@ fn file_box(f: &Files<'_>, file: &DiffFile, placed: &HashSet<i64>, eager: bool) 
                     Change::Modified => {}
                 }
                 span.fp {
-                    @if let Some(from) = &file.renamed_from { span.dim { (from) " → " } }
-                    (file.path)
+                    @if let Some(from) = &file.renamed_from { span.dim { (visible_text(from)) " → " } }
+                    (visible_text(&file.path))
                 }
                 span.stats { span.a { "+" (adds) } " " span.d { "−" (dels) } }
                 span.sp {}

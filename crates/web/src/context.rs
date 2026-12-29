@@ -12,7 +12,12 @@ use axum::{
     routing::get,
 };
 use maud::{Markup, html};
-use sanic_core::{label::clean_text, pr::PrKey, repo::RepoName, run::Reference};
+use sanic_core::{
+    label::{clean_text, visible_text},
+    pr::PrKey,
+    repo::RepoName,
+    run::Reference,
+};
 use sanic_runner::chat::is_open;
 use sanic_store::{Asked, OpenChat, ReviewRun, RunContext, SearchAsked};
 
@@ -201,7 +206,7 @@ pub fn snapshot(of: &Reference, looked: bool) -> Markup {
     html! {
         (repo_link(&of.repo))
         @if let Some(at) = &of.at {
-            " " (text(&at.branch)) " at " (commit_link(&of.repo, &at.commit))
+            " " (branch(&at.branch)) " at " (commit_link(&of.repo, &at.commit))
             @if looked { ", looked at " (when(&at.looked_at)) }
             @if of.error.is_some() {
                 " " span.stag.held { "stale" } " looking again failed; serve's log says why"
@@ -220,9 +225,9 @@ fn checkout(asked: &Asked, asking: &Asking) -> Markup {
             None => (repo_link(repo)),
         }
         @if let Some(at) = at {
-            @if asked.pr.is_none() { " " (text(&at.branch)) }
+            @if asked.pr.is_none() { " " (branch(&at.branch)) }
             " at " (commit_link(repo, &at.commit))
-            @if asked.pr.is_some() { ", into " (text(&at.branch)) }
+            @if asked.pr.is_some() { ", into " (branch(&at.branch)) }
             @if !asked.landed {
                 @if asking.can(asked.chat) {
                     " " span.stag.run { "under way" }
@@ -324,7 +329,15 @@ fn why(recorded: &str) -> String {
 /// The first line of `said`, without what could disguise it, cut to
 /// [`MAX_TEXT`].
 fn text(said: &str) -> String {
-    let said = clean_text(first_line(said));
+    bounded(clean_text(first_line(said)))
+}
+
+/// A branch's name, with what it would hide shown.
+fn branch(name: &str) -> String {
+    bounded(visible_text(name))
+}
+
+fn bounded(said: String) -> String {
     match said.char_indices().nth(MAX_TEXT) {
         Some((at, _)) => format!("{}…", &said[..at]),
         None => said,

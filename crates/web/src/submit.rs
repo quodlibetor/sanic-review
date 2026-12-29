@@ -15,6 +15,7 @@ use axum::{
 use maud::{Markup, html};
 use sanic_core::{
     clock::rfc3339,
+    label::visible_text,
     pr::{BodyState, PrKey, Thread},
     run::Side,
 };
@@ -968,7 +969,7 @@ fn readable_review(
             div.rv {
                 div.h {
                     span.mono {
-                        (c.path) ":"
+                        (visible_text(&c.path)) ":"
                         @if let Some(start) = c.start_line { (start) "-" }
                         (c.line)
                     }

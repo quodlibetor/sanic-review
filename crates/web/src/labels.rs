@@ -14,7 +14,7 @@ use axum::{
 };
 use maud::{Markup, html};
 use sanic_core::{
-    label::LabelName,
+    label::{LabelName, visible_text},
     pr::{ClosedAs, PrKey, is_login},
     repo::RepoName,
     reviewers::Stance,
@@ -875,7 +875,7 @@ fn base_note(member: &MemberRow, below: Option<&MemberRow>) -> String {
         (Some(base), Some(below)) if below.head_ref.as_ref() == Some(base) => {
             format!("on #{}", below.member.key().number)
         }
-        (Some(base), _) => format!("on {base}"),
+        (Some(base), _) => format!("on {}", visible_text(base)),
         (None, Some(below)) => format!("on #{}", below.member.key().number),
         (None, None) => String::new(),
     }

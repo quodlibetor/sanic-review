@@ -2054,6 +2054,7 @@ async fn a_path_that_would_hide_part_of_itself_shows_what_it_has_there() {
     let f = fixture(false).await;
     let mut snap = fixture_prs().swap_remove(0);
     snap.base_ref = Some("dev\u{202e}elop".into());
+    snap.head_ref = Some("ma\u{202e}in\u{3164}".into());
     let odd = || Finding::Path(".claude/a\u{202e}b\u{200b}.md".into());
     let link = Finding::Link {
         path: "tools/a\u{200b}.md".into(),
@@ -2078,6 +2079,24 @@ async fn a_path_that_would_hide_part_of_itself_shows_what_it_has_there() {
         assert!(held.contains(shown), "{shown}: {held}");
     }
     assert!(!held.contains(['\u{202e}', '\u{200b}']), "{held}");
+    let names = r#"<span class="mono">ma�in� → dev�elop</span>"#;
+    assert!(page.contains(names), "{page}");
+}
+
+#[tokio::test]
+async fn a_changed_files_path_shows_what_it_would_hide() {
+    let f = fixture(false).await;
+    let run_dir = f.data.path().join("runs").join(f.run.to_string());
+    let odd = "sr\u{202e}c/li\u{3164}b.rs";
+    std::fs::write(run_dir.join("pr.diff"), DIFF.replace("src/lib.rs", odd)).unwrap();
+    let body = f.get("/pr/org/repo/7?view=files").await.body;
+    for shown in [
+        r#"<li class="dir">sr�c</li>"#,
+        r#"title="sr�c/li�b.rs"><span class="nm">li�b.rs</span>"#,
+        r#"<span class="fp">sr�c/li�b.rs</span>"#,
+    ] {
+        assert!(body.contains(shown), "{shown}: {body}");
+    }
 }
 
 /// The top bar's pending draft count on the page at `uri`.
@@ -13992,6 +14011,17 @@ impl Fixture {
 fn position(body: &str, needle: &str) -> usize {
     body.find(needle)
         .unwrap_or_else(|| panic!("no {needle:?} in {body}"))
+}
+
+#[tokio::test]
+async fn a_stacks_base_branch_shows_what_it_would_hide() {
+    let f = fixture(false).await;
+    let label = f.new_label("SANIC-3368", None);
+    let base = stacked(snapshot(21, "alice", "Base"), "a", "main\u{3164}\u{202e}");
+    f.label_pr(label, &base);
+    f.label_pr(label, &stacked(snapshot(22, "alice", "Top"), "b", "a"));
+    let body = f.get(&format!("/labels/{label}")).await.body;
+    assert!(body.contains("on main��<"), "{body}");
 }
 
 #[tokio::test]
