@@ -871,9 +871,19 @@
           break;
         }
         const row = currentRow();
+        // A group's row folds or unfolds, as by a click, from its bar too,
+        // which d focuses. On its name Enter is a click already: rowClick.
+        const onBar = e.target.matches(".lbb") && Boolean(row) && row.contains(e.target);
+        if (groupHeader(row) && (onBar || e.target === document.body)) {
+          toggleGroup(row);
+          draw(false);
+          break;
+        }
         if (!row || e.target !== document.body) return;
-        if (page === "index" || page === "queue" || page === "label" || page === "groups") go(row.dataset.href);
-        else editDraft(row);
+        if (page === "pr") editDraft(row);
+        // Your ungrouped PRs' row has no page to open.
+        else if (row.dataset.href) go(row.dataset.href);
+        else return;
         break;
       }
       case "z": {
@@ -1069,7 +1079,7 @@
         // opens the popover, and Esc closes it.
         const listed = page === "index" || page === "label" || (page === "groups" && e.key === "d");
         const row = listed && currentRow();
-        const opener = row && row.querySelector(e.key === "v" ? ".rb" : ".pp, .lbi");
+        const opener = row && row.querySelector(e.key === "v" ? ".rb" : ".pp, .lbb");
         if (opener) opener.focus();
         else if (page === "groups" && listed) say("d shows the counts of an open group with PRs");
         else if (listed) say(e.key + " shows the selected row's " + (e.key === "v" ? "reviewers" : "run and drafts"));
@@ -1662,11 +1672,11 @@
   }
 
   // The index's popovers: who reviewed a PR (.rb), what's behind its
-  // lead (.pp), and a group's counts, from its "(i)" (.lbi) or its bar
-  // (.lbb). CSS shows them on hover and focus; while one is shown it's
-  // pinned to the window beside its opener, so a row can't clip it.
-  const OPENERS = ".rb, .pp, .lbi, .lbb";
-  const HOVERED = ".rb:hover, .pp:hover, .lbi:hover, .lbb:hover";
+  // lead (.pp), and a group's counts, from its bar (.lbb). CSS shows them
+  // on hover and focus; while one is shown it's pinned to the window beside
+  // its opener, so a row can't clip it.
+  const OPENERS = ".rb, .pp, .lbb";
+  const HOVERED = ".rb:hover, .pp:hover, .lbb:hover";
   function popover(el) {
     return el && el.matches && el.matches(OPENERS) ? el : null;
   }
@@ -1729,8 +1739,8 @@
   let hovMarks = [];
   function markOf(el) {
     if (popover(el)) {
-      const id = el.getAttribute("aria-describedby") || el.dataset.pop;
-      return id ? '[aria-describedby="' + CSS.escape(id) + '"], [data-pop="' + CSS.escape(id) + '"]' : null;
+      const id = el.getAttribute("aria-describedby");
+      return id ? '[aria-describedby="' + CSS.escape(id) + '"]' : null;
     }
     // A row's title link, by its row.
     const row = el.matches("a") ? el.closest(".ib") : el;
@@ -3135,6 +3145,8 @@
   // A click is outside by where it was pressed, too: the box's list folds
   // as the focus leaves the box, so a press in the menu may let go outside.
   let pressedAt = null;
+  // The click that closed a group row's More menu: it folds no group too.
+  let dismissed = null;
   document.addEventListener(
     "mousedown",
     function (e) {
@@ -3146,7 +3158,27 @@
     document.querySelectorAll(GROUP_MENU + "[open]").forEach(function (menu) {
       if (!menu.contains(e.target) && !menu.contains(pressedAt)) menu.open = false;
     });
+    // So does a click outside a group row's More, which shows the row's
+    // actions while it's open.
+    document.querySelectorAll("[data-group] > .a > details.more[open]").forEach(function (menu) {
+      if (menu.contains(e.target) || menu.contains(pressedAt)) return;
+      menu.open = false;
+      if (e.detail > 0) dismissed = e;
+    });
+    // A click on More leaves the keys with the row, or Enter would press
+    // it again.
+    const more = e.detail > 0 && e.target.closest("[data-group] > .a > details.more > summary");
+    if (more) more.blur();
   });
+  // An open More hid the bar's popover, so one under the mouse as it closes
+  // couldn't be placed before.
+  document.addEventListener(
+    "toggle",
+    function (e) {
+      if (e.target.matches("details.more") && !e.target.open) document.querySelectorAll(HOVERED).forEach(place);
+    },
+    true
+  );
   // Not when the window loses the focus: it's still open coming back.
   document.addEventListener("focusout", function (e) {
     const menu = e.target.closest && e.target.closest(GROUP_MENU + "[open]");
@@ -3179,16 +3211,42 @@
   });
 
   // What in a row is its own target, so a click there isn't the row's.
-  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .lbi, .lbb, .a";
+  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .lbb, .a";
+  // On an index group's row only its actions, its box and its fold button
+  // are: the name and the bar fold the group, as the rest of the row does.
+  const OWN_ON_GROUP = "button, input, summary, .a, .pop";
+  const groupHeader = (row) => page === "index" && Boolean(row) && row.matches(".lgroup > [data-group]");
+  // Folds or unfolds the group of the group row `row`, and remembers it.
+  function toggleGroup(row) {
+    const group = row.closest(".lgroup");
+    const open = !isOpen(group);
+    setOpen(group, open);
+    recordGroup(group, open);
+  }
   // Clicking a row, not one of its own targets, selects it; on the index it
-  // also opens the PR, as its title does, and a middle click or one with
-  // Ctrl, Cmd or Shift opens it in a new tab. Dragging to select text opens
-  // nothing.
+  // also opens the PR, as its title does, or folds or unfolds the group, and
+  // a middle click or one with Ctrl, Cmd or Shift opens it in a new tab.
+  // Dragging to select text does nothing.
   function rowClick(e) {
     const row = e.target.closest("[data-row], .draft");
-    if (!row || e.target.closest(OWN_TARGET)) return;
+    const folds = groupHeader(row);
+    if (!row || e.target.closest(folds ? OWN_ON_GROUP : OWN_TARGET)) return;
+    if (folds && e.detail > 0) {
+      // The press focused the name or the bar, which would take the next
+      // Enter, or hold the bar's popover open. A tap has no hover to open
+      // that with, so there the bar keeps the focus.
+      const active = document.activeElement;
+      const tapped = e.pointerType === "touch" && active.matches(".lbb");
+      if (row.contains(active) && active.matches("a, .lbb") && !tapped) active.blur();
+    }
+    if (folds && e.target.closest("a")) {
+      // The name is a link for the browser's own ways to open one elsewhere;
+      // a plain click on it is the row's, and so is Enter (`detail` 0).
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+    }
     const selection = window.getSelection();
-    if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+    if (!(folds && e.detail === 0) && selection && !selection.isCollapsed && selection.toString().trim()) return;
     const href = (page === "index" || page === "label" || page === "groups") && row.dataset.href;
     if (e.type === "auxclick") {
       if (e.button !== 1 || !href) return;
@@ -3207,9 +3265,20 @@
         selected[i] = idOf(row);
       }
     });
+    if (folds) {
+      if (!e.altKey && dismissed !== e) toggleGroup(row);
+      draw(false);
+      return;
+    }
     draw(false);
     if (href && !e.altKey) go(href);
   }
+  // The second press of a double click would select a word of the row, and
+  // its click would then fold nothing.
+  document.addEventListener("mousedown", function (e) {
+    if (e.detail < 2 || e.button !== 0) return;
+    if (groupHeader(e.target.closest("[data-row]")) && !e.target.closest(OWN_ON_GROUP)) e.preventDefault();
+  });
   document.addEventListener("click", rowClick);
   document.addEventListener("auxclick", rowClick);
   // Copy buttons put their command on the clipboard.
@@ -3832,9 +3901,7 @@
   document.body.addEventListener("htmx:beforeSwap", function (e) {
     noteHovered();
     const active = document.activeElement;
-    // The bar's popover is hidden from screen readers, so its opener names
-    // it by data-pop rather than aria-describedby.
-    reopen = popover(active) ? active.getAttribute("aria-describedby") || active.dataset.pop : null;
+    reopen = popover(active) ? active.getAttribute("aria-describedby") : null;
     const queue = document.getElementById("queue");
     const group = document.getElementById("group");
     const keep =

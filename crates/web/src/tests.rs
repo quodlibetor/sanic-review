@@ -15524,11 +15524,19 @@ async fn group_rows_list_open_groups_newest_first_in_their_tab() {
         "{}",
         page.body
     );
-    assert!(
-        group_row(owed, older).contains("1 PR · Quinn · pasted "),
-        "{owed}"
-    );
-    assert!(group_row(owed, newer).contains("2 PRs · pasted "), "{owed}");
+    // One line: how many PRs at its end, and the rest in the bar's popover.
+    for (label, count, about) in [
+        (older, "1 PR", r#"<p class="lb-about">Quinn · pasted "#),
+        (newer, "2 PRs", r#"<p class="lb-about">pasted "#),
+    ] {
+        let row = group_row(owed, label);
+        assert!(
+            row.contains(&format!(r#"<span class="gcount">{count}</span>"#)),
+            "{row}"
+        );
+        assert!(row.contains(about), "{row}");
+        assert!(!row.contains("lb-key"), "{row}");
+    }
     assert!(
         page.body
             .contains(r#"<p class="groups-past"><a href="/labels#past">1 past group</a></p>"#),
@@ -15773,7 +15781,7 @@ async fn a_review_groups_bar_counts_what_others_made_ready_to_merge_apart() {
          0 yours, 1 merged, 2 closed"
     );
     // The sentence keeps to your reviews: the posted one and the held one.
-    let (_, sentence) = pop_counts(&page, "lb-info");
+    let (_, sentence) = pop_counts(&page, "lb-bar-pop");
     assert_eq!(sentence, "2 of 7 others' PRs reviewed by you or on the way");
     // Only the bar tells them apart: the copy still has them in review and
     // left, and Review all left still offers them.
@@ -15797,8 +15805,8 @@ async fn the_counts_popover_lists_only_states_with_prs_then_the_sentence() {
     let row = group_row(list_of(&index, "owed"), label);
     let aria = bar_aria(&page);
     // The popover lists each count but the zeroes, in that order, then the
-    // sentence; the page's "(i)", its bar and the index row's say the same.
-    let (rows, sentence) = pop_counts(&page, "lb-info");
+    // sentence; the page's bar and the index row's say the same.
+    let (rows, sentence) = pop_counts(&page, "lb-bar-pop");
     let nonzero: Vec<(u32, String)> = aria
         .split(", ")
         .map(|w| w.split_once(' ').unwrap())
@@ -15811,37 +15819,26 @@ async fn the_counts_popover_lists_only_states_with_prs_then_the_sentence() {
         sentence.ends_with(" others' PRs reviewed by you or on the way"),
         "{sentence}"
     );
-    assert_eq!(
-        pop_counts(&page, "lb-bar-pop"),
-        (rows.clone(), sentence.clone())
-    );
-    assert_eq!(
-        pop_counts(row, &format!("gpop-{label}")),
-        (rows.clone(), sentence.clone())
-    );
     assert_eq!(pop_counts(row, &format!("gbar-{label}")), (rows, sentence));
-    // The key beside the bar, here and on the page, counts what its popover
-    // does, in the same order.
-    for html in [row, page.as_str()] {
-        assert_eq!(key_counts(html), nonzero, "{html}");
-    }
+    // The key beside the page's bar counts what its popover does, in the
+    // same order; the row has no room for one.
+    assert_eq!(key_counts(&page), nonzero, "{page}");
+    assert!(!row.contains("lb-key"), "{row}");
     assert!(row.contains(r#"<i class="lb-sw lb-good"></i>"#), "{row}");
     assert!(!row.contains("lb-sw lb-held"), "{row}");
-    // "(i)" is in the tab order, the bar only takes a tap.
+    // The bar takes the focus, and its popover describes it.
     assert!(
         row.contains(&format!(
-            r#"<span class="lbi" tabindex="0" aria-describedby="gpop-{label}""#
+            r#"<span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="gbar-{label}">"#
         )),
         "{row}"
     );
-    // The bar's pop is hidden from screen readers, so its opener names it
-    // for the refresh by data-pop.
-    assert!(
-        row.contains(&format!(
-            r#"<span class="lbb" tabindex="-1" data-pop="gbar-{label}">"#
-        )),
-        "{row}"
-    );
+    // Nothing else opens the counts, on any page that has them.
+    let table = f.get("/labels").await.body;
+    for html in [&index, &page, &table] {
+        assert!(html.contains(r#"class="lbb""#), "{html}");
+        assert!(!html.contains("(i)"), "{html}");
+    }
 }
 
 #[tokio::test]
@@ -15871,7 +15868,7 @@ async fn group_members_show_under_their_row_as_the_filter_and_window_leave_them(
         assert_eq!(owed.matches(&row_of(&snap.key)).count(), 1, "{owed}");
     }
     assert!(!page.contains(&row_of(&old.key)), "{page}");
-    assert!(!block.contains("shown"), "{block}");
+    assert!(!block.contains(" of 2 PRs"), "{block}");
     // In the group page's order: the paste's.
     assert!(
         position(block, &row_of(&spring.key)) < position(block, &row_of(&marble.key)),
@@ -15883,7 +15880,7 @@ async fn group_members_show_under_their_row_as_the_filter_and_window_leave_them(
     assert!(block.contains(&row_of(&spring.key)), "{block}");
     assert!(!block.contains(&row_of(&marble.key)), "{block}");
     assert!(
-        block.contains(r#"<span class="gshown">1 of 2 shown</span>"#),
+        block.contains(r#"<span class="gcount">1 of 2 PRs</span>"#),
         "{block}"
     );
 
@@ -15891,7 +15888,7 @@ async fn group_members_show_under_their_row_as_the_filter_and_window_leave_them(
     let page = f.get("/?q=zzz-matches-nothing").await.body;
     let row = group_row(list_of(&page, "owed"), label);
     assert!(
-        row.contains(r#"<span class="gshown">0 of 2 shown</span>"#),
+        row.contains(r#"<span class="gcount">0 of 2 PRs</span>"#),
         "{row}"
     );
     // Its bar counts every member, whatever the filter leaves.
@@ -15914,9 +15911,7 @@ async fn group_rows_count_members_not_polled() {
     let page = f.get("/").await.body;
     let row = group_row(list_of(&page, "owed"), label);
     assert!(
-        row.contains(&format!(
-            r#"<a class="notpolled" href="/labels/{label}">1 not polled</a>"#
-        )),
+        row.contains(r#"<p class="lb-about">1 not polled</p>"#),
         "{row}"
     );
     let covered = f.new_label("Covered", None);
@@ -15967,6 +15962,13 @@ async fn a_review_group_row_offers_copy_review_all_left_paste_and_more() {
             "{action}: {row}"
         );
     }
+    // More opens the group's page first, with no key of its own; on the page
+    // itself it has nothing to open.
+    let open = format!(r#"<div class="menu"><a class="linkbtn" href="{at}">Open group</a>"#);
+    assert!(row.contains(&open), "{row}");
+    let own = f.get(&at).await.body;
+    assert!(own.contains(r#"<div class="menu">"#), "{own}");
+    assert!(!own.contains("Open group"), "{own}");
     assert!(!row.contains("clear-finished"), "{row}");
     // The preset the row's b opens.
     let dialog = f.get(&format!("/intake?group={label}")).await.body;
@@ -16047,9 +16049,25 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         "copyForSlack(row)",
         // On a group's page, they act on its actions.
         r#"if (page === "label") return document.getElementById("lb-acts");"#,
-        // "(i)" and the bar open the counts' popover; d focuses "(i)".
-        r#"const OPENERS = ".rb, .pp, .lbi, .lbb";"#,
-        r#"row.querySelector(e.key === "v" ? ".rb" : ".pp, .lbi")"#,
+        // The bar opens the counts' popover; d focuses it.
+        r#"const OPENERS = ".rb, .pp, .lbb";"#,
+        r#"row.querySelector(e.key === "v" ? ".rb" : ".pp, .lbb")"#,
+        // A click folds the group but on what's its own there, its name
+        // and bar not among them, and is remembered as the button's is.
+        r#"const OWN_ON_GROUP = "button, input, summary, .a, .pop";"#,
+        "e.target.closest(folds ? OWN_ON_GROUP : OWN_TARGET)",
+        "    setOpen(group, open);\n    recordGroup(group, open);\n  }",
+        // Enter on the row does what a click does, never opening its page.
+        "          toggleGroup(row);\n          draw(false);\n          break;",
+        // On its focused name, Enter's click is the row's, as a mouse's is;
+        // the browser keeps only what opens a link elsewhere.
+        "      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;\n      e.preventDefault();",
+        // Your ungrouped PRs' row has nothing to open.
+        "else if (row.dataset.href) go(row.dataset.href);\n        else return;",
+        // But not the click that closes a More menu, nor does More keep the
+        // focus from a click, so Enter still folds the row.
+        "if (!e.altKey && dismissed !== e) toggleGroup(row);",
+        "if (more) more.blur();",
         r#"row.querySelector(".gclear")"#,
         // What a group row starts on the index lands with a push, so Back
         // comes back to the index: the row's own forms, and the cards its
@@ -16060,9 +16078,9 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         r#"if (away && (fromGroupRow(form) || form.closest(".cf[data-from-row]"))) here.assign(to.href);"#,
         // Settling hands a group its served class back; its fold is put back.
         "applyGroups();\n    draw(false);",
-        // The refresh refocuses the bar by its data-pop, and moving rows
+        // The refresh refocuses the bar by its popover, and moving rows
         // closes any popover.
-        "active.dataset.pop",
+        r#"reopen = popover(active) ? active.getAttribute("aria-describedby") : null;"#,
         "const opener = pop && pop.closest(OPENERS);",
         r#"active.matches("button[data-copy], button[data-hold-toggle]") || popover(active)"#,
     ] {
@@ -16096,7 +16114,6 @@ async fn the_refresh_keeps_a_hovered_row_and_popover_steady() {
         ".ib.held-row:not(:hover, .hov, .selected, :focus-within) > .a {",
         ".rb.hov > .pop,",
         ".pp.hov > .pop,",
-        ".lbi.hov > .pop,",
         ".lbb.hov .pop,",
         ".aip.hov > .pop,",
         ".ib > .t a.hov {",

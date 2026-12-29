@@ -191,12 +191,12 @@ const SELECTED: Group = Group {
 const SELECTED_GROUP: Group = Group {
     name: "The selected group",
     keys: &[
-        ("Enter", "open its page"),
+        ("Enter", "fold or unfold it, as a click on it does"),
         (
             "h/l, Left/Right",
             "fold, unfold it; on one of its PRs, h folds it",
         ),
-        ("d", "its counts, as its bar shows them; Esc closes"),
+        ("d", "what its bar counts; Esc closes"),
         ("C", "Copy for Slack, with the ticked groups"),
         ("t/T", "tick it to copy with others, untick all"),
         ("R", "a review group: Review all left (always asks first)"),
@@ -209,7 +209,7 @@ const SELECTED_GROUP: Group = Group {
 const SELECTED_IN_GROUPS: Group = Group {
     name: "The selected group",
     keys: &[
-        ("d", "its counts, while it's open; Esc closes"),
+        ("d", "what its bar counts, while it's open; Esc closes"),
         ("C", "Copy for Slack"),
         ("b", "paste a batch into it, while it's open"),
     ],

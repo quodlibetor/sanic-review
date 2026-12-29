@@ -129,7 +129,7 @@ async fn a_group_of_your_prs_counts_mergeable_ones_apart_and_as_approved() {
         "1 changes requested, 0 commented, 1 waiting for review, 0 needs re-review, \
          1 approved, 1 ready to merge, 2 draft, 1 merged, 1 closed"
     );
-    let (_, sentence) = pop_counts(&body, "lb-info");
+    let (_, sentence) = pop_counts(&body, "lb-bar-pop");
     assert_eq!(sentence, "2 of 6 open PRs approved");
     // The copy has no such state: both are approved there.
     let panel = slack_panel(&body);
@@ -450,7 +450,7 @@ async fn merged_and_closed_prs_stay_under_their_group_until_taken_out() {
     let block = group_block(list_of(&words, "mine"), label);
     assert!(has(block, 6), "{block}");
     assert!(!has(block, 5), "{block}");
-    assert!(block.contains("1 of 6 shown"), "{block}");
+    assert!(block.contains("1 of 6 PRs"), "{block}");
     let ready = f.get("/?status=ready").await.body;
     let block = group_block(list_of(&ready, "mine"), label);
     assert!(!has(block, 6), "{block}");

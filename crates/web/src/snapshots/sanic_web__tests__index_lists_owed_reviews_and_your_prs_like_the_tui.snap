@@ -621,7 +621,7 @@ and more detail</pre>
 <input class="gtick" type="checkbox" hidden autocomplete="off" title="Copy with others (t)" aria-label="Copy your ungrouped PRs with others">
 <b>Ungrouped</b>
 </span>
-<span class="m">1 PR</span>
+<span class="gcount">1 PR</span>
 <span class="a">
 <button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
 </span>
@@ -872,7 +872,7 @@ and more detail</pre>
 <th>
 <kbd>Enter</kbd>
 </th>
-<td>open its page</td>
+<td>fold or unfold it, as a click on it does</td>
 </tr>
 <tr>
 <th>
@@ -884,7 +884,7 @@ and more detail</pre>
 <th>
 <kbd>d</kbd>
 </th>
-<td>its counts, as its bar shows them; Esc closes</td>
+<td>what its bar counts; Esc closes</td>
 </tr>
 <tr>
 <th>

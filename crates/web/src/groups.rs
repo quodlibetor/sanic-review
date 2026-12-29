@@ -143,9 +143,9 @@ pub(crate) fn block(
     }
 }
 
-/// How many of a group's PRs need you, by its name.
+/// How many of a group's PRs need you.
 pub(crate) fn for_you(n: usize) -> Markup {
-    html! { @if n > 0 { " " span.gyou { (n) " for you" } } }
+    html! { @if n > 0 { span.gyou { (n) " for you" } } }
 }
 
 /// What a group's keys act on, which the script reads from the element
@@ -188,7 +188,8 @@ fn paste_href(label: &Label) -> Option<String> {
 /// and More. `look` is their class: words in a row, buttons over the page.
 /// Each key works where the keys show: on the selected row, or
 /// on the page. Copy for Slack reads the hidden text that comes after. The
-/// clear comes back to the index at `back`, if given, or else to the page.
+/// clear comes back to the index at `back`, if given, or else to the page;
+/// only from the index does More open the page, being on it otherwise.
 pub(crate) fn actions(
     app: &App,
     group: &Group,
@@ -226,6 +227,9 @@ pub(crate) fn actions(
         details.more {
             summary.(look) { "More" }
             div.menu {
+                @if back.is_some() {
+                    a.linkbtn href=(page) { "Open group" }
+                }
                 a.linkbtn href={ (page) "/rename" } data-dialog { "Rename" }
                 @if label.is_open() {
                     a.linkbtn href={ (page) "/ungroup" } data-dialog { "Ungroup" }
@@ -266,8 +270,9 @@ fn tick(name: &str) -> Markup {
 }
 
 /// The row of your `listed` PRs in no group, `shown` of which the filter
-/// leaves, for copying them for Slack, alone or with groups. Only the
-/// script can copy, so without it the row is hidden.
+/// leaves, for copying them for Slack, alone or with groups: a group's row
+/// with no bar, and nothing to fold. Only the script can copy, so without
+/// it the row is hidden.
 pub(crate) fn loose_row(copy: &LooseCopy, shown: usize, listed: usize) -> Markup {
     html! {
         div.ib.grow.gloose data-row data-key="ungrouped" data-copy {
@@ -275,11 +280,9 @@ pub(crate) fn loose_row(copy: &LooseCopy, shown: usize, listed: usize) -> Markup
                 (tick("your ungrouped PRs"))
                 b { "Ungrouped" }
             }
-            span.m {
+            span.gcount {
+                @if shown < listed { (shown) " of " }
                 (plural(u32::try_from(listed).unwrap_or(u32::MAX), "PR", "PRs"))
-                @if shown < listed {
-                    " · " span.gshown { (shown) " of " (listed) " shown" }
-                }
             }
             span.a {
                 (copy_button("Copy for Slack", None, "linkbtn"))
@@ -313,9 +316,8 @@ pub(crate) fn ticks_bar() -> Markup {
     }
 }
 
-/// A group's row: its name, "(i)" and how many of its PRs need you, how many
-/// the tab shows when that's not all, its source and its bar; then its
-/// actions.
+/// A group's row, one line: its name, its bar, and how many of its PRs need
+/// you and how many there are; then its actions, over the bar and counts.
 fn row(app: &App, group: &Group, c: &Counts, in_tab: &InTab<'_>, back: &str) -> Markup {
     let (shown, all) = (in_tab.rows.len(), in_tab.listed);
     let label = &group.label;
@@ -328,32 +330,51 @@ fn row(app: &App, group: &Group, c: &Counts, in_tab: &InTab<'_>, back: &str) -> 
         // meaning by data-mine.
         div.ib.grow data-row data-key={ "group:" (id) } data-href=(page) data-group=(id) data-copy
             data-mine[mine] data-paste=[&targets.paste] data-review-left=[&targets.review_left] {
-            // The script folds the group by it, as by h and l.
+            // The script folds the group by it, as by h, l and Enter, and by a click
+            // anywhere on the row but its actions.
             button.gfold type="button" aria-expanded="true" aria-label={ "PRs of " (label.name) } {}
             span.t {
                 (tick(&label.name))
+                // A link for a new tab, and without the script.
                 a href=(page) title=(label.name) { (label.name) }
-                " " (info(label.kind, c, &format!("gpop-{id}")))
+            }
+            span.gbar { (bar(label.kind, c, &format!("gbar-{id}"), &about(label, c))) }
+            span.gcount {
                 (for_you(in_tab.for_you))
-            }
-            span.m {
-                (source_line(label))
+                @if in_tab.for_you > 0 { " · " }
                 @if shown < all {
-                    " · " span.gshown { (shown) " of " (all) " shown" }
-                }
-                @if c.not_polled > 0 {
-                    " · " a.notpolled href=(page) { (c.not_polled) " not polled" }
+                    (shown) " of " (plural(u32::try_from(all).unwrap_or(u32::MAX), "PR", "PRs"))
+                } @else {
+                    (plural(label.members, "PR", "PRs"))
                 }
             }
-            span.gbar { (bar_with_key(label.kind, c, &format!("gbar-{id}"))) }
             span.a { (actions(app, group, &targets, Some(back), "linkbtn")) }
         }
     }
 }
 
-/// The popover the bar and "(i)" open, `id` its own: each state with PRs
-/// in it, by its swatch, then the group's sentence.
-fn counts_pop(kind: LabelKind, c: &Counts, id: &str) -> Markup {
+/// What a group's row leaves to its bar's popover: where it came from, and
+/// how many of its PRs a refresh should poll and doesn't.
+fn about(label: &Label, c: &Counts) -> Vec<String> {
+    let mut lines = Vec::new();
+    let source: Vec<String> = label
+        .source
+        .clone()
+        .into_iter()
+        .chain(dated(label))
+        .collect();
+    if !source.is_empty() {
+        lines.push(source.join(" · "));
+    }
+    if c.not_polled > 0 {
+        lines.push(format!("{} not polled", c.not_polled));
+    }
+    lines
+}
+
+/// The popover the bar opens, `id` its own: each state with PRs in it, by
+/// its swatch, then the group's sentence and the lines of `about`.
+fn counts_pop(kind: LabelKind, c: &Counts, id: &str, about: &[String]) -> Markup {
     html! {
         span.pop role="tooltip" id=(id) {
             table {
@@ -368,17 +389,7 @@ fn counts_pop(kind: LabelKind, c: &Counts, id: &str) -> Markup {
                 }
             }
             p.lb-sentence { (c.sentence(kind)) }
-        }
-    }
-}
-
-/// "(i)": focused, as by Tab or `d` on the selected row, or hovered, it
-/// shows the counts, so they're in reach without a mouse.
-pub(crate) fn info(kind: LabelKind, c: &Counts, id: &str) -> Markup {
-    html! {
-        span.lbi tabindex="0" aria-describedby=(id) aria-label="What the bar counts" {
-            span aria-hidden="true" { "(i)" }
-            (counts_pop(kind, c, id))
+            @for line in about { p.lb-about { (line) } }
         }
     }
 }
@@ -401,10 +412,11 @@ const INSETS: u32 = 224;
 
 /// The bar: one segment per state with members, as wide as they are many.
 /// An SVG, since the page's CSP allows no inline `style` to size a flex
-/// item; every number in it is an integer. Hovered, or tapped, which
-/// focuses it, it shows the counts' popover, `id`; its `aria-label` has
-/// every count, so the popover is hidden from a screen reader here.
-pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str) -> Markup {
+/// item; every number in it is an integer. Hovered or focused, as by Tab or
+/// `d` on the selected row, it shows the counts' popover, `id`, which ends
+/// with the lines of `about` and describes it to a screen reader; the
+/// picture's own `aria-label` has every count, zeroes too.
+pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str, about: &[String]) -> Markup {
     let total: u32 = segments(kind).iter().map(|s| (s.count)(c)).sum();
     // How far a part stands in from each end, so the gap between two is twice
     // it: a pixel or so at the widths bars have, and never most of a single
@@ -428,7 +440,7 @@ pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str) -> Markup {
         }
     }
     html! {
-        span.lbb tabindex="-1" data-pop=(id) {
+        span.lbb tabindex="0" role="group" aria-label="What the bar counts" aria-describedby=(id) {
             span.lb-bar role="img" aria-label=(bar_label(kind, c)) {
                 svg viewBox={ "0 0 " (at.max(1)) " 10" } preserveAspectRatio="none"
                     aria-hidden="true" focusable="false" {
@@ -437,7 +449,8 @@ pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str) -> Markup {
                     }
                 }
             }
-            span aria-hidden="true" { (counts_pop(kind, c, id)) }
+            // Its opener is described by it, so it isn't read twice.
+            span aria-hidden="true" { (counts_pop(kind, c, id, about)) }
         }
     }
 }
@@ -448,7 +461,7 @@ pub(crate) fn bar(kind: LabelKind, c: &Counts, id: &str) -> Markup {
 pub(crate) fn bar_with_key(kind: LabelKind, c: &Counts, id: &str) -> Markup {
     html! {
         span.barline {
-            (bar(kind, c, id))
+            (bar(kind, c, id, &[]))
             span.lb-key aria-hidden="true" {
                 @for segment in segments(kind) {
                     @let n = (segment.count)(c);
@@ -465,14 +478,6 @@ pub(crate) fn bar_with_key(kind: LabelKind, c: &Counts, id: &str) -> Markup {
 
 fn swatch(segment: &Segment) -> Markup {
     html! { i.lb-sw.(format!("lb-{}", segment.class)) {} }
-}
-
-/// "11 PRs · Quinn · pasted Dec 9", leaving out what the label hasn't.
-fn source_line(label: &Label) -> String {
-    let mut parts = vec![plural(label.members, "PR", "PRs")];
-    parts.extend(label.source.clone());
-    parts.extend(dated(label));
-    parts.join(" · ")
 }
 
 /// "pasted Dec 9", or of a group of your PRs, which nothing pasted,
@@ -679,7 +684,7 @@ fn table_row(app: &App, label: &Label, loaded: Option<&Loaded>) -> Markup {
             td.gname {
                 div.gn {
                     a.lb-name href=(page) title=(name) { (name) }
-                    (for_you(loaded.map_or(0, |(group, _)| group.needs_you())))
+                    " " (for_you(loaded.map_or(0, |(group, _)| group.needs_you())))
                 }
             }
             td {
@@ -697,8 +702,7 @@ fn table_row(app: &App, label: &Label, loaded: Option<&Loaded>) -> Markup {
             td.gprogress {
                 @if let Some((_, c)) = loaded {
                     div.gbar {
-                        (bar(label.kind, c, &format!("gbar-{id}")))
-                        (info(label.kind, c, &format!("gpop-{id}")))
+                        (bar(label.kind, c, &format!("gbar-{id}"), &[]))
                     }
                 }
             }

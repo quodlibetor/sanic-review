@@ -553,6 +553,39 @@ mod tests {
         }
     }
 
+    /// A group row's actions cover its bar and counts in the accent's tint,
+    /// a stronger one where a selection already tints the row, and their
+    /// words read on both.
+    #[test]
+    fn a_group_rows_actions_stand_out_over_its_bar() {
+        let strip = &STYLE[STYLE.find(".ib.grow > .a {\n").unwrap()..];
+        let strip = &strip[..strip.find('}').unwrap()];
+        for rule in [
+            "grid-area: 1 / bar / 2 / c;",
+            "background: var(--select);",
+            // Between the actions the mouse reaches the bar.
+            "pointer-events: none;",
+        ] {
+            assert!(strip.contains(rule), "{rule}: {strip}");
+        }
+        assert!(STYLE.contains(
+            ".ib.grow.selected > .a {\n  background: color-mix(in srgb, var(--sel) 70%, var(--select));\n}"
+        ));
+        assert!(
+            STYLE.contains(
+                ".ib.grow:has(> .a > details.more[open]) > .a {\n  visibility: visible;\n}"
+            )
+        );
+        for dark in [false, true] {
+            let (select, sel) = (themed("--select", dark), themed("--sel", dark));
+            let ratio = contrast(themed("--accent", dark), select);
+            assert!(ratio >= 4.5, "dark {dark}: {ratio:.2}");
+            let mixed = [0, 1, 2].map(|i| 0.7 * sel[i] + 0.3 * select[i]);
+            let ratio = contrast(themed("--accent-hover", dark), mixed);
+            assert!(ratio >= 4.5, "dark {dark}, selected: {ratio:.2}");
+        }
+    }
+
     /// A group on the index is one outlined box round its row and its
     /// members; hover in it tints the box grey and lifts the title bar, a
     /// selection does it in the accent, and both mix the two.

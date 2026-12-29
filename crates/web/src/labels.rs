@@ -326,7 +326,7 @@ pub(crate) fn short_date(at: &str) -> Option<String> {
     Some(format!("{} {day}", MONTHS.get(month.checked_sub(1)?)?))
 }
 
-/// The page's head: the name, "(i)" and how many need you, then the group row's actions,
+/// The page's head: the name and how many need you, then the group row's actions,
 /// whose keys work here, then the bar. A past group says how it ended.
 fn header(app: &App, group: &Group) -> Markup {
     let label = &group.label;
@@ -334,11 +334,11 @@ fn header(app: &App, group: &Group) -> Markup {
     html! {
         div.lb-head {
             div.lb-title {
-                // An id, so the refresh brings "(i)"'s counts with the bar's.
+                // An id, so the refresh brings the name and how many need you.
                 h1 #lb-name {
-                    (label.name) " " (groups::info(label.kind, &c, "lb-info"))
+                    (label.name)
                     @if group.is_mine() { " " span.lb-kind title="A group of your own PRs" { "mine" } }
-                    (groups::for_you(group.needs_you()))
+                    " " (groups::for_you(group.needs_you()))
                 }
                 @match (label.closed_at.as_deref().and_then(short_date), label.closed_why) {
                     (None, _) => {}

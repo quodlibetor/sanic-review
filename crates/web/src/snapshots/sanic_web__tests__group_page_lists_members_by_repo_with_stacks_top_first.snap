@@ -86,38 +86,7 @@ expression: "readable(&f, &shown)"
 <main>
 <div class="lb-head">
 <div class="lb-title">
-<h1 id="lb-name">SANIC-3368 <span class="lbi" tabindex="0" aria-describedby="lb-info" aria-label="What the bar counts">
-<span aria-hidden="true">(i)</span>
-<span class="pop" role="tooltip" id="lb-info">
-<table>
-<tr>
-<td>
-<i class="lb-sw lb-need">
-</i>
-</td>
-<td>
-<b>1</b> drafted</td>
-</tr>
-<tr>
-<td>
-<i class="lb-sw lb-left">
-</i>
-</td>
-<td>
-<b>6</b> left</td>
-</tr>
-<tr>
-<td>
-<i class="lb-sw lb-dashed">
-</i>
-</td>
-<td>
-<b>1</b> yours</td>
-</tr>
-</table>
-<p class="lb-sentence">1 of 7 others' PRs reviewed by you or on the way</p>
-</span>
-</span> <span class="gyou">2 for you</span>
+<h1 id="lb-name">SANIC-3368 <span class="gyou">2 for you</span>
 </h1>
 </div>
 <div class="lb-buttons" id="lb-acts" data-paste="/intake?group=1" data-review-left="/labels/1/review-left">
@@ -158,7 +127,7 @@ org/other
 </div>
 <div id="lb-state">
 <span class="barline">
-<span class="lbb" tabindex="-1" data-pop="lb-bar-pop">
+<span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="lb-bar-pop">
 <span class="lb-bar" role="img" aria-label="1 drafted, 6 left, 0 held, 0 running or queued, 0 posted, 0 ready to merge, 1 yours, 0 merged, 0 closed">
 <svg viewBox="0 0 800 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
 <rect class="lb-bseg lb-need" x="4" y="0" width="92" height="10">

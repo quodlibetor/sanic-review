@@ -3363,28 +3363,27 @@ fonttools (run through `uv`, which only this task needs) to
   - **Group rows.** The open groups are rows of the tabs: review groups
     in Reviews you owe, groups of your PRs in Your PRs, under a "Groups"
     heading with how many, after Needs you and before the other sections.
-    Those with a PR that needs you come first, each saying "2 for you" by
-    its name, and then the rest, both most recently created first: a group
-    pasted lately that asks nothing of you yet doesn't push down one that
-    does. Each group is a group row with the rows of its members
-    the tab lists under it, in the group page's order (repos in
-    paste order, stacks top first, then loose PRs); those PRs show only
-    there, not in a status section too, and the PRs in no group of the
-    tab's kind follow in the status sections as before. A group of your PRs
-    with none in it, every one cleared or removed, has no row: it stays
-    open, so the pickers and `labels list` still offer its name, the next
-    PR added brings its row back, and `/labels` lists it. In a group of your
-    PRs its merged and closed members have a row too, and one GitHub no
-    longer shows, led by how it ended, until cleared or removed: they
-    count in "N of M shown", not in the tab's count or the filter's, and a
-    status or state picked in the filter hides them. A PR of yours in a
-    review group stays in Your PRs, ungrouped there, with "Remove from"
-    its group in its "group" menu. A
+    Those with a PR that needs you come first, each saying "2 for you"
+    beside its count, and then the rest, both most recently created first: a
+    group pasted lately that asks nothing of you yet doesn't push down one
+    that does. Each group is a group row with the rows of its members the
+    tab lists under it, in the group page's order (repos in paste order,
+    stacks top first, then loose PRs); those PRs show only there, not in a
+    status section too, and the PRs in no group of the tab's kind follow in
+    the status sections as before. A group of your PRs with none in it,
+    every one cleared or removed, has no row: it stays open, so the pickers
+    and `labels list` still offer its name, the next PR added brings its row
+    back, and `/labels` lists it. In a group of your PRs its merged and
+    closed members have a row too, and one GitHub no longer shows, led by
+    how it ended, until cleared or removed: they count in "3 of 5 PRs", not
+    in the tab's count or the filter's, and a status or state picked in the
+    filter hides them. A PR of yours in a review group stays in Your PRs,
+    ungrouped there, with "Remove from" its group in its "group" menu. A
     group is one outlined box with rounded corners: its row is the title
     bar, its members sit under it in the same columns as the rows outside
     it, so the tags of the whole list line up, and the outline closes round
-    the bottom (round the row alone when folded). The box answers hover
-    and selection of its row or any member, each state its own look:
+    the bottom (round the row alone when folded). The box answers hover and
+    selection of its row or any member, each state its own look:
     - hovered, nothing in it selected: a light grey tint (`--raise`) over
       the box, and the title bar the full grey, raised a little
       (`--lift`), as a hovered row is grey where a selected one is accent;
@@ -3398,20 +3397,22 @@ fonttools (run through `uv`, which only this task needs) to
       box's tint, as on any row. With
     no PR listed in the tab, its group rows come before the tab's "No
     reviews requested." or "No open PRs of yours."
-    - The row has the name (a link to the group page; the full name is
-      its `title`, and CSS truncates a long one), "(i)", a source line
-      ("11 PRs · Quinn · pasted Dec 9", each part
-      left out when absent; a group of your PRs, which nothing pasted, says
-      "created Dec 9"), "1 not polled" linking to the group page
-      while a refresh should poll a member and doesn't, and the segmented
-      bar, with its key beside it in words: "2 drafted", each state with
-      members by its swatch, in the bar's order, those that ask for you in
-      ink. So a group reads without opening anything, and a segment's
-      colour never has to be remembered. The table of groups has no room
-      for the key in its row, so there "(i)" and the bar open it. There's no
-      "mine" marker: the Your PRs tab already says whose PRs they are. The
-      group page, with no tab to say so, has the marker, and the table of
-      groups says "yours" in its Kind column.
+    - The row is one line: the fold button, the box to tick, the name (its
+      `title` has it whole, and CSS truncates a long one), the segmented
+      bar, and at the end the counts, "2 for you · 5 PRs". The bar and the
+      counts have most of the line, in columns that take nothing from what's
+      in them, so the bars line up from group to group. The rest is in the
+      bar's popover (see Group page, Counts), the key to its colours: after
+      the counts by state, where the group came from ("Quinn · pasted Dec
+      9", each part left out when absent; a group of your PRs, which nothing
+      pasted, says "created Dec 9"), and "1 not polled" while a refresh
+      should poll a member and doesn't. On a narrower window it's still one
+      line, with a shorter bar, and where the actions would reach over the
+      name they leave out their keys; on a phone the bar goes under the
+      name, and the selected row's actions under that. There's no "mine"
+      marker: the Your PRs tab already says whose PRs they are. The group
+      page, with no tab to say so, has the marker, and the table of groups
+      says "yours" in its Kind column.
     - The bar has one segment per state with members, as wide as it is
       many, with a gap between two, so neighbours part without relying on
       their colours. They run from what's left to do to what's over: what
@@ -3432,47 +3433,63 @@ fonttools (run through `uv`, which only this task needs) to
       popover's swatches: a tag's tint has its word on it, and without one
       it disappears into the page. Any two segments can touch, since those
       between them may be absent, so a test holds every pair apart, to a
-      colour-blind eye too. The bar and
-      "(i)" after the name open the counts' popover (see Group page,
-      Counts).
+      colour-blind eye too. The bar opens the counts' popover (see Group
+      page, Counts).
     - The filter and the recency window apply to the members, as to any
       row: the bar counts every member, but only the members the filter
-      and window leave are listed. With some filtered out the source line
-      adds "1 of 3 shown", counted against the members the tab lists before
+      and window leave are listed. With some filtered out the count
+      reads "1 of 3 PRs", counted against the members the tab lists before
       the filter, as the section headings count. A group with none shown
       still shows its row, so its actions stay in reach.
     - The row is a list row: `j`/`k` select it, with a PR row's hover and
-      selected look, and its actions show on hover, focus or selection,
-      their keys only on the selected row. Copy for Slack (`C`), then
+      selected look, and its actions show on hover, focus or selection, and
+      while its More menu is open, their keys only on the selected row. They
+      cover the bar and the counts, on an opaque strip in the accent's tint
+      (`--select`), a stronger one (towards `--sel`) where a selection
+      already tints the row. The strip lets the mouse through between the
+      actions, so a hover there still opens the bar's popover and a click
+      still folds the group; with the bar focused, as by `d`, and the mouse
+      elsewhere, the strip gives way to it. Copy for Slack (`C`), then
       Review all left (`R`, review groups with PRs left; its card always
       asks, and leaves out a PR whose changes reach `.claude`, as the group
       page's does) or Clear merged & closed (`X`, groups of your PRs with
       some to clear; it comes back to the index, whose note has the Undo),
       Paste into group (`b`, Paste a batch with the group preset, as
-      `/intake?group=<id>`), and More: Rename, Ungroup and Delete, the group
-      page's cards. They're words in the rows, which have many of them, and
-      buttons on the group page, as they're what it's for. Started from an index row, Review all
-      left (`R`), Rename and Ungroup all land on the group page (Ungroup's
-      with its Undo), and Delete on `/labels`; each adds that page to the
-      browser's history, so Back returns to the index. (An action's
-      landing elsewhere replaces the page it started on.) Copy for Slack copies the text the row carries hidden,
-      the group page's. `Enter` or a click opens the group page.
-    - A group folds by `h`/Left and unfolds by `l`/Right on its row, by
-      `z` on it or one of its PRs, or by the row's ▸ button; `h` or `z` on
-      a member folds the group and selects its row. A folded group keeps
-      its row, and `j`/`k` skip its members. The fold is remembered for
-      this browser with the status sections' (the `sanic-review.groups`
-      map, by the group's `label-<id>`), and wins from then on. One you've
-      never folded or unfolded starts folded when none of its shown PRs need
-      you, as its row already says what there is, and unfolded when some do,
-      while a filter is on, so what it finds is in view, and while the PR
-      you've selected is in it. The server says which
+      `/intake?group=<id>`), and More: Open group, a link to the group page,
+      which that page's own More leaves out, then Rename, Ungroup and
+      Delete, the group page's cards. A click elsewhere closes the menu, as
+      Esc does, and folds nothing. They're words in the rows, which have
+      many of them, and buttons on the group page, as they're what it's for.
+      Started from an index row, Review all left (`R`), Rename and Ungroup
+      all land on the group page (Ungroup's with its Undo), and Delete on
+      `/labels`; each adds that page to the browser's history, so Back
+      returns to the index. (An action's landing elsewhere replaces the page
+      it started on.) Copy for Slack copies the text the row carries hidden,
+      the group page's.
+    - `Enter`, or a click anywhere on the row but its actions and its box,
+      folds or unfolds the group, the name and the bar included, and selects
+      the row, with the focus on the name too; dragging to select text does
+      nothing. A tap on the bar opens its popover too, as there's no hover
+      to. The name is still a link to the group page, for the browser's ways
+      to open one in a new tab (as Ctrl, Cmd or Shift with a click, or a
+      middle click, does anywhere on the row), and for a page without the
+      script.
+    - A group folds by `h`/Left and unfolds by `l`/Right on its row, by `z`
+      on it or one of its PRs, by `Enter` or a click on the row, or by its ▸
+      button; `h` or `z` on a member folds the group and selects its row. A
+      folded group keeps its row, and `j`/`k` skip its members. The fold is
+      remembered for this browser with the status sections' (the
+      `sanic-review.groups` map, by the group's `label-<id>`), and wins from
+      then on. One you've never folded or unfolded starts folded when none
+      of its shown PRs need you, as its row already says what there is, and
+      unfolded when some do, while a filter is on, so what it finds is in
+      view, and while the PR you've selected is in it. The server says which
       (`data-starts-folded`) and the script folds it, as the page loads: a
       group that's open stays open through the live refreshes until the next
       load, even once nothing in it needs you, since you may be reading it,
-      while one that starts to need you opens. Those only a filter opened fold
-      again without it. Without the script
-      every group is open, since nothing there could unfold one.
+      while one that starts to need you opens. Those only a filter opened
+      fold again without it. Without the script every group is open, since
+      nothing there could unfold one.
     - **Ticks.** Each group row has a box to tick (`t`), and Copy for Slack
       from any row, by its button or `C`, takes that row and every ticked
       one, as one post: Reviews you owe's, then Your PRs', each newest first
@@ -3485,13 +3502,15 @@ fonttools (run through `uv`, which only this task needs) to
       row is gone. The server renders each row's text, and the script only
       joins it: when any row has quoted stacks, those without use their
       typed-bullet HTML (`SlackCopy::typed`), with a `<br>` between groups.
-    - **Ungrouped PRs.** Under the groups of Your PRs, a row "Ungrouped · 5
-      PRs" copies the PRs that follow it in no group, and ticks like a
-      group's. It takes those the tab lists before the filter, so within
-      the recency window and not archived, whatever the filter hides, in
-      the order of a group of your PRs. Alone they're copied with no
-      heading; with groups, under "Other" and their counts. It has no
-      page, and shows only while there are some and with the script.
+    - **Ungrouped PRs.** Under the groups of Your PRs, a row "Ungrouped",
+      one line like a group's, with its count but no bar and nothing to
+      fold, so `Enter` does nothing on it, copies the PRs that follow it in
+      no group, and ticks like a group's. It takes those the tab lists
+      before the filter, so within the recency window and not archived,
+      whatever the filter hides, in the order of a group of your PRs. Alone
+      they're copied with no heading; with groups, under "Other" and their
+      counts. It has no page, and shows only while there are some and with
+      the script.
     - The rows are inside `#panes`, so the lists' refresh and the
       filter's submits bring them, with no out-of-band swap of their own.
       A More menu open as the lists refresh opens again. Under
@@ -3508,12 +3527,12 @@ fonttools (run through `uv`, which only this task needs) to
     a 400. Every group has the same columns: its name (a link to its page,
     cut short with the whole name as its `title`), whether it's yours or a
     review group, how many PRs, its source, when it was pasted or created,
-    how and when it ended ("finished Dec 9" or "ungrouped Dec 9"), its bar
-    with "(i)", then a column for each action: Copy for Slack, Paste into
-    group, Rename, Ungroup and Delete, with no More menu. What a group lacks
-    leaves its cell empty, so the columns stay put: Paste, Ungroup and the
-    bar on a past group, the bar and Copy on one with no PRs. Review all left
-    and Clear merged & closed stay on the index and the group page.
+    how and when it ended ("finished Dec 9" or "ungrouped Dec 9"), its bar,
+    then a column for each action: Copy for Slack, Paste into group, Rename,
+    Ungroup and Delete, with no More menu. What a group lacks leaves its
+    cell empty, so the columns stay put: Paste, Ungroup and the bar on a
+    past group, the bar and Copy on one with no PRs. Review all left and
+    Clear merged & closed stay on the index and the group page.
     - Its column heads are small dim text, and its headings are the lists': "Empty"
       and "Past" as the section headings are, and a past group's name neither
       bold nor in full ink, like the title of a finished PR.
@@ -5030,8 +5049,8 @@ fonttools (run through `uv`, which only this task needs) to
   to it after Accept all, its Undo and Ask the agent to revise: only
   opening the page asks.
 - **Group page.** `/labels/<id>` shows one label (the UI says group), and
-  is where Enter on its index row goes and where a past group is read: a
-  crumb (`Home / Groups / <name>`), the name with "(i)" ("mine" too for a
+  is where Open group in its index row's More goes and where a past group
+  is read: a crumb (`Home / Groups / <name>`), the name ("mine" too for a
   group of your PRs), the index group row's actions (see Group rows), and
   under them the group's bar. A past group adds one line, "Finished: every
   PR settled, Dec 9" or "Ungrouped by you, Dec 9"; its actions are Copy for
@@ -5043,31 +5062,30 @@ fonttools (run through `uv`, which only this task needs) to
   clicks a reflow would misdirect (see Live refresh), and swaps the
   name, the actions and the bar with it; without the script it
   still works as plain pages.
-  - **Counts.** The bar and "(i)", here and on the index row, open a
-    popover, on hover or on focus: Tab reaches "(i)", `d` on the selected
-    group row focuses it, a tap on the bar focuses the bar, and Esc closes
-    it. It lists each state with members, by its swatch, in the bar's order,
-    a gone one as closed and zeroes left out, then "X of Y others' PRs
-    reviewed by you or on the way": Y counts the members that aren't yours,
-    merged, closed, gone or archived, and X those of them posted, drafted,
-    running, queued or held. Every state comes from
+  - **Counts.** The bar, here, on the index row and in the table of groups,
+    opens a popover, on hover or on focus: `d` on the selected group row
+    focuses it, as Tab does where the lists don't take that key, and Esc
+    closes it. It lists each state with members, by its swatch, in the bar's
+    order, a gone one as closed and zeroes left out, then "X of Y others'
+    PRs reviewed by you or on the way": Y counts the members that aren't
+    yours, merged, closed, gone or archived, and X those of them posted,
+    drafted, running, queued or held. Every state comes from
     `sanic_store::progress`, and counts, order and words from
     `labels::counts` and `segments()`. The bar alone has one more, ready to
     merge: a held or left PR, not a draft, that's `mergeable` (see PR state
-    under Terminal UI) and that a person's approval stands on; a bot's
-    isn't enough. One you approved, or whose head you reviewed, stays posted,
-    and one drafted, running or queued stays that; one pushed since you
-    commented is left again, so it can be ready to merge. It changes only what the bar
-    counts: Review all left still starts such a PR, a hold still holds it,
-    Copy for Slack still gives its progress, it settles nothing, and the
-    sentence counts it only if it's held. The bar's `aria-label` keeps every
-    count, zeroes included, so the bar's copy of the popover is hidden from
-    screen readers; "(i)" is described by its own. A refresh brings the
-    name, and with it "(i)"'s counts, along with the bar, and a popover
-    open on either opens again on the row that comes back. The key beside
-    the bar comes from `segments()` too, so it can't differ from the
-    popover, which adds the sentence; the key is hidden from screen readers,
-    which have the bar's `aria-label`.
+    under Terminal UI) and that a person's approval stands on; a bot's isn't
+    enough. One you approved, or whose head you reviewed, stays posted, and
+    one drafted, running or queued stays that; one pushed since you
+    commented is left again, so it can be ready to merge. It changes only
+    what the bar counts: Review all left still starts such a PR, a hold
+    still holds it, Copy for Slack still gives its progress, it settles
+    nothing, and the sentence counts it only if it's held. The bar's
+    `aria-label` keeps every count, zeroes included, and the focused bar is
+    described by its popover, which is otherwise hidden from screen readers.
+    A popover open as a refresh swaps the bar opens again on the one that
+    comes back. The key beside the group page's bar comes from `segments()`
+    too, so it can't differ from the popover, which adds the sentence; the
+    key is hidden from screen readers, which have the bar's `aria-label`.
   - **Rows.** Repos in paste order, each with a note ("one stack of 4, top
     first"), then its stacks top first, then its loose PRs
     (`sanic_core::stack::arrange`). In a group of your PRs a repo's stacks
@@ -5278,11 +5296,11 @@ fonttools (run through `uv`, which only this task needs) to
   Revise box, and
   on the index `v` and `d` open the selected row's reviewers and lead
   popovers, which `Esc` closes (with `d` on a `.claude` hold's chip,
-  `Enter` opens or folds its warning; see The `.claude` hold), `+` opens the selected row's "group"
-  menu (see Groups on rows), and on a group row (see Group rows) `h`/`l`
-  and Left/Right fold and unfold it, `d` focuses its "(i)", which shows
-  its counts, `C` copies it for Slack with the ticked ones, `t` ticks it
-  and `T` unticks all, `R` opens its
+  `Enter` opens or folds its warning; see The `.claude` hold), `+` opens
+  the selected row's "group" menu (see Groups on rows), and on a group row
+  (see Group rows) `h`/`l` and Left/Right fold and unfold it, `Enter` does
+  either, `d` focuses its bar, which shows its counts, `C` copies it for
+  Slack with the ticked ones, `t` ticks it and `T` unticks all, `R` opens its
   Review all left card, `X` clears a group of your PRs of its merged and
   closed PRs (elsewhere `X` still shows or hides archived PRs), and `b`
   opens Paste a batch into it. On a group page `j`/`k`/`g`/`G`/`Enter`
@@ -5291,7 +5309,7 @@ fonttools (run through `uv`, which only this task needs) to
   says so), `X` and `b` act on the group, and `q` goes back to the
   index. Landing on a group page also makes it the list a posted review
   goes back to.
-  `Enter` opens the selected PR, `j`/`k` move into a folded group,
+  `Enter` opens a selected PR, `j`/`k` move into a folded group,
   opening it until the selection leaves, and `z` folds or unfolds the
   selected row's group. On the index and a group page, `Esc` with
   nothing else to take it clears the selection, a PR's row or a group's:
