@@ -2625,6 +2625,12 @@ main:has(> .cf) {
 .cf .btns .btn {
   font-size: var(--text-lg);
   padding: var(--space-4) 0.9rem;
+  /* Long ones, with counts in them, are wider than a phone. */
+  white-space: normal;
+}
+
+.cf .btns .btn .k {
+  white-space: nowrap;
 }
 
 .cf.ok {
