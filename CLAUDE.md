@@ -22,7 +22,11 @@ and subagents are trusted: with Skill or Agent in an agent's tools, the
 skills and agents Claude Code loads (your `skills`, linked into each run's
 `sanic` plugin, and possibly the PR's own `.claude/` and those of each
 `--add-dir` checkout) run as the user and could reach credentials stored
-on disk. Never link a PR checkout's skills into the plugin. Don't add code paths that weaken the rest of
+on disk. Never link a PR checkout's skills into the plugin. `local.command` runs
+as the user in their own checkouts, without GitHub token variables: it, its
+arguments and where it runs come only from the user's config, its output is
+untrusted and only compared or shown, and no agent, chat or MCP tool can start
+it or see what it said. Don't add code paths that weaken the rest of
 this, and keep the trust boundary documented in `docs/DESIGN.md` (Tools,
 Security) when it changes. A review of someone else's PR whose head has a
 `.claude` path, or a path a `.claude` symlink leads to, from its own commits or
