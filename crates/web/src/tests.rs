@@ -4446,19 +4446,22 @@ async fn auto_review_authors_are_not_held_and_settings_lists_them() {
         })
         .unwrap()
         .unwrap();
+    f.store()
+        .record_check(&key(8), "base", "h9", Ok(&[]))
+        .unwrap();
     let queue_row = |page: &str| {
         let at = page.find(&format!(r#"id="run-{}""#, run.id)).unwrap();
         page[at..at + page[at..].find("</li>").unwrap()].to_owned()
     };
     // Members not known yet: held.
     let row = queue_row(&f.get("/queue").await.body);
-    assert!(row.contains("held · "), "{row}");
+    assert!(row.contains(&stag("t-held s-pause", "Held")), "{row}");
 
     let author = eight.author.to_ascii_lowercase();
     let members = HashMap::from([(team, std::collections::HashSet::from([author]))]);
     sender.send_replace(auto.with_members(Arc::new(members)));
     let row = queue_row(&f.get("/queue").await.body);
-    assert!(!row.contains("held · "), "{row}");
+    assert!(row.contains(&stag("t-run s-ring", "Queued")), "{row}");
 
     let page = f.get("/settings").await.body;
     assert!(page.contains("Reviewed without waiting"), "{page}");
@@ -10035,6 +10038,69 @@ async fn status_tag_says_a_failed_run_and_each_kind_of_hold() {
     ] {
         assert_eq!(group_of(&index, title), "Held", "{title}");
     }
+}
+
+#[tokio::test]
+async fn the_queue_tags_a_run_as_the_index_does_and_says_what_holds_it() {
+    let f = fixture(true).await;
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
+    queue_pr(&f, 52, "Claude findings", Some(Ok(&found)));
+    queue_pr(&f, 53, "Claude check failed", Some(Err("no network")));
+    queue_pr(&f, 54, "Claude checking", None);
+    let tag_in_queue = |queue: &str, title: &str| {
+        let row = queue
+            .split(r#"<li class="qrow"#)
+            .find(|row| row.contains(title))
+            .unwrap();
+        let tag = &row[position(row, r#"<span class="stag "#)..];
+        tag[..position(tag, "</span>") + "</span>".len()].to_owned()
+    };
+    let (index, queue) = (f.get("/").await.body, f.get("/queue").await.body);
+    for title in [
+        "Manual hold",
+        "Claude findings",
+        "Claude check failed",
+        "Claude checking",
+    ] {
+        let (classes, word) = lead_of(&index, title);
+        assert_eq!(tag_in_queue(&queue, title), stag(&classes, &word));
+    }
+    assert!(queue.contains("Manual reviews are holding some"), "{queue}");
+    assert!(
+        queue.contains(
+            "Some of these bring <code>.claude</code> changes, or couldn't be checked for them, so"
+        ),
+        "{queue}"
+    );
+
+    // Each reason is given only while it holds one.
+    for (check, want) in [
+        (
+            Ok(&found[..]),
+            "Some of these bring <code>.claude</code> changes, so they're held",
+        ),
+        (
+            Err("no network"),
+            "Some of these couldn't be checked for <code>.claude</code> changes, so they're held",
+        ),
+    ] {
+        let f = fixture(false).await;
+        queue_pr(&f, 51, "Claude", Some(check));
+        let queue = f.get("/queue").await.body;
+        assert!(queue.contains(want), "{queue}");
+    }
+
+    // Without manual reviews, only `.claude` holds any.
+    let f = fixture(false).await;
+    queue_pr(&f, 51, "Goes by itself", Some(Ok(&[])));
+    let queue = f.get("/queue").await.body;
+    assert_eq!(
+        tag_in_queue(&queue, "Goes by itself"),
+        stag("t-run s-ring", "Queued")
+    );
+    assert!(!queue.contains("held until you start them"), "{queue}");
+    assert!(!queue.contains("Manual reviews are holding"), "{queue}");
 }
 
 /// The owed tab's "N need you" chip, if it has one.

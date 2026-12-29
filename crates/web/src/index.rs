@@ -758,15 +758,26 @@ fn needs_you_tag(pr: &OwedReview, label: &str) -> Tag {
     if label != "held" {
         return Tag::new("Failed", Tone::Bad, Shape::Dot);
     }
-    // A `.claude` hold wins over manual reviews, as in the popover.
-    match &pr.claude_hold {
+    queued_tag(pr.claude_hold.as_ref(), true)
+}
+
+/// A queued review's tag, by the PR's `.claude` hold and whether `manual`
+/// reviews hold it. The former wins, as in the popover: it's the one to know
+/// of before you start it.
+pub(crate) fn queued_tag(claude: Option<&ClaudeHold>, manual: bool) -> Tag {
+    match claude {
         Some(hold) if !hold.findings.is_empty() => {
             Tag::new("Touches .claude", Tone::Safety, Shape::Warning)
         }
         Some(hold) if hold.warns() => Tag::new(".claude unchecked", Tone::Safety, Shape::Warning),
-        Some(_) => checking_tag(),
-        None => Tag::new("Held", Tone::Held, Shape::Pause),
+        Some(hold) if hold.waits() => checking_tag(),
+        _ if manual => Tag::new("Held", Tone::Held, Shape::Pause),
+        _ => Tag::new("Queued", Tone::Run, Shape::Ring),
     }
+}
+
+pub(crate) fn running_tag() -> Tag {
+    Tag::new("Running", Tone::Run, Shape::Spinner)
 }
 
 /// A run waiting for its head's `.claude` check, held or queued to start
@@ -805,8 +816,8 @@ fn owed_run_tag(pr: &OwedReview, overview: &Overview) -> Tag {
     match pr.latest_status() {
         None => quiet("Waiting", Shape::Ring),
         Some("queued") if checking(pr) => checking_tag(),
-        Some("queued") => Tag::new("Queued", Tone::Run, Shape::Ring),
-        Some("running") => Tag::new("Running", Tone::Run, Shape::Spinner),
+        Some("queued") => queued_tag(None, false),
+        Some("running") => running_tag(),
         Some("succeeded") if pr.latest_run.as_ref().is_some_and(|r| r.no_update) => {
             quiet("No update", Shape::Check)
         }

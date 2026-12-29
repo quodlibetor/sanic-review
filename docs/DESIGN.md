@@ -3637,8 +3637,12 @@ fonttools (run through `uv`, which only this task needs) to
   numbered. Each row says the PR, its author, whether it's a review (and
   its trigger) or a regeneration of a run, the head it reviews, its
   profile, and how long it's been queued or running; a previous attempt's
-  error shows as one dim line, and a row whose profile manual reviews hold
-  says `held`. Empty, it says so.
+  error shows as one dim line. Each has the tag its PR's row has on the
+  index for such a run (`index::queued_tag`), so a hold reads the same in
+  both: `Running`, `Queued`, `Checking .claude`, `Held` by manual reviews, or
+  `Touches .claude` and `.claude unchecked`, which win over `Held`. Lines
+  over the list say what manual reviews and `.claude` hold, and that it waits
+  for you to start it. Empty, it says so.
 
   `↑` and `↓` move a queued run one place. That's what runs next, not a
   hint: the worker takes the first queued run in this order. A move is

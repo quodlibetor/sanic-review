@@ -5084,7 +5084,7 @@ ol.queue {
 
 .qrow {
   display: grid;
-  grid-template-columns: 2.5rem 1fr auto auto;
+  grid-template-columns: 2.5rem 9.5rem minmax(0, 1fr) auto auto;
   gap: var(--space-10);
   align-items: baseline;
   padding: var(--space-8) var(--space-10);
@@ -5112,6 +5112,15 @@ ol.queue {
 
 .qrow.running .qpos {
   color: var(--accent);
+}
+
+/* A long name breaks rather than widen the page. */
+.qwhat {
+  overflow-wrap: anywhere;
+}
+
+.qwhat .ref {
+  white-space: normal;
 }
 
 .qwhat .t {
@@ -5148,6 +5157,35 @@ ol.queue {
 
 form.qmove {
   display: inline;
+}
+
+/* On a phone the tag and the time share the row's first line, over the PR. */
+@media (max-width: 640px) {
+  .qrow {
+    grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+    grid-template-areas: "pos tag when" ". what what" ". acts acts";
+    gap: var(--space-5) var(--space-8);
+  }
+
+  .qpos {
+    grid-area: pos;
+  }
+
+  .qtag {
+    grid-area: tag;
+  }
+
+  .qwhat {
+    grid-area: what;
+  }
+
+  .qwhen {
+    grid-area: when;
+  }
+
+  .qrow > .a {
+    grid-area: acts;
+  }
 }
 
 .qmove .linkbtn[disabled] {

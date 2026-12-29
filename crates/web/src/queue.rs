@@ -14,10 +14,13 @@ use serde::Deserialize;
 use tracing::info;
 
 use crate::{
-    App, Error, Shared, cells, output,
+    App, Error, Shared, cells,
+    index::{queued_tag, running_tag},
+    output,
     page::{self, Kind, csrf_field, first_line, keycap, pr_ref, row_key},
     pr::short,
     pr_href,
+    status::Tag,
 };
 
 /// The queue, and the keys that act on it.
@@ -40,20 +43,35 @@ fn list(app: &App) -> Result<Markup, Error> {
     let queued = entries.iter().filter(|e| e.is_movable()).count();
     let now = app.clock.now();
     let manual = app.manual_reviews();
-    let any_held = entries
-        .iter()
-        .any(|e| !e.is_running() && manual.holds(&e.profile, &e.author));
     // Running runs have no place in the queue; the rest are numbered from 1.
     let mut place = 0;
-    let placed: Vec<(usize, &QueueEntry)> = entries
-        .iter()
-        .map(|entry| {
-            if entry.is_movable() {
-                place += 1;
+    let mut manual_holds = false;
+    // Whether a `.claude` hold is for changes found, or for a check that failed.
+    let (mut changes, mut unchecked) = (false, false);
+    let mut placed: Vec<(usize, &QueueEntry, Tag)> = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let tag = if entry.is_running() {
+            running_tag()
+        } else if entry.is_movable() {
+            place += 1;
+            let held = manual.holds(&entry.profile, &entry.author);
+            manual_holds |= held;
+            let claude = app
+                .store()
+                .claude_hold(&entry.key)
+                .map_err(Error::pr(&entry.key))?;
+            if let Some(hold) = claude.as_ref().filter(|hold| hold.warns()) {
+                let found = !hold.findings.is_empty();
+                changes |= found;
+                unchecked |= !found;
             }
-            (place, entry)
-        })
-        .collect();
+            queued_tag(claude.as_ref(), held)
+        } else {
+            // You started it, so nothing holds it.
+            queued_tag(None, false)
+        };
+        placed.push((place, entry, tag));
+    }
     Ok(html! {
         div #queue hx-get="/queue" hx-trigger=(crate::live::TRIGGER) hx-select="#queue"
             hx-select-oob="#counts" hx-swap="outerHTML" {
@@ -65,15 +83,27 @@ fn list(app: &App) -> Result<Markup, Error> {
                     }
                 }
             }
-            @if any_held {
+            @if manual_holds {
                 p.held { "Manual reviews are holding some of these until you start them." }
+            }
+            @if changes || unchecked {
+                p.safety {
+                    "Some of these "
+                    @if changes { "bring " code { ".claude" } " changes" }
+                    @if changes && unchecked { ", or " }
+                    @if unchecked {
+                        "couldn't be checked for "
+                        @if changes { "them" } @else { code { ".claude" } " changes" }
+                    }
+                    ", so they're held until you start them."
+                }
             }
             @if entries.is_empty() {
                 p.queue-empty { "Nothing is queued or running." }
             } @else {
                 ol.queue {
-                    @for (place, entry) in &placed {
-                        (row(app, entry, *place, queued, now, manual.holds(&entry.profile, &entry.author)))
+                    @for (place, entry, tag) in &placed {
+                        (row(app, entry, *place, queued, now, tag))
                     }
                 }
             }
@@ -81,15 +111,15 @@ fn list(app: &App) -> Result<Markup, Error> {
     })
 }
 
-/// One run. A running one is marked `▶` and can't be moved: its place is
-/// behind it.
+/// One run, tagged as its PR is on the index. A running one is marked `▶` and
+/// can't be moved: its place is behind it.
 fn row(
     app: &App,
     entry: &QueueEntry,
     place: usize,
     queued: usize,
     now: std::time::SystemTime,
-    held: bool,
+    tag: &Tag,
 ) -> Markup {
     let running = entry.is_running();
     let movable = entry.is_movable();
@@ -99,6 +129,7 @@ fn row(
            data-row data-key=(entry.run_id) data-href=(pr_href(&entry.key))
            data-cancel=(cancel) data-movable[movable] {
             span.qpos { @if running { "▶" } @else { (place) } }
+            span.qtag { (tag.render_tag()) }
             span.qwhat {
                 a.t href=(pr_href(&entry.key)) { (clean_title(&entry.title)) }
                 div.m {
@@ -125,10 +156,8 @@ fn row(
             }
             span.qwhen {
                 @if running {
-                    "running"
-                    @if let Some(at) = &entry.started_at { " · started " (cells::since(now, at)) }
+                    @if let Some(at) = &entry.started_at { "started " (cells::since(now, at)) }
                 } @else {
-                    @if held { "held · " }
                     "queued " (cells::since(now, &entry.queued_at))
                 }
             }
