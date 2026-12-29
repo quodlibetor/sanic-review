@@ -269,8 +269,9 @@ fn moved(store: &Store, run: &QueuedRun, pushed: bool) -> Result<Head> {
         );
         Some(Replace::ByHand {
             key: key.clone(),
-            // You may have changed it since the run was sent here.
-            effort: store.run_effort(run.id)?,
+            // Not its PR's, which the new review follows by itself, also when you
+            // change that before it starts.
+            effort: store.runs_own_effort(run.id)?,
         })
     } else {
         info!(head = %head, "the PR moved to {head} while it waited to start");
@@ -4552,15 +4553,12 @@ pub(crate) mod tests {
     /// nothing would drop it.
     #[tokio::test]
     async fn a_run_sent_back_once_its_pr_moved_is_superseded_and_replaced() {
-        let high = sanic_core::config::Effort::High;
         for (by_hand, coming) in [(true, false), (true, true), (false, false), (false, true)] {
             let (worker, store, run, mut poller) = gated(by_hand, &[]);
             let key = &run.request.key;
             {
                 let mut store = store.lock().unwrap();
                 assert!(store.claim_run(run.id).unwrap());
-                // Since the run was sent to the worker, whose copy has none.
-                store.set_pr_effort(key, Some(high)).unwrap();
                 store
                     .record_summary(&gated_pr("h2", &[]), "me", "p", &[])
                     .unwrap();
@@ -4578,13 +4576,55 @@ pub(crate) mod tests {
             let expected = match (by_hand, coming) {
                 (true, _) => Some(Replace::ByHand {
                     key: key.clone(),
-                    effort: Some(high),
+                    effort: None,
                 }),
                 (false, false) => Some(Replace::Automatic(key.clone())),
                 (false, true) => None,
             };
             let replaced = poller.replaced.try_recv().ok();
             assert_eq!(replaced, expected, "{by_hand} {coming}");
+        }
+    }
+
+    /// The review in its place has the effort the run was given, and none that's
+    /// only its PR's, which it would then keep when you change that.
+    #[tokio::test]
+    async fn a_moved_runs_replacement_gets_only_its_own_effort() {
+        use sanic_core::config::Effort;
+        for own in [None, Some(Effort::Low)] {
+            for at_the_gate in [false, true] {
+                let (worker, store, run, mut poller) = gated(true, &[]);
+                let key = &run.request.key;
+                {
+                    let store = store.lock().unwrap();
+                    if let Some(own) = own {
+                        assert!(store.set_effort(run.id, own).unwrap());
+                    }
+                    assert!(store.claim_run(run.id).unwrap());
+                    store.set_pr_effort(key, Some(Effort::High)).unwrap();
+                }
+                let moves = || {
+                    let mut store = store.lock().unwrap();
+                    let moved = gated_pr("h2", &[]);
+                    store.record_summary(&moved, "me", "p", &[]).unwrap();
+                };
+                let stop = Stopper::default();
+                if at_the_gate {
+                    let gated = worker.gated_context(&run, &stop);
+                    let (ctx, ()) = tokio::join!(gated, summarize(&mut poller, moves, FETCHED));
+                    assert!(ctx.unwrap().is_none());
+                } else {
+                    moves();
+                    stop.stop(Stop::Recheck);
+                    worker.record(&run, &stop, Ok(None)).unwrap();
+                }
+                let expected = Replace::ByHand {
+                    key: key.clone(),
+                    effort: own,
+                };
+                let replaced = poller.replaced.try_recv().unwrap();
+                assert_eq!(replaced, expected, "at the gate: {at_the_gate}");
+            }
         }
     }
 

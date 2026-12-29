@@ -1015,6 +1015,18 @@ impl Store {
         effort_in(&self.conn, id)
     }
 
+    /// The effort run `id` was itself started at or given since, whatever its
+    /// PR's is; `None` if it follows that.
+    pub fn runs_own_effort(&self, id: i64) -> Result<Option<Effort>> {
+        let own: Option<Option<String>> = self
+            .conn
+            .query_row("SELECT effort FROM runs WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(known_effort(own.flatten().as_deref()))
+    }
+
     /// Stores a finished review's drafts and marks the run succeeded.
     pub fn finish_review(&mut self, id: i64, result: &ReviewResult) -> Result<()> {
         self.finish(id, result, None)
@@ -3292,6 +3304,8 @@ mod tests {
             .unwrap();
         assert_eq!(store.run_effort(run.id).unwrap(), Some(Effort::Max));
         assert_eq!(store.run_effort(999).unwrap(), None);
+        assert_eq!(store.runs_own_effort(run.id).unwrap(), None);
+        assert_eq!(store.runs_own_effort(999).unwrap(), None);
     }
 
     #[test]

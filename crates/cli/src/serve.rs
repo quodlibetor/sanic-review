@@ -6243,6 +6243,39 @@ pub(crate) mod tests {
         assert!(store.starts_after_check(run.id).unwrap());
     }
 
+    /// With no effort of its own, the replacement goes by its PR's, also as that
+    /// changes while it waits; one of its own stays.
+    #[tokio::test]
+    async fn a_replacement_follows_its_prs_effort_unless_it_has_its_own() {
+        for own in [None, Some(Effort::Max)] {
+            let pr = key();
+            let mut store = Store::open_in_memory().unwrap();
+            store
+                .record_whole(&pr_snapshot(&pr), "me", "p", &[])
+                .unwrap();
+            store.set_pr_effort(&pr, Some(Effort::High)).unwrap();
+            let store = Mutex::new(store);
+            let starter = Starter {
+                manual: watch::channel(ManualReviews::default()).1,
+                start: mpsc::unbounded_channel().0,
+                checks: mpsc::unbounded_channel().0,
+                runs: mpsc::unbounded_channel().0,
+                skips: watch::channel(SkipRules::default()).1,
+            };
+            let replace = Replace::ByHand {
+                key: pr.clone(),
+                effort: own,
+            };
+            replace_moved(replace, &store, &starter, "me");
+            let store = store.lock().unwrap();
+            let run = store.queued_review(&pr).unwrap().unwrap();
+            assert_eq!(run.effort, own.or(Some(Effort::High)));
+            store.set_pr_effort(&pr, Some(Effort::Low)).unwrap();
+            let now = store.run_effort(run.id).unwrap();
+            assert_eq!(now, own.or(Some(Effort::Low)));
+        }
+    }
+
     /// An automatic run's replacement is queued as intake queues one, and
     /// handed to the hold.
     #[tokio::test]

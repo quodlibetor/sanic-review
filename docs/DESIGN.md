@@ -1572,7 +1572,8 @@ each is (Downloads, under Dashboard). What the refresh found decides:
 - Another head, for a run you started or released by hand: the run is
   `superseded` with no drafts, and a review of the new head is started
   in its place as Review all left starts one (`review_now` flagged to
-  start once checked), at the run's effort: past manual reviews, and
+  start once checked), at the run's own effort if it has one, else following
+  the PR's: past manual reviews, and
   only once the new head's `.claude` check finds nothing, so the hold
   still decides.
 - Another head, for an automatic run: it's `superseded` the same way.
