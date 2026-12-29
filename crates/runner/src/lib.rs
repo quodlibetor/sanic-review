@@ -6,6 +6,7 @@ pub mod claude;
 pub mod diff;
 pub mod downloads;
 pub mod extra;
+pub mod local;
 pub mod mirror;
 pub mod packages;
 pub mod place;
