@@ -7,6 +7,7 @@ use sanic_runner::{
     chat::ChatTools,
     extra::Owner,
     place::Place,
+    prompt::DEPENDENCY_SOURCE,
     review::{AgentProfile, AgentTools, RunSettings},
 };
 use sanic_store::{Asker, OpenChat};
@@ -140,6 +141,14 @@ async fn a_chat_that_may_edit_gets_searches_only() {
     assert_eq!(w.code("org/rings").await, "not_in_this_chat");
     assert!(!w.chats_dir().exists());
     w.search(json!({ "query": "one" })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_chat_gets_no_packages() {
+    let (mut w, _) = World::chatting(Visibility::Public).await;
+    let _chat = w.opened(false, false);
+    let asked = w.ask(DEPENDENCY_SOURCE, json!({ "name": "rings" })).await;
+    assert_eq!(asked.unwrap_err().code, "not_in_this_chat");
 }
 
 #[tokio::test]
@@ -448,6 +457,7 @@ async fn unmarked(printed: bool, before: bool) -> (World, PathBuf) {
         program: "sanic-review".into(),
         data_dir: w.data.clone(),
         dir: w.chats_dir(),
+        dependencies: false,
         failed: Arc::default(),
         waits: Arc::default(),
     }
@@ -574,8 +584,10 @@ async fn a_chat_gets_back_what_the_session_had_at_the_commits_it_had() {
             private_from_public: false,
             trusted_bases: vec![],
             references: vec![],
+            dependency_source: sanic_core::config::DependencySource::Public,
             git_url: w.git_url(),
             head_sha: "h1".into(),
+            base_sha: "b1".into(),
             timeout: Duration::from_mins(1),
         };
         w.access.give_chat_back(&chat.open, terms, &had).await

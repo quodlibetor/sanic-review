@@ -380,11 +380,19 @@ impl Material {
             without_results: Some(empty.count()),
             cut_short: searches.iter().filter(cut).count(),
         };
+        // One given again isn't on record twice.
+        let refused = context.packages.iter().filter_map(|p| p.error.as_deref());
+        let packages = Asked {
+            requests: self.calls(prompt::DEPENDENCY_TOOL),
+            refused: by_code(refused),
+            ..Asked::default()
+        };
         let snapshots = context.references.iter();
         Measured {
             failures: self.failures(items),
             checkouts,
             searches: looked_up,
+            packages,
             tools_error: context.tools_error.clone(),
             snapshots: snapshots
                 .filter_map(|r| {
@@ -487,6 +495,8 @@ pub struct Measured {
     /// Of the run's own agent, not of a chat's.
     pub checkouts: Asked,
     pub searches: Asked,
+    /// Of the source of what the PR depends on.
+    pub packages: Asked,
     /// Why the agent couldn't use sanic-review's own tools, if it couldn't.
     pub tools_error: Option<String>,
     /// The snapshots that weren't the latest, or weren't there.
@@ -756,6 +766,13 @@ mod tests {
                 error: Some("rate_limited".into()),
                 ..Default::default()
             }],
+            packages: vec![sanic_store::PackageAsked {
+                asked_at: String::new(),
+                name: "gold-rings".into(),
+                version: None,
+                checksum: None,
+                error: Some("not_in_lockfile".into()),
+            }],
             ..RunContext::default()
         };
         // Quoting the call points at its answer too.
@@ -774,6 +791,7 @@ mod tests {
         );
         assert_eq!(measured.checkouts.requests, 1);
         assert_eq!(measured.checkouts.refused["not_in_reach"], 1);
+        assert_eq!(measured.packages.refused["not_in_lockfile"], 1);
         // A chat's aren't the review's.
         assert!(measured.searches.refused.is_empty());
         assert!(measured.compacted && measured.narrowed);

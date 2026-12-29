@@ -341,6 +341,7 @@ fn measured_text(measured: &Measured) -> String {
     let mut lines = vec![
         asked_text("checkout requests", &measured.checkouts),
         asked_text("searches", &measured.searches),
+        asked_text("dependencies' source", &measured.packages),
     ];
     if let Some(why) = &measured.tools_error {
         lines.push(format!(

@@ -17,6 +17,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use sanic_core::{
     config::{DependencySource, Effort, Profile, Reach, RunnerSettings},
+    lockfile::CARGO_LOCK,
     pr::PrKey,
     repo::{RepoName, Visibility},
     run::{
@@ -80,6 +81,8 @@ pub struct AgentTools {
     pub data_dir: PathBuf,
     /// Where what it asks for lands, empty as it starts.
     pub dir: PathBuf,
+    /// Whether it may ask for the source of what the PR depends on.
+    pub dependencies: bool,
     /// Set if Claude Code didn't connect to the bridge, to the status it
     /// gave, for whoever kept a clone.
     pub failed: Arc<OnceLock<String>>,
@@ -88,10 +91,13 @@ pub struct AgentTools {
 }
 
 impl AgentTools {
-    /// Writes run `run`'s `--mcp-config` in `run_dir`.
-    async fn write_config(&self, run: i64, run_dir: &Path) -> Result<PathBuf> {
+    /// Writes run `run`'s `--mcp-config` in `run_dir`, for one that has the tool
+    /// for `dependencies` or not. `serve` checks each call of that itself.
+    async fn write_config(&self, run: i64, dependencies: bool, run_dir: &Path) -> Result<PathBuf> {
         let path = run_dir.join("mcp.json");
-        self.write_bridge(&["--run", &run.to_string()], &path)
+        let run = run.to_string();
+        let args = ["--run", &run, "--dependencies"];
+        self.write_bridge(&args[..if dependencies { 3 } else { 2 }], &path)
             .await?;
         Ok(path)
     }
@@ -599,8 +605,10 @@ impl ReviewRunner {
             worktree.path().parent().unwrap_or(worktree.path()),
             &ctx.url,
         )?;
+        let dependencies = has_dependencies(settings, worktree, &ctx.url).await;
+        let with = (&*read_paths, &plugin, dependencies);
         let (system_prompt, required) =
-            system_prompt(run, settings, effort, &diff_path, &read_paths, &plugin).await?;
+            system_prompt(run, settings, effort, &diff_path, with).await?;
         let args = prompt::finder_args(effort, &diff_path);
         let target = target(run)?;
         let mut brief = match Self::brief(worktree, run_dir, run, ctx, settings, &diff).await? {
@@ -615,12 +623,8 @@ impl ReviewRunner {
         write(&run_dir.join("prompt.md"), &brief).await?;
 
         let add_dirs = add_dirs(run, run_dir, settings, &read_paths);
-        let mcp_config = match &settings.tools {
-            Some(tools) => Some(tools.write_config(run.id, run_dir).await?),
-            None => None,
-        };
-        let mcp = mcp_config.as_deref();
-        let mcp = mcp.map(|config| (config, prompt::TOOLS));
+        let mcp = write_mcp(settings, run.id, dependencies, run_dir).await?;
+        let mcp = mcp.as_ref().map(|(config, tools)| (&**config, *tools));
         let schema = schema(run, target, &required);
         let index = DiffIndex::parse(&diff);
         let mut transcripts = vec![run_dir.join("transcript.jsonl")];
@@ -923,6 +927,32 @@ fn with_run_report(schema: &mut Value, required: &[String]) {
     }
 }
 
+/// Whether the agent gets the tool for the source of packages: if it may, and the
+/// PR has a lockfile that says which those are.
+async fn has_dependencies(settings: &RunSettings, worktree: &Worktree, url: &str) -> bool {
+    if !settings.tools.as_ref().is_some_and(|t| t.dependencies) {
+        return false;
+    }
+    worktree.has_named(CARGO_LOCK).await.unwrap_or_else(|err| {
+        tracing::warn!(url, "looking for the PR's lockfiles failed: {err:?}");
+        false
+    })
+}
+
+/// Writes the config of run `run`'s own tools, if it has any, and names them.
+async fn write_mcp(
+    settings: &RunSettings,
+    run: i64,
+    dependencies: bool,
+    run_dir: &Path,
+) -> Result<Option<(PathBuf, &'static [&'static str])>> {
+    let Some(tools) = &settings.tools else {
+        return Ok(None);
+    };
+    let config = tools.write_config(run, dependencies, run_dir).await?;
+    Ok(Some((config, prompt::tools(dependencies))))
+}
+
 /// The system prompt for `run` with `settings` at `effort` on the diff at
 /// `diff_path`, reading its instruction files and procedure, and the
 /// skills that procedure requires of `plugin`'s and the built-ins.
@@ -931,8 +961,7 @@ async fn system_prompt(
     settings: &RunSettings,
     effort: Effort,
     diff_path: &Path,
-    read_paths: &[&Path],
-    plugin: &Plugin,
+    (read_paths, plugin, dependencies): (&[&Path], &Plugin, bool),
 ) -> Result<(String, Vec<String>)> {
     let profile = &settings.profile;
     let mut instructions = Vec::new();
@@ -977,6 +1006,7 @@ async fn system_prompt(
         &profile.withheld,
         read_paths,
         settings.tools.as_ref().map(|_| &profile.reach),
+        dependencies,
     );
     Ok((prompt, required))
 }
@@ -1403,6 +1433,7 @@ mod tests {
             program: "sanic-review".into(),
             data_dir: "/data".into(),
             dir: "/data/extra/1".into(),
+            dependencies: false,
             failed: Arc::default(),
             waits: Arc::new(Waits::up_to(Duration::from_secs(5))),
         });
@@ -1450,7 +1481,8 @@ mod tests {
         };
         let told = async |run: &QueuedRun| {
             let diff = Path::new("/pr.diff");
-            let told = system_prompt(run, &settings, Effort::High, diff, &[], &plugin).await;
+            let told =
+                system_prompt(run, &settings, Effort::High, diff, (&[], &plugin, false)).await;
             told.unwrap().0
         };
         assert!(told(&run).await.contains("sanic/rings: not here yet"));

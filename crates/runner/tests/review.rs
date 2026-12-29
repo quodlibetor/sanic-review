@@ -10,6 +10,7 @@ use std::{
     future::pending,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -24,7 +25,8 @@ use sanic_core::{
     },
 };
 use sanic_runner::{
-    review::{AgentProfile, ReviewRunner, Reviewed, RunSettings},
+    prompt::DEPENDENCY_TOOL,
+    review::{AgentProfile, AgentTools, ReviewRunner, Reviewed, RunSettings},
     vcs::VcsResolver,
 };
 use serde_json::json;
@@ -215,6 +217,53 @@ async fn a_procedures_finder_skill_is_pointed_at_the_runs_diff() {
         run_dir.join("pr.diff").display()
     );
     assert!(system.contains(&args), "{system}");
+}
+
+#[tokio::test]
+async fn an_agent_gets_packages_only_if_it_may_and_the_pr_has_a_lockfile() {
+    let output = success(&json!({
+        "summary": "Fine.", "suggested_verdict": "none", "comments": []
+    }));
+    let mut s = setup("", &output, Duration::from_secs(30));
+    for (lockfile, may, has) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        if lockfile {
+            let github = Path::new(&s.git_url);
+            let work = github.join("work");
+            common::git(&work, &["checkout", "-q", "pr"]);
+            s.run.request.head_sha = common::commit(&work, "Cargo.lock", &format!("# {may}\n"));
+            let to = github.join("org/repo.git");
+            let to = to.to_string_lossy();
+            common::git(&work, &["push", "-q", &to, "pr:refs/pull/7/head"]);
+        }
+        let mut settings = s.settings(profile(vec![]));
+        settings.tools = Some(AgentTools {
+            program: "sanic-review".into(),
+            data_dir: s.data.path().into(),
+            dir: s.data.path().join("extra/3"),
+            dependencies: may,
+            failed: Arc::default(),
+            waits: Arc::default(),
+        });
+        s.review(&s.run, &context(), &settings, pending())
+            .await
+            .unwrap()
+            .expect("not cancelled");
+        let args = read(s.fake.path(), "args");
+        let allowed = arg_after(&args, "--allowedTools").unwrap();
+        let run_dir = s.data.path().join("runs/3");
+        let (system, mcp) = (read(&run_dir, "system.md"), read(&run_dir, "mcp.json"));
+        let told = [
+            allowed.contains(DEPENDENCY_TOOL),
+            system.contains(DEPENDENCY_TOOL),
+            mcp.contains("--dependencies"),
+        ];
+        assert_eq!(told, [has; 3], "lockfile: {lockfile}, may: {may}");
+        assert!(allowed.contains("mcp__sanic__checkout_repo"));
+    }
 }
 
 #[tokio::test]

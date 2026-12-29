@@ -15,7 +15,7 @@ use sanic_runner::{
     extra::Owner,
     mirror::Mirrors,
     place::Place,
-    prompt::CHECKOUT_REPO,
+    prompt::{CHECKOUT_REPO, DEPENDENCY_SOURCE},
     review::{GivenBack, RunSettings},
 };
 use sanic_store::{Asker, OpenChat, SessionCheckout};
@@ -67,6 +67,12 @@ impl Access {
         let _busy = chats::in_use(&self.data_dir, id).ok_or_else(over)?;
         // Again, as it may have ended before its files were held.
         let chat = self.open_chat(id)?;
+        if tool == DEPENDENCY_SOURCE {
+            return Err(Refusal::new(
+                "not_in_this_chat",
+                "Only a review gets the source of packages, not a chat with it.",
+            ));
+        }
         // By what `sanic-review chat` recorded as it began, not by what the
         // bridge says.
         if chat.allow_edits && tool == CHECKOUT_REPO {
@@ -350,7 +356,9 @@ impl Terms {
             private_from_public: settings.profile.private_reach_from_public,
             trusted_bases: settings.profile.trusted_bases.clone(),
             references: settings.profile.reference_repos.clone(),
+            dependency_source: settings.profile.dependency_source,
             head_sha: run.request.head_sha.clone(),
+            base_sha: run.request.base_sha.clone(),
             git_url: settings.git_url.clone(),
             timeout: settings.timeout,
         }

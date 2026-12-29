@@ -41,10 +41,13 @@ webbrowser.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 insta.workspace = true
 sanic-store = { workspace = true, features = ["test-support"] }
 # The tests break a store table to see a read fail.
 rusqlite.workspace = true
+sha2.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true

@@ -7,6 +7,9 @@
 //! directory never changes once it's checked out, and all of a run's or a
 //! chat's go when it ends.
 //!
+//! A run's directory has the packages its agent asks for too, unpacked in
+//! `extra/<run>/crates.io/<name>-<version>`.
+//!
 //! A chat has its run's directory already. One beside it would have Claude Code
 //! ask you, each time, whether you trust that too.
 //!
@@ -22,6 +25,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr};
 use sanic_core::{
     hold::{Finding, findings},
+    lockfile::Crate,
     pr::PrKey,
     repo::RepoName,
 };
@@ -30,6 +34,10 @@ use crate::{
     mirror::{Mirrors, remove_worktree},
     snapshot::{DEFAULT_REF, branch_tip, check_commit, check_name, check_out},
 };
+
+/// What packages are in, beside the owners of checkouts. GitHub has no owner with
+/// a `.` in its name.
+const CRATES_IO: &str = "crates.io";
 
 /// An open PR's head, as GitHub last had it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -107,6 +115,13 @@ impl Extras {
             .join(&repo.owner)
             .join(&repo.name)
             .join(commit)
+    }
+
+    /// Where run `run` has, or would have, `krate`.
+    #[must_use]
+    pub fn package_path(&self, run: i64, krate: &Crate) -> PathBuf {
+        let packages = self.dir(Owner::Run(run)).join(CRATES_IO);
+        packages.join(krate.dir())
     }
 
     /// Where `owner` has, or would have, the diff of `repo`'s PR `pr` from
@@ -249,7 +264,8 @@ impl Extras {
     /// alike. What can't be removed is left for the next time.
     pub async fn remove(&self, owner: Owner) {
         let dir = self.dir(owner);
-        for login in dirs(&dir) {
+        let packages = dir.join(CRATES_IO);
+        for login in dirs(&dir).into_iter().filter(|dir| *dir != packages) {
             for name in dirs(&login) {
                 let part = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned());
                 let (Some(login), Some(repo)) = (part(&login), part(&name)) else {

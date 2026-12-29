@@ -71,7 +71,7 @@ As implemented, not as hoped:
   still read them (see above). A poisoned PR could get it to quote a
   file into a draft. Read drafts before posting them.
 - **An agent can ask for more repositories, within its profile's reach.**
-  It has two tools of sanic-review's own. `search_code` has the running `serve`
+  It has tools of sanic-review's own. `search_code` has the running `serve`
   search the repositories that the profile's `repos` or `reach` covers, with
   GitHub's code search, so the text it looks for goes to GitHub. `checkout_repo`
   has it fetch the default branch of one, or the head of an open PR there, for
@@ -85,6 +85,14 @@ As implemented, not as hoped:
   with `--allow-edits` it can only search. `agent_github = false` turns the
   tools off for a profile. A skill's shell commands could use them as any
   running review or open chat.
+- **An agent can read the crates that a public PR depends on.** With
+  `dependency_source`, `serve` downloads one that the PR's `Cargo.lock` pins from
+  crates.io, checks it against the lockfile's checksum, and unpacks it for the
+  agent to read. Nothing in it is built or run. That tells crates.io which crate
+  someone at your address looks at, and nothing of you or the PR. PRs in private
+  repositories don't have it unless the profile sets
+  `dependency_source = "always"`; `"never"` turns it off for all, and so does
+  `agent_github = false`. Chats don't have it.
 - **Reviews of public PRs don't get your private repositories.** When the
   PR's repository is public, its agent is given, and can ask for, only the
   profile's public ones, unless the profile sets

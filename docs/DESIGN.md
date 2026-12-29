@@ -2121,8 +2121,10 @@ repositories it wasn't given. It has two tools for that:
   path to read. With the number of an open PR in that repository (`pr`), it
   checks out the PR's head instead.
 
-`agent_github = false` leaves both out for a profile. Chats have them too, with
-the differences under Tools in chats below.
+A review may have a third, for the source of the packages the PR depends on (see
+What the PR depends on below). `agent_github = false` leaves all of them out for
+a profile. Chats have the first two, with the differences under Tools in chats
+below.
 
 `serve` does the work, and Claude Code talks to it through a bridge. The run's
 `mcp.json`, passed as `--mcp-config`, names one server, `sanic`, which is
@@ -2272,6 +2274,74 @@ given those repositories, as it does ones it checked out.
 Access ends when the agent does, whether it finished, failed or was cancelled:
 calls in progress are stopped, then the run's directory is removed. `serve`
 removes what a killed one left as it starts.
+
+**What the PR depends on.** `mcp__sanic__dependency_source` takes the `name` of a
+crate, and its `version` if there are several, and answers with a path to read
+its source at. It's for Rust and crates.io only. The answer also says whether the
+PR adds or removes that version and which others there are, so that an agent can
+compare the two sides of an update.
+
+A run has the tool only if its profile lets it and the PR has a `Cargo.lock`, and
+only then does its prompt mention it. A download tells crates.io that someone at
+your address looks at that crate, which for a private repository says something
+of what it's built from. So `dependency_source` in a profile is:
+- `"public"`, the default: for PRs in public repositories. GitHub is asked which
+  the PR's is as the run starts and again for each call, and no answer counts as
+  private (`private_pr`).
+- `"always"`: for private ones too.
+- `"never"`: for none.
+
+The `Cargo.lock` is the PR author's word, so it only chooses among what crates.io
+has (`sanic_core::lockfile`):
+- Every `Cargo.lock` in the tree is read from the mirror by commit, at the PR's
+  head and where it left its base, up to a number and size. A symlink isn't one,
+  and one that isn't a lockfile counts as absent.
+- An entry counts only if its `source` is exactly what Cargo writes for crates.io,
+  it has a checksum, and its name and version are ones crates.io could have. Any
+  other is refused (`not_from_registry`), as one in the lockfile format that keeps
+  checksums apart is.
+- The agent's name only picks an entry. What's sent is the entry's.
+- Two checksums for one version are refused (`checksum_mismatch`), and the agent
+  is told that it's worth a comment.
+
+`serve` downloads the archive from crates.io's download host
+(`sanic_runner::packages`), whose address is fixed in the code. crates.io gets the
+crate's name and version, and a user agent that names neither sanic-review nor
+you: no token, repository or PR. The request is over HTTPS, follows no redirect,
+and is spaced from the one before. If crates.io says to wait, nothing is asked of
+it until then. An attempt that crawls or breaks off is made again a few times.
+The archive is thrown away unless its SHA-256 is the one that the lockfile has.
+It's then kept in `packages/` in the data dir for every run, where no agent can
+read, up to a total size, past which those unused for longest go. Its checksum is
+checked again each time it's used.
+
+Anyone may have written a crate, so it's unpacked by our own rules, and nothing in
+it is ever built or run:
+- Its size packed and unpacked, its number of entries, and the length and depth of
+  a path have limits, counted while it unpacks and not taken from what it says.
+- Everything has to be under the one directory a crate's archive has. An absolute
+  path, a `..`, one path twice or a second size for a file spoils all of it.
+- Only regular files and directories are made, none of them executable. Links and
+  special files are left out.
+- So is what could pass for instructions, skills or settings: `.claude` and
+  anything else that begins so, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.git` and
+  the like, in any case and at any depth. The answer says how many entries that
+  was.
+
+It's unpacked beside the archives and then put in place whole, at
+`extra/<run id>/crates.io/<name>-<version>`, a copy for each run. It goes with the
+run's directory. So a session that a later review resumes doesn't have it any
+more, and is told to ask again, which needs no download while the archive is kept.
+Each request is recorded in `run_packages`, one that's given before any of it is
+where the agent can read it.
+
+A run may have a limited number of crates, fewer of those that the PR adds, since
+its author chose them, and no more once what it has takes up too much. A call
+waits only so long, since that counts toward `runner.timeout_secs`. A download
+that outlasts its call goes on, for the next that asks. The run's log shows it
+like a repository's (see Downloads under Dashboard).
+
+Chats don't have the tool: `serve` refuses it whatever the bridge says.
 
 **Checkouts in a resumed session.** A session that a push review or regeneration
 resumes still has the paths of what it checked out, which are gone. So before the
@@ -2539,7 +2609,8 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, for a PR the base's commit its diff is from, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it. `chat` is the chat that asked, null for the run's own agent, `given_back` marks what it got for its session having had it, and `landed` a checkout that was made in full, without which it isn't something the session had. One that failed, or took too long, once it had begun says so in `error`, and a row after it has what the agent got instead |
 | `run_searches` | per code search a run's agent asked `serve` for: when, its text, repository, path, extension, language and page as the agent gave them, how many results it was given, how many were dropped as not its to have, or why it got nothing; and the chat that asked, as in `run_checkouts` |
 | `run_search_repos` | per search, the repositories its results were from, the PR's own aside |
-| `run_downloads` | per run, what it waited for from GitHub, in order: the repository or PR, whether its agent asked for it, whether it got it or went on without it and why, and for its download why it failed, the bytes received, how long it took and how many attempts it needed. Written as the run ends; until then it's in memory |
+| `run_packages` | per crate a run's agent asked `serve` for the source of: when, its name and version, as the agent gave them until they're found in the PR's lockfile, the checksum of what it was given, recorded before it could read any, or why it got nothing |
+| `run_downloads` | per run, what it waited for from GitHub or crates.io, in order: the repository, PR or crate, whether its agent asked for it, whether it got it or went on without it and why, and for its download why it failed, the bytes received, how long it took and how many attempts it needed. Written as the run ends; until then it's in memory |
 | `run_withheld` | per run, the repositories its profile names that it didn't get because anyone may read its review |
 | `chats` | per chat whose agent can ask `serve` for repositories: its run, the run whose worktree it's in, when it was opened and closed, whether it may edit files, and whether it's a printed command. One open chat at most per worktree |
 | `reference_repos` | per reference repository, its default branch and commit as last looked at, when, and the error of the last refresh if it failed |
@@ -3949,7 +4020,8 @@ fonttools (run through `uv`, which only this task needs) to
   **Downloads.** Before the transcript, from before the agent starts, the
   log has a line for each thing the run waits for from GitHub: the PR's own
   head, if the mirror lacks it, and its reference repositories. What its
-  agent asks for as it goes has its lines after the transcript. One that
+  agent asks for as it goes, crates from crates.io included, has its lines
+  after the transcript. One that
   needed no download has no line. A line says what's going on: a wait for
   sanic-review's own copy, GitHub preparing it, how much was received and
   how fast, unpacking, checking out, and at the end how much it was and how
@@ -5559,7 +5631,8 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
 
 - PR content is untrusted and may contain prompt injection. The mitigation is
   capability-based: the agent can't post or push, and reaches the network
-  only through `serve`'s read-only tools, within its profile's reach, so the
+  only through `serve`'s tools, which only read, from GitHub within its
+  profile's reach and from crates.io what the PR's `Cargo.lock` pins, so the
   worst it can do is write a bad draft that you then read. That holds as
   far as its skills are trustworthy, and by default sanic-review trusts
   them: with `Skill` in its tools, a skill's shell commands run as you,
@@ -5580,7 +5653,7 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   checkout's fetch itself goes through git, as a review's checkout does.
 - The socket those calls come through is guarded by its file's permissions
   and the caller's user id, as `gh`'s stored token is. It takes those
-  two tools' calls and nothing else. Any process of yours can call it as any run in
+  tools' calls and nothing else. Any process of yours can call it as any run in
   progress or any open chat, a skill's shell commands included, and so have what
   that run's profile reaches. That includes a chat you printed the command for
   and haven't cleaned up. It can also open a chat itself, by running
@@ -5589,6 +5662,15 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   It's the agent's own text, so it can quote anything the agent has read, a
   private repository's code or a `read_paths` file included. It goes nowhere
   else, and only reads, but a PR's text can choose it.
+- For a PR in a public repository, or any with `dependency_source = "always"`,
+  crates.io can see from your address which of the PR's crates an agent looks
+  into. It's asked for nothing that the PR's `Cargo.lock` doesn't pin from there,
+  so an agent can't send it text of its own. A PR's author can: a name and version
+  they put in the lockfile, which they could look up themselves. A URL, host or
+  name from a PR, a crate or an agent never decides where `serve` connects.
+- A crate's archive is unpacked in `serve`'s process, held to limits and to its own
+  directory (see What the PR depends on under Runner). Its files are data to the
+  agent, as a PR's are, and can hold a prompt injection as well.
 - Text in a PR can steer what an agent asks for, and what it finds can reach
   a draft. The profile's reach and the public-PR rule bound that. Only
   repositories in reach are fetched, so a PR can't make `serve` contact one

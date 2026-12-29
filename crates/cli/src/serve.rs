@@ -38,6 +38,7 @@ use sanic_github::{ApiError, Client, MAX_SUMMARIES, Token};
 use sanic_runner::{
     downloads::{Downloads, Lines},
     mirror::Mirrors,
+    packages::{CratesIo, Packages},
     place::Place,
     review::RunSettings,
     vcs::VcsResolver,
@@ -406,7 +407,14 @@ pub(crate) async fn open_to_agents(
             return None;
         }
     };
-    let access = Arc::new(Access::new(
+    let crates_io = match CratesIo::new() {
+        Ok(crates_io) => Some(crates_io),
+        Err(err) => {
+            warn!("agents can't read what PRs depend on: {err:?}");
+            None
+        }
+    };
+    let mut access = Access::new(
         data_dir,
         program,
         Arc::clone(store),
@@ -416,7 +424,11 @@ pub(crate) async fn open_to_agents(
             let syncs = syncs.clone();
             Box::new(move || syncs.held_back())
         },
-    ));
+    );
+    if let Some(crates_io) = crates_io {
+        access = access.with_packages(Packages::in_data_dir(data_dir, Arc::new(crates_io)));
+    }
+    let access = Arc::new(access);
     access.sweep().await;
     access.sweep_chats().await;
     {

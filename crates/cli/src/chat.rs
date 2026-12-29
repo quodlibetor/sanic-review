@@ -439,6 +439,7 @@ impl Asking {
             program: program::own()?,
             data_dir: data_dir.clone(),
             dir: tools.dir.clone(),
+            dependencies: false,
             failed: Arc::default(),
             waits: Arc::default(),
         }

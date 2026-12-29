@@ -1007,6 +1007,17 @@ impl Worktree {
         .wrap_err("diffing the PR")
     }
 
+    /// Whether there's a regular file called `name` at the PR's head, or where it
+    /// branched from its base.
+    pub async fn has_named(&self, name: &str) -> Result<bool> {
+        for commit in [&self.head_sha, &self.merge_base] {
+            if !named(&self.mirror, commit, name).await?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Where the PR branched from its base: the old side of its diff.
     #[must_use]
     pub fn merge_base(&self) -> &str {
@@ -1402,8 +1413,9 @@ fn git_blocking(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     git_stdout(args, git_command(repo, args).output())
 }
 
-/// [`Mirrors::files_named`] at one `commit`.
-async fn files_named(mirror: &Path, commit: &str, name: &str) -> Result<Vec<String>> {
+/// The regular files called `name` at `commit`, those nearest the root first: the
+/// blob and size of each.
+async fn named(mirror: &Path, commit: &str, name: &str) -> Result<Vec<(String, u64)>> {
     let tree = git_bytes(mirror, &["ls-tree", "-r", "-l", "-z", commit]).await?;
     // "100644 blob <sha> <size>\t<path>"
     let mut found: Vec<(usize, &[u8], String, u64)> = tree
@@ -1426,8 +1438,14 @@ async fn files_named(mirror: &Path, commit: &str, name: &str) -> Result<Vec<Stri
         })
         .collect();
     found.sort();
+    let blob = |(_, _, sha, size)| (sha, size);
+    Ok(found.into_iter().map(blob).collect())
+}
+
+/// [`Mirrors::files_named`] at one `commit`.
+async fn files_named(mirror: &Path, commit: &str, name: &str) -> Result<Vec<String>> {
     let (mut texts, mut left) = (Vec::new(), MOST_READ);
-    for (_, _, sha, size) in found {
+    for (sha, size) in named(mirror, commit, name).await? {
         if texts.len() >= MOST_NAMED {
             break;
         }

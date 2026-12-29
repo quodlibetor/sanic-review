@@ -19,7 +19,7 @@ use std::{
 use color_eyre::eyre::eyre;
 use sanic_core::{
     clock::SystemClock,
-    config::{Config, Reach},
+    config::{Config, DependencySource, Reach},
     pr::PrKey,
     repo::{RepoName, Visibility},
     run::{BranchCommit, Reference},
@@ -57,6 +57,7 @@ use crate::{
 
 mod back;
 mod chats;
+mod packages;
 mod pulls;
 mod searches;
 
@@ -339,8 +340,10 @@ impl World {
                 .iter()
                 .map(|r| r.reference.repo.clone())
                 .collect(),
+            dependency_source: DependencySource::Public,
             git_url: self.dir.path().join("github").display().to_string(),
             head_sha: head.into(),
+            base_sha: "b1".into(),
             timeout,
         };
         self.access
@@ -363,6 +366,8 @@ impl World {
             git_url: self.dir.path().join("github").display().to_string(),
             head_sha: "h1".into(),
             timeout: Duration::from_mins(1),
+            dependency_source: DependencySource::Public,
+            base_sha: "b1".into(),
         };
         self.access.grant(self.run, terms, &[]).await.unwrap();
     }
@@ -375,8 +380,10 @@ impl World {
             private_from_public: false,
             trusted_bases: bases.iter().map(ToString::to_string).collect(),
             references: vec![],
+            dependency_source: DependencySource::Public,
             git_url: self.dir.path().join("github").display().to_string(),
             head_sha: "h1".into(),
+            base_sha: "b1".into(),
             timeout: Duration::from_mins(1),
         };
         self.access.grant(self.run, terms, &[]).await.unwrap();
@@ -677,8 +684,10 @@ async fn hanging(w: &World) -> std::net::TcpListener {
         private_from_public: false,
         trusted_bases: vec![],
         references: vec![],
+        dependency_source: DependencySource::Public,
         git_url,
         head_sha: "h1".into(),
+        base_sha: "b1".into(),
         timeout: Duration::from_mins(10),
     };
     w.access.grant(w.run, terms, &[]).await.unwrap();
@@ -756,8 +765,10 @@ async fn grant_slow(w: &World, git_url: String, timeout: Duration) {
         private_from_public: false,
         trusted_bases: vec![],
         references: vec![],
+        dependency_source: DependencySource::Public,
         git_url,
         head_sha: "h1".into(),
+        base_sha: "b1".into(),
         timeout,
     };
     w.access.grant(w.run, terms, &[]).await.unwrap();
@@ -815,8 +826,10 @@ async fn what_a_run_stopped_waiting_for_is_there_for_its_agent_to_ask_for() {
         private_from_public: false,
         trusted_bases: vec![],
         references: vec![],
+        dependency_source: DependencySource::Public,
         git_url: url,
         head_sha: "h1".into(),
+        base_sha: "b1".into(),
         timeout: Duration::from_mins(1),
     };
     let tools = w.access.grant(w.run, terms, &without).await.unwrap();

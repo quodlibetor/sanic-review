@@ -85,6 +85,19 @@ pub struct SessionCheckout {
     pub base: Option<String>,
 }
 
+/// A package that a run's agent asked for the source of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageAsked {
+    pub asked_at: String,
+    /// As the agent gave them, or as the lockfile has them if it was found there.
+    pub name: String,
+    pub version: Option<String>,
+    /// Its archive's, if it was given it.
+    pub checksum: Option<String>,
+    /// Why it got nothing.
+    pub error: Option<String>,
+}
+
 /// A code search an agent made while it ran.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchAsked {
@@ -124,6 +137,8 @@ pub struct RunContext {
     /// What its agent asked for or got back, and what a chat with it did.
     pub asked: Vec<Asked>,
     pub searches: Vec<SearchAsked>,
+    /// The packages its agent asked for the source of.
+    pub packages: Vec<PackageAsked>,
 }
 
 fn given_read_paths(conn: &Connection, id: i64) -> Result<Option<Vec<PathBuf>>> {
@@ -220,6 +235,7 @@ impl Store {
         tx.execute("DELETE FROM run_references WHERE run_id = ?1", [id])?;
         tx.execute("DELETE FROM run_checkouts WHERE run_id = ?1", [id])?;
         tx.execute("DELETE FROM run_searches WHERE run_id = ?1", [id])?;
+        tx.execute("DELETE FROM run_packages WHERE run_id = ?1", [id])?;
         for reference in references {
             let at = reference.at.as_ref();
             tx.execute(
@@ -388,6 +404,7 @@ impl Store {
             references: self.run_references(id)?,
             asked: self.run_checkouts(id)?,
             searches: self.run_searches(id)?,
+            packages: self.run_packages(id)?,
         })
     }
 
@@ -590,6 +607,52 @@ impl Store {
         )?;
         let chats = stmt.query_map([run, next], |row| row.get(0))?;
         Ok(chats.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records a package run `id`'s agent asked for: before it can read any of it,
+    /// or once it's refused.
+    pub fn record_package(&self, id: i64, asked: &PackageAsked) -> Result<i64> {
+        self.conn
+            .execute(
+                "INSERT INTO run_packages (run_id, asked_at, name, version, checksum, error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    asked.asked_at,
+                    asked.name,
+                    asked.version,
+                    asked.checksum,
+                    asked.error
+                ],
+            )
+            .wrap_err_with(|| format!("recording a package run {id} asked for"))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Takes back the record `row` of a package that its run never got.
+    pub fn forget_package(&self, row: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM run_packages WHERE id = ?1", [row])
+            .wrap_err_with(|| format!("taking back that package {row} was given"))?;
+        Ok(())
+    }
+
+    /// The packages run `id`'s agent asked for, in order.
+    pub fn run_packages(&self, id: i64) -> Result<Vec<PackageAsked>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT asked_at, name, version, checksum, error FROM run_packages
+             WHERE run_id = ?1 ORDER BY id",
+        )?;
+        let asked = stmt.query_map([id], |row| {
+            Ok(PackageAsked {
+                asked_at: row.get(0)?,
+                name: row.get(1)?,
+                version: row.get(2)?,
+                checksum: row.get(3)?,
+                error: row.get(4)?,
+            })
+        })?;
+        Ok(asked.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Records a search run `id`'s agent asks for, before it's made, for
@@ -1075,6 +1138,34 @@ pub(crate) mod tests {
         assert_eq!(store.run_downloads(run).unwrap(), all);
         store.record_downloads(run, &all[..1]).unwrap();
         assert_eq!(store.run_downloads(run).unwrap(), all[..1]);
+    }
+
+    #[test]
+    fn what_a_run_asked_of_packages_is_kept_until_it_starts_over() {
+        let mut store = store();
+        let run = queue(&mut store, "h1");
+        let refused = PackageAsked {
+            asked_at: "2026-01-01T00:00:01Z".into(),
+            name: "gold-rings".into(),
+            version: None,
+            checksum: None,
+            error: Some("several_versions".into()),
+        };
+        let given = PackageAsked {
+            version: Some("1.0.0".into()),
+            checksum: Some("c1".into()),
+            error: None,
+            ..refused.clone()
+        };
+        store.record_package(run, &refused).unwrap();
+        store.record_package(run, &given).unwrap();
+        let row = store.record_package(run, &given).unwrap();
+        store.forget_package(row).unwrap();
+        let all = [refused, given];
+        assert_eq!(store.run_packages(run).unwrap(), all);
+        assert_eq!(store.run_context(run).unwrap().packages, all);
+        store.record_given(run, &[], &[]).unwrap();
+        assert!(store.run_packages(run).unwrap().is_empty());
     }
 
     /// Part of a file is something it can quote, as a checkout is.

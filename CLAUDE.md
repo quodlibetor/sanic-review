@@ -9,9 +9,13 @@ Nothing is posted to GitHub or pushed on the user's behalf except through an
 explicit user action (a dashboard click or a command they run). sanic-review
 never hands an agent GitHub credentials: it strips token variables from the
 agent's environment, and its tools can't write, run commands or reach the
-network, except through `serve`'s own MCP tools, which only read from GitHub,
-only within the reach of its run's profile, in a chat too, and never hand over
-the token. Every new tool there checks reach in `serve`, on results as well as
+network, except through `serve`'s own MCP tools, in a chat too, which never hand
+over the token. They only read: from GitHub, only within the reach of the run's
+profile, and from the package registries fixed in the code, only packages that
+the PR's lockfile pins there, checked against its checksum and never run. A URL,
+host or name from a PR, a package or an agent never decides where `serve`
+connects, and a name goes to a registry only if the lockfile says that it came
+from there. Every new tool there checks reach in `serve`, on results as well as
 requests. Skills and subagents are trusted: with Skill or Agent in an agent's tools, the
 skills and agents Claude Code loads (your `skills`, linked into each run's
 `sanic` plugin, and possibly the PR's own `.claude/` and those of each

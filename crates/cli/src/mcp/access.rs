@@ -13,8 +13,9 @@ use std::{
 use color_eyre::eyre::{Report, Result, eyre};
 use sanic_core::{
     clock::{Clock, rfc3339},
-    config::Reach,
+    config::{DependencySource, Reach},
     intake::tidy,
+    lockfile::Crate,
     pr::{PrKey, is_login},
     repo::{RepoName, Visibility},
     run::BranchCommit,
@@ -23,7 +24,8 @@ use sanic_github::{ApiError, PullState, SeenPull, SeenRepo};
 use sanic_runner::{
     downloads::{Downloads, Got, What},
     extra::{Extras, Owner, Pull},
-    prompt::{CHECKOUT_REPO, SEARCH_CODE},
+    packages::Packages,
+    prompt::{CHECKOUT_REPO, DEPENDENCY_SOURCE, SEARCH_CODE},
     review::{AgentTools, ReferenceDir},
     snapshot::Snapshots,
     waits::Waits,
@@ -45,6 +47,7 @@ use crate::{
 
 pub(crate) mod back;
 pub(crate) mod chat;
+mod packages;
 pub(super) mod search;
 
 /// How many checkouts a run, or a chat, may have made for it. Asking again for one that
@@ -73,6 +76,8 @@ pub struct Terms {
     pub key: PrKey,
     /// The head it reviews.
     pub head_sha: String,
+    /// The base it's reviewed on.
+    pub base_sha: String,
     /// What its profile reaches, before the PR's visibility narrows it:
     /// that's looked up again for each call.
     pub reach: Reach,
@@ -83,6 +88,8 @@ pub struct Terms {
     /// The profile's own reference repositories. What a session had of their
     /// default branches is given back beside the rest.
     pub references: Vec<RepoName>,
+    /// The profile's `dependency_source`.
+    pub dependency_source: DependencySource,
     pub git_url: String,
     /// How long a run may take. A call gets no more than a part of it.
     pub timeout: Duration,
@@ -99,13 +106,17 @@ pub struct Access {
     program: PathBuf,
     extras: Arc<Extras>,
     snapshots: Snapshots,
-    /// What each run waits for from GitHub, for its log.
+    /// What each run waits for from elsewhere, for its log.
     downloads: Arc<Downloads>,
     /// Each commit being fetched.
     fetches: Fetches<Commit, ()>,
     /// Each PR's head being fetched and checked, with the branch it's to be
     /// merged into if whoever asks trusts that.
     pulls: Fetches<(Pull, Option<String>), Checked>,
+    /// Where packages come from, unless none are given.
+    packages: Option<Packages>,
+    /// Each package being downloaded.
+    archives: Fetches<Crate, Result<(), Refusal>>,
     store: Arc<Mutex<Store>>,
     clock: Arc<dyn Clock>,
     github: Arc<dyn Lookups>,
@@ -169,6 +180,7 @@ struct Kept {
     owed: Mutex<HashSet<RepoName>>,
     /// How long its calls have waited for those.
     waits: Arc<Waits>,
+    shelf: packages::Shelf,
 }
 
 /// A run whose agent may call the tools.
@@ -215,6 +227,8 @@ impl Access {
             downloads: Downloads::in_data_dir(data_dir),
             fetches: Fetches::default(),
             pulls: Fetches::default(),
+            packages: None,
+            archives: Fetches::default(),
             store,
             clock,
             github,
@@ -234,6 +248,9 @@ impl Access {
             if matches!(owner, Owner::Run(_)) {
                 self.extras.remove(owner).await;
             }
+        }
+        if let Some(packages) = &self.packages {
+            packages.sweep().await;
         }
     }
 
@@ -281,11 +298,13 @@ impl Access {
             over: watch::Sender::new(false),
             busy: RwLock::new(()),
         };
+        let dependencies = self.offers_packages(&running.grant).await;
         lock(&self.runs).insert(run, Arc::new(running));
         Ok(AgentTools {
             program: self.program.clone(),
             data_dir: self.data_dir.clone(),
             dir,
+            dependencies,
             failed: Arc::default(),
             waits,
         })
@@ -327,7 +346,7 @@ impl Access {
     }
 
     async fn answer(&self, grant: &Grant, tool: &str, arguments: Value) -> Result<Value, Refusal> {
-        if ![CHECKOUT_REPO, SEARCH_CODE].contains(&tool) {
+        if ![CHECKOUT_REPO, SEARCH_CODE, DEPENDENCY_SOURCE].contains(&tool) {
             return Err(Refusal::new("invalid_request", "There's no such tool."));
         }
         if grant.kept.calls.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
@@ -335,6 +354,9 @@ impl Access {
         }
         if tool == SEARCH_CODE {
             return self.search_code(grant, arguments).await;
+        }
+        if tool == DEPENDENCY_SOURCE {
+            return Box::pin(self.dependency_source(grant, arguments)).await;
         }
         let malformed = || {
             Refusal::new(
