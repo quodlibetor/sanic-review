@@ -4541,7 +4541,8 @@ fonttools (run through `uv`, which only this task needs) to
   that head, shown as source even for Markdown, or by its plain
   `path:line` for lines of the old file. GitHub reads nothing
   into that heading: a path it might make markup, a mention, a link, a
-  reference or an emoji of is posted as code, any other as it is, and line
+  reference or an emoji of is posted as code (without a link, that's any with
+  an `@name/name`, which may be a team), any other as it is, and line
   breaks and hidden characters are `�` (`label::visible_line`), while the link
   has the real path. So the preview renders the very body that's sent. Drafts accepted as replies go
   in that review too. A review without replies is one REST create-review

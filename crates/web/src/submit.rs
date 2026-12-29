@@ -268,8 +268,9 @@ pub fn build(
 /// `head`. A PR picks its paths, so one is posted as text that GitHub reads
 /// nothing into, with what it would hide showing. The link has the real path.
 fn body_section(draft: &DraftRow, head: &str) -> String {
-    let anchor = plain_or_code(visible_line(&pr::anchor(draft)));
-    let heading = match blob_link(draft, head) {
+    let link = blob_link(draft, head);
+    let anchor = plain_or_code(visible_line(&pr::anchor(draft)), link.is_some());
+    let heading = match link {
         Some(url) => format!("[{anchor}]({url})"),
         None => anchor,
     };
@@ -278,8 +279,9 @@ fn body_section(draft: &DraftRow, head: &str) -> String {
 
 /// `line` as Markdown that reads as just that, inside a line of other text:
 /// as it is, or as code if GitHub might make something else of any of it.
-fn plain_or_code(line: String) -> String {
-    if !(has_markup(&line) || has_reference(&line)) {
+/// `linked` is whether it's the text of a link.
+fn plain_or_code(line: String, linked: bool) -> String {
+    if !(has_markup(&line) || has_reference(&line, linked)) {
         return line;
     }
     // A run of as many backticks as the fence has would end the code.
@@ -318,8 +320,10 @@ fn has_markup(line: &str) -> bool {
 
 /// Whether GitHub might make a mention, a link, a reference or an emoji of
 /// any of `line`, going by what it does with each. It errs on the side of yes,
-/// but not for what paths often have, such as `node_modules/@types/x.d.ts`.
-fn has_reference(line: &str) -> bool {
+/// but not for what paths often have, such as `app/@modal.tsx`. An `@name/name`
+/// may be a team, whatever follows it, unless it's `linked`: GitHub mentions
+/// nobody within a link.
+fn has_reference(line: &str, linked: bool) -> bool {
     let line = line.to_ascii_lowercase();
     // Each place that has `what`, as what's before and after it.
     let places = |what: &'static str| {
@@ -346,11 +350,14 @@ fn has_reference(line: &str) -> bool {
             if before.ends_with(|c: char| word(c) || matches!(c, '.' | '+' | '-')) {
                 return true;
             }
+            let mut rest = after.trim_start_matches(name);
+            if let Some(team) = rest.strip_prefix('/') {
+                if !linked && team.starts_with(name) {
+                    return true;
+                }
+                rest = team.trim_start_matches(name);
+            }
             // Someone, or a team, unless the name goes on as a file's does.
-            let rest = after.trim_start_matches(name);
-            let rest = rest
-                .strip_prefix('/')
-                .map_or(rest, |team| team.trim_start_matches(name));
             !rest
                 .strip_prefix('.')
                 .is_some_and(|ext| ext.starts_with(|c: char| c.is_ascii_alphanumeric()))
@@ -2145,8 +2152,6 @@ mod tests {
         for plain in [
             "src/foo_bar-2.rs:3",
             "src/foo_bar-2.rs:3-14 (old)",
-            "node_modules/@types/x.d.ts:3",
-            "app/@modal/page.tsx:3",
             "app/@modal.tsx:3",
             "app/$id & é.tsx:3",
             "docs/c#/a#b.md:3",
@@ -2159,7 +2164,9 @@ mod tests {
             "tails \u{1f469}\u{200d}\u{1f4bb}.md:3",
             "?:3",
         ] {
-            assert_eq!(plain_or_code(plain.into()), plain);
+            for linked in [true, false] {
+                assert_eq!(plain_or_code(plain.into(), linked), plain);
+            }
         }
         for risky in [
             "a @octocat:3",
@@ -2192,14 +2199,35 @@ mod tests {
             "a&amp;b.rs:3",
             "$a$.rs:3",
         ] {
-            assert_eq!(plain_or_code(risky.into()), format!("`{risky}`"));
+            for linked in [true, false] {
+                assert_eq!(plain_or_code(risky.into(), linked), format!("`{risky}`"));
+            }
         }
         for (path, code) in [
             ("a`b``c:3", "```a`b``c:3```"),
             ("`a`:3", "`` `a`:3 ``"),
             (" a:3", "`  a:3 `"),
         ] {
-            assert_eq!(plain_or_code(path.into()), code);
+            for linked in [true, false] {
+                assert_eq!(plain_or_code(path.into(), linked), code);
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_that_may_name_a_team_is_plain_only_within_a_link() {
+        for path in [
+            "node_modules/@types/x.d.ts",
+            "app/@modal/page.tsx",
+            "docs/@org/security.md",
+        ] {
+            let linked = body_section(&draft(Some(path), None, Some(4), "RIGHT"), "abc123");
+            assert!(
+                linked.starts_with(&format!("**[{path}:4](https://")),
+                "{linked}"
+            );
+            let old = body_section(&draft(Some(path), None, Some(4), "LEFT"), "abc123");
+            assert!(old.starts_with(&format!("**`{path}:4 (old)`**\n")), "{old}");
         }
     }
 }
