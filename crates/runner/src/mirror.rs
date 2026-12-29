@@ -1382,11 +1382,12 @@ fn is_sha(commit: &str) -> bool {
 
 /// `git` in `repo`. Never prompts for credentials. In its own process
 /// group, so a Ctrl-C meant for a TUI chat doesn't reach a review's
-/// checkout or the dashboard's reads.
+/// checkout or the dashboard's reads. Starts no file watcher, whatever your
+/// config says: it's one for each worktree, and outlives it.
 pub(crate) fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command
-        .arg("-C")
+        .args(["-c", "core.fsmonitor=false", "-C"])
         .arg(repo)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")

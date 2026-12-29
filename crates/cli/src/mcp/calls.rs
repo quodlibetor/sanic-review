@@ -770,6 +770,8 @@ fn answer(root: &Path, stream: TcpStream) {
     daemon
         .args(["daemon", "--inetd", "--export-all"])
         .arg(format!("--base-path={}", root.display()))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .stdin(OwnedFd::from(stream))
         .stdout(OwnedFd::from(out));
     std::thread::spawn(move || daemon.status());

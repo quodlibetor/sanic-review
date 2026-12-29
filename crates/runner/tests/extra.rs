@@ -164,3 +164,41 @@ async fn only_a_plain_name_and_a_full_commit_are_checked_out() {
         );
     }
 }
+
+/// A user's config can have git start a daemon for each worktree it looks
+/// through, which outlives the worktree. Here a hook stands in for it, which
+/// git asks in the same places.
+#[tokio::test]
+async fn no_file_watcher_is_started_for_a_mirrors_worktrees() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let (url, sha) = remote(dir.path());
+    let repo = RepoName::new("quodlibetor", "tornado");
+    let data = dir.path().join("data");
+    let extras = Extras::in_data_dir(&data);
+    extras.fetch(&url, &repo, &sha).await.unwrap();
+    let asked = dir.path().join("asked");
+    let hook = dir.path().join("watcher");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", asked.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mirror = data.join("mirrors/quodlibetor/tornado.git");
+    git(
+        &mirror,
+        &["config", "core.fsmonitor", hook.to_str().unwrap()],
+    );
+
+    let owner = Owner::Run(1);
+    let path = extras.check_out(owner, &repo, &sha).await.unwrap();
+    let snapshots = Snapshots::in_data_dir(&data);
+    let snapshot = snapshots.get(&url, &repo, &sha).await.unwrap();
+    drop(snapshot);
+    extras.remove(owner).await;
+    assert!(!path.exists());
+    assert!(!asked.exists());
+
+    // The hook is one that git would have asked.
+    let path = extras.check_out(owner, &repo, &sha).await.unwrap();
+    git(&path, &["status"]);
+    assert!(asked.exists());
+}

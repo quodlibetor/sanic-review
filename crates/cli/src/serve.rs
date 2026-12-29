@@ -4607,24 +4607,22 @@ pub(crate) mod tests {
         let bare = dir.path().join("github/quodlibetor/tornado.git");
         std::fs::create_dir_all(&bare).unwrap();
         let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
+            let output = std::process::Command::new("git")
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
                 .args(args)
                 .current_dir(&bare)
-                .status();
-            assert!(status.unwrap().success(), "git {args:?}");
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
         };
         git(&["init", "-q", "--bare", "-b", "main"]);
         // The empty tree, which git always has.
         let tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         git(&["hash-object", "-t", "tree", "-w", "/dev/null"]);
-        let commit = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(["commit-tree", "-m", "one", tree])
-            .current_dir(&bare)
-            .output()
-            .unwrap();
-        let commit = String::from_utf8(commit.stdout).unwrap().trim().to_owned();
+        let commit = git(&["commit-tree", "-m", "one", tree]);
         git(&["update-ref", "refs/heads/main", &commit]);
 
         let mut poller = poller(FakeGithub::default());

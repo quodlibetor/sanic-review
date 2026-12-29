@@ -1615,6 +1615,8 @@ two long.
    same head, a chat), then `git worktree add` at the head SHA under the
    data dir. A SHA always names the same commit, and nothing reads the pull
    ref itself, so the skipped fetch changes nothing the run sees.
+   Git runs there with `core.fsmonitor` off, whatever your config says: it
+   would leave a file watcher running for each worktree.
    A fetch arrives whole or not at all, and a mirror whose commit lacks
    something, as one cut short by an earlier version may have left it, is
    fetched into again. Fetches of a repository's default branch take turns
