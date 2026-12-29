@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Local state, version 1",
+  "description": "What a tool prints of a checkout's local copies of pull requests. docs/local-state.md says what each part means.",
+  "type": "object",
+  "required": ["version", "pull_requests"],
+  "properties": {
+    "version": { "const": 1 },
+    "generated_sections": {
+      "description": "The first and last line of each section the tool adds to a pull request's body.",
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "array",
+        "items": { "type": "string", "pattern": "^[^\\r\\n]+$" },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "pull_requests": {
+      "description": "One entry per pull request.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/pull_request" }
+    }
+  },
+  "$defs": {
+    "pull_request": {
+      "type": "object",
+      "required": ["url"],
+      "properties": {
+        "url": {
+          "description": "Its page, as https://github.com/owner/name/pull/12.",
+          "type": "string"
+        },
+        "local": {
+          "description": "Absent or null when there's no local copy.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/local" }]
+        }
+      }
+    },
+    "local": {
+      "type": "object",
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "enum": ["same", "rebased", "ahead", "behind", "changed", "conflict", "unknown"]
+        },
+        "pushed_head": {
+          "description": "The pull request's head that the local copy was compared with.",
+          "$ref": "#/$defs/sha"
+        },
+        "commit": { "$ref": "#/$defs/sha" },
+        "change": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "copies": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "reason": { "type": "string" }
+      },
+      "if": { "properties": { "code": { "enum": ["unknown", "conflict"] } } },
+      "else": { "required": ["pushed_head"] }
+    },
+    "sha": { "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+  }
+}

@@ -22,6 +22,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 
 use crate::{
+    local::{LocalCheckout, LocalTool},
     manual::{AutoAuthors, ManualReviews, OtherAuthors},
     pr::{TeamRef, is_owner, is_repo_name},
     repo::{RepoName, Visibility},
@@ -113,6 +114,7 @@ pub struct Config {
     pub runner: RunnerSettings,
     pub tui: TuiSettings,
     pub dashboard: DashboardSettings,
+    pub local: LocalSettings,
     /// In file order; earlier profiles win ties when matching.
     pub profiles: Vec<Profile>,
 }
@@ -260,6 +262,81 @@ pub struct DashboardSettings {
     pub confirm_local_actions: bool,
     /// The emoji the Copy for Slack text uses per state.
     pub slack_emoji: SlackEmoji,
+}
+
+/// How your local copies of your PRs are compared with what's pushed; see
+/// [`crate::local`].
+#[derive(Debug, Default)]
+pub struct LocalSettings {
+    /// For the checkouts that `checkouts` doesn't name.
+    pub tool: LocalTool,
+    /// By the checkout's path, each one of a profile's `repos`.
+    pub checkouts: HashMap<PathBuf, LocalTool>,
+}
+
+impl LocalSettings {
+    fn from_raw(raw: RawLocal, paths: &PathContext<'_>, profiles: &[Profile]) -> Result<Self> {
+        let tool = |value: Option<toml::Value>| {
+            value.map_or(Ok(LocalTool::default()), |v| resolve_tool(v, paths))
+        };
+        let mut checkouts = HashMap::new();
+        for (written, value) in raw.checkouts {
+            let path = paths.expand(&written)?;
+            let named = checkouts_of(profiles).any(|(checkout, _)| checkout.path == path);
+            if !named {
+                return Err(eyre!("no profile's `repos` has the checkout `{written}`"))
+                    .suggestion("write its path as `repos` does, or remove it");
+            }
+            let tool = tool(Some(value)).wrap_err_with(|| format!("for `{written}`"))?;
+            if checkouts.insert(path, tool).is_some() {
+                bail!("`{written}` is there twice");
+            }
+        }
+        Ok(Self {
+            tool: tool(raw.command)?,
+            checkouts,
+        })
+    }
+}
+
+/// The checkouts `profiles` name, with the repository each is of.
+fn checkouts_of(profiles: &[Profile]) -> impl Iterator<Item = (&Checkout, &RepoName)> {
+    let targets = profiles.iter().flat_map(|p| &p.targets);
+    targets.filter_map(|target| match (&target.checkout, &target.scope) {
+        (Some(checkout), Scope::Repo(repo)) => Some((checkout, repo)),
+        _ => None,
+    })
+}
+
+/// `local.command`, or one of `local.checkouts`: a program and its arguments,
+/// `"git"` or `"off"`. A program given by path is resolved as the config's
+/// other paths are, so it never depends on the checkout it runs in.
+fn resolve_tool(value: toml::Value, paths: &PathContext<'_>) -> Result<LocalTool> {
+    const SHAPE: &str = "write `[\"program\", \"argument\", ...]`, `\"git\"` or `\"off\"`";
+    let argv = match value {
+        toml::Value::String(word) if word == "git" => return Ok(LocalTool::Git),
+        toml::Value::String(word) if word == "off" => return Ok(LocalTool::Off),
+        toml::Value::Array(items) => items
+            .into_iter()
+            .map(|item| match item {
+                toml::Value::String(text) if !text.contains('\0') => Some(text),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let Some(mut argv) = argv.filter(|argv| argv.first().is_some_and(|p| !p.trim().is_empty()))
+    else {
+        return Err(eyre!("not a command: no shell reads it")).suggestion(SHAPE);
+    };
+    if argv[0].contains('/') {
+        let program = paths.expand(&argv[0])?;
+        argv[0] = program
+            .to_str()
+            .map(String::from)
+            .ok_or_else(|| eyre!("the program's path isn't UTF-8"))?;
+    }
+    Ok(LocalTool::Command(argv))
 }
 
 /// The Slack shortcode or Unicode emoji Copy for Slack writes for each state
@@ -1018,6 +1095,29 @@ impl Config {
         }
     }
 
+    /// Each checkout that profiles name and `local` doesn't turn off, once,
+    /// with what to ask it with.
+    #[must_use]
+    pub fn local_checkouts(&self) -> Vec<LocalCheckout> {
+        let mut found: Vec<LocalCheckout> = Vec::new();
+        for (checkout, repo) in checkouts_of(&self.profiles) {
+            if let Some(known) = found.iter_mut().find(|c| c.path == checkout.path) {
+                if !known.repos.contains(repo) {
+                    known.repos.push(repo.clone());
+                }
+                continue;
+            }
+            let own = self.local.checkouts.get(&checkout.path);
+            found.push(LocalCheckout {
+                path: checkout.path.clone(),
+                repos: vec![repo.clone()],
+                tool: own.unwrap_or(&self.local.tool).clone(),
+            });
+        }
+        found.retain(|checkout| checkout.tool != LocalTool::Off);
+        found
+    }
+
     fn targets(&self) -> impl Iterator<Item = (&Profile, &Target)> {
         self.profiles
             .iter()
@@ -1096,8 +1196,9 @@ impl Config {
                 resolve_profile(&name, p, &paths, resolver, &defaults)
                     .wrap_err_with(|| format!("in profile `{name}`"))
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
+            local: LocalSettings::from_raw(raw.local, &paths, &profiles).wrap_err("in `local`")?,
             github: GithubSettings {
                 ignore_authors: raw.github.ignore_authors,
                 api_url: raw.github.api_url.unwrap_or_else(|| DEFAULT_API_URL.into()),
@@ -1510,6 +1611,8 @@ struct RawConfig {
     #[serde(default)]
     dashboard: RawDashboard,
     #[serde(default)]
+    local: RawLocal,
+    #[serde(default)]
     profile: IndexMap<String, RawProfile>,
 }
 
@@ -1550,6 +1653,14 @@ struct RawTui {
 struct RawDashboard {
     confirm_local_actions: Option<bool>,
     slack_emoji: Option<RawSlackEmoji>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawLocal {
+    command: Option<toml::Value>,
+    #[serde(default)]
+    checkouts: IndexMap<String, toml::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1724,6 +1835,100 @@ mod tests {
         );
         assert!(config.profiles[0].instructions[0].ends_with("general.md"));
         assert!(config.profiles[0].instructions[0].is_absolute());
+    }
+
+    fn command(argv: &[&str]) -> LocalTool {
+        LocalTool::Command(argv.iter().map(|&a| a.into()).collect())
+    }
+
+    /// The tool of each checkout that's asked, by its path in `/base`.
+    fn tools(config: &Config) -> Vec<(String, LocalTool)> {
+        let asked = config.local_checkouts().into_iter();
+        let path = |c: &LocalCheckout| c.path.strip_prefix("/base").unwrap().display().to_string();
+        asked.map(|c| (path(&c), c.tool)).collect()
+    }
+
+    #[test]
+    fn local_state_is_the_built_ins_unless_a_command_or_a_checkout_says_otherwise() {
+        let both = |cli: LocalTool, services: LocalTool| {
+            vec![("sanic-cli".into(), cli), ("services".into(), services)]
+        };
+        let local = |table: &str| parse(&format!("{table}\n{EXAMPLE}")).unwrap();
+        assert_eq!(
+            tools(&local("")),
+            both(LocalTool::Git, LocalTool::Git),
+            "no `[local]`"
+        );
+        let spin = command(&["spin", "--json"]);
+        assert_eq!(
+            tools(&local("[local]\ncommand = [\"spin\", \"--json\"]")),
+            both(spin.clone(), spin.clone())
+        );
+        assert_eq!(
+            tools(&local(
+                "[local]\ncommand = [\"spin\", \"--json\"]\n[local.checkouts]\nservices = \"git\""
+            )),
+            both(spin.clone(), LocalTool::Git)
+        );
+        assert_eq!(
+            tools(&local(
+                "[local.checkouts]\n\"/base/sanic-cli\" = [\"spin\", \"--json\"]"
+            )),
+            both(spin, LocalTool::Git)
+        );
+        assert_eq!(
+            tools(&local("[local.checkouts]\nsanic-cli = \"off\"")),
+            [("services".into(), LocalTool::Git)]
+        );
+        assert_eq!(tools(&local("[local]\ncommand = \"off\"")), []);
+    }
+
+    #[test]
+    fn a_local_program_given_by_path_never_depends_on_the_checkout() {
+        let config = parse(&format!(
+            "[local]\ncommand = [\"./spin\", \"./ring\"]\n{EXAMPLE}"
+        ));
+        let LocalTool::Command(argv) = config.unwrap().local.tool else {
+            panic!("not a command");
+        };
+        assert!(Path::new(&argv[0]).starts_with("/base"), "{argv:?}");
+        assert_eq!(argv[1], "./ring");
+    }
+
+    #[test]
+    fn local_tools_that_are_no_argv_array_are_refused() {
+        for bad in [
+            "command = \"spin --json\"",
+            "command = []",
+            "command = [\"\"]",
+            "command = [\"spin\", 3]",
+            "command = [\"spin\", \"a\\u0000b\"]",
+            "command = true",
+            "comand = [\"spin\"]",
+            "checkouts = { elsewhere = \"off\" }",
+            "checkouts = { services = \"on\" }",
+            "checkouts = { services = \"off\", \"/base/services\" = \"git\" }",
+        ] {
+            let err = parse(&format!("[local]\n{bad}\n{EXAMPLE}")).unwrap_err();
+            let said = format!("{err:#}");
+            assert!(said.contains("local") || said.contains("comand"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_checkout_several_profiles_name_is_asked_once() {
+        let config = parse(
+            r#"
+            [profile.a]
+            repos = ["services", { repo = "services", remote = "me" }]
+            [profile.b]
+            repos = [{ repo = "services", paths = ["/docs/**"] }]
+        "#,
+        );
+        let asked = config.unwrap().local_checkouts();
+        assert_eq!(asked.len(), 1);
+        let repos = ["sanic-hq/services", "me/services"].map(|r| RepoName::parse(r).unwrap());
+        assert_eq!(asked[0].repos, repos);
     }
 
     #[test]

@@ -13,10 +13,10 @@ icu_properties.workspace = true
 indexmap.workspace = true
 semver.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]
