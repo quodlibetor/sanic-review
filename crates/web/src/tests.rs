@@ -12022,7 +12022,7 @@ async fn the_script_rereads_the_drafts_when_you_go_back_to_them() {
     let script = f.get("/assets/app.js").await.body;
     for part in [
         // Kept whole, or loaded again from the browser's cache.
-        r#"if (e.persisted || (opened && opened.type === "back_forward")) draftsAgain(e.persisted);"#,
+        r#"if (e.persisted || left || (opened && opened.type === "back_forward")) draftsAgain(e.persisted);"#,
         // Never the cached copy it's there to correct.
         r#"{ cache: "reload", credentials: "same-origin" }"#,
         r#"say("These drafts may be out of date"#,
@@ -12031,6 +12031,44 @@ async fn the_script_rereads_the_drafts_when_you_go_back_to_them() {
     ] {
         assert!(script.contains(part), "{part}");
     }
+}
+
+#[tokio::test]
+async fn the_script_saves_the_box_you_leave_the_page_from() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let (_, leaving) = script
+        .split_once(r#"window.addEventListener("pagehide", function () {"#)
+        .unwrap();
+    let (leaving, _) = leaving.split_once("\n  });\n").unwrap();
+    for part in [
+        // Only what you've changed.
+        "return form.elements.body.value !== form.elements.body.defaultValue;",
+        "fetch(form.action, {",
+        // With the text it was typed over, so it can't replace a newer one.
+        "body: new URLSearchParams(new FormData(form)),",
+        // Never over a draft you've yet to choose the text of.
+        r#"if (form.closest(".dc.clash")) return;"#,
+        // Kept for the next load, in case it's refused.
+        "keepUnsaved(leftUnsaved().concat(left));",
+        // Or the browser drops it with the page.
+        "keepalive: true,",
+    ] {
+        assert!(leaving.contains(part), "{part}");
+    }
+
+    // Text for a run this page doesn't show isn't dropped by loading it.
+    assert!(script.contains("keepUnsaved(left.filter((edit) => !formOf(edit)));"));
+
+    // What it sends is what the box's own form does.
+    let page = f.get("/pr/org/repo/7").await.body;
+    let edit = format!("/drafts/{}/edit", f.drafts[1]);
+    assert!(
+        page.contains(&format!(
+            r#"<form class="edit" method="post" action="{edit}""#
+        )),
+        "{page}"
+    );
 }
 
 #[tokio::test]

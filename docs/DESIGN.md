@@ -3847,13 +3847,18 @@ fonttools (run through `uv`, which only this task needs) to
   back to the page, from the preview or anywhere, the browser may show it as
   it first loaded or as you left it, so the script asks for it again and
   redraws the drafts that differ, or all of `main` if the PR has other drafts
-  now or some have been posted: what it shows is what would be posted. Your
-  place stays, and text you'd typed and not saved is kept in its box, open;
-  where a draft that has it can't be edited any more, the drafts are others, or
-  some have been posted, the notice says to copy the text and reload. If
-  there's no answer, the notice says the drafts may be out of date. Nothing
-  else on the page is live, but for what Live refresh names: a run queued from
-  elsewhere isn't picked up until a reload.
+  now or some have been posted: what it shows is what would be posted. A
+  draft's box saves as you leave the page from inside it too, by a shortcut or
+  by closing the tab. The tab keeps that text, and what it was typed over,
+  until the PR's page next loads there with that draft on it, which asks for
+  the page again the same way: so a reload answered before the save shows the
+  saved text, and text the server didn't take is back in its box. Your place
+  stays, and text you'd typed and not saved is kept in its box, open; where a
+  draft that has it can't be edited any more, the drafts are others, or some
+  have been posted, the notice says to copy the text and reload. If there's no
+  answer, the notice says the drafts may be out of date. Nothing else on the
+  page is live, but for what Live refresh names: a run queued from elsewhere
+  isn't picked up until a reload.
   The **run log** is the shown run's agent output as a CI-style log: a
   fixed-height (`min(28rem, 60vh)`), scrollable, dark monospace box, a
   code panel the same in both themes, headed "Agent output" with the

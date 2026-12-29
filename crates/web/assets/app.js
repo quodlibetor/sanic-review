@@ -1239,6 +1239,73 @@
     });
   });
 
+  // What you'd typed and not saved when you last left this PR's page, by the
+  // edit it was for, and the text each was typed over: for its next load,
+  // which the server may answer before the save below reaches it.
+  const LEFT_UNSAVED_KEY = "sanic-review.left-unsaved:" + window.location.pathname;
+  function leftUnsaved() {
+    try {
+      return JSON.parse(window.sessionStorage.getItem(LEFT_UNSAVED_KEY) || "[]");
+    } catch (err) {
+      // Then the browser may still have put it back itself.
+      return [];
+    }
+  }
+  // Keeps `left` in place of what was kept. If it can't, only a save that
+  // the server takes keeps the text.
+  function keepUnsaved(left) {
+    try {
+      if (left.length > 0) window.sessionStorage.setItem(LEFT_UNSAVED_KEY, JSON.stringify(left));
+      else window.sessionStorage.removeItem(LEFT_UNSAVED_KEY);
+    } catch (err) {
+      console.error("sanic: keeping unsaved text failed", err);
+    }
+  }
+  // Puts it back in the boxes, for `draftsAgain` to settle: whether there
+  // was any. A page the browser kept (`restored`) has it still. Text for
+  // another run's drafts, which this page doesn't show, waits for theirs.
+  function putLeftBack(restored) {
+    const left = leftUnsaved();
+    if (left.length === 0) return false;
+    const forms = Array.from(document.querySelectorAll(".dc form.edit"));
+    const formOf = (edit) => forms.find((form) => form.getAttribute("action") === edit.action);
+    const here = left.filter(formOf);
+    keepUnsaved(left.filter((edit) => !formOf(edit)));
+    if (restored) return false;
+    here.forEach(function (mine) {
+      const form = formOf(mine);
+      if (mine.body === form.elements.body.defaultValue) return;
+      form.elements.body.value = mine.body;
+      form.elements.was.value = mine.was;
+    });
+    return here.length > 0;
+  }
+  // Leaving the page from inside a box, by a shortcut or by closing the tab,
+  // leaves the box without the browser saying so: save its text then too, and
+  // any whose save the page's going may have cut short. Nothing waits on the
+  // answer. One waiting for you to choose is only kept, as you haven't.
+  window.addEventListener("pagehide", function () {
+    const unsaved = Array.from(document.querySelectorAll(".dc form.edit")).filter(function (form) {
+      return form.elements.body.value !== form.elements.body.defaultValue;
+    });
+    if (unsaved.length === 0) return;
+    const left = unsaved.map(function (form) {
+      return { action: form.getAttribute("action"), was: form.elements.was.value, body: form.elements.body.value };
+    });
+    keepUnsaved(leftUnsaved().concat(left));
+    unsaved.forEach(function (form) {
+      if (form.closest(".dc.clash")) return;
+      fetch(form.action, {
+        method: "POST",
+        credentials: "same-origin",
+        body: new URLSearchParams(new FormData(form)),
+        keepalive: true,
+      }).catch(function (err) {
+        console.error("sanic: saving a draft on leaving failed", err);
+      });
+    });
+  });
+
   // A click goes where the pointer went down and came up; if the drafts
   // move in between, as when the box you leave folds or its save swaps in,
   // it lands on neither. So while a pointer is down those wait, until just
@@ -4371,7 +4438,8 @@
   if (page === "pr") {
     window.addEventListener("pageshow", function (e) {
       const opened = performance.getEntriesByType("navigation")[0];
-      if (e.persisted || (opened && opened.type === "back_forward")) draftsAgain(e.persisted);
+      const left = putLeftBack(e.persisted);
+      if (e.persisted || left || (opened && opened.type === "back_forward")) draftsAgain(e.persisted);
     });
     document.body.addEventListener("htmx:afterSettle", function () {
       const main = document.querySelector("main");
