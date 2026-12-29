@@ -250,6 +250,7 @@ main {
 /* A page's own heading; a card's or a dialog's is smaller. */
 main > h1,
 #queue > h1,
+#submitpreview > h1,
 .lb-head h1 {
   font-size: var(--text-5xl);
 }
@@ -2711,9 +2712,13 @@ main:has(> .cols) {
   max-width: 90rem;
 }
 
-main:has(> .cols) > h1 {
-  font-size: var(--text-4xl);
-  margin: var(--space-11) 0 var(--space-5);
+/* A long name or path breaks rather than widen the page. */
+#submitpreview {
+  overflow-wrap: anywhere;
+}
+
+#submitpreview .sumline .ref {
+  white-space: normal;
 }
 
 .sumline {
@@ -2869,7 +2874,7 @@ form.foot .dim {
 
 @media (max-width: 1100px) {
   .cols {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .wirecol {

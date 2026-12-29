@@ -495,6 +495,12 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_posts_a_review_is_titled_as_the_others_are() {
+        // It's in a part of its own, which rereads itself.
+        assert!(STYLE.contains("#submitpreview > h1,\n"));
+    }
+
+    #[test]
     fn a_page_of_drafts_has_one_solid_accept() {
         assert!(STYLE.contains(
             ".dc:not(.selected) .btn.accept {\n  background: var(--card);\n  color: var(--accent);\n}"
