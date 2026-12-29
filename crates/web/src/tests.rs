@@ -2148,23 +2148,37 @@ async fn a_path_in_the_body_is_posted_as_text_and_previewed_as_posted() {
         ),
         (
             "a](x) `<b>*&#x202E;$x$\\.rs",
-            r"a\](x) \`\<b\>\*\&#x202E;\$x\$\\.rs",
+            r"a](x) `<b>*&#x202E;$x$\.rs",
             "a%5D%28x%29%20%60%3Cb%3E%2A%26%23x202E%3B%24x%24%5C.rs",
         ),
-        ("p/__init__.py", r"p/\_\_init\_\_.py", "p/__init__.py"),
+        ("p/__init__.py", "p/__init__.py", "p/__init__.py"),
+        (
+            "a @org/security http://e.example",
+            "a @org/security http://e.example",
+            "a%20%40org/security%20http%3A//e.example",
+        ),
         (ODD_PATH, "src/a�b�.rs", "src/a%E3%85%A4b%E2%80%AE.rs"),
     ];
     for (path, text, url) in headings {
         set_path(&f, f.drafts[2], path);
         let (page, body) = posted_body(&f).await;
-        let heading = format!("**[{text}:40]({at}/{url}?plain=1#L40)**\n\n");
+        let text = format!("{text}:40");
+        // Or as code, if GitHub might read something into them.
+        let (posted, open, close) = match path {
+            "a](x) `<b>*&#x202E;$x$\\.rs" => (format!("``{text}``"), "<code>", "</code>"),
+            "p/__init__.py" | "a @org/security http://e.example" => {
+                (format!("`{text}`"), "<code>", "</code>")
+            }
+            _ => (text, "", ""),
+        };
+        let heading = format!("**[{posted}]({at}/{url}?plain=1#L40)**\n\n");
         assert!(body.contains(&heading), "{path:?}: {body}");
         // What you read is that body, whose link reads as the path.
         let read = markdown::render_uncached(&body, &markdown::Context::default()).into_string();
         assert!(page.contains(&read), "{path:?}: {page}");
         let shown = html_escape(&sanic_core::label::visible_line(path));
         assert!(
-            read.contains(&format!(">{shown}:40</a></strong>")),
+            read.contains(&format!(">{open}{shown}:40{close}</a></strong>")),
             "{path:?}: {read}"
         );
         assert!(!read.contains("<h2>"), "{read}");
@@ -2177,9 +2191,10 @@ async fn a_path_in_the_body_is_posted_as_text_and_previewed_as_posted() {
             ("a\n\n# <b>[x](http://e.example)", f.drafts[2]),
         )
         .unwrap();
-    let (_, body) = posted_body(&f).await;
-    let heading = r"**a��# \<b\>\[x\](http://e.example):40 (old)**";
+    let (page, body) = posted_body(&f).await;
+    let heading = "**`a��# <b>[x](http://e.example):40 (old)`**";
     assert!(body.contains(heading), "{body}");
+    assert!(!page.contains("href=\"http://e.example"), "{page}");
 }
 
 fn html_escape(text: &str) -> String {

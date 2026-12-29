@@ -265,10 +265,10 @@ pub fn build(
 }
 
 /// `draft` as a part of the review's body, headed by a link to its lines at
-/// `head`. A PR picks its paths, so one is posted as text that can't be read
-/// as Markdown, with what it would hide showing. The link has the real path.
+/// `head`. A PR picks its paths, so one is posted as text that GitHub reads
+/// nothing into, with what it would hide showing. The link has the real path.
 fn body_section(draft: &DraftRow, head: &str) -> String {
-    let anchor = markdown_text(&visible_line(&pr::anchor(draft)));
+    let anchor = plain_or_code(visible_line(&pr::anchor(draft)));
     let heading = match blob_link(draft, head) {
         Some(url) => format!("[{anchor}]({url})"),
         None => anchor,
@@ -276,36 +276,103 @@ fn body_section(draft: &DraftRow, head: &str) -> String {
     format!("**{heading}**\n\n{}", draft.body())
 }
 
-/// `line` as Markdown that reads as just that, inside a line of other text.
-/// Only what GitHub would take for markup is escaped, so an ordinary path is
-/// as it was: an `_` within a word isn't, nor is an `&` that starts no entity
-/// or a lone `$`.
-fn markdown_text(line: &str) -> String {
-    let maths = line.matches('$').count() > 1;
-    let mut out = String::with_capacity(line.len());
-    for (at, c) in line.char_indices() {
-        let after = &line[at + c.len_utf8()..];
-        let markup = match c {
-            '\\' | '[' | ']' | '*' | '`' | '<' | '>' | '~' => true,
-            '$' => maths,
-            '&' => after.split_once(';').is_some_and(|(name, _)| {
+/// `line` as Markdown that reads as just that, inside a line of other text:
+/// as it is, or as code if GitHub might make something else of any of it.
+fn plain_or_code(line: String) -> String {
+    if !(has_markup(&line) || has_reference(&line)) {
+        return line;
+    }
+    // A run of as many backticks as the fence has would end the code.
+    let longest = line.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    // One space on each side is dropped when there's one on both.
+    let pad = if line.starts_with(['`', ' ']) || line.ends_with(['`', ' ']) {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{line}{pad}{fence}")
+}
+
+/// Whether Markdown would take any of `line` for markup, or a space it starts
+/// with for the end of the bold around it. An `_` within a word isn't markup,
+/// nor is an `&` that starts no entity or a lone `$`.
+fn has_markup(line: &str) -> bool {
+    line.starts_with(' ')
+        || line.contains(['\\', '[', ']', '*', '`', '<', '>', '~'])
+        || line.matches('$').count() > 1
+        || line.match_indices('&').any(|(at, _)| {
+            line[at + 1..].split_once(';').is_some_and(|(name, _)| {
                 name.trim_start_matches('#')
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric())
-            }),
-            '_' => {
-                let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-                let before = line[..at].trim_end_matches('_').chars().next_back();
-                !(word(before) && word(after.trim_start_matches('_').chars().next()))
+            })
+        })
+        || line.match_indices('_').any(|(at, _)| {
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            let before = line[..at].trim_end_matches('_').chars().next_back();
+            let after = line[at..].trim_start_matches('_').chars().next();
+            !(word(before) && word(after))
+        })
+}
+
+/// Whether GitHub might make a mention, a link, a reference or an emoji of
+/// any of `line`, going by what it does with each. It errs on the side of yes,
+/// but not for what paths often have, such as `node_modules/@types/x.d.ts`.
+fn has_reference(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    // Each place that has `what`, as what's before and after it.
+    let places = |what: &'static str| {
+        line.match_indices(what)
+            .map(|(at, _)| (&line[..at], &line[at + what.len()..]))
+    };
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let digit = |c: char| c.is_ascii_digit();
+    let name = |c: char| word(c) || c == '-';
+
+    line.contains("://")
+        || line.contains("cve-")
+        || line.contains("ghsa-")
+        || places("www.").any(|(before, _)| {
+            !before.ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '/'))
+        })
+        || places("#").any(|(_, after)| after.starts_with(digit))
+        || places("gh-").any(|(before, after)| !before.ends_with(word) && after.starts_with(digit))
+        || places("@").any(|(before, after)| {
+            if !after.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+                return false;
             }
-            _ => false,
-        };
-        if markup {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
+            // An email address, or a commit of a repository.
+            if before.ends_with(|c: char| word(c) || matches!(c, '.' | '+' | '-')) {
+                return true;
+            }
+            // Someone, or a team, unless the name goes on as a file's does.
+            let rest = after.trim_start_matches(name);
+            let rest = rest
+                .strip_prefix('/')
+                .map_or(rest, |team| team.trim_start_matches(name));
+            !rest
+                .strip_prefix('.')
+                .is_some_and(|ext| ext.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        })
+        || places(":").any(|(_, after)| {
+            let rest = after.trim_start_matches(|c| name(c) || c == '+');
+            rest.len() < after.len() && rest.starts_with(':')
+        })
+        || has_commit(&line)
+}
+
+/// Whether `line`, in lower case, has what GitHub might take for a commit's
+/// SHA: one on its own, not a directory or a part of a file's name.
+fn has_commit(line: &str) -> bool {
+    let mut before = None;
+    line.split_inclusive(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|part| {
+            let run = part.trim_end_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+            let alone = !matches!(before, Some('/' | '.' | ',' | '+' | '-'));
+            before = part.chars().next_back();
+            alone && (7..=40).contains(&run.len()) && run.bytes().all(|b| b.is_ascii_hexdigit())
+        })
 }
 
 /// Adds `draft`, accepted to post in an existing thread as `choice`, to
@@ -2071,5 +2138,68 @@ mod tests {
         );
         assert_eq!(link(&draft(Some("src/lib.rs"), None, None, "RIGHT")), None);
         assert_eq!(link(&draft(None, None, Some(4), "RIGHT")), None);
+    }
+
+    #[test]
+    fn a_path_is_posted_as_code_only_if_github_might_read_something_into_it() {
+        for plain in [
+            "src/foo_bar-2.rs:3",
+            "src/foo_bar-2.rs:3-14 (old)",
+            "node_modules/@types/x.d.ts:3",
+            "app/@modal/page.tsx:3",
+            "app/@modal.tsx:3",
+            "app/$id & é.tsx:3",
+            "docs/c#/a#b.md:3",
+            "sites/www.example.com/index.html:3",
+            "assets/app.7c8af80cb6.js:3",
+            "fixtures/7c8af80cb6/x:3",
+            "migrations/20261228_rings.sql:3",
+            "high-1.md:3",
+            "a:b.md:3",
+            "tails \u{1f469}\u{200d}\u{1f4bb}.md:3",
+            "?:3",
+        ] {
+            assert_eq!(plain_or_code(plain.into()), plain);
+        }
+        for risky in [
+            "a @octocat:3",
+            "a/@octocat:3",
+            "a/@octocat. x:3",
+            "@org/security:3",
+            "a @org/security http:3",
+            "é@octocat:3",
+            "foo@2x.png:3",
+            "a+@b.example:3",
+            "org/repo@7c8af80cb6:3",
+            "org/repo#1:3",
+            "a/#1.rs:3",
+            "a/GH-1.md:3",
+            "http://e.example/x.rs:3",
+            "a/HTTPS://e.example:3",
+            "ftp://e.example:3",
+            "www.e.example/x:3",
+            "a_www.e.example:3",
+            "mailto:a@b.example:3",
+            "a/CVE-2026-1.md:3",
+            "GHSA-aaaa-bbbb-cccc:3",
+            "7c8af80cb6.rs:3",
+            "a (7c8af80cb6):3",
+            ":tada:.rs:3",
+            "a :+1: b:3",
+            "x:tada:3",
+            "p/__init__.py:3",
+            "app/[slug]/page.tsx:3",
+            "a&amp;b.rs:3",
+            "$a$.rs:3",
+        ] {
+            assert_eq!(plain_or_code(risky.into()), format!("`{risky}`"));
+        }
+        for (path, code) in [
+            ("a`b``c:3", "```a`b``c:3```"),
+            ("`a`:3", "`` `a`:3 ``"),
+            (" a:3", "`  a:3 `"),
+        ] {
+            assert_eq!(plain_or_code(path.into()), code);
+        }
     }
 }
