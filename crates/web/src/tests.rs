@@ -10455,7 +10455,10 @@ async fn the_script_folds_a_group_with_nothing_for_you_unless_you_unfolded_it() 
     let script = f.get("/assets/app.js").await.body;
     for needle in [
         "if (typeof groupState[group.id] === \"boolean\") setOpen(group, groupState[group.id]);",
-        "else if (group.matches(\"[data-starts-folded]\")) setOpen(group, holdsSelected(group));",
+        "else if (group.matches(\".lgroup\")) setOpen(group, opensItself(group));",
+        "keptOpen.has(group.id) || holdsSelected(group);",
+        // Open for a filter isn't open for good.
+        "if (open && !group.closest(\"[data-filtered]\")) keptOpen.add(group.id);",
         // Following a heading's link isn't folding it.
         "if (!heading || e.target.closest(\"a\")) return;",
         // A post keeps the groups newest first, whichever need you.
@@ -10463,6 +10466,9 @@ async fn the_script_folds_a_group_with_nothing_for_you_unless_you_unfolded_it() 
     ] {
         assert!(script.contains(needle), "{needle}");
     }
+    assert!(!f.get("/").await.body.contains("data-filtered"));
+    let filtered = f.get("/?status=held").await.body;
+    assert!(filtered.contains(" data-filtered>"), "{filtered}");
 }
 
 #[tokio::test]

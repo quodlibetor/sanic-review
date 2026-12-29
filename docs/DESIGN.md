@@ -3408,7 +3408,11 @@ fonttools (run through `uv`, which only this task needs) to
       you, as its row already says what there is, and unfolded when some do,
       while a filter is on, so what it finds is in view, and while the PR
       you've selected is in it. The server says which
-      (`data-starts-folded`) and the script folds it; without the script
+      (`data-starts-folded`) and the script folds it, as the page loads: a
+      group that's open stays open through the live refreshes until the next
+      load, even once nothing in it needs you, since you may be reading it,
+      while one that starts to need you opens. Those only a filter opened fold
+      again without it. Without the script
       every group is open, since nothing there could unfold one.
     - **Ticks.** Each group row has a box to tick (`t`), and Copy for Slack
       from any row, by its button or `C`, takes that row and every ticked

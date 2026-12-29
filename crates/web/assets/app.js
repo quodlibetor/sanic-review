@@ -3589,12 +3589,21 @@
       return selected.includes(idOf(row));
     });
   }
+  // The groups of PRs open on this page, by id, though you haven't said.
+  // Those open only for a filter aren't among them.
+  const keptOpen = new Set();
+  // Whether one you've left alone is open. One with nothing that needs you
+  // starts folded, but never on the PR you've selected, and once open it
+  // stays so until the next load, or a refresh would shut what you're reading.
+  function opensItself(group) {
+    const open = !group.matches("[data-starts-folded]") || keptOpen.has(group.id) || holdsSelected(group);
+    if (open && !group.closest("[data-filtered]")) keptOpen.add(group.id);
+    return open;
+  }
   function applyGroups() {
     document.querySelectorAll("details.grp[id], .lgroup[id]").forEach(function (group) {
       if (typeof groupState[group.id] === "boolean") setOpen(group, groupState[group.id]);
-      // One of PRs you've left alone starts folded when none need you, but
-      // never on the PR you've selected.
-      else if (group.matches("[data-starts-folded]")) setOpen(group, holdsSelected(group));
+      else if (group.matches(".lgroup")) setOpen(group, opensItself(group));
       // The refresh swaps a group motion opened in folded; the selection is still in it.
       if (peeked.has(group.id)) setOpen(group, true);
     });

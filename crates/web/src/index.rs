@@ -942,7 +942,8 @@ fn lists(
     let toggled = query.with_archived(!query.archived).href();
     html! {
         div #panes hx-get=(query.href()) hx-trigger=(crate::live::TRIGGER) hx-select="#panes"
-            hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled) {
+            hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled)
+            data-filtered[query.filter.is_active()] {
             (owed_list(app, overview, rows, groups, listed, query))
             (my_list(app, overview, rows, groups, listed, query))
             (groups.past_link())
