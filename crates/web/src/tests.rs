@@ -55,6 +55,7 @@ mod home_sections;
 mod labels_table;
 mod mine_groups;
 mod row_groups;
+mod status_chips;
 
 const HOST: &str = "127.0.0.1:7117";
 

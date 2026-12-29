@@ -34,9 +34,11 @@ use crate::{
     head_diff::{self, HeadDiff},
     hold,
     index::{self, Overview, archive_form, owed_now, owed_status},
+    labels::closed_tag,
     links, markdown, output,
     page::{self, Kind, card_key, csrf_field, first_line, keycap, state_cell},
     pr_href, regenerate,
+    status::{self, Tag, Tone},
     strip::{self, Drift},
     submit,
     threads::{self, Existing},
@@ -108,6 +110,7 @@ pub async fn page(
     let (drift, starts) = offers(&app, &pr, &runs, drift_run)?;
     let header = Header {
         pr: &pr,
+        ended: ended_tag(&app, &pr)?,
         state,
         owed: overview.owed_review(&key),
         overview: &overview,
@@ -180,6 +183,20 @@ pub async fn page(
         &[crumb(&pr.key)],
         &content,
     ))
+}
+
+/// The tag of a `pr` that isn't open: how it ended, or if no refresh found
+/// that, only that nothing polls it. A sync that doesn't return a PR says no
+/// more: it may have merged, or be open and quiet.
+fn ended_tag(app: &App, pr: &PrPage) -> Result<Option<Tag>, Error> {
+    if pr.open {
+        return Ok(None);
+    }
+    let how = app.store().closed_as(&pr.key).map_err(Error::pr(&pr.key))?;
+    Ok(Some(how.map_or_else(
+        || Tag::new("Not polled", Tone::Done, status::Shape::Dash),
+        closed_tag,
+    )))
 }
 
 /// Whether the shown review, `succeeded` if it did, can be revised: that
@@ -314,6 +331,8 @@ fn refresh(
 /// What the PR page's header shows.
 struct Header<'a> {
     pr: &'a PrPage,
+    /// Its tag, if it isn't open.
+    ended: Option<Tag>,
     state: Option<PrState>,
     owed: Option<&'a OwedReview>,
     overview: &'a Overview,
@@ -408,12 +427,10 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     });
     // `—` fills a column; in a sentence it says nothing.
     let state = h.state.filter(|state| !state.is_blank());
-    let (status, tone) = if !pr.open {
-        ("Closed", "t-wait")
-    } else if pr.is_draft {
-        ("Draft", "t-wait")
-    } else {
-        ("Open", "t-wait")
+    let status = match &h.ended {
+        Some(tag) => tag.render_tag(),
+        None if pr.is_draft => html! { span.stag.t-wait { "Draft" } },
+        None => html! { span.stag.t-wait { "Open" } },
     };
     let mut cells = vec![html! { span { "by " b { (pr.author) } } }];
     if let (Some(head), Some(base)) = (&pr.head_ref, &pr.base_ref) {
@@ -422,7 +439,9 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     if let Some(n) = pr.commits {
         cells.push(html! { span { (n) @if n == 1 { " commit" } @else { " commits" } } });
     }
-    if let Some((words, class)) = pr.checks.as_deref().and_then(ci_words) {
+    // A finished PR's checks are as they were when it was last polled.
+    let checks = pr.checks.as_deref().filter(|_| pr.open);
+    if let Some((words, class)) = checks.and_then(ci_words) {
         cells.push(html! { span.(class) { (words) } });
     }
     if let Some(state) = state {
@@ -440,7 +459,7 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
                 }
             }
             div.meta {
-                span.stag.(tone) { (status) }
+                (status)
                 @if pr.archived { span.stag.t-done { "Archived" } }
                 @for (i, cell) in cells.iter().enumerate() {
                     @if i > 0 { span.sep aria-hidden="true" { "·" } }

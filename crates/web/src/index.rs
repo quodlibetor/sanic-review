@@ -1701,6 +1701,7 @@ pub(crate) fn owed_cells(
         author: Some(&pr.author),
         is_draft: pr.is_draft,
         needs_you: owed_needs_you(pr, overview),
+        finished: false,
     };
     row.cells(app, &pr.title)
 }
@@ -1789,6 +1790,7 @@ pub(crate) fn my_cells(app: &App, pr: &MyPr, overview: &Overview) -> Markup {
         author: None,
         is_draft: pr.is_draft,
         needs_you: mine_needs_you(pr, overview),
+        finished: false,
     };
     row.cells(app, &pr.title)
 }
@@ -1843,6 +1845,7 @@ pub(crate) fn closed_cells(app: &App, member: &Member, overview: &Overview, tag:
         author,
         is_draft,
         needs_you: false,
+        finished: true,
     };
     row.cells(app, title)
 }
@@ -1907,6 +1910,10 @@ fn finished_row(
 /// A row's cells: the lead, the status (reviewed by, and what the PR asks
 /// of you or waits on), and the PR (its title, and under it its ref,
 /// author and state words). Each fact is in one of them.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the PR"
+)]
 struct Row<'a> {
     key: &'a PrKey,
     lead: &'a LeadPop<'a>,
@@ -1923,6 +1930,10 @@ struct Row<'a> {
     /// Whether it's counted among those that need you, which makes its title
     /// bold.
     needs_you: bool,
+    /// Merged, closed or gone: nothing polls it any more, so what's stored of
+    /// its approval, checks and comments is as it last was, and the row
+    /// leaves it out.
+    finished: bool,
 }
 
 impl Row<'_> {
@@ -1935,6 +1946,7 @@ impl Row<'_> {
             head: self.head,
             facts: self.facts,
             now: app.clock.now(),
+            finished: self.finished,
         };
         html! {
             span.x { (self.lead.render()) }
@@ -1957,6 +1969,9 @@ impl Row<'_> {
 
     /// What the PR asks of you, or waits on, that the lead doesn't say.
     fn needs(&self) -> Vec<Markup> {
+        if self.finished {
+            return Vec::new();
+        }
         let lead = self.lead_kind;
         let decided = self.facts.and_then(|f| f.decided.as_ref());
         let mut out = Vec::new();
@@ -2009,6 +2024,9 @@ impl Row<'_> {
     /// else's PR, CI and what holds up the approval; then whether it's a
     /// draft.
     fn state_words(&self) -> Vec<Markup> {
+        if self.finished {
+            return Vec::new();
+        }
         let lead = self.lead_kind;
         let mut out = Vec::new();
         let (approval, shown) = match self.state.approval {

@@ -3825,10 +3825,13 @@ fonttools (run through `uv`, which only this task needs) to
   button wouldn't say which run it kills.
 - **PR page.** A header, tabs, and under them the drafts beside a sidebar.
   The header has the title and its `#N`, with View on GitHub; a line of
-  the PR's state (Open, Draft or Closed, and Archived), `by <author>`,
+  the PR's state (Open, Draft, or how it ended: Merged, Closed or Not
+  visible, or Not polled when a sync didn't return it and nothing says how;
+  and Archived), `by <author>`,
   `<head> → <base>`, its commit count, its checks (`CI passing`,
   `CI pending`, or `CI failing` in red) and where it stands for you, which
-  leaves the checks to those words. The branch
+  leaves the checks to those words. Neither of the last two shows once the PR
+  isn't open: nothing polls it then, so they'd say how it stood before. The branch
   names, count and checks are as last polled (see Storage), and a piece
   GitHub hasn't sent is left out, not guessed; branch names are text,
   never links. Under it the latest run's status, a shape before its words.
@@ -5104,7 +5107,9 @@ fonttools (run through `uv`, which only this task needs) to
     index's (`owed_cells` and `my_cells`, the same leads, reviewed-by and
     popovers); one a refresh found merged, closed or gone has a fixed
     `Merged`, `Closed` or `Not visible` (not visible with your token, in the
-    done tone, as in the paste preview) tag instead; an archived one shows
+    done tone, as in the paste preview) tag instead, and beside it only who
+    reviewed it: what's stored of its approval, checks, threads and drafts
+    is as it was last polled, and asks nothing of you any more; an archived one shows
     `Archived` in its lead's place. Under the ref, while the group is open, "not polled:
     over the 60-PR group cap" or "not polled: no profile covers <repo>" for
     a member the poller doesn't poll (no pin, and nothing the lists have
