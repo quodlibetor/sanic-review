@@ -449,8 +449,8 @@ impl ConfigDoc {
         self.closing_of(&Closer::Table(table.clone()))
     }
 
-    /// [`ConfigDoc::closing_comments`] of a table or key the config
-    /// doesn't take, by its name.
+    /// [`ConfigDoc::closing_comments`] of a table or key the editor doesn't
+    /// know, by its name.
     #[must_use]
     pub fn unknown_closing_comments(&self, name: &str) -> Vec<String> {
         self.closing_of(&Closer::Unknown(name.to_owned()))
@@ -628,11 +628,24 @@ impl ConfigDoc {
     /// each as the file writes it, a line at a time, with its comments.
     #[must_use]
     pub fn unknown_items(&self) -> Vec<(String, RawLines)> {
+        self.root_items(|name| {
+            name != "profile"
+                && !BY_HAND.contains(&name)
+                && !Table::SECTIONS.iter().any(|s| s.to_string() == name)
+        })
+    }
+
+    /// What's in the file that the config takes and the editor only shows,
+    /// likewise.
+    #[must_use]
+    pub fn by_hand_items(&self) -> Vec<(String, RawLines)> {
+        self.root_items(|name| BY_HAND.contains(&name))
+    }
+
+    fn root_items(&self, wanted: impl Fn(&str) -> bool) -> Vec<(String, RawLines)> {
         let root = self.doc.as_table();
         root.iter()
-            .filter(|(name, _)| {
-                *name != "profile" && !Table::SECTIONS.iter().any(|s| s.to_string() == *name)
-            })
+            .filter(|(name, _)| wanted(name))
             .filter_map(|(name, item)| {
                 Some((name.to_owned(), self.raw_item(root.key(name)?, item)))
             })
@@ -880,6 +893,10 @@ pub fn save(path: &Path, doc: &ConfigDoc, resolver: &dyn CheckoutResolver) -> Re
     write_atomically(path, &text)?;
     Ok(Saved { text, replayed })
 }
+
+/// The tables the config takes besides [`Table`]s, which the editor shows as
+/// the file writes them, to set by hand.
+const BY_HAND: [&str; 1] = ["data_tools"];
 
 /// Lines of TOML as the file writes them, each split into what comes
 /// before its comment and the comment.
@@ -1265,6 +1282,21 @@ repos = [{ github = "org" }]
 
     fn profile(name: &str) -> Table {
         Table::Profile(name.into())
+    }
+
+    #[test]
+    fn data_tools_are_set_by_hand_and_kept_as_they_are() {
+        let block = "[data_tools.log]\ndescription = \"d\" # why\ncommand = [\"t\",  \"{x}\"]\n\
+                     args.x = { type = \"time\" }\n";
+        let mut doc = ConfigDoc::parse(Some(&format!("{block}\n{CONFIG}"))).unwrap();
+        assert!(doc.unknown_items().is_empty());
+        assert_eq!(doc.by_hand_items().len(), 1);
+        doc.apply(Op::Set {
+            key: key(Table::Runner, "model"),
+            value: Scalar::Text("auto".into()),
+        })
+        .unwrap();
+        assert!(doc.text().contains(block), "{}", doc.text());
     }
 
     #[test]

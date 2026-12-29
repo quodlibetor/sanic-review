@@ -9,6 +9,7 @@ use std::{
     fmt,
     path::{Path, PathBuf},
     str::FromStr,
+    sync::Arc,
     time::Duration,
 };
 
@@ -22,6 +23,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 
 use crate::{
+    data_tools::{self, DataTool, Exposed, RawDataTool, What},
     local::{LocalCheckout, LocalTool},
     manual::{AutoAuthors, ManualReviews, OtherAuthors},
     pr::{TeamRef, is_owner, is_repo_name},
@@ -115,6 +117,8 @@ pub struct Config {
     pub tui: TuiSettings,
     pub dashboard: DashboardSettings,
     pub local: LocalSettings,
+    /// In file order. A profile has those it names.
+    pub data_tools: Vec<Arc<DataTool>>,
     /// In file order; earlier profiles win ties when matching.
     pub profiles: Vec<Profile>,
 }
@@ -660,6 +664,9 @@ pub struct Profile {
     /// doesn't hold a PR that is to be merged into them. By exact name, in the
     /// PR's own repository, whichever that is.
     pub trusted_bases: Vec<String>,
+    /// The commands its agents may have `serve` run to query your own systems.
+    /// None for a PR in a public repository.
+    pub data_tools: Vec<Arc<DataTool>>,
     pub targets: Vec<Target>,
 }
 
@@ -1160,21 +1167,7 @@ impl Config {
     /// Parses config text. Relative paths resolve against `base`.
     pub fn parse(text: &str, base: &Path, resolver: &dyn CheckoutResolver) -> Result<Self> {
         let mut raw: RawConfig = toml::from_str(text)?;
-        // Zero would make `serve` poll GitHub in a tight loop.
-        for (key, value) in [
-            ("reconcile_secs", raw.poll.reconcile_secs),
-            ("min_notification_secs", raw.poll.min_notification_secs),
-        ] {
-            if value == Some(0) {
-                bail!("`poll.{key}` must be at least 1");
-            }
-        }
-        if raw.runner.max_concurrent == Some(0) {
-            bail!("`runner.max_concurrent` must be at least 1");
-        }
-        if raw.runner.timeout_secs == Some(0) {
-            bail!("`runner.timeout_secs` must be at least 1");
-        }
+        check_not_zero(&raw)?;
         if raw.profile.is_empty() {
             return Err(eyre!("no profiles configured"))
                 .suggestion("add a `[profile.<name>]` table with a `repos` list");
@@ -1189,14 +1182,16 @@ impl Config {
             &paths,
         )?;
         let runner = resolve_runner(raw.runner, &paths)?;
+        let data_tools = data_tools::resolve(raw.data_tools, base)?;
         let profiles = raw
             .profile
             .into_iter()
             .map(|(name, p)| {
-                resolve_profile(&name, p, &paths, resolver, &defaults)
+                resolve_profile(&name, p, &paths, resolver, &defaults, &data_tools)
                     .wrap_err_with(|| format!("in profile `{name}`"))
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<Profile>>>()?;
+        check_exposed(&profiles)?;
         Ok(Self {
             local: LocalSettings::from_raw(raw.local, &paths, &profiles).wrap_err("in `local`")?,
             github: GithubSettings {
@@ -1257,8 +1252,18 @@ impl Config {
                 slack_emoji: SlackEmoji::from_raw(raw.dashboard.slack_emoji)
                     .wrap_err("in `dashboard.slack_emoji`")?,
             },
+            data_tools,
             profiles,
         })
+    }
+}
+
+impl Config {
+    /// What else of its data tools agents can read by themselves, which it's
+    /// worth a warning of.
+    #[must_use]
+    pub fn exposed(&self) -> Vec<Exposed> {
+        data_tools::exposed(&self.profiles, &granted_tools(&self.profiles))
     }
 }
 
@@ -1397,12 +1402,54 @@ fn resolve_runner(raw: RawRunner, paths: &PathContext<'_>) -> Result<RunnerSetti
     })
 }
 
+/// Refuses 0 where it would stop everything, or never.
+fn check_not_zero(raw: &RawConfig) -> Result<()> {
+    // Zero would make `serve` poll GitHub in a tight loop.
+    for (key, value) in [
+        ("reconcile_secs", raw.poll.reconcile_secs),
+        ("min_notification_secs", raw.poll.min_notification_secs),
+    ] {
+        if value == Some(0) {
+            bail!("`poll.{key}` must be at least 1");
+        }
+    }
+    if raw.runner.max_concurrent == Some(0) {
+        bail!("`runner.max_concurrent` must be at least 1");
+    }
+    if raw.runner.timeout_secs == Some(0) {
+        bail!("`runner.timeout_secs` must be at least 1");
+    }
+    Ok(())
+}
+
+/// Refuses a profile whose agents could read the credentials of a data tool that
+/// any profile has.
+fn check_exposed(profiles: &[Profile]) -> Result<()> {
+    let exposed = data_tools::exposed(profiles, &granted_tools(profiles));
+    let credentials = exposed
+        .iter()
+        .find(|exposed| matches!(exposed.what, What::EnvFile(_)));
+    credentials.map_or(Ok(()), |exposed| Err(eyre!("{exposed}")))
+}
+
+/// The data tools that any of `profiles` has, each once.
+fn granted_tools(profiles: &[Profile]) -> Vec<Arc<DataTool>> {
+    let mut granted: Vec<Arc<DataTool>> = Vec::new();
+    for tool in profiles.iter().flat_map(|profile| &profile.data_tools) {
+        if !granted.iter().any(|had| had.name == tool.name) {
+            granted.push(Arc::clone(tool));
+        }
+    }
+    granted
+}
+
 fn resolve_profile(
     name: &str,
     raw: RawProfile,
     paths: &PathContext<'_>,
     resolver: &dyn CheckoutResolver,
     defaults: &ProfileDefaults,
+    data_tools: &[Arc<DataTool>],
 ) -> Result<Profile> {
     if raw.repos.is_empty() {
         return Err(eyre!("`repos` is empty"))
@@ -1452,6 +1499,7 @@ fn resolve_profile(
             .map(check_branch)
             .collect::<Result<_>>()
             .wrap_err("in `trusted_bases`")?,
+        data_tools: data_tools::granted(&raw.data_tools, data_tools).wrap_err("in `data_tools`")?,
         targets,
     })
 }
@@ -1613,6 +1661,8 @@ struct RawConfig {
     #[serde(default)]
     local: RawLocal,
     #[serde(default)]
+    data_tools: IndexMap<String, RawDataTool>,
+    #[serde(default)]
     profile: IndexMap<String, RawProfile>,
 }
 
@@ -1740,6 +1790,8 @@ struct RawProfile {
     dependency_source: Option<DependencySource>,
     #[serde(default)]
     trusted_bases: Vec<String>,
+    #[serde(default)]
+    data_tools: Vec<String>,
     // Entries are converted by hand so errors can say which shape was meant.
     repos: Vec<toml::Value>,
 }
@@ -1929,6 +1981,82 @@ mod tests {
         assert_eq!(asked.len(), 1);
         let repos = ["sanic-hq/services", "me/services"].map(|r| RepoName::parse(r).unwrap());
         assert_eq!(asked[0].repos, repos);
+    }
+
+    #[test]
+    fn a_profile_has_the_data_tools_it_names() {
+        let tools = "[data_tools.log]\ndescription = \"d\"\ncommand = [\"t\"]\nskill = \"a/s\"\n\
+                     [data_tools.rings]\ndescription = \"d\"\ncommand = [\"t\"]\nskill = \"b/s\"\n";
+        let with = |names: &str| {
+            parse(&format!(
+                "{tools}[profile.a]\ndata_tools = {names}\nrepos = [{{ github = \"o\" }}]\n\
+                 [profile.b]\nrepos = [{{ github = \"p\" }}]"
+            ))
+        };
+        let config = with("[\"rings\"]").unwrap();
+        assert_eq!(config.data_tools.len(), 2);
+        assert_eq!(config.profiles[0].data_tools[0].name, "rings");
+        assert!(config.profiles[1].data_tools.is_empty());
+        for (names, why) in [
+            ("[\"tails\"]", "no data tool `tails`"),
+            ("[\"log\", \"log\"]", "twice"),
+            ("[\"log\", \"rings\"]", "skills of one name"),
+        ] {
+            let err = format!("{:#}", with(names).unwrap_err());
+            assert!(err.contains(why), "{err}");
+        }
+    }
+
+    #[test]
+    fn agents_never_get_a_directory_with_a_data_tools_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        std::fs::create_dir_all(base.join("ops/log")).unwrap();
+        std::fs::write(base.join("ops/log/vars"), "").unwrap();
+        std::os::unix::fs::symlink("ops", base.join("linked")).unwrap();
+        std::fs::create_dir(base.join("skills")).unwrap();
+        std::os::unix::fs::symlink("../ops/log", base.join("skills/log")).unwrap();
+        // Profile `b` has the tool, and `a` the directory.
+        let with = |a: &str, tool: &str, b: &str| {
+            let text = format!(
+                "{a}\nrepos = [{{ github = \"o\" }}]\n\
+                 [profile.b]\ndata_tools = {b}\nread_paths = []\nrepos = [{{ github = \"p\" }}]\n\
+                 [data_tools.log]\ndescription = \"d\"\ncommand = [\"t\"]\n{tool}"
+            );
+            Config::parse(&text, base, &FakeResolver::new(&[]))
+        };
+        let vars = "dir = \"ops/log\"\nenv_file = \"vars\"";
+        for a in [
+            "[profile.a]\nskills = [\"ops\"]",
+            "[profile.a]\nskills = [\"linked/log\"]",
+            "[profile.a]\nskills = [\"skills\"]",
+            "[profile.a]\nprocedure = [\"ops/log\"]",
+            "[profile.a]\nread_paths = [\"linked\"]",
+            "[runner]\nread_paths = [\"ops\"]\n[profile.a]",
+        ] {
+            let err = format!("{:#}", with(a, vars, "[\"log\"]").unwrap_err());
+            assert!(
+                err.contains("`env_file`") && err.contains("`skill`"),
+                "{err}"
+            );
+            // No agent's command has it then.
+            with(a, vars, "[]").unwrap();
+        }
+        let a = "[profile.a]\nskills = [\"ops\"]";
+        let elsewhere = "dir = \"ops/log\"\nenv_file = \"../../vars\"";
+        let config = with(a, elsewhere, "[\"log\"]").unwrap();
+        let whats = |config: &Config| -> Vec<_> {
+            let exposed = config.exposed().into_iter();
+            exposed.map(|exposed| exposed.what).collect()
+        };
+        let real = base.canonicalize().unwrap().join("ops/log");
+        assert_eq!(whats(&config), [What::Dir(real.clone())]);
+        // One that nothing names, in what teaches the tool.
+        std::fs::write(base.join("ops/log/.env.old"), "").unwrap();
+        let config = with(a, "dir = \".\"\nskill = \"ops/log\"", "[\"log\"]").unwrap();
+        assert_eq!(whats(&config), [What::Variables(real.join(".env.old"))]);
+        let config = with("[profile.a]", elsewhere, "[\"log\"]").unwrap();
+        assert_eq!(whats(&config), []);
     }
 
     #[test]

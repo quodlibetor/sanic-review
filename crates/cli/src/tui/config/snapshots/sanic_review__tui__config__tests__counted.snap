@@ -3,8 +3,6 @@ source: crates/cli/src/tui/config/tests.rs
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────┐"
-"│ # finders = []                                                     (default) │"
-"│ # repos and orgs agents may ask for besides those in `repos`                 │"
 "│ # reach = []                                                       (default) │"
 "│ # let reviews of public PRs read private repos; anyone can read those        │"
 "│ # private_reach_from_public = false                                (default) │"
@@ -14,6 +12,8 @@ expression: draw(&editor).backend()
 "│ # dependency_source = "public"                                     (default) │"
 "│ # branches whose `.claude` may run commands as you, as default branches' may │"
 "│ # trusted_bases = []                                               (default) │"
+"│ # `[data_tools.*]` commands `serve` runs for agents, never for public PRs    │"
+"│ # data_tools = []                                                  (default) │"
 "│ # what this profile reviews; the most specific entry wins                    │"
 "│ repos = [                                                                    │"
 "│   { github = "org" },                                      32 repos · 30 PRs │"

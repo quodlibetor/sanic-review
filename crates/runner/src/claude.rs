@@ -19,6 +19,9 @@ use color_eyre::{
     eyre::{Result, WrapErr, bail, eyre},
 };
 use sanic_core::config::Effort;
+pub(crate) use sanic_core::env::SESSION_VARS;
+pub use sanic_core::env::is_token_var;
+use sanic_core::env::{has_github_token, is_git_config_var};
 use serde_json::Value;
 use tokio::{io::AsyncWriteExt, process::Command, time::Instant};
 
@@ -36,46 +39,26 @@ pub const TOKEN_VARS: &[&str] = &[
     "GH_ENTERPRISE_TOKEN",
 ];
 
-/// Whether an environment variable named `name` may carry a GitHub
-/// credential, ignoring case: one naming GitHub, or starting `GH_`, that
-/// also names a token, PAT, secret, password or key. So `GH_TOKEN` and
-/// `MISE_GITHUB_TOKEN` do, and `GITHUB_REPOSITORY` and `GH_HOST` don't.
-#[must_use]
-pub fn is_token_var(name: &OsStr) -> bool {
-    let name = name.to_string_lossy().to_ascii_uppercase();
-    (name.contains("GITHUB") || name.starts_with("GH_"))
-        && ["TOKEN", "PAT", "SECRET", "PASSWORD", "KEY"]
-            .iter()
-            .any(|part| name.contains(part))
-}
-
-/// The variables set in this process that [`is_token_var`], sorted, which
-/// every agent's environment goes without.
+/// The variables set in this process that [`is_token_var`], or whose values have
+/// a GitHub token in them, sorted, which every agent's environment goes without.
 #[must_use]
 pub fn token_vars() -> Vec<OsString> {
-    let mut vars: Vec<_> = std::env::vars_os()
-        .map(|(name, _)| name)
-        .filter(|name| is_token_var(name))
-        .collect();
-    vars.sort();
-    vars
+    token_vars_of(&std::env::vars_os().collect::<Vec<_>>())
 }
 
-/// What Claude Code tells the programs of a session about it, a token to
-/// message it with included. An agent whose review or chat was started from
-/// within one isn't part of it, so its environment goes without these.
-pub(crate) const SESSION_VARS: [&str; 10] = [
-    "CLAUDECODE",
-    "CLAUDE_CODE_CHILD_NOTES_DIR",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_MESSAGING_SOCKET",
-    "CLAUDE_CODE_MESSAGING_TOKEN",
-    "CLAUDE_CODE_SESSION_ATTENDED",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_EFFORT",
-    "CLAUDE_PID",
-];
+fn token_vars_of(set: &[(OsString, OsString)]) -> Vec<OsString> {
+    let of_git = |name: &OsStr| name.to_str().is_some_and(is_git_config_var);
+    let is_token = |(name, value): &&(OsString, OsString)| {
+        is_token_var(name) || has_github_token(value.as_encoded_bytes())
+    };
+    let mut vars: Vec<_> = set.iter().filter(is_token).map(|(name, _)| name).collect();
+    if vars.iter().any(|name| of_git(name)) {
+        vars.extend(set.iter().map(|(name, _)| name).filter(|name| of_git(name)));
+    }
+    vars.sort();
+    vars.dedup();
+    vars.into_iter().cloned().collect()
+}
 
 pub struct Claude {
     program: PathBuf,
@@ -400,7 +383,6 @@ fn stderr_tail(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
 
     use serde_json::json;
 
@@ -585,6 +567,27 @@ mod tests {
         ] {
             assert!(!is_token_var(OsStr::new(name)), "{name} stripped");
         }
+    }
+
+    /// It fails at anything if one that `GIT_CONFIG_COUNT` counts is gone.
+    #[test]
+    fn git_keeps_all_of_its_numbered_config_or_none() {
+        let token = format!("https://x:ghp_{}@github.com/", "r1Ng".repeat(9));
+        let vars = |value: &str| {
+            [
+                ("GIT_CONFIG_COUNT", "2"),
+                ("GIT_CONFIG_KEY_0", "url.x.insteadOf"),
+                ("GIT_CONFIG_VALUE_0", value),
+                ("GIT_CONFIG_KEY_1", "core.pager"),
+                ("GIT_CONFIG_VALUE_1", "cat"),
+                ("GIT_EXEC_PATH", "/x"),
+            ]
+            .map(|(name, value)| (name.into(), value.into()))
+        };
+        assert!(token_vars_of(&vars("https://github.com/")).is_empty());
+        let gone = token_vars_of(&vars(&token));
+        assert_eq!(gone.len(), 5);
+        assert!(!gone.contains(&"GIT_EXEC_PATH".into()));
     }
 
     #[test]

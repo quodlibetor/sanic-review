@@ -370,6 +370,12 @@ pub const PROFILE: &[Field] = &[
         "branches whose `.claude` may run commands as you, as default branches' may",
     ),
     Field::new(
+        "data_tools",
+        Kind::List,
+        Fallback::Nothing,
+        "`[data_tools.*]` commands `serve` runs for agents, never for public PRs",
+    ),
+    Field::new(
         "repos",
         Kind::Repos,
         Fallback::Required,

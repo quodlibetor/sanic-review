@@ -19,7 +19,7 @@ use super::{
     suggest::{Suggest, What},
 };
 use crate::config_doc::{
-    EntryKind, Key, Scalar, Setting, Table,
+    EntryKind, Key, RawLines, Scalar, Setting, Table,
     schema::{Fallback, Kind},
 };
 
@@ -385,18 +385,24 @@ impl ConfigEditor {
         }
     }
 
-    /// What the file has that the config doesn't take at all, as the file
-    /// writes it, to edit by hand, each with the comments that close it.
+    /// What the file has that the editor only shows, and then what the config
+    /// doesn't take at all, as the file writes it, to edit by hand, each with
+    /// the comments that close it.
     fn unknown_lines(&self, out: &mut Vec<FileLine>) {
-        let items = self.doc.unknown_items();
+        self.raw_items("set by hand in the file:", self.doc.by_hand_items(), out);
+        self.raw_items(
+            "tables and keys the config doesn't take, to fix by hand:",
+            self.doc.unknown_items(),
+            out,
+        );
+    }
+
+    fn raw_items(&self, title: &str, items: Vec<(String, RawLines)>, out: &mut Vec<FileLine>) {
         if items.is_empty() {
             return;
         }
         out.push(blank());
-        out.push(comment_line(
-            "tables and keys the config doesn't take, to fix by hand:",
-            HELP_STYLE,
-        ));
+        out.push(comment_line(title, HELP_STYLE));
         for (name, lines) in items {
             out.extend(lines.iter().map(raw_line));
             let closing = self.doc.unknown_closing_comments(&name);
