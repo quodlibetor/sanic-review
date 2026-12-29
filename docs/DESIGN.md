@@ -4461,8 +4461,10 @@ fonttools (run through `uv`, which only this task needs) to
   saved, neither what you asked of that draft since nor a waiting Accept all
   or Undo of it is done: the page says so, and your text stays in its open
   box, to be saved as you next leave it, or before the next thing you ask of
-  the draft, or of all of them. An answer that redraws a draft, or all of `main`, puts back what's
-  typed there and not saved or sent, a note to the agent included, in its box,
+  the draft, or of all of them. Leaving the page sends each draft's last
+  decision still waiting, unless an edit of it isn't saved or an Accept all or
+  Undo of it isn't answered yet: then what waits isn't done. An answer that
+  redraws a draft, or all of `main`, puts back what's typed there and not saved or sent, a note to the agent included, in its box,
   open, with your place in it if you're in it; if there's no box for it any
   more, nothing is redrawn and the notice says to copy the text and reload. An
   edit is sent with the text

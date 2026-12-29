@@ -224,10 +224,13 @@
     return target.isContentEditable || /^(TEXTAREA|SELECT)$/.test(target.tagName);
   }
 
-  // Whether a box in `root` holds text you typed that isn't saved or sent.
+  // Whether a box in `root` holds text you typed that isn't saved or sent. The
+  // paste box's textarea is hidden and filled late, so its editor is read.
   function hasUnsavedText(root) {
-    return Array.from(root.querySelectorAll('textarea:not([hidden]), input[type="text"], input:not([type])')).some(
-      (box) => box.value !== box.defaultValue,
+    return (
+      Array.from(root.querySelectorAll('textarea:not([hidden]), input[type="text"], input:not([type])')).some(
+        (box) => box.value !== box.defaultValue,
+      ) || Array.from(root.querySelectorAll(EDITOR)).some((editor) => !isBlank(editor))
     );
   }
   // Whether to leave what's typed in `root` rather than cancel it by a key,
@@ -448,7 +451,11 @@
     })
       .then(function (resp) {
         if (resp.redirected) {
-          form.dataset.landed = "true";
+          // A draft redrawn meanwhile has its note in a new form for the same.
+          const action = form.getAttribute("action");
+          [form].concat(Array.from(document.querySelectorAll("form[data-in-place]"))).forEach(function (f) {
+            if (f.getAttribute("action") === action) f.dataset.landed = "true";
+          });
           if (landed) landed();
           follow(resp.url, form);
           return;
@@ -1362,6 +1369,17 @@
         console.error("sanic: keeping the PR to review failed", err);
       }
     });
+    // A page Back brings back whole has the box as you left it, though you may
+    // have sent or emptied it on a later page.
+    window.addEventListener("pageshow", function (e) {
+      if (!e.persisted) return;
+      try {
+        const kept = window.sessionStorage.getItem(REVIEW_ANY_KEY);
+        if (kept !== null) reviewAny.value = kept;
+      } catch (err) {
+        // Without storage, it stays as it was.
+      }
+    });
   }
 
   // A click goes where the pointer went down and came up; if the drafts
@@ -1534,6 +1552,28 @@
       htmx.ajax("POST", next.path, how);
     }
   }
+  // Leaving the page sends what still waits, as nothing will once it's gone:
+  // each draft's last decision, unless an edit of it isn't saved yet. These
+  // go together, so none does while Accept all or its Undo is to come
+  // before or after them.
+  window.addEventListener("pagehide", function () {
+    const asks = (asking ? [asking] : []).concat(waiting);
+    const last = new Map(waiting.map((ask) => [ask.id, ask]));
+    waiting = [];
+    if (asks.some((ask) => !ask.id)) return;
+    last.forEach(function (ask, id) {
+      const card = document.getElementById(id);
+      if (!card || card.matches(".clash") || asks.some((other) => other.id === id && isEdit(other.path))) return;
+      fetch(ask.path, {
+        method: "POST",
+        credentials: "same-origin",
+        body: new URLSearchParams(ask.data),
+        keepalive: true,
+      }).catch(function (err) {
+        console.error("sanic: sending a decision on leaving failed", err);
+      });
+    });
+  });
   // Until the saved card swaps in, the old one's box holds nothing unsaved;
   // and a later edit waiting to be sent was made over this text.
   function editSaved(card, body) {
@@ -2694,7 +2734,7 @@
   });
 
   // Ctrl/Cmd-Enter sends the card, from anywhere in it; Esc in a box closes
-  // the dialog, or leaves the page, and drops what was typed.
+  // the dialog, or leaves the page. Only the paste box's drops what was typed.
   document.addEventListener(
     "keydown",
     function (e) {
@@ -2713,6 +2753,10 @@
         if (e.target === combo.input && combo.menu) return;
         e.preventDefault();
         e.stopPropagation();
+        if (!e.target.closest(EDITOR) && keepsTyped(card)) {
+          e.target.blur();
+          return;
+        }
         if (dialogOpen()) closeDialog();
         else go(card.querySelector("#cancel").href);
       }

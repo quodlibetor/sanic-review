@@ -12214,6 +12214,17 @@ async fn the_script_keeps_typed_text_over_a_redraw() {
         "if (!keepsTyped(dialogPopup())) closeDialog();",
         // Nor does a refusal's own card take its place.
         "if (card && !refused) {",
+        // The paste box's text is in its editor, not its hidden textarea.
+        "root.querySelectorAll(EDITOR)).some((editor) => !isBlank(editor))",
+        // Esc in the preview's group box isn't the paste box's.
+        "if (!e.target.closest(EDITOR) && keepsTyped(card)) {",
+        // A note sent from a form that was redrawn meanwhile was still sent.
+        r#"if (f.getAttribute("action") === action) f.dataset.landed = "true";"#,
+        // Review any PR's box, back on a page kept whole, isn't what it held
+        // before you sent it from a later one.
+        "if (kept !== null) reviewAny.value = kept;",
+        // Decisions still waiting as you leave are sent then.
+        "body: new URLSearchParams(ask.data),",
     ] {
         assert!(script.contains(part), "{part}");
     }
