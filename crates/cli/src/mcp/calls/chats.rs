@@ -1,6 +1,6 @@
 //! Calls from chats, which `serve` didn't start and which it may not see end.
 
-use std::fs::File;
+use std::{fs::File, task::Poll};
 
 use sanic_core::run::{Lost, ReviewResult, Verdict};
 use sanic_runner::{
@@ -378,8 +378,10 @@ async fn a_cleanup_cut_short_is_finished_by_the_next() {
     {
         let mut sweep = std::pin::pin!(w.access.sweep_chats());
         while w.chats_dir().exists() {
-            let short = Duration::from_millis(1);
-            let _ = tokio::time::timeout(short, &mut sweep).await;
+            // One step at a time, however long each takes.
+            let step = std::future::poll_fn(|cx| Poll::Ready(sweep.as_mut().poll(cx)));
+            assert!(step.await.is_pending());
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
     assert!(
