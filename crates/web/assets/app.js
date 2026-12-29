@@ -3983,6 +3983,15 @@
     });
   });
 
+  // Your review's list of drafts goes to one, which the keys then act on.
+  document.addEventListener("click", function (e) {
+    const link = e.button === 0 && e.target.closest("[data-outline] > a");
+    if (!link || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    selected[focus] = "draft-" + link.parentElement.dataset.outline;
+    draw(false);
+  });
+
+  const STATUSES = ["pending", "accepted", "rejected", "dismissed", "posted"];
   function retally() {
     document.querySelectorAll("#review-bar [data-count]").forEach(function (b) {
       b.textContent = document.querySelectorAll("#drafts .draft." + b.dataset.count).length;
@@ -4007,6 +4016,13 @@
     const count = function (status) {
       return document.querySelectorAll("#drafts .draft." + status).length;
     };
+    bar.querySelectorAll("[data-outline]").forEach(function (item) {
+      const draft = document.getElementById("draft-" + item.dataset.outline);
+      const status = draft && STATUSES.find((status) => draft.classList.contains(status));
+      if (!status) return;
+      item.className = status;
+      item.querySelector(".mk > .vh").textContent = status;
+    });
     const total = document.querySelectorAll("#drafts .draft").length;
     const pending = count("pending");
     const accepted = count("accepted");

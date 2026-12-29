@@ -6632,11 +6632,12 @@ async fn a_draft_card_has_its_frame_and_a_private_note_strip() {
             r#"class="anc""#,
             "src/lib.rs:3",
             ">major</span>",
-            "high confidence</span>",
-            ">Pending</span>",
+            r#"<span class="conf">high confidence</span>"#,
         ] {
             assert!(head.contains(want), "{uri}: {want}: {head}");
         }
+        // Its buttons say it's pending.
+        assert!(!head.to_lowercase().contains("pending<"), "{uri}: {head}");
         // Full-bleed, between the body and the footer.
         let body = at(card, r#"class="body""#);
         let note = at(card, r#"<aside class="pnote">"#);
@@ -12323,6 +12324,21 @@ async fn the_sidebar_counts_decided_drafts_and_keeps_the_verdict_unchosen_for_ap
         page.contains(r#"aria-label="1 accepted, 1 rejected, 1 pending""#),
         "{page}"
     );
+    // And lists them all as the page does, by status, each a way to its card.
+    let list = &page[position(&page, r#"<ol class="outline">"#)..];
+    let list = &list[..position(list, "</ol>")];
+    let mut from = 0;
+    for (draft, status) in f.drafts.iter().zip(["accepted", "rejected", "pending"]) {
+        let item = format!(
+            r##"<li class="{status}" data-outline="{draft}"><span class="mk"><span class="vh">{status}</span></span><a href="#draft-{draft}">"##
+        );
+        from += position(&list[from..], &item);
+    }
+    assert!(list.contains(">Review body</a>"), "{list}");
+    assert!(list.contains("src/lib.rs:"), "{list}");
+    // Over the files the drafts are in the diff, so the line has no list.
+    let files = f.get("/pr/org/repo/7?view=files").await.body;
+    assert!(!files.contains(r#"class="outline""#), "{files}");
     assert!(
         page.contains(r#"<rect class="acc" x="0" y="0" width="33.33%""#),
         "{page}"

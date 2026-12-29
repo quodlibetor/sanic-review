@@ -3442,6 +3442,83 @@ details.prmore summary {
   color: var(--ok);
 }
 
+/* Beside the drafts, the bar and the list say it. */
+@media (width > 1000px) {
+  .sidesec > .yourreview .tally {
+    display: none;
+  }
+}
+
+/* Every draft, by its status. A long list scrolls, so that the verdict under
+   it stays in view. */
+.outline {
+  max-height: 16rem;
+  overflow-y: auto;
+  margin: var(--space-8) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-md);
+}
+
+.outline li {
+  display: grid;
+  grid-template-columns: 1.1rem minmax(0, 1fr) auto;
+  gap: var(--space-4);
+  align-items: baseline;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.outline .mk::before {
+  content: "✓";
+}
+
+.outline .pending > .mk::before {
+  content: "○";
+}
+
+.outline :is(.rejected, .dismissed) > .mk::before {
+  content: "✗";
+}
+
+.outline a {
+  overflow: hidden;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outline a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.outline a:focus-visible {
+  outline-offset: -2px;
+}
+
+.outline .sv {
+  color: var(--dim);
+}
+
+.outline .sv.hot {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+/* Decided, it steps back. */
+.outline li:not(.pending) :is(a, .sv) {
+  color: var(--dim);
+  font-weight: normal;
+}
+
+.outline .accepted > .mk {
+  color: var(--ok);
+}
+
 .yourreview #accept-all {
   margin-top: var(--space-8);
 }
@@ -3453,7 +3530,7 @@ details.prmore summary {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  gap: var(--space-4);
 }
 
 .vcard {
@@ -3461,7 +3538,7 @@ details.prmore summary {
   margin-right: 0;
   gap: var(--space-9);
   align-items: flex-start;
-  padding: var(--space-8) var(--space-9);
+  padding: var(--space-5) var(--space-9);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--card);
@@ -3481,10 +3558,6 @@ details.prmore summary {
 
 .vcard input {
   margin: 3px 0 0;
-}
-
-.vcard .about {
-  font-size: var(--text-md);
 }
 
 /* The agent's pick, in the tag's reversed ink. */
@@ -3565,8 +3638,7 @@ details.prmore summary {
     gap: var(--space-5) var(--space-10);
   }
 
-  .sidesec > .yourreview > :is(h3, .decided, .progress, .nopost),
-  .sidesec > .yourreview .vcard :is(br, .about) {
+  .sidesec > .yourreview > :is(h3, .decided, .progress, .outline, .nopost) {
     display: none;
   }
 
@@ -3770,6 +3842,11 @@ p.seen {
   border-top: 1px solid var(--line);
   padding-top: var(--space-11);
   margin-top: var(--space-11);
+}
+
+.dc .conf {
+  font-size: var(--text-sm-plus);
+  color: var(--dim);
 }
 
 .edited {

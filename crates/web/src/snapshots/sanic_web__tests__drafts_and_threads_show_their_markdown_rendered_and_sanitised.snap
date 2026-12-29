@@ -13,8 +13,7 @@ expression: "readable(&f, card)"
 <span class="edited">edited</span>
 <span class="sp">
 <span class="stag sev major t-bad">major</span>
-<span class="stag t-wait conf">high confidence</span>
-<span class="stag st pending t-wait">Pending</span>
+<span class="conf">high confidence</span>
 </span>
 </div>
 <table class="diff">

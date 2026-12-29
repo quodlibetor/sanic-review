@@ -26,34 +26,50 @@ expression: "readable(&f, &format!(\"{before}\\n\\n{line}\"))"
 </rect>
 </svg>
 </div>
+<ol class="outline">
+<li class="pending" data-outline="1">
+<span class="mk">
+<span class="vh">pending</span>
+</span>
+<a href="#draft-1">Review body</a>
+</li>
+<li class="pending" data-outline="2">
+<span class="mk">
+<span class="vh">pending</span>
+</span>
+<a href="#draft-2">src/lib.rs:3</a>
+<span class="sv hot">major</span>
+</li>
+<li class="pending" data-outline="3">
+<span class="mk">
+<span class="vh">pending</span>
+</span>
+<a href="#draft-3">src/gone.rs:40</a>
+<span class="sv hot">major</span>
+</li>
+</ol>
 <span class="tally">
 <b data-count="pending">3</b> pending · <b class="ok" data-count="accepted">0</b> accepted · <b data-count="rejected">0</b> rejected</span>
 <button class="btn" id="accept-all" type="submit" form="accept-all-form" title="Accept every pending draft; nothing is posted until you submit. Undo follows.">Accept all (<span data-accept-count>3</span>)<span class="k">Y</span>
 </button>
 <fieldset class="verdict">
 <legend class="vh">Review verdict</legend>
-<label class="vcard">
+<label class="vcard" title="Feedback without approval.">
 <input type="radio" name="event" value="COMMENT">
 <span>
 <b>Comment</b>
-<br>
-<span class="dim about">Feedback without approval.</span>
 </span>
 </label>
-<label class="vcard">
+<label class="vcard" title="Feedback and approve merging.">
 <input type="radio" name="event" value="APPROVE">
 <span>
 <b>Approve</b>
-<br>
-<span class="dim about">Feedback and approve merging.</span>
 </span>
 </label>
-<label class="vcard">
+<label class="vcard" title="Feedback that must be addressed.">
 <input type="radio" name="event" value="REQUEST_CHANGES" checked>
 <span>
 <b>Request changes</b> <span class="sugg" title="The agent's suggestion.">Agent suggests</span>
-<br>
-<span class="dim about">Feedback that must be addressed.</span>
 </span>
 </label>
 </fieldset>

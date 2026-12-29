@@ -520,10 +520,12 @@ mod tests {
             "  .sidesec:has(> .yourreview) {\n    position: sticky;\n    top: 0;\n    z-index: 5;\n    order: -1;"
         ));
         // Never the verdict or its button, whatever else the line leaves out.
-        for part in [".verdict", "#preview", ".tally", "#accept-all"] {
-            assert!(!STYLE.contains(&format!(
-                ".sidesec > .yourreview {part} {{\n    display: none"
-            )));
+        for narrow in STYLE.split("@media (max-width: 1000px) {").skip(1) {
+            let narrow = narrow.split("\n}").next().unwrap();
+            for part in [".verdict", "#preview", ".tally", "#accept-all"] {
+                let hidden = format!(".sidesec > .yourreview {part} {{\n    display: none");
+                assert!(!narrow.contains(&hidden), "{part}");
+            }
         }
     }
 

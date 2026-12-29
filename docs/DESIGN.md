@@ -3751,9 +3751,10 @@ fonttools (run through `uv`, which only this task needs) to
   Under everything else, the verdict would be out of reach while you
   decide. The sidebar
   has, in order: Your review (how many drafts are decided, "D of T
-  decided" and how many are left, a bar of accepted and rejected, the
-  tally, Accept all, the verdict as three cards (Comment, Approve, Request
-  changes) with "Agent suggests" on the suggested one, Preview and submit,
+  decided" and how many are left, a bar of accepted and rejected, a list
+  of every draft, Accept all, the verdict as three cards (Comment, Approve,
+  Request changes, each explained on hover) with "Agent suggests" on the
+  suggested one, Preview and submit,
   and "Nothing is posted until you confirm the preview."); Reviewers (each
   person's latest submitted review, newest first, bots left out, and
   you as Requested while a request to you stands; none, no section);
@@ -3764,7 +3765,14 @@ fonttools (run through `uv`, which only this task needs) to
   had, see Context); and the
   actions: Agent…, Ignore by title, the effort and Archive. They are in
   `#pr-actions`, which `r`, `x`, `i` and `c` act on, as they did in the
-  header. The main column has then the drafts of the shown run. A shown
+  header. The list of drafts is in the page's order: each has a mark for its
+  status (the word, to a screen reader), its `path:line` and its severity,
+  red for a blocker or major one, and a decided one steps back, so it says
+  which are left and not just how many. A click goes to that draft and
+  selects it. The script keeps the marks current as you decide, and a long
+  list scrolls so the verdict stays in view. The lines that have no room for
+  it, over the drafts on a narrow window and over the files, have the
+  tally of each status instead. The main column has then the drafts of the shown run. A shown
   run that hasn't succeeded (queued, running, failed, crashed or
   cancelled) has none, and no Your review. Its tabs are still there when
   there's a diff to show: Review, with no count, is the status panel below,
@@ -3845,8 +3853,9 @@ fonttools (run through `uv`, which only this task needs) to
   in the Review view, the Files changed view and when one card comes back
   from a decision, except that the Files changed view (with the script)
   shows an accepted one as a single line (see Files changed). Its header bar has a file icon and the `path:line`
-  (the Review body card has neither) and, to the right, tags for its severity, its
-  confidence and its status: Pending, accepted (with what it posts, as
+  (the Review body card has neither) and, to the right, a tag for its severity, its
+  confidence in dim words, and once it's not pending, which its buttons
+  say, a tag for its status: accepted (with what it posts, as
   "reply in X's thread"), rejected, dismissed or dropped by the agent,
   posted. Under it are the dark diff, full-bleed; the existing threads it
   overlaps, each as a timeline; and the body, whose suggestion is a

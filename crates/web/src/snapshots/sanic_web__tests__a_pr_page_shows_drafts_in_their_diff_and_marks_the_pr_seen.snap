@@ -147,7 +147,6 @@ expression: "readable(&f, &page.body)"
 <span class="anc">Review body</span>
 <span class="tag-sum">from you, as the top of the review</span>
 <span class="sp">
-<span class="stag st pending t-wait">Pending</span>
 </span>
 </div>
 <div class="body" data-edit title="click or e to edit">
@@ -213,8 +212,7 @@ expression: "readable(&f, &page.body)"
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit">src/lib.rs:3</a>
 <span class="sp">
 <span class="stag sev major t-bad">major</span>
-<span class="stag t-wait conf">high confidence</span>
-<span class="stag st pending t-wait">Pending</span>
+<span class="conf">high confidence</span>
 </span>
 </div>
 <table class="diff">
@@ -312,8 +310,7 @@ expression: "readable(&f, &page.body)"
 <span class="tag-body" title="Not on a line of the diff, so GitHub won't take it inline. If you accept it, it's posted in the review body.">not in the diff → goes in the body</span>
 <span class="sp">
 <span class="stag sev major t-bad">major</span>
-<span class="stag t-wait conf">high confidence</span>
-<span class="stag st pending t-wait">Pending</span>
+<span class="conf">high confidence</span>
 </span>
 </div>
 <div class="body" data-edit title="click or e to edit">
@@ -484,34 +481,50 @@ expression: "readable(&f, &page.body)"
 </rect>
 </svg>
 </div>
+<ol class="outline">
+<li class="pending" data-outline="1">
+<span class="mk">
+<span class="vh">pending</span>
+</span>
+<a href="#draft-1">Review body</a>
+</li>
+<li class="pending" data-outline="2">
+<span class="mk">
+<span class="vh">pending</span>
+</span>
+<a href="#draft-2">src/lib.rs:3</a>
+<span class="sv hot">major</span>
+</li>
+<li class="pending" data-outline="3">
+<span class="mk">
+<span class="vh">pending</span>
+</span>
+<a href="#draft-3">src/gone.rs:40</a>
+<span class="sv hot">major</span>
+</li>
+</ol>
 <span class="tally">
 <b data-count="pending">3</b> pending · <b class="ok" data-count="accepted">0</b> accepted · <b data-count="rejected">0</b> rejected</span>
 <button class="btn" id="accept-all" type="submit" form="accept-all-form" title="Accept every pending draft; nothing is posted until you submit. Undo follows.">Accept all (<span data-accept-count>3</span>)<span class="k">Y</span>
 </button>
 <fieldset class="verdict">
 <legend class="vh">Review verdict</legend>
-<label class="vcard">
+<label class="vcard" title="Feedback without approval.">
 <input type="radio" name="event" value="COMMENT">
 <span>
 <b>Comment</b>
-<br>
-<span class="dim about">Feedback without approval.</span>
 </span>
 </label>
-<label class="vcard">
+<label class="vcard" title="Feedback and approve merging.">
 <input type="radio" name="event" value="APPROVE">
 <span>
 <b>Approve</b>
-<br>
-<span class="dim about">Feedback and approve merging.</span>
 </span>
 </label>
-<label class="vcard">
+<label class="vcard" title="Feedback that must be addressed.">
 <input type="radio" name="event" value="REQUEST_CHANGES" checked>
 <span>
 <b>Request changes</b> <span class="sugg" title="The agent's suggestion.">Agent suggests</span>
-<br>
-<span class="dim about">Feedback that must be addressed.</span>
 </span>
 </label>
 </fieldset>

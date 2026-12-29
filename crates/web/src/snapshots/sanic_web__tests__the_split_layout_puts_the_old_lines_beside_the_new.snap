@@ -211,8 +211,7 @@ expression: "readable(&f, table)"
 <a class="tag-overlap" href="#draft-2-threads" title="An existing review thread is on these lines.">overlaps an existing thread</a>
 <span class="sp">
 <span class="stag sev major t-bad">major</span>
-<span class="stag t-wait conf">high confidence</span>
-<span class="stag st pending t-wait">Pending</span>
+<span class="conf">high confidence</span>
 </span>
 </div>
 <table class="diff">

@@ -1480,6 +1480,34 @@ fn progress(accepted: usize, rejected: usize, total: usize, label: &str) -> Mark
     }
 }
 
+/// Every draft in the order of the page, by its status, where it is and how
+/// severe, each a link to its card: which are left, not just how many.
+/// `retally` keeps the statuses current as you decide.
+fn outline(drafts: &[DraftRow]) -> Markup {
+    let (body, comments): (Vec<_>, Vec<_>) = drafts.iter().partition(|d| d.kind == "summary");
+    html! {
+        @if !drafts.is_empty() {
+            ol.outline {
+                @for draft in body.into_iter().chain(comments) {
+                    li.(draft.status) data-outline=(draft.id) {
+                        span.mk { span.vh { (draft.status) } }
+                        a href={ "#draft-" (draft.id) } {
+                            @if draft.kind == "summary" {
+                                "Review body"
+                            } @else {
+                                (visible_text(&anchor(draft)))
+                            }
+                        }
+                        @if let Some(severity) = draft.severity.as_ref().filter(|_| draft.kind != "summary") {
+                            span.sv.hot[severity_tone(severity) == "t-bad"] { (severity) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Your review: how far through the drafts you are, the verdict, and
 /// Preview, which is a post to the preview route: picking Approve is
 /// something only this page can do (see `submit::pick`), and nothing is
@@ -1517,7 +1545,10 @@ fn review_form(r: &Review<'_>, compact: bool) -> Markup {
                 }
                 span.dim { span data-prog="left" { (pending) } " left" }
             }
-            @if !compact { (progress(accepted + posted, rejected + dismissed, total, &label)) }
+            @if !compact {
+                (progress(accepted + posted, rejected + dismissed, total, &label))
+                (outline(r.drafts))
+            }
             span.tally {
                 b data-count="pending" { (pending) } " pending · "
                 b.ok data-count="accepted" { (accepted) } " accepted · "
@@ -1534,14 +1565,13 @@ fn review_form(r: &Review<'_>, compact: bool) -> Markup {
                     ("APPROVE", "Approve", "Feedback and approve merging."),
                     ("REQUEST_CHANGES", "Request changes", "Feedback that must be addressed."),
                 ] {
-                    label.vcard {
+                    label.vcard title=(about) {
                         input type="radio" name="event" value=(value) checked[value == preselect];
                         span {
                             b { (label) }
                             @if suggested == Some(value) {
                                 " " span.sugg title="The agent's suggestion." { "Agent suggests" }
                             }
-                            @if !compact { br; span.dim.about { (about) } }
                         }
                     }
                 }
@@ -1940,7 +1970,7 @@ pub fn draft_card(
                             span.stag.sev.(severity).(severity_tone(severity)) { (severity) }
                         }
                         @if let Some(confidence) = &draft.confidence {
-                            span.stag.t-wait.conf { (confidence) " confidence" }
+                            span.conf { (confidence) " confidence" }
                         }
                     }
                     (status_tag(draft, &accepted, dropped))
@@ -2003,10 +2033,11 @@ fn severity_tone(severity: &str) -> &'static str {
     }
 }
 
-/// A draft's status as a tag: its tone says where it stands.
+/// A draft's status as a tag: its tone says where it stands. None while it's
+/// pending, as its buttons say so.
 fn status_tag(draft: &DraftRow, accepted: &str, dropped: Option<&str>) -> Markup {
     let (tone, words) = match draft.status.as_str() {
-        "pending" => ("t-wait", "Pending".to_owned()),
+        "pending" => return html! {},
         "accepted" => ("t-good", accepted.to_owned()),
         "dismissed" => ("t-done", "dismissed by the agent".into()),
         "rejected" if dropped.is_some() => ("t-done", "dropped by the agent".into()),
