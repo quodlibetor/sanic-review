@@ -65,8 +65,8 @@ expression: "readable(&f, &preview.body)"
 </form>
 <span class="counts" id="counts">
 <span class="aip" id="ai-status">
-<a class="ai" id="ai-link" href="/queue" aria-describedby="ai-pop">ai: <b>0</b>←<b>0</b>
-</a>
+<a class="ai" id="ai-link" href="/queue" aria-describedby="ai-pop">
+<b>0</b> running <b>0</b> queued</a>
 <span class="pop" role="tooltip" id="ai-pop">
 <span class="ph">AI reviews</span>
 <span class="line">
@@ -81,7 +81,7 @@ expression: "readable(&f, &preview.body)"
 </span>
 </span>
 <span class="sync-trouble" id="sync-trouble">
-</span> · drafts: <b class="cnt">0</b> <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
+</span> · <b class="cnt">0</b> drafts to decide <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
 </header>
 <main>
 <div id="submitpreview">

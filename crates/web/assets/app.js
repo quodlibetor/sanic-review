@@ -787,6 +787,9 @@
       case "Tab": {
         const n = lists().length;
         if (page !== "index" || n === 0) return;
+        // From the box's buttons it goes on to the next, as it does from
+        // the box.
+        if (e.target.closest("#review-any")) return;
         if (popover(document.activeElement)) document.activeElement.blur();
         setTab((focus + (e.shiftKey ? n - 1 : 1)) % n);
         break;

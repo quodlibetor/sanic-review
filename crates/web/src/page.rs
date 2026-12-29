@@ -439,11 +439,11 @@ pub fn icon_and_style() -> Markup {
     }
 }
 
-/// The top bar's counts, as the TUI's status line has them, and the keys
-/// hint: `ai: R←Q`, runs moving from the queue to running, then pending
-/// drafts. Only queued runs that start by themselves count; held ones
+/// The top bar's counts, those of the TUI's status line in words, and the
+/// keys hint: the runs running and queued, then the pending drafts. Only
+/// queued runs that start by themselves count; held ones
 /// ([`sanic_store::Store::run_counts`]) aren't shown. Hovering or
-/// focusing `ai` opens its details: where syncing stands, the manual
+/// focusing the runs opens their details: where syncing stands, the manual
 /// reviews badge, the counts in words and the queue. A sync status that's
 /// trouble also shows beside the counts.
 ///
@@ -476,11 +476,10 @@ pub fn counts(app: &App, with_archived: bool, filtered: Option<u32>) -> Markup {
         span.counts #counts {
             span.aip #ai-status {
                 a.ai #ai-link href="/queue" aria-describedby="ai-pop" {
-                    "ai: "
                     @if let Some((c, _)) = counts {
-                        b { (c.running) } "←" b { (c.queued) }
+                        b { (c.running) } " running " b { (c.queued) } " queued"
                     } @else {
-                        "?"
+                        "AI reviews"
                     }
                 }
                 span.pop role="tooltip" id="ai-pop" {
@@ -499,12 +498,13 @@ pub fn counts(app: &App, with_archived: bool, filtered: Option<u32>) -> Markup {
             }
             (crate::sync::trouble(app))
             @if let Some((_, pending)) = counts {
-                " · drafts: "
+                " · "
                 @if let Some(shown) = filtered {
                     b.cnt { (shown) } " of " b { (pending) }
                 } @else {
                     b.cnt { (pending) }
                 }
+                " " (if filtered.is_none() && pending == 1 { "draft" } else { "drafts" }) " to decide"
             }
             " " span.muted-sep { "|" } " "
             a href="/settings" { "settings" } " · "

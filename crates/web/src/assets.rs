@@ -512,6 +512,18 @@ mod tests {
     }
 
     #[test]
+    fn the_top_bars_add_buttons_are_only_hidden_from_view() {
+        let at = STYLE
+            .find(".topbar #review-any:not(:focus-within, ")
+            .unwrap();
+        let rule = &STYLE[at..at + STYLE[at..].find('}').unwrap()];
+        assert!(rule.contains("clip-path: inset(50%)"), "{rule}");
+        // Either would take them out of Tab's reach.
+        assert!(!rule.contains("display: none"), "{rule}");
+        assert!(!rule.contains("visibility"), "{rule}");
+    }
+
+    #[test]
     fn your_review_stays_over_the_drafts_on_a_narrow_window() {
         // The sidebar's box goes, or its first section would stick only
         // within it, at the page's end.

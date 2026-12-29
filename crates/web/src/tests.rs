@@ -2439,14 +2439,14 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
     .into();
     assert!(at.is_sorted(), "{chips}");
     // PR 7's pending drafts are all of them.
-    assert!(index.contains(r#"drafts: <b class="cnt">3</b> of <b>3</b>"#));
+    assert!(index.contains(r#"<b class="cnt">3</b> of <b>3</b> drafts to decide"#));
 
     let index = f.get("/?state=mergeable").await.body;
     assert!(index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">0 of 3</span>"#));
     assert!(index.contains(r#"Reviews you owe <span class="dim">0 of 3</span></button>"#));
     assert!(index.contains("<strong>3 PRs are hidden</strong> by these filters"));
     assert_eq!(headings(&index), ["Ready · 1"]);
-    assert!(index.contains(r#"drafts: <b class="cnt">0</b> of <b>3</b>"#));
+    assert!(index.contains(r#"<b class="cnt">0</b> of <b>3</b> drafts to decide"#));
     // Each author's count is of what the rest of the filter leaves.
     let alice = &index[index.find(r#"value="alice""#).unwrap()..];
     let alice = &alice[..alice.find("</label>").unwrap()];
@@ -2954,7 +2954,7 @@ async fn prs_by_skipped_authors_are_unlisted_but_their_pages_work() {
     let index = f.get("/").await.body;
     assert!(index.contains(row), "{index}");
     assert!(
-        index.contains(r#"drafts: <b class="cnt">3</b> <span"#),
+        index.contains(r#"<b class="cnt">3</b> drafts to decide <span"#),
         "{index}"
     );
 
@@ -2962,7 +2962,7 @@ async fn prs_by_skipped_authors_are_unlisted_but_their_pages_work() {
     let index = f.get("/").await.body;
     assert!(!index.contains(row), "{index}");
     assert!(
-        index.contains(r#"drafts: <b class="cnt">0</b> <span"#),
+        index.contains(r#"<b class="cnt">0</b> drafts to decide <span"#),
         "{index}"
     );
     let page = f.get("/pr/org/repo/7").await;
@@ -7680,10 +7680,10 @@ async fn the_top_bar_links_the_queue() {
     assert!(index.body.contains("href=\"/queue\""), "{}", index.body);
 }
 
-/// The top bar's `ai: R←Q` counts only queued runs that start by
+/// The top bar's runs count only queued runs that start by
 /// themselves: one whose head isn't checked for `.claude` yet does, one
 /// manual reviews or a failed check hold doesn't. Its details are in the
-/// popover, which `ai` opens and which links the queue.
+/// popover, which they open and which links the queue.
 #[tokio::test]
 async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
     let counts = |page: &str| {
@@ -7696,7 +7696,7 @@ async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
     // PR 10's head isn't checked yet: it starts once the check passes.
     assert!(
         bar.contains(
-            r#"<a class="ai" id="ai-link" href="/queue" aria-describedby="ai-pop">ai: <b>1</b>←<b>1</b></a>"#
+            r#"<a class="ai" id="ai-link" href="/queue" aria-describedby="ai-pop"><b>1</b> running <b>1</b> queued</a>"#
         ),
         "{bar}"
     );
@@ -7730,7 +7730,10 @@ async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
         .record_check(&key(10), "base", "head10", Err("no diff"))
         .unwrap();
     let bar = counts(&f.get("/").await.body);
-    assert!(bar.contains("ai: <b>1</b>←<b>0</b>"), "{bar}");
+    assert!(
+        bar.contains("<b>1</b> running <b>0</b> queued</a>"),
+        "{bar}"
+    );
     assert!(bar.contains("<b>0</b> queued · <b>1</b> running"), "{bar}");
     assert!(f.queued_ids().contains(&queued), "still queued, only held");
 
@@ -7738,7 +7741,10 @@ async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
     let f = fixture(true).await;
     f.with_queue();
     let bar = counts(&f.get("/").await.body);
-    assert!(bar.contains("ai: <b>1</b>←<b>0</b>"), "{bar}");
+    assert!(
+        bar.contains("<b>1</b> running <b>0</b> queued</a>"),
+        "{bar}"
+    );
     assert!(
         bar.contains(
             r#"<span class="line"><a class="held" id="ai-manual" href="/settings">manual reviews</a></span>"#

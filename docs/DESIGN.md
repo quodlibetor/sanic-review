@@ -48,7 +48,7 @@ review at a time, with `r` in the TUI, Review now on the dashboard or
 `sanic-review review <PR url>`, and just that one runs, now. Held reviews
 stay queued in the store. While it's on, the log and the TUI's Activity pane
 say "review held" where they'd otherwise say "review queued", and the TUI's
-help and the dashboard's top bar's `ai` popover say "manual reviews".
+help and the dashboard's top bar's popover say "manual reviews".
 Held reviews aren't counted as queued anywhere they're counted (see Top
 bar).
 
@@ -3445,10 +3445,9 @@ fonttools (run through `uv`, which only this task needs) to
       plain pages.
     - The group page's crumb "Groups" links to `/labels`, and deleting a
       group lands there.
-- **Top bar.** Every page's: home, where the page is, the counts as
-  `ai: R←Q · drafts: N`, and a link to Settings. `R` is the running runs
-  and `Q` the queued ones that start by themselves, in their turn; the
-  arrow is runs moving from the queue to running. A queued run that waits
+- **Top bar.** Every page's: home, where the page is, the counts in
+  words, `R running Q queued · N drafts to decide`, and a link to Settings.
+  `Q` is only the queued runs that start by themselves, in their turn. A queued run that waits
   for you isn't counted, nor shown anywhere in the bar: an automatic
   review manual reviews hold, by the profile and author it was queued
   under, or one the `.claude` hold keeps because its changes reach
@@ -3459,12 +3458,12 @@ fonttools (run through `uv`, which only this task needs) to
   worker and counted, unless its head isn't checked yet, or an earlier
   `serve` started it: then it waits for the check, or goes back through
   the holds as the next `serve` starts, and counts as an automatic one
-  does until it's started again. A regeneration always counts. Hovering or focusing `ai` opens a popover, as the rows'
+  does until it's started again. A regeneration always counts. Hovering or focusing the runs opens a popover, as the rows'
   do, that stays open while the focus is in it: where syncing stands, "manual
   reviews" while they're on, or "manual reviews: <profiles>" while only
   some profiles' own hold theirs (see Manual reviews), linking to
   Settings, the queued and running counts in words, and a link to the
-  queue. Clicking `ai` opens the queue. Pending drafts are counted, here, in
+  queue. Clicking them opens the queue. Pending drafts are counted, here, in
   the lists and in the TUI, only from each PR's current run: its latest
   review or regeneration that succeeded, the one whose drafts you're
   deciding on; the page shows it unless a newer run hasn't succeeded. A
@@ -3472,7 +3471,7 @@ fonttools (run through `uv`, which only this task needs) to
   those it carries, so counting every run's would count them again. The total, here and in the TUI's status bar, is of the
   PRs the lists show: open, within the recency window, archived only
   while archived PRs are shown, and on a filtered index only those the
-  filter leaves, as `drafts: N of M`. Its Refresh now button (`F`) asks
+  filter leaves, as `N of M drafts to decide`. Its Refresh now button (`F`) asks
   for a sync now and
   says the answer as a notice (see Refresh now under GitHub ingestion).
   From the click until that sync is over the button reads "Refreshing…"
@@ -3494,7 +3493,7 @@ fonttools (run through `uv`, which only this task needs) to
   zone, so it stays true on a page that isn't reread), "sync failed:
   <the error's gist> · synced 3m ago" (see Sync cadence) or "synced 3m
   ago". Syncing held back or failing, or `serve` not answering, also
-  shows in the bar itself, after `ai`, in a word or two ("paused for
+  shows in the bar itself, after the runs, in a word or two ("paused for
   12m", "budget low", "sync failed", in red, "server down"), so it's seen
   without opening anything. Each page reports whether its tab is visible and when it was
   last used, which sets how often `serve` syncs (see Sync cadence), and
@@ -3517,9 +3516,11 @@ fonttools (run through `uv`, which only this task needs) to
   reviews don't hold the PR's profile, or its author is one of
   `auto_review_authors`, it runs once its head's `.claude` check passes.
   Add's title says so ("Adds the PR; your review rules decide whether a
-  review starts"). The button that starts a review is solid only while you're in the box or
-  it has something in it: until then it looks as the bar's others do, since a
-  solid button on every page draws the eye from what the page is for. It's a plain form posting `pr` and the CSRF token to `/review-any`
+  review starts"). The buttons show only while you're in the box or it has something in it,
+  since buttons for a box you aren't using, one of them solid, draw the eye
+  from what the page is for on every page. Until then they're hidden from view
+  only: Tab and a screen reader still reach them, and Tab shows them. They take
+  their room from the box, so nothing beside it shifts. It's a plain form posting `pr` and the CSRF token to `/review-any`
   (see Review any PR by URL), so it works without the script: success is
   the redirect to the PR's Review now card as a page of its own (or, from
   Add and review now with the review started, its page), and an error is

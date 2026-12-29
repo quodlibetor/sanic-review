@@ -386,9 +386,9 @@ header.top a:hover {
   font-weight: 600;
 }
 
-/* `ai: R←Q` links to the queue and opens its details on hover and on
+/* The runs link to the queue and open their details on hover and on
    focus. They stay open while the focus is in them, so their links can be
-   reached; they open leftward, as `ai` sits at the bar's right end, and
+   reached; they open leftward, as they sit at the bar's right end, and
    take the bar's dark colours, which their text is in. */
 .aip {
   position: relative;
@@ -409,7 +409,7 @@ header.top a:hover {
 }
 
 /* Spans the gap above the details, so the pointer keeps them open on its
-   way from `ai` to their links. */
+   way from the runs to their links. */
 .aip > .pop::before {
   content: "";
   position: absolute;
@@ -453,8 +453,8 @@ header.top a:hover {
 
 /* The top bar's Review any PR form. */
 .topbar #review-any {
-  flex: 1 1 26rem;
-  max-width: 40rem;
+  flex: 1 1 22rem;
+  max-width: 32rem;
   min-width: 0;
   position: relative;
   display: flex;
@@ -501,7 +501,20 @@ header.top a:hover {
   opacity: 1;
 }
 
-/* Its buttons are styled as Paste a batch is while the box is empty. */
+/* Its buttons show once you're in the box or have typed in it. Until then
+   they're only hidden from view, so Tab still reaches them and shows them.
+   They take their room from the box, whose form keeps its width, so nothing
+   beside it shifts. Only the box is asked, as a hidden input never shows a
+   placeholder. */
+.topbar #review-any:not(:focus-within, :has([name="pr"]:not(:placeholder-shown))) .btn {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .topbar #review-any .btn {
   height: 36px;
   box-sizing: border-box;
@@ -509,7 +522,6 @@ header.top a:hover {
   background: var(--top-field);
   border-color: var(--top-field-line);
   color: var(--top-fg);
-  /* Solid or not, so the bar's other buttons don't shift as you click one. */
   font-weight: normal;
 }
 
@@ -517,17 +529,19 @@ header.top a:hover {
   background: var(--top-field-line);
 }
 
-/* Solid only once you're in the box or have typed in it, so it's no louder
-   than the page until it's what you're doing. Only the box is asked, as a
-   hidden input never shows a placeholder. The accent here is the bar's
-   light one; white on it is too faint. */
-.topbar #review-any:is(:focus-within, :has([name="pr"]:not(:placeholder-shown))) .btn.primary {
+/* Its key is no use once you're in it, and the text needs the room. */
+.topbar #review-any .field:focus-within .k {
+  display: none;
+}
+
+/* The accent here is the bar's light one; white on it is too faint. */
+.topbar #review-any .btn.primary {
   background: #1a5fd6;
   border-color: #1a5fd6;
   color: #fff;
 }
 
-.topbar #review-any:is(:focus-within, :has([name="pr"]:not(:placeholder-shown))) .btn.primary:is(:hover, :active) {
+.topbar #review-any .btn.primary:is(:hover, :active) {
   background: #13479f;
   border-color: #13479f;
 }
@@ -2327,6 +2341,12 @@ form.gremove .gname {
   .topbar .counts {
     margin-left: 0;
     flex-basis: 100%;
+  }
+
+  /* The counts start the line here, so their details open the other way. */
+  .aip > .pop {
+    left: 0;
+    right: auto;
   }
 
   .list > h2 {
