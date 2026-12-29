@@ -15,9 +15,23 @@ profile, and from the package registries fixed in the code, only packages that
 the PR's lockfile pins there, checked against its checksum and never run. A URL,
 host or name from a PR, a package or an agent never decides where `serve`
 connects, and a name goes to a registry only if the lockfile says that it came
-from there. Every new tool there checks reach in `serve`, on results as well as
-requests, by GitHub's own answer to that call: without one it gives nothing but
-the PR's own repository, and no answer lets another call have anything. Skills
+from there. The one exception is a data tool: a command in the user's config
+that `serve` runs for an agent, as the user, wherever it reaches. The config,
+the script and its skill are trusted, and what an agent passes isn't: `serve`
+checks each argument against the config and never puts one in a shell. The
+config's check for one in code for an interpreter catches common mistakes and
+isn't a guarantee. A data tool is never handed a GitHub credential in its
+environment, by what the variable is named or by how a GitHub token begins, though
+as the user's own process it can read one on disk. Only a profile that names it
+has it, and only while GitHub's answer to that call says that the PR's repository is
+private, which no setting lifts. sanic-review adds one to the config only on the
+user's yes in a terminal, and no flag stands in for that: this stops an accident,
+not an agent that runs as the user and edits the config itself. A config where
+agents could read a data tool's `env_file` by themselves doesn't load. Never run a command,
+or load a skill, from a PR checkout or the data dir. Every new tool there
+checks reach in `serve`, on results as well as requests, by GitHub's own
+answer to that call: without one it gives nothing but the PR's own repository,
+and no answer lets another call have anything. Skills
 and subagents are trusted: with Skill or Agent in an agent's tools, the
 skills and agents Claude Code loads (your `skills`, linked into each run's
 `sanic` plugin, and possibly the PR's own `.claude/` and those of each

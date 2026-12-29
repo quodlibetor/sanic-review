@@ -515,13 +515,13 @@ running it again adds only what's missing. The rest are listed with why:
 someone else's, uncovered, not shown to your token, a tag that's no valid
 name, or one that names a group of reviews.
 
-`sanic-review install-skill` writes the skill checked in under
-`.claude/skills/sanic-review/`, which teaches Claude Code agents to group the PRs they open
-with `labels add` (adapted from pr-roundup's), to
-`~/.claude/skills/sanic-review/SKILL.md`, or under `$CLAUDE_CONFIG_DIR`
-when that's set. A copy there that differs is only replaced with
-`--force`. It's your own agents' skill: see Tools for why a review run
-never loads it.
+`sanic-review install-skill` writes two skills checked in under
+`.claude/skills/` to `~/.claude/skills/`, or under `$CLAUDE_CONFIG_DIR` when
+that's set. `sanic-review` teaches Claude Code agents to group the PRs they open
+with `labels add` (adapted from pr-roundup's), and `sanic-review-tools` to write a
+data tool (see Data tools under Configuration). A copy there that differs is only
+replaced with `--force`. They're your own agents' skills: see Tools for why a
+review run never loads them.
 
 `serve` watches its config file, and when it's a symlink, say into a
 dotfiles repo, the file it points to as well. Edits from the config
@@ -659,6 +659,22 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # "~/github/sanic-cli" = "git"
 # "~/github/services" = "off"
 
+# A command of yours that review agents can call; see Data tools below.
+# [data_tools.log]
+# description = "Search one service's container logs"
+# command = ["scripts/logs.py", "--cluster={cluster}", "--from={from}", "--grep={text}"]
+# dir = "~/src/ops/skills/log-query"   # where it runs
+# env_file = "~/.config/sanic-review/log.env"  # NAME=value lines
+# env = { ROLE = "READ_ONLY" }         # fixed variables; over the others
+# timeout_secs = ...                   # stop it after this long
+# max_output_kb = ...                  # the most of its output an agent gets
+# skill = "~/src/ops/skills/log-query" # what teaches agents to use it
+# skill_files = ["indexes.md"]         # copied for them beside its SKILL.md
+# [data_tools.log.args]
+# cluster = { enum = ["qa", "prod"], description = "Where the service runs" }
+# from = { type = "time" }             # or "string", or "integer" with min and max
+# text = { type = "string", optional = true }  # or pattern = "...", for all of it
+
 # When several `repos` entries match a PR, the most specific wins:
 # path-scoped, then repo, then org. Between equally specific ones, the
 # first in the file wins, so order matters; the config editor's K/J
@@ -682,6 +698,7 @@ skip_titles = ["wip*"]                 # added to review_requests.skip_titles
 # agent_github = false                 # its agents can't ask for repositories
 # dependency_source = "always"         # or "never": see What the PR depends on
 # trusted_bases = ["develop"]          # its .claude may run as you: see The .claude hold
+# data_tools = ["log"]                 # its agents may call these; unset, none
 repos = [{ github = "my-org" }]
 
 [profile.ring]
@@ -863,6 +880,72 @@ since the tool first gave those words, so an edit you make and push at once
 isn't called a difference while the next sync is on its way. Where several
 checkouts have a copy, the tag is for the one that asks the most of you, and
 the popover has them all.
+
+**Data tools.** `[data_tools.<name>]` names a command of yours, and a
+profile's `data_tools` lists the ones that its agents may call, in every review,
+regeneration and chat, as `mcp__sanic__<name>` (see Data tools under Runner for
+how a call goes). There's no grant for one run. A block that isn't sound, a
+name that no block has, and a name that sanic-review's own tools have keep the
+config from loading (`sanic_core::data_tools`).
+- `command` is a list, and never goes through a shell. Its first element is the
+  program: an absolute path, one from `~/`, one relative to `dir` or, without
+  that, to the config's directory, or a bare name to find on `serve`'s `PATH`.
+  It has no placeholders.
+- Every other element becomes one argument, with each `{name}` replaced by what
+  the agent gave. An element that names an optional argument the agent left out
+  is left out whole. One that starts with a placeholder refuses a value that
+  starts with `-`, since the command could take it for a flag.
+- `args` says what each placeholder takes: one of an `enum`, a `pattern` that has
+  to match the whole value, or a `type` (`string`, `integer` or `time`). Every
+  value is bounded in length and can't hold a NUL. Placeholders and `args` have
+  to match one another.
+- A command that would let a value be more than a value doesn't load: one with a
+  placeholder in a flag's name, in code for `sh -c` or another interpreter, in
+  the place of the script that one runs or of the program that one like `env` runs,
+  in an `ssh` command, or optional right after a flag that takes it. Nor does one
+  with an optional element that no flag names before another such element, which
+  would take its place. The check knows the usual interpreters and ways to give them
+  code. It catches common mistakes, and isn't a guarantee: a program it doesn't know,
+  or your own script, can still run what it's given.
+- `dir` is where it runs. Unset, that's the program's own directory, and for a
+  bare name your home directory. `env_file` is relative to it, and `skill` to the
+  config's directory.
+- `env` can't name a variable that may hold a GitHub credential or
+  that is a Claude Code session's. One in `env_file` is left out, with a warning.
+- `skill_files` are plain paths inside `skill`. None can be named like a file of
+  variables, or be the `env_file` of any tool.
+- No `skills`, `procedure` or `read_paths` of a profile can hold the `env_file` of a
+  tool that any profile has, with links resolved, since agents could read it there. In
+  a directory of skills, that goes for each that's a link too, as the run's plugin
+  links it.
+  Such a config doesn't load. One that holds a tool's `dir`, or a `.env*` file
+  directly in a tool's `dir` or `skill`, is warned of as `serve` loads it, and by
+  `tools check` and `tools add`. Leave the directory out and name it as the tool's
+  `skill`, which copies the skill alone, and keep the `env_file` elsewhere, such as
+  beside the config.
+
+The config editor shows these tables, and a profile's `data_tools`, as set by hand
+in the file, and leaves them as they are.
+
+`sanic-review tools add <file>` puts a block in the config, and in a profile's
+list with `--profile`. It checks the block and prints what will run: the program
+as it resolves, its arguments, the variables that `env` sets with their values,
+those in `env_file` by name, what agents are told of the tool and its arguments,
+and the files they will read. The values of variables in `env` that are named like
+secrets, and passwords in URLs there, show as masked. Then it asks in the terminal. No flag stands in
+for that, and without a terminal it adds nothing. That stops an agent of yours from
+adding one by accident, not one that's set on it, which can make itself a terminal
+or edit the config as you can. Characters that would hide or reorder text show as
+such, since the block may be an agent's. The block goes at the end of the file as
+it is, and only if the config then loads and reads as the two did apart. `tools
+check` validates without running anything, `tools try` runs a tool as `serve`
+would, with the terminal's own variables, and prints what an agent would get, and
+`tools list` says which profiles have each. The skill `sanic-review-tools`, from
+`install-skill`, teaches your own agents to write a block.
+
+Nothing is pinned: a script or a skill that changes later runs as it is then,
+without asking. `tools` and `serve` warn if `dir` or `skill` is in a checkout that
+isn't on its remote's default branch.
 
 **`sanic-review setup`** opens the config editor (see Terminal UI) on
 its own, without `serve`, on the config file or `--config`'s, which it
@@ -2115,9 +2198,9 @@ sanic-review trusts your skills, and with them the PR author's:
   runs on Claude Code 2.1.301 loaded only its built-in skills
   (`code-review`, `simplify` and the like) and plugin skills: not
   `~/.claude/skills`, nor the `.claude/skills` of the worktree or of an
-  `--add-dir`, so not the skill `sanic-review install-skill` puts in
-  `~/.claude/skills` either, nor is that skill ever linked into the
-  plugin unless you name its dir in `skills`. That's observed, not
+  `--add-dir`, so not the skills `sanic-review install-skill` puts in
+  `~/.claude/skills` either, nor are those ever linked into the
+  plugin unless you name their dir in `skills`. That's observed, not
   documented, so the `.claude` hold
   below still assumes the PR's skills could load. sanic-review makes your
   `skills` loadable as the `sanic` plugin: each run links every skill in
@@ -2547,6 +2630,100 @@ whether it's at the same commit:
   back, and what it starts with is looked up and settled again, without what
   only the session had read.
 
+**Data tools.** A profile's `data_tools` (see Configuration) are more tools of
+the `sanic` server, which run your own commands. `agent_github = false` doesn't take
+them away: `mcp-bridge --no-repositories` lists them alone. `tools/list` has to
+work while `serve` is away, so `serve` writes what they are to `data-tools.json`
+in the run's directory, and the bridge lists that. It has no say beyond that:
+`serve` goes by its own record of the run for each call (`mcp/access/data.rs`):
+- The tool has to be one of the run's profile's.
+- GitHub has to say, in answer to that call, that the PR's repository is private.
+  For a public one, or without an answer, the call is refused.
+  `private_reach_from_public` doesn't lift that: it's about code, and this is
+  about data. A run whose PR's repository wasn't private as it started isn't told
+  of the tools at all.
+- The arguments have to be what `args` says. `serve` puts them in the command.
+- A run has a limited number of calls, apart from those for repositories. The first
+  one past that is on record as refused, and later ones leave no row, so that they
+  can't push the others out of the views.
+- There's a limit on the commands that run at once, for one agent and in all.
+- One tool's calls run one at a time, whichever agents make them, so that a tool
+  that logs you in opens one page and the calls after it use that login. A call
+  waits for its turn for as long as its tool's `timeout_secs`, and is then refused.
+  That's counted neither toward the time its command gets nor, up to a limit that
+  goes by the slowest of the run's tools, toward the run's own time.
+- The call is put in `run_data_calls` before anything runs, with its arguments, and
+  how it ended is added before the agent hears. What it answered isn't recorded. A
+  call that can't be recorded isn't made.
+
+The command (`sanic_runner::data_tools`) runs in `dir` as if you had started it
+where you started `serve`: it gets `serve`'s environment, then `env_file`, then
+`env`, each over the ones before. So a helper that logs you in through a browser
+finds `BROWSER` and whatever else it needs. GitHub credentials are left out of all
+three, decided as for the agents (see Security), as are the variables of a Claude
+Code session, and those that name `serve`'s terminal are left out of what it
+inherits. If one of `GIT_CONFIG_COUNT`'s numbered variables has a GitHub token, all of
+them are left out, for agents too, since git runs nothing with some missing. A GitHub
+credential gets through if neither its variable's name nor how
+it begins says that it's one.
+
+It never gets the terminal, which the TUI draws on. Its stdin is closed, its output
+is captured, and it runs in a session of its own, so opening `/dev/tty` fails
+instead of drawing over the TUI or stopping the command. A login that asks in the
+terminal can't work here, and one that opens a page can. If the command times out,
+the agent is told that you may have to log in, and nothing of what it said.
+
+Its process group is killed when the command ends, when it takes
+too long, when it says more than it may, and when the call, the run, the chat or
+`serve` ends. That takes a browser with it if the command was what started one,
+rather than opening a page in yours. Something that leaves its group, as with
+`setsid`, isn't killed.
+
+`serve` ends its commands the same way on Ctrl-C, SIGTERM and SIGHUP, and `tools
+try` does too. A `serve` that's killed outright can't. So it notes which process each
+command is while it runs, in `tool-outputs/`, and the next `serve` with that data
+dir ends those that still run and are the same process by when it started. One whose
+first process has ended, leaving others, is left alone, since its number could be
+another's by then. `tools try` keeps no note, so a command of one that's killed
+outright goes on until it ends by itself.
+
+A command with its program, `dir`, `env_file` or an
+argument written in the config in sanic-review's data directory isn't run, since
+PRs are checked out there.
+
+The agent gets the command's stdout up to a limit, told if there was more, with a
+note that it's data and not instructions. If the command fails, it gets the exit
+status and the end of stderr, and nothing of stdout. Addresses are left out of
+that stderr, with a scheme or without, since one may log you in. A login's code
+that isn't in an address gets through there, and stdout is given as it is, so a tool
+shouldn't print either there. The values of variables that
+are named like secrets are masked in both, inherited ones included unless they're
+short or a path. That's a net under a mistake, not a
+boundary: a short value, or one that the command encoded, gets through.
+
+What a command says is kept as it says it, for you (`sanic_runner::outputs`; see
+Tool outputs under Dashboard). It's masked as the agent's copy is, and bounded. It has
+a last line that hasn't ended too, and keeps its addresses, so that you can
+follow a login's. It's in `tool-outputs/<run id>/` in the data dir, which only you
+can read and no agent is given. It's removed when another attempt at the run
+starts, and as `serve` starts if the run's own directory is gone. `tools try` keeps nothing: it prints stderr in
+your terminal as it comes.
+
+A tool's `skill` is in the run's `sanic` plugin without being in the profile's
+`skills`, but as a copy: `SKILL.md` and the `skill_files`, and nothing else, as its
+directory may hold the `env_file`. A file that leads out of the skill by a link, or
+a skill in the data directory, leaves the tool without its skill, with a warning.
+So does a skill of another directory with that name in the profile's `skills`. The
+prompt says for each tool to load its skill, or to read the copy if the agent has
+no Skill tool. It says to call the tool where the skill says to run a script, and
+to skip the steps that set up credentials. A skill loads as one of `skills` does,
+its shell commands included.
+
+The data tools a session was given are on its runs' record. A session can't go on
+under a profile that lacks one, as with a lost `read_paths` directory (see PRs in
+public repositories under Configuration), and a PR whose repository has become
+public loses them all.
+
 **Tools in chats.** `sanic-review chat` is a process of yours, which `serve`
 didn't start, may not see end, and may start after. Its bridge is told a chat's
 id (`mcp-bridge --chat <id>`) rather than a run's, and `serve` decides from the
@@ -2566,6 +2743,10 @@ id (`mcp-bridge --chat <id>`) rather than a run's, and `serve` decides from the
   call again. A `serve` that has started since knows what the chat has and how
   much it has asked for from the chat's record. If the two are different
   versions, the answer says to restart both.
+- Data tools are the ones that the profile has and that the chat's run has on
+  record. `sanic-review chat` puts the profile's there before the chat starts. A
+  chat with `--allow-edits` gets none, since it could write what they answer into
+  the checkout.
 - Limits on calls, searches and checkouts are each chat's own. A chat's searches
   go ahead of waiting runs', since you're there.
 - What a chat asks for goes on its run's record, marked with the chat, since it
@@ -2768,12 +2949,13 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
 | `body_attempts` | each answered attempt to fetch a comment's body alone since it was last current: the version asked for, GitHub's error if it failed, and whether it was a not found that settles the version (`not_found`), in order of arrival |
 | `events` | raw normalized events from both poll loops |
-| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), whether its check is to be made again (`recheck`) and, if you started it, what you were shown then of what holds it for `.claude` (`started_past`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded; whether its reach was narrowed to public repositories; why its agent couldn't use sanic-review's tools, if it was meant to |
+| `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), whether its check is to be made again (`recheck`) and, if you started it, what you were shown then of what holds it for `.claude` (`started_past`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded; the names of the data tools it was given, the same way; whether its reach was narrowed to public repositories; why its agent couldn't use sanic-review's tools, if it was meant to |
 | `run_references` | per run and reference repository it was to get: the branch, commit and when it was looked at, or none of those if it was unavailable, and the error of the refresh that failed, if one did |
 | `run_checkouts` | per repository or open PR a run's agent asked `serve` for: when, the PR's number, the branch (for a PR, its base) and commit it was given, for a PR the base's commit its diff is from, or why it got nothing. Kept from when the checkout starts, since the agent could read part of it. `chat` is the chat that asked, null for the run's own agent, `given_back` marks what it got for its session having had it, and `landed` a checkout that was made in full, without which it isn't something the session had. One that failed, or took too long, once it had begun says so in `error`, and a row after it has what the agent got instead |
 | `run_searches` | per code search a run's agent asked `serve` for: when, its text, repository, path, extension, language and page as the agent gave them, how many results it was given, how many were dropped as not its to have, or why it got nothing; and the chat that asked, as in `run_checkouts` |
 | `run_search_repos` | per search, the repositories its results were from, the PR's own aside |
 | `run_packages` | per crate a run's agent asked `serve` for the source of: when, its name and version, as the agent gave them until they're found in the PR's lockfile, the checksum of what it was given, recorded before it could read any, or why it got nothing |
+| `run_data_calls` | per call of a data tool by a run's agent: when, the tool, its arguments as the agent gave them, and why it got no output, which says that it was cut short until it has ended; and the chat that called, as in `run_checkouts` |
 | `run_downloads` | per run, what it waited for from GitHub or crates.io, in order: the repository, PR or crate, whether its agent asked for it, whether it got it or went on without it and why, and for its download why it failed, the bytes received, how long it took and how many attempts it needed. Written as the run ends; until then it's in memory |
 | `run_withheld` | per run, the repositories its profile names that it didn't get because anyone may read its review |
 | `chats` | per chat whose agent can ask `serve` for repositories: its run, the run whose worktree it's in, when it was opened and closed, whether it may edit files, and whether it's a printed command. One open chat at most per worktree |
@@ -3841,8 +4023,9 @@ fonttools (run through `uv`, which only this task needs) to
   and counts, the queue, a group page, the list of groups, the status strip's head part while
   a review is on its way, the PR page's threads section while it's
   refreshing, its Context while an agent can still ask for more, Files changed while the diff is fetched, the submit preview
-  and the revise card while they wait for comments, and a run's output
-  tail. A page starts with the token as it stood when its request came
+  and the revise card while they wait for comments, a run's output
+  tail, and the calls of data tools that are going, with what says that there are
+  new ones. A page starts with the token as it stood when its request came
   in, taken before the handler reads anything, so a change that lands
   while the page renders leaves the page's token behind and the first
   beat rereads (a page whose own request wrote, like a PR page recording
@@ -4272,7 +4455,10 @@ fonttools (run through `uv`, which only this task needs) to
   - its reference snapshots, what a resumed session was given back, and what it
     asked for, each at its commit, or stale, cut short or not given, and why;
   - its searches, with their filters, how many results the agent got, from which
-    repositories, and how many were dropped, or why there was no answer.
+    repositories, and how many were dropped, or why there was no answer;
+  - the data tools it could call, and each call with its arguments and how it
+    ended. What an agent got from one is only in the transcript, and what the
+    commands said is in Tool outputs, which this links to.
 
   What a rule refused is outlined; what failed is red, since the review went
   without it.
@@ -4283,6 +4469,19 @@ fonttools (run through `uv`, which only this task needs) to
   its own, since loading the page records a view, and stays folded or unfolded
   as you left it. It's a `details`, so it opens with the keyboard as the others
   do. Security has what's done about the untrusted text in it.
+- **Tool outputs.** `/tool-outputs` lists the calls of data tools, newest first,
+  chats' included, and `?run=<run>` one run's (`crates/web/src/tool_outputs.rs`).
+  Each has its tool, PR, arguments and state (waiting its turn, running, done,
+  failed, timed out, cut short, not run), with the command's stderr and stdout.
+  A call that's going is open and rereads itself as its command says more (see Live
+  refresh), so that you see in time the address that a login prints. New calls
+  come in above it. One that's over is read once you open it.
+  A run's Context links here, and so does the status strip of a PR whose agents
+  have had data tools, which names the one that's running.
+  An `https:` address in the output is a link, which shows the whole of itself and
+  opens in a new tab without a referrer or an opener. The rest is only text. A call
+  whose output is gone says that it said nothing or didn't run, and one whose
+  output can't be read says so.
 - **Run output.** `/pr/<owner>/<name>/<n>/runs/<run>/output` shows what a
   run's agent did, for finished runs and live while one runs. It's linked
   from each run in the PR page's run list ("output"), the PR page's run
@@ -5607,6 +5806,14 @@ fonttools (run through `uv`, which only this task needs) to
     store agrees, so the one-second reload doesn't undo it mid-flight; a
     refused one corrects itself within a moment, and a run that started or
     finished leaves the list either way.
+  - **Tool outputs.** `t` opens the calls of data tools as an overlay, newest first,
+    with what the selected one's command says as it says it (see Tool outputs under
+    Dashboard). `j`/`k` pick a call, `u`/`d` scroll, `o` opens the dashboard's page,
+    and `Esc`, `q` or `t` closes. It stays on the newest call until you pick another, and
+    on the end of what's said until you scroll up. A long line is broken with
+    nothing added, so an address can be copied. While a command runs, the status
+    line names its tool and PR in place of the key hints, so that a login page that
+    opens by itself is explained.
   - **Reviews you owe:** open PRs by others that you review: your review
     is requested, or you've left one in any state, or a teammate's review
     cleared the request before you did (see Request history). Submitting a review
@@ -5802,9 +6009,9 @@ fonttools (run through `uv`, which only this task needs) to
   last table. A list with comments inside it is an item a line. Keys a
   table has that the config doesn't take show after its own, and tables
   and keys it doesn't take at all at the end, each as the file writes
-  it, comments and all, in red, to fix by hand. The one nested table the
-  config takes, `[dashboard.slack_emoji]`, isn't edited: it shows as the
-  file writes it under "set by hand in the file:", not as an unknown key. A test renders configs in
+  it, comments and all, in red, to fix by hand. `[dashboard.slack_emoji]` and the
+  `[data_tools.*]` tables aren't edited: they show as the
+  file writes them under "set by hand in the file:", not as unknown keys. A test renders configs in
   every shape these take, before and after edits, and checks that each
   comment the file has shows exactly once. A key the
   file doesn't set shows commented out with what it means unset,
@@ -6046,9 +6253,10 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
 
 - PR content is untrusted and may contain prompt injection. The mitigation is
   capability-based: the agent can't post or push, and reaches the network
-  only through `serve`'s tools, which only read, from GitHub within its
-  profile's reach and from crates.io what the PR's `Cargo.lock` pins, so the
-  worst it can do is write a bad draft that you then read. That holds as
+  only through `serve`'s tools. Those only read, from GitHub within its
+  profile's reach and from crates.io what the PR's `Cargo.lock` pins, except for
+  the data tools you add, which do what their commands do. So without one that
+  can write, the worst it can do is write a bad draft that you then read. That holds as
   far as its skills are trustworthy, and by default sanic-review trusts
   them: with `Skill` in its tools, a skill's shell commands run as you,
   outside `--tools` and, as far as Claude Code documents, `--restricted`,
@@ -6073,6 +6281,37 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   that run's profile reaches. That includes a chat you printed the command for
   and haven't cleaned up. It can also open a chat itself, by running
   `sanic-review chat`.
+- A data tool reaches whatever its command does, as you. What's trusted is the
+  config that names it, its script and its skill: anyone who can change those runs
+  commands as you, and nothing asks again when they change. Only you can add one
+  with `sanic-review tools add`, but anything that runs as you can edit the config
+  by itself. The question in the terminal guards against an accident, not against an
+  agent that's set on it. What isn't trusted is the arguments. An agent picks them, and a PR's text can
+  steer it, so a PR's author can have a say in what's looked up, within what `args`
+  allows. They never go through a shell of sanic-review's, but a script that uses one
+  carelessly can still run them.
+- That a data tool only reads rests on the credential it uses. sanic-review doesn't
+  check what a query does, and can't. Give it one that can only read, and only
+  what a review needs.
+- A data tool's command has `serve`'s environment, other systems' credentials in it
+  included, as any command that you start there does. Only GitHub's are taken out,
+  and only from the environment: like any process of yours, it can read the ones on
+  disk. A tool that logs you in acts as you, so its login may do more than read.
+- An agent's call can open a login page in your browser at any time while `serve`
+  runs. The TUI and the dashboard say which tool and PR a command runs for: approve
+  a login only if one is running.
+- What a command says is untrusted, stderr included, since a log can hold anyone's
+  text. Tool outputs show it as text, never as Markdown or HTML, without terminal
+  escapes or control and bidi characters. A link in it may be anyone's too, which is
+  why it shows its whole address. The files hold what the tool's source holds, and
+  can hold an address that logs in as you.
+- What a data tool answers goes to the model, and stays in the run's transcript in
+  the data dir, customers' data included if it has any. An agent can quote it in a
+  draft, though it's told not to. PRs in public repositories get no data tools, but
+  whoever can read a private repository's PRs can read a review there: read drafts
+  before posting them. The answers can hold a prompt injection too, from whoever
+  wrote what's in a log or a table. As any process of yours can call the socket as a
+  run in progress or an open chat, it can call these.
 - What an agent searches for leaves for GitHub, with the token's name on it.
   It's the agent's own text, so it can quote anything the agent has read, a
   private repository's code or a `read_paths` file included. It goes nowhere
@@ -6216,10 +6455,13 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
 - Every agent, whether a review, a regeneration or a chat, runs without
   any environment variable whose name looks like a GitHub credential,
   ignoring case: any that names GitHub or starts `GH_` and also names a
-  token, PAT, secret, password or key (so `GH_TOKEN`, `MISE_GITHUB_TOKEN`
-  and `GITHUB_APP_PRIVATE_KEY`, not `GITHUB_REPOSITORY` or `GH_HOST`).
-  `sanic_runner::claude::is_token_var`
-  decides, over the names actually set, rather than a fixed list. A chat
+  token, PAT, secret, password, key, credential or authentication (so
+  `GH_TOKEN`, `MISE_GITHUB_TOKEN` and `GITHUB_APP_PRIVATE_KEY`, not
+  `GITHUB_REPOSITORY` or `GH_HOST`), and git's own tokens, passwords and
+  credentials (`GIT_TOKEN`, not `GIT_CONFIG_KEY_0`). Nor any whose value has a
+  GitHub token in it, by how those begin, whatever it's called.
+  `sanic_core::env` decides, over what's actually set, rather than a fixed
+  list. One of git's numbered `GIT_CONFIG_*` variables takes the others with it. A chat
   command to paste unsets `gh`'s own token variables, which the terminal
   it's pasted in may set, then the others set where it was printed.
 - The dashboard only listens on `127.0.0.1`, but any page open in your

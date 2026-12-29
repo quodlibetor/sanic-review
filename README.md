@@ -97,9 +97,20 @@ As implemented, not as hoped:
   PR's repository is public, its agent is given, and can ask for, only the
   profile's public ones, unless the profile sets
   `private_reach_from_public = true`. `read_paths` are given either way.
+- **An agent can call commands of yours, if you add them.** A `[data_tools.<name>]`
+  in the config is a command, such as a log search, that `serve` runs for the
+  agents of the profiles that name it, with arguments it has checked and no shell.
+  It runs as you, with the environment you started `serve` in but for GitHub
+  credentials, and a PR's text can steer what's asked, so give it a credential
+  that can only read. What it says shows in Tool outputs as it runs (`t` in the
+  TUI), such as the address that a login waits at. What it answers goes to the model and stays in the run's
+  transcript, and could end up in a draft. Keep a tool's `env_file` out of what a
+  profile's `skills`, `procedure` and `read_paths` name, or the config doesn't load. No review of a PR in a public repository
+  gets any. `sanic-review tools add` shows you what a tool will run before it
+  adds it; see Data tools in [docs/DESIGN.md](docs/DESIGN.md#configuration).
 - **You can see what an agent had.** The Context line on a PR's page lists the
-  repositories the shown run was given, asked for and searched, a chat's
-  requests included, and what it was refused or went without. It names private
+  repositories the shown run was given, asked for and searched and the data tools
+  it called, a chat's requests included, and what it was refused or went without. It names private
   repositories that a public PR's agent wasn't told of, so mind who you show the
   page to.
 - **The dashboard is localhost-only.** It binds `127.0.0.1`, checks the
@@ -189,7 +200,8 @@ sanic-review chat <PR url>       # ask the agent about its review; see --help
 sanic-review setup               # the config editor, without starting serve
 sanic-review labels add <PR> "<group>"  # group PRs (also: list, remove, rename, ungroup)
 sanic-review labels import       # bring over pr-roundup's tags as groups of your PRs
-sanic-review install-skill       # teach your Claude Code agents to group the PRs they open
+sanic-review tools add <file>    # let review agents call a command of yours (also: check, try, list)
+sanic-review install-skill       # teach your Claude Code agents to group PRs and to write data tools
 ```
 
 ## A short tour
