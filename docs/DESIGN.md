@@ -1788,7 +1788,8 @@ two long.
    it can invoke them (see Tools below). Procedure dirs are
    `--add-dir`s too, so the agent can read files a `SKILL.md` refers to
    beside it. A run that outlives
-   `runner.timeout_secs` is killed and fails. The agent runs in its own
+   `runner.timeout_secs` is killed and fails, some of its waiting for
+   repositories aside (see Reference snapshots below). The agent runs in its own
    process group, and whenever it stops, finished or killed, the whole
    group is killed, so nothing it started outlives it.
    So the agent can check changes that span repositories, the snapshots
@@ -2047,9 +2048,22 @@ repositories (`PATIENCE`), then goes on with what's already on disk; the
 fetch carries on for the next run. It waits less if its agent can ask for
 repositories (see The agent's own tools): one that calls `checkout_repo` for a
 repository still being fetched waits for that same fetch, and the prompt tells
-it to for one that isn't there. It waits longer if the profile's
+it to for one that isn't there, or whose latest isn't. Such a run still gets
+what it would have had by waiting:
+- The time its calls wait for those repositories doesn't count toward
+  `runner.timeout_secs`, for as long in all as a run waits whose agent can't
+  ask.
+- What was settled as the run started, that the profile reaches the repository
+  and that the PR's readers may see it, stands for its default branch. So the
+  call needs no lookup, and GitHub's rate limit doesn't refuse it.
+- Its checkout doesn't count toward the limit on them.
+
+Each of these ends once the run has had the repository's latest; after that a
+call for it is like any other. A run waits longer if the profile's
 `agent_github` is off or this `serve` can't offer the tools, and for a
-revision, whose session read commits that the tool wouldn't give. The tools
+revision, whose session read commits that the tool wouldn't give. A revision's
+prompt never says to ask for one: it says where the run has what its session
+asked for, or which commit couldn't be had again. The tools
 can still fail once the wait is over, as when Claude Code can't connect; the
 run then goes on without them. The run's log shows how far each is (see
 Downloads under Dashboard), and one that failed and that you have started over
@@ -2062,7 +2076,8 @@ so the first run doesn't wait for a clone. The dashboard's Settings lists them.
 
 A repository that can't be refreshed doesn't stop the run. It gets the last
 commit there was, and the system prompt says it's stale and since when; with
-none, the prompt says it's unavailable, so the agent doesn't guess. The
+none, the prompt says it's unavailable, so the agent doesn't guess. If the agent
+can ask, either says to do that instead, since it may only have been late. The
 prompt doesn't say why: git's error names the URL, and `github.git_url` may
 hold credentials. The error is logged and stored, and the dashboard says only
 that there is one. The prompt gives each
@@ -2122,7 +2137,9 @@ checks every call (`mcp/access.rs`):
 - The name must be one GitHub allows, before it's part of a path or a query.
 - The profile must reach the repository, under the name GitHub has for it now
   too: one that was renamed or transferred out of reach is refused.
-- The PR's repository and the one asked for are looked up on GitHub each time.
+- The PR's repository and the one asked for are looked up on GitHub each time,
+  but for the default branch of a reference repository that the run started
+  without (see Reference snapshots).
   Unless GitHub says that the PR's is private, or the profile sets
   `private_reach_from_public`, only public repositories are given. No answer
   gives nothing.
@@ -2281,7 +2298,8 @@ whether it's at the same commit:
 - Any other that can't be had, because its PR was closed or its commit is gone
   say, is listed in the prompt with why, and the review goes on. So is each one
   when the run doesn't have the tools.
-- A run gives back as many as an agent may ask for, the latest first. They don't
+- A run gives back as many as an agent may ask for, the latest first, beside the
+  reference repositories it started without. They don't
   count towards what its own agent may ask for. They're on the new run's record
   as given back, so the next run has them to go by.
 - The agent waits for this for a limited time. A fetch that takes longer goes on,

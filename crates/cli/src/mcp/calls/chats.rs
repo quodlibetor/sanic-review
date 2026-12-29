@@ -449,6 +449,7 @@ async fn unmarked(printed: bool, before: bool) -> (World, PathBuf) {
         data_dir: w.data.clone(),
         dir: w.chats_dir(),
         failed: Arc::default(),
+        waits: Arc::default(),
     }
     .write_chat_config(chat.open.id, false, &config)
     .await

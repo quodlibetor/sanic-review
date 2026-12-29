@@ -440,6 +440,7 @@ impl Asking {
             data_dir: data_dir.clone(),
             dir: tools.dir.clone(),
             failed: Arc::default(),
+            waits: Arc::default(),
         }
         .write_chat_config(chat.id, chat.allow_edits, &tools.config)
         .await?;

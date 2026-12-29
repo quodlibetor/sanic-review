@@ -44,10 +44,10 @@ impl Which<'_> {
 impl Access {
     /// Gives run `run`'s agent, which hasn't started, what its session `had`,
     /// newest first: the latest of each, or else the commits it had, up to as
-    /// many as an agent may ask for. Fails if the session had anything the run
-    /// may no longer have at all, whatever name it goes by now, for it may
-    /// quote that, or if GitHub didn't say. The run mustn't go on then with
-    /// what it's been given.
+    /// many as an agent may ask for beside the reference repositories the run
+    /// started without. Fails if the session had anything the run may no longer
+    /// have at all, whatever name it goes by now, for it may quote that, or if
+    /// GitHub didn't say. The run mustn't go on then with what it's been given.
     pub async fn give_back(
         &self,
         run: i64,
@@ -76,7 +76,7 @@ impl Access {
         // All of them before any is where the agent could read it, those that
         // it won't get back included.
         let repos: Vec<_> = had.iter().map(|had| had.repo.clone()).collect();
-        let mut allowed = self.allowed_all(grant, &repos).await?;
+        let allowed = self.allowed_all(grant, &repos).await?;
         let mut lost = Vec::new();
         note_lost(
             &mut lost,
@@ -86,8 +86,17 @@ impl Access {
         if !lost.is_empty() && !go_on {
             return Ok((Vec::new(), Some(Lost::Dirs(lost))));
         }
-        let had = &had[..had.len().min(MAX_CHECKOUTS)];
-        allowed.truncate(had.len());
+        // What the run would have started with doesn't count here either.
+        let mut others = 0;
+        let (had, allowed): (Vec<_>, Vec<_>) = had
+            .iter()
+            .zip(allowed)
+            .filter(|(had, _)| {
+                let owed = had.pr.is_none() && grant.owes(&had.repo);
+                others += usize::from(!owed);
+                owed || others <= MAX_CHECKOUTS
+            })
+            .unzip();
         let until = Instant::now() + BACK_LIMIT.min(grant.terms.timeout / 2);
         let given = had.iter().zip(allowed).map(|(had, allowed)| {
             let which = if latest {
@@ -108,7 +117,7 @@ impl Access {
         // One can be renamed or made private meanwhile.
         note_lost(
             &mut lost,
-            had,
+            had.iter().copied(),
             given.iter().map(|given| given.as_ref().err()),
         );
         let back = had.iter().zip(given).map(|(had, given)| {
@@ -190,10 +199,10 @@ pub fn none_given_back(extras: &Extras, had: &[SessionCheckout], why: &str) -> V
 /// profile doesn't reach, or may be private.
 fn note_lost<'a>(
     lost: &mut Vec<String>,
-    had: &[SessionCheckout],
+    had: impl IntoIterator<Item = &'a SessionCheckout>,
     refused: impl Iterator<Item = Option<&'a Refusal>>,
 ) {
-    for (had, refused) in had.iter().zip(refused) {
+    for (had, refused) in had.into_iter().zip(refused) {
         let gone = refused.is_some_and(|r| ["not_in_reach", "not_available"].contains(&&*r.code));
         let repo = had.repo.to_string();
         if gone && !lost.contains(&repo) {

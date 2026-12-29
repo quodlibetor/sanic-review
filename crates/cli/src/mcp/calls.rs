@@ -800,7 +800,18 @@ async fn what_a_run_stopped_waiting_for_is_there_for_its_agent_to_ask_for() {
     assert!(without[0].dir.is_none() && without[0].reference.error.is_some());
     let fetch = held.recv_timeout(Duration::from_secs(20)).unwrap();
 
-    grant_slow(&w, url, Duration::from_mins(1)).await;
+    w.github.is("org/rings", "org/rings", Visibility::Private);
+    let terms = Terms {
+        key: queued(0).request.key,
+        reach: reach(),
+        private_from_public: false,
+        trusted_bases: vec![],
+        git_url: url,
+        head_sha: "h1".into(),
+        timeout: Duration::from_mins(1),
+    };
+    let tools = w.access.grant(w.run, terms, &without).await.unwrap();
+    assert_eq!(tools.waits.total(), Duration::ZERO);
     let let_go = async {
         // The agent's look, which comes before its fetch would.
         while connections.load(Ordering::SeqCst) < 3 {
@@ -816,11 +827,90 @@ async fn what_a_run_stopped_waiting_for_is_there_for_its_agent_to_ask_for() {
         (&given["commit"], lib(&given)),
         (&json!(commit), "one".into())
     );
+    // It would have waited for that before its agent's time began.
+    let waited = tools.waits.total();
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+    // What it asks for by itself is on its own time.
+    w.checkout("org/rings").await.unwrap();
+    assert_eq!(tools.waits.total(), waited);
     // Its log keeps both: that it began without it, and that it came.
     let lines = downloads.lines(w.run).unwrap().lines;
     let got = |asked| &lines.iter().find(|line| line.asked == asked).unwrap().got;
     assert!(matches!(got(false), Got::Without { older: false, .. }));
     assert_eq!(got(true), &Got::Yes);
+}
+
+/// `repo`, as a run has it that went on without its latest.
+fn without(repo: &str, old: Option<&str>) -> ReferenceDir {
+    ReferenceDir {
+        reference: Reference {
+            repo: RepoName::parse(repo).unwrap(),
+            at: old.map(|commit| BranchCommit {
+                branch: "main".into(),
+                commit: commit.into(),
+                looked_at: "2026-01-01T00:00:00Z".into(),
+            }),
+            error: Some("it was late".into()),
+        },
+        dir: old.map(|_| SnapshotDir::Unheld("/snapshot".into())),
+    }
+}
+
+/// What it may read was settled before it started, and it would have had these
+/// by then if it had waited.
+#[tokio::test]
+async fn what_a_run_started_without_needs_no_lookup_until_it_has_it() {
+    let w = World::new(Visibility::Public).await;
+    for repo in ["org/rings", "org/zone", "org/other"] {
+        w.github.is(repo, repo, Visibility::Public);
+        w.push(repo, "one");
+    }
+    w.grant(
+        false,
+        &[without("org/rings", None), without("org/zone", Some("c0"))],
+    )
+    .await;
+    *w.github.held_back.lock().unwrap() = Some(Duration::from_secs(40));
+    for repo in ["org/rings", "org/zone"] {
+        assert_eq!(lib(&w.checkout(repo).await.unwrap()), "one", "{repo}");
+    }
+    assert!(w.github.asked.lock().unwrap().is_empty());
+    // It has those now, so for anything newer it's as for any other.
+    for repo in ["org/rings", "org/zone", "org/other"] {
+        assert_eq!(w.code(repo).await, "rate_limited", "{repo}");
+    }
+
+    // Only the default branch was settled.
+    w.grant(false, &[without("org/rings", None)]).await;
+    let refused = w.pull("org/rings", 3).await.unwrap_err();
+    assert_eq!(refused.code, "rate_limited");
+}
+
+#[tokio::test]
+async fn what_a_run_started_without_isnt_among_its_checkouts() {
+    let mut w = World::new(Visibility::Private).await;
+    let most = super::access::MAX_CHECKOUTS;
+    let named = |zone: &str, n| format!("org/{zone}-{n}");
+    let late: Vec<_> = (0..=most).map(|n| named("late", n)).collect();
+    let more: Vec<_> = (0..=most).map(|n| named("more", n)).collect();
+    for repo in late.iter().chain(&more) {
+        w.github.is(repo, repo, Visibility::Private);
+        w.push(repo, "one");
+    }
+    let references: Vec<_> = late.iter().map(|repo| without(repo, None)).collect();
+    w.grant(false, &references).await;
+    for repo in late.iter().chain(&more[..most]) {
+        w.checkout(repo).await.unwrap();
+    }
+    assert_eq!(w.code(&more[most]).await, "limit_reached");
+
+    // A revision, which had none of those to start with either, has them all
+    // back.
+    let had = w.go_on().await;
+    w.grant(false, &references).await;
+    let given = w.access.give_back(w.run, &had, false).await.unwrap();
+    assert_eq!(given.len(), late.len() + most);
+    assert!(given.iter().all(|given| given.now.is_ok()));
 }
 
 #[tokio::test]

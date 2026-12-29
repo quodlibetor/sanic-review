@@ -15,3 +15,4 @@ pub mod prompt;
 pub mod review;
 pub mod snapshot;
 pub mod vcs;
+pub mod waits;

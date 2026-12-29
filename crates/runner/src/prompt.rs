@@ -351,7 +351,7 @@ pub fn system_prompt(
     procedure: &[(String, String)],
     required: &[String],
     skills: &[&Path],
-    references: &[ReferenceDir],
+    repositories: &Repositories<'_>,
     withheld: &[RepoName],
     read_paths: &[&Path],
     reach: Option<&Reach>,
@@ -405,7 +405,11 @@ pub fn system_prompt(
             let _ = writeln!(out, "- {}", dir.display());
         }
     }
-    out.push_str(&reference_section(references, read_paths, reach.is_some()));
+    out.push_str(&reference_section(
+        repositories,
+        read_paths,
+        reach.is_some(),
+    ));
     out.push_str(withheld_section(withheld));
     if let Some(reach) = reach {
         out.push_str(&asking_section(reach));
@@ -510,11 +514,42 @@ pub fn given_back(given: &[GivenBack]) -> String {
     out
 }
 
+/// The repositories an agent has as it starts.
+#[derive(Default)]
+pub struct Repositories<'a> {
+    pub references: &'a [ReferenceDir],
+    /// What its session had asked for.
+    pub given_back: &'a [GivenBack],
+    /// Whether it revises drafts, which quote what its session read. The
+    /// latest is something else then, so it isn't told to ask for that.
+    pub revises: bool,
+}
+
+impl Repositories<'_> {
+    /// Where it has the default branch of `repo` back, if its session had asked
+    /// for that.
+    fn back(&self, repo: &RepoName) -> Option<(&Path, &str)> {
+        self.given_back
+            .iter()
+            .filter(|given| given.pr.is_none())
+            .filter_map(|given| Some((&given.repo, given.now.as_ref().ok()?)))
+            .find(|(had, now)| *had == repo || now.repo == *repo)
+            .and_then(|(_, now)| Some((now.path.as_deref()?, now.commit.as_str())))
+    }
+}
+
 /// What the agent may read beside the PR, and what it couldn't be given, so
 /// it doesn't take that for an answer. Why a look failed is left out: git's
 /// errors name the URL, which can hold credentials. One that isn't here may
-/// only have taken too long, so an agent that `can_ask` is told to.
-fn reference_section(references: &[ReferenceDir], read_paths: &[&Path], can_ask: bool) -> String {
+/// only have taken too long, as may the latest of one that's stale, so an agent
+/// that `can_ask` is told to.
+fn reference_section(
+    repositories: &Repositories<'_>,
+    read_paths: &[&Path],
+    can_ask: bool,
+) -> String {
+    let references = repositories.references;
+    let can_ask = can_ask && !repositories.revises;
     let mut out = String::new();
     if !references.is_empty() {
         out.push_str(
@@ -527,7 +562,28 @@ fn reference_section(references: &[ReferenceDir], read_paths: &[&Path], can_ask:
         );
         for ReferenceDir { reference, dir } in references {
             let repo = &reference.repo;
+            let back = repositories.back(repo);
             let (Some(at), Some(dir)) = (&reference.at, dir) else {
+                if let Some((path, commit)) = back {
+                    let _ = writeln!(
+                        out,
+                        "- {repo}: {}\n  the default branch at {commit}, which this session asked for",
+                        path.display()
+                    );
+                    continue;
+                }
+                if repositories.revises
+                    && let Some(at) = &reference.at
+                {
+                    let _ = writeln!(
+                        out,
+                        "- {repo}: unavailable. This session read `{}` at {}, which couldn't be \
+                         fetched again, and the latest may differ. Say so where it matters, rather \
+                         than guess what's in it.",
+                        at.branch, at.commit
+                    );
+                    continue;
+                }
                 if can_ask {
                     let _ = writeln!(
                         out,
@@ -553,7 +609,25 @@ fn reference_section(references: &[ReferenceDir], read_paths: &[&Path], can_ask:
                 at.looked_at
             );
             if reference.error.is_some() {
-                out.push_str("; stale: it couldn't be refreshed since, so it may have moved on");
+                if can_ask && back.is_none() {
+                    let _ = write!(
+                        out,
+                        "; stale: its refresh wasn't done when you started, so it may have moved \
+                         on, and the latest may still be on its way. If the review depends on \
+                         what's there now, ask for it with `{CHECKOUT_TOOL}`"
+                    );
+                } else {
+                    out.push_str(
+                        "; stale: it couldn't be refreshed since, so it may have moved on",
+                    );
+                }
+                if let Some((path, commit)) = back {
+                    let _ = write!(
+                        out,
+                        ". This session asked for it too, and has that at {}, at {commit}",
+                        path.display()
+                    );
+                }
             }
             out.push('\n');
         }
@@ -1686,15 +1760,18 @@ mod tests {
             )],
             &["code-review".into(), "sanic:lint".into()],
             &[Path::new("/skills/ring")],
-            &[
-                reference("tornado", Some(("main", "c1")), None),
-                reference(
-                    "rings",
-                    Some(("trunk", "c2")),
-                    Some("https://token@host said no")
-                ),
-                reference("emeralds", None, Some("no such repository")),
-            ],
+            &Repositories {
+                references: &[
+                    reference("tornado", Some(("main", "c1")), None),
+                    reference(
+                        "rings",
+                        Some(("trunk", "c2")),
+                        Some("https://token@host said no")
+                    ),
+                    reference("emeralds", None, Some("no such repository")),
+                ],
+                ..Repositories::default()
+            },
             &[RepoName::new("quodlibetor", "secret-rings")],
             &[Path::new("/notes")],
             None,
@@ -1703,11 +1780,74 @@ mod tests {
 
     #[test]
     fn an_agent_that_can_ask_is_told_to_for_a_repository_that_isnt_here() {
-        let missing = [reference("emeralds", None, Some("it took too long"))];
-        let can = reference_section(&missing, &[], true);
-        assert!(can.contains("ask for it with `mcp__sanic__checkout_repo`"));
-        let cant = reference_section(&missing, &[], false);
+        let late = Some("it took too long");
+        let missing = [reference("emeralds", None, late)];
+        let section = |references: &[ReferenceDir], can_ask| {
+            let repositories = Repositories {
+                references,
+                ..Repositories::default()
+            };
+            reference_section(&repositories, &[], can_ask)
+        };
+        let ask = format!("ask for it with `{CHECKOUT_TOOL}`");
+        assert!(section(&missing, true).contains(&ask));
+        let cant = section(&missing, false);
         assert!(cant.contains("emeralds: unavailable") && !cant.contains(CHECKOUT_TOOL));
+
+        // An older copy may hide that there's a newer one to be had.
+        let stale = [reference("rings", Some(("main", "c1")), late)];
+        let can = section(&stale, true);
+        assert!(can.contains("may still be on its way") && can.contains(&ask));
+        assert!(!section(&stale, false).contains(CHECKOUT_TOOL));
+        assert!(!section(&[reference("rings", Some(("main", "c1")), None)], true).contains(&ask));
+    }
+
+    /// The latest is another commit than its drafts quote.
+    #[test]
+    fn a_revision_is_told_what_it_has_and_never_to_ask_for_the_latest() {
+        use crate::review::BackAt;
+
+        let late = Some("it took too long");
+        let mut lost = reference("tornado", Some(("main", "c7")), late);
+        lost.dir = None;
+        let references = [
+            reference("rings", None, late),
+            reference("emeralds", None, late),
+            reference("tails", Some(("main", "c3")), late),
+            lost,
+        ];
+        let back = |name: &str| GivenBack {
+            repo: RepoName::new("quodlibetor", name),
+            pr: None,
+            commit: "x1".into(),
+            path: format!("/data/extra/1/{name}").into(),
+            diff: None,
+            now: Ok(BackAt {
+                repo: RepoName::new("quodlibetor", name),
+                commit: "x1".into(),
+                path: Some(format!("/data/extra/2/{name}").into()),
+                diff: None,
+                author: None,
+                stale: false,
+            }),
+        };
+        let given_back = [back("rings"), back("tails")];
+        let mut repositories = Repositories {
+            references: &references,
+            given_back: &given_back,
+            revises: true,
+        };
+        let told = reference_section(&repositories, &[], true);
+        assert!(!told.contains(CHECKOUT_TOOL), "{told}");
+        assert!(told.contains("rings: /data/extra/2/rings\n  the default branch at x1"));
+        assert!(told.contains("emeralds: unavailable, since"));
+        assert!(told.contains("/data/extra/2/tails, at x1"));
+        assert!(told.contains("tornado: unavailable. This session read `main` at c7"));
+        // A push review's agent has them back too, and can ask for the rest.
+        repositories.revises = false;
+        let told = reference_section(&repositories, &[], true);
+        assert!(told.contains("rings: /data/extra/2/rings"));
+        assert!(told.contains("emeralds: not here yet") && told.contains("tornado: not here yet"));
     }
 
     /// What a public PR's agent is told of what it can ask for doesn't name
@@ -1815,7 +1955,7 @@ mod tests {
                 &[],
                 &[],
                 &[],
-                &[],
+                &Repositories::default(),
                 &[],
                 &[],
                 reach,
@@ -1877,7 +2017,7 @@ mod tests {
             &procedure,
             &[],
             &[],
-            &[],
+            &Repositories::default(),
             &[],
             &[],
             None,
@@ -1902,7 +2042,7 @@ mod tests {
             &procedure,
             &[],
             &[],
-            &[],
+            &Repositories::default(),
             &[],
             &[],
             None,
@@ -1917,7 +2057,7 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
+            &Repositories::default(),
             &[],
             &[],
             None,
@@ -1938,7 +2078,7 @@ mod tests {
             &[("/skills/triage/SKILL.md".into(), "Post it.\n".into())],
             &[],
             &[Path::new("/skills/ring")],
-            &[],
+            &Repositories::default(),
             &[],
             &[],
             None,

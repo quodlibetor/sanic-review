@@ -32,15 +32,16 @@ const FAILED: Duration = Duration::from_secs(60);
 /// How long a run waits for its reference repositories, all together. A
 /// first fetch that takes longer goes on without it.
 #[derive(Debug, Clone, Copy)]
-struct Patience {
+pub(crate) struct Patience {
     /// If its agent can ask for one that comes later. Long enough for a fetch
     /// that crawls to be dropped, and for another to finish.
     can_ask: Duration,
-    /// If it has to do without for good.
-    cant: Duration,
+    /// If it has to do without for good. Also how much of its agent's waiting
+    /// for the rest doesn't count toward the run's own limit.
+    pub(crate) cant: Duration,
 }
 
-const PATIENCE: Patience = Patience {
+pub(crate) const PATIENCE: Patience = Patience {
     can_ask: Duration::from_mins(2),
     cant: Duration::from_mins(5),
 };

@@ -36,8 +36,9 @@ use crate::{
     extra::{ClaudeReach, Extras, Pull},
     mirror::{Mirrors, Step, Worktree},
     plugin::{self, Plugin},
-    prompt::{self, MCP_SERVER},
+    prompt::{self, MCP_SERVER, Repositories},
     snapshot::{Snapshot, default_branch},
+    waits::Waits,
 };
 
 /// What a run needs from its profile.
@@ -80,6 +81,8 @@ pub struct AgentTools {
     /// Set if Claude Code didn't connect to the bridge, to the status it
     /// gave, for whoever kept a clone.
     pub failed: Arc<OnceLock<String>>,
+    /// What its calls wait for that the run's timeout leaves out.
+    pub waits: Arc<Waits>,
 }
 
 impl AgentTools {
@@ -317,6 +320,17 @@ impl RunSettings {
         }
     }
 
+    /// The `claude` its sessions run in, each for as long as the run may take
+    /// beside what its tools' calls wait for that it would have waited for
+    /// before.
+    fn agent(&self) -> Claude {
+        let claude = Claude::new(self.claude.clone(), self.timeout);
+        match &self.tools {
+            Some(tools) => claude.not_counting(Arc::clone(&tools.waits)),
+            None => claude,
+        }
+    }
+
     /// Where the reference repositories the run gets are.
     fn snapshot_dirs(&self) -> impl Iterator<Item = PathBuf> {
         self.references
@@ -415,7 +429,7 @@ impl ReviewRunner {
                 dest.display()
             );
         };
-        let claude = Claude::new(settings.claude.clone(), settings.timeout);
+        let claude = settings.agent();
         // Dropping the review on cancel drops the agent's process handle,
         // which kills it.
         let result = tokio::select! {
@@ -584,7 +598,7 @@ impl ReviewRunner {
             &ctx.url,
         )?;
         let (system_prompt, required) =
-            system_prompt(settings, effort, &diff_path, &read_paths, &plugin).await?;
+            system_prompt(run, settings, effort, &diff_path, &read_paths, &plugin).await?;
         let args = prompt::finder_args(effort, &diff_path);
         let target = target(run)?;
         let mut brief = match Self::brief(worktree, run_dir, run, ctx, settings, &diff).await? {
@@ -907,10 +921,11 @@ fn with_run_report(schema: &mut Value, required: &[String]) {
     }
 }
 
-/// The system prompt for a run of `settings` at `effort` on the diff at
+/// The system prompt for `run` with `settings` at `effort` on the diff at
 /// `diff_path`, reading its instruction files and procedure, and the
 /// skills that procedure requires of `plugin`'s and the built-ins.
 async fn system_prompt(
+    run: &QueuedRun,
     settings: &RunSettings,
     effort: Effort,
     diff_path: &Path,
@@ -952,7 +967,11 @@ async fn system_prompt(
         &procedure,
         &required,
         &skills,
-        &settings.references,
+        &Repositories {
+            references: &settings.references,
+            given_back: &settings.given_back,
+            revises: run.revision.is_some(),
+        },
         &profile.withheld,
         read_paths,
         settings.tools.as_ref().map(|_| &profile.reach),
@@ -1356,7 +1375,93 @@ pub fn resume_schema() -> Value {
 
 #[cfg(test)]
 mod tests {
+    use sanic_core::{
+        config::Config,
+        pr::PrKey,
+        run::{ReviewRequest, ReviewTrigger, Revision},
+    };
+
     use super::*;
+
+    /// A run whose agent has the tools and went on without `sanic/rings`.
+    fn without_rings() -> (QueuedRun, RunSettings) {
+        let toml = "[runner]\ntimeout_secs = 10\n[profile.p]\nrepos = [{ github = \"sanic\" }]\n";
+        let config = Config::parse(toml, Path::new("/"), &crate::vcs::VcsResolver).unwrap();
+        let profile = AgentProfile::from(&config.profiles[0]);
+        let mut settings = RunSettings::new(profile, &config.runner, "https://github.com");
+        settings.references = vec![ReferenceDir {
+            reference: Reference {
+                repo: RepoName::new("sanic", "rings"),
+                at: None,
+                error: Some("it was late".into()),
+            },
+            dir: None,
+        }];
+        settings.tools = Some(AgentTools {
+            program: "sanic-review".into(),
+            data_dir: "/data".into(),
+            dir: "/data/extra/1".into(),
+            failed: Arc::default(),
+            waits: Arc::new(Waits::up_to(Duration::from_secs(5))),
+        });
+        let run = QueuedRun {
+            id: 1,
+            request: ReviewRequest {
+                key: PrKey {
+                    repo: RepoName::new("sanic", "zone"),
+                    number: 7,
+                },
+                author: "tails".into(),
+                profile: "p".into(),
+                head_sha: "h1".into(),
+                base_sha: "b1".into(),
+                trigger: ReviewTrigger::Requested,
+            },
+            revision: None,
+            resume: None,
+            worktree: None,
+            lineage: vec![],
+            effort: None,
+        };
+        (run, settings)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agents_time_leaves_out_what_its_tools_wait_for() {
+        let (_, settings) = without_rings();
+        let waits = Arc::clone(&settings.tools.as_ref().unwrap().waits);
+        let session = async {
+            let waiting = waits.begin();
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            drop(waiting);
+            tokio::time::sleep(Duration::from_secs(9)).await;
+        };
+        assert!(settings.agent().in_time(session).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn only_a_review_is_told_to_ask_for_what_isnt_here() {
+        let (mut run, settings) = without_rings();
+        let plugin = Plugin {
+            dir: "/plugin".into(),
+            skills: std::collections::BTreeMap::new(),
+        };
+        let told = async |run: &QueuedRun| {
+            let diff = Path::new("/pr.diff");
+            let told = system_prompt(run, &settings, Effort::High, diff, &[], &plugin).await;
+            told.unwrap().0
+        };
+        assert!(told(&run).await.contains("sanic/rings: not here yet"));
+        run.revision = Some(Revision {
+            revises: 1,
+            source_run: 1,
+            session_id: "s".into(),
+            instruction: "Shorter.".into(),
+            baseline: vec![],
+            draft: None,
+        });
+        assert!(told(&run).await.contains("sanic/rings: unavailable"));
+    }
 
     #[test]
     fn revision_schema_example_parses() {

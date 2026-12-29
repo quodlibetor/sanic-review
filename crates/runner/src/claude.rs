@@ -10,6 +10,7 @@ use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -19,7 +20,9 @@ use color_eyre::{
 };
 use sanic_core::config::Effort;
 use serde_json::Value;
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::{io::AsyncWriteExt, process::Command, time::Instant};
+
+use crate::waits::Waits;
 
 /// Has Claude Code wait for a slow MCP call, rather than go on without it.
 pub(crate) const NO_BACKGROUND: (&str, &str) = ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0");
@@ -77,7 +80,13 @@ pub(crate) const SESSION_VARS: [&str; 10] = [
 pub struct Claude {
     program: PathBuf,
     timeout: Duration,
+    /// What doesn't count toward that.
+    waits: Arc<Waits>,
 }
+
+/// The least a session that turns out to have time left gets before that's
+/// looked at again.
+const AGAIN: Duration = Duration::from_millis(100);
 
 /// Has a resumed session follow the system prompt it's given. Otherwise
 /// Claude Code goes on with the one it recorded as the session began, and
@@ -150,7 +159,36 @@ impl Drop for KillGroup {
 impl Claude {
     #[must_use]
     pub fn new(program: PathBuf, timeout: Duration) -> Self {
-        Self { program, timeout }
+        Self {
+            program,
+            timeout,
+            waits: Arc::default(),
+        }
+    }
+
+    /// Leaves what `waits` comes to during a session out of its timeout.
+    #[must_use]
+    pub fn not_counting(mut self, waits: Arc<Waits>) -> Self {
+        self.waits = waits;
+        self
+    }
+
+    /// What `session` comes to, or `None` if it runs out of time.
+    pub(crate) async fn in_time<T>(&self, session: impl Future<Output = T>) -> Option<T> {
+        let (began, before) = (Instant::now(), self.waits.total());
+        let mut session = std::pin::pin!(session);
+        let mut until = began + self.timeout;
+        loop {
+            if let Ok(ended) = tokio::time::timeout_at(until, &mut session).await {
+                return Some(ended);
+            }
+            let waited = self.waits.total().saturating_sub(before);
+            let (now, over) = (Instant::now(), began + self.timeout + waited);
+            if over <= now {
+                return None;
+            }
+            until = over.max(now + AGAIN);
+        }
     }
 
     fn command(&self, inv: &Invocation<'_>) -> Result<Command> {
@@ -249,7 +287,7 @@ impl Claude {
                 .await
                 .wrap_err_with(|| format!("waiting for `{program}`"))
         };
-        let Ok(status) = tokio::time::timeout(self.timeout, session).await else {
+        let Some(status) = self.in_time(session).await else {
             let _ = child.kill().await;
             bail!("`{program}` ran longer than {:?}", self.timeout);
         };
@@ -376,6 +414,30 @@ mod tests {
             mcp: None,
             resume: None,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_session_waits_for_is_left_out_of_its_timeout() {
+        let secs = Duration::from_secs;
+        let session = |waited: u64, worked: u64| async move {
+            let waits = Arc::new(Waits::up_to(secs(5)));
+            // Before it, so nothing to it.
+            let earlier = waits.begin();
+            tokio::time::sleep(secs(1)).await;
+            drop(earlier);
+            let claude = Claude::new("claude".into(), secs(10)).not_counting(Arc::clone(&waits));
+            let session = async {
+                let waiting = waits.begin();
+                tokio::time::sleep(secs(waited)).await;
+                drop(waiting);
+                tokio::time::sleep(secs(worked)).await;
+            };
+            claude.in_time(session).await.is_some()
+        };
+        assert!(session(0, 9).await && !session(0, 11).await);
+        assert!(session(3, 9).await && !session(3, 11).await);
+        // Only so much of it, though.
+        assert!(session(8, 5).await && !session(8, 7).await && !session(60, 0).await);
     }
 
     #[test]

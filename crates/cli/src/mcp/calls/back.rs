@@ -13,7 +13,7 @@ use super::{
 impl World {
     /// Ends the run, and starts another that goes on in its session, which is
     /// given nothing yet. What that had.
-    async fn go_on(&mut self) -> Vec<SessionCheckout> {
+    pub(super) async fn go_on(&mut self) -> Vec<SessionCheckout> {
         self.go_on_for(Duration::from_mins(1)).await
     }
 

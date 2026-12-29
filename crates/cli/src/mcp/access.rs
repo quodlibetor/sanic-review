@@ -26,6 +26,7 @@ use sanic_runner::{
     prompt::{CHECKOUT_REPO, SEARCH_CODE},
     review::{AgentTools, ReferenceDir},
     snapshot::Snapshots,
+    waits::Waits,
 };
 use sanic_store::{Asker, Store};
 use serde::Deserialize;
@@ -48,7 +49,8 @@ pub(super) mod search;
 
 /// How many checkouts a run, or a chat, may have made for it. Asking again for one that
 /// hasn't moved isn't one, whether or not it got it the last time. Neither is
-/// one its session had before, of which it's given back as many again.
+/// one its session had before, of which it's given back as many again, or a
+/// reference repository that the run started without.
 pub(crate) const MAX_CHECKOUTS: usize = 12;
 
 /// How many calls a run may make, whatever they come to: each asks GitHub or
@@ -158,6 +160,11 @@ struct Kept {
     searches: AtomicU32,
     /// What it's had checked out, or tried to.
     checkouts: Mutex<HashSet<Commit>>,
+    /// The reference repositories whose latest the run was let have but started
+    /// without, until it has that. What was settled then stands for it.
+    owed: Mutex<HashSet<RepoName>>,
+    /// How long its calls have waited for those.
+    waits: Arc<Waits>,
 }
 
 /// A run whose agent may call the tools.
@@ -250,12 +257,20 @@ impl Access {
                 })
             })
             .collect();
+        let owed = references
+            .iter()
+            .filter(|r| r.dir.is_none() || r.reference.error.is_some())
+            .map(|r| r.reference.repo.clone())
+            .collect();
+        let waits = Arc::new(Waits::up_to(references::PATIENCE.cant));
         let running = Running {
             grant: Grant {
                 by: run.into(),
                 terms,
                 kept: Arc::new(Kept {
                     had: Mutex::new(had),
+                    owed: Mutex::new(owed),
+                    waits: Arc::clone(&waits),
                     ..Kept::default()
                 }),
             },
@@ -268,6 +283,7 @@ impl Access {
             data_dir: self.data_dir.clone(),
             dir,
             failed: Arc::default(),
+            waits,
         })
     }
 
@@ -358,7 +374,19 @@ impl Access {
 
     /// What `asked` is now, checked out where the agent can read it.
     async fn checkout_repo(&self, grant: &Grant, asked: &Wanted) -> Result<Value, Refusal> {
-        let allowed = self.allowed(grant, &asked.repo).await?;
+        // What it started without was settled for it before that, and it would
+        // have had it by now if it had waited. So GitHub's limits don't keep it
+        // from that, nor does the wait count.
+        let owed = asked.pr.is_none() && grant.owes(&asked.repo);
+        let _waiting = owed.then(|| grant.kept.waits.begin());
+        let allowed = if owed {
+            Allowed {
+                repo: asked.repo.clone(),
+                as_public: false,
+            }
+        } else {
+            self.allowed(grant, &asked.repo).await?
+        };
         let wanted = &Wanted {
             repo: allowed.repo.clone(),
             pr: asked.pr,
@@ -387,6 +415,9 @@ impl Access {
             self.downloads.need(run, &what, true);
         }
         let answer = Box::pin(self.check_out_now(grant, allowed, wanted, which, limit)).await;
+        if wanted.pr.is_none() && answer.as_ref().is_ok_and(|given| given["stale"].is_null()) {
+            lock(&grant.kept.owed).remove(&wanted.repo);
+        }
         if let Some(run) = run {
             let got = self.got(&what, &answer);
             self.downloads.got(run, &what, true, got);
@@ -464,7 +495,7 @@ impl Access {
         if let Some(had) = grant.had_at(wanted, &at.commit, None) {
             return Ok(had.answer());
         }
-        if which.counts() && !grant.may_have(repo, &at.commit) {
+        if which.counts() && !grant.owes(repo) && !grant.may_have(repo, &at.commit) {
             return Err(limit_reached());
         }
         let fetch = {
@@ -1090,6 +1121,12 @@ impl Grant {
         let had = lock(&self.kept.had);
         let same = |had: &&Had| had.wanted.repo == *repo && had.at.commit == commit;
         had.iter().find(same).map(|had| had.path.clone())
+    }
+
+    /// Whether the run started without the latest of `repo`, a reference
+    /// repository of its profile's, and still hasn't had it.
+    fn owes(&self, repo: &RepoName) -> bool {
+        lock(&self.kept.owed).contains(repo)
     }
 
     /// Whether it may have `repo` checked out at `commit` too.
