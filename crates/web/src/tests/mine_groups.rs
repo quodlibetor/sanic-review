@@ -131,10 +131,10 @@ async fn a_group_of_your_prs_counts_mergeable_ones_apart_and_as_approved() {
     );
     let (_, sentence) = pop_counts(&body, "lb-bar-pop");
     assert_eq!(sentence, "3 of 6 open PRs approved");
-    // The copy has no such state: both are approved there.
+    // As in the copy.
     let panel = slack_panel(&body);
-    assert!(panel.contains("3 approved"), "{panel}");
-    assert!(panel.contains(":white_check_mark: Good to go"), "{panel}");
+    assert!(panel.contains("2 approved, 1 mergeable"), "{panel}");
+    assert!(panel.contains(":rocket: Good to go"), "{panel}");
 }
 
 #[tokio::test]

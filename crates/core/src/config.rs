@@ -263,10 +263,8 @@ pub struct DashboardSettings {
 }
 
 /// The Slack shortcode or Unicode emoji Copy for Slack writes for each state
-/// of a group's PR; see `dashboard.slack_emoji`. A group of your own PRs uses `waiting`,
-/// `commented_on`, `needs_rereview`, `changes_requested`, `approved`,
-/// `draft`, `merged` and `closed`. A PR with several states has the emoji
-/// of each.
+/// of a group's PR; see `dashboard.slack_emoji`. A PR has its main status's,
+/// then those of what modifies it: `conflicts`, `draft` and `blocked`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackEmoji {
     /// Posted, and your stance is approved; or, your own PR, approved.
@@ -281,15 +279,28 @@ pub struct SlackEmoji {
     pub closed: String,
     /// Your own PR, open and waiting for review.
     pub waiting: String,
-    /// Your own PR, with feedback you haven't pushed since and no decision
-    /// standing. Not `commented`, which is your own stance on others' PRs.
+    /// Your own PR, with feedback you haven't pushed since, or a comment to
+    /// answer, and no decision standing. Not `commented`, which is your own
+    /// stance on others' PRs.
     pub commented_on: String,
-    /// Your own PR, pushed since its latest feedback.
+    /// Pushed since the latest feedback on your own PR, or since your review
+    /// of someone else's.
     pub needs_rereview: String,
     /// Your own PR, with changes requested.
     pub changes_requested: String,
-    /// A draft, beside its review status: your own PR, or one you review.
+    /// Your own PR, approved, with checks that fail.
+    pub ci_failing: String,
+    /// Your own PR, approved, and GitHub would merge it now.
+    pub mergeable: String,
+    /// Someone else's PR you're asked to review, which another has approved.
+    pub approved_by_others: String,
+    /// A draft, beside its status, or alone on your own with no feedback.
     pub draft: String,
+    /// Beside the status: it conflicts with its base.
+    pub conflicts: String,
+    /// Beside the status: approved, but GitHub won't merge it for something
+    /// other than its checks or conflicts.
+    pub blocked: String,
 }
 
 impl Default for SlackEmoji {
@@ -306,7 +317,12 @@ impl Default for SlackEmoji {
             commented_on: ":speech_balloon:".into(),
             needs_rereview: ":large_blue_circle:".into(),
             changes_requested: ":warning:".into(),
+            ci_failing: ":x:".into(),
+            mergeable: ":rocket:".into(),
+            approved_by_others: ":busts_in_silhouette:".into(),
             draft: ":construction:".into(),
+            conflicts: ":crossed_swords:".into(),
+            blocked: ":octagonal_sign:".into(),
         }
     }
 }
@@ -335,7 +351,16 @@ impl SlackEmoji {
                 raw.changes_requested,
                 &mut emoji.changes_requested,
             ),
+            ("ci_failing", raw.ci_failing, &mut emoji.ci_failing),
+            ("mergeable", raw.mergeable, &mut emoji.mergeable),
+            (
+                "approved_by_others",
+                raw.approved_by_others,
+                &mut emoji.approved_by_others,
+            ),
             ("draft", raw.draft, &mut emoji.draft),
+            ("conflicts", raw.conflicts, &mut emoji.conflicts),
+            ("blocked", raw.blocked, &mut emoji.blocked),
         ];
         for (key, value, slot) in slots {
             let Some(value) = value else { continue };
@@ -1541,7 +1566,12 @@ struct RawSlackEmoji {
     commented_on: Option<String>,
     needs_rereview: Option<String>,
     changes_requested: Option<String>,
+    ci_failing: Option<String>,
+    mergeable: Option<String>,
+    approved_by_others: Option<String>,
     draft: Option<String>,
+    conflicts: Option<String>,
+    blocked: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1945,6 +1975,45 @@ mod tests {
             err.contains("`dashboard.slack_emoji.waiting` must be a Slack shortcode"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn dashboard_slack_emoji_has_keys_for_each_status_and_modifier() {
+        type Read = fn(&SlackEmoji) -> &String;
+        let keys: [(&str, Read); 5] = [
+            ("conflicts", |e| &e.conflicts),
+            ("blocked", |e| &e.blocked),
+            ("ci_failing", |e| &e.ci_failing),
+            ("mergeable", |e| &e.mergeable),
+            ("approved_by_others", |e| &e.approved_by_others),
+        ];
+        let defaults = SlackEmoji::default();
+        for (key, read) in keys {
+            assert!(is_shortcode(read(&defaults)), "{key}");
+            let text = format!("[dashboard.slack_emoji]\n{key} = \":ring:\"\n{EXAMPLE}");
+            let emoji = parse(&text).unwrap().dashboard.slack_emoji;
+            assert_eq!(read(&emoji), ":ring:", "{key}");
+        }
+        // Each stands beside or in place of the rest, so no two are alike.
+        let new = keys.map(|(_, read)| read(&defaults).as_str());
+        let others = [
+            &defaults.approved,
+            &defaults.commented,
+            &defaults.drafted,
+            &defaults.in_review,
+            &defaults.left,
+            &defaults.merged,
+            &defaults.closed,
+            &defaults.waiting,
+            &defaults.commented_on,
+            &defaults.needs_rereview,
+            &defaults.changes_requested,
+            &defaults.draft,
+        ];
+        for (n, emoji) in new.iter().enumerate() {
+            assert!(!others.iter().any(|o| o == emoji), "{emoji}");
+            assert!(!new[n + 1..].contains(emoji), "{emoji}");
+        }
     }
 
     #[test]

@@ -9,14 +9,15 @@ use sanic_core::{
     label::clean_title,
     pr::{ClosedAs, PrKey},
     repo::RepoName,
-    status::Status,
+    status::{Modifier, Status},
 };
 use sanic_store::LabelKind;
 
 /// Where a PR in the copy stands, each with its own emoji.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CopyState {
-    /// Posted, and your stance is approved.
+    /// Posted, and your stance is approved; or your own PR, approved, and
+    /// waiting on its checks, its base or you.
     Approved,
     /// Posted, and you commented or requested changes.
     Commented,
@@ -32,15 +33,26 @@ pub(crate) enum CopyState {
     /// Your own PR, in a group of yours, open with no decision or
     /// feedback standing.
     Waiting,
-    /// Your own PR, with feedback you haven't pushed since and no decision.
+    /// Your own PR, with feedback you haven't pushed since or a comment to
+    /// answer, and no decision.
     CommentedOn,
-    /// Your own PR, pushed since its latest feedback.
+    /// Pushed since the latest feedback on your own PR, or since your review
+    /// of someone else's.
     NeedsRereview,
     /// Your own PR, with changes requested.
     ChangesRequested,
-    /// A draft, yours or, beside where your review of it is, someone
-    /// else's.
+    /// Your own PR, approved, with checks that fail.
+    CiFailing,
+    /// Your own PR, which GitHub would merge now.
+    Mergeable,
+    /// Someone else's PR you're asked to review, approved by another.
+    ApprovedByOthers,
+    /// A draft: beside another state, or your own with no feedback.
     Draft,
+    /// Beside another state.
+    Conflicts,
+    /// Beside another state.
+    Blocked,
 }
 
 impl From<Status> for CopyState {
@@ -48,18 +60,26 @@ impl From<Status> for CopyState {
     fn from(status: Status) -> Self {
         match status {
             Status::Draft => Self::Draft,
-            Status::Answer(_) | Status::Commented => Self::CommentedOn,
+            Status::Commented => Self::CommentedOn,
             Status::NeedsRereview { .. } => Self::NeedsRereview,
             Status::ChangesRequested => Self::ChangesRequested,
-            Status::CiFailing
-            | Status::CiPending
-            | Status::Behind
-            | Status::Mergeable
-            | Status::Approved => Self::Approved,
+            Status::CiFailing => Self::CiFailing,
+            Status::Mergeable => Self::Mergeable,
+            Status::CiPending | Status::Behind | Status::Approved => Self::Approved,
             Status::Ended(ClosedAs::Merged) => Self::Merged,
             Status::Ended(ClosedAs::Closed | ClosedAs::Gone) => Self::Closed,
             // The rest are private, or someone else's PR's.
             _ => Self::Waiting,
+        }
+    }
+}
+
+impl From<Modifier> for CopyState {
+    fn from(modifier: Modifier) -> Self {
+        match modifier {
+            Modifier::Conflicts => Self::Conflicts,
+            Modifier::Draft => Self::Draft,
+            Modifier::Blocked => Self::Blocked,
         }
     }
 }
@@ -79,7 +99,12 @@ impl CopyState {
             Self::CommentedOn => &emoji.commented_on,
             Self::NeedsRereview => &emoji.needs_rereview,
             Self::ChangesRequested => &emoji.changes_requested,
+            Self::CiFailing => &emoji.ci_failing,
+            Self::Mergeable => &emoji.mergeable,
+            Self::ApprovedByOthers => &emoji.approved_by_others,
             Self::Draft => &emoji.draft,
+            Self::Conflicts => &emoji.conflicts,
+            Self::Blocked => &emoji.blocked,
         }
     }
 }
@@ -327,8 +352,8 @@ impl Bullets {
 
 /// "3 posted, 1 drafted, 3 in review, 2 left" over every line, leaving out
 /// zero counts; `None` when all are zero. A group of your PRs says
-/// "2 waiting, 1 needs re-review, 1 commented, 1 changes requested,
-/// 1 approved, 1 draft" instead.
+/// "2 waiting, 1 changes requested, 1 ci failing, 1 approved" instead.
+/// Each PR is counted once, by its main status, a merged or closed one too.
 fn heading(blocks: &[Shown], kind: LabelKind) -> Option<String> {
     let lines = || blocks.iter().flat_map(|b| &b.stacks).flatten();
     let count = |want: &[CopyState]| lines().filter(|l| want.contains(&l.state)).count();
@@ -340,15 +365,23 @@ fn heading(blocks: &[Shown], kind: LabelKind) -> Option<String> {
             ),
             (count(&[CopyState::Drafted]), "drafted"),
             (count(&[CopyState::InReview]), "in review"),
+            (count(&[CopyState::NeedsRereview]), "needs re-review"),
+            (count(&[CopyState::ApprovedByOthers]), "approved by others"),
             (count(&[CopyState::Left]), "left"),
+            (count(&[CopyState::Merged]), "merged"),
+            (count(&[CopyState::Closed]), "closed"),
         ],
         LabelKind::Mine => &[
             (count(&[CopyState::Waiting]), "waiting"),
             (count(&[CopyState::NeedsRereview]), "needs re-review"),
             (count(&[CopyState::CommentedOn]), "commented"),
             (count(&[CopyState::ChangesRequested]), "changes requested"),
+            (count(&[CopyState::CiFailing]), "ci failing"),
             (count(&[CopyState::Approved]), "approved"),
+            (count(&[CopyState::Mergeable]), "mergeable"),
             (count(&[CopyState::Draft]), "draft"),
+            (count(&[CopyState::Merged]), "merged"),
+            (count(&[CopyState::Closed]), "closed"),
         ],
     };
     let parts: Vec<String> = counts
@@ -566,7 +599,7 @@ mod tests {
             &SlackEmoji::default(),
         );
         let plain = "\
-SANIC-3368: 3 posted, 1 drafted, 3 in review, 2 left
+SANIC-3368: 3 posted, 1 drafted, 3 in review, 2 left, 1 merged
 sanic-hq/ring-utils
 :eyes: feat(SANIC-3368): wait for the ring count and emerald copies on 6 new zones https://github.com/sanic-hq/ring-utils/pull/2512
 :eyes: feat(SANIC-3368): run the ring count and emerald copies for 6 new zones https://github.com/sanic-hq/ring-utils/pull/2511
@@ -590,7 +623,7 @@ sanic-hq/ring-api
         assert_eq!(copy.plain, plain);
 
         let html = concat!(
-            "<p><b>SANIC-3368</b>: 3 posted, 1 drafted, 3 in review, 2 left</p>",
+            "<p><b>SANIC-3368</b>: 3 posted, 1 drafted, 3 in review, 2 left, 1 merged</p>",
             "<p><i>sanic-hq/ring-utils</i></p>",
             "<blockquote>",
             r#"• :eyes: <a href="https://github.com/sanic-hq/ring-utils/pull/2512">feat(SANIC-3368): wait for the ring count and emerald copies on 6 new zones</a><br>"#,
@@ -743,7 +776,7 @@ sanic-hq/ring-api
     }
 
     #[test]
-    fn slack_copy_heading_leaves_out_zero_counts_and_all_zero_ones() {
+    fn slack_copy_heading_counts_merged_and_closed_and_leaves_out_zeroes() {
         use CopyState::{Closed, Merged};
         let blocks = [Block {
             repo: repo("o/a"),
@@ -754,12 +787,18 @@ sanic-hq/ring-api
         }];
         let copy = render("Done", LabelKind::Review, &blocks, &SlackEmoji::default());
         assert!(
-            copy.plain.starts_with("Done\no/a\n:merged: m "),
+            copy.plain
+                .starts_with("Done: 1 merged, 1 closed\no/a\n:merged: m "),
             "{}",
             copy.plain
         );
         assert!(copy.plain.contains(":no_entry_sign: c "), "{}", copy.plain);
-        assert!(copy.html.starts_with("<p><b>Done</b></p>"), "{}", copy.html);
+        assert!(
+            copy.html
+                .starts_with("<p><b>Done</b>: 1 merged, 1 closed</p>"),
+            "{}",
+            copy.html
+        );
 
         let empty = render("Nothing", LabelKind::Review, &[], &SlackEmoji::default());
         assert_eq!(empty.plain, "Nothing\n");
@@ -873,7 +912,7 @@ sanic-hq/ring-api
             );
             assert!(
                 copy.plain
-                    .starts_with("Group: 3 posted, 1 drafted, 3 in review, 2 left\n"),
+                    .starts_with("Group: 3 posted, 1 drafted, 3 in review, 2 left, 1 merged\n"),
                 "{name:?}: {}",
                 copy.plain
             );
@@ -983,8 +1022,8 @@ sanic-hq/ring-api
             stacks: vec![
                 vec![marked(
                     1,
-                    &[CopyState::Draft, CopyState::Approved],
-                    CopyState::Draft,
+                    &[CopyState::Approved, CopyState::Draft, CopyState::Blocked],
+                    CopyState::Approved,
                 )],
                 vec![marked(
                     2,
@@ -996,9 +1035,9 @@ sanic-hq/ring-api
         let copy = render("g", LabelKind::Mine, &blocks, &SlackEmoji::default());
         assert_eq!(
             copy.plain,
-            "g: 1 needs re-review, 1 draft\n\
+            "g: 1 needs re-review, 1 approved\n\
              sanic/zone\n\
-             :construction: :white_check_mark: Spin dash https://github.com/sanic/zone/pull/1\n\
+             :white_check_mark: :construction: :octagonal_sign: Spin dash https://github.com/sanic/zone/pull/1\n\
              \n\
              :warning: :large_blue_circle: Spin dash https://github.com/sanic/zone/pull/2\n"
         );
@@ -1056,7 +1095,7 @@ sanic-hq/ring-api
             &SlackEmoji::default(),
         );
         let plain = "\
-spin dash: 1 waiting, 1 changes requested, 1 approved, 1 draft
+spin dash: 1 waiting, 1 changes requested, 1 approved, 1 draft, 1 merged, 1 closed
 sanic/zone
 :construction: Spin dash, part 3 https://github.com/sanic/zone/pull/3
 :warning: Spin dash, part 2 https://github.com/sanic/zone/pull/2
@@ -1072,7 +1111,7 @@ sanic/emerald-hill
         assert_eq!(copy.plain, plain);
         assert!(
             copy.html.starts_with(
-                "<p><b>spin dash</b>: 1 waiting, 1 changes requested, 1 approved, 1 draft</p>"
+                "<p><b>spin dash</b>: 1 waiting, 1 changes requested, 1 approved, 1 draft, 1 merged, 1 closed</p>"
             ),
             "{}",
             copy.html

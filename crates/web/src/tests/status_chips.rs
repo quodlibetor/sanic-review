@@ -506,6 +506,11 @@ async fn a_bare_thread_reply_isnt_your_review_but_inline_comments_are() {
     for count in ["1 left", "1 needs re-review", "1 posted"] {
         assert!(aria.contains(count), "{count}: {aria}");
     }
+    let panel = slack_panel(&page);
+    assert!(
+        panel.contains(">Marble garden: 1 posted, 1 needs re-review, 1 left\n"),
+        "{panel}"
+    );
 }
 
 #[tokio::test]
@@ -534,7 +539,7 @@ async fn your_review_and_a_run_count_before_someone_elses_approval() {
     f.label_pr(label, &running);
     let run = queue(&f, &running);
     f.store().claim_run(run).unwrap();
-    // The run on its head found nothing to say.
+    // A run on its head has a draft for you.
     let old = review("me", ReviewState::Commented, "old");
     let drafted = PrSnapshot {
         reviews: vec![old],
@@ -617,6 +622,9 @@ async fn a_pr_a_teammate_cleared_isnt_approved_before_and_after_a_push() {
             for count in ["1 left", "0 needs re-review", "0 posted"] {
                 assert!(aria.contains(count), "{count}: {aria}");
             }
+            let panel = slack_panel(&group);
+            assert!(panel.contains(">Oil ocean: 1 left\n"), "{panel}");
+            assert_eq!(emoji_of(panel, "In a group"), ":hourglass:");
         }
     }
 }
@@ -644,6 +652,7 @@ async fn a_queued_review_of_a_pr_a_teammate_cleared_leads_only_while_held() {
         };
         assert_eq!(lead_of(&page, "Slick").1, word);
         assert!(bar_aria(&page).contains(count), "{}", bar_aria(&page));
+        assert_eq!(emoji_of(slack_panel(&page), "Slick"), ":eyes:");
         let row = lead_row(&page, "Slick").replace("&#39;", "'");
         assert!(row.contains(TEAMMATE_CLEARED_NOTE), "{row}");
     }
@@ -747,6 +756,8 @@ async fn a_posted_draft_carried_to_a_new_head_isnt_a_review_of_it() {
         aria.contains("1 drafted") && aria.contains("0 posted"),
         "{aria}"
     );
+    let panel = slack_panel(&page);
+    assert!(panel.contains(">Launch base: 1 drafted\n"), "{panel}");
 }
 
 /// What revises run `of`, whose summary draft `summary` it repeats.
@@ -798,10 +809,10 @@ async fn a_held_review_whose_head_is_unchecked_says_you_start_it() {
     }
 }
 
-/// An unanswered comment leads your PR's chip, but the bar counts it by its
-/// reviewers' decision while there is one.
+/// An unanswered comment leads your PR's chip, but the bar and Copy for Slack
+/// go by its reviewers' decision while there is one.
 #[tokio::test]
-async fn a_group_of_yours_counts_a_decision_over_an_unanswered_comment() {
+async fn a_group_of_yours_reports_a_decision_over_an_unanswered_comment() {
     let f = fixture(false).await;
     let label = unanswered_group(&f);
     let page = f.get(&format!("/labels/{label}")).await.body;
@@ -812,6 +823,25 @@ async fn a_group_of_yours_counts_a_decision_over_an_unanswered_comment() {
         bar_aria(&page),
         "1 changes requested, 1 ci failing, 0 drafted, 2 commented, 0 needs review, \
          1 needs re-review, 1 approved, 1 mergeable, 0 draft, 0 merged, 0 closed"
+    );
+    let panel = slack_panel(&page);
+    for (title, emoji) in [
+        ("Act one", ":warning:"),
+        ("Act two", ":warning: :large_blue_circle:"),
+        ("Act three", ":rocket:"),
+        ("Act four", ":x:"),
+        ("Act five", ":white_check_mark:"),
+        ("Act six", ":speech_balloon:"),
+        ("Act seven", ":speech_balloon: :construction:"),
+    ] {
+        assert_eq!(emoji_of(panel, title), emoji, "{title}");
+    }
+    assert!(
+        panel.contains(
+            ">sky sanctuary: 1 needs re-review, 2 commented, 1 changes requested, 1 ci failing, \
+             1 approved, 1 mergeable\n"
+        ),
+        "{panel}"
     );
 }
 
@@ -869,4 +899,175 @@ fn unanswered_group(f: &Fixture) -> i64 {
         f.label_pr(label, &snap);
     }
     label
+}
+
+/// The emoji Copy for Slack puts before `title` in `panel`'s plain text.
+fn emoji_of(panel: &str, title: &str) -> String {
+    let plain = &panel[..position(panel, "</pre>")];
+    let line = plain
+        .lines()
+        .find(|line| line.contains(&format!(": {title} http")))
+        .unwrap_or_else(|| panic!("no {title}: {plain}"));
+    line[..position(line, title)].trim().to_owned()
+}
+
+#[tokio::test]
+async fn your_prs_are_copied_by_their_status_and_what_modifies_it() {
+    let f = fixture(false).await;
+    let name = sanic_core::label::LabelName::parse("ring race").unwrap();
+    let label = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
+        .unwrap()
+        .0;
+    let approved = Some("APPROVED");
+    let refused = Some("CHANGES_REQUESTED");
+    let cases = [
+        ("Lap one", approved, "CLEAN", "SUCCESS", false, ":rocket:"),
+        ("Lap two", approved, "BLOCKED", "FAILURE", false, ":x:"),
+        (
+            "Lap three",
+            approved,
+            "BLOCKED",
+            "PENDING",
+            false,
+            ":white_check_mark:",
+        ),
+        (
+            "Lap four",
+            approved,
+            "BEHIND",
+            "SUCCESS",
+            false,
+            ":white_check_mark:",
+        ),
+        (
+            "Lap five",
+            approved,
+            "BLOCKED",
+            "SUCCESS",
+            true,
+            ":white_check_mark: :construction: :octagonal_sign:",
+        ),
+        (
+            "Lap six",
+            None,
+            "DIRTY",
+            "SUCCESS",
+            false,
+            ":hourglass_flowing_sand: :crossed_swords:",
+        ),
+        (
+            "Lap seven",
+            None,
+            "DIRTY",
+            "SUCCESS",
+            true,
+            ":construction: :crossed_swords:",
+        ),
+        (
+            "Lap eight",
+            refused,
+            "DIRTY",
+            "SUCCESS",
+            false,
+            ":warning: :crossed_swords:",
+        ),
+    ];
+    for (number, (title, decision, merge, checks, is_draft, _)) in (131..).zip(&cases) {
+        let snap = PrSnapshot {
+            review_decision: decision.map(Into::into),
+            merge_state: Some((*merge).into()),
+            checks: Some((*checks).into()),
+            is_draft: *is_draft,
+            ..snapshot(number, "me", title)
+        };
+        f.label_pr(label, &snap);
+    }
+    // Pushed since changes were requested, and with drafts of yours, which
+    // nobody else is told of.
+    let pushed = PrSnapshot {
+        review_decision: refused.map(Into::into),
+        reviews: vec![Review {
+            submitted_at: "2026-01-01T09:00:00Z".into(),
+            ..review("tails", ReviewState::ChangesRequested, "old")
+        }],
+        last_push: Some("2026-01-01T10:00:00Z".into()),
+        ..snapshot(139, "me", "Lap nine")
+    };
+    f.label_pr(label, &pushed);
+    reviewed_pr(&f, &pushed, &["pending"]);
+    f.label_pr(label, &snapshot(140, "me", "Lap ten"));
+    reviewed_pr(&f, &snapshot(140, "me", "Lap ten"), &["accepted"]);
+
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    assert_eq!(lead_of(&page, "Lap nine").1, "1 draft");
+    assert_eq!(lead_of(&page, "Lap ten").1, "1 to post");
+    let panel = slack_panel(&page);
+    for (title, .., emoji) in &cases {
+        assert_eq!(emoji_of(panel, title), *emoji, "{title}");
+    }
+    assert_eq!(emoji_of(panel, "Lap nine"), ":warning: :large_blue_circle:");
+    assert_eq!(emoji_of(panel, "Lap ten"), ":hourglass_flowing_sand:");
+    assert!(
+        panel.contains(
+            ">ring race: 2 waiting, 1 needs re-review, 1 changes requested, 1 ci failing, \
+             3 approved, 1 mergeable, 1 draft\n"
+        ),
+        "{panel}"
+    );
+}
+
+#[tokio::test]
+async fn others_prs_are_copied_by_your_review_and_what_modifies_it() {
+    let f = fixture(false).await;
+    let label = f.new_label("Chemical plant", None);
+    for (number, title, requested, reviews, merge) in [
+        (
+            141,
+            "Pipes",
+            true,
+            vec![review("knuckles", ReviewState::Approved, "head141")],
+            "DIRTY",
+        ),
+        (
+            142,
+            "Pumps",
+            true,
+            vec![review("me", ReviewState::Commented, "old")],
+            "CLEAN",
+        ),
+        (
+            143,
+            "Slides",
+            false,
+            vec![review("me", ReviewState::Approved, "head143")],
+            "CLEAN",
+        ),
+        (144, "Slime", true, vec![], "CLEAN"),
+    ] {
+        let snap = PrSnapshot {
+            review_requested: requested,
+            reviews,
+            merge_state: Some(merge.into()),
+            ..snapshot(number, "tails", title)
+        };
+        f.label_pr(label, &snap);
+    }
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    let panel = slack_panel(&page);
+    for (title, emoji) in [
+        ("Pipes", ":busts_in_silhouette: :crossed_swords:"),
+        ("Pumps", ":large_blue_circle:"),
+        ("Slides", ":white_check_mark:"),
+        ("Slime", ":hourglass:"),
+    ] {
+        assert_eq!(emoji_of(panel, title), emoji, "{title}");
+    }
+    assert!(
+        panel.contains(
+            ">Chemical plant: 1 posted, 1 needs re-review, 1 approved by others, 1 left\n"
+        ),
+        "{panel}"
+    );
 }

@@ -630,12 +630,19 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # left = ":hourglass:"
 # merged = ":merged:"                  # a custom emoji a workspace may not have
 # closed = ":no_entry_sign:"
-# draft = ":construction:"             # beside the review status, in any group
-# A group of your own PRs uses approved, merged, closed and draft above, and:
+# needs_rereview = ":large_blue_circle:"  # pushed since your review
+# approved_by_others = ":busts_in_silhouette:"  # you're asked, someone else approved
+# Beside any of those, in any group, whatever holds of an open PR:
+# conflicts = ":crossed_swords:"
+# draft = ":construction:"             # alone on your own draft with no feedback
+# blocked = ":octagonal_sign:"         # approved, held up by neither CI nor conflicts
+# A group of your own PRs uses approved, merged, closed and needs_rereview
+# (pushed since the latest feedback) above, and:
 # waiting = ":hourglass_flowing_sand:"  # open, no approval, change request or feedback standing
-# commented_on = ":speech_balloon:"     # feedback you haven't pushed since
-# needs_rereview = ":large_blue_circle:"  # pushed since the latest feedback
+# commented_on = ":speech_balloon:"     # feedback you haven't pushed since, or a comment to answer, and no decision
 # changes_requested = ":warning:"
+# ci_failing = ":x:"                    # approved, with failing checks
+# mergeable = ":rocket:"                # approved, and GitHub would merge it now
 
 # When several `repos` entries match a PR, the most specific wins:
 # path-scoped, then repo, then org. Between equally specific ones, the
@@ -5223,15 +5230,18 @@ fonttools (run through `uv`, which only this task needs) to
     clipboard as a status post, in two flavours the server renders into the
     page: `text/plain` and `text/html`. The heading is the name and the
     counts, "SANIC-3368: 3 posted, 1 drafted, 3 in review, 2 left" (zero
-    counts left out; merged and closed aren't counted). Then each repo as
+    counts left out; needs re-review, approved by others, merged and closed
+    are counted too, as in "hygiene: 9 merged"). Then each repo as
     `owner/name`, with its stacks top first and then its loose PRs; a line
     is `<emoji> <title> <url>`, with several emoji separated by spaces. Within a repo each stack's lines are
     adjacent and stacks (a loose PR is a stack of one) are separated by one
     blank line; repos are separated by a blank line too. The emoji is
     `dashboard.slack_emoji`'s for the PR's state: posted with your stance
     approved, posted otherwise, drafted, running, queued or held,
-    left, merged, closed. An open draft has `draft`'s emoji before that
-    one; the heading counts it once, by where your review of it is.
+    left, merged, closed; or, from the chip's status, `needs_rereview` and
+    `approved_by_others`. After it come those of the chip's modifiers,
+    `conflicts`, `draft` and `blocked`. The heading counts a PR once, by the
+    first.
     Your own PRs are left out, as are the drafts,
     notes and run output: a line says `:memo:`, never what the drafts say.
     The plain text has no Slack markup, which would make Slack paste it in
@@ -5293,15 +5303,16 @@ fonttools (run through `uv`, which only this task needs) to
     approval that stands, whatever its chip says first. The rows' cells are those
     of the index's Your PRs, with no chips yet; "not polled" names the cap
     of groups of your PRs. Copy for Slack lists every member, by the same
-    states: the heading counts "2 waiting, 1 needs re-review, 1
-    commented, 1 changes requested, 1 approved, 1 draft", and each line's
-    emoji is `dashboard.slack_emoji`'s `waiting`, `needs_rereview`,
-    `commented_on`, `changes_requested`, `approved`, `draft`, `merged` or
-    `closed`. A PR more than one of them holds of has each one's emoji,
-    though the heading and the bar count it once: a draft has `draft` and
-    then its review status, and one pushed since changes were requested has
+    statuses, less what's yours alone: drafts and accepted comments aren't
+    said, so such a PR has the status it'd have without them. The heading
+    counts "2 waiting, 1 needs re-review, 1 changes requested, 1 ci
+    failing, 3 approved, 1 mergeable, 4 merged", and each line's
+    emoji is `dashboard.slack_emoji`'s: `waiting` for `Needs review`,
+    `commented_on` for `Commented`, `approved` for `CI
+    pending` and `Behind base` too, and otherwise the status's own. After it
+    come those of its modifiers. One pushed since changes were requested has
     `changes_requested` and then `needs_rereview`, since that verdict
-    stands until the reviewer reviews again.
+    stands until the reviewer reviews again, though it's counted once.
     Your own PR's commented is `commented_on`, apart from
     `commented`, your stance on someone else's. The help's actions have `X` for `R`.
 - **Error pages.** When a request a browser is about to show fails, it

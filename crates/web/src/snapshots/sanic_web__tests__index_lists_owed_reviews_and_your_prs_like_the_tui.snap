@@ -625,14 +625,14 @@ and more detail</pre>
 <button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
 </span>
 </button>
-<pre class="slack-head-plain" hidden>Other: 1 approved
+<pre class="slack-head-plain" hidden>Other: 1 mergeable
 </pre>
-<pre class="slack-head-html" hidden>&lt;p&gt;&lt;b&gt;Other&lt;/b&gt;: 1 approved&lt;/p&gt;</pre>
+<pre class="slack-head-html" hidden>&lt;p&gt;&lt;b&gt;Other&lt;/b&gt;: 1 mergeable&lt;/p&gt;</pre>
 <pre class="slack-plain" hidden>org/repo
-:white_check_mark: My change https://github.com/org/repo/pull/9
+:rocket: My change https://github.com/org/repo/pull/9
 </pre>
-<pre class="slack-html" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:white_check_mark: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
-<pre class="slack-typed" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :white_check_mark: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/p&gt;</pre>
+<pre class="slack-html" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:rocket: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+<pre class="slack-typed" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :rocket: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/p&gt;</pre>
 </span>
 </div>
 <details class="grp" id="mine-ready" open>

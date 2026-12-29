@@ -21,7 +21,7 @@ use sanic_core::{
     stack::{Stack, StackPlace, Stackable, arrange},
     start::ReviewNow,
     state::Approval,
-    status::{MineFacts, Status},
+    status::{MineFacts, Standing, Status},
 };
 use sanic_store::{
     ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
@@ -1138,13 +1138,40 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
 
 // Copy for Slack.
 
-/// How a member reads in the copy: in a group of your PRs, by its
-/// reviewers' decision.
-fn copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
-    if let Some(facts) = mine_facts(group, member).filter(|_| group.is_mine()) {
-        return facts.public().status().into();
+/// What a member's emoji say in the copy, the first of `marks` but for a
+/// change request's its `state`, which the heading counts it as.
+struct Copied {
+    state: CopyState,
+    marks: Vec<CopyState>,
+}
+
+/// How a member reads in the copy: yours, in a group of your PRs, by its
+/// status; someone else's by how far your review of it is.
+fn copied(app: &App, group: &Group, member: &MemberRow) -> Copied {
+    match &member.member {
+        Member::Mine(_) if !group.is_mine() => Copied {
+            state: CopyState::Yours,
+            marks: vec![CopyState::Yours],
+        },
+        Member::Mine(pr) => copied_mine(group.overview.mine_facts(pr, member.closed_as)),
+        Member::Owed(pr) => {
+            let state = owed_copy_state(app, group, member);
+            let standing = group.overview.owed_facts(pr, member.closed_as).standing();
+            Copied {
+                state,
+                marks: with_modifiers(vec![state], &standing),
+            }
+        }
     }
-    match group.progress(member) {
+}
+
+fn owed_copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
+    let progress = match reported(group, member) {
+        Reported::ApprovedByOthers => return CopyState::ApprovedByOthers,
+        Reported::NeedsRereview => return CopyState::NeedsRereview,
+        Reported::Progress(progress) => progress,
+    };
+    match progress {
         Progress::Yours => CopyState::Yours,
         Progress::Posted => {
             let approved = matches!(&member.member, Member::Owed(pr) if pr.approved_by_me)
@@ -1163,34 +1190,28 @@ fn copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
     }
 }
 
-/// The states `member`'s emoji show, `state` among them: everything your
-/// PR says of itself in a group of yours, and in a group of reviews that
-/// an open one is a draft beside where your review of it is.
-fn copy_marks(group: &Group, member: &MemberRow, state: CopyState) -> Vec<CopyState> {
-    if let Some(facts) = mine_facts(group, member).filter(|_| group.is_mine()) {
-        return mine_copy_marks(facts);
-    }
-    let draft = matches!(&member.member, Member::Owed(pr) if pr.is_draft);
-    if draft && member.closed_as.is_none() {
-        vec![CopyState::Draft, state]
+/// How one of your PRs reads in the copy: where its reviewers stand (see
+/// [`MineFacts::reported`]), less what's yours alone. One
+/// pushed since changes were requested says both, as that verdict stands
+/// until its reviewer looks again.
+fn copied_mine(facts: MineFacts) -> Copied {
+    let standing = facts.public().reported();
+    let state = standing.status.into();
+    let refused = matches!(standing.status, Status::NeedsRereview { .. })
+        && facts.state.approval == Approval::ChangesRequested;
+    let marks = if refused {
+        vec![CopyState::ChangesRequested, state]
     } else {
         vec![state]
+    };
+    Copied {
+        state,
+        marks: with_modifiers(marks, &standing),
     }
 }
 
-/// The states the emoji of one of your PRs show.
-fn mine_copy_marks(facts: MineFacts) -> Vec<CopyState> {
-    let state = facts.public().status();
-    let mut marks = Vec::new();
-    if facts.is_draft && facts.closed.is_none() && state != Status::Draft {
-        marks.push(CopyState::Draft);
-    }
-    if matches!(state, Status::NeedsRereview { .. })
-        && facts.state.approval == Approval::ChangesRequested
-    {
-        marks.push(CopyState::ChangesRequested);
-    }
-    marks.push(state.into());
+fn with_modifiers(mut marks: Vec<CopyState>, standing: &Standing) -> Vec<CopyState> {
+    marks.extend(standing.modifiers.iter().map(|&m| CopyState::from(m)));
     marks
 }
 
@@ -1202,7 +1223,7 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> Option<slack::SlackCopy> {
         return None;
     }
     let line = |member: &MemberRow| {
-        let state = copy_state(app, group, member);
+        let Copied { state, marks } = copied(app, group, member);
         Line {
             key: member.member.key().clone(),
             title: match &member.member {
@@ -1210,7 +1231,7 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> Option<slack::SlackCopy> {
                 Member::Mine(pr) => pr.title.clone(),
             },
             state,
-            marks: copy_marks(group, member, state),
+            marks,
         }
     };
     let blocks: Vec<Block> = group
@@ -1281,11 +1302,14 @@ pub(crate) fn loose_copy(
             }
         }
     }
-    let line = |loose: &Loose| Line {
-        key: loose.pr.key.clone(),
-        title: loose.pr.title.clone(),
-        state: overview.mine_facts(loose.pr, None).public().status().into(),
-        marks: mine_copy_marks(overview.mine_facts(loose.pr, None)),
+    let line = |loose: &Loose| {
+        let Copied { state, marks } = copied_mine(overview.mine_facts(loose.pr, None));
+        Line {
+            key: loose.pr.key.clone(),
+            title: loose.pr.title.clone(),
+            state,
+            marks,
+        }
     };
     let blocks: Vec<Block> = arrange(loose)
         .into_iter()

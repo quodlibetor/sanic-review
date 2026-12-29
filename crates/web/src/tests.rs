@@ -16435,7 +16435,7 @@ async fn slack_group_page_panel_has_the_copy_and_nothing_private() {
     // A draft says so beside where its review is.
     assert!(
         panel.contains(
-            ":construction: :hourglass: WIP: try things https://github.com/org/repo/pull/10"
+            ":hourglass: :construction: WIP: try things https://github.com/org/repo/pull/10"
         ),
         "{panel}"
     );
