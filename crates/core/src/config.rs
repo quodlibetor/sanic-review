@@ -370,8 +370,6 @@ pub struct SlackEmoji {
     pub needs_rereview: String,
     /// Your own PR, with changes requested.
     pub changes_requested: String,
-    /// Your own PR, approved, and GitHub would merge it now.
-    pub mergeable: String,
     /// Someone else's PR you're asked to review, which another has approved.
     pub approved_by_others: String,
     /// A draft, beside its status, or alone on your own with no feedback.
@@ -397,7 +395,6 @@ impl Default for SlackEmoji {
             commented_on: ":speech_balloon:".into(),
             needs_rereview: ":large_blue_circle:".into(),
             changes_requested: ":warning:".into(),
-            mergeable: ":rocket:".into(),
             approved_by_others: ":busts_in_silhouette:".into(),
             draft: ":construction:".into(),
             conflicts: ":crossed_swords:".into(),
@@ -430,7 +427,6 @@ impl SlackEmoji {
                 raw.changes_requested,
                 &mut emoji.changes_requested,
             ),
-            ("mergeable", raw.mergeable, &mut emoji.mergeable),
             (
                 "approved_by_others",
                 raw.approved_by_others,
@@ -1728,7 +1724,10 @@ struct RawSlackEmoji {
     /// to, so that a config that still has it loads, and ignored.
     #[serde(rename = "ci_failing")]
     _ci_failing: Option<IgnoredAny>,
-    mergeable: Option<String>,
+    /// The copy used to tell your approved PRs that GitHub would merge from the
+    /// rest. Taken and ignored, as `ci_failing` is.
+    #[serde(rename = "mergeable")]
+    _mergeable: Option<IgnoredAny>,
     approved_by_others: Option<String>,
     draft: Option<String>,
     conflicts: Option<String>,
@@ -2313,10 +2312,9 @@ mod tests {
     #[test]
     fn dashboard_slack_emoji_has_keys_for_each_status_and_modifier() {
         type Read = fn(&SlackEmoji) -> &String;
-        let keys: [(&str, Read); 4] = [
+        let keys: [(&str, Read); 3] = [
             ("conflicts", |e| &e.conflicts),
             ("blocked", |e| &e.blocked),
-            ("mergeable", |e| &e.mergeable),
             ("approved_by_others", |e| &e.approved_by_others),
         ];
         let defaults = SlackEmoji::default();
@@ -2348,19 +2346,21 @@ mod tests {
         }
     }
 
-    /// The copy no longer says that checks fail.
+    /// The copy no longer says that checks fail, or that GitHub would merge.
     #[test]
-    fn dashboard_slack_emoji_takes_the_old_ci_failing_and_ignores_it() {
-        for value in ["\":x:\"", "\"red\"", "1"] {
-            let text = format!(
-                "[dashboard.slack_emoji]\nci_failing = {value}\nmerged = \":tada:\"\n{EXAMPLE}"
-            );
-            let expected = SlackEmoji {
-                merged: ":tada:".into(),
-                ..SlackEmoji::default()
-            };
-            let emoji = parse(&text).unwrap().dashboard.slack_emoji;
-            assert_eq!(emoji, expected, "{value}");
+    fn dashboard_slack_emoji_takes_the_old_keys_and_ignores_them() {
+        for key in ["ci_failing", "mergeable"] {
+            for value in ["\":x:\"", "\"red\"", "1"] {
+                let text = format!(
+                    "[dashboard.slack_emoji]\n{key} = {value}\nmerged = \":tada:\"\n{EXAMPLE}"
+                );
+                let expected = SlackEmoji {
+                    merged: ":tada:".into(),
+                    ..SlackEmoji::default()
+                };
+                let emoji = parse(&text).unwrap().dashboard.slack_emoji;
+                assert_eq!(emoji, expected, "{key} = {value}");
+            }
         }
     }
 

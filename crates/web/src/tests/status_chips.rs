@@ -362,7 +362,11 @@ async fn optional_checks_dont_hide_where_a_pr_stands() {
         ),
         (
             ("Ring three", approved, "UNSTABLE", "FAILURE", passed(true)),
-            ("Mergeable", Some("optional-ci-failing"), ":rocket:"),
+            (
+                "Mergeable",
+                Some("optional-ci-failing"),
+                ":white_check_mark:",
+            ),
         ),
         (
             ("Ring four", None, "BLOCKED", "FAILURE", passed(true)),
@@ -374,7 +378,7 @@ async fn optional_checks_dont_hide_where_a_pr_stands() {
         ),
         (
             ("Ring five", approved, "UNSTABLE", "PENDING", passed(false)),
-            ("Mergeable", None, ":rocket:"),
+            ("Mergeable", None, ":white_check_mark:"),
         ),
         // None is required, or it isn't known which are.
         (
@@ -1140,7 +1144,7 @@ async fn a_group_of_yours_reports_a_decision_over_an_unanswered_comment() {
     for (title, emoji) in [
         ("Act one", ":warning:"),
         ("Act two", ":warning: :large_blue_circle:"),
-        ("Act three", ":rocket:"),
+        ("Act three", ":white_check_mark:"),
         ("Act four", ":white_check_mark:"),
         ("Act five", ":white_check_mark:"),
         ("Act six", ":speech_balloon:"),
@@ -1230,7 +1234,14 @@ async fn your_prs_are_copied_by_their_status_and_what_modifies_it() {
     let approved = Some("APPROVED");
     let refused = Some("CHANGES_REQUESTED");
     let cases = [
-        ("Lap one", approved, "CLEAN", "SUCCESS", false, ":rocket:"),
+        (
+            "Lap one",
+            approved,
+            "CLEAN",
+            "SUCCESS",
+            false,
+            ":white_check_mark:",
+        ),
         (
             "Lap two",
             approved,

@@ -17,8 +17,9 @@ use sanic_store::LabelKind;
 /// Where a PR in the copy stands, each with its own emoji.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CopyState {
-    /// Posted, and your stance is approved; or your own PR, approved, which
-    /// GitHub wouldn't merge yet. The copy doesn't say when its checks are why.
+    /// Posted, and your stance is approved; or your own PR, approved, whether
+    /// or not GitHub would merge it yet. The copy doesn't say when its checks
+    /// are why it wouldn't.
     Approved,
     /// Posted, and you commented or requested changes.
     Commented,
@@ -39,8 +40,6 @@ pub(crate) enum CopyState {
     NeedsRereview,
     /// Your own PR, with changes requested.
     ChangesRequested,
-    /// Your own PR, which GitHub would merge now.
-    Mergeable,
     /// Someone else's PR you're asked to review, approved by another.
     ApprovedByOthers,
     /// A draft: beside another state, or your own with no feedback.
@@ -62,10 +61,11 @@ impl From<Status> for CopyState {
             Status::Commented => Self::CommentedOn,
             Status::NeedsRereview { .. } => Self::NeedsRereview,
             Status::ChangesRequested => Self::ChangesRequested,
-            Status::Mergeable => Self::Mergeable,
-            Status::CiFailing | Status::CiPending | Status::Behind | Status::Approved { .. } => {
-                Self::Approved
-            }
+            Status::CiFailing
+            | Status::CiPending
+            | Status::Behind
+            | Status::Mergeable
+            | Status::Approved { .. } => Self::Approved,
             Status::NotPolled => Self::NotPolled,
             Status::Ended(ClosedAs::Merged) => Self::Merged,
             Status::Ended(ClosedAs::Closed | ClosedAs::Gone) => Self::Closed,
@@ -101,7 +101,6 @@ impl CopyState {
             Self::CommentedOn => &emoji.commented_on,
             Self::NeedsRereview => &emoji.needs_rereview,
             Self::ChangesRequested => &emoji.changes_requested,
-            Self::Mergeable => &emoji.mergeable,
             Self::ApprovedByOthers => &emoji.approved_by_others,
             Self::Draft => &emoji.draft,
             Self::Conflicts => &emoji.conflicts,

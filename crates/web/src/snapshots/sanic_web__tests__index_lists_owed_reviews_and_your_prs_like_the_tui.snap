@@ -728,10 +728,10 @@ and more detail</pre>
 </pre>
 <pre class="slack-head-html" hidden>&lt;p&gt;&lt;b&gt;Other&lt;/b&gt;&lt;/p&gt;</pre>
 <pre class="slack-plain" hidden>org/repo
-:rocket: My change https://github.com/org/repo/pull/9
+:white_check_mark: My change https://github.com/org/repo/pull/9
 </pre>
-<pre class="slack-html" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:rocket: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
-<pre class="slack-typed" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :rocket: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/p&gt;</pre>
+<pre class="slack-html" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:white_check_mark: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+<pre class="slack-typed" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :white_check_mark: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/p&gt;</pre>
 </span>
 </div>
 <div class="lmembers">

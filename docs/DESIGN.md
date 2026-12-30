@@ -624,8 +624,8 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # shortcode (`:` then lowercase letters, digits, `_`, `+` or `-`, then `:`)
 # or one Unicode emoji ("👀"), but not a flag spelled with tag characters, as
 # England's, Scotland's and Wales's are. Anything else, and an unknown key,
-# is refused when the config loads, but for `ci_failing`, which older configs
-# may have and is ignored. The config editor shows this table as
+# is refused when the config loads, but for `ci_failing` and `mergeable`, which
+# older configs may have and are ignored. The config editor shows this table as
 # set by hand in the file and doesn't edit it.
 # [dashboard.slack_emoji]
 # approved = ":white_check_mark:"      # posted, your stance approved
@@ -646,7 +646,6 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # waiting = ":hourglass_flowing_sand:"  # open, no approval, change request or feedback standing
 # commented_on = ":speech_balloon:"     # feedback you haven't pushed since, or a comment to answer, and no decision
 # changes_requested = ":warning:"
-# mergeable = ":rocket:"                # approved, and GitHub would merge it now
 
 # What says how your local copies of your own PRs compare with what's pushed;
 # see Local state. A program and its arguments, never a shell string; "git",
@@ -5747,9 +5746,10 @@ fonttools (run through `uv`, which only this task needs) to
     said, so such a PR has the status it'd have without them. Each line's
     emoji is `dashboard.slack_emoji`'s: `waiting` for `Needs review`,
     `commented_on` for `Commented`, `approved` for `CI failing`, `CI
-    pending` and `Behind base` too, and otherwise the status's own. So the
-    copy doesn't say when your PRs' checks fail or are under way, which is
-    yours to see to, while the chips, the bar and the filters do. After it
+    pending`, `Behind base` and `Mergeable` too, and otherwise the status's
+    own. So the copy doesn't say when your PRs' checks fail or are under way,
+    or when GitHub would merge one, which is yours to see to, while the
+    chips, the bar and the filters do. After it
     come those of its modifiers. `blocked` is among them when GitHub holds up
     the PR and no check is known to be why. One pushed since changes were requested has
     `changes_requested` and then `needs_rereview`, since that verdict
