@@ -1851,7 +1851,7 @@ mod tests {
     /// `auto_review_authors` as `auto`.
     fn list_only_manual(auto: &[&str]) -> ManualReviews {
         ManualReviews {
-            auto: sanic_core::manual::AutoAuthors::new(auto.iter().map(|&a| a.into()).collect())
+            auto: sanic_core::authors::AuthorList::new(auto.iter().map(|&a| a.into()).collect())
                 .unwrap(),
             other_authors: sanic_core::manual::OtherAuthors::List,
             ..ManualReviews::runner(true)

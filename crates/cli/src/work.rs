@@ -17,10 +17,11 @@ use std::{
 
 use color_eyre::eyre::{Report, Result, eyre};
 use sanic_core::{
+    authors::TeamMembers,
     clock::SystemClock,
     config::{Config, Profile, Reach, RunnerSettings},
     hold::HeadCheck,
-    manual::{ManualReviews, TeamMembers},
+    manual::ManualReviews,
     pr::{ClosedAs, PrKey},
     run::{
         DraftRevision, Lost, PrContext, ProcedureCheck, QueuedRun, Resume, ReviewResult,

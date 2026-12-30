@@ -17,6 +17,7 @@ use axum::{
 use http_body_util::BodyExt;
 use sanic_core::hold::{Finding, Shown};
 use sanic_core::{
+    authors::{AuthorList, PreferredAuthors},
     clock::{Clock, RecencyWindow, WindowChoice},
     config::{CheckoutResolver, Config, Effort, SlackEmoji, Unloadable, Vcs},
     manual::{ManualReviews, OtherAuthors},
@@ -57,6 +58,7 @@ mod local;
 mod mine_groups;
 mod not_polled;
 mod outbound;
+mod preferred;
 mod row_groups;
 mod status_chips;
 
@@ -101,6 +103,8 @@ struct FakeServe {
     slack_emoji: Mutex<Option<watch::Sender<SlackEmoji>>>,
     /// `ignore_authors`, likewise.
     ignore_authors: Mutex<Option<watch::Sender<Vec<String>>>>,
+    /// `preferred_authors`, likewise.
+    preferred_authors: Mutex<Option<watch::Sender<PreferredAuthors>>>,
     /// Each switch of it the dashboard asked for, in order.
     confirm_switched: Mutex<Vec<bool>>,
     /// Why the config file doesn't load, if it doesn't.
@@ -590,6 +594,14 @@ impl FakeServe {
         *self.ignore_authors.lock().unwrap() = Some(sender);
         receiver
     }
+
+    /// `preferred_authors` as `serve` publishes it, with the sender kept for
+    /// [`Fixture::prefer`].
+    fn watch_preferred_authors(&self) -> watch::Receiver<PreferredAuthors> {
+        let (sender, receiver) = watch::channel(PreferredAuthors::default());
+        *self.preferred_authors.lock().unwrap() = Some(sender);
+        receiver
+    }
 }
 
 /// A store with [`fixture_prs`], a finished review of 7 and a failed one
@@ -692,6 +704,7 @@ async fn fixture(manual_reviews: bool) -> Fixture {
         confirm_local_actions: confirm_rx,
         slack_emoji: serve.watch_slack_emoji(),
         ignore_authors: serve.watch_ignore_authors(),
+        preferred_authors: serve.watch_preferred_authors(),
         data_dir: data.path().to_owned(),
         config_path: "/config/sanic review.toml".into(),
         store,
@@ -783,6 +796,18 @@ impl Fixture {
         let sender = self.serve.ignore_authors.lock().unwrap();
         let logins = logins.iter().map(|&l| l.to_owned()).collect();
         sender.as_ref().unwrap().send_replace(logins);
+    }
+
+    /// What `serve` does on reloading a config with `preferred_authors` set
+    /// to `entries`, whose teams all have `members`.
+    fn prefer(&self, entries: &[&str], members: &[&str]) {
+        let list = AuthorList::new(entries.iter().map(|&e| e.into()).collect()).unwrap();
+        let members: HashSet<String> = members.iter().map(|&m| m.into()).collect();
+        let members = list.teams.iter().map(|t| (t.clone(), members.clone()));
+        let members = Arc::new(members.collect());
+        let sender = self.serve.preferred_authors.lock().unwrap();
+        let preferred = PreferredAuthors { list, members };
+        sender.as_ref().unwrap().send_replace(preferred);
     }
 
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -4637,13 +4662,11 @@ async fn settings_leave_manual_reviews_alone_in_a_config_that_doesnt_load() {
 
 #[tokio::test]
 async fn auto_review_authors_are_not_held_and_settings_lists_them() {
-    use sanic_core::{manual::AutoAuthors, pr::TeamRef};
-
     let f = fixture(true).await;
     let eight = fixture_prs().into_iter().find(|s| s.key == key(8)).unwrap();
     let team = TeamRef::new("org", "backend");
     let auto = ManualReviews {
-        auto: AutoAuthors {
+        auto: AuthorList {
             logins: vec!["zed".into()],
             teams: vec![team.clone(), TeamRef::new("org", "unknown")],
         },

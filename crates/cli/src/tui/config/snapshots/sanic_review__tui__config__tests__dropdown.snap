@@ -3,9 +3,9 @@ source: crates/cli/src/tui/config/tests.rs
 expression: draw(&editor).backend()
 ---
 "┌ /home/u/.config/sanic-review/config.toml → /home/u/dotfiles/sanic.toml ──────┐"
-"│ # skip_titles = []                                                 (default) │"
-"│ # never review draft PRs automatically                                       │"
 "│ # skip_drafts = true                                               (default) │"
+"│ # whom the dashboard marks in gold and lists first: logins, or `org/team`    │"
+"│ # preferred_authors = []                                           (default) │"
 "│                                                                              │"
 "│ [runner]                                                                     │"
 "│ # the `claude` executable; a bare name is looked up on PATH                  │"

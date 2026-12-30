@@ -87,6 +87,19 @@ longer does are held again unless already running. The log says "review
 not held" for a run it let through, and the dashboard's Settings page
 lists the entries, with each team's member count or "members unknown".
 
+`review_requests.preferred_authors` lists authors the dashboard shows in
+gold and puts first in its Author filter (see the index's filter). It has
+no profile key. Its entries are written, checked and matched as
+`auto_review_authors`' are, by the same code (`AuthorList`), and its teams'
+members are looked up the same way, but whether or not anything is held.
+They're kept apart from the ones that let authors through, and fetched
+after the sync that follows those (see Extras under GitHub ingestion), so
+neither a preferred team's members nor a failed lookup of them can release
+a review or keep one held. A team not fetched yet, or gone, makes nobody
+preferred. The Settings page lists the entries as it does
+`auto_review_authors`'. It's for display alone: it never changes what's listed, queued,
+held, started or skipped, and the TUI's lists don't show it.
+
 `runner.other_authors` (`"hold"`, the default, or `"list"`; a profile's own
 overrides it for its PRs, as `manual_reviews` does) says what manual reviews
 do with a review request from an author `auto_review_authors` doesn't let
@@ -600,6 +613,8 @@ teams = ["*", "!sanic-speedsters"]     # which of your teams' requests count
 authors = ["*", "!dependabot"]         # whose PRs count; the rest aren't listed
 skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # skip_drafts = true                   # never auto-review draft PRs
+# preferred_authors = ["alice", "my-org/backend"]  # in gold on the dashboard, and
+#                                      # first in its Author filter: logins, org/team
 
 [runner]
 # claude = "claude"                    # executable; a bare name uses PATH
@@ -1040,9 +1055,14 @@ against stored state, never from notification payloads.
   over where syncing stands reads as it did before the sync, a failure
   included.
 - **Extras.** Your teams, the members of the teams `auto_review_authors`
-  names, and the hidden counts run every `poll.reconcile_secs` on a
+  names and the hidden counts run every `poll.reconcile_secs` on a
   deadline of their own, which syncs don't restart, so syncs in front
-  never put them off. Extras a rate limit cuts short run again as its
+  never put them off. What they fetched takes effect once they're done:
+  members that arrive can start held reviews. The members of the teams
+  `preferred_authors` names are only for display, so they're fetched each
+  time the extras are, but after the sync due with them: they don't delay
+  it or count towards its cost, and when a rate limit cuts them short, only
+  they run again as its pause ends. Extras a rate limit cuts short run again as its
   pause ends, before the sync it put off. A picked window and a config reload make both a
   sync and the extras due at once, and Refresh now runs both.
 - **Budget back-off.** The client records the rate-limit headers of every
@@ -3101,8 +3121,9 @@ A state's colour means one thing on every page, so a colour can be scanned
 for without reading:
 - **ink** (solid, or bold words): it needs you;
 - **gold** (`--gold` and its tints): a ring by each PR that needs you, and
-  on what counts or picks those, and nothing else, so it's not a tag's
-  colour;
+  on what counts or picks those, so it's not a tag's colour. The one
+  exception is a preferred author's name, which is gold text whether or
+  not the PR needs you;
 - **red**: something went wrong, or changes were requested;
 - **orange**: held for safety, over `.claude`;
 - **amber**: held by manual reviews (and, in the top bar, syncing GitHub's
@@ -3701,6 +3722,15 @@ fonttools (run through `uv`, which only this task needs) to
     apply. Each value says how many rows it would leave, given the other
     facets and the words. A dropdown lists its commonest values and folds
     the rest away, apart from the ones picked.
+  - Author lists the preferred authors (`review_requests.preferred_authors`)
+    with PRs in the list first, in gold, and never folds them. The others
+    fold as in any dropdown, by a count of their own, so many preferred
+    ones don't fold the rest away. A preferred author's name is gold beside
+    a PR's title too: in the rows of the index, its groups, a group's page,
+    the queue and a paste's preview. Gold shows only where a row shows its
+    author, which rows in the folded quiet sections (Nothing to do now,
+    Skipped) don't. Its hover and a screen reader say
+    "preferred author", so the colour isn't the only cue.
   - A facet is a `details`. On wide windows it is an open section of
     checkboxes with counts, like a sidebar: its heading folds it, it
     starts open, and the refresh leaves it as you left it for as long as
@@ -5881,7 +5911,10 @@ fonttools (run through `uv`, which only this task needs) to
   has a section that isn't in the config file, the browser's
   notifications (see Notifications), and a read-only list of the reference
   repositories every profile names, each at the commit last fetched, when, and
-  whether looking again failed. For now the config file's settings
+  whether looking again failed. "Preferred authors", read-only too, lists
+  the entries of `review_requests.preferred_authors`, each team with its
+  member count or "members unknown", and isn't there while the list is
+  empty. For now the config file's settings
   are manual reviews: `runner.manual_reviews` on or off, how many
   reviews it holds, and the profiles that set their own, each with its
   value, which the page doesn't switch, and `other_authors`, for the

@@ -94,6 +94,7 @@ async fn demo(dir: &Path, port: u16) -> Result<Bound> {
         confirm_local_actions: watch::channel(true).1,
         slack_emoji: watch::channel(SlackEmoji::default()).1,
         ignore_authors: watch::channel(config.github.ignore_authors.clone()).1,
+        preferred_authors: watch::channel(config.preferred_authors()).1,
         data_dir: dir.to_owned(),
         config_path: "~/.config/sanic-review/config.toml".into(),
         store: Store::open(&db)?,

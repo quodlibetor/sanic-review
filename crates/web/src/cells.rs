@@ -45,6 +45,18 @@ pub(crate) fn ring(filled: bool, says: Option<&str>) -> Markup {
     }
 }
 
+/// The author `name` of a PR, in gold for a `preferred` one, which its hover
+/// and a screen reader say in words.
+pub(crate) fn author(name: &str, preferred: bool) -> Markup {
+    html! {
+        @if preferred {
+            span.pref title="Preferred author" { (name) span.vh { ", preferred author" } }
+        } @else {
+            (name)
+        }
+    }
+}
+
 /// A reviewer's verdict, as a mark with its word on hover.
 fn mark(stance: Stance) -> Markup {
     let (class, mark) = match stance {

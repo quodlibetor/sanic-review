@@ -69,7 +69,9 @@ use axum::{
     routing::{get, post},
 };
 use color_eyre::eyre::{self, Result, WrapErr};
+use maud::Markup;
 use sanic_core::{
+    authors::PreferredAuthors,
     clock::{Clock, RecencyWindow, WindowChoice},
     config::{Config, SlackEmoji, Unloadable},
     hold::Shown,
@@ -518,6 +520,10 @@ pub struct Context {
     /// `github.ignore_authors`: logins whose reviews and comments on your PRs
     /// aren't feedback. Follows config reloads.
     pub ignore_authors: watch::Receiver<Vec<String>>,
+    /// `review_requests.preferred_authors`: whom rows show in gold and the
+    /// Author filter lists first. Follows config reloads and its teams'
+    /// members.
+    pub preferred_authors: watch::Receiver<PreferredAuthors>,
     /// Where runs keep their files, under `runs/<id>/`.
     pub data_dir: PathBuf,
     /// `serve`'s config file, for the commands the dashboard shows.
@@ -555,6 +561,7 @@ struct App {
     confirm_local_actions: watch::Receiver<bool>,
     slack_emoji: watch::Receiver<SlackEmoji>,
     ignore_authors: watch::Receiver<Vec<String>>,
+    preferred_authors: watch::Receiver<PreferredAuthors>,
     data_dir: PathBuf,
     config_path: PathBuf,
     store: Mutex<Store>,
@@ -620,6 +627,17 @@ impl App {
         self.ignore_authors.borrow().clone()
     }
 
+    /// `review_requests.preferred_authors`, as the config last loaded and
+    /// its teams' members were last fetched.
+    fn preferred_authors(&self) -> PreferredAuthors {
+        self.preferred_authors.borrow().clone()
+    }
+
+    /// The author `login` of a PR, as its row shows it beside the title.
+    fn author(&self, login: &str) -> Markup {
+        cells::author(login, self.preferred_authors.borrow().contains(login))
+    }
+
     fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -666,6 +684,7 @@ impl Dashboard {
             confirm_local_actions,
             slack_emoji,
             ignore_authors,
+            preferred_authors,
             data_dir,
             config_path,
             store,
@@ -685,6 +704,7 @@ impl Dashboard {
             .with(&confirm_local_actions)
             .with(&slack_emoji)
             .with(&ignore_authors)
+            .with(&preferred_authors)
             .with(&due)
             .with(&skips)
             .with(&window)
@@ -699,6 +719,7 @@ impl Dashboard {
                 confirm_local_actions,
                 slack_emoji,
                 ignore_authors,
+                preferred_authors,
                 data_dir,
                 config_path,
                 store: Mutex::new(store),

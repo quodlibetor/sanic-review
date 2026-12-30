@@ -69,7 +69,8 @@
   --post-bg: var(--tag-good-bg);
   --post-line: var(--tag-good-line);
   --drafts: #1d1c1a;
-  /* What needs you, as a ring or a count: apart from the amber of held. */
+  /* What needs you, as a ring or a count, and a preferred author's name:
+     apart from the amber of held. */
   --gold: #e0a100;
   --gold-bg: #fdf3d3;
   --gold-fg: #6b4c00;
@@ -1031,6 +1032,13 @@ main:has(> #panes) {
 .fopt .newdot {
   display: inline-block;
   vertical-align: middle;
+}
+
+/* A preferred author's name, in a row or among the filter's: the gold that's
+   for words, bold as it's near the ink of the rest in the light theme. */
+.pref {
+  color: var(--gold-fg);
+  font-weight: 600;
 }
 
 /* The toolbar follows the open tab: its list's counts, links and values,

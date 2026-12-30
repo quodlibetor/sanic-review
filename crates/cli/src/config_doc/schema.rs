@@ -154,6 +154,12 @@ pub const REVIEW_REQUESTS: &[Field] = &[
         Fallback::Value(|| DEFAULT_SKIP_DRAFTS.to_string()),
         "never review draft PRs automatically",
     ),
+    Field::new(
+        "preferred_authors",
+        Kind::List,
+        Fallback::Nothing,
+        "whom the dashboard marks in gold and lists first: logins, or `org/team`",
+    ),
 ];
 
 pub const RUNNER: &[Field] = &[

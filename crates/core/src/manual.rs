@@ -1,18 +1,14 @@
 //! Which PRs manual reviews hold: `runner.manual_reviews`, the profiles
 //! that override it, and the authors `auto_review_authors` lets through.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
-use color_eyre::eyre::{Result, bail};
 use serde::Deserialize;
 
-use crate::pr::{TeamRef, without_bot_suffix};
-
-/// Each team's members as last fetched, as lowercase logins.
-pub type TeamMembers = HashMap<TeamRef, HashSet<String>>;
+use crate::{
+    authors::{AuthorList, TeamMembers},
+    pr::TeamRef,
+};
 
 /// What manual reviews do with a review request from an author
 /// `auto_review_authors` doesn't let through.
@@ -41,71 +37,6 @@ impl OtherAuthors {
     }
 }
 
-/// An `auto_review_authors` list: logins, and teams as `org/slug`, whose
-/// PRs manual reviews don't hold.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AutoAuthors {
-    /// Lowercase.
-    pub logins: Vec<String>,
-    pub teams: Vec<TeamRef>,
-}
-
-impl AutoAuthors {
-    /// Fails on anything but a plain login or `org/slug`: a pattern could
-    /// let through more authors than you meant, and each review spends
-    /// tokens.
-    pub fn new(entries: Vec<String>) -> Result<Self> {
-        let mut auto = Self::default();
-        for entry in entries {
-            if entry.is_empty() {
-                bail!("an entry is empty");
-            }
-            if without_bot_suffix(&entry).len() < entry.len() {
-                bail!(
-                    "`{entry}` can't match a PR author: GitHub gives app logins without \
-                     `[bot]`; write `dependabot`"
-                );
-            }
-            if entry.contains(['*', '?', '!', '[', ']', '{', '}']) {
-                bail!("`{entry}` isn't a login or `org/team`: patterns aren't allowed");
-            }
-            // Each part goes into an API path, where `..` would widen a
-            // team to its whole org.
-            let name = |part: &str| {
-                !part.is_empty()
-                    && part.chars().any(|c| c.is_ascii_alphanumeric())
-                    && part
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            };
-            match entry.split_once('/') {
-                None if name(&entry) => auto.logins.push(entry.to_ascii_lowercase()),
-                Some((org, slug)) if name(org) && name(slug) => {
-                    auto.teams.push(TeamRef::new(org, slug));
-                }
-                _ => bail!("`{entry}` isn't a login or `org/team`"),
-            }
-        }
-        Ok(auto)
-    }
-
-    /// Whether `author`, lowercase, is listed or in a listed team as
-    /// `members` last had it. A team not yet fetched lets nobody through.
-    fn lets_through(&self, author: &str, members: &TeamMembers) -> bool {
-        self.logins.iter().any(|login| login == author)
-            || self
-                .teams
-                .iter()
-                .any(|team| members.get(team).is_some_and(|m| m.contains(author)))
-    }
-
-    /// Whether every team has members recorded, so [`Self::lets_through`]'s
-    /// no is final.
-    fn teams_known(&self, members: &TeamMembers) -> bool {
-        self.teams.iter().all(|team| members.contains_key(team))
-    }
-}
-
 /// `runner.manual_reviews` and each profile's own `manual_reviews`, cheap
 /// to clone and share with the scheduler, the worker, the TUI and the
 /// dashboard. A profile's own wins either way; PRs of other profiles, and
@@ -120,10 +51,10 @@ pub struct ManualReviews {
     /// The profiles that set their own, in file order, with what they set.
     pub overrides: Vec<(String, bool)>,
     /// `runner.auto_review_authors`.
-    pub auto: AutoAuthors,
+    pub auto: AuthorList,
     /// The profiles with their own `auto_review_authors`, added to the
     /// runner's for their PRs.
-    pub profile_auto: Vec<(String, AutoAuthors)>,
+    pub profile_auto: Vec<(String, AuthorList)>,
     /// The members of the teams the lists name, as last fetched. A team
     /// the lookup found gone, or the token can't see, is there with no
     /// members; one never fetched isn't there.
@@ -188,7 +119,7 @@ impl ManualReviews {
             .map(|(_, auto)| auto);
         let lists = || std::iter::once(&self.auto).chain(own);
         (!known || lists().all(|auto| auto.teams_known(&self.members)))
-            && !lists().any(|auto| auto.lets_through(&author, &self.members))
+            && !lists().any(|auto| auto.names(&author, &self.members))
     }
 
     /// `profile`'s own `other_authors`, else `runner.other_authors`.
@@ -237,11 +168,11 @@ impl ManualReviews {
     #[must_use]
     pub fn auto_reviews(&self, profile: &str, author: &str) -> bool {
         let author = author.to_ascii_lowercase();
-        self.auto.lets_through(&author, &self.members)
+        self.auto.names(&author, &self.members)
             || self
                 .profile_auto
                 .iter()
-                .any(|(name, auto)| name == profile && auto.lets_through(&author, &self.members))
+                .any(|(name, auto)| name == profile && auto.names(&author, &self.members))
     }
 
     /// Every team the lists name, each once, for fetching their members.
@@ -328,6 +259,8 @@ impl ManualReviews {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{HashMap, HashSet};
+
     use super::*;
 
     fn manual(runner: bool, overrides: &[(&str, bool)]) -> ManualReviews {
@@ -341,8 +274,8 @@ mod tests {
         }
     }
 
-    fn auto(entries: &[&str]) -> AutoAuthors {
-        AutoAuthors::new(entries.iter().map(|&e| e.into()).collect()).unwrap()
+    fn auto(entries: &[&str]) -> AuthorList {
+        AuthorList::new(entries.iter().map(|&e| e.into()).collect()).unwrap()
     }
 
     #[test]
@@ -374,7 +307,7 @@ mod tests {
         assert!(!ManualReviews::runner(false).holds("default", "dave"));
     }
 
-    fn listing(auto: AutoAuthors) -> ManualReviews {
+    fn listing(auto: AuthorList) -> ManualReviews {
         ManualReviews {
             auto,
             other_authors: OtherAuthors::List,
@@ -427,7 +360,7 @@ mod tests {
     #[test]
     fn list_only_new_means_something_could_have_become_list_only() {
         let hold = ManualReviews::runner(true);
-        let list = listing(AutoAuthors::default());
+        let list = listing(AuthorList::default());
         assert!(!list.lists_any_new(&list.clone()));
         assert!(hold.lists_any_new(&list));
         assert!(!list.lists_any_new(&hold));
@@ -467,34 +400,6 @@ mod tests {
         };
         assert!(!off.lists("only", "bob"));
         assert!(!off.lists_any());
-    }
-
-    #[test]
-    fn auto_review_authors_takes_only_logins_and_teams() {
-        for bad in [
-            "",
-            "*",
-            "al*ce",
-            "!bob",
-            "dependabot[bot]",
-            "a/b/c",
-            "/team",
-            "org/",
-            "acme/..",
-            "acme/.",
-            "../members",
-            "acme/team%2f..",
-            "acme/team#x",
-            "a b",
-        ] {
-            assert!(
-                AutoAuthors::new(vec![bad.into()]).is_err(),
-                "{bad:?} should be refused"
-            );
-        }
-        let ok = auto(&["Alice", "Org/Team"]);
-        assert_eq!(ok.logins, ["alice"]);
-        assert_eq!(ok.teams, [TeamRef::new("org", "team")]);
     }
 
     #[test]

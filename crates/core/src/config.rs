@@ -23,9 +23,10 @@ use indexmap::IndexMap;
 use serde::{Deserialize, de::IgnoredAny};
 
 use crate::{
+    authors::{AuthorList, PreferredAuthors},
     data_tools::{self, DataTool, Exposed, RawDataTool, What},
     local::{LocalCheckout, LocalTool},
-    manual::{AutoAuthors, ManualReviews, OtherAuthors},
+    manual::{ManualReviews, OtherAuthors},
     pr::{TeamRef, is_owner, is_repo_name},
     repo::{RepoName, Visibility},
     skip::{AuthorFilter, ProfileSkips, SkipRules, TitleFilter},
@@ -190,6 +191,8 @@ pub struct ReviewRequestSettings {
     pub skip_titles: TitleFilter,
     /// Draft PRs are never reviewed automatically.
     pub skip_drafts: bool,
+    /// Whom the dashboard marks and lists first; see [`PreferredAuthors`].
+    pub preferred_authors: AuthorList,
 }
 
 /// Ordered team globs; the last pattern that matches a team decides, and a
@@ -246,7 +249,7 @@ pub struct RunnerSettings {
     /// [`Config::manual_reviews`].
     pub manual_reviews: bool,
     /// Authors whose PRs manual reviews never hold.
-    pub auto_review_authors: AutoAuthors,
+    pub auto_review_authors: AuthorList,
     /// What manual reviews do with the other authors' review requests: hold
     /// them, or only list them. A profile's own overrides it.
     pub other_authors: OtherAuthors,
@@ -639,7 +642,7 @@ pub struct Profile {
     /// Overrides `runner.manual_reviews` for PRs this profile matches.
     pub manual_reviews: Option<bool>,
     /// Added to `runner.auto_review_authors` for PRs this profile matches.
-    pub auto_review_authors: AutoAuthors,
+    pub auto_review_authors: AuthorList,
     /// Overrides `runner.other_authors` for PRs this profile matches.
     pub other_authors: Option<OtherAuthors>,
     /// Repositories and orgs its agents may be given beyond those `repos`
@@ -1082,7 +1085,7 @@ impl Config {
             profile_auto: self
                 .profiles
                 .iter()
-                .filter(|p| p.auto_review_authors != AutoAuthors::default())
+                .filter(|p| p.auto_review_authors != AuthorList::default())
                 .map(|p| (p.name.clone(), p.auto_review_authors.clone()))
                 .collect(),
             members: std::sync::Arc::default(),
@@ -1092,6 +1095,16 @@ impl Config {
                 .iter()
                 .filter_map(|p| Some((p.name.clone(), p.other_authors?)))
                 .collect(),
+        }
+    }
+
+    /// Whom the dashboard marks and lists first, with no team's members
+    /// known yet.
+    #[must_use]
+    pub fn preferred_authors(&self) -> PreferredAuthors {
+        PreferredAuthors {
+            list: self.review_requests.preferred_authors.clone(),
+            members: std::sync::Arc::default(),
         }
     }
 
@@ -1234,6 +1247,8 @@ impl Config {
                     .review_requests
                     .skip_drafts
                     .unwrap_or(DEFAULT_SKIP_DRAFTS),
+                preferred_authors: AuthorList::new(raw.review_requests.preferred_authors)
+                    .wrap_err("in `review_requests.preferred_authors`")?,
             },
             runner,
             tui: TuiSettings { keys: raw.tui.keys },
@@ -1389,7 +1404,7 @@ fn resolve_runner(raw: RawRunner, paths: &PathContext<'_>) -> Result<RunnerSetti
             .timeout_secs
             .map_or(DEFAULT_RUN_TIMEOUT, Duration::from_secs),
         manual_reviews: raw.manual_reviews.unwrap_or(DEFAULT_MANUAL_REVIEWS),
-        auto_review_authors: AutoAuthors::new(raw.auto_review_authors)
+        auto_review_authors: AuthorList::new(raw.auto_review_authors)
             .wrap_err("in `runner.auto_review_authors`")?,
         other_authors: raw.other_authors.unwrap_or_default(),
     })
@@ -1474,7 +1489,7 @@ fn resolve_profile(
         authors: AuthorFilter::new(raw.authors).wrap_err("in `authors`")?,
         skip_drafts: raw.skip_drafts,
         manual_reviews: raw.manual_reviews,
-        auto_review_authors: AutoAuthors::new(raw.auto_review_authors)
+        auto_review_authors: AuthorList::new(raw.auto_review_authors)
             .wrap_err("in `auto_review_authors`")?,
         other_authors: raw.other_authors,
         reach: raw
@@ -1753,6 +1768,8 @@ struct RawReviewRequests {
     #[serde(default)]
     skip_titles: Vec<String>,
     skip_drafts: Option<bool>,
+    #[serde(default)]
+    preferred_authors: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -2228,6 +2245,36 @@ mod tests {
         let err = format!("{:#}", parse(&format!("{bad}{EXAMPLE}")).unwrap_err());
         assert!(err.contains("runner.auto_review_authors"), "{err}");
         assert!(err.contains("patterns aren't allowed"), "{err}");
+    }
+
+    #[test]
+    fn preferred_authors_are_logins_and_teams_and_only_global() {
+        let none = parse(EXAMPLE).unwrap().preferred_authors();
+        assert_eq!(none, PreferredAuthors::default());
+        let with = |value: &str| {
+            parse(&format!(
+                "[review_requests]\npreferred_authors = {value}\n\
+                 [profile.p]\nrepos = [{{ github = \"a\" }}]\n"
+            ))
+        };
+        let config = with(r#"["Alice", "org/backend"]"#).unwrap();
+        assert!(config.preferred_authors().contains("alice"));
+        assert_eq!(
+            config.preferred_authors().list.teams,
+            [TeamRef::new("org", "backend")]
+        );
+        // It changes nothing that decides what's reviewed.
+        assert_eq!(
+            config.manual_reviews(),
+            with("[]").unwrap().manual_reviews()
+        );
+
+        let err = format!("{:#}", with(r#"["sanic-*"]"#).unwrap_err());
+        assert!(err.contains("review_requests.preferred_authors"), "{err}");
+        assert!(err.contains("patterns aren't allowed"), "{err}");
+        let own = "[profile.p]\npreferred_authors = [\"bob\"]\nrepos = [{ github = \"a\" }]\n";
+        let err = format!("{:#}", parse(own).unwrap_err());
+        assert!(err.contains("unknown field `preferred_authors`"), "{err}");
     }
 
     #[test]

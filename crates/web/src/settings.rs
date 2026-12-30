@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::{Form, extract::State};
 use color_eyre::eyre::WrapErr;
 use maud::{Markup, html};
+use sanic_core::authors::{AuthorList, TeamMembers};
 use serde::Deserialize;
 use tracing::info;
 
@@ -49,6 +50,44 @@ fn crumbs() -> [Markup; 1] {
     [html! { a href="/settings" { "settings" } }]
 }
 
+/// The entries of `list`, each team with how many `members` it has.
+fn author_list(list: &AuthorList, members: &TeamMembers) -> Markup {
+    html! {
+        @for (i, login) in list.logins.iter().enumerate() {
+            @if i > 0 { ", " }
+            (login)
+        }
+        @for (i, team) in list.teams.iter().enumerate() {
+            @if i > 0 || !list.logins.is_empty() { ", " }
+            (team) " "
+            span.dim {
+                @match members.get(team) {
+                    Some(members) => { "(" (members.len()) " members)" }
+                    None => { "(members unknown)" }
+                }
+            }
+        }
+    }
+}
+
+/// `preferred_authors`, read-only; nothing while it's empty.
+fn preferred_authors(app: &App) -> Markup {
+    let preferred = app.preferred_authors();
+    let list = &preferred.list;
+    html! {
+        @if !list.logins.is_empty() || !list.teams.is_empty() {
+            h2 #preferred-authors { "Preferred authors" }
+            p {
+                code { "review_requests.preferred_authors" } ": these people, and the members of "
+                "these teams, are in gold beside their PRs' titles and first in the Author "
+                "filter. It changes nothing about what is listed or reviewed. A team counts its "
+                "child teams' members too."
+            }
+            p { (author_list(list, &preferred.members)) }
+        }
+    }
+}
+
 /// `auto_review_authors`, read-only: the runner's and each profile's own.
 fn auto_review_authors(manual: &sanic_core::manual::ManualReviews) -> Markup {
     html! {
@@ -71,20 +110,7 @@ fn auto_review_authors(manual: &sanic_core::manual::ManualReviews) -> Markup {
                             code { "profile." (table) }
                         }
                         ": "
-                        @for (i, login) in auto.logins.iter().enumerate() {
-                            @if i > 0 { ", " }
-                            (login)
-                        }
-                        @for (i, team) in auto.teams.iter().enumerate() {
-                            @if i > 0 || !auto.logins.is_empty() { ", " }
-                            (team) " "
-                            span.dim {
-                                @match manual.members.get(team) {
-                                    Some(members) => { "(" (members.len()) " members)" }
-                                    None => { "(members unknown)" }
-                                }
-                            }
-                        }
+                        (author_list(auto, &manual.members))
                     }
                 }
             }
@@ -275,6 +301,7 @@ pub async fn page(State(app): State<Shared>) -> Result<Markup, Error> {
         }
         (auto_review_authors(&manual))
         (other_authors(&manual))
+        (preferred_authors(&app))
         (confirmations(&app))
         (references(&app)?)
         (notifications())

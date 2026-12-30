@@ -21,6 +21,7 @@ use color_eyre::{
     eyre::{Result, WrapErr, eyre},
 };
 use sanic_core::{
+    authors::{PreferredAuthors, TeamMembers},
     clock::{RecencyWindow, SystemClock, WindowChoice},
     config::{
         Config, DEFAULT_API_URL, Effort, Keys, SlackEmoji, Unloadable, default_config_path,
@@ -29,7 +30,7 @@ use sanic_core::{
     hold::{HeadCheck, Shown},
     label::LabelName,
     local::Locals,
-    manual::{ManualReviews, TeamMembers},
+    manual::ManualReviews,
     pr::{PrKey, TeamRef, is_login},
     run::{QueuedRun, ReviewRequest, ReviewTrigger},
     skip::SkipRules,
@@ -545,6 +546,9 @@ struct Live {
     /// `github.ignore_authors`, which the dashboard and the TUI read as they list
     /// your PRs. Sent only when it changes.
     ignore_authors: watch::Sender<Vec<String>>,
+    /// `review_requests.preferred_authors`, with its teams' members as last
+    /// fetched, which only the dashboard reads. Sent only when it changes.
+    preferred_authors: watch::Sender<PreferredAuthors>,
     /// The recency window in force, in days, for the TUI.
     window: watch::Sender<Option<u32>>,
     /// The same, with where it comes from, for the dashboard.
@@ -587,6 +591,7 @@ impl Live {
             confirm_local_actions: watch::Sender::new(config.dashboard.confirm_local_actions),
             slack_emoji: watch::Sender::new(config.dashboard.slack_emoji.clone()),
             ignore_authors: watch::Sender::new(config.github.ignore_authors.clone()),
+            preferred_authors: watch::Sender::new(config.preferred_authors()),
             window: watch::Sender::new(recency.days()),
             recency: watch::Sender::new(recency),
             progress: watch::Sender::new(None),
@@ -658,7 +663,23 @@ impl Live {
             }
             changed
         });
+        self.preferred_authors.send_if_modified(|was| {
+            let list = config.preferred_authors().list;
+            let changed = was.list != list;
+            was.list = list;
+            changed
+        });
         self.set_recency(|w| w.configured = config.poll.updated_within_days);
+    }
+
+    /// Takes the members of the teams `preferred_authors` names as last
+    /// fetched.
+    fn set_preferred_members(&self, members: &Arc<TeamMembers>) {
+        self.preferred_authors.send_if_modified(|preferred| {
+            let changed = preferred.members != *members;
+            preferred.members = Arc::clone(members);
+            changed
+        });
     }
 
     /// Takes the teams' members as last fetched.
@@ -703,6 +724,7 @@ impl Live {
             confirm_local_actions: self.confirm_local_actions.subscribe(),
             slack_emoji: self.slack_emoji.subscribe(),
             ignore_authors: self.ignore_authors.subscribe(),
+            preferred_authors: self.preferred_authors.subscribe(),
             data_dir: data_dir.to_owned(),
             config_path: control.config_path.clone(),
             store: Store::open(&data_dir.join("state.db"))?,
@@ -2121,6 +2143,8 @@ async fn poll_forever<G: GithubApi>(
     // The background drain has more to send, so the loop wakes again at
     // once; it sends one request a cycle.
     let mut drain_more = false;
+    // The members of the teams `preferred_authors` names are to be fetched.
+    let mut preferred_due = false;
 
     loop {
         // An asked detail's retry wakes the loop, but not during a pause.
@@ -2129,7 +2153,7 @@ async fn poll_forever<G: GithubApi>(
             .details
             .next_due()
             .map_or(next_extras, |due| due.max(paused_until));
-        let drain_due = if drain_more {
+        let drain_due = if drain_more || preferred_due {
             Instant::now().max(paused_until)
         } else {
             next_extras
@@ -2254,6 +2278,7 @@ async fn poll_forever<G: GithubApi>(
         let sync = (now >= paused_until).then(|| syncs.take(now)).flatten();
         if now >= next_extras || sync.is_some_and(Cause::forced) {
             next_extras = now + reconcile_every;
+            preferred_due = true;
             match poller.extras().instrument(info_span!("extras")).await {
                 Ok(()) => {
                     live.set_teams(poller.teams());
@@ -2361,6 +2386,20 @@ async fn poll_forever<G: GithubApi>(
             // Whole only if nothing stopped the summaries it queued.
             let stopped = backoff.is_some() || window.has_changed().unwrap_or(false);
             syncs.finish(Instant::now(), !stopped && pending.is_empty());
+        }
+        // Only for display, so after the sync, which they'd delay, and
+        // whose cost they'd count towards.
+        if preferred_due && backoff.is_none() && now >= paused_until {
+            match poller
+                .refresh_preferred()
+                .instrument(info_span!("preferred authors"))
+                .await
+            {
+                Ok(()) => live.set_preferred_members(&poller.preferred_members()),
+                Err(err) => backoff = handle(err)?,
+            }
+            // Cut short by a rate limit, they alone run again after it.
+            preferred_due = backoff.is_some();
         }
         if let Some(wait) = backoff {
             pause(
@@ -3430,7 +3469,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_teams_members_arriving_start_their_held_reviews() {
-        use sanic_core::{manual::AutoAuthors, pr::TeamRef};
+        use sanic_core::{authors::AuthorList, pr::TeamRef};
 
         let key = key();
         let mut store = store_with_pr(&key);
@@ -3440,9 +3479,9 @@ pub(crate) mod tests {
             .unwrap();
         let team = TeamRef::new("org", "backend");
         let before = ManualReviews {
-            auto: AutoAuthors {
+            auto: AuthorList {
                 teams: vec![team.clone()],
-                ..AutoAuthors::default()
+                ..AuthorList::default()
             },
             ..ManualReviews::runner(true)
         };
@@ -4198,6 +4237,74 @@ pub(crate) mod tests {
         assert_eq!(owed.request_cleared, Some(ClearedBy::Teammate));
     }
 
+    /// The preferred teams come after the first sync, so a rate limit on
+    /// them delays neither it nor the reviews that `auto_review_authors` lets
+    /// through, and only they run again once it's over.
+    #[tokio::test(start_paused = true)]
+    async fn rate_limited_preferred_teams_hold_back_nothing_else() {
+        use crate::poll::tests::{FakeGithub, config_with, poller};
+
+        let (backend, rings) = (TeamRef::new("org", "backend"), TeamRef::new("org", "rings"));
+        let github = FakeGithub::default();
+        for (team, login) in [(&backend, "sonic"), (&rings, "tails")] {
+            let logins = vec![login.to_owned()];
+            github.members.borrow_mut().insert(team.clone(), logins);
+        }
+        *github.members_rate_limit.borrow_mut() = Some((rings.clone(), 1));
+        let mut poller = poller(github);
+        poller.set_config(config_with(
+            "[review_requests]\npreferred_authors = [\"org/rings\"]\n\
+             [runner]\nauto_review_authors = [\"org/backend\"]\n",
+        ));
+        let mut polling = Polling::new(&poller);
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (_refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        let config_path = polling.dir.path().join("config.toml");
+        let start = Instant::now();
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(90),
+            poll_forever(
+                &mut poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes,
+                    previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let watch = async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            assert!(polling.live.pause_left().is_some());
+            let manual = polling.live.manual_reviews.borrow();
+            let preferred = polling.live.preferred_authors.borrow();
+            (manual.members.clone(), preferred.members.clone())
+        };
+        let (stopped, (members, preferred)) = tokio::join!(polling_forever, watch);
+        assert!(stopped.is_err(), "poll_forever never returns");
+        assert!(members.contains_key(&backend), "{members:?}");
+        assert!(preferred.is_empty(), "{preferred:?}");
+
+        let preferred = polling.live.preferred_authors.borrow();
+        assert!(preferred.members.contains_key(&rings), "{preferred:?}");
+        let github = poller.github();
+        let (searches, counts) = &*github.searched_at.borrow();
+        let all_at_first = |at: &[Instant]| !at.is_empty() && at.iter().all(|at| *at == start);
+        assert!(all_at_first(searches), "the sync: {searches:?}");
+        assert!(all_at_first(counts), "the extras: {counts:?}");
+    }
+
     /// While a rate limit pauses polling, adding a PR is refused at once,
     /// with the wait, rather than held.
     #[tokio::test(start_paused = true)]
@@ -4803,6 +4910,37 @@ pub(crate) mod tests {
         assert_eq!(reloads(""), [run.id]);
     }
 
+    /// A reload changes whom the list names at once, and keeps its teams'
+    /// members as last fetched; none of it reaches what manual reviews hold.
+    #[test]
+    fn a_reload_publishes_preferred_authors_and_keeps_their_members() {
+        let config = |list: &str| {
+            Arc::new(crate::poll::tests::config_with(&format!(
+                "[review_requests]\npreferred_authors = [{list}]\n"
+            )))
+        };
+        let live = Live::new(&config("\"sonic\", \"org/rings\""), None);
+        let manual = live.manual_reviews.borrow().clone();
+        let mut seen = live.preferred_authors.subscribe();
+        assert!(seen.borrow().contains("Sonic") && !seen.borrow().contains("tails"));
+        let rings = TeamRef::new("org", "rings");
+        let members = Arc::new(HashMap::from([(
+            rings,
+            HashSet::from(["tails".to_owned()]),
+        )]));
+        live.set_preferred_members(&members);
+        assert!(seen.has_changed().unwrap());
+        assert!(seen.borrow_and_update().contains("tails"));
+        live.set_preferred_members(&members);
+        live.publish(&config("\"sonic\", \"org/rings\""));
+        assert!(!seen.has_changed().unwrap(), "nothing changed");
+        live.publish(&config("\"org/rings\""));
+        assert!(!seen.borrow().contains("sonic") && seen.borrow().contains("tails"));
+        live.publish(&config(""));
+        assert!(!seen.borrow().contains("tails"));
+        assert_eq!(*live.manual_reviews.borrow(), manual);
+    }
+
     /// The dashboard's regenerations are refused for a session the profile
     /// may no longer resume, unless the PR has moved on, which has its own
     /// refusal.
@@ -4955,10 +5093,10 @@ pub(crate) mod tests {
     /// Manual reviews on, with other authors only listed, and
     /// `auto_review_authors` as `auto`: logins, or teams as `org/slug`.
     fn list_only_manual(auto: &[&str]) -> ManualReviews {
-        use sanic_core::manual::{AutoAuthors, OtherAuthors};
+        use sanic_core::{authors::AuthorList, manual::OtherAuthors};
 
         ManualReviews {
-            auto: AutoAuthors::new(auto.iter().map(|&a| a.into()).collect()).unwrap(),
+            auto: AuthorList::new(auto.iter().map(|&a| a.into()).collect()).unwrap(),
             other_authors: OtherAuthors::List,
             ..ManualReviews::runner(true)
         }
@@ -5120,7 +5258,7 @@ pub(crate) mod tests {
 
         let manual = backend_members(
             ManualReviews {
-                auto: sanic_core::manual::AutoAuthors::new(vec!["org/backend".into()]).unwrap(),
+                auto: sanic_core::authors::AuthorList::new(vec!["org/backend".into()]).unwrap(),
                 ..ManualReviews::runner(true)
             },
             &["dave"],

@@ -24,8 +24,9 @@ use std::{
 use color_eyre::eyre::Result;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sanic_core::{
+    authors::AuthorList,
     config::{DEFAULT_MANUAL_REVIEWS, Keys, contract_path},
-    manual::{AutoAuthors, ManualReviews, OtherAuthors},
+    manual::{ManualReviews, OtherAuthors},
 };
 
 pub use self::check::{Checked, Checker};
@@ -627,7 +628,7 @@ impl ConfigEditor {
         let auto = |table: Table| {
             let key = Key::new(table, "auto_review_authors")?;
             match self.doc.list(&key) {
-                Setting::Set(list) => AutoAuthors::new(list).ok(),
+                Setting::Set(list) => AuthorList::new(list).ok(),
                 _ => None,
             }
         };

@@ -133,7 +133,7 @@ fn row(
             span.qwhat {
                 a.t href=(pr_href(&entry.key)) { (clean_title(&entry.title)) }
                 div.m {
-                    (pr_ref(&entry.key)) " · " (entry.author) " · "
+                    (pr_ref(&entry.key)) " · " (app.author(&entry.author)) " · "
                     @match entry.kind {
                         RunKind::Review => { (trigger_word(&entry.trigger)) }
                         RunKind::Regenerate => {

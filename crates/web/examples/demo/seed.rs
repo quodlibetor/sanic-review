@@ -32,14 +32,16 @@ pub const ME: &str = "quodlibetor";
 /// The demo clock's time: 2026-06-12T15:00:00Z.
 pub const NOW: u64 = 1_781_276_400;
 
-/// The demo's config: every repo is reviewed, dependency bumps aren't, and
-/// only the `careful` profile holds its reviews for you to start.
+/// The demo's config: every repo is reviewed, dependency bumps aren't,
+/// some authors are preferred, and only the `careful` profile holds its
+/// reviews for you to start.
 pub const CONFIG: &str = r#"
 [runner]
 manual_reviews = false
 
 [review_requests]
 skip_titles = ["build(deps)*"]
+preferred_authors = ["ringcollector", "sleepy-semicolon"]
 
 [profile.default]
 repos = [{ github = "quodlibetor" }]

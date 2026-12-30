@@ -1321,7 +1321,8 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     use sanic_core::{
-        manual::{AutoAuthors, OtherAuthors},
+        authors::AuthorList,
+        manual::OtherAuthors,
         pr::Review,
         run::{ReviewResult, Verdict},
         stack::{GitHubStack, StackMember},
@@ -2465,7 +2466,7 @@ pub(crate) mod tests {
     async fn intake_queues_and_holds_a_list_only_authors_pr() {
         let (mut rig, mut runs) = Rig::new(FakeGithub::default(), "");
         rig.manual.send_replace(ManualReviews {
-            auto: AutoAuthors::default(),
+            auto: AuthorList::default(),
             other_authors: OtherAuthors::List,
             ..ManualReviews::runner(true)
         });

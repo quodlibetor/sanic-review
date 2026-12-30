@@ -16,8 +16,9 @@ use std::{
 
 use common::{key, remote};
 use sanic_core::{
+    authors::AuthorList,
     config::{Config, DependencySource, Effort, Reach, RunnerSettings},
-    manual::{AutoAuthors, OtherAuthors},
+    manual::OtherAuthors,
     repo::RepoName,
     run::{
         BaselineDraft, DraftRevision, Given, Lost, PrContext, QueuedRun, ReviewRequest,
@@ -119,7 +120,7 @@ fn setup(script_body: &str, output: &str, timeout: Duration) -> Setup {
         max_concurrent: 1,
         timeout,
         manual_reviews: false,
-        auto_review_authors: AutoAuthors::default(),
+        auto_review_authors: AuthorList::default(),
         other_authors: OtherAuthors::default(),
     };
     let runner = ReviewRunner::new(data.path());

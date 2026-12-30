@@ -11,9 +11,9 @@ use sanic_core::pr::TeamRef;
 
 use color_eyre::eyre::eyre;
 use sanic_core::{
+    authors::TeamMembers,
     clock::{Clock, SystemClock, rfc3339, window_start},
     config::Config,
-    manual::TeamMembers,
     pr::{BodyFetch, ClosedAs, HunkFetch, PrKey, PrSnapshot, RequestedReviewer, is_login},
     trigger::{Trigger, detect},
 };
@@ -434,6 +434,23 @@ pub(crate) fn window_start_in(
     Ok(window_start(clock.now(), days))
 }
 
+/// The setting that names a team whose members are looked up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Naming {
+    AutoReview,
+    Preferred,
+}
+
+impl Naming {
+    /// Its key, and what comes of a team with no members to be seen.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::AutoReview => ("auto_review_authors", "it lets nobody through"),
+            Self::Preferred => ("preferred_authors", "it makes nobody preferred"),
+        }
+    }
+}
+
 pub struct Poller<G> {
     github: G,
     store: Store,
@@ -451,8 +468,13 @@ pub struct Poller<G> {
     /// The members of the teams `auto_review_authors` names, refreshed on
     /// each reconcile while manual reviews hold anything.
     members: Arc<TeamMembers>,
-    /// Teams last found missing or invisible, so that's said once.
-    missing: HashSet<TeamRef>,
+    /// The members of the teams `preferred_authors` names, refreshed on
+    /// each reconcile, whatever manual reviews hold. Apart from `members`,
+    /// so they can't let anybody through.
+    preferred_members: Arc<TeamMembers>,
+    /// Teams last found missing or invisible, with the setting that names
+    /// them, so that's said once.
+    missing: HashSet<(Naming, TeamRef)>,
     /// Dates `poll.updated_within_days`.
     clock: Arc<dyn Clock>,
 }
@@ -475,6 +497,7 @@ impl<G: GithubApi> Poller<G> {
             teams: teams.into_iter().flatten().collect(),
             new_config: true,
             members: Arc::default(),
+            preferred_members: Arc::default(),
             missing: HashSet::new(),
             clock: Arc::new(SystemClock),
         }
@@ -514,6 +537,11 @@ impl<G: GithubApi> Poller<G> {
         Arc::clone(&self.members)
     }
 
+    /// The members of the teams `preferred_authors` names, as last fetched.
+    pub fn preferred_members(&self) -> Arc<TeamMembers> {
+        Arc::clone(&self.preferred_members)
+    }
+
     /// The GitHub login everything is judged relative to.
     pub fn me(&self) -> &str {
         &self.me
@@ -539,9 +567,7 @@ impl<G: GithubApi> Poller<G> {
     }
 
     /// Fetches the members of the teams `auto_review_authors` names, while
-    /// manual reviews hold anything. A team that's gone or can't be seen
-    /// lets nobody through, which is known: it's recorded with no members.
-    /// One whose lookup fails keeps its last members, or is left out.
+    /// manual reviews hold anything.
     async fn refresh_members(&mut self) -> Result<(), ApiError> {
         let manual = self.config.manual_reviews();
         // Dropped rather than kept, so turning holding back on can't let
@@ -552,20 +578,64 @@ impl<G: GithubApi> Poller<G> {
             }
             return Ok(());
         }
+        let known = Arc::clone(&self.members);
+        let members = self
+            .team_members(Naming::AutoReview, manual.teams(), &known)
+            .await?;
+        if *self.members != members {
+            self.members = Arc::new(members);
+        }
+        Ok(())
+    }
+
+    /// Fetches the members of the teams `preferred_authors` names, but those
+    /// that the last [`Self::extras`] fetched for `auto_review_authors`. Not
+    /// among the extras, which a sync waits for: these are only for display.
+    pub async fn refresh_preferred(&mut self) -> Result<(), ApiError> {
+        let mut teams = self.config.review_requests.preferred_authors.teams.clone();
+        teams.sort();
+        teams.dedup();
+        let (shared, own): (Vec<_>, Vec<_>) = teams
+            .into_iter()
+            .partition(|team| self.members.contains_key(team));
+        let known = Arc::clone(&self.preferred_members);
+        let mut members = self.team_members(Naming::Preferred, own, &known).await?;
+        for team in shared {
+            if let Some(logins) = self.members.get(&team) {
+                members.insert(team, logins.clone());
+            }
+        }
+        if *self.preferred_members != members {
+            self.preferred_members = Arc::new(members);
+        }
+        Ok(())
+    }
+
+    /// The members of `teams`, which the setting `naming` names. A team
+    /// that's gone or can't be seen has nobody, which is known: it's recorded
+    /// with no members. One whose lookup fails keeps its members in `known`,
+    /// or is left out.
+    async fn team_members(
+        &mut self,
+        naming: Naming,
+        teams: Vec<TeamRef>,
+        known: &TeamMembers,
+    ) -> Result<TeamMembers, ApiError> {
         let mut members = TeamMembers::new();
-        for team in manual.teams() {
+        for team in teams {
             match self.github.team_members(&team).await {
                 Ok(Some(logins)) => {
-                    self.missing.remove(&team);
+                    self.missing.remove(&(naming, team.clone()));
                     members.insert(team, logins.into_iter().collect());
                 }
                 Ok(None) => {
                     members.insert(team.clone(), HashSet::new());
-                    if self.missing.insert(team.clone()) {
+                    if self.missing.insert((naming, team.clone())) {
+                        let (setting, so) = naming.words();
                         tracing::warn!(
                             %team,
-                            "`auto_review_authors` names a team that doesn't exist or the token \
-                             can't see (it needs `read:org`); it lets nobody through"
+                            "`{setting}` names a team that doesn't exist or the token \
+                             can't see (it needs `read:org`); {so}"
                         );
                     }
                 }
@@ -574,22 +644,19 @@ impl<G: GithubApi> Poller<G> {
                         %team,
                         "listing the team's members failed; using the last known: {report:?}"
                     );
-                    if let Some(known) = self.members.get(&team) {
+                    if let Some(known) = known.get(&team) {
                         members.insert(team, known.clone());
                     }
                 }
                 Err(err) => return Err(err),
             }
         }
-        if *self.members != members {
-            self.members = Arc::new(members);
-        }
-        Ok(())
+        Ok(members)
     }
 
     /// The extras a sync leaves out, on their own deadline: your teams,
-    /// the members of the teams `auto_review_authors` names, and each
-    /// list's count of PRs the recency window leaves out.
+    /// the members of the teams `auto_review_authors` names, and each list's
+    /// count of PRs the recency window leaves out.
     pub async fn extras(&mut self) -> Result<(), ApiError> {
         // Without teams, team requests just stop counting; discovery still
         // works, so a lookup failure shouldn't stop the rest.
@@ -650,11 +717,13 @@ impl<G: GithubApi> Poller<G> {
         })
     }
 
-    /// A sync and the extras, as the poller's first cycle runs both.
+    /// A sync, the extras and the preferred teams, as the poller's first
+    /// cycle runs them all.
     #[cfg(test)]
     pub async fn reconcile(&mut self) -> Result<Reconciled, ApiError> {
         let found = self.sync().await?;
         self.extras().await?;
+        self.refresh_preferred().await?;
         Ok(found)
     }
 
@@ -1199,6 +1268,7 @@ impl<G: GithubApi> Poller<G> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use sanic_core::authors::PreferredAuthors;
     use sanic_core::pr::{BodyFetch, BodyState, HunkFetch};
     use sanic_store::MAX_BODY_TRIES;
     use std::{
@@ -1271,6 +1341,8 @@ pub(crate) mod tests {
         pub(crate) teams_rate_limit: Cell<Option<Duration>>,
         /// Each team's members; a team missing here is one GitHub hides.
         pub(crate) members: RefCell<HashMap<TeamRef, Vec<String>>>,
+        /// Listing this team's members is rate limited, this many times.
+        pub(crate) members_rate_limit: RefCell<Option<(TeamRef, u32)>>,
         /// The next search is rate limited for this long.
         pub(crate) rate_limit: Cell<Option<Duration>>,
         /// `summaries` is rate limited for this long once it has been
@@ -1371,6 +1443,14 @@ pub(crate) mod tests {
         }
 
         async fn team_members(&self, team: &TeamRef) -> Result<Option<Vec<String>>, ApiError> {
+            if let Some((limited, left)) = &mut *self.members_rate_limit.borrow_mut()
+                && limited == team
+                && let Some(after) = left.checked_sub(1)
+            {
+                *left = after;
+                let retry_after = Duration::from_secs(60);
+                return Err(ApiError::RateLimited { retry_after });
+            }
             Ok(self.members.borrow().get(team).cloned())
         }
 
@@ -1762,6 +1842,74 @@ pub(crate) mod tests {
         poller.github().members.borrow_mut().clear();
         poller.reconcile().await.unwrap();
         assert!(poller.members().values().all(HashSet::is_empty));
+    }
+
+    #[tokio::test]
+    async fn preferred_teams_are_fetched_whatever_is_held() {
+        let backend = TeamRef::new("org", "backend");
+        let github = FakeGithub::default();
+        github
+            .members
+            .borrow_mut()
+            .insert(backend.clone(), vec!["alice".into()]);
+        let mut poller = poller(github);
+        let config = |on: bool, auto: &str| {
+            config_with(&format!(
+                "[review_requests]\npreferred_authors = [\"org/backend\", \"org/gone\"]\n\
+                 [runner]\nmanual_reviews = {on}\nauto_review_authors = [{auto}]\n"
+            ))
+        };
+        // Held or not, and whether or not the other setting names the team,
+        // which alone decides whether anybody is let through.
+        for (on, auto, lets) in [
+            (false, "", false),
+            (false, "\"org/backend\"", false),
+            (true, "", false),
+            (true, "\"org/backend\"", true),
+            (false, "\"org/backend\"", false),
+        ] {
+            poller.set_config(config(on, auto));
+            poller.reconcile().await.unwrap();
+            let preferred = PreferredAuthors {
+                members: poller.preferred_members(),
+                ..poller.config().preferred_authors()
+            };
+            assert!(preferred.contains("Alice"), "{on} {auto}");
+            assert!(!preferred.contains("bob"), "{on} {auto}");
+            assert_eq!(!poller.members().is_empty(), lets, "{on} {auto}");
+        }
+
+        // One GitHub hides makes nobody preferred, and neither does one no
+        // longer named.
+        poller.github().members.borrow_mut().clear();
+        poller.reconcile().await.unwrap();
+        assert!(poller.preferred_members().values().all(HashSet::is_empty));
+        poller.set_config(config_with("[runner]\nmanual_reviews = true\n"));
+        poller.reconcile().await.unwrap();
+        assert!(poller.preferred_members().is_empty());
+    }
+
+    /// A rate limit on a preferred team keeps nobody from being let through.
+    #[tokio::test]
+    async fn a_failed_preferred_team_leaves_the_auto_review_ones_be() {
+        let (backend, rings) = (TeamRef::new("org", "backend"), TeamRef::new("org", "rings"));
+        let github = FakeGithub::default();
+        for team in [&backend, &rings] {
+            let logins = vec!["alice".into()];
+            github.members.borrow_mut().insert(team.clone(), logins);
+        }
+        *github.members_rate_limit.borrow_mut() = Some((rings.clone(), 1));
+        let mut poller = poller(github);
+        poller.set_config(config_with(
+            "[review_requests]\npreferred_authors = [\"org/rings\"]\n\
+             [runner]\nauto_review_authors = [\"org/backend\"]\n",
+        ));
+        assert!(poller.reconcile().await.is_err());
+        assert!(poller.members().contains_key(&backend));
+        assert!(poller.preferred_members().is_empty());
+        poller.reconcile().await.unwrap();
+        assert!(poller.preferred_members().contains_key(&rings));
+        assert!(!poller.members().contains_key(&rings));
     }
 
     #[tokio::test]

@@ -471,7 +471,7 @@ fn preview_card(
                         h2 { (repo) }
                         ul.pb-rows {
                             @for row in preview.rows.iter().filter(|row| &row.key.repo == *repo) {
-                                (row_item(row, groups.current.get(&row.key).map(String::as_str), &prefill))
+                                (row_item(app, row, groups.current.get(&row.key).map(String::as_str), &prefill))
                             }
                             @for sibling in siblings.iter().filter(|s| &s.key.repo == *repo) {
                                 (sibling_item(sibling, groups.current.get(&sibling.key).map(String::as_str), &prefill))
@@ -556,7 +556,7 @@ fn confirm_text(adds: u32, queues: u32) -> String {
     )
 }
 
-fn row_item(row: &PreviewRow, group: Option<&str>, prefill: &str) -> Markup {
+fn row_item(app: &App, row: &PreviewRow, group: Option<&str>, prefill: &str) -> Markup {
     let (word, tone, more) = outcome_words(&row.outcome, &row.key);
     let queues = u32::from(row.outcome.queues());
     let held = u32::from(held_by_manual(&row.outcome));
@@ -581,7 +581,7 @@ fn row_item(row: &PreviewRow, group: Option<&str>, prefill: &str) -> Markup {
             }
             span.pb-m {
                 (pr_ref(&row.key))
-                @if let Some(author) = &row.author { " · " (author) }
+                @if let Some(author) = &row.author { " · " (app.author(author)) }
                 @if let Some(stack) = row.stack { " · in a stack, position " (stack.position) }
             }
         }

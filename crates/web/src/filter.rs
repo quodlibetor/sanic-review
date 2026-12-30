@@ -5,9 +5,9 @@
 use std::{collections::HashMap, fmt::Write};
 
 use maud::{Markup, html};
-use sanic_core::pr::is_login;
+use sanic_core::{authors::PreferredAuthors, pr::is_login};
 
-use crate::cells::ring;
+use crate::cells::{author, ring};
 
 /// A group of values the toolbar picks from, and its key in the URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +428,8 @@ struct Choice {
     rows: usize,
     sides: [OnSide; 2],
     picked: bool,
+    /// A preferred author, who shows in gold before the rest.
+    preferred: bool,
 }
 
 /// A value as one list's tab shows it.
@@ -472,7 +474,13 @@ fn sides_where(f: impl Fn(Side) -> bool) -> String {
 /// The lists' refresh replaces [`REFRESHED`], never the text box, so typing
 /// isn't lost. `window` is the recency window's chip, which has forms of its
 /// own and so sits beside the form, not in it.
-pub fn toolbar(query: &IndexQuery, rows: &[RowValues], me: &str, window: &Markup) -> Markup {
+pub fn toolbar(
+    query: &IndexQuery,
+    rows: &[RowValues],
+    me: &str,
+    preferred: &PreferredAuthors,
+    window: &Markup,
+) -> Markup {
     html! {
         div.ftoolbar {
             form #filter .ftool method="get" action="/" role="search" aria-label="Filter the lists"
@@ -492,7 +500,7 @@ pub fn toolbar(query: &IndexQuery, rows: &[RowValues], me: &str, window: &Markup
                             hx-get="/" hx-trigger="input changed delay:250ms, search"
                             hx-include="#filter";
                     }
-                    (facets(query, rows, me))
+                    (facets(query, rows, me, preferred))
                     @if query.archived { input type="hidden" name="archived" value="true"; }
                     // Without the script's htmx, a plain GET.
                     button.btn.fapply type="submit" { "Filter" }
@@ -565,12 +573,20 @@ fn segment(choice: &Choice) -> Markup {
 /// filters (`data-applies`), and carries its count for each list and for
 /// both (`data-side`); the stylesheet shows the open tab's, or both's
 /// without the script.
-pub fn facets(query: &IndexQuery, rows: &[RowValues], me: &str) -> Markup {
+pub fn facets(
+    query: &IndexQuery,
+    rows: &[RowValues],
+    me: &str,
+    preferred: &PreferredAuthors,
+) -> Markup {
     let filter = &query.filter;
     html! {
         div #facets .fdds {
             @for facet in Facet::DROPDOWNS {
-                @let choices = choices(filter, facet, rows, me);
+                @let choices = match facet {
+                    Facet::Author => prefer(choices(filter, facet, rows, me), preferred),
+                    _ => choices(filter, facet, rows, me),
+                };
                 @if !choices.is_empty() { (dropdown(query, facet, &choices)) }
             }
         }
@@ -698,12 +714,28 @@ fn toggle(query: &IndexQuery, facet: Facet, choices: &[Choice]) -> Markup {
     }
 }
 
-/// The values to show, the commonest and every picked one, and the rest,
-/// to fold away.
+/// The authors in `choices` with the `preferred` ones first, each part in the
+/// order they were in.
+fn prefer(mut choices: Vec<Choice>, preferred: &PreferredAuthors) -> Vec<Choice> {
+    for choice in &mut choices {
+        choice.preferred = preferred.contains(&choice.value);
+    }
+    choices.sort_by_key(|c| !c.preferred);
+    choices
+}
+
+/// The values to show, every preferred one, the commonest of the others and
+/// every picked one, and the rest, to fold away.
 fn fold(choices: &[Choice]) -> (Vec<&Choice>, Vec<&Choice>) {
-    let (top, rest) = choices.split_at(choices.len().min(SHOWN));
-    let shown = top.iter().chain(rest.iter().filter(|c| c.picked)).collect();
-    (shown, rest.iter().filter(|c| !c.picked).collect())
+    let (preferred, others): (Vec<_>, Vec<_>) = choices.iter().partition(|c| c.preferred);
+    let (top, rest) = others.split_at(others.len().min(SHOWN));
+    let rest = rest.iter().copied();
+    let shown = preferred
+        .into_iter()
+        .chain(top.iter().copied())
+        .chain(rest.clone().filter(|c| c.picked))
+        .collect();
+    (shown, rest.filter(|c| !c.picked).collect())
 }
 
 fn option(facet: Facet, choice: &Choice) -> Markup {
@@ -723,7 +755,7 @@ fn option(facet: Facet, choice: &Choice) -> Markup {
                 checked[choice.picked];
             span.fv {
                 @if facet == Facet::State && choice.value == "unseen" { span.newdot {} " " }
-                (choice.words)
+                (author(&choice.words, choice.preferred))
                 @if tag.len() == 1 { " " span.ftag { "· " (tag.join("")) } }
             }
             span.fn data-side="all" { (choice.rows) }
@@ -815,6 +847,7 @@ fn choices(filter: &Filter, facet: Facet, rows: &[RowValues], me: &str) -> Vec<C
                 sides: Side::ALL.map(side),
                 value,
                 words,
+                preferred: false,
             }
         })
         .collect()
@@ -822,6 +855,8 @@ fn choices(filter: &Filter, facet: Facet, rows: &[RowValues], me: &str) -> Vec<C
 
 #[cfg(test)]
 mod tests {
+    use sanic_core::authors::AuthorList;
+
     use super::*;
 
     fn row<'a>(list: Side, author: Option<&'a str>, reviewers: Vec<&'a str>) -> RowValues<'a> {
@@ -873,6 +908,64 @@ mod tests {
             "author=alice&author=bob&author=carol&author=dave&author=erin&author=frank&q=retry",
         );
         assert!(toggle_of(&all).contains("href=\"/?q=retry\" data-tick=\"false\">none<"));
+    }
+
+    #[test]
+    fn preferred_authors_lead_and_never_fold() {
+        let many: Vec<String> = (0..2 * SHOWN).map(|n| format!("tails-{n}")).collect();
+        let others: Vec<String> = (0..2 * SHOWN).map(|n| format!("eggman-{n}")).collect();
+        // The others have more PRs each, so they'd come first.
+        let rows: Vec<_> = many
+            .iter()
+            .chain(&others)
+            .chain(&others)
+            .map(|a| row(Side::Owed, Some(a), vec![]))
+            .collect();
+        let entries = many.iter().map(|a| a.to_uppercase());
+        let preferred = PreferredAuthors {
+            list: AuthorList::new(entries.chain(["absent".into()]).collect()).unwrap(),
+            ..PreferredAuthors::default()
+        };
+        let f = query("author=eggman-9").filter;
+        let all = prefer(choices(&f, Facet::Author, &rows, "me"), &preferred);
+        let names = |choices: &[&Choice]| -> Vec<String> {
+            choices.iter().map(|c| c.value.clone()).collect()
+        };
+        let (shown, more) = fold(&all);
+        // Every preferred one with PRs, then the others' own allowance and
+        // the picked one.
+        let want = [&many[..], &others[..SHOWN], &others[9..]].concat();
+        assert_eq!(names(&shown), want);
+        assert_eq!(names(&more), others[SHOWN..9]);
+
+        // Nobody preferred: the order and the fold are as for any facet.
+        let all = prefer(
+            choices(&f, Facet::Author, &rows, "me"),
+            &PreferredAuthors::default(),
+        );
+        let (shown, _) = fold(&all);
+        assert_eq!(names(&shown), [&others[..SHOWN], &others[9..]].concat());
+    }
+
+    #[test]
+    fn only_the_author_facet_marks_preferred_authors() {
+        let rows = [
+            row(Side::Owed, Some("alice"), vec!["alice"]),
+            row(Side::Owed, Some("bob"), vec!["bob"]),
+        ];
+        let preferred = PreferredAuthors {
+            list: AuthorList::new(vec!["Bob".into()]).unwrap(),
+            ..PreferredAuthors::default()
+        };
+        let html = facets(&query(""), &rows, "me", &preferred).into_string();
+        assert_eq!(html.matches("Preferred author").count(), 1, "{html}");
+        let (before, after) = html
+            .split_once(&author("@bob", true).into_string())
+            .unwrap();
+        assert!(!before.contains("@alice"), "{html}");
+        assert!(after.contains("@alice"), "{html}");
+        // And its name is still the box's.
+        assert!(before.ends_with(r#"<span class="fv">"#), "{before}");
     }
 
     fn with_statuses<'a>(mut row: RowValues<'a>, statuses: &[&'static str]) -> RowValues<'a> {

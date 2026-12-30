@@ -455,7 +455,7 @@ pub async fn index(
     let content = html! {
         (row_groups::note(&app, raw.as_deref(), &query.href()))
         (tabs(&app, &overview.hidden, &listed, &query))
-        (filter::toolbar(&query, &values, &app.me, &window_chip(&app, &query)))
+        (filter::toolbar(&query, &values, &app.me, &app.preferred_authors(), &window_chip(&app, &query)))
         (lists(&app, &overview, &rows, &groups, &listed, &query))
         (groups::ticks_bar())
     };
@@ -2007,7 +2007,7 @@ impl Row<'_> {
             span.t.wants[self.needs_you] { a href=(href) title=(title) { (title) } }
             span.m {
                 (pr_ref(self.key))
-                @if let Some(author) = self.author { " · " (author) }
+                @if let Some(author) = self.author { " · " (app.author(author)) }
             }
             span.y {
                 (reviewed_by.render())

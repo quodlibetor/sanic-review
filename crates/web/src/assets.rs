@@ -264,6 +264,8 @@ mod tests {
             "--bad",
             "--held",
             "--run-fg",
+            // A preferred author's name.
+            "--gold-fg",
         ];
         for word in words {
             for surface in ["--bg", "--card", "--raise", "--select"] {

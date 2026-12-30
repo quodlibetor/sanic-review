@@ -1,5 +1,6 @@
 //! Types, configuration, repo matching and trigger logic.
 
+pub mod authors;
 pub mod clock;
 pub mod config;
 pub mod data_tools;

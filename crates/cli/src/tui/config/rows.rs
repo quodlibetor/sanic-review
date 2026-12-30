@@ -312,6 +312,7 @@ repos = [{ github = "org" }, { repo = "~/s", paths = ["/v/**"] }]
         let authors = Key::new(Table::ReviewRequests, "authors").unwrap();
         let titles = Key::new(Table::ReviewRequests, "skip_titles").unwrap();
         let drafts = Key::new(Table::ReviewRequests, "skip_drafts").unwrap();
+        let preferred = Key::new(Table::ReviewRequests, "preferred_authors").unwrap();
         assert_eq!(
             rows(&doc, &Table::ReviewRequests, Some(&titles)),
             [
@@ -321,6 +322,7 @@ repos = [{ github = "org" }, { repo = "~/s", paths = ["/v/**"] }]
                 Row::List(titles.clone()),
                 Row::NewItem(titles),
                 Row::Scalar(drafts),
+                Row::List(preferred),
             ]
         );
         let profile = rows(&doc, &Table::Profile("p".into()), None);
