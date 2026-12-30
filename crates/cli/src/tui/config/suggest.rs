@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use sanic_core::{config::TeamFilter, pr::TeamRef};
+use sanic_core::{config::TeamFilter, pr::TeamRef, skip::only_excludes};
 
 use super::discover::{scan, skills::Skill};
 use crate::config_doc::{Key, Op, RepoEntry, Table};
@@ -125,22 +125,28 @@ impl Suggest {
         }
     }
 
-    /// The edits picking makes. For teams, `*` then `!org/slug` for each
-    /// unticked one, so teams you join later count until you exclude
-    /// them; nothing if that's what the filter already says.
+    /// The edits picking makes. For teams, `!org/slug` for each unticked
+    /// one, so teams you join later count until you exclude them; after a
+    /// `*`, unless the list had only exclusions and still has some. With
+    /// every team unticked, `!*`, which is no team, later ones included.
+    /// Nothing if the filter already lets the same ones count.
     pub fn ops(&self) -> Vec<Op> {
         match &self.what {
             What::Teams { patterns } => {
-                let mut wanted = vec!["*".to_owned()];
-                wanted.extend(
-                    self.rows
-                        .iter()
-                        .filter(|r| !r.on)
-                        .filter_map(|r| match &r.apply {
-                            Apply::Team(team) => Some(format!("!{team}")),
-                            _ => None,
-                        }),
-                );
+                let mut wanted: Vec<String> = self
+                    .rows
+                    .iter()
+                    .filter(|r| !r.on)
+                    .filter_map(|r| match &r.apply {
+                        Apply::Team(team) => Some(format!("!{team}")),
+                        _ => None,
+                    })
+                    .collect();
+                if wanted.len() == self.rows.len() {
+                    wanted = vec!["!*".to_owned()];
+                } else if wanted.is_empty() || !only_excludes(patterns) {
+                    wanted.insert(0, "*".to_owned());
+                }
                 // The same teams counting as before leaves hand-written
                 // patterns alone.
                 let before = TeamFilter::new(patterns.clone()).ok();
@@ -239,5 +245,58 @@ mod tests {
         let suggest = Suggest::teams(&teams, vec!["org/*".into(), "!org/b".into()]);
         assert!(!suggest.rows[1].on);
         assert!(suggest.ops().is_empty());
+    }
+
+    /// The patterns picking writes; none if it changes nothing.
+    fn pushed(suggest: &Suggest) -> Vec<String> {
+        let ops = suggest.ops().into_iter();
+        ops.filter_map(|op| match op {
+            Op::Push { value, .. } => Some(value),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// Org's `a` and `b` under `patterns`, whether each is ticked, and what
+    /// toggling the first writes.
+    fn toggled_first(patterns: &[&str]) -> ([bool; 2], Vec<String>) {
+        let teams = [TeamRef::new("org", "a"), TeamRef::new("org", "b")];
+        let patterns = patterns.iter().map(|&p| p.into()).collect();
+        let mut suggest = Suggest::teams(&teams, patterns);
+        assert!(suggest.ops().is_empty(), "nothing changed");
+        let on = [suggest.rows[0].on, suggest.rows[1].on];
+        suggest.toggle();
+        (on, pushed(&suggest))
+    }
+
+    #[test]
+    fn ticks_start_from_what_the_filter_lets_count() {
+        let wrote = |patterns: &[&str]| patterns.iter().map(|&p| p.to_owned()).collect();
+        for (patterns, on, writes) in [
+            // Empty is the default: every team.
+            (&[][..], [true, true], &["!org/a"][..]),
+            (&["!*"], [false, false], &["!org/b"]),
+            // A mixed list, whichever way round, is written after a `*`.
+            (&["org/a", "!org/b"], [true, false], &["!*"]),
+            (&["!org/a", "org/b"], [false, true], &["*"]),
+            (&["*", "!org/x"], [true, true], &["*", "!org/a"]),
+        ] {
+            assert_eq!(toggled_first(patterns), (on, wrote(writes)), "{patterns:?}");
+        }
+    }
+
+    #[test]
+    fn a_filter_that_only_excludes_ticks_the_rest_and_stays_one() {
+        let teams = ["a", "b", "c"].map(|slug| TeamRef::new("org", slug));
+        let mut suggest = Suggest::teams(&teams, vec!["!org/b".into()]);
+        assert!(suggest.rows[0].on && !suggest.rows[1].on);
+        assert!(suggest.ops().is_empty(), "nothing changed");
+        suggest.toggle();
+        assert_eq!(pushed(&suggest), ["!org/a", "!org/b"]);
+        // With nothing left to exclude, it says so.
+        suggest.toggle();
+        suggest.cursor = 1;
+        suggest.toggle();
+        assert_eq!(pushed(&suggest), ["*"]);
     }
 }

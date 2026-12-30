@@ -357,7 +357,8 @@ manual_reviews = false            # run queued reviews by themselves; on unless 
 
 [review_requests]
 skip_titles = ["build(deps)*"]    # never auto-review these
-authors = ["*", "!dependabot"]    # whose PRs you owe a review; "*" unless set
+authors = ["!dependabot"]         # whose PRs you owe a review: all but these
+#                                 # (unset or empty: everyone's; ["!*"]: nobody's)
 # preferred_authors = ["alice", "your-org/backend"]  # in gold on the dashboard
 
 # When several `repos` entries match a PR, the most specific wins:

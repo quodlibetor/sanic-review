@@ -1403,4 +1403,26 @@ mod tests {
         answers.insert(Query::Teams, Answer::Teams(teams.to_vec()));
         assert_eq!(Tally(&answers).owed(&plan).words("x"), "up to 3 xs");
     }
+
+    #[test]
+    fn a_filter_with_no_team_let_in_by_name_bounds_only_by_what_it_excludes() {
+        for (filter, slug, words) in [
+            ("\"!org/x\"", "x", "up to 3 xs"),
+            ("\"!org/x\"", "y", "3 xs"),
+            ("\"!*\"", "y", "up to 3 xs"),
+            ("", "y", "3 xs"),
+        ] {
+            let watched = watched(&format!(
+                "[review_requests]\nteams = [{filter}]\n\
+                 [profile.p]\nrepos = [{{ github = \"org\" }}]\n"
+            ));
+            let teams = [TeamRef::new("org", slug)];
+            let plan = Plan::new(&watched, Showing::ReviewRequests(&teams), NOW);
+            let answers = HashMap::from([
+                (Query::Prs(plan.owed[0].clone()), Answer::Count(3)),
+                (Query::Teams, Answer::Teams(teams.to_vec())),
+            ]);
+            assert_eq!(Tally(&answers).owed(&plan).words("x"), words);
+        }
+    }
 }

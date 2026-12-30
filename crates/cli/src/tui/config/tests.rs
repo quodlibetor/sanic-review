@@ -925,6 +925,88 @@ fn f_ticks_your_teams_into_the_filter() {
     );
 }
 
+/// An empty list is the default, so removing the last pattern of one lets
+/// everything in, whatever it was, and the editor says so.
+#[test]
+fn removing_the_last_team_or_author_goes_back_to_the_default() {
+    for (name, item) in [
+        ("teams", "!org/storage"),
+        ("teams", "org/zone"),
+        ("teams", "!*"),
+        ("authors", "!dependabot"),
+        ("authors", "alice"),
+        ("authors", "!*"),
+    ] {
+        for blank in [false, true] {
+            let mut editor = editor(&format!(
+                "[review_requests]\n{name} = [\"{item}\"]\n\
+                 [profile.p]\nrepos = [{{ github = \"org\" }}]\n"
+            ));
+            editor.select(&Row::Item(key_of(Table::ReviewRequests, name), 0));
+            if blank {
+                let _ = press(&mut editor, KeyCode::Enter);
+                let _ = ctrl(&mut editor, 'u');
+                let _ = press(&mut editor, KeyCode::Enter);
+            } else {
+                let _ = press(&mut editor, KeyCode::Char('-'));
+            }
+            settle(&mut editor);
+            let text = editor.doc.text();
+            assert!(text.contains(&format!("{name} = []")), "{text}");
+            let screen = draw(&editor).backend().to_string();
+            let says = format!("{name} = []  (empty, so the default: [\"*\"])");
+            assert!(screen.contains(&says), "{screen}");
+            let path = Path::new("/c/config.toml");
+            let config =
+                sanic_core::config::Config::parse(&text, path.parent().unwrap(), &NoCheckouts)
+                    .unwrap();
+            let team = sanic_core::pr::TeamRef::new("org", "storage");
+            assert!(config.review_requests.teams.allows(&team), "{text}");
+            assert!(!config.skip_rules().unlisted("p", "dependabot"), "{text}");
+        }
+    }
+}
+
+/// `f` never writes an empty filter for no team: that's every team.
+#[test]
+fn unticking_every_team_excludes_them_all_and_one_ticks_again() {
+    let mut editor = editor(CONFIG);
+    select(&mut editor, 2, 0);
+    let teams = ["storage", "zone"].map(|slug| sanic_core::pr::TeamRef::new("org", slug));
+    answer(&mut editor, Query::Teams, Answer::Teams(teams.to_vec()));
+    let left_out = |editor: &mut ConfigEditor| {
+        let _ = editor.want(SystemTime::UNIX_EPOCH);
+        let mut terminal = Terminal::new(TestBackend::new(100, 60)).unwrap();
+        terminal.draw(|frame| editor.render(frame)).unwrap();
+        let screen = terminal.backend().to_string();
+        screen.matches("left out by this filter").count()
+    };
+    let _ = press(&mut editor, KeyCode::Char('f'));
+    let _ = press(&mut editor, KeyCode::Char(' '));
+    let _ = press(&mut editor, KeyCode::Char('j'));
+    let _ = press(&mut editor, KeyCode::Char(' '));
+    let _ = press(&mut editor, KeyCode::Enter);
+    settle(&mut editor);
+    let text = editor.doc.text();
+    assert!(text.contains("teams = [\"!*\"]"), "{text}");
+    assert_eq!(left_out(&mut editor), 2);
+
+    let _ = press(&mut editor, KeyCode::Char('f'));
+    let _ = press(&mut editor, KeyCode::Char(' '));
+    let _ = press(&mut editor, KeyCode::Enter);
+    settle(&mut editor);
+    let text = editor.doc.text();
+    assert!(text.contains("teams = [\"!org/zone\"]"), "{text}");
+    assert_eq!(left_out(&mut editor), 1);
+
+    // An empty one leaves none out.
+    let _ = press(&mut editor, KeyCode::Char('-'));
+    settle(&mut editor);
+    let text = editor.doc.text();
+    assert!(text.contains("teams = []"), "{text}");
+    assert_eq!(left_out(&mut editor), 0);
+}
+
 #[test]
 fn f_on_repos_suggests_orgs_and_scans_for_checkouts() {
     let mut editor = editor(CONFIG);
@@ -1342,14 +1424,14 @@ fn every_comment_the_file_has_shows_where_it_sits() {
 
 #[test]
 fn comments_in_empty_lists_and_profile_tables_show() {
-    let text = "[review_requests]\nteams = [ # none\n  # yet\n]\n\n# about profiles\n[profile]\n# above q\nq = { repos = [] } # after q\n";
+    let text = "[review_requests]\nteams = [ # every\n  # one\n]\n\n# about profiles\n[profile]\n# above q\nq = { repos = [] } # after q\n";
     let editor = editor(text);
     let mut terminal = Terminal::new(TestBackend::new(80, 80)).unwrap();
     terminal.draw(|frame| editor.render(frame)).unwrap();
     let screen = format!("{:?}", terminal.backend());
     for comment in [
-        "teams = [  # none",
-        "  # yet",
+        "teams = [  # every",
+        "  # one",
         "# about profiles",
         "# above q",
         "[profile.q]  # after q",
@@ -1546,7 +1628,7 @@ repos = [{ github = "o" }]
 profile.a.repos = [ # empty
   # nothing yet
 ]
-review_requests.teams = [] # none
+review_requests.teams = [] # every team
 # closes the dotted ones
 
 [runner] # last

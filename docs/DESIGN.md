@@ -609,8 +609,8 @@ Each profile lists the targets it applies to in `repos`. An entry is one of:
 #                                      # that its pages ask for
 
 [review_requests]
-teams = ["*", "!sanic-speedsters"]     # which of your teams' requests count
-authors = ["*", "!dependabot"]         # whose PRs count; the rest aren't listed
+teams = ["!sanic-speedsters"]          # your teams whose requests count: all but these
+authors = ["!dependabot"]              # whose PRs are listed: all but these
 skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # skip_drafts = true                   # never auto-review draft PRs
 # preferred_authors = ["alice", "my-org/backend"]  # in gold on the dashboard, and
@@ -1234,7 +1234,11 @@ against stored state, never from notification payloads.
   refreshed with the extras; needs `read:org`) and `review_requests.teams`
   allows it. The filter is an ordered list of globs where the last match
   wins and `!` excludes. A glob with a `/` matches `org/slug`, otherwise it
-  matches the slug. The default is `["*"]`. If the team lookup fails, the
+  matches the slug. A team no glob matches doesn't count, but a list with
+  only `!` globs is read as if it began with `*`: `["!sanic-speedsters"]`
+  is every team of yours but that one, and `["!*"]` is no team. The
+  default is `["*"]`, and an empty list means the same as leaving it
+  unset. If the team lookup fails, the
   last known teams are kept, from before a restart too (they're in
   `poll_state`, with the login they're of; another's count as never known),
   and discovery carries on. Being in none counts as known.
@@ -1535,7 +1539,13 @@ Rules:
     the last pattern that matches decides, a leading `!` excludes, and an
     author no pattern matches is excluded. `[review_requests]`'s are
     checked first, unset `["*"]`, then the PR's profile's, so a profile
-    can exclude more or let someone back in. Case is ignored, and so is a
+    can exclude more or let someone back in. `[review_requests]`'s with
+    only `!` patterns are read as if they began with `*`:
+    `["!dependabot"]` is everyone else, and `["!*"]` is nobody. An empty
+    list means the same as leaving it unset. A profile's own never get
+    that `*`, which would let back in whom the global ones exclude:
+    unset or empty they leave everyone to the global ones, and `["!*"]`
+    excludes everyone for that profile's PRs. Case is ignored, and so is a
     login's trailing `[bot]`: GraphQL names an app `dependabot` where
     GitHub's pages say `dependabot[bot]`, and `dependabot` matches both. A
     pattern that can't match a login, with a `/` (`app/dependabot`) or
@@ -6238,8 +6248,9 @@ fonttools (run through `uv`, which only this task needs) to
   While a field's typed into, what it's for in full, what it is unset and
   how it's typed replace what the config does, below. On a list item,
   Enter edits it (a blank removes it), `+` adds one after the rest, `-`
-  removes it, and `K`/`J` move it up or down, since order matters for
-  `teams`, where the last glob to match wins. On a profile's header,
+  removes it (the last of the global `teams` or `authors` leaves an empty
+  list, shown as the default it means), and `K`/`J` move it up or down,
+  since order matters for `teams`, where the last glob to match wins. On a profile's header,
   Enter renames it in place. On a repo entry, Enter opens it over the
   file: its kind (checkout, checkout + paths, github), which Space or the
   arrows switch, keeping the path, remote and globs that carry over and
@@ -6272,7 +6283,9 @@ fonttools (run through `uv`, which only this task needs) to
     their requests count; writing it makes the filter `*` then `!org/slug`
     for each unticked team, so teams you join later count
     until you exclude them, and leaves hand-written patterns alone when
-    the same teams count;
+    the same teams count. A filter with only `!` globs is written back
+    without the `*`, while it excludes any team. With every team
+    unticked it's `["!*"]`, since an empty one is every team;
   - on a profile's `repos`, the orgs you're in and your teams' orgs, then,
     on `s`, a scan for checkouts under a directory (`~` unless `d` types
     another) to a depth `<` and `>` change, with the scanned checkouts'

@@ -57,10 +57,20 @@ impl TitleFilter {
     }
 }
 
+/// Whether no pattern lets anything in: each starts with `!`, or there are
+/// none. As the whole of `review_requests.authors` or `.teams`, such a list
+/// is read as if it began with `*`: an empty one is the default, `["*"]`,
+/// and `["!*"]` lets nothing in.
+#[must_use]
+pub fn only_excludes(patterns: &[String]) -> bool {
+    patterns.iter().all(|p| p.starts_with('!'))
+}
+
 /// Ordered globs over PR author logins, as `review_requests.teams` is over
-/// teams: the last pattern that matches decides, a leading `!` excludes,
-/// and an author no pattern matches is excluded. Case is ignored, and a
-/// login's `[bot]` suffix is optional.
+/// teams: the last pattern that matches decides, and a leading `!`
+/// excludes. An author no pattern matches is left to the filter checked
+/// before it; [`AuthorFilter::global`], which has none, excludes them. Case is ignored, and a login's `[bot]` suffix is
+/// optional.
 #[derive(Debug, Clone)]
 pub struct AuthorFilter {
     rules: Vec<AuthorRule>,
@@ -98,7 +108,18 @@ fn unescape(pattern: &str) -> String {
 }
 
 impl AuthorFilter {
-    /// Fails on an invalid glob, or one that could never match a login.
+    /// `review_requests.authors`, read as if it began with `*` when it
+    /// [`only_excludes`], so an empty one is everyone. Not for a profile's
+    /// own: there it would let back in whom the global ones exclude.
+    pub fn global(patterns: Vec<String>) -> Result<Self> {
+        let everyone = only_excludes(&patterns).then(Self::everyone);
+        let mut filter = everyone.unwrap_or_else(Self::none);
+        filter.rules.extend(Self::new(patterns)?.rules);
+        Ok(filter)
+    }
+
+    /// Just `patterns`, as a profile's own are. Fails on an invalid glob, or
+    /// one that could never match a login.
     pub fn new(patterns: Vec<String>) -> Result<Self> {
         let rules = patterns
             .into_iter()
@@ -488,6 +509,10 @@ mod tests {
         AuthorFilter::new(logins.iter().map(|s| (*s).into()).collect()).unwrap()
     }
 
+    fn global(logins: &[&str]) -> AuthorFilter {
+        AuthorFilter::global(logins.iter().map(|s| (*s).into()).collect()).unwrap()
+    }
+
     #[test]
     fn titles_match_ignoring_case_with_literal_parentheses() {
         let rules = rules(&["build(deps)*"], &[]);
@@ -731,14 +756,45 @@ mod tests {
     #[test]
     fn authors_no_pattern_matches_are_excluded() {
         let mut rules = rules(&[], &[]);
-        rules.authors = authors(&["!dependabot"]);
+        rules.authors = global(&["bob", "!dependabot"]);
         let skip = rules.author("other", "alice").unwrap();
         assert_eq!(skip.to_string(), "no `authors` pattern matches `alice`");
-        rules.authors = authors(&["*", "!*"]);
-        assert!(rules.unlisted("other", "alice"));
-        rules.authors = authors(&[]);
+        rules.authors = global(&["*", "!*"]);
         assert!(rules.unlisted("other", "alice"));
         assert!(!SkipRules::default().unlisted("other", "alice"));
+    }
+
+    #[test]
+    fn global_authors_that_only_exclude_let_everyone_else_in() {
+        let mut rules = rules(&[], &[]);
+        rules.authors = global(&["!dependabot", "!bot-*"]);
+        assert!(!rules.unlisted("other", "alice"));
+        let skip = rules.author("other", "dependabot[bot]").unwrap();
+        assert_eq!(skip.to_string(), "author matches `!dependabot`");
+        assert!(rules.unlisted("other", "bot-x"));
+
+        // A profile's own that only exclude let nobody back in, and leave
+        // everyone else to the global ones.
+        rules.profiles.get_mut("p").unwrap().authors = authors(&["!renovate"]);
+        assert!(rules.unlisted("p", "renovate"));
+        assert!(rules.unlisted("p", "dependabot"));
+        assert!(!rules.unlisted("p", "alice"));
+        rules.authors = global(&["alice"]);
+        assert!(!rules.unlisted("p", "alice"));
+        assert!(rules.unlisted("p", "bob"));
+
+        // One pattern that lets somebody in, wherever it is, and only those
+        // the list matches are in.
+        for mixed in [["alice", "!dependabot"], ["!dependabot", "alice"]] {
+            rules.authors = global(&mixed);
+            assert!(!rules.unlisted("other", "alice"), "{mixed:?}");
+            assert!(rules.unlisted("other", "bob"), "{mixed:?}");
+        }
+        // Order still decides between those that match.
+        rules.authors = global(&["!alice", "*"]);
+        assert!(!rules.unlisted("other", "alice"));
+        rules.authors = global(&["!*"]);
+        assert!(rules.unlisted("other", "alice"));
     }
 
     #[test]

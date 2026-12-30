@@ -134,13 +134,13 @@ pub const REVIEW_REQUESTS: &[Field] = &[
         "teams",
         Kind::List,
         Fallback::Value(|| format!("{DEFAULT_TEAMS:?}")),
-        "which of your teams' requests count: the last glob that matches wins, `!` excludes",
+        "your teams that count: last match wins; `!x` is all but x, `!*` is none",
     ),
     Field::new(
         "authors",
         Kind::List,
         Fallback::Value(|| format!("{DEFAULT_AUTHORS:?}")),
-        "whose PRs count: the last glob that matches wins, `!` excludes",
+        "whose PRs count: last match wins; `!x` is all but x, `!*` is nobody",
     ),
     Field::new(
         "skip_titles",

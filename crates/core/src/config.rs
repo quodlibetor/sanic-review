@@ -29,7 +29,7 @@ use crate::{
     manual::{ManualReviews, OtherAuthors},
     pr::{TeamRef, is_owner, is_repo_name},
     repo::{RepoName, Visibility},
-    skip::{AuthorFilter, ProfileSkips, SkipRules, TitleFilter},
+    skip::{AuthorFilter, ProfileSkips, SkipRules, TitleFilter, only_excludes},
 };
 
 // What each key means when the config leaves it unset, for the loader and
@@ -197,21 +197,27 @@ pub struct ReviewRequestSettings {
 
 /// Ordered team globs; the last pattern that matches a team decides, and a
 /// leading `!` excludes. A pattern with a `/` matches `org/slug`, otherwise
-/// just the slug. Teams no pattern matches are excluded.
+/// just the slug. Teams no pattern matches are excluded. A list that
+/// [`only_excludes`] is read as if it began with `*`, so an empty one allows
+/// every team.
 #[derive(Debug)]
 pub struct TeamFilter {
+    /// As written.
     pub patterns: Vec<String>,
+    /// For the patterns, after a `*` if none of them allows a team.
     rules: Vec<(bool, globset::GlobMatcher, bool)>,
 }
 
 impl TeamFilter {
     pub fn new(patterns: Vec<String>) -> Result<Self> {
-        let rules = patterns
-            .iter()
+        let rules = only_excludes(&patterns)
+            .then_some("*")
+            .into_iter()
+            .chain(patterns.iter().map(String::as_str))
             .map(|pattern| {
                 let (allow, glob) = match pattern.strip_prefix('!') {
                     Some(rest) => (false, rest),
-                    None => (true, pattern.as_str()),
+                    None => (true, pattern),
                 };
                 let matcher = GlobBuilder::new(&glob.to_ascii_lowercase())
                     .literal_separator(true)
@@ -1235,7 +1241,7 @@ impl Config {
                         .unwrap_or_else(|| DEFAULT_TEAMS.iter().map(|&t| t.into()).collect()),
                 )
                 .wrap_err("in `review_requests.teams`")?,
-                authors: AuthorFilter::new(
+                authors: AuthorFilter::global(
                     raw.review_requests
                         .authors
                         .unwrap_or_else(|| DEFAULT_AUTHORS.iter().map(|&a| a.into()).collect()),
@@ -2693,11 +2699,100 @@ mod tests {
         assert!(!filter.allows(&TeamRef::new("sanic-hq-dev", "sanic-speedsters")));
         assert!(filter.allows(&TeamRef::new("sanic-hq", "ring-keepers")));
         assert!(!filter.allows(&TeamRef::new("sanic-hq-dev", "ring-keepers")));
-        assert!(
-            !TeamFilter::new(vec![])
-                .unwrap()
-                .allows(&TeamRef::new("o", "t"))
+    }
+
+    #[test]
+    fn a_team_filter_that_only_excludes_allows_the_rest() {
+        let filter = |patterns: &[&str]| {
+            let patterns = patterns.iter().map(|&p| p.into()).collect();
+            TeamFilter::new(patterns).unwrap()
+        };
+        let (speedsters, keepers) = (
+            TeamRef::new("sanic-hq", "sanic-speedsters"),
+            TeamRef::new("sanic-hq", "ring-keepers"),
         );
+        for only in ["!sanic-speedsters", "!Sanic-HQ/sanic-*"] {
+            let f = filter(&[only]);
+            assert!(!f.allows(&speedsters), "{only}");
+            assert!(f.allows(&keepers), "{only}");
+            // Shown and saved as written.
+            assert_eq!(f.patterns, [only]);
+        }
+        // One that lets a team in, wherever it is, and only those match.
+        for mixed in [["ring-*", "!sanic-*"], ["!sanic-*", "ring-*"]] {
+            let f = filter(&mixed);
+            assert!(f.allows(&keepers), "{mixed:?}");
+            assert!(!f.allows(&TeamRef::new("sanic-hq", "docs")), "{mixed:?}");
+        }
+        // Order still decides between those that match.
+        assert!(filter(&["!sanic-*", "*"]).allows(&speedsters));
+    }
+
+    #[test]
+    fn global_authors_that_only_exclude_hold_under_a_profiles() {
+        let text = r#"
+            [review_requests]
+            authors = ["!dependabot"]
+            [profile.a]
+            authors = ["!renovate"]
+            repos = [{ github = "org" }]
+            [profile.b]
+            repos = [{ github = "other" }]
+        "#;
+        let rules = parse(text).unwrap().skip_rules();
+        for (profile, author, unlisted) in [
+            ("a", "alice", false),
+            ("a", "dependabot", true),
+            ("a", "renovate", true),
+            ("b", "dependabot", true),
+            ("b", "renovate", false),
+        ] {
+            assert_eq!(
+                rules.unlisted(profile, author),
+                unlisted,
+                "{profile} {author}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_global_list_is_the_default_and_an_excluded_star_lets_nothing_in() {
+        let lets_in = |list: &str| {
+            let config = parse(&format!(
+                "[review_requests]\n{list}\n[profile.p]\nrepos = [{{ github = \"org\" }}]\n"
+            ))
+            .unwrap();
+            let team = config.review_requests.teams.allows(&TeamRef::new("o", "t"));
+            (team, !config.skip_rules().unlisted("p", "alice"))
+        };
+        for list in ["", "teams = []", "teams = [\"*\"]"] {
+            assert_eq!(lets_in(list), (true, true), "{list}");
+        }
+        for list in ["authors = []", "authors = [\"*\"]"] {
+            assert_eq!(lets_in(list), (true, true), "{list}");
+        }
+        assert_eq!(lets_in("teams = [\"!*\"]"), (false, true));
+        assert_eq!(lets_in("authors = [\"!*\"]"), (true, false));
+    }
+
+    #[test]
+    fn a_profiles_empty_authors_defer_and_an_excluded_star_lets_nobody_in() {
+        let unlisted = |own: &str, author: &str| {
+            let text = format!(
+                "[review_requests]\nauthors = [\"!dependabot\"]\n\
+                 [profile.a]\n{own}\nrepos = [{{ github = \"org\" }}]\n\
+                 [profile.b]\nrepos = [{{ github = \"other\" }}]\n"
+            );
+            let rules = parse(&text).unwrap().skip_rules();
+            // Whatever it says, it's for its own PRs.
+            assert!(!rules.unlisted("b", "alice"), "{own}");
+            rules.unlisted("a", author)
+        };
+        for own in ["", "authors = []"] {
+            assert!(!unlisted(own, "alice"), "{own}");
+            assert!(unlisted(own, "dependabot"), "{own}");
+        }
+        assert!(unlisted("authors = [\"!*\"]", "alice"));
     }
 
     #[test]

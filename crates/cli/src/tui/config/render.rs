@@ -545,7 +545,11 @@ impl ConfigEditor {
         let list = match self.doc.list(key) {
             Setting::Set(list) if !list.is_empty() => list,
             Setting::Set(_) if !self.typing_into(key) => {
-                self.empty_list_lines(key, None, rows, out);
+                // These two read an empty list as unset, not as none.
+                let note = (key.table == Table::ReviewRequests
+                    && matches!(key.name, "teams" | "authors"))
+                .then(|| Span::styled("  (empty, so the default: [\"*\"])", UNSET));
+                self.empty_list_lines(key, note, rows, out);
                 return;
             }
             Setting::Invalid(raw) => {
