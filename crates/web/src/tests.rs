@@ -998,11 +998,8 @@ async fn an_index_row_opens_the_page_its_title_links_to() {
     assert!(!rows.is_empty(), "{page}");
     // The script opens a row's `data-href` on a click outside its own
     // targets, so it's the title's link, which stays a real link.
-    // The row of your ungrouped PRs is only for copying them.
-    for row in rows
-        .iter()
-        .filter(|r| !r.contains(r#"data-key="ungrouped""#))
-    {
+    // The row of the PRs in no group has no page to open.
+    for row in rows.iter().filter(|r| !r.contains(r#"-ungrouped""#)) {
         let (_, rest) = row
             .split_once(r#"data-href=""#)
             .unwrap_or_else(|| panic!("a row without data-href: {row}"));
@@ -1053,11 +1050,11 @@ async fn index_counts_down_waiting_reviews_and_marks_held_ones() {
 #[tokio::test]
 async fn a_pr_page_shows_drafts_in_their_diff_and_marks_the_pr_seen() {
     let f = fixture(false).await;
-    assert!(f.get("/").await.body.contains(r#"class="newdot""#));
+    assert!(f.get("/").await.body.contains(r#"class="goldring new""#));
     let page = f.get("/pr/org/repo/7").await;
     assert_eq!(page.status, StatusCode::OK);
     insta::assert_snapshot!(readable(&f, &page.body));
-    assert!(!f.get("/").await.body.contains(r#"class="newdot""#));
+    assert!(!f.get("/").await.body.contains(r#"class="goldring new""#));
 
     assert_eq!(f.get("/pr/org/repo/99").await.status, StatusCode::NOT_FOUND);
 }
@@ -2422,14 +2419,40 @@ async fn rows_count_their_pending_drafts_while_they_are_listed() {
     assert_eq!(pending_on_row(&f, "/?archived=true").await, None);
 }
 
-/// Each group heading's text, without what its `<span>` adds.
-fn headings(index: &str) -> Vec<String> {
-    index
-        .split(r#"class="group-h"#)
+/// The boxes of `list`, one of the index's, in page order: each one's name,
+/// what its header counts, and how many rows it has.
+fn boxes(list: &str) -> Vec<(String, String, usize)> {
+    list.split(r#"<div class="lgroup"#)
         .skip(1)
-        .map(|rest| {
-            let text = &rest[rest.find('>').unwrap() + 1..];
-            text[..text.find('<').unwrap()].to_owned()
+        .map(|block| {
+            let (header, rows) = block.split_once(r#"<div class="lmembers">"#).unwrap();
+            let name = header
+                .split_once(r#"aria-label="PRs of "#)
+                .map_or("Ungrouped", |(_, rest)| rest.split('"').next().unwrap());
+            let count = &header[position(header, r#"<span class="gcount">"#)..];
+            let count = &count[count.find('>').unwrap() + 1..count.find("</span>").unwrap()];
+            (
+                name.to_owned(),
+                count.to_owned(),
+                rows.matches(" data-row ").count(),
+            )
+        })
+        .collect()
+}
+
+/// `boxes` as each one's name and count.
+fn named_counts(list: &str) -> Vec<(String, String)> {
+    let named = boxes(list).into_iter();
+    named.map(|(name, count, _)| (name, count)).collect()
+}
+
+/// The titles of `list`'s rows, in page order.
+fn titles(list: &str) -> Vec<&str> {
+    list.split(r#"<span class="t"#)
+        .skip(1)
+        .filter_map(|cell| {
+            let link = cell.split_once('>')?.1.strip_prefix(r#"<a href="/pr/"#)?;
+            link.split_once(r#"title=""#)?.1.split('"').next()
         })
         .collect()
 }
@@ -2455,22 +2478,22 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
     // The address bar gets the filter as the index writes it.
     assert_eq!(page.headers["hx-replace-url"], "/?author=Alice");
     let index = page.body;
-    assert!(index.contains("Add the thing"), "{index}");
-    assert!(!index.contains("Fix &lt;script&gt; escaping") && !index.contains("WIP: try things"));
+    // The rows, as an Ungrouped box's copy has what the filter hides too.
+    assert_eq!(titles(&index), ["Add the thing", "My change"], "{index}");
     assert!(
-        index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">1 of 3</span>"#),
+        index
+            .contains(r#"<span class="ttl">Reviews you owe <span class="dim">1 of 3 total, 1 of 2 needs you</span>"#),
         "{index}"
     );
     assert!(index.contains("<strong>2 PRs are hidden</strong> by these filters.</span>"));
     assert!(index.contains(r#"<a class="fclear" href="/">Show them</a>"#));
     // Your PRs are all yours: author leaves them be, and says so.
     assert!(index.contains("My change"));
-    assert!(index.contains(r#"<span class="ttl">Your PRs <span class="dim">1</span>"#));
-    // The tabs count as the headings do, and say only of a list with any
-    // how many need you.
+    assert!(index.contains(r#"<span class="ttl">Your PRs <span class="dim">1 total</span>"#));
+    // A tab counts apart those that need you, if any do.
     assert!(
         index.contains(
-            r#"data-tab="owed" aria-controls="owed" aria-pressed="false">Reviews you owe <span class="dim">1 of 3</span> <span class="chip u-act">1 needs you</span></button>"#
+            r#"data-tab="owed" aria-controls="owed" aria-pressed="false">Reviews you owe <span class="dim">0 of 1</span></button><a class="goldchip" id="needs-owed" data-needs="owed" href="/?status=needs-you&amp;author=Alice""#
         ),
         "{index}"
     );
@@ -2478,7 +2501,9 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
         r#"data-tab="mine" aria-controls="mine" aria-pressed="false">Your PRs <span class="dim">1</span></button>"#
     ));
     assert!(index.contains("not applied here: @Alice"));
-    assert_eq!(headings(&index), ["Needs you · 1 of 2", "Ready · 1"]);
+    let ungrouped = |count: &str| [("Ungrouped".to_owned(), count.to_owned())];
+    let lists = |index: &str| ["owed", "mine"].map(|id| named_counts(list_of(index, id)));
+    assert_eq!(lists(&index), [ungrouped("1 of 3 PRs"), ungrouped("1 PR")]);
     // The refresh asks for the same, and the tick is kept.
     assert!(index.contains(r#"<div id="panes" hx-get="/?author=Alice""#));
     assert!(
@@ -2528,10 +2553,13 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
     assert!(!bar.contains("draft"), "{bar}");
 
     let index = f.get("/?state=mergeable").await.body;
-    assert!(index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">0 of 3</span>"#));
+    assert!(
+        index
+            .contains(r#"<span class="ttl">Reviews you owe <span class="dim">0 of 3 total</span>"#)
+    );
     assert!(index.contains(r#"Reviews you owe <span class="dim">0 of 3</span></button>"#));
     assert!(index.contains("<strong>3 PRs are hidden</strong> by these filters"));
-    assert_eq!(headings(&index), ["Ready · 1"]);
+    assert_eq!(lists(&index), [ungrouped("0 of 3 PRs"), ungrouped("1 PR")]);
     // Each author's count is of what the rest of the filter leaves.
     let alice = &index[index.find(r#"value="alice""#).unwrap()..];
     let alice = &alice[..alice.find("</label>").unwrap()];
@@ -2543,22 +2571,17 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
 
     // A status filters only the list that has it, and the other says so.
     let index = f.get("/?status=ready").await.body;
-    assert!(index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">3</span>"#));
+    assert!(index.contains(
+        r#"<span class="ttl">Reviews you owe <span class="dim">3 total, 2 need you</span>"#
+    ));
     assert!(index.contains("not applied here: Ready"));
-    assert_eq!(
-        headings(&index)[..2],
-        ["Needs you · 2", "Nothing to do now · 1"]
-    );
-    assert_eq!(
-        headings(&index).last().map(String::as_str),
-        Some("Ready · 1")
-    );
+    assert_eq!(lists(&index), [ungrouped("3 PRs"), ungrouped("1 PR")]);
 
     // Words match the title or the ref.
     let index = f.get("/?q=%239").await.body;
-    assert!(index.contains("My change") && !index.contains("Add the thing"));
+    assert_eq!(titles(&index), ["My change"]);
     let index = f.get("/?q=escaping+FIX").await.body;
-    assert!(index.contains("Fix &lt;script&gt; escaping") && !index.contains("Add the thing"));
+    assert_eq!(titles(&index), ["Fix &lt;script&gt; escaping"]);
 
     // Unknown keys are left out; a bad archived is a bad request.
     assert_eq!(f.get("/?nope=1").await.headers["hx-replace-url"], "/");
@@ -2591,15 +2614,13 @@ async fn the_held_status_is_a_segment_between_needs_you_and_in_flight() {
     let seg = &index[index.find(r#"id="fstatus""#).unwrap()..];
     let seg = &seg[..seg.find(r#"<label class="fsearch">"#).unwrap()];
     let at = |words: &str| {
-        seg.find(&format!(r#"<span class="fv">{words}</span>"#))
+        seg.find(&format!(r#"{words}</span><span class="fn""#))
             .unwrap_or_else(|| panic!("{words}: {seg}"))
     };
     assert!(at("Needs you") < at("Held"), "{seg}");
     let held = &seg[at("Held")..];
     assert!(
-        held.starts_with(
-            r#"<span class="fv">Held</span><span class="fn" data-side="all">1</span>"#
-        ),
+        held.starts_with(r#"Held</span><span class="fn" data-side="all">1</span>"#),
         "{held}"
     );
     // Picked, it's a chip, and the segment is on.
@@ -2755,8 +2776,9 @@ async fn archiving_writes_the_store_and_the_index_hides_archived_prs() {
     let index = f.get("/").await.body;
     assert!(!index.contains("Fix &lt;script&gt; escaping"));
     assert!(
-        index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">2</span>"#)
-            && index.contains("show 1 archived"),
+        index.contains(
+            r#"<span class="ttl">Reviews you owe <span class="dim">2 total, 1 needs you</span>"#
+        ) && index.contains("show 1 archived"),
         "{index}"
     );
     let all = f.get("/?archived=true").await.body;
@@ -2847,7 +2869,7 @@ async fn pages_another_site_opens_are_only_a_link_to_themselves() {
     }
     // Nor does it mark a PR seen.
     f.send(opened("/pr/org/repo/7", "cross-site")).await;
-    assert!(f.get("/").await.body.contains(r#"class="newdot""#));
+    assert!(f.get("/").await.body.contains(r#"class="goldring new""#));
     // Typed or bookmarked, or followed from the dashboard, it's the page.
     for site in ["none", "same-origin"] {
         let reply = f.send(opened(&preview, site)).await;
@@ -3465,14 +3487,19 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     );
 }
 
-/// The heading of the group the row titled `title` is under.
+/// Where the index says the row titled `title` stands, in the Status
+/// facet's words.
 fn group_of(index: &str, title: &str) -> String {
     let at = index
         .find(&format!(r#"title="{title}""#))
         .unwrap_or_else(|| panic!("no {title}: {index}"));
-    let heading = &index[index[..at].rfind(r#"class="group-h"#).unwrap()..at];
-    let text = &heading[heading.find('>').unwrap() + 1..];
-    text.split(" ·").next().unwrap().to_owned()
+    let row = &index[index[..at].rfind(" data-row ").unwrap()..at];
+    let (_, status) = row
+        .split_once(r#"data-status=""#)
+        .unwrap_or_else(|| panic!("{title}: {row}"));
+    let status = status.split('"').next().unwrap();
+    let known = crate::filter::STATUSES.iter().find(|(s, _)| *s == status);
+    known.unwrap().1.to_owned()
 }
 
 /// Records PR `number` by `author` and a finished review of it whose
@@ -3674,8 +3701,8 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
 
     // The Status facet filters to it.
     let filtered = f.get("/?status=not-queued").await.body;
-    assert!(filtered.contains("Listed only"), "{filtered}");
-    assert!(!filtered.contains("Add the thing"), "{filtered}");
+    let owed = list_of(&filtered, "owed");
+    assert_eq!(titles(owed), ["Listed only"], "{owed}");
 
     // A hand-started review of it ends that: it's in flight, not listed.
     {
@@ -10363,13 +10390,18 @@ async fn the_queue_tags_a_run_as_the_index_does_and_says_what_holds_it() {
     assert!(!queue.contains("Manual reviews are holding"), "{queue}");
 }
 
-/// The owed tab's "N need you" chip, if it has one.
-fn owed_need_chip(index: &str) -> Option<&str> {
-    let tab = &index[index.find(r#"data-tab="owed""#).unwrap()..];
-    let tab = &tab[..tab.find("</button>").unwrap()];
-    let chip = r#"<span class="chip u-act">"#;
-    let at = tab.find(chip)? + chip.len();
-    Some(&tab[at..at + tab[at..].find("</span>").unwrap()])
+/// What the tab of `list` counts: the PRs that don't need you, and what its
+/// gold chip says of those that do, if it has one.
+fn tab_counts<'a>(index: &'a str, list: &str) -> (&'a str, Option<&'a str>) {
+    let tab = &index[position(index, &format!(r#"<span class="tabw" data-for="{list}">"#))..];
+    let (button, rest) = tab.split_once("</button>").unwrap();
+    let count = button.split_once(r#"<span class="dim">"#).unwrap().1;
+    let count = count.split('<').next().unwrap();
+    let chip = rest.starts_with(r#"<a class="goldchip"#).then(|| {
+        let chip = rest.split_once("</a>").unwrap().0;
+        &chip[chip.rfind('>').unwrap() + 1..]
+    });
+    (count, chip)
 }
 
 /// The link a held row offers for `number`.
@@ -10382,7 +10414,8 @@ fn start_link(number: u32) -> String {
 #[tokio::test]
 async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
     let f = fixture(true).await;
-    let before = owed_need_chip(&f.get("/").await.body).map(str::to_owned);
+    let page = f.get("/").await.body;
+    let before = tab_counts(&page, "owed").1;
     queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
     let index = f.get("/").await.body;
     assert_eq!(group_of(&index, "Manual hold"), "Held", "{index}");
@@ -10390,16 +10423,14 @@ async fn a_manual_hold_is_held_with_a_start_and_does_not_need_you() {
         lead_of(&index, "Manual hold"),
         ("t-held s-pause".into(), "Held".into())
     );
-    // Held doesn't count toward the tab's "need you".
-    assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
-    // The group sits between Needs you and In flight, with its words.
-    let held = "Held · 1";
-    let heads = headings(&index);
-    assert_eq!(heads[1], held, "{heads:?}");
+    // Held doesn't count among the tab's that need you, and comes after them.
+    assert_eq!(tab_counts(&index, "owed").1, before, "{index}");
+    let order = titles(list_of(&index, "owed"));
+    assert_eq!(order[2], "Manual hold", "{order:?}");
     // Its row offers Start, to the same address Review now has.
     let row = lead_row(&index, "Manual hold");
     assert!(row.contains(&start_link(51)), "{row}");
-    assert!(row.contains(r#"class="ib held-row""#), "{row}");
+    assert!(row.contains(r#"data-status="held""#), "{row}");
     assert!(!row.contains(">review now<"), "{row}");
     assert!(row.contains(r#"data-review-now="/pr/org/repo/51/review-now""#));
 }
@@ -10420,7 +10451,8 @@ async fn start_on_a_manual_hold_goes_through_the_confirm_card() {
 #[tokio::test]
 async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
     let f = fixture(false).await;
-    let before = owed_need_chip(&f.get("/").await.body).map(str::to_owned);
+    let page = f.get("/").await.body;
+    let before = tab_counts(&page, "owed").1;
     let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
     queue_pr(&f, 52, "Claude findings", Some(Ok(&found)));
     queue_pr(&f, 53, "Claude check failed", Some(Err("no network")));
@@ -10436,7 +10468,7 @@ async fn a_claude_hold_is_held_and_start_still_shows_its_warning() {
             "{title}"
         );
     }
-    assert_eq!(owed_need_chip(&index), before.as_deref(), "{index}");
+    assert_eq!(tab_counts(&index, "owed").1, before, "{index}");
 
     // Start opens the card with the warning, even with confirmations off,
     // and never as a direct start.
@@ -10574,9 +10606,7 @@ async fn a_run_only_waiting_for_its_claude_check_is_in_flight_with_nothing_to_st
     assert_eq!(group_of(&index, "Claude checking"), "In flight", "{index}");
     let row = lead_row(&index, "Claude checking");
     assert!(!row.contains("linkbtn start"), "{row}");
-    assert!(!row.contains("held-row"), "{row}");
     assert!(!row.contains("data-dialog"), "{row}");
-    assert!(!headings(&index).iter().any(|h| h.starts_with("Held")));
 }
 
 #[tokio::test]
@@ -10610,7 +10640,7 @@ fn is_bold(index: &str, title: &str) -> bool {
     lead_row(index, title).contains(r#"<span class="t wants">"#)
 }
 
-/// In a section or a group, on the index or the group's page.
+/// In a group or none, on the index or the group's page.
 #[tokio::test]
 async fn a_title_is_bold_for_the_prs_the_tab_counts_as_needing_you() {
     let f = fixture(true).await;
@@ -10633,7 +10663,7 @@ async fn a_title_is_bold_for_the_prs_the_tab_counts_as_needing_you() {
     assert!(is_bold(&index, "Add the thing"), "{index}");
     assert!(!is_bold(&index, "Manual hold"), "{index}");
 
-    // Grouped, it says so where no heading does.
+    // So it is in a group.
     let label = f.new_label("SANIC-3368", None);
     for n in [7, 51] {
         f.store().add_member(label, &key(n), "me").unwrap();
@@ -10645,8 +10675,8 @@ async fn a_title_is_bold_for_the_prs_the_tab_counts_as_needing_you() {
     }
 }
 
-/// The PRs that need you lead: their section, then the groups with some,
-/// which say how many, and every count of them agrees with the tab's.
+/// The boxes with PRs that need you lead, though others are newer, each
+/// half newest first and Ungrouped last, and the tab counts the rows with a ring.
 #[tokio::test]
 async fn groups_with_prs_that_need_you_come_first_and_the_rest_start_folded() {
     let f = fixture(false).await;
@@ -10654,40 +10684,29 @@ async fn groups_with_prs_that_need_you_come_first_and_the_rest_start_folded() {
     let quiet = f.new_label("Quiet", None);
     f.store().add_member(wants, &key(7), "me").unwrap();
     f.label_pr(quiet, &quiet_snapshot(61, "Left alone"));
-    let at = |page: &str, id: i64| position(page, &format!(r#"id="label-{id}""#));
     let badge = r#"<span class="gyou">1 for you</span>"#;
 
     let page = f.get("/").await.body;
     let owed = list_of(&page, "owed");
-    let section = position(owed, r#"id="owed-needs-you""#);
-    let groups = position(
-        owed,
-        r#"<h3 class="group-h plain" id="owed-groups">Groups "#,
-    );
-    assert!(section < groups && groups < at(owed, wants), "{owed}");
-    // Though the other is newer.
-    assert!(at(owed, wants) < at(owed, quiet), "{owed}");
-    assert!(group_row(owed, wants).contains(badge), "{owed}");
-    assert!(!group_row(owed, quiet).contains("gyou"), "{owed}");
+    let names = |page: &str| -> Vec<String> {
+        let boxes = boxes(list_of(page, "owed")).into_iter();
+        boxes.map(|(name, ..)| name).collect()
+    };
+    assert_eq!(names(&page), ["Wants you", "Ungrouped", "Quiet"], "{owed}");
+    // A group's header says only how many PRs it has.
+    assert!(!owed.contains("gyou"), "{owed}");
     let folds =
         |page: &str, id: i64| page.contains(&format!(r#"id="label-{id}" data-starts-folded>"#));
     assert!(!folds(owed, wants) && folds(owed, quiet), "{owed}");
-    // The heading says where the rest are, and the two make the tab's count.
-    assert!(
-        owed.contains(&format!(
-            r##"<a class="more-in" href="#label-{wants}">and 1 in Wants you below</a>"##
-        )),
-        "{owed}"
-    );
-    let tab: usize = owed_need_chip(&page)
-        .and_then(|chip| chip.split(' ').next())
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(owed.matches(r#"<span class="t wants">"#).count(), tab);
-    let heading = headings(owed).remove(0);
-    let alone: usize = heading["Needs you · ".len()..].trim().parse().unwrap();
-    assert_eq!(alone + 1, tab, "{heading}");
+    let rings = owed.matches(r#"<span class="goldring"#).count();
+    assert_eq!(owed.matches(r#"<span class="t wants">"#).count(), rings);
+    assert_eq!(tab_counts(&page, "owed").1, Some(&*rings.to_string()));
+    // With nothing for you in it, Ungrouped comes after the group with none.
+    f.store().set_archived(&key(8), true, "me").unwrap();
+    let page = f.get("/").await.body;
+    assert_eq!(names(&page), ["Wants you", "Quiet", "Ungrouped"], "{page}");
+    // It starts open.
+    assert!(page.contains(r#"<div class="lgroup gloose" id="owed-ungrouped">"#));
 
     // While you filter, no group hides what you asked for.
     let page = f.get("/?q=alone").await.body;
@@ -10719,8 +10738,6 @@ async fn the_script_folds_a_group_with_nothing_for_you_unless_you_unfolded_it() 
         "keptOpen.has(group.id) || holdsSelected(group);",
         // Open for a filter isn't open for good.
         "if (open && !group.closest(\"[data-filtered]\")) keptOpen.add(group.id);",
-        // Following a heading's link isn't folding it.
-        "if (!heading || e.target.closest(\"a\")) return;",
         // A post keeps the groups newest first, whichever need you.
         "-Number(r.dataset.group || 0)",
     ] {
@@ -10736,16 +10753,11 @@ async fn the_status_facet_offers_held_and_filters_to_it() {
     let f = fixture(true).await;
     queue_pr(&f, 51, "Manual hold", Some(Ok(&[])));
     let index = f.get("/?status=held").await.body;
-    assert!(index.contains("Manual hold"), "{index}");
-    assert!(!index.contains("Add the thing"), "{index}");
-    assert!(!index.contains("Fix &lt;script&gt; escaping"), "{index}");
-    assert_eq!(headings(&index)[0], "Held · 1", "{index}");
+    assert_eq!(titles(list_of(&index, "owed")), ["Manual hold"], "{index}");
     assert!(index.contains(r#"value="held""#), "{index}");
     assert!(index.contains("not applied here: Held"), "{index}");
-    // A filter that hides every held row hides the group.
     let index = f.get("/?status=needs-you").await.body;
-    assert!(!index.contains("Manual hold"), "{index}");
-    assert!(!headings(&index).iter().any(|h| h.starts_with("Held")));
+    assert!(!titles(&index).contains(&"Manual hold"), "{index}");
 }
 
 #[tokio::test]
@@ -15566,16 +15578,14 @@ fn list_of<'a>(body: &'a str, id: &str) -> &'a str {
 }
 
 /// The group `label`'s block in `list`: its row and its members, up to the
-/// next group or status section.
+/// next box.
 fn group_block(list: &str, label: i64) -> &str {
     let at = position(list, &format!(r#"id="label-{label}""#));
     let at = list[..at].rfind("<div").unwrap();
     let rest = &list[at..];
-    let end = [r#"<div class="lgroup""#, r#"<details class="grp"#]
-        .iter()
-        .filter_map(|next| rest[1..].find(next).map(|end| end + 1))
-        .min()
-        .unwrap_or(rest.len());
+    let end = rest[1..]
+        .find(r#"<div class="lgroup"#)
+        .map_or(rest.len(), |end| end + 1);
     &rest[..end]
 }
 
@@ -15607,7 +15617,7 @@ async fn group_rows_list_open_groups_newest_first_in_their_tab() {
     );
     // Review groups are rows of Reviews you owe only.
     assert!(
-        !list_of(&page.body, "mine").contains("lgroup"),
+        !list_of(&page.body, "mine").contains(r#"id="label-"#),
         "{}",
         page.body
     );
@@ -15959,7 +15969,7 @@ async fn group_members_show_under_their_row_as_the_filter_and_window_leave_them(
     let block = group_block(owed, label);
     for snap in [&spring, &marble] {
         assert!(block.contains(&row_of(&snap.key)), "{block}");
-        // Under its group, not in a status section too.
+        // Under its group, not in Ungrouped too.
         assert_eq!(owed.matches(&row_of(&snap.key)).count(), 1, "{owed}");
     }
     assert!(!page.contains(&row_of(&old.key)), "{page}");
@@ -16108,12 +16118,12 @@ async fn a_review_group_row_with_nothing_left_offers_no_review_all_left() {
 #[tokio::test]
 async fn no_group_rows_without_an_open_group_and_the_refresh_brings_them() {
     let f = fixture(false).await;
-    assert!(!f.get("/").await.body.contains("lgroup"));
+    assert!(!f.get("/").await.body.contains(r#"id="label-"#));
 
     let done = f.new_label("Done", None);
     f.store().close_label(done).unwrap();
     let page = f.get("/").await.body;
-    assert!(!page.contains("lgroup"), "{page}");
+    assert!(!page.contains(r#"id="label-"#), "{page}");
     assert!(page.contains("1 past group"), "{page}");
     // The rows are in the lists, so the lists' refresh brings them.
     assert!(!crate::filter::REFRESHED.contains("#groups"));
@@ -16157,8 +16167,8 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         // On its focused name, Enter's click is the row's, as a mouse's is;
         // the browser keeps only what opens a link elsewhere.
         "      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;\n      e.preventDefault();",
-        // Your ungrouped PRs' row has nothing to open.
-        "else if (row.dataset.href) go(row.dataset.href);\n        else return;",
+        // The ungrouped PRs' row folds its box as a group's does.
+        r#"row.matches(".lgroup > [data-row]")"#,
         // But not the click that closes a More menu, nor does More keep the
         // focus from a click, so Enter still folds the row.
         "if (!e.altKey && dismissed !== e) toggleGroup(row);",
@@ -16210,7 +16220,7 @@ async fn the_refresh_keeps_a_hovered_row_and_popover_steady() {
     for needle in [
         ".ib:hover,\n.ib.hov {",
         ".ib.hov > .a,\n.ib.selected > .a,",
-        ".ib.held-row:not(:hover, .hov, .selected, :focus-within) > .a {",
+        ".ib[data-status=\"held\"]:not(:hover, .hov, .selected, :focus-within) > .a {",
         ".rb.hov > .pop,",
         ".pp.hov > .pop,",
         ".lbb.hov .pop,",

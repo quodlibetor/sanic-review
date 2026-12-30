@@ -18,14 +18,14 @@ use sanic_core::{
     pr::{ClosedAs, PrKey, is_login},
     repo::RepoName,
     reviewers::Stance,
-    stack::{Stack, StackPlace, Stackable, arrange},
+    stack::{Stack, arrange},
     start::ReviewNow,
     state::Approval,
     status::{MineFacts, Standing, Status},
 };
 use sanic_store::{
     ClosedWhy, Label, LabelId, LabelKind, LabelPin, MAX_LABEL_PINNED, MAX_MINE_PINNED, Member,
-    MemberRow, MyPr, Progress, Removal, Renamed, Restored, StackRow, is_approved, progress,
+    MemberRow, Progress, Removal, Renamed, Restored, is_approved, progress,
 };
 use serde::Deserialize;
 use tracing::info;
@@ -144,6 +144,40 @@ impl Group {
             overview,
             polled,
             hide_approved,
+        })
+    }
+
+    /// The PRs of `kind`'s tab in no group, `prs`, read as a group's members
+    /// are, for their bar and their copy. It's no group in the store: it has
+    /// no page, and its label's id is none's.
+    pub(crate) fn loose(app: &App, kind: LabelKind, prs: Vec<Member>) -> Result<Self, Error> {
+        let mut members = Vec::with_capacity(prs.len());
+        {
+            let store = app.store();
+            for (seq, pr) in (0..).zip(prs) {
+                members.extend(
+                    store
+                        .member_row(pr, seq, &app.me)
+                        .map_err(Error::internal)?,
+                );
+            }
+        }
+        let overview = Overview::load_label(app, &members).map_err(Error::internal)?;
+        Ok(Self {
+            label: Label {
+                id: 0,
+                name: groups::UNGROUPED.into(),
+                kind,
+                source: None,
+                created_at: String::new(),
+                closed_at: None,
+                closed_why: None,
+                members: u32::try_from(members.len()).unwrap_or(u32::MAX),
+            },
+            members,
+            overview,
+            polled: HashSet::new(),
+            hide_approved: false,
         })
     }
 
@@ -1247,18 +1281,25 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> Option<slack::SlackCopy> {
     if !group.members.is_empty() && group.members.iter().all(|m| group.left_out(m)) {
         return None;
     }
+    Some(slack::render(
+        &group.label.name,
+        &copy_blocks(app, group, |m| group.left_out(m)),
+        &app.slack_emoji(),
+    ))
+}
+
+/// The lines of `group`'s copy by repo and stack, without the members that
+/// `skip` picks.
+fn copy_blocks(app: &App, group: &Group, skip: impl Fn(&MemberRow) -> bool) -> Vec<Block> {
     let line = |member: &MemberRow| {
         let marks = marks(app, group, member)?;
         Some(Line {
             key: member.member.key().clone(),
-            title: match &member.member {
-                Member::Owed(pr) => pr.title.clone(),
-                Member::Mine(pr) => pr.title.clone(),
-            },
+            title: member.member.title().to_owned(),
             marks,
         })
     };
-    let blocks: Vec<Block> = group
+    group
         .arranged()
         .into_iter()
         .map(|(repo, stacks)| Block {
@@ -1266,82 +1307,21 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> Option<slack::SlackCopy> {
             stacks: stacks
                 .iter()
                 .map(|stack| {
-                    let copied = stack.members.iter().filter(|m| !group.left_out(m));
+                    let copied = stack.members.iter().filter(|m| !skip(m));
                     copied.filter_map(line).collect::<Vec<_>>()
                 })
                 .filter(|stack| !stack.is_empty())
                 .collect(),
         })
         .filter(|block: &Block| !block.stacks.is_empty())
-        .collect();
-    Some(slack::render(
-        &group.label.name,
-        &blocks,
-        &app.slack_emoji(),
-    ))
+        .collect()
 }
 
-/// One of your open PRs in no group, as stacks are arranged.
-struct Loose<'a> {
-    pr: &'a MyPr,
-    row: StackRow,
-}
-
-impl Stackable for Loose<'_> {
-    fn repo(&self) -> &RepoName {
-        self.row.repo()
-    }
-
-    fn number(&self) -> u32 {
-        self.row.number()
-    }
-
-    fn head_ref(&self) -> Option<&str> {
-        self.row.head_ref()
-    }
-
-    fn base_ref(&self) -> Option<&str> {
-        self.row.base_ref()
-    }
-
-    fn stack(&self) -> Option<StackPlace> {
-        self.row.stack()
-    }
-}
-
-/// `prs`, your open PRs in no group, as Copy for Slack writes them: each
-/// repo's in the order of a group of your PRs.
-pub(crate) fn loose_copy(
-    app: &App,
-    overview: &Overview,
-    prs: &[&MyPr],
-) -> Result<slack::LooseCopy, Error> {
-    let mut loose = Vec::with_capacity(prs.len());
-    {
-        let store = app.store();
-        for pr in prs {
-            if let Some(row) = store.stack_row(&pr.key).map_err(Error::pr(&pr.key))? {
-                loose.push(Loose { pr, row });
-            }
-        }
-    }
-    let line = |loose: &Loose| Line {
-        key: loose.pr.key.clone(),
-        title: loose.pr.title.clone(),
-        marks: marks_mine(overview.mine_facts(loose.pr, None)),
-    };
-    let blocks: Vec<Block> = arrange(loose)
-        .into_iter()
-        .map(|repo| Block {
-            repo: repo.repo.clone(),
-            stacks: repo
-                .by_work(|_| false, |loose| loose.row.updated_at.as_deref())
-                .iter()
-                .map(|stack| stack.members.iter().map(line).collect())
-                .collect(),
-        })
-        .collect();
-    Ok(slack::render_loose(&blocks, &app.slack_emoji()))
+/// A tab's PRs in no group, as Copy for Slack writes them in the order of a
+/// group of their kind, less the archived ones. `None` without any others.
+pub(crate) fn loose_copy(app: &App, loose: &Group) -> Option<slack::LooseCopy> {
+    let blocks = copy_blocks(app, loose, |m| m.archived);
+    (!blocks.is_empty()).then(|| slack::render_loose(loose.label.kind, &blocks, &app.slack_emoji()))
 }
 
 // Review all left.

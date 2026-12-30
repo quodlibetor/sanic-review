@@ -206,8 +206,10 @@ sanic-review install-skill       # teach your Claude Code agents to group PRs an
 
 ## A short tour
 
-**The index** has two tabs, "Reviews you owe" and "Your PRs", each in
-sections by what the PRs want from you. Reviews you owe are **Needs you** (drafts to decide on,
+**The index** has two tabs, "Reviews you owe" and "Your PRs", each in boxes:
+one for each group of PRs, and "Ungrouped" for the rest. A gold ring marks each
+PR that needs you, and those lead in Ungrouped. A tab says how many don't need
+you, then in gold how many do; click that to see only those. Reviews you owe are **Needs you** (drafts to decide on,
 comments to answer, a review you haven't looked at, a failed run, or
 a PR nobody has approved whose request was cleared by a comment review, yours or a teammate's,
 which leads with `Not approved`, or `Needs re-review` once commits are pushed since your own review),
@@ -232,7 +234,7 @@ doesn't: `Unpushed`, `Local differs`, `Local conflict` or `Description differs`
 The row ends with who has reviewed the PR and how.
 A group of PRs (pasted from Slack, or added from a row's `group` menu or `labels add`)
 is a box of its own, under a one-line header: its name, a bar of how far its
-PRs have got, how many need you and how many it has. Click the header to fold
+PRs have got, and how many it has. Click the header to fold
 it, or the name for the group's own page. A PR there that sanic-review isn't
 polling, such as one in a repo no profile covers, says `Not polled` rather than
 what GitHub last said of it.

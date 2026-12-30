@@ -28,19 +28,19 @@ use sanic_core::{
     status::{MineFacts, Modifier, OwedFacts, Standing, Status},
 };
 use sanic_store::{
-    Decided, Label, LabelKind, List, Member, MemberRow, MyPr, OwedReview, RowFacts, is_approved,
+    Decided, LabelId, LabelKind, List, Member, MemberRow, MyPr, OwedReview, RowFacts, is_approved,
 };
 use serde::Deserialize;
 use tracing::info;
 
 use crate::{
     App, Error, Shared,
-    cells::{self, LeadPop, ReviewedBy, plural},
+    cells::{self, LeadPop, ReviewedBy, plural, ring},
     filter::{self, IndexQuery, RowValues, Side, count},
     groups,
     groups::GroupRows,
     hold,
-    labels::{Group, loose_copy},
+    labels::Group,
     local, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref, row_key},
     pr::icon,
@@ -447,17 +447,11 @@ pub async fn index(
         .collect();
     let rows = RowGroups::load(&app)?;
     let mut groups = GroupRows::load(&app, query.href())?;
-    // Whatever the filter leaves: the copy is of what the tab lists.
-    let held_by = groups.holders(LabelKind::Mine);
-    let loose: Vec<&MyPr> = listed
-        .mine
-        .iter()
-        .map(|l| l.pr)
-        .filter(|pr| !pr.archived && !held_by.contains_key(&pr.key))
-        .collect();
-    if !loose.is_empty() {
-        groups.loose = Some(loose_copy(&app, &overview, &loose)?);
-    }
+    // Whatever the filter leaves: the bar and the copy are of what a tab lists.
+    let loose = members_in_no_group(&groups, LabelKind::Review, &listed.owed);
+    groups.load_loose(&app, LabelKind::Review, loose)?;
+    let loose = members_in_no_group(&groups, LabelKind::Mine, &listed.mine);
+    groups.load_loose(&app, LabelKind::Mine, loose)?;
     let content = html! {
         (row_groups::note(&app, raw.as_deref(), &query.href()))
         (tabs(&app, &overview.hidden, &listed, &query))
@@ -536,7 +530,7 @@ impl<'a> Listed<'a> {
                 let group = (!pr.archived).then(|| MyGroup::of(pr, overview));
                 let values = RowValues {
                     list: Side::Mine,
-                    statuses: vec![group.map_or("archived", MyGroup::status)],
+                    statuses: vec![my_status(group)],
                     author: None,
                     reviewers: reviewers(&pr.key),
                     repo: pr.key.repo.to_string(),
@@ -592,8 +586,9 @@ fn row_states(
         .collect()
 }
 
-/// Where an owed review sits in the index, by what it asks of you.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where an owed review sits in the index, by what it asks of you, in the
+/// order its rows go in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OwedGroup {
     /// Drafts to decide on or post, a review you haven't looked at or
     /// have yet to write, comments to answer, a run that failed, or a
@@ -619,7 +614,7 @@ impl OwedGroup {
     /// Its [`filter::STATUSES`] value.
     fn status(self) -> &'static str {
         match self {
-            Self::NeedsYou => "needs-you",
+            Self::NeedsYou => filter::NEEDS_YOU,
             Self::Held => "held",
             Self::InFlight => "in-flight",
             Self::NotQueued => "not-queued",
@@ -669,8 +664,8 @@ pub(crate) fn request_cleared(pr: &OwedReview) -> Option<ClearedBy> {
     pr.request_cleared.filter(|_| !pr.archived)
 }
 
-/// Where one of your PRs sits in the index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where one of your PRs sits in the index, in the order its rows go in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MyGroup {
     /// Comments to answer, changes requested or feedback you haven't
     /// pushed since, drafts to decide on or post, conflicts, or an approval
@@ -687,7 +682,7 @@ impl MyGroup {
     /// Its [`filter::STATUSES`] value.
     fn status(self) -> &'static str {
         match self {
-            Self::NeedsYou => "needs-you",
+            Self::NeedsYou => filter::NEEDS_YOU,
             Self::Ready => "ready",
             Self::WaitingOnReviewers => "waiting",
         }
@@ -710,18 +705,23 @@ impl MyGroup {
     }
 }
 
+/// The [`filter::STATUSES`] value of one of your PRs, `None` being archived.
+fn my_status(group: Option<MyGroup>) -> &'static str {
+    group.map_or("archived", MyGroup::status)
+}
+
 fn owed_needs_you(pr: &OwedReview, overview: &Overview) -> bool {
     OwedGroup::of(pr, overview) == OwedGroup::NeedsYou
 }
 
 fn mine_needs_you(pr: &MyPr, overview: &Overview) -> bool {
-    // Archived ones are apart from the groups.
+    // Archived ones are apart from the rest.
     !pr.archived && MyGroup::of(pr, overview) == MyGroup::NeedsYou
 }
 
 /// Whether a group's `member` is one of those that need you, as its tab
-/// counts them and its bold title says; never one that's merged, closed or
-/// gone.
+/// counts them and its gold ring and bold title say; never one that's merged,
+/// closed or gone.
 pub(crate) fn needs_you(member: &MemberRow, overview: &Overview) -> bool {
     member.closed_as.is_none()
         && match &member.member {
@@ -795,7 +795,7 @@ pub(crate) fn status_tag(status: Status) -> Tag {
         Status::Queued => Tag::new("Queued", Tone::Run, Shape::Ring),
         Status::Running => Tag::new("Running", Tone::Run, Shape::Spinner),
         Status::YouApproved => Tag::new("You approved", Tone::Good, Shape::Check),
-        // Only a cleared request puts the PR under Needs you, which ink says.
+        // Only a cleared request makes the PR need you, which ink says.
         Status::NotApproved { cleared: true } => Tag::new("Not approved", Tone::Need, Shape::Ring),
         Status::NotApproved { cleared: false } => waits("Not approved", Shape::Ring),
         Status::WaitingOnAuthor => waits("Waiting on author", Shape::Ring),
@@ -850,9 +850,9 @@ pub(crate) fn optional_failing(key: &PrKey, word: &str) -> Markup {
     }
 }
 
-/// Both lists, grouped by what they ask of you. The page rereads them, and
-/// the counts, when something changes (see [`crate::live`]), as the TUI
-/// rereads the store.
+/// Both lists, each in boxes: its groups, and its PRs in none. The page
+/// rereads them, and the counts, when something changes (see
+/// [`crate::live`]), as the TUI rereads the store.
 fn lists(
     app: &App,
     overview: &Overview,
@@ -876,25 +876,18 @@ fn lists(
 }
 
 /// The lists' tabs, shown only with the script, which picks one. Each
-/// counts its list, and those in it that need you, as its headings do.
+/// counts the PRs of its list that don't need you, and beside it a chip
+/// those that do.
 /// On their right, the open tab's archived PRs' link and the recency
 /// window's note; without the script that one is all the line shows, and
 /// each list's heading has the link.
 fn tabs(app: &App, hidden: &Hidden, listed: &Listed, query: &IndexQuery) -> Markup {
-    let owed = shown(&listed.owed, query);
-    let mine = shown(&listed.mine, query);
-    let owed_need = owed
-        .iter()
-        .filter(|l| l.group == OwedGroup::NeedsYou)
-        .count();
-    let mine_need = mine
-        .iter()
-        .filter(|l| l.group == Some(MyGroup::NeedsYou))
-        .count();
+    let owed = Tally::of(&listed.owed, query, |l| l.group == OwedGroup::NeedsYou);
+    let mine = Tally::of(&listed.mine, query, |l| l.group == Some(MyGroup::NeedsYou));
     html! {
         div #tabs .tabs {
-            (tab("owed", "Reviews you owe", owed.len(), listed.owed.len(), owed_need))
-            (tab("mine", "Your PRs", mine.len(), listed.mine.len(), mine_need))
+            (tab("owed", "Reviews you owe", owed, query))
+            (tab("mine", "Your PRs", mine, query))
             div.tabtools {
                 @for (side, archived) in [("owed", listed.archived.0), ("mine", listed.archived.1)] {
                     @if let Some(toggle) = archived_toggle(query, archived) {
@@ -907,13 +900,102 @@ fn tabs(app: &App, hidden: &Hidden, listed: &Listed, query: &IndexQuery) -> Mark
     }
 }
 
-fn tab(list: &str, title: &str, shown: usize, listed: usize, need: usize) -> Markup {
-    html! {
-        button.tab type="button" data-tab=(list) aria-controls=(list) aria-pressed="false" {
-            (title) " " span.dim { (count(shown, listed)) }
+/// How many PRs a list has, and how many of them need you: each as the
+/// filter leaves it, of how many without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Tally {
+    all: (usize, usize),
+    need: (usize, usize),
+}
+
+impl Tally {
+    fn of<P, G>(
+        listed: &[Listing<P, G>],
+        query: &IndexQuery,
+        needs: impl Fn(&Listing<P, G>) -> bool,
+    ) -> Self {
+        let shown = shown(listed, query);
+        Self {
+            all: (shown.len(), listed.len()),
+            need: (
+                shown.iter().filter(|l| needs(l)).count(),
+                listed.iter().filter(|l| needs(l)).count(),
+            ),
+        }
+    }
+
+    /// The tab's count and its chip's, which add up to the list's. With no
+    /// PR that needs you to show there's no chip, and the count is the list's.
+    fn split(self) -> (String, Option<String>) {
+        let ((all, all_of), (need, need_of)) = (self.all, self.need);
+        if need == 0 {
+            (count(all, all_of), None)
+        } else {
+            (
+                count(all - need, all_of - need_of),
+                Some(count(need, need_of)),
+            )
+        }
+    }
+
+    /// The list's own heading, which shows without the script: all of it, and
+    /// how many need you, if any do.
+    fn heading(self) -> Markup {
+        let ((all, all_of), (need, need_of)) = (self.all, self.need);
+        html! {
+            (count(all, all_of)) " total"
             @if need > 0 {
-                " " span.chip.u-act { (need) (if need == 1 { " needs you" } else { " need you" }) }
+                ", " (count(need, need_of)) (if need == 1 { " needs you" } else { " need you" })
             }
+        }
+    }
+}
+
+fn tab(list: &str, title: &str, tally: Tally, query: &IndexQuery) -> Markup {
+    let (rest, need) = tally.split();
+    html! {
+        // The chip is beside the button: neither may hold the other.
+        span.tabw data-for=(list) {
+            button.tab type="button" data-tab=(list) aria-controls=(list) aria-pressed="false" {
+                (title) " " span.dim { (rest) }
+            }
+            @if let Some(need) = need { (need_chip(list, title, tally.need.0, &need, query)) }
+        }
+    }
+}
+
+/// What a click on a chip does once only what needs you shows: on the open
+/// tab, and on the other, which stays filtered.
+const SHOW_ALL: &str = "Click to show all again.";
+const SWITCH_TAB: &str = "Click to switch to this tab, still showing only these.";
+
+/// The chip of how many of a list's PRs need you, `words`: a link to the
+/// index with only those, or with all again once it's so. The script picks
+/// the list's tab too, and from the other tab keeps a filter that's on.
+fn need_chip(list: &str, title: &str, need: usize, words: &str, query: &IndexQuery) -> Markup {
+    let on = query.only_needs_you();
+    let toggle = query.toggling_needs_you().href();
+    let says = format!(
+        "{} {} you: something in {} waits on you, such as drafts to decide on or comments to answer.",
+        plural(u32::try_from(need).unwrap_or(u32::MAX), "PR", "PRs"),
+        if need == 1 { "needs" } else { "need" },
+        if need == 1 { "it" } else { "them" },
+    );
+    let click = if on {
+        SHOW_ALL
+    } else {
+        "Click to show only these."
+    };
+    html! {
+        // An id, so focus on it survives the refresh.
+        a.goldchip.on[on] id={ "needs-" (list) } data-needs=(list)
+            href=(toggle)
+            // Only the script knows which tab is open, and picks between these.
+            data-here=[on.then_some(SHOW_ALL)] data-there=[on.then_some(SWITCH_TAB)]
+            data-here-href=[on.then_some(&toggle)] data-there-href=[on.then(|| query.href())]
+            title={ (says) " " (click) }
+            aria-label={ (title) ": " (words) ". " (says) " " (click) } {
+            (ring(false, None)) (words)
         }
     }
 }
@@ -953,9 +1035,10 @@ fn owed_list(
 ) -> Markup {
     let archived = listed.archived.0;
     let listed = &listed.owed[..];
+    let tally = Tally::of(listed, query, |l| l.group == OwedGroup::NeedsYou);
     let shown = shown(listed, query);
     let back = query.href();
-    let blocks = group_blocks(
+    let mut blocks = group_blocks(
         groups,
         LabelKind::Review,
         listed,
@@ -966,37 +1049,31 @@ fn owed_list(
         query,
         app,
     );
-    // A PR in a group shows under it, not in a status section.
     let held_by = groups.holders(LabelKind::Review);
-    let loose = |l: &&Listing<OwedReview, OwedGroup>| !held_by.contains_key(&l.pr.key);
-    // The section's rows the filter leaves, and how many it has without it.
-    let group = |group| -> (Vec<&OwedReview>, usize) {
-        let mut prs: Vec<_> = shown
-            .iter()
-            .filter(|l| l.group == group && loose(l))
-            .map(|l| l.pr)
-            .collect();
-        // New reviews first; otherwise the store's order.
-        prs.sort_by_key(|pr| !overview.unseen.contains(&pr.key));
-        (
-            prs,
-            listed
-                .iter()
-                .filter(|l| l.group == group && loose(l))
-                .count(),
-        )
-    };
-    let (need, held, flight, unqueued, quiet) = (
-        group(OwedGroup::NeedsYou),
-        group(OwedGroup::Held),
-        group(OwedGroup::InFlight),
-        group(OwedGroup::NotQueued),
-        group(OwedGroup::Quiet),
+    let mut loose = in_no_group(&held_by, shown.iter().copied());
+    // By what they ask of you, new reviews first; otherwise the store's order.
+    loose.sort_by_key(|l| (l.group, !overview.unseen.contains(&l.pr.key)));
+    let ungrouped = ungrouped(
+        groups,
+        LabelKind::Review,
+        &loose,
+        &in_no_group(&held_by, listed),
+        |l| owed_row(app, l.pr, l.group, overview, rows, &back),
+        &Tail {
+            group: OwedGroup::Quiet,
+            id: "owed-quiet",
+            heading: "Nothing to do now",
+            open: false,
+        },
+    );
+    blocks.add(
+        ungrouped,
+        loose.iter().any(|l| l.group == OwedGroup::NeedsYou),
     );
     html! {
         section.list #owed {
             h2 {
-                span.ttl { "Reviews you owe " span.dim { (count(shown.len(), listed.len())) } }
+                span.ttl { "Reviews you owe " span.dim { (tally.heading()) } }
                 span.sp { @if let Some(toggle) = archived_toggle(query, archived) { (toggle) } }
             }
             (hidden_banner(
@@ -1004,63 +1081,81 @@ fn owed_list(
                 listed.len() - shown.len(),
                 filter::not_applied(&query.filter, Side::Owed, &app.me).as_deref(),
             ))
-            @if !need.0.is_empty() {
-                (group_section(
-                    "owed-needs-you",
-                    true,
-                    &html! {
-                        span.group-h {
-                            "Needs you · " (count(need.0.len(), need.1)) (blocks.also_need_you())
-                        }
-                    },
-                    &html! { @for pr in &need.0 { (owed_row(app, pr, OwedGroup::NeedsYou, overview, rows, &back)) } },
-                ))
-            }
-            (blocks.render("owed-groups"))
+            (blocks.render())
             @if listed.is_empty() { p.dim { "No reviews requested." } }
-            @if !held.0.is_empty() {
-                (group_section(
-                    "owed-held",
-                    true,
-                    &html! { span.group-h { "Held · " (count(held.0.len(), held.1)) } },
-                    &html! { @for pr in &held.0 { (owed_row(app, pr, OwedGroup::Held, overview, rows, &back)) } },
-                ))
-            }
-            @if !flight.0.is_empty() {
-                (group_section(
-                    "owed-in-flight",
-                    true,
-                    &html! { span.group-h { "In flight · " (count(flight.0.len(), flight.1)) } },
-                    &html! { @for pr in &flight.0 { (owed_row(app, pr, OwedGroup::InFlight, overview, rows, &back)) } },
-                ))
-            }
-            @if !unqueued.0.is_empty() {
-                (group_section(
-                    "owed-not-queued",
-                    true,
-                    &html! { span.group-h { "Not queued · " (count(unqueued.0.len(), unqueued.1)) } },
-                    &html! { @for pr in &unqueued.0 { (owed_row(app, pr, OwedGroup::NotQueued, overview, rows, &back)) } },
-                ))
-            }
-            @if !quiet.0.is_empty() {
-                (group_section(
-                    "owed-quiet",
-                    false,
-                    &html! { span.group-h { "Nothing to do now · " (count(quiet.0.len(), quiet.1)) } },
-                    &html! { @for pr in &quiet.0 { (owed_row(app, pr, OwedGroup::Quiet, overview, rows, &back)) } },
-                ))
-            }
         }
     }
 }
 
-/// A group of a list: its heading is the `<summary>`, so a click or the
-/// keyboard folds it. `id` is fixed, never from PR data; the script
-/// remembers each group's state by it. The Quiet group alone is `.quiet`.
-fn group_section(id: &str, open: bool, heading: &Markup, rows: &Markup) -> Markup {
+/// The PRs of `kind`'s tab, `listed`, in no group of its kind.
+fn members_in_no_group<P: Keyed, G>(
+    groups: &GroupRows,
+    kind: LabelKind,
+    listed: &[Listing<P, G>],
+) -> Vec<Member> {
+    in_no_group(&groups.holders(kind), listed)
+        .iter()
+        .map(|l| l.pr.member())
+        .collect()
+}
+
+/// The listings `held_by` has in no group.
+fn in_no_group<'l, 'a: 'l, P: Keyed, G>(
+    held_by: &HashMap<PrKey, LabelId>,
+    listings: impl IntoIterator<Item = &'l Listing<'a, P, G>>,
+) -> Vec<&'l Listing<'a, P, G>> {
+    listings
+        .into_iter()
+        .filter(|l| !held_by.contains_key(l.pr.key()))
+        .collect()
+}
+
+/// The rows at the end of an Ungrouped box that fold by themselves: those of
+/// `group`.
+struct Tail<G> {
+    group: G,
+    /// Fixed, never from PR data; the script remembers its fold by it.
+    id: &'static str,
+    heading: &'static str,
+    open: bool,
+}
+
+/// A tab's Ungrouped box: the `shown` of its `listed` PRs in no group, in
+/// the order given, those of `tail` last. `None` when it lists none: one the
+/// filter empties keeps its header, as a group does, and so its tick.
+fn ungrouped<'a, P, G: PartialEq>(
+    groups: &GroupRows,
+    kind: LabelKind,
+    shown: &[&Listing<'a, P, G>],
+    listed: &[&Listing<'a, P, G>],
+    row: impl Fn(&Listing<'a, P, G>) -> Markup,
+    tail: &Tail<G>,
+) -> Option<Markup> {
+    if listed.is_empty() {
+        return None;
+    }
+    let folds = |l: &&&Listing<P, G>| l.group == tail.group;
+    let last: Vec<_> = shown.iter().filter(folds).collect();
+    let all = listed.iter().filter(folds).count();
+    let rows = html! {
+        @for l in shown.iter().filter(|l| !folds(l)) { (row(l)) }
+        @if !last.is_empty() {
+            (fold_section(
+                tail,
+                &count(last.len(), all),
+                &html! { @for l in &last { (row(l)) } },
+            ))
+        }
+    };
+    Some(groups.ungrouped(kind, &rows, shown.len(), listed.len()))
+}
+
+/// The end of an Ungrouped box: its heading is the `<summary>`, so a click
+/// or the keyboard folds it. One that starts folded is `.quiet`.
+fn fold_section<G>(tail: &Tail<G>, count: &str, rows: &Markup) -> Markup {
     html! {
-        details.grp.quiet[id == "owed-quiet"] #(id) open[open] {
-            summary { (heading) }
+        details.grp.quiet[!tail.open] #(tail.id) open[tail.open] {
+            summary { span.group-h { (tail.heading) " · " (count) } }
             (rows)
         }
     }
@@ -1085,53 +1180,46 @@ fn my_list(
     });
     let archived = listed.archived.1;
     let listed = &listed.mine[..];
+    let tally = Tally::of(listed, query, |l| l.group == Some(MyGroup::NeedsYou));
     let shown = shown(listed, query);
     let back = query.href();
-    let blocks = group_blocks(
+    let mut blocks = group_blocks(
         groups,
         LabelKind::Mine,
         listed,
         &shown,
-        |l| my_row(app, l.pr, overview, rows, &back),
+        |l| my_row(app, l.pr, l.group, overview, rows, &back),
         |group, member| finished_row(app, group, member, rows, query),
         |l| l.group == Some(MyGroup::NeedsYou),
         query,
         app,
     );
     let held_by = groups.holders(LabelKind::Mine);
-    let loose = |l: &&Listing<MyPr, Option<MyGroup>>| !held_by.contains_key(&l.pr.key);
-    let group = |group: Option<MyGroup>| -> (Vec<&MyPr>, usize) {
-        let prs = shown
-            .iter()
-            .filter(|l| l.group == group && loose(l))
-            .map(|l| l.pr)
-            .collect();
-        (
-            prs,
-            listed
-                .iter()
-                .filter(|l| l.group == group && loose(l))
-                .count(),
-        )
-    };
-    let section = |which, id, heading, also: &Markup| {
-        let (prs, all) = group(which);
-        html! {
-            @if !prs.is_empty() {
-                (group_section(
-                    id,
-                    true,
-                    &html! { span.group-h { (heading) " · " (count(prs.len(), all)) (also) } },
-                    &html! { @for pr in &prs { (my_row(app, pr, overview, rows, &back)) } },
-                ))
-            }
-        }
-    };
+    let mut loose = in_no_group(&held_by, shown.iter().copied());
+    // By what they ask of you, the archived last; otherwise the store's order.
+    loose.sort_by_key(|l| (l.group.is_none(), l.group));
+    let ungrouped = ungrouped(
+        groups,
+        LabelKind::Mine,
+        &loose,
+        &in_no_group(&held_by, listed),
+        |l| my_row(app, l.pr, l.group, overview, rows, &back),
+        &Tail {
+            group: None,
+            id: "mine-archived",
+            heading: "Archived",
+            open: true,
+        },
+    );
+    blocks.add(
+        ungrouped,
+        loose.iter().any(|l| l.group == Some(MyGroup::NeedsYou)),
+    );
     let note = filter::not_applied(&query.filter, Side::Mine, &app.me);
     html! {
         section.list #mine {
             h2 {
-                span.ttl { "Your PRs " span.dim { (count(shown.len(), listed.len())) } }
+                span.ttl { "Your PRs " span.dim { (tally.heading()) } }
                 (clear_finished(app, groups, &back))
                 @if approved_hidden.is_none() {
                     (hide_approved_form(app, true, "hide approved", &back))
@@ -1140,8 +1228,7 @@ fn my_list(
             }
             @if let Some(n) = approved_hidden { (approved_banner(app, n.len(), unlisted, &back)) }
             (hidden_banner(query, listed.len() - shown.len(), note.as_deref()))
-            (section(MyGroup::NeedsYou.into(), "mine-needs-you", "Needs you", &blocks.also_need_you()))
-            (blocks.render("mine-groups"))
+            (blocks.render())
             @if listed.is_empty() {
                 p.dim {
                     @if approved_hidden.is_some_and(|hidden| !hidden.is_empty()) {
@@ -1151,20 +1238,6 @@ fn my_list(
                     }
                 }
             }
-            @if let Some(copy) = &groups.loose {
-                @let of = |rows: &[&Listing<MyPr, Option<MyGroup>>]| {
-                    rows.iter().filter(|l| !l.pr.archived && loose(l)).count()
-                };
-                (groups::loose_row(copy, of(&shown), of(&listed.iter().collect::<Vec<_>>())))
-            }
-            (section(MyGroup::Ready.into(), "mine-ready", "Ready", &html! {}))
-            (section(
-                MyGroup::WaitingOnReviewers.into(),
-                "mine-waiting",
-                "Waiting on reviewers",
-                &html! {},
-            ))
-            (section(None, "mine-archived", "Archived", &html! {}))
         }
     }
 }
@@ -1259,38 +1332,25 @@ fn clear_finished(app: &App, groups: &GroupRows, back: &str) -> Markup {
     }
 }
 
-/// A tab's open groups, as [`group_blocks`] orders and counts them.
-struct Blocks<'a> {
-    rows: Vec<Markup>,
-    /// The groups with PRs the tab counts as needing you.
-    want: Vec<&'a Label>,
-    /// How many PRs that is, each once however many groups it's in.
-    need: usize,
+/// A tab's boxes: those with PRs the tab counts as needing you, which come
+/// first, and the rest.
+struct Blocks {
+    want: Vec<Markup>,
+    rest: Vec<Markup>,
 }
 
-impl Blocks<'_> {
-    /// The groups under their heading, which `id` is; nothing without any.
-    fn render(&self, id: &str) -> Markup {
-        html! {
-            @if !self.rows.is_empty() {
-                h3.group-h.plain #(id) { "Groups " span.dim { (self.rows.len()) } }
-                @for row in &self.rows { (row) }
-            }
+impl Blocks {
+    /// Puts `block`, if any, after those like it.
+    fn add(&mut self, block: Option<Markup>, needs_you: bool) {
+        if needs_you {
+            self.want.extend(block);
+        } else {
+            self.rest.extend(block);
         }
     }
 
-    /// For the end of the Needs you heading: how many more need you in the
-    /// groups under it, so that it adds up to what the tab counts.
-    fn also_need_you(&self) -> Markup {
-        html! {
-            @if let Some(first) = self.want.first() {
-                " " a.more-in href={ "#" (groups::row_id(first.id)) } {
-                    "and " (self.need) " in "
-                    @if self.want.len() == 1 { (first.name) } @else { (self.want.len()) " groups" }
-                    " below"
-                }
-            }
-        }
+    fn render(&self) -> Markup {
+        html! { @for block in self.want.iter().chain(&self.rest) { (block) } }
     }
 }
 
@@ -1298,9 +1358,8 @@ impl Blocks<'_> {
 /// each half newest first: each group's row, then the rows of its members the
 /// filter leaves, in the group page's order. Every open group shows its row,
 /// even with none of its PRs shown, so its actions stay in reach; "N of M
-/// shown" counts against the members the tab lists before the filter, as the
-/// section headings do, and in a group of your PRs the merged and closed ones
-/// too: `finished` is such a member's row, or `None` while the filter hides
+/// PRs" counts against the members the tab lists before the filter, and in a
+/// group of your PRs the merged and closed ones too: `finished` is such a member's row, or `None` while the filter hides
 /// it. `needs` is whether a member is one of those the tab counts as needing
 /// you. A group with none starts folded, unless you filter: what you asked
 /// for isn't to be looked for.
@@ -1308,8 +1367,8 @@ impl Blocks<'_> {
     clippy::too_many_arguments,
     reason = "one caller a list, and each part is its own"
 )]
-fn group_blocks<'l, 'a, 'g, P: Keyed, G>(
-    groups: &'g GroupRows,
+fn group_blocks<'l, 'a, P: Keyed, G>(
+    groups: &GroupRows,
     kind: LabelKind,
     listed: &'l [Listing<'a, P, G>],
     shown: &[&'l Listing<'a, P, G>],
@@ -1318,26 +1377,25 @@ fn group_blocks<'l, 'a, 'g, P: Keyed, G>(
     needs: impl Fn(&Listing<'a, P, G>) -> bool,
     query: &IndexQuery,
     app: &App,
-) -> Blocks<'g> {
+) -> Blocks {
     let shown_by: HashMap<&PrKey, &Listing<P, G>> =
         shown.iter().map(|l| (l.pr.key(), *l)).collect();
     let listed_keys: HashSet<&PrKey> = listed.iter().map(|l| l.pr.key()).collect();
-    let mut need: HashSet<&PrKey> = HashSet::new();
-    let (mut want, mut rest, mut wanting) = (Vec::new(), Vec::new(), Vec::new());
+    let mut blocks = Blocks {
+        want: Vec::new(),
+        rest: Vec::new(),
+    };
     for (group, c) in groups.of(kind) {
         let in_order = group.in_order();
         let ended = |m: &MemberRow| group.is_mine() && m.closed_as.is_some();
         let mut members = Vec::new();
-        let mut for_you = 0;
+        let mut for_you = false;
         for m in &in_order {
             if ended(m) {
                 members.extend(finished(group, m));
             } else if let Some(l) = shown_by.get(m.member.key()) {
                 members.push(row(l));
-                if needs(l) {
-                    for_you += 1;
-                    need.insert(l.pr.key());
-                }
+                for_you |= needs(l);
             }
         }
         let all = in_order
@@ -1347,39 +1405,37 @@ fn group_blocks<'l, 'a, 'g, P: Keyed, G>(
         let in_tab = groups::InTab {
             rows: &members,
             listed: all,
-            for_you,
-            folded: for_you == 0 && !query.filter.is_active(),
+            folded: !for_you && !query.filter.is_active(),
         };
         let block = groups::block(app, group, c, &in_tab, groups.back());
-        if for_you > 0 {
-            want.push(block);
-            wanting.push(&group.label);
-        } else {
-            rest.push(block);
-        }
+        blocks.add(Some(block), for_you);
     }
-    want.append(&mut rest);
-    Blocks {
-        rows: want,
-        want: wanting,
-        need: need.len(),
-    }
+    blocks
 }
 
-/// A listed PR's key.
+/// A listed PR, of either list.
 trait Keyed {
     fn key(&self) -> &PrKey;
+    fn member(&self) -> Member;
 }
 
 impl Keyed for OwedReview {
     fn key(&self) -> &PrKey {
         &self.key
     }
+
+    fn member(&self) -> Member {
+        Member::Owed(self.clone())
+    }
 }
 
 impl Keyed for MyPr {
     fn key(&self) -> &PrKey {
         &self.key
+    }
+
+    fn member(&self) -> Member {
+        Member::Mine(self.clone())
     }
 }
 
@@ -1551,11 +1607,20 @@ fn hidden_banner(query: &IndexQuery, filtered: usize, note: Option<&str>) -> Mar
     }
 }
 
-/// The `new` mark.
-pub(crate) fn unseen(overview: &Overview, key: &PrKey) -> Markup {
+/// A row's first cell: a gold ring if its PR needs you, filled while it has
+/// a review you haven't looked at yet, or a dot for such a review of one that
+/// doesn't.
+fn mark(needs_you: bool, overview: &Overview, key: &PrKey) -> Markup {
+    let new = overview.unseen.contains(key);
     html! {
         span.n {
-            @if overview.unseen.contains(key) {
+            @if needs_you {
+                (ring(new, Some(if new {
+                    "needs you: new, a review you haven't looked at yet"
+                } else {
+                    "needs you"
+                })))
+            } @else if new {
                 span.newdot title="a review you haven't looked at yet" {}
             }
         }
@@ -1678,11 +1743,12 @@ fn owed_row(
     };
     html! {
         // Selection follows the PR across refreshes, not the row's place.
-        div.ib.archived[pr.archived].held-row[group == OwedGroup::Held] data-row data-key=(pr.key) data-href=(href)
+        div.ib.archived[pr.archived] data-row data-key=(pr.key) data-href=(href)
+            data-status=(group.status())
             data-review-now={ (href) "/review-now" }
             data-ignore={ (href) "/ignore" }
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
-            (unseen(overview, &pr.key))
+            (mark(group == OwedGroup::NeedsYou, overview, &pr.key))
             (owed_cells(app, pr, overview, false, folds))
             span.a { (actions) }
             @if let Some(hold) = &pr.claude_hold {
@@ -1809,13 +1875,22 @@ pub(crate) fn closed_cells(
     row.cells(app, title)
 }
 
-fn my_row(app: &App, pr: &MyPr, overview: &Overview, rows: &RowGroups, back: &str) -> Markup {
+/// `group` is `None` for an archived one, as in [`Listed`].
+fn my_row(
+    app: &App,
+    pr: &MyPr,
+    group: Option<MyGroup>,
+    overview: &Overview,
+    rows: &RowGroups,
+    back: &str,
+) -> Markup {
     let href = pr_href(&pr.key);
     html! {
         div.ib.archived[pr.archived] data-row data-key=(pr.key) data-href=(href)
+            data-status=(my_status(group))
             data-review-now={ (href) "/review-now" }
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
-            (unseen(overview, &pr.key))
+            (mark(group == Some(MyGroup::NeedsYou), overview, &pr.key))
             (my_cells(app, pr, overview))
             span.a {
                 @if pr.chat_run.is_some() {
@@ -1857,7 +1932,7 @@ fn finished_row(
     query.filter.matches(&values).then(|| {
         html! {
             div.ib data-row data-key=(key) data-href=(pr_href(key)) {
-                (unseen(overview, key))
+                (mark(false, overview, key))
                 (closed_cells(app, &member.member, overview, how))
                 span.a { (rows.group_menu(app, key, LabelKind::Mine, &query.href())) }
             }
@@ -1885,7 +1960,7 @@ struct Row<'a> {
     /// Someone else's PR's author; `None` for yours.
     author: Option<&'a str>,
     /// Whether it's counted among those that need you, which makes its title
-    /// bold.
+    /// bold; the index's rows have the gold ring too.
     needs_you: bool,
 }
 

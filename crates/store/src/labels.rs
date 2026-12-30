@@ -1596,8 +1596,37 @@ impl Store {
             .into_iter()
             .map(|pr| (pr.key.clone(), pr))
             .collect();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT repo, number, seq FROM pr_labels WHERE label_id = ?1 ORDER BY seq",
+        )?;
+        let places = stmt
+            .query_map([label], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut members = Vec::with_capacity(places.len());
+        for (repo, number, seq) in places {
+            let pr = key(&repo, number)?;
+            let member = match (owed.remove(&pr), mine.remove(&pr)) {
+                (Some(pr), _) => Member::Owed(pr),
+                (None, Some(pr)) => Member::Mine(pr),
+                (None, None) => continue,
+            };
+            members.extend(self.member_row(member, seq, me)?);
+        }
+        Ok(members)
+    }
+
+    /// `member` as [`Store::label_members`] has it at `seq`, whether or not
+    /// it's in a label. `None` if the PR isn't tracked.
+    pub fn member_row(&self, member: Member, seq: i64, me: &str) -> Result<Option<MemberRow>> {
+        let pr = member.key().clone();
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT m.repo, m.number, m.seq, p.closed_as, p.archived,
+            "SELECT p.closed_as, p.archived,
                     p.label_pinned_at IS NOT NULL OR p.mine_pinned_at IS NOT NULL,
                     p.pinned_at IS NOT NULL,
                     p.head_ref, p.base_ref, p.stack_number, p.stack_position, p.stack_size,
@@ -1605,85 +1634,52 @@ impl Store {
                     EXISTS (SELECT 1 FROM reviews v
                             WHERE v.repo = p.repo AND v.number = p.number
                                   AND v.commit_sha = p.head_sha AND NOT v.by_bot
-                                  AND lower(v.author) = lower(?2)
+                                  AND lower(v.author) = lower(?3)
                                   -- `STALE`'s rule: a thread reply is an empty COMMENTED
                                   -- review, which isn't reviewing the PR.
                                   AND (v.state IN ('APPROVED', 'CHANGES_REQUESTED')
                                        OR (v.state = 'COMMENTED'
                                            AND trim(v.body, ' ' || char(9, 10, 13)) != ''))),
                     p.uncovered_at IS NOT NULL, p.github_updated_at
-             FROM pr_labels m JOIN prs p ON p.repo = m.repo AND p.number = m.number
-             WHERE m.label_id = ?1
-             ORDER BY m.seq",
-            current = current_run("m.repo", "m.number")
+             FROM prs p
+             WHERE p.repo = ?1 AND p.number = ?2",
+            current = current_run("p.repo", "p.number")
         ))?;
-        let rows = stmt
-            .query_map(params![label, me], |row| {
-                let place = stack_place(row.get(9)?, row.get(10)?, row.get(11)?);
+        let decided = self.decided(&pr, me)?;
+        let row = stmt
+            .query_row(params![pr.repo.to_string(), pr.number, me], |row| {
+                let closed_as: Option<String> = row.get(0)?;
+                let stack = stack_place(row.get(6)?, row.get(7)?, row.get(8)?);
                 Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, u32>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, bool>(4)?,
-                    row.get::<_, bool>(5)?,
-                    row.get::<_, bool>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                    place,
-                    row.get::<_, bool>(12)?,
-                    row.get::<_, bool>(13)?,
-                    row.get::<_, bool>(14)?,
-                    row.get::<_, Option<String>>(15)?,
+                    closed_as,
+                    MemberRow {
+                        member,
+                        closed_as: None,
+                        archived: row.get(1)?,
+                        label_pinned: row.get(2)?,
+                        url_pinned: row.get(3)?,
+                        head_ref: row.get(4)?,
+                        base_ref: row.get(5)?,
+                        stack,
+                        seq,
+                        decided_on_head: row.get(9)?,
+                        posted_on_head: row.get(10)?,
+                        uncovered: row.get(11)?,
+                        updated_at: row.get(12)?,
+                        decided,
+                    },
                 ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut members = Vec::with_capacity(rows.len());
-        for (
-            repo,
-            number,
-            seq,
-            closed_as,
-            archived,
-            label_pinned,
-            url_pinned,
-            head_ref,
-            base_ref,
-            stack,
-            decided_on_head,
-            posted_on_head,
-            uncovered,
-            updated_at,
-        ) in rows
-        {
-            let pr = key(&repo, number)?;
-            let member = match (owed.remove(&pr), mine.remove(&pr)) {
-                (Some(pr), _) => Member::Owed(pr),
-                (None, Some(pr)) => Member::Mine(pr),
-                (None, None) => continue,
-            };
-            members.push(MemberRow {
-                member,
-                closed_as: closed_as
-                    .as_deref()
-                    .map(ClosedAs::parse)
-                    .transpose()
-                    .wrap_err_with(|| format!("reading how {} was closed", pr.url()))?,
-                archived,
-                label_pinned,
-                url_pinned,
-                head_ref,
-                base_ref,
-                stack,
-                seq,
-                uncovered,
-                updated_at,
-                decided: self.decided(&pr, me)?,
-                decided_on_head,
-                posted_on_head,
-            });
-        }
-        Ok(members)
+            })
+            .optional()?;
+        let Some((closed_as, row)) = row else {
+            return Ok(None);
+        };
+        let closed_as = closed_as
+            .as_deref()
+            .map(ClosedAs::parse)
+            .transpose()
+            .wrap_err_with(|| format!("reading how {} was closed", pr.url()))?;
+        Ok(Some(MemberRow { closed_as, ..row }))
     }
 
     /// Records the login `serve` resolved at startup, for the commands that

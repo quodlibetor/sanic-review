@@ -3100,6 +3100,9 @@ tokens.
 A state's colour means one thing on every page, so a colour can be scanned
 for without reading:
 - **ink** (solid, or bold words): it needs you;
+- **gold** (`--gold` and its tints): a ring by each PR that needs you, and
+  on what counts or picks those, and nothing else, so it's not a tag's
+  colour;
 - **red**: something went wrong, or changes were requested;
 - **orange**: held for safety, over `.claude`;
 - **amber**: held by manual reviews (and, in the top bar, syncing GitHub's
@@ -3109,8 +3112,9 @@ for without reading:
 - **green**: posted, approved or accepted, and a full green mergeable;
 - **purple** merged and **rose** closed, as on GitHub.
 
-What asks for you is ink, not a hue per kind: the kinds are told apart by
-the tag's shape and word, and one look finds them all. A caution that isn't
+What asks for you is ink with a gold ring at its row's start, not a hue per
+kind: the kinds are told apart by the tag's shape and word, and one look
+down the rings finds them all. A caution that isn't
 a hold (a stale snapshot, an overlap, a PR that isn't polled) is in the text
 colours, not amber. A tag's form says how pressing it is too: solid is yours
 to do or settled, a tint is under way or a verdict, an outline waits, and a
@@ -3141,11 +3145,32 @@ fonttools (run through `uv`, which only this task needs) to
 `crates/web/assets/twemoji.woff2`.
 
 - **Index.** The TUI's two lists, "Reviews you owe" and "Your PRs", with
-  its statuses, archive toggle and `updated_within_days` window, grouped by
-  what they ask of you. The lists are tabs, one shown at a time: each tab
-  carries its list's count and, when there are any, how many of the
-  filtered rows need you, so a list in the background still says when it
-  wants you. Clicking a tab or `Tab` switches, and the browser remembers
+  its statuses, archive toggle and `updated_within_days` window, each PR in
+  the box of its group or in one for those in none. The lists are tabs, one
+  shown at a time. A tab's label counts the PRs of its list that don't need
+  you, and a gold chip beside it, a ring and a number, those that do, so the
+  two add up to the list: with 7 PRs of which 3 need you, "Your PRs 4" and
+  "3". Both count what the filter leaves, "1 of 4" and "2 of 3" with some
+  filtered out. With none to show that needs you there's no chip, and the
+  label's count is the whole list's. A list in the background so still says
+  when it wants you. Each list's own heading, seen without the script, which
+  has no tabs, says the sum and how many of it need you: "7 total, 3 need
+  you", the second part left out at zero.
+
+  The chip is a link beside the tab's button, not in it. Its `title` and its
+  accessible name say how many PRs need you, what that means, and what a
+  click does: it picks the tab and filters to the Status facet's "Needs
+  you", keeping the filter's other picks but no other status. Once that's
+  the one status picked, the open tab's chip takes it off again, while the
+  other tab's only switches to that tab, still filtered. The script, which
+  knows the open tab, sets the words and the link to match on each switch and
+  refresh. `n` filters and unfilters the open tab. The script ticks the
+  facet's own boxes, so the lists change in place; opened in a new browser
+  tab, the link has the same query. Like the tabs, the chips show only with
+  the script; without it the facet filters. The facet's
+  "Needs you" has the ring beside its words.
+
+  Clicking a tab or `Tab` switches, and the browser remembers
   the last tab picked (`localStorage`, like the PR page's view); the
   server renders both lists either way, so the refresh, the filter and
   every back link are the same on both tabs. Without the script the lists
@@ -3153,13 +3178,15 @@ fonttools (run through `uv`, which only this task needs) to
   or hide archived PRs, which each list's heading has without the script,
   and the window's note.
 
-  A list leads with what needs you: the Needs you section, then its groups
-  of PRs (see Group rows), those with some that need you first, then the
-  other sections. A PR in a group shows only there, so the section's heading
-  adds "and 2 in <group> below", a link to it, or "in 3 groups below". One
-  test says a PR needs you (`index::needs_you`): it makes its title bold, puts
-  it in the section, orders and badges its group, and is what the headings
-  and the tab count, so they can't disagree. The sections:
+  A list is its boxes: its groups of PRs (see Group rows) and one box,
+  "Ungrouped", of its PRs in none. Each PR is a row of one box, and a box's
+  header counts the rows it has. Those with a PR that needs you come first,
+  then the rest, each half the groups newest first and then Ungrouped, which
+  is there only while the list has PRs in no group. One test says a PR needs you
+  (`index::needs_you`): it gives its row a gold ring and a bold title, puts
+  its box in the first half, and is what the tab's chip counts and the
+  filter picks, so they can't disagree. A PR's status is the Status facet's
+  too, and orders the rows of Ungrouped, in this order:
   - reviews you owe: **Needs you** (pending drafts, accepted drafts not
     yet posted, every draft rejected with no review of yours on that
     commit, a review you haven't looked at, comments to answer, a run
@@ -3173,44 +3200,43 @@ fonttools (run through `uv`, which only this task needs) to
     "Nothing is queued: <author> isn't in `auto_review_authors`. Review
     now starts a review." A listed PR with a Needs-you signal (an unseen
     review, drafts, unanswered comments) is still Needs you, and a skipped
-    or archived one stays under Nothing to do now. Drafts count from the
+    or archived one stays Nothing to do now. Drafts count from the
     latest review or regeneration that succeeded, the one whose drafts
     you're deciding on.
 
-    Every group, on both lists, is a `<details>` whose heading is its
-    `<summary>`, so a click folds and unfolds it, and the heading keeps
-    its count when folded. Tab is the tab switch, so focus doesn't reach a
-    heading by Tab; `z` is the keyboard way: it folds or unfolds the
-    selected row's group, and with nothing selected (folding drops the
-    selection) it unfolds the group last folded with it. Moving onto a
-    folded group, whether it starts folded or you folded it, opens it:
-    down (`j`/Down) from the row just above it selects its first row, and
-    up (`k`/Up) from the row just below it selects its last. Once the
-    selection leaves that group (up out of its top, down out of its
-    bottom, or any other way) it folds again. A group you open or fold
-    yourself, by its heading or `z`, is
-    yours and stays as you left it. A screen
-    reader's browse mode can still activate the summary. All start open
-    except Nothing to do now, which starts folded; those are the defaults
-    the server renders, with or without the script, and they never vary
-    with the request. The browser remembers each group's last state by its
-    fixed id (`owed-needs-you`, `owed-held`, `owed-in-flight`,
-    `owed-not-queued`, `owed-quiet`, `mine-needs-you`, `mine-ready`,
-    `mine-waiting`, `mine-archived`) in `localStorage`
-    (`sanic-review.groups`, a JSON map of id to open, like the tab), and
-    the page keeps the map in memory too, so the live refresh, which swaps
-    the lists in with the defaults, puts each group back as you left it
-    before it paints, even where storage refuses writes. Only a click on a
-    heading is a choice: the script's own opening and closing, motion's
-    included, aren't, and a refresh keeps a group motion opened open while
-    the selection is in it. What
-    is stored is read as booleans keyed by ids the page rendered, and
-    never reaches HTML, a selector or the server, so folding adds no
-    route and no state-changing request. A reload paints the defaults for
-    a frame before the script applies the remembered ones. Without the
-    script the groups still fold natively, for that page view.
+    Ungrouped's last rows fold by themselves, under a heading with their
+    own count: Nothing to do now on Reviews you owe, which starts folded,
+    and Archived on Your PRs, which starts open, since you asked to see
+    those. Each is a `<details>` whose heading is its `<summary>`, so a
+    click folds and unfolds it, and it folds without the script too. Tab is
+    the tab switch, so focus doesn't reach a heading by Tab; `z` is the
+    keyboard way: it folds or unfolds the selected row's part or box, and
+    with nothing selected (folding a part drops the selection) it unfolds
+    the one last folded with it. Moving onto a folded part, whether it
+    starts folded or you folded it, opens it: down (`j`/Down) from the row
+    just above it selects its first row, and up (`k`/Up) from the row just
+    below it selects its last. Once the selection leaves it (up out of its
+    top, down out of its bottom, or any other way) it folds again. One you
+    open or fold yourself, by its heading or `z`, is yours and stays as you
+    left it. A screen reader's browse mode can still activate the summary.
+    The defaults are what the server renders, with or without the script,
+    and never vary with the request.
 
-    **Held** sits between Needs you and In flight: queued reviews held by
+    The browser remembers each fold's last state by its fixed id
+    (`owed-ungrouped`, `mine-ungrouped`, `owed-quiet`, `mine-archived`, and
+    each group's `label-<id>`) in `localStorage` (`sanic-review.groups`, a
+    JSON map of id to open, like the tab), and the page keeps the map in
+    memory too, so the live refresh, which swaps the lists in with the
+    defaults, puts each back as you left it before it paints, even where
+    storage refuses writes. Only your own fold is a choice: the script's
+    opening and closing, motion's included, aren't, and a refresh keeps a
+    part motion opened open while the selection is in it. What is stored is
+    read as booleans keyed by ids the page rendered, and never reaches HTML,
+    a selector or the server, so folding adds no route and no state-changing
+    request. A reload paints the defaults for a frame before the script
+    applies the remembered ones.
+
+    **Held** comes between Needs you and In flight: queued reviews held by
     manual reviews or the `.claude` hold, which won't start until you start
     them. Each row has a `Start`, shown like any row's
     actions on hover or selection, and in the tab order even while it's
@@ -3223,11 +3249,11 @@ fonttools (run through `uv`, which only this task needs) to
     manual reviews not holding it, starts by itself once the check finds
     nothing, so it's In flight, not Held. A Needs-you signal wins: a held
     PR with drafts, an unseen review, comments to answer or a cleared
-    request stays under Needs you, with its lead unchanged. Held doesn't
-    count toward a tab's "need you".
+    request is still Needs you, with its lead unchanged. Held doesn't count
+    in a tab's chip.
 
     A PR whose request your review cleared is Needs you while nobody has
-    approved it: it would otherwise fold into Nothing to do now as
+    approved it: it would otherwise be under Nothing to do now as
     reviewed, though it still needs review. It leads with a `Not approved`
     tag, or once commits are pushed since your review with `Needs
     re-review`, both in ink; its popover and the PR page, under the meta line, say "Not
@@ -3282,9 +3308,12 @@ fonttools (run through `uv`, which only this task needs) to
     (not approved, needing re-review, or approved but blocked by something
     else GitHub requires), and, when shown, **Archived**.
 
-  Within a group, PRs with a review you haven't looked at come first, marked
-  with a dot. Each row has three cells, in this order, and says each fact
-  once. The title is beside the tag, as the two are what you scan for, and
+  A row's far left has its mark: a gold ring if its PR needs you, filled
+  while it has a review you haven't looked at, or a dot for such a review of
+  a PR that doesn't need you, as an archived one. The ring's `title` and
+  accessible name say which. In Ungrouped on Reviews you owe, PRs with such a
+  review come first among those of their status. After the mark each row has
+  three cells, in this order, and says each fact once. The title is beside the tag, as the two are what you scan for, and
   the status cell close after it. The cells have no heads over them: names
   with verdict marks, or `no reviews`, say what they are.
   - **The lead**: its one main status, as a tag whose word names
@@ -3354,7 +3383,7 @@ fonttools (run through `uv`, which only this task needs) to
     4. `Approved by others`: you're asked to review it and haven't approved
        it, and someone else's approval stands, not a bot's. It waits
        quietly: it doesn't need you by itself, and changes neither the
-       row's section nor what starts a review;
+       row's place nor what starts a review;
     5. `Held`, for manual reviews, which hold it whatever a `.claude` check
        still under way finds;
     6. `Debouncing` (the quiet period), `Running`, `Checking .claude`
@@ -3422,7 +3451,7 @@ fonttools (run through `uv`, which only this task needs) to
     or that couldn't be compared has none, and the popover says which, with
     the checkout, the change or branch, what checked it and how long ago.
     They're about your machine, not the PR, so they aren't modifiers: they
-    never change a section, Needs you, the order, a count, a filter or
+    never change Needs you, the order, a count, a filter or
     Copy for Slack.
     These words are the dashboard's own; the TUI keeps its
     status words. The cells under the lead leave out what it already says
@@ -3468,13 +3497,11 @@ fonttools (run through `uv`, which only this task needs) to
     something more pressing. A merged or closed PR has none of these, in a
     group, where such rows are.
 
-  A title is bold only while its PR needs you, as the tab's count and the
-  Needs you section have it, wherever its row is, so bold is worth looking
-  for. That's not always the tag's to say: a `.claude` warning leads over drafts
+  A title is bold only while its PR needs you, as its ring and the tab's
+  chip have it, wherever its row is, so bold is worth looking for. That's not always the tag's to say: a `.claude` warning leads over drafts
   that are still yours to decide. One whose
   lead has nothing left to do, or that merged or closed, steps back a
-  shade. The section headings are in sentence case, a size over the rows'
-  small text. Folded rows leave out the PR's dim line. On a narrower window the lead
+  shade. The headings in a box are in sentence case. Folded rows leave out the PR's dim line. On a narrower window the lead
   and status share a line over the PR (the lead column is `10.5rem`, `11rem`
   on a wide one, so a tag never clips, and modifiers wrap under it); on a phone the three stack, and
   nothing scrolls sideways. A row's actions show on hover and on the selected
@@ -3729,8 +3756,10 @@ fonttools (run through `uv`, which only this task needs) to
     starts with no session storage, so it takes the query last set in
     any tab (`localStorage`). Without the script, or with storage off,
     those links go to a bare `/`.
-  - A filtered list's heading and its group headers say `2 of 8`, and a
-    group the filter empties is left out. Under the heading, the
+  - Under a filter a tab, its chip, a list's heading and its boxes' headers
+    say `2 of 8`. A box the filter empties keeps its header, "0 of 8 PRs", so
+    its tick and its copy stay; a part of Ungrouped that folds by itself is
+    left out. Under the heading, the
     hidden-PRs banner says what the filter hides; the tab line's note says
     how many the recency window does. The window's count is of PRs outside
     the window, which the filter never sees, so it doesn't follow the
@@ -3752,17 +3781,14 @@ fonttools (run through `uv`, which only this task needs) to
     segments, search and dropdowns that wraps, as it did before the
     column.
   - The TUI has no filter.
-  - **Group rows.** The open groups are rows of the tabs: review groups
-    in Reviews you owe, groups of your PRs in Your PRs, under a "Groups"
-    heading with how many, after Needs you and before the other sections.
-    Those with a PR that needs you come first, each saying "2 for you"
-    beside its count, and then the rest, both most recently created first: a
-    group pasted lately that asks nothing of you yet doesn't push down one
-    that does. Each group is a group row with the rows of its members the
+  - **Group rows.** The open groups are boxes of the tabs: review groups
+    in Reviews you owe, groups of your PRs in Your PRs. Those with a PR that
+    needs you come first and then the rest, both most recently created
+    first: a group pasted lately that asks nothing of you yet doesn't push
+    down one that does. Each group is a group row with the rows of its members the
     tab lists under it, in the group page's order (repos in paste order,
-    stacks top first, then loose PRs); those PRs show only there, not in a
-    status section too, and the PRs in no group of the tab's kind follow in
-    the status sections as before. A group of your PRs with none in it,
+    stacks top first, then loose PRs); those PRs show only there, and
+    the PRs in no group of the tab's kind are in Ungrouped. A group of your PRs with none in it,
     every one cleared or removed, has no row: it stays open, so the pickers
     and `labels list` still offer its name, the next PR added brings its row
     back, and `/labels` lists it. In a group of your PRs its merged and
@@ -3772,8 +3798,8 @@ fonttools (run through `uv`, which only this task needs) to
     filter hides them. A PR of yours in a review group stays in Your PRs,
     ungrouped there, with "Remove from" its group in its "group" menu. A
     group is one outlined box with rounded corners: its row is the title
-    bar, its members sit under it in the same columns as the rows outside
-    it, so the tags of the whole list line up, and the outline closes round
+    bar, its members sit under it in the same columns as other boxes'
+    rows, so the tags of the whole list line up, and the outline closes round
     the bottom (round the row alone when folded). The box answers hover and
     selection of its row or any member, each state its own look:
     - hovered, nothing in it selected: a light grey tint (`--raise`) over
@@ -3791,8 +3817,8 @@ fonttools (run through `uv`, which only this task needs) to
     reviews requested." or "No open PRs of yours."
     - The row is one line: the fold button, the box to tick, the name (its
       `title` has it whole, and CSS truncates a long one), the segmented
-      bar, and at the end the counts, "2 for you · 5 PRs". The bar and the
-      counts have most of the line, in columns that take nothing from what's
+      bar, and at the end the count of its rows, "5 PRs"; the rings on
+      those say which need you. The bar and the count have most of the line, in columns that take nothing from what's
       in them, so the bars line up from group to group. The rest is in the
       bar's popover (see Group page, Counts), the key to its colours: after
       the counts by state, where the group came from ("Quinn · pasted Dec
@@ -3834,14 +3860,14 @@ fonttools (run through `uv`, which only this task needs) to
       row: the bar counts every member, but only the members the filter
       and window leave are listed. With some filtered out the count
       reads "1 of 3 PRs", counted against the members the tab lists before
-      the filter, as the section headings count. A group with none shown
+      the filter. The bar can so count more than the header does. A group with none shown
       still shows its row, so its actions stay in reach.
     - The row is a list row: `j`/`k` select it, with a PR row's hover and
       selected look, and its actions show on hover, on the keyboard's focus
       or selection, and while its More menu is open, their keys only on the
       selected row. A mouse click selects the row too, but its actions go
       when the mouse leaves it, until the keys select it. They cover the
-      counts and the end of the bar, on an opaque strip in the accent's tint
+      count and the end of the bar, on an opaque strip in the accent's tint
       (`--select`) no wider than they need, a stronger one (towards `--sel`)
       where a selection already tints the row. The strip lets the mouse through between the
       actions, so a hover there still opens the bar's popover and a click
@@ -3875,9 +3901,8 @@ fonttools (run through `uv`, which only this task needs) to
       on it or one of its PRs, by `Enter` or a click on the row, or by its ▸
       button; `h` or `z` on a member folds the group and selects its row. A
       folded group keeps its row, and `j`/`k` skip its members. The fold is
-      remembered for this browser with the status sections' (the
-      `sanic-review.groups` map, by the group's `label-<id>`), and wins from
-      then on. One you've never folded or unfolded starts folded when none
+      remembered for this browser (the `sanic-review.groups` map, by the
+      group's `label-<id>`), and wins from then on. One you've never folded or unfolded starts folded when none
       of its shown PRs need you, as its row already says what there is, and
       unfolded when some do, while a filter is on, so what it finds is in
       view, and while the PR you've selected is in it. The server says which
@@ -3889,8 +3914,8 @@ fonttools (run through `uv`, which only this task needs) to
       nothing there could unfold one.
     - **Ticks.** Each group row has a box to tick (`t`), and Copy for Slack
       from any row, by its button or `C`, takes that row and every ticked
-      one, as one post: Reviews you owe's, then Your PRs', each newest first
-      and then Ungrouped, whichever of them need you; the buttons then say
+      one, as one post: Reviews you owe's, then Your PRs', each its groups
+      newest first and then Ungrouped, whichever of them need you; the buttons then say
       how many ("Copy 3 groups"). While any are ticked a bar in the corner
       says how many, copies just those, and unticks them all (`T`), and
       `C` with no group selected copies them too. The script keeps the
@@ -3899,14 +3924,17 @@ fonttools (run through `uv`, which only this task needs) to
       row is gone. The server renders each row's text, and the script only
       joins it: when any row has quoted stacks, those without use their
       typed-bullet HTML (`SlackCopy::typed`), with a `<br>` between groups.
-    - **Ungrouped PRs.** Under the groups of Your PRs, a row "Ungrouped",
-      one line like a group's, with its count but no bar and nothing to
-      fold, so `Enter` does nothing on it, copies the PRs that follow it in
-      no group, and ticks like a group's. It takes those the tab lists
-      before the filter, so within the recency window and not archived,
-      whatever the filter hides, in the order of a group of your PRs. Alone
-      they're copied with no heading; with groups, under "Other". It has no
-      page, and shows only while there are some and with the script.
+    - **Ungrouped PRs.** Each tab's box of its PRs in no group is one like a
+      group's, with a dashed outline: a header with the fold button, the box
+      to tick, "Ungrouped", the bar and the count, over its rows, those that
+      need you first. It folds as a group does, by the same clicks and keys,
+      but starts open whatever is in it. It has no page, so its name isn't a
+      link, and its one action is Copy for Slack. That takes the PRs in no
+      group that the tab lists before the filter, so within the recency
+      window, whatever the filter hides, less the archived ones, in the order
+      of a group of the tab's kind; one hidden as approved is in neither. The
+      header counts the rows all the same. Alone they're copied with no
+      heading; with groups, under "Other reviews" or, for your PRs, "Other".
     - The rows are inside `#panes`, so the lists' refresh and the
       filter's submits bring them, with no out-of-band swap of their own.
       A More menu open as the lists refresh opens again. Under
@@ -3916,9 +3944,9 @@ fonttools (run through `uv`, which only this task needs) to
       escaping alone.
   - `/labels` is where groups are managed: one table of the open groups,
     then the empty ones of your PRs under "Empty", then the past ones under
-    "Past", most recently ended first. The open ones are ordered and say
-    "2 for you" as on the index, but by all their PRs, as the group page
-    does, whatever the index's window hides. `/labels?closed=1`, once a page of the
+    "Past", most recently ended first. The open ones are ordered as on
+    the index, but by all their PRs, whatever the index's window hides, and
+    say how many need you, "2 for you", as the group page does. `/labels?closed=1`, once a page of the
     past ones, redirects to `/labels#past`; any other `closed` value but 0 is
     a 400. Every group has the same columns: its name (a link to its page,
     cut short with the whole name as its `title`), whether it's yours or a
@@ -3930,7 +3958,7 @@ fonttools (run through `uv`, which only this task needs) to
     past group, the bar and Copy on one with no PRs. Review all left and
     Clear merged & closed stay on the index and the group page.
     - Its column heads are small dim text, and its headings are the lists': "Empty"
-      and "Past" as the section headings are, and a past group's name neither
+      and "Past", and a past group's name neither
       bold nor in full ink, like the title of a finished PR.
     - The actions are the group row's: the same cards and routes, and the
       same Slack text. The cards' links carry `back=/labels`, and Rename,
@@ -5740,8 +5768,9 @@ fonttools (run through `uv`, which only this task needs) to
   what its failing optional checks mean) and lead
   popovers, which `Esc` closes (with `d` on a `.claude` hold's chip,
   `Enter` opens or folds its warning; see The `.claude` hold), `+` opens
-  the selected row's "group" menu (see Groups on rows), and on a group row
-  (see Group rows) `h`/`l` and Left/Right fold and unfold it, `Enter` does
+  the selected row's "group" menu (see Groups on rows), `n` filters to the
+  PRs that need you and back, and on a group row, or Ungrouped's as far as it
+  has them (see Group rows) `h`/`l` and Left/Right fold and unfold it, `Enter` does
   either, `d` focuses its bar, which shows its counts, `C` copies it for
   Slack with the ticked ones, `t` ticks it and `T` unticks all, `R` opens its
   Review all left card, `X` clears a group of your PRs of its merged and
@@ -5752,7 +5781,7 @@ fonttools (run through `uv`, which only this task needs) to
   says so), `X` and `b` act on the group, and `q` goes back to the
   index. Landing on a group page also makes it the list a posted review
   goes back to.
-  `Enter` opens a selected PR, `j`/`k` move into a folded group,
+  `Enter` opens a selected PR, `j`/`k` move into a folded part of a box,
   opening it until the selection leaves, and `z` folds or unfolds the
   selected row's group. On the index and a group page, `Esc` with
   nothing else to take it clears the selection, a PR's row or a group's:

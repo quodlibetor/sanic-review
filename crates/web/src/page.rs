@@ -142,6 +142,7 @@ const VIEW_INDEX: Group = Group {
             "z",
             "fold or unfold the selected PR's group, or unfold the last folded",
         ),
+        ("n", "only the PRs that need you, or all again"),
         (
             "X",
             "show or hide archived PRs, unless a group of your PRs is selected",
@@ -180,7 +181,7 @@ const SELECTED: Group = Group {
     ],
 };
 
-/// An index group row's keys.
+/// An index group row's keys, most of which the ungrouped PRs' row has too.
 const SELECTED_GROUP: Group = Group {
     name: "The selected group",
     keys: &[

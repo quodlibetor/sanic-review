@@ -1,7 +1,8 @@
 //! The open groups as rows of the index's tabs, review groups in Reviews
 //! you owe and groups of your PRs in Your PRs, each with its member rows
-//! under it, and the table of every group, past ones too, at `/labels`.
-//! Nothing here posts: a group row's actions are the group page's own routes.
+//! under it, the box of each tab's PRs in no group, and the table of every
+//! group, past ones too, at `/labels`. Nothing here posts: a group row's
+//! actions are the group page's own routes.
 
 use std::collections::HashMap;
 
@@ -13,7 +14,7 @@ use axum::{
 };
 use maud::{Markup, html};
 use sanic_core::pr::PrKey;
-use sanic_store::{ClosedWhy, Label, LabelId, LabelKind};
+use sanic_store::{ClosedWhy, Label, LabelId, LabelKind, Member};
 use serde::Deserialize;
 
 use crate::{
@@ -37,8 +38,19 @@ pub(crate) struct GroupRows {
     past: u32,
     /// The index's URL, for the actions that come back to it.
     back: String,
-    /// The copy of the listed PRs of yours in no group, if there are any.
-    pub(crate) loose: Option<LooseCopy>,
+    /// The PRs each tab lists in no group of its kind, if there are any.
+    loose: Vec<Loose>,
+}
+
+/// What the box of PRs in no group is called.
+pub(crate) const UNGROUPED: &str = "Ungrouped";
+
+/// A tab's PRs in no group, whatever the filter leaves of them.
+struct Loose {
+    group: Group,
+    counts: Counts,
+    /// `None` when every one is archived, which the copy leaves out.
+    copy: Option<LooseCopy>,
 }
 
 impl GroupRows {
@@ -66,8 +78,74 @@ impl GroupRows {
             groups,
             past,
             back,
-            loose: None,
+            loose: Vec::new(),
         })
+    }
+
+    /// Reads `prs`, those `kind`'s tab lists in no group of its kind, for
+    /// [`GroupRows::ungrouped`].
+    pub(crate) fn load_loose(
+        &mut self,
+        app: &App,
+        kind: LabelKind,
+        prs: Vec<Member>,
+    ) -> Result<(), Error> {
+        if prs.is_empty() {
+            return Ok(());
+        }
+        let group = Group::loose(app, kind, prs)?;
+        self.loose.push(Loose {
+            counts: counts(&group),
+            copy: labels::loose_copy(app, &group),
+            group,
+        });
+        Ok(())
+    }
+
+    /// The box of the PRs in no group of `kind`'s tab, a group's but for
+    /// what only a group has: a page, and the actions on it. `rows` are the
+    /// `shown` of its `listed` PRs that the filter leaves.
+    pub(crate) fn ungrouped(
+        &self,
+        kind: LabelKind,
+        rows: &Markup,
+        shown: usize,
+        listed: usize,
+    ) -> Markup {
+        let loose = self.loose.iter().find(|l| l.group.label.kind == kind);
+        let id = ungrouped_id(kind);
+        let copy = loose.and_then(|l| l.copy.as_ref());
+        html! {
+            div.lgroup.gloose #(id) {
+                div.ib.grow data-row data-key=(id) data-copy[copy.is_some()] {
+                    (fold_button("Ungrouped PRs"))
+                    span.t {
+                        @if copy.is_some() {
+                            (tick(match kind {
+                                LabelKind::Review => "the ungrouped reviews",
+                                LabelKind::Mine => "your ungrouped PRs",
+                            }))
+                        }
+                        b { (UNGROUPED) }
+                    }
+                    span.gbar {
+                        @if let Some(loose) = loose {
+                            (bar(kind, &loose.counts, &format!("gbar-{id}"), &[]))
+                        }
+                    }
+                    (row_count(shown, listed))
+                    @if let Some(copy) = copy {
+                        span.a {
+                            (copy_button("Copy for Slack", None, "linkbtn"))
+                            pre.slack-head-plain hidden { (copy.head_plain) }
+                            pre.slack-head-html hidden { (copy.head_html) }
+                            (copy_text(&copy.copy))
+                        }
+                    }
+                }
+                div.lmembers { (rows) }
+            }
+        }
     }
 
     /// Under the lists, the link to the past groups, while there are some.
@@ -91,7 +169,7 @@ impl GroupRows {
     }
 
     /// The group of `kind` each of its members is in, which takes the
-    /// member's row out of the tab's status sections and under it.
+    /// member's row out of the tab's Ungrouped box and under it.
     pub(crate) fn holders(&self, kind: LabelKind) -> HashMap<PrKey, LabelId> {
         self.of(kind)
             .flat_map(|(g, _)| {
@@ -114,8 +192,6 @@ pub(crate) struct InTab<'a> {
     pub(crate) rows: &'a [Markup],
     /// How many of its members the tab lists before the filter.
     pub(crate) listed: usize,
-    /// How many of `rows` need you.
-    pub(crate) for_you: usize,
     /// Whether it starts folded.
     pub(crate) folded: bool,
 }
@@ -123,6 +199,15 @@ pub(crate) struct InTab<'a> {
 /// The id of a group in a tab.
 pub(crate) fn row_id(label: LabelId) -> String {
     format!("label-{label}")
+}
+
+/// The id of the box of the PRs in no group of `kind`'s tab, and its row's
+/// key.
+fn ungrouped_id(kind: LabelKind) -> &'static str {
+    match kind {
+        LabelKind::Review => "owed-ungrouped",
+        LabelKind::Mine => "mine-ungrouped",
+    }
 }
 
 /// A group in a tab: its row, then the rows of its members. The script folds
@@ -143,7 +228,8 @@ pub(crate) fn block(
     }
 }
 
-/// How many of a group's PRs need you.
+/// How many of a group's PRs need you, on its page and in the table of
+/// groups.
 pub(crate) fn for_you(n: usize) -> Markup {
     html! { @if n > 0 { span.gyou { (n) " for you" } } }
 }
@@ -269,31 +355,6 @@ fn tick(name: &str) -> Markup {
     }
 }
 
-/// The row of your `listed` PRs in no group, `shown` of which the filter
-/// leaves, for copying them for Slack, alone or with groups: a group's row
-/// with no bar, and nothing to fold. Only the script can copy, so without
-/// it the row is hidden.
-pub(crate) fn loose_row(copy: &LooseCopy, shown: usize, listed: usize) -> Markup {
-    html! {
-        div.ib.grow.gloose data-row data-key="ungrouped" data-copy {
-            span.t {
-                (tick("your ungrouped PRs"))
-                b { "Ungrouped" }
-            }
-            span.gcount {
-                @if shown < listed { (shown) " of " }
-                (plural(u32::try_from(listed).unwrap_or(u32::MAX), "PR", "PRs"))
-            }
-            span.a {
-                (copy_button("Copy for Slack", None, "linkbtn"))
-                pre.slack-head-plain hidden { (copy.head_plain) }
-                pre.slack-head-html hidden { (copy.head_html) }
-                (copy_text(&copy.copy))
-            }
-        }
-    }
-}
-
 /// Copy for Slack, reading `words`; `named` is its accessible name when
 /// they don't say enough, and `look` its class.
 fn copy_button(words: &str, named: Option<&str>, look: &str) -> Markup {
@@ -316,10 +377,25 @@ pub(crate) fn ticks_bar() -> Markup {
     }
 }
 
-/// A group's row, one line: its name, its bar, and how many of its PRs need
-/// you and how many there are; then its actions, over the bar and counts.
+/// The button the script folds a box by, as by h, l and Enter, and by a click
+/// anywhere on its row but the actions.
+fn fold_button(of: &str) -> Markup {
+    html! { button.gfold type="button" aria-expanded="true" aria-label=(of) {} }
+}
+
+/// How many PRs a box has: the rows in it, of those the tab lists there.
+fn row_count(shown: usize, listed: usize) -> Markup {
+    html! {
+        span.gcount {
+            @if shown < listed { (shown) " of " }
+            (plural(u32::try_from(listed).unwrap_or(u32::MAX), "PR", "PRs"))
+        }
+    }
+}
+
+/// A group's row, one line: its name, its bar, and how many PRs it has here;
+/// then its actions, over the bar and the count.
 fn row(app: &App, group: &Group, c: &Counts, in_tab: &InTab<'_>, back: &str) -> Markup {
-    let (shown, all) = (in_tab.rows.len(), in_tab.listed);
     let label = &group.label;
     let id = label.id;
     let page = href(id);
@@ -330,24 +406,14 @@ fn row(app: &App, group: &Group, c: &Counts, in_tab: &InTab<'_>, back: &str) -> 
         // meaning by data-mine.
         div.ib.grow data-row data-key={ "group:" (id) } data-href=(page) data-group=(id) data-copy
             data-mine[mine] data-paste=[&targets.paste] data-review-left=[&targets.review_left] {
-            // The script folds the group by it, as by h, l and Enter, and by a click
-            // anywhere on the row but its actions.
-            button.gfold type="button" aria-expanded="true" aria-label={ "PRs of " (label.name) } {}
+            (fold_button(&format!("PRs of {}", label.name)))
             span.t {
                 (tick(&label.name))
                 // A link for a new tab, and without the script.
                 a href=(page) title=(label.name) { (label.name) }
             }
             span.gbar { (bar(label.kind, c, &format!("gbar-{id}"), &about(label, c))) }
-            span.gcount {
-                (for_you(in_tab.for_you))
-                @if in_tab.for_you > 0 { " · " }
-                @if shown < all {
-                    (shown) " of " (plural(u32::try_from(all).unwrap_or(u32::MAX), "PR", "PRs"))
-                } @else {
-                    (plural(label.members, "PR", "PRs"))
-                }
-            }
+            (row_count(in_tab.rows.len(), in_tab.listed))
             span.a { (actions(app, group, &targets, Some(back), "linkbtn")) }
         }
     }

@@ -275,6 +275,7 @@ mod tests {
             pairs.push(("--fg".to_owned(), format!("--tag-{tone}-bg")));
         }
         pairs.push(("--bad".to_owned(), "--bad-bg".to_owned()));
+        pairs.push(("--gold-fg".to_owned(), "--gold-bg".to_owned()));
         let mut low = Vec::new();
         for dark in [false, true] {
             for (fg, bg) in &pairs {
@@ -296,6 +297,18 @@ mod tests {
             for dark in [false, true] {
                 let ratio = contrast(themed("--top-accent", dark), themed(face, dark));
                 assert!(ratio >= 3.0, "{face}, dark {dark}: {ratio:.2}");
+            }
+        }
+    }
+
+    /// The ring has a bold title beside it, so it's held to what a bar's
+    /// segments are.
+    #[test]
+    fn the_gold_ring_is_seen_wherever_a_row_or_a_count_has_it() {
+        for dark in [false, true] {
+            for face in ["--bg", "--card"] {
+                let ratio = contrast(themed("--gold", dark), themed(face, dark));
+                assert!(ratio >= 2.0, "{face}, dark {dark}: {ratio:.2}");
             }
         }
     }
@@ -591,7 +604,7 @@ mod tests {
     #[test]
     fn a_held_rows_hidden_actions_have_no_background_in_a_group() {
         assert!(STYLE.contains(
-            ".lmembers .ib:not(:hover, .hov, .selected):is(:focus-within, :not(.held-row)) > .a {\n  background: var(--card);"
+            ".lmembers .ib:not(:hover, .hov, .selected):is(:focus-within, :not([data-status=\"held\"])) > .a {\n  background: var(--card);"
         ));
         assert!(!STYLE.contains(".lmembers .ib:not(:hover, .hov, .selected) > .a {"));
     }
@@ -641,7 +654,7 @@ mod tests {
     #[test]
     fn a_group_is_one_box_that_hover_and_selection_in_it_light() {
         assert!(STYLE.contains(
-            ".lgroup {\n  border: 1px solid var(--line);\n  border-radius: var(--radius-lg);\n  background: var(--card);\n}"
+            ".lgroup {\n  margin-top: var(--space-8);\n  border: 1px solid var(--line);\n  border-radius: var(--radius-lg);\n  background: var(--card);\n}"
         ));
         assert!(STYLE.contains(".lgroup:has(.ib.selected) {\n  border-color: var(--select-line);"));
         assert!(STYLE.contains(".lgroup:has(.ib.selected) > .ib.grow {\n  background: var(--select);\n  box-shadow: var(--lift);\n}"));

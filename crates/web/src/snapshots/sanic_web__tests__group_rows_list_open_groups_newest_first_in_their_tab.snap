@@ -68,7 +68,7 @@ org/repo
 </span>
 </div>
 <div class="lmembers">
-<div class="ib" data-row data-key="org/repo#52" data-href="/pr/org/repo/52" data-review-now="/pr/org/repo/52/review-now" data-ignore="/pr/org/repo/52/ignore">
+<div class="ib" data-row data-key="org/repo#52" data-href="/pr/org/repo/52" data-status="in-flight" data-review-now="/pr/org/repo/52/review-now" data-ignore="/pr/org/repo/52/ignore">
 <span class="n">
 </span>
 <span class="x">
@@ -131,7 +131,7 @@ org/repo
 </details>
 </span>
 </div>
-<div class="ib" data-row data-key="org/repo#53" data-href="/pr/org/repo/53" data-review-now="/pr/org/repo/53/review-now" data-ignore="/pr/org/repo/53/ignore">
+<div class="ib" data-row data-key="org/repo#53" data-href="/pr/org/repo/53" data-status="in-flight" data-review-now="/pr/org/repo/53/review-now" data-ignore="/pr/org/repo/53/ignore">
 <span class="n">
 </span>
 <span class="x">
@@ -260,7 +260,7 @@ org/repo
 </span>
 </div>
 <div class="lmembers">
-<div class="ib" data-row data-key="org/repo#51" data-href="/pr/org/repo/51" data-review-now="/pr/org/repo/51/review-now" data-ignore="/pr/org/repo/51/ignore">
+<div class="ib" data-row data-key="org/repo#51" data-href="/pr/org/repo/51" data-status="in-flight" data-review-now="/pr/org/repo/51/review-now" data-ignore="/pr/org/repo/51/ignore">
 <span class="n">
 </span>
 <span class="x">

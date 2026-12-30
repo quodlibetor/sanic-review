@@ -1321,7 +1321,7 @@ async fn copies_of_your_prs_say_nothing_of_their_checks() {
     let in_index = row(&format!("group:{label}"));
     for (page, copied, of) in [
         (&index, in_index, "Grouped"),
-        (&index, row("ungrouped"), "Loose"),
+        (&index, row("mine-ungrouped"), "Loose"),
         (&group, &group, "Grouped"),
     ] {
         let panel = slack_panel(copied);

@@ -1,10 +1,11 @@
-//! The index's groups fold from their headings: the server renders them
-//! as `<details>`, open but for Nothing to do now; folding is the script's.
+//! The boxes the index's lists are in: a group's or Ungrouped, what each
+//! counts and in what order, the part of Ungrouped that folds by itself, and
+//! the gold ring and chip of what needs you.
 
 use super::*;
 
-/// Every group's tag, as `(id, open)`, in page order.
-fn groups(page: &str) -> Vec<(String, bool)> {
+/// Every part that folds by itself, as `(id, open)`, in page order.
+fn folds(page: &str) -> Vec<(String, bool)> {
     page.split("<details")
         .skip(1)
         .map(|rest| &rest[..rest.find('>').unwrap()])
@@ -20,20 +21,9 @@ fn groups(page: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-const IDS: [&str; 9] = [
-    "owed-needs-you",
-    "owed-held",
-    "owed-in-flight",
-    "owed-not-queued",
-    "owed-quiet",
-    "mine-needs-you",
-    "mine-ready",
-    "mine-waiting",
-    "mine-archived",
-];
-
-/// A fixture whose index renders every group it can: PR 20 held by manual
-/// reviews, PR 21 running, and PR 10 archived, so it has nothing to do.
+/// A fixture whose index has a row in every state it can: PR 20 held by
+/// manual reviews, PR 21 running, PR 10 archived, so it has nothing to do,
+/// and PR 22, yours, archived too.
 async fn busy() -> Fixture {
     let f = fixture(true).await;
     {
@@ -60,96 +50,364 @@ async fn busy() -> Fixture {
                 store.claim_run(run).unwrap();
             }
         }
-        store.set_archived(&key(10), true, "me").unwrap();
+        store
+            .record_whole(&snapshot(22, "me", "Shelved"), "me", "default", &[])
+            .unwrap();
+        for number in [10, 22] {
+            store.set_archived(&key(number), true, "me").unwrap();
+        }
     }
     f
 }
 
-/// What the index renders with every group showing.
+/// What the index renders with every row showing.
 const ALL: &str = "/?archived=true";
 
-/// The text of each group's `<summary>`, tags and all.
-fn summaries(page: &str) -> Vec<&str> {
-    page.split(r#"<details class="grp"#)
-        .skip(1)
-        .map(|rest| {
-            let from = rest.find("<summary>").unwrap_or_else(|| panic!("{rest}"));
-            &rest[from..rest.find("</summary>").unwrap()]
-        })
+/// The rows of `list` with a gold ring, by title.
+fn ringed(list: &str) -> Vec<&str> {
+    let all = titles(list);
+    all.into_iter()
+        .filter(|title| lead_row(list, title).contains(r#"class="goldring"#))
         .collect()
 }
 
-#[tokio::test]
-async fn every_group_heading_is_a_summary_toggle() {
-    let f = busy().await;
-    let page = f.get(ALL).await.body;
-    let groups = page.matches(r#"<details class="grp"#).count();
-    assert_eq!(groups, 5, "{page}");
-    assert_eq!(page.matches(r#"class="group-h"#).count(), groups, "{page}");
-    assert!(!page.contains(r#"<div class="group-h"#), "{page}");
-    // The heading is the first thing in the group, inside its summary.
-    for rest in page.split(r#"<details class="grp"#).skip(1) {
-        let tag_end = rest.find('>').unwrap();
-        assert!(
-            rest[tag_end..].starts_with(r#"><summary><span class="group-h"#),
-            "{rest}"
-        );
-    }
+/// Puts your PR `number` in the store, with conflicts, which need you, or
+/// else waiting on its reviewers.
+fn put_yours(f: &Fixture, number: u32, title: &str, needs_you: bool) {
+    let snap = PrSnapshot {
+        merge_state: needs_you.then(|| "DIRTY".into()),
+        ..snapshot(number, "me", title)
+    };
+    f.store().record_whole(&snap, "me", "default", &[]).unwrap();
 }
 
+/// Every PR is a row of one box, and every box counts the rows it has.
 #[tokio::test]
-async fn groups_default_open_except_nothing_to_do() {
+async fn every_box_counts_the_rows_it_holds() {
+    let f = busy().await;
+    let group = f.new_label("Rings", None);
+    for n in [7, 20] {
+        f.store().add_member(group, &key(n), "me").unwrap();
+    }
+    // One the lists don't have isn't counted where it isn't shown.
+    f.store().add_member(group, &key(10), "me").unwrap();
+    for uri in ["/", ALL, "/?q=one", "/?status=needs-you", "/?status=held"] {
+        let page = f.get(uri).await.body;
+        for list in ["owed", "mine"].map(|id| list_of(&page, id)) {
+            for (name, count, rows) in boxes(list) {
+                let shown = count.split(' ').next().unwrap();
+                assert_eq!(shown, rows.to_string(), "{uri} {name}: {count}");
+            }
+            let in_boxes: usize = boxes(list).iter().map(|(.., rows)| rows).sum();
+            assert_eq!(in_boxes, titles(list).len(), "{uri}: {list}");
+        }
+    }
+    let page = f.get("/?q=one").await.body;
+    assert_eq!(
+        named_counts(list_of(&page, "owed")),
+        [("Rings", "1 of 2 PRs"), ("Ungrouped", "1 of 2 PRs")]
+            .map(|(name, count)| (name.to_owned(), count.to_owned()))
+    );
+}
+
+/// What needs you first, the new ones leading, then by status, what has
+/// nothing to do now folded at the end.
+#[tokio::test]
+async fn ungrouped_rows_run_from_what_needs_you_to_what_is_done() {
     let f = busy().await;
     let page = f.get(ALL).await.body;
-    let found = groups(&page);
-    for id in [
-        "owed-needs-you",
-        "owed-held",
-        "owed-in-flight",
-        "owed-quiet",
-        "mine-ready",
+    let owed = list_of(&page, "owed");
+    assert_eq!(
+        titles(owed),
+        [
+            "Add the thing",
+            "Fix &lt;script&gt; escaping",
+            "Held one",
+            "Running one",
+            "WIP: try things"
+        ]
+    );
+    assert_eq!(titles(list_of(&page, "mine")), ["My change", "Shelved"]);
+    // The first is new, and says so.
+    let marks = [
+        (
+            "Add the thing",
+            Some((
+                "goldring new",
+                "needs you: new, a review you haven&#39;t looked at yet",
+            )),
+        ),
+        (
+            "Fix &lt;script&gt; escaping",
+            Some(("goldring", "needs you")),
+        ),
+        ("Held one", None),
+        ("WIP: try things", None),
+    ];
+    for (title, mark) in marks {
+        let row = lead_row(owed, title).replace("haven't", "haven&#39;t");
+        let want = mark.map_or(r#"<span class="n"></span>"#.to_owned(), |(class, says)| {
+            format!(
+                r#"<span class="n"><span class="{class}" role="img" aria-label="{says}" title="{says}"></span></span>"#
+            )
+        });
+        assert!(row.contains(&want), "{title}: {row}");
+    }
+    for (id, heading) in [
+        ("owed-quiet", "Nothing to do now · 1"),
+        ("mine-archived", "Archived · 1"),
     ] {
-        assert!(found.iter().any(|(got, _)| got == id), "{id}: {found:?}");
-    }
-    for (id, open) in found {
-        assert_eq!(open, id != "owed-quiet", "{id}");
+        let fold = &page[position(&page, &format!(r#" id="{id}""#))..];
+        let (summary, rows) = fold.split_once("</summary>").unwrap();
+        assert!(
+            summary.ends_with(&format!(
+                r#"<summary><span class="group-h">{heading}</span>"#
+            )),
+            "{summary}"
+        );
+        let rows = rows.split_once("</details>").unwrap().0;
+        assert_eq!(titles(rows).len(), 1, "{id}: {rows}");
     }
 }
 
+/// A new review of a PR that asks nothing of you has the dot, not the ring.
 #[tokio::test]
-async fn group_ids_are_fixed_and_unique() {
+async fn a_new_review_that_needs_nothing_of_you_has_a_dot() {
+    let f = fixture(false).await;
+    f.store().set_archived(&key(7), true, "me").unwrap();
+    let page = f.get(ALL).await.body;
+    let row = lead_row(&page, "Add the thing");
+    assert!(
+        row.contains(r#"<span class="n"><span class="newdot" title=""#),
+        "{row}"
+    );
+    assert!(!row.contains("goldring"), "{row}");
+}
+
+#[tokio::test]
+async fn a_list_whose_every_pr_needs_you_counts_them_all_in_its_chip() {
+    let f = fixture(false).await;
+    f.store().set_archived(&key(9), true, "me").unwrap();
+    for (number, title) in [(31, "Spin dash"), (32, "Gold rings")] {
+        put_yours(&f, number, title, true);
+    }
+    let page = f.get("/").await.body;
+    let mine = list_of(&page, "mine");
+    assert_eq!(named_counts(mine), [("Ungrouped".into(), "2 PRs".into())]);
+    assert_eq!(ringed(mine), titles(mine), "{mine}");
+    assert!(folds(mine).is_empty(), "{mine}");
+    assert_eq!(tab_counts(&page, "mine"), ("0", Some("2")));
+}
+
+#[tokio::test]
+async fn a_list_with_nothing_for_you_has_no_ring_and_no_chip() {
+    let f = fixture(false).await;
+    put_yours(&f, 31, "Spin dash", false);
+    let page = f.get("/").await.body;
+    let mine = list_of(&page, "mine");
+    assert_eq!(named_counts(mine), [("Ungrouped".into(), "2 PRs".into())]);
+    assert!(ringed(mine).is_empty(), "{mine}");
+    assert_eq!(tab_counts(&page, "mine"), ("2", None));
+    assert!(!page.contains(r#"id="needs-mine""#), "{page}");
+}
+
+/// A filter that empties Ungrouped leaves its header, so its tick lives on;
+/// with every PR in a group there's no box.
+#[tokio::test]
+async fn ungrouped_shows_while_a_list_has_prs_in_no_group() {
+    let f = fixture(false).await;
+    let page = f.get("/?q=nothing-has-this").await.body;
+    for (list, count) in [("owed", "0 of 3 PRs"), ("mine", "0 of 1 PR")] {
+        let list = list_of(&page, list);
+        assert_eq!(named_counts(list), [("Ungrouped".into(), count.into())]);
+        assert!(titles(list).is_empty() && folds(list).is_empty(), "{list}");
+        // What the script ticks and copies.
+        assert!(list.contains("data-copy"), "{list}");
+        assert!(list.contains(r#"class="gtick""#), "{list}");
+    }
+    let owed = f.new_label("Rings", None);
+    for n in [7, 8, 10] {
+        f.store().add_member(owed, &key(n), "me").unwrap();
+    }
+    let name = sanic_core::label::LabelName::parse("Loops").unwrap();
+    let mine = f
+        .store()
+        .create_or_reuse_label(&name, None, sanic_store::LabelKind::Mine)
+        .unwrap()
+        .0;
+    f.store().add_member(mine, &key(9), "me").unwrap();
+    for uri in ["/", "/?q=nothing-has-this"] {
+        let page = f.get(uri).await.body;
+        assert!(!page.contains("-ungrouped"), "{uri}: {page}");
+    }
+}
+
+/// `2 of 4` as its two numbers, and `4` as 4 of 4.
+fn of(count: &str) -> [usize; 2] {
+    let (shown, all) = count.split_once(" of ").unwrap_or((count, count));
+    [shown, all].map(|n| n.parse().unwrap())
+}
+
+/// A tab's count and its chip's add up to the list's, which its heading
+/// says with how many need you, whatever the filter.
+#[tokio::test]
+async fn a_tabs_two_counts_add_up_to_its_list() {
     let f = busy().await;
-    let all = groups(&f.get(ALL).await.body);
-    let mut ids: Vec<_> = all.iter().map(|(id, _)| id.as_str()).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    assert_eq!(ids.len(), all.len(), "{all:?}");
-    assert!(ids.iter().all(|id| IDS.contains(id)), "{all:?}");
+    put_yours(&f, 31, "Spin dash", true);
+    for uri in [
+        "/",
+        ALL,
+        "/?status=needs-you",
+        "/?status=held",
+        "/?q=one",
+        "/?author=alice",
+        "/?q=thing",
+    ] {
+        let page = f.get(uri).await.body;
+        for list in ["owed", "mine"] {
+            let heading = list_of(&page, list).split_once(r#"<span class="dim">"#);
+            let heading = heading.unwrap().1.split_once('<').unwrap().0;
+            let (total, also) = heading.split_once(" total").unwrap();
+            let (rest, need) = tab_counts(&page, list);
+            let needs = need.map_or(String::new(), |need| {
+                let verb = if of(need)[0] == 1 { "needs" } else { "need" };
+                format!(", {need} {verb} you")
+            });
+            assert_eq!(also, needs, "{uri} {list}");
+            let (rest, need) = (of(rest), need.map_or([0, 0], of));
+            assert_eq!(
+                [rest[0] + need[0], rest[1] + need[1]],
+                of(total),
+                "{uri} {list}"
+            );
+            assert_eq!(ringed(list_of(&page, list)).len(), need[0], "{uri} {list}");
+        }
+    }
+}
 
-    // A filter leaves some groups out, and the ones left keep their ids.
-    let narrowed = groups(&f.get("/?archived=true&q=Running").await.body);
-    assert_eq!(narrowed, [("owed-in-flight".to_owned(), true)]);
+/// The chip is a link beside the tab's button that filters to what needs
+/// you, keeping the rest of the filter, and once it has, back.
+#[tokio::test]
+async fn the_gold_chip_filters_to_what_needs_you_and_back() {
+    let f = fixture(false).await;
+    let chip = |page: &str| {
+        let at = position(page, r#" id="needs-owed""#);
+        let at = page[..at].rfind("<a").unwrap();
+        page[at..at + position(&page[at..], "</a>")].to_owned()
+    };
+    let off = f
+        .get("/?archived=true&status=held&repo=org/repo")
+        .await
+        .body;
+    // Held leaves none of them, so there's nothing to click.
+    assert_eq!(tab_counts(&off, "owed"), ("0 of 3", None));
+
+    let page = f
+        .get("/?archived=true&status=ready&repo=org/repo")
+        .await
+        .body;
+    let off = chip(&page);
+    assert!(
+        off.contains(r#"<a class="goldchip" id="needs-owed""#),
+        "{off}"
+    );
+    let href = "/?archived=true&amp;status=needs-you&amp;repo=org%2Frepo";
+    assert!(off.contains(&format!(r#"href="{href}""#)), "{off}");
+    let says = "2 PRs need you: something in them waits on you, such as drafts to decide on or \
+                comments to answer. Click to show only these.";
+    assert!(off.contains(&format!(r#"title="{says}""#)), "{off}");
+    assert!(
+        off.contains(&format!(r#"aria-label="Reviews you owe: 2. {says}""#)),
+        "{off}"
+    );
+
+    let page = f.get(&href.replace("&amp;", "&")).await.body;
+    let on = chip(&page);
+    assert!(on.contains(r#"class="goldchip on""#), "{on}");
+    assert!(
+        on.contains(r#"href="/?archived=true&amp;repo=org%2Frepo""#),
+        "{on}"
+    );
+    let title = says.replace("only these", "all again");
+    assert!(on.contains(&format!(r#"title="{title}""#)), "{on}");
+    // From the other tab it keeps the filter, which the script puts in place.
+    assert!(!off.contains("data-there"), "{off}");
+    for (attr, value) in [
+        ("data-here", "Click to show all again."),
+        (
+            "data-there",
+            "Click to switch to this tab, still showing only these.",
+        ),
+        ("data-here-href", "/?archived=true&amp;repo=org%2Frepo"),
+        ("data-there-href", href),
+    ] {
+        assert!(on.contains(&format!(r#" {attr}="{value}""#)), "{on}");
+    }
+    let owed = list_of(&page, "owed");
+    assert_eq!(ringed(owed), titles(owed), "{owed}");
+    // The facet it picks has the ring beside its words.
+    assert!(
+        page.contains(
+            r#"<span class="fv"><span class="goldring" aria-hidden="true"></span> Needs you</span>"#
+        ),
+        "{page}"
+    );
+}
+
+/// The script filters by the facet's own boxes, on the chip's tab.
+#[tokio::test]
+async fn the_script_filters_from_the_chip_in_place() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let toggle = between(&script, "function filterToNeeds()", "\n  }\n");
+    assert!(
+        toggle.contains(r#"boxes.find((box) => box.value === "needs-you")"#),
+        "{toggle}"
+    );
+    assert!(
+        toggle.contains(r#"htmx.trigger(filterForm, "change");"#),
+        "{toggle}"
+    );
+    let click = between(&script, r#"closest("a[data-needs]")"#, "\n  });\n");
+    assert!(
+        click.contains("setTab(lists().findIndex((list) => list.id === chip.dataset.needs));"),
+        "{click}"
+    );
+    // On the other tab, a filter that's on stays.
+    assert!(
+        click.contains("if (!switches || !onlyNeeds(statusBoxes())) filterToNeeds();"),
+        "{click}"
+    );
+    // Each chip says what its click does, on every switch and refresh.
+    let mark = between(&script, "function markTabs()", "\n  }\n");
+    assert!(
+        mark.contains("const [was, is] = open ? [there, here] : [here, there];"),
+        "{mark}"
+    );
+    let page = f.get("/").await.body;
+    assert!(
+        page.contains("<th><kbd>n</kbd></th><td>only the PRs that need you"),
+        "{page}"
+    );
 }
 
 #[tokio::test]
-async fn folded_heading_keeps_its_count() {
+async fn only_nothing_to_do_now_starts_folded_and_ids_are_fixed() {
     let f = busy().await;
     let page = f.get(ALL).await.body;
-    let all = summaries(&page);
-    assert_eq!(all.len(), 5, "{page}");
-    for summary in all {
-        let after = summary
-            .split(" · ")
-            .nth(1)
-            .unwrap_or_else(|| panic!("{summary}"));
-        assert!(after.starts_with(|c: char| c.is_ascii_digit()), "{summary}");
-    }
+    assert_eq!(
+        folds(&page),
+        [("owed-quiet".into(), false), ("mine-archived".into(), true)]
+    );
+    // A filter leaves one out, and the other keeps its id.
+    let narrowed = folds(&f.get("/?archived=true&q=WIP").await.body);
+    assert_eq!(narrowed, [("owed-quiet".into(), false)]);
 }
 
 #[tokio::test]
-async fn the_refresh_renders_groups_like_the_page() {
+async fn the_refresh_folds_what_the_page_does() {
     let f = busy().await;
-    let page = groups(&f.get(ALL).await.body);
+    let page = folds(&f.get(ALL).await.body);
     let poll = f
         .send(
             Request::get(ALL)
@@ -161,7 +419,7 @@ async fn the_refresh_renders_groups_like_the_page() {
         .await;
     assert_eq!(poll.status, StatusCode::OK, "{}", poll.body);
     assert!(!page.is_empty());
-    assert_eq!(groups(&poll.body), page, "{}", poll.body);
+    assert_eq!(folds(&poll.body), page, "{}", poll.body);
 }
 
 #[tokio::test]

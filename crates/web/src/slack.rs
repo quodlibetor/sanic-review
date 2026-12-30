@@ -12,6 +12,7 @@ use sanic_core::{
     repo::RepoName,
     status::{Modifier, Status},
 };
+use sanic_store::LabelKind;
 
 /// Where a PR in the copy stands, each with its own emoji.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +152,7 @@ pub(crate) struct SlackCopy {
     pub typed: Option<String>,
 }
 
-/// The copy of your PRs in no group. Alone it has no heading; the script
+/// The copy of a tab's PRs in no group. Alone it has no heading; the script
 /// puts one before it when it's copied with groups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LooseCopy {
@@ -160,8 +161,13 @@ pub(crate) struct LooseCopy {
     pub copy: SlackCopy,
 }
 
-/// What the copy calls your PRs in no group.
-const OTHER: &str = "Other";
+/// What the copy calls a tab's PRs in no group. A post can have both tabs'.
+fn other(kind: LabelKind) -> &'static str {
+    match kind {
+        LabelKind::Review => "Other reviews",
+        LabelKind::Mine => "Other",
+    }
+}
 
 /// What the heading says of a group whose name is nothing once made safe.
 const NAMELESS: &str = "Group";
@@ -179,9 +185,9 @@ pub(crate) fn render(name: &str, blocks: &[Block], emoji: &SlackEmoji) -> SlackC
     }
 }
 
-/// `blocks`, your PRs in no group, as Slack text.
-pub(crate) fn render_loose(blocks: &[Block], emoji: &SlackEmoji) -> LooseCopy {
-    let (head_plain, head_html) = head(OTHER);
+/// `blocks`, the PRs in no group of `kind`'s tab, as Slack text.
+pub(crate) fn render_loose(kind: LabelKind, blocks: &[Block], emoji: &SlackEmoji) -> LooseCopy {
+    let (head_plain, head_html) = head(other(kind));
     LooseCopy {
         head_plain,
         head_html,
@@ -1000,7 +1006,7 @@ sanic/emerald-hill
             &emoji,
         );
         assert_eq!(stacked.typed, None);
-        let loose = render_loose(&[zone(vec![vec![pr(3, "Rings")]])], &emoji);
+        let loose = render_loose(LabelKind::Mine, &[zone(vec![vec![pr(3, "Rings")]])], &emoji);
         assert_eq!(loose.head_plain, "Other\n");
         assert_eq!(loose.head_html, "<p><b>Other</b></p>");
         assert!(loose.copy.plain.starts_with("sanic/zone\n"), "{loose:?}");

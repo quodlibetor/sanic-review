@@ -41,9 +41,9 @@
     return drafts ? [drafts] : [];
   }
 
-  // The rows you can move to: a folded section's are skipped (j/k open one
-  // to move into it; see moveBy), and so are a folded group's members,
-  // whose group row stays.
+  // The rows you can move to: a folded part of a box's are skipped (j/k open
+  // one to move into it; see moveBy), and so are a folded box's, whose own
+  // row stays.
   function rows(list) {
     const rowsOf =
       page === "index" || page === "queue" || page === "label" || page === "groups" ? "[data-row]" : ".draft";
@@ -55,8 +55,8 @@
     });
   }
 
-  // A tab's group of PRs folds by its class, its row staying; a status
-  // section is a <details>.
+  // A box of PRs, a group's or the ungrouped, folds by its class, its row
+  // staying; the end of the ungrouped's is a <details>.
   function isOpen(group) {
     return group.matches("details") ? group.open : !group.classList.contains("folded");
   }
@@ -79,7 +79,7 @@
   }
 
   // The rows Copy for Slack takes, in page order: the index's groups, in
-  // either tab, and your ungrouped PRs.
+  // either tab, and each tab's ungrouped PRs.
   const copyRows = () => Array.from(document.querySelectorAll("#panes [data-copy]"));
 
   function idOf(row) {
@@ -805,12 +805,12 @@
         const row = currentRow();
         const group = row && row.closest(".lgroup");
         const open = e.key === "l" || e.key === "ArrowRight";
-        if (!group || (open && !row.matches("[data-group]"))) {
+        if (!group || (open && !groupHeader(row))) {
           if (e.key === "h" || e.key === "l") say("h and l fold and unfold the selected group");
           else return;
           break;
         }
-        if (!open) selected[focus] = idOf(group.querySelector("[data-group]"));
+        if (!open) selected[focus] = idOf(headerOf(group));
         setOpen(group, open);
         recordGroup(group, open);
         draw(true);
@@ -891,9 +891,7 @@
         }
         if (!row || e.target !== document.body) return;
         if (page === "pr") editDraft(row);
-        // Your ungrouped PRs' row has no page to open.
-        else if (row.dataset.href) go(row.dataset.href);
-        else return;
+        else go(row.dataset.href);
         break;
       }
       case "z": {
@@ -906,7 +904,7 @@
         }
         const open = !isOpen(group);
         // Folding a group of PRs from one of them keeps its row selected.
-        if (!open && group.matches(".lgroup")) selected[focus] = idOf(group.querySelector("[data-group]"));
+        if (!open && group.matches(".lgroup")) selected[focus] = idOf(headerOf(group));
         setOpen(group, open);
         recordGroup(group, open);
         if (!open) lastFolded = group.id;
@@ -921,6 +919,10 @@
       case "y":
       case "n":
       case "u": {
+        if (page === "index" && e.key === "n") {
+          filterToNeeds();
+          break;
+        }
         // Accept, reject or undo the selected draft, as its buttons do.
         const row = page === "pr" && currentRow();
         const status = { y: "accepted", n: "rejected", u: "pending" }[e.key];
@@ -1012,7 +1014,7 @@
         break;
       }
       case "C": {
-        // Copy for Slack, on a group's page or its row, or your ungrouped
+        // Copy for Slack, on a group's page or its row, or the ungrouped
         // PRs' row; on the index, it takes the ticked rows from anywhere. A
         // group with no PRs, in the table of groups, has nothing to copy.
         const at = page === "label" ? groupRow() : (page === "index" || page === "groups") && currentRow();
@@ -3226,10 +3228,11 @@
 
   // What in a row is its own target, so a click there isn't the row's.
   const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .lbb, .ciopt, .a";
-  // On an index group's row only its actions, its box and its fold button
-  // are: the name and the bar fold the group, as the rest of the row does.
+  // On a box's own row, only its actions, its tick and its fold button are:
+  // the name and the bar fold the box, as the rest of the row does.
   const OWN_ON_GROUP = "button, input, summary, .a, .pop";
-  const groupHeader = (row) => page === "index" && Boolean(row) && row.matches(".lgroup > [data-group]");
+  const groupHeader = (row) => page === "index" && Boolean(row) && row.matches(".lgroup > [data-row]");
+  const headerOf = (group) => group.querySelector(":scope > [data-row]");
   // Folds or unfolds the group of the group row `row`, and remembers it.
   function toggleGroup(row) {
     const group = row.closest(".lgroup");
@@ -3279,8 +3282,8 @@
         selected[i] = idOf(row);
       }
     });
-    // Your ungrouped PRs' row folds nothing, but has the same actions. Enter
-    // on a name is no pointer, and a tap has no hover to show them.
+    // Enter on a name is no pointer, and a tap has no hover to show the
+    // actions.
     clicked = e.detail > 0 && e.pointerType !== "touch" ? idOf(row) : null;
     if (folds) {
       if (!e.altKey && dismissed !== e) toggleGroup(row);
@@ -3412,7 +3415,7 @@
     drawTicks();
   });
   // One post of `rows`' text, as the server wrote each: a group's as it is,
-  // your ungrouped PRs' under a heading when there are others. One with
+  // the ungrouped PRs' under a heading when there are others. One with
   // typed bullets has the rest use them too, and a break between two, since
   // the first may end with a quote and Slack merges two in a row.
   function slackText(rows) {
@@ -4115,8 +4118,7 @@
         return;
       }
       const heading = e.target.closest && e.target.closest("details.grp[id] > summary");
-      // A link in a heading is followed; it folds nothing.
-      if (!heading || e.target.closest("a")) return;
+      if (!heading) return;
       // The click lands before the toggle, so the group's state is still the old one.
       const group = heading.parentElement;
       recordGroup(group, !group.open);
@@ -4135,6 +4137,16 @@
     const shown = document.documentElement.dataset.tab;
     document.querySelectorAll(".tab[data-tab]").forEach(function (tab) {
       tab.setAttribute("aria-pressed", String(tab.dataset.tab === shown));
+    });
+    // While only what needs you shows, the open tab's chip shows all again and
+    // the other's switches to its tab: each says which, and links to it.
+    document.querySelectorAll("a[data-needs][data-there]").forEach(function (chip) {
+      const { here, there, hereHref, thereHref } = chip.dataset;
+      const open = chip.dataset.needs === shown;
+      const [was, is] = open ? [there, here] : [here, there];
+      chip.title = chip.title.replace(was, is);
+      chip.setAttribute("aria-label", chip.getAttribute("aria-label").replace(was, is));
+      chip.setAttribute("href", open ? hereHref : thereHref);
     });
   }
   function showTab(i) {
@@ -4452,6 +4464,38 @@
     } else {
       htmx.trigger(filterForm, "change");
     }
+  });
+
+  // Filters the lists in place to what needs you, or back to every status
+  // once they are. The boxes are the filter's own, so it's sent and shown as
+  // a tick of Needs you is.
+  const statusBoxes = () => Array.from(filterForm.querySelectorAll('input[type=checkbox][name="status"]'));
+  const onlyNeeds = (boxes) => boxes.every((box) => box.checked === (box.value === "needs-you"));
+  function filterToNeeds() {
+    if (!filterForm) return;
+    const boxes = statusBoxes();
+    const needs = boxes.find((box) => box.value === "needs-you");
+    if (!needs) {
+      say("No PR needs you");
+      return;
+    }
+    const on = onlyNeeds(boxes);
+    boxes.forEach(function (box) {
+      box.checked = box === needs && !on;
+    });
+    htmx.trigger(filterForm, "change");
+  }
+  // A tab's gold chip, how many of its PRs need you, picks the tab and filters
+  // to them, or with that filter on already, only the open tab's takes it off.
+  // A click leaves the keys with the lists, as on the tab.
+  document.addEventListener("click", function (e) {
+    const chip = e.target.closest("a[data-needs]");
+    if (!chip || !filterForm || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    if (e.detail !== 0) chip.blur();
+    const switches = chip.dataset.needs !== document.documentElement.dataset.tab;
+    setTab(lists().findIndex((list) => list.id === chip.dataset.needs));
+    if (!switches || !onlyNeeds(statusBoxes())) filterToNeeds();
   });
 
   // A facet's all/none ticks its boxes in place, folded ones and the other

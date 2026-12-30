@@ -36,6 +36,15 @@ pub(crate) fn id(what: &str, key: &PrKey) -> String {
     format!("{what}-{key}")
 }
 
+/// The gold ring of what needs you, filled for a PR with news. `says` is its
+/// accessible name and its hover, unless words beside it say so already.
+pub(crate) fn ring(filled: bool, says: Option<&str>) -> Markup {
+    html! {
+        span.goldring.new[filled] role=[says.map(|_| "img")] aria-label=[says] title=[says]
+            aria-hidden=[says.is_none().then_some("true")] {}
+    }
+}
+
 /// A reviewer's verdict, as a mark with its word on hover.
 fn mark(stance: Stance) -> Markup {
     let (class, mark) = match stance {

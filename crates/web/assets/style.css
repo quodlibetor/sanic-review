@@ -69,6 +69,11 @@
   --post-bg: var(--tag-good-bg);
   --post-line: var(--tag-good-line);
   --drafts: #1d1c1a;
+  /* What needs you, as a ring or a count: apart from the amber of held. */
+  --gold: #e0a100;
+  --gold-bg: #fdf3d3;
+  --gold-fg: #6b4c00;
+  --gold-line: #e3c568;
   --add: #e6f4ea;
   --del: #fbe9eb;
   --mark: #fff3bf;
@@ -176,6 +181,10 @@
     --mergeable: #56d364;
     --bad: #f2a092;
     --drafts: #ebe8e1;
+    --gold: #f2bd2c;
+    --gold-bg: #3a2f10;
+    --gold-fg: #f5d67a;
+    --gold-line: #7a6220;
     --add: #1f3326;
     --del: #3a2224;
     --mark: #3d3515;
@@ -681,10 +690,25 @@ header.top a:hover {
   white-space: nowrap;
 }
 
-/* What needs you, in words, by weight alone. */
-.u-act {
-  color: var(--fg);
-  font-weight: 600;
+/* The gold ring of a PR that needs you, and of what counts or picks those;
+   full while its review is new. */
+.goldring {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  border: 3.5px solid var(--gold);
+  border-radius: 50%;
+  vertical-align: -2px;
+}
+
+.goldring.new {
+  background: var(--gold);
+}
+
+.ib > .n .goldring {
+  position: relative;
+  top: 2px;
 }
 
 .newdot {
@@ -1358,11 +1382,19 @@ details.fmore > summary {
   border-bottom: 2px solid var(--line);
 }
 
-.tab {
+/* A tab and its chip, which the open tab's line runs under together. */
+.tabw {
+  display: inline-flex;
+  gap: var(--space-6);
+  align-items: center;
   margin-bottom: -2px;
-  padding: 0 0 var(--space-5);
-  border: 0;
+  padding-bottom: var(--space-5);
   border-bottom: 2px solid transparent;
+}
+
+.tab {
+  padding: 0;
+  border: 0;
   border-radius: 0;
   background: none;
   color: var(--dim);
@@ -1378,13 +1410,35 @@ details.fmore > summary {
   font-size: var(--text-md);
 }
 
-/* How many need you, solid as their tags are. */
-.tab .u-act {
-  padding: 0 var(--space-5);
-  border-radius: var(--radius-xs);
-  background: var(--tag-need-bg);
-  color: var(--tag-need-fg);
+/* How many of a tab's PRs need you, which a click filters to. */
+.goldchip {
+  display: inline-flex;
+  gap: var(--space-5);
+  align-items: center;
+  padding: 0 var(--space-7);
+  border: 1px solid var(--gold-line);
+  border-radius: 99px;
+  background: var(--gold-bg);
+  color: var(--gold-fg);
   font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.goldchip .goldring {
+  width: 10px;
+  height: 10px;
+  border-width: 2.5px;
+}
+
+.goldchip:hover {
+  border-color: var(--gold);
+}
+
+.goldchip.on {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 1px var(--gold);
 }
 
 .tab:hover,
@@ -1394,8 +1448,8 @@ details.fmore > summary {
   color: var(--fg);
 }
 
-.js:not([data-tab="mine"]) .tab[data-tab="owed"],
-.js[data-tab="mine"] .tab[data-tab="mine"] {
+.js:not([data-tab="mine"]) .tabw[data-for="owed"],
+.js[data-tab="mine"] .tabw[data-for="mine"] {
   border-bottom-color: var(--accent);
 }
 
@@ -1413,7 +1467,7 @@ html:not(.js) .tabs:has(.wnote) {
   margin-top: var(--space-11);
 }
 
-html:not(.js) .tab {
+html:not(.js) .tabw {
   display: none;
 }
 
@@ -1545,18 +1599,6 @@ html:not(.js) .wnote[data-for="both"] {
   font-weight: normal;
 }
 
-/* Over the groups of PRs, which each fold by themselves. */
-.group-h.plain {
-  margin-bottom: var(--space-6);
-}
-
-/* The PRs that need you but are in a group, by a link to it. */
-.group-h .more-in {
-  margin-left: var(--space-5);
-  font-weight: normal;
-  font-size: var(--text-md);
-}
-
 /* How many of a group's PRs need you, solid as their tags are. */
 .gyou {
   display: inline-block;
@@ -1593,13 +1635,12 @@ details.grp[open] > summary .group-h::before {
   content: "▾ ";
 }
 
-/* A row: the new mark, the lead (the one next thing), the PR (its title,
-   and under it its ref, author and state words, over whose end its actions
-   show), then the status cell (who reviewed it, and what it asks of you or
-   waits on), near enough to the title to read across. Each fact is in one
-   cell. A status cell taller
-   than the title and ref grows the empty last row, not the gap between
-   them. */
+/* A row: the mark of what needs you or is new, the lead (the one next
+   thing), the PR (its title, and under it its ref, author and state words,
+   over whose end its actions show), then the status cell (who reviewed it,
+   and what it asks of you or waits on), near enough to the title to read
+   across. Each fact is in one cell. A status cell taller than the title and
+   ref grows the empty last row, not the gap between them. */
 .ib {
   display: grid;
   grid-template-columns: 0.9rem 11rem minmax(0, 42rem) 17rem;
@@ -1759,26 +1800,26 @@ details.grp[open] > summary .group-h::before {
 /* A held row's Start shows on the hover, selection or focus the rest
    do, but stays in the tab order while it's hidden, so Tab reaches it
    and, focused, shows the row's actions; the others wait for that. */
-.ib.held-row > .a {
+.ib[data-status="held"] > .a {
   visibility: visible;
 }
 
 /* Hidden, it takes no taps either: a touch screen has no hover to show
    it first, so a tap there opens the row, as on any other. */
-.ib.held-row:not(:hover, .hov, .selected, :focus-within) > .a {
+.ib[data-status="held"]:not(:hover, .hov, .selected, :focus-within) > .a {
   background: none;
   pointer-events: none;
 }
 
-.ib.held-row:not(:hover, .hov, .selected, :focus-within) > .a > .start {
+.ib[data-status="held"]:not(:hover, .hov, .selected, :focus-within) > .a > .start {
   opacity: 0;
 }
 
-.ib.held-row:not(:hover, .hov, .selected, :focus-within) > .a > :not(.start) {
+.ib[data-status="held"]:not(:hover, .hov, .selected, :focus-within) > .a > :not(.start) {
   display: none;
 }
 
-.ib.held-row > .a > .start {
+.ib[data-status="held"] > .a > .start {
   order: 1;
   padding: var(--space-1) var(--space-8);
   border: 1px solid var(--line-strong);
@@ -1787,7 +1828,7 @@ details.grp[open] > summary .group-h::before {
   color: var(--fg);
 }
 
-.ib.held-row > .a > .start:hover {
+.ib[data-status="held"] > .a > .start:hover {
   background: var(--raise);
   text-decoration: none;
 }
@@ -2384,7 +2425,7 @@ form.gremove .gname {
     flex-wrap: wrap;
   }
 
-  .group-h:not(.plain) .dim {
+  .group-h .dim {
     display: block;
   }
 
@@ -6355,8 +6396,8 @@ details.more > .menu .linkbtn {
 }
 
 /* A tab's group of PRs: its row, as selectable as a PR's, one line of its
-   name, its bar and its counts, then its members, in the same columns as
-   the rows outside it. Folded, the row stays and the members go. The
+   name, its bar and its count, then its members, in columns that line up
+   from box to box. Folded, the row stays and the members go. The
    columns take nothing from what's in them, so the bars line up from group
    to group. */
 .ib.grow {
@@ -6390,7 +6431,7 @@ details.more > .menu .linkbtn {
   white-space: nowrap;
 }
 
-/* The actions cover the counts and the end of the bar, in the accent's tint,
+/* The actions cover the count and the end of the bar, in the accent's tint,
    no further left than they need. The strip itself lets the mouse through to
    the bar under it, so between the actions a hover still opens its popover
    and a click still folds the group. */
@@ -6460,16 +6501,25 @@ details.more > .menu .linkbtn {
   }
 }
 
-/* Your PRs in no group: a row to copy them from, with none under it. Only
-   the script copies. */
-.gloose {
-  margin: var(--space-8) 0;
-  border: 1px dashed var(--line);
-  border-radius: var(--radius-lg);
+/* A tab's PRs in no group: a box like a group's, but no group. */
+.lgroup.gloose {
+  border-style: dashed;
 }
 
-html:not(.js) .gloose {
+/* Only the script copies. */
+html:not(.js) .gloose > .ib > .a {
   display: none;
+}
+
+/* The end of its rows, folded by itself. */
+.lmembers > details.grp > summary {
+  padding-left: 1.9rem;
+}
+
+.lmembers > details.grp .group-h {
+  margin-top: var(--space-5);
+  font-size: var(--text-md);
+  color: var(--fg-2);
 }
 
 .gtick {
@@ -6600,6 +6650,7 @@ html:not(.js) .gloose {
    so hovering a selected group still answers. A member row's own hover
    and selection sit over the box's tint as on any row. */
 .lgroup {
+  margin-top: var(--space-8);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--card);
@@ -6654,17 +6705,13 @@ html:not(.js) .gloose {
 /* A member's actions take the box's tint, unless its row has a look of its
    own. */
 /* Not a held row's while they're see-through: it would show as a box. */
-.lmembers .ib:not(:hover, .hov, .selected):is(:focus-within, :not(.held-row)) > .a {
+.lmembers .ib:not(:hover, .hov, .selected):is(:focus-within, :not([data-status="held"])) > .a {
   background: var(--card);
 }
 
 /* Room for the bar's key and the rows' columns. */
 main:has(> #lb-state) {
   max-width: 80rem;
-}
-
-.lgroup + :is(.lgroup, details.grp) {
-  margin-top: var(--space-8);
 }
 
 /* The bar is an SVG whose widths are the counts, stretched to the line. Each

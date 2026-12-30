@@ -7,6 +7,8 @@ use std::{collections::HashMap, fmt::Write};
 use maud::{Markup, html};
 use sanic_core::pr::is_login;
 
+use crate::cells::ring;
+
 /// A group of values the toolbar picks from, and its key in the URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Facet {
@@ -86,10 +88,13 @@ impl Facet {
     }
 }
 
-/// The groups of both lists, as the Status facet names them. Needs you is
-/// both lists' first group; only the reviews you owe have Held.
+/// The status of the PRs that need you, in both lists.
+pub const NEEDS_YOU: &str = "needs-you";
+
+/// The statuses of both lists, as the Status facet names them. Needs you is
+/// both lists' first; only the reviews you owe have Held.
 pub const STATUSES: &[(&str, &str)] = &[
-    ("needs-you", "Needs you"),
+    (NEEDS_YOU, "Needs you"),
     ("held", "Held"),
     ("in-flight", "In flight"),
     ("not-queued", "Not queued"),
@@ -102,7 +107,7 @@ pub const STATUSES: &[(&str, &str)] = &[
 /// The [`STATUSES`] the reviews you owe have; an archived one is both
 /// archived and nothing to do.
 pub const OWED_STATUSES: &[&str] = &[
-    "needs-you",
+    NEEDS_YOU,
     "held",
     "in-flight",
     "not-queued",
@@ -111,7 +116,7 @@ pub const OWED_STATUSES: &[&str] = &[
 ];
 
 /// The [`STATUSES`] your PRs have.
-pub const MY_STATUSES: &[&str] = &["needs-you", "ready", "waiting", "archived"];
+pub const MY_STATUSES: &[&str] = &[NEEDS_YOU, "ready", "waiting", "archived"];
 
 /// What the State facet can say of a row.
 pub const STATES: &[(&str, &str)] = &[
@@ -165,7 +170,7 @@ impl Side {
 #[derive(Debug, Clone)]
 pub struct RowValues<'a> {
     pub list: Side,
-    /// Its [`STATUSES`] values: its group's, and `archived` if it is.
+    /// Its [`STATUSES`] values: where it sits, and `archived` if it is.
     pub statuses: Vec<&'static str>,
     /// Someone else's PR's author; `None` for yours.
     pub author: Option<&'a str>,
@@ -359,6 +364,18 @@ impl IndexQuery {
         }
     }
 
+    /// Whether what needs you is the one status picked.
+    pub fn only_needs_you(&self) -> bool {
+        self.filter.picked(Facet::Status).eq([NEEDS_YOU])
+    }
+
+    /// This query with what needs you as its one status, or with none once
+    /// it is.
+    pub fn toggling_needs_you(&self) -> Self {
+        let on = self.only_needs_you();
+        self.with_facet(Facet::Status, if on { &[] } else { &[NEEDS_YOU] })
+    }
+
     /// This query without the words.
     pub fn without_text(&self) -> Self {
         let mut filter = self.filter.clone();
@@ -526,7 +543,10 @@ fn segment(choice: &Choice) -> Markup {
             data-on=(choice.on_keys()) data-applies=(sides_where(applies)) data-zero=(zero) {
             input id=(id) type="checkbox" name="status" value=(choice.value)
                 checked[choice.picked];
-            span.fv { (choice.words) }
+            span.fv {
+                @if choice.value == NEEDS_YOU { (ring(false, None)) " " }
+                (choice.words)
+            }
             span.fn data-side="all" { (choice.rows) }
             @for s in &choice.sides {
                 span.fn data-side=(s.side.key()) { @if s.applies { (s.rows) } }

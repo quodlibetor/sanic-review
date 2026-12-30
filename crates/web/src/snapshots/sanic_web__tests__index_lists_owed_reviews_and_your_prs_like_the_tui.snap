@@ -82,10 +82,17 @@ expression: "readable(&f, &page.body)"
 </header>
 <main>
 <div class="tabs" id="tabs">
-<button class="tab" type="button" data-tab="owed" aria-controls="owed" aria-pressed="false">Reviews you owe <span class="dim">3</span> <span class="chip u-act">2 need you</span>
+<span class="tabw" data-for="owed">
+<button class="tab" type="button" data-tab="owed" aria-controls="owed" aria-pressed="false">Reviews you owe <span class="dim">1</span>
 </button>
+<a class="goldchip" id="needs-owed" data-needs="owed" href="/?status=needs-you" title="2 PRs need you: something in them waits on you, such as drafts to decide on or comments to answer. Click to show only these." aria-label="Reviews you owe: 2. 2 PRs need you: something in them waits on you, such as drafts to decide on or comments to answer. Click to show only these.">
+<span class="goldring" aria-hidden="true">
+</span>2</a>
+</span>
+<span class="tabw" data-for="mine">
 <button class="tab" type="button" data-tab="mine" aria-controls="mine" aria-pressed="false">Your PRs <span class="dim">1</span>
 </button>
+</span>
 <div class="tabtools">
 <div class="wnote" data-for="owed">
 <details class="wmenu" id="wmenu-owed">
@@ -225,7 +232,9 @@ expression: "readable(&f, &page.body)"
 </a>
 <label class="fsegv" for="f-status-6e656564732d796f75" data-on="owed mine" data-applies="owed mine" data-zero="mine">
 <input id="f-status-6e656564732d796f75" type="checkbox" name="status" value="needs-you">
-<span class="fv">Needs you</span>
+<span class="fv">
+<span class="goldring" aria-hidden="true">
+</span> Needs you</span>
 <span class="fn" data-side="all">2</span>
 <span class="fn" data-side="owed">2</span>
 <span class="fn" data-side="mine">0</span>
@@ -397,18 +406,77 @@ expression: "readable(&f, &page.body)"
 <div id="panes" hx-get="/" hx-trigger="sanic-change from:body, sanic-again" hx-select="#panes" hx-select-oob="#counts,#tabs,#fstatus,#facets,#fchips" hx-swap="outerHTML" data-archived-href="/?archived=true">
 <section class="list" id="owed">
 <h2>
-<span class="ttl">Reviews you owe <span class="dim">3</span>
+<span class="ttl">Reviews you owe <span class="dim">3 total, 2 need you</span>
 </span>
 <span class="sp">
 </span>
 </h2>
-<details class="grp" id="owed-needs-you" open>
-<summary>
-<span class="group-h">Needs you · 2</span>
-</summary>
-<div class="ib" data-row data-key="org/repo#7" data-href="/pr/org/repo/7" data-review-now="/pr/org/repo/7/review-now" data-ignore="/pr/org/repo/7/ignore" data-chat="/pr/org/repo/7#chat">
+<div class="lgroup gloose" id="owed-ungrouped">
+<div class="ib grow" data-row data-key="owed-ungrouped" data-copy>
+<button class="gfold" type="button" aria-expanded="true" aria-label="Ungrouped PRs">
+</button>
+<span class="t">
+<input class="gtick" type="checkbox" hidden autocomplete="off" title="Copy with others (t)" aria-label="Copy the ungrouped reviews with others">
+<b>Ungrouped</b>
+</span>
+<span class="gbar">
+<span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="gbar-owed-ungrouped">
+<span class="lb-bar" role="img" aria-label="1 drafted, 2 left, 0 needs re-review, 0 held, 0 running or queued, 0 approved by others, 0 posted, 0 mergeable, 0 yours, 0 not polled, 0 merged, 0 closed">
+<svg viewBox="0 0 300 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-need" x="2" y="0" width="96" height="10">
+</rect>
+<rect class="lb-bseg lb-left" x="102" y="1" width="196" height="8">
+</rect>
+</svg>
+</span>
+<span aria-hidden="true">
+<span class="pop" role="tooltip" id="gbar-owed-ungrouped">
+<table>
+<tr>
+<td>
+<i class="lb-sw lb-need">
+</i>
+</td>
+<td>
+<b>1</b> drafted</td>
+</tr>
+<tr>
+<td>
+<i class="lb-sw lb-left">
+</i>
+</td>
+<td>
+<b>2</b> left</td>
+</tr>
+</table>
+<p class="lb-sentence">1 of 3 others' PRs reviewed by you or on the way</p>
+</span>
+</span>
+</span>
+</span>
+<span class="gcount">3 PRs</span>
+<span class="a">
+<button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
+</span>
+</button>
+<pre class="slack-head-plain" hidden>Other reviews
+</pre>
+<pre class="slack-head-html" hidden>&lt;p&gt;&lt;b&gt;Other reviews&lt;/b&gt;&lt;/p&gt;</pre>
+<pre class="slack-plain" hidden>org/repo
+:memo: Add the thing https://github.com/org/repo/pull/7
+
+:hourglass: Fix &lt;script&gt; escaping https://github.com/org/repo/pull/8
+
+:hourglass: :construction: WIP: try things https://github.com/org/repo/pull/10
+</pre>
+<pre class="slack-html" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:memo: &lt;a href=&quot;https://github.com/org/repo/pull/7&quot;&gt;Add the thing&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/8&quot;&gt;Fix &amp;lt;script&amp;gt; escaping&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: :construction: &lt;a href=&quot;https://github.com/org/repo/pull/10&quot;&gt;WIP: try things&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+<pre class="slack-typed" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :memo: &lt;a href=&quot;https://github.com/org/repo/pull/7&quot;&gt;Add the thing&lt;/a&gt;&lt;/p&gt;&lt;p&gt;• :hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/8&quot;&gt;Fix &amp;lt;script&amp;gt; escaping&lt;/a&gt;&lt;/p&gt;&lt;p&gt;• :hourglass: :construction: &lt;a href=&quot;https://github.com/org/repo/pull/10&quot;&gt;WIP: try things&lt;/a&gt;&lt;/p&gt;</pre>
+</span>
+</div>
+<div class="lmembers">
+<div class="ib" data-row data-key="org/repo#7" data-href="/pr/org/repo/7" data-status="needs-you" data-review-now="/pr/org/repo/7/review-now" data-ignore="/pr/org/repo/7/ignore" data-chat="/pr/org/repo/7#chat">
 <span class="n">
-<span class="newdot" title="a review you haven't looked at yet">
+<span class="goldring new" role="img" aria-label="needs you: new, a review you haven't looked at yet" title="needs you: new, a review you haven't looked at yet">
 </span>
 </span>
 <span class="x">
@@ -473,8 +541,10 @@ expression: "readable(&f, &page.body)"
 </details>
 </span>
 </div>
-<div class="ib" data-row data-key="org/repo#8" data-href="/pr/org/repo/8" data-review-now="/pr/org/repo/8/review-now" data-ignore="/pr/org/repo/8/ignore">
+<div class="ib" data-row data-key="org/repo#8" data-href="/pr/org/repo/8" data-status="needs-you" data-review-now="/pr/org/repo/8/review-now" data-ignore="/pr/org/repo/8/ignore">
 <span class="n">
+<span class="goldring" role="img" aria-label="needs you" title="needs you">
+</span>
 </span>
 <span class="x">
 <span class="pp" tabindex="0" aria-describedby="lead-org/repo#8">
@@ -533,12 +603,11 @@ and more detail</pre>
 </details>
 </span>
 </div>
-</details>
 <details class="grp quiet" id="owed-quiet">
 <summary>
 <span class="group-h">Nothing to do now · 1</span>
 </summary>
-<div class="ib" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-review-now="/pr/org/repo/10/review-now" data-ignore="/pr/org/repo/10/ignore">
+<div class="ib" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-status="nothing-to-do" data-review-now="/pr/org/repo/10/review-now" data-ignore="/pr/org/repo/10/ignore">
 <span class="n">
 </span>
 <span class="x">
@@ -601,10 +670,12 @@ and more detail</pre>
 </span>
 </div>
 </details>
+</div>
+</div>
 </section>
 <section class="list" id="mine">
 <h2>
-<span class="ttl">Your PRs <span class="dim">1</span>
+<span class="ttl">Your PRs <span class="dim">1 total</span>
 </span>
 <form class="happroved" method="post" action="/hide-approved" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
@@ -615,10 +686,38 @@ and more detail</pre>
 <span class="sp">
 </span>
 </h2>
-<div class="ib grow gloose" data-row data-key="ungrouped" data-copy>
+<div class="lgroup gloose" id="mine-ungrouped">
+<div class="ib grow" data-row data-key="mine-ungrouped" data-copy>
+<button class="gfold" type="button" aria-expanded="true" aria-label="Ungrouped PRs">
+</button>
 <span class="t">
 <input class="gtick" type="checkbox" hidden autocomplete="off" title="Copy with others (t)" aria-label="Copy your ungrouped PRs with others">
 <b>Ungrouped</b>
+</span>
+<span class="gbar">
+<span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="gbar-mine-ungrouped">
+<span class="lb-bar" role="img" aria-label="0 changes requested, 0 ci failing, 0 drafted, 0 commented, 0 needs review, 0 needs re-review, 0 approved, 1 mergeable, 0 draft, 0 not polled, 0 merged, 0 closed">
+<svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<rect class="lb-bseg lb-mergeable" x="1" y="0" width="98" height="10">
+</rect>
+</svg>
+</span>
+<span aria-hidden="true">
+<span class="pop" role="tooltip" id="gbar-mine-ungrouped">
+<table>
+<tr>
+<td>
+<i class="lb-sw lb-mergeable">
+</i>
+</td>
+<td>
+<b>1</b> mergeable</td>
+</tr>
+</table>
+<p class="lb-sentence">1 of 1 open PRs approved</p>
+</span>
+</span>
+</span>
 </span>
 <span class="gcount">1 PR</span>
 <span class="a">
@@ -635,11 +734,8 @@ and more detail</pre>
 <pre class="slack-typed" hidden>&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :rocket: &lt;a href=&quot;https://github.com/org/repo/pull/9&quot;&gt;My change&lt;/a&gt;&lt;/p&gt;</pre>
 </span>
 </div>
-<details class="grp" id="mine-ready" open>
-<summary>
-<span class="group-h">Ready · 1</span>
-</summary>
-<div class="ib" data-row data-key="org/repo#9" data-href="/pr/org/repo/9" data-review-now="/pr/org/repo/9/review-now">
+<div class="lmembers">
+<div class="ib" data-row data-key="org/repo#9" data-href="/pr/org/repo/9" data-status="ready" data-review-now="/pr/org/repo/9/review-now">
 <span class="n">
 </span>
 <span class="x">
@@ -691,7 +787,8 @@ and more detail</pre>
 </details>
 </span>
 </div>
-</details>
+</div>
+</div>
 </section>
 <datalist id="open-groups">
 </datalist>
@@ -799,6 +896,12 @@ and more detail</pre>
 <kbd>z</kbd>
 </th>
 <td>fold or unfold the selected PR's group, or unfold the last folded</td>
+</tr>
+<tr>
+<th>
+<kbd>n</kbd>
+</th>
+<td>only the PRs that need you, or all again</td>
 </tr>
 <tr>
 <th>

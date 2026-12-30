@@ -423,7 +423,12 @@ async fn merged_and_closed_prs_stay_under_their_group_until_taken_out() {
         let list = list_of(page, "mine");
         let at = position(list, r#"Your PRs <span class="dim">"#);
         let count = list[at..].split(['>', '<']).nth(2).unwrap();
-        count.parse::<usize>().unwrap()
+        count
+            .split(" total")
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
     };
     let others = count(&f.get("/").await.body);
     let label = f.mine_group();
@@ -904,10 +909,11 @@ async fn approved_prs_can_be_hidden_from_your_prs_and_its_copies() {
     assert!([3, 11, 12].iter().all(|n| has(list, *n)), "{list}");
 }
 
-/// Your PRs has a row that copies those in no group: what the tab lists
-/// before the filter, so no archived ones, stacks together.
+/// The box of your PRs in no group copies what the tab lists before the
+/// filter, stacks together, less the archived ones, while its header counts
+/// the rows it has.
 #[tokio::test]
-async fn ungrouped_prs_have_a_row_to_copy_them_from() {
+async fn ungrouped_prs_are_copied_from_their_box() {
     let f = fixture(false).await;
     f.mine_group();
     let stacked = |number, base: &str| PrSnapshot {
@@ -928,10 +934,16 @@ async fn ungrouped_prs_have_a_row_to_copy_them_from() {
         f.store().record_whole(&snap, "me", "default", &[]).unwrap();
     }
     f.store().set_archived(&zone(22), true, "me").unwrap();
-    for uri in ["/", "/?archived=true", "/?q=spin"] {
+    for (uri, count, rows) in [
+        ("/", "4 PRs", 4),
+        ("/?archived=true", "5 PRs", 5),
+        ("/?q=lap", "3 of 4 PRs", 3),
+    ] {
         let page = f.get(uri).await.body;
         let list = list_of(&page, "mine");
-        let row = &list[position(list, r#"data-key="ungrouped""#)..];
+        let box_of = ("Ungrouped".to_owned(), count.to_owned(), rows);
+        assert_eq!(boxes(list).last(), Some(&box_of), "{uri}: {list}");
+        let row = &list[position(list, r#"data-key="mine-ungrouped""#)..];
         let copied = slack_panel(row);
         assert!(
             copied.contains(
