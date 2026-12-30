@@ -2176,7 +2176,10 @@ form.gremove .gname {
 .rb:focus > .pop,
 .pp:hover > .pop,
 .pp.hov > .pop,
-.pp:focus > .pop {
+.pp:focus > .pop,
+.ciopt:hover > .pop,
+.ciopt.hov > .pop,
+.ciopt:focus > .pop {
   display: block;
 }
 
@@ -2294,6 +2297,27 @@ form.gremove .gname {
 .sig.cifail {
   color: var(--bad);
   font-weight: 600;
+}
+
+/* Only optional checks fail: outlined, not in red words, as it holds
+   nothing up. */
+.sig.ciopt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-5);
+  border: 1px solid var(--bad);
+  border-radius: var(--radius-xs);
+  background: var(--raise);
+  color: var(--fg-2);
+  cursor: default;
+}
+
+.sig.ciopt .info {
+  width: 12px;
+  height: 12px;
 }
 
 .sig.cipend {

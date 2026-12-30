@@ -1184,6 +1184,7 @@ fn snapshot((name, number): (&str, u32), author: &str, title: &str, hours: u32) 
         review_decision: None,
         merge_state: None,
         checks: None,
+        required_checks: None,
         in_progress: None,
         last_push: None,
         key,

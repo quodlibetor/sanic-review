@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod bodies;
+mod checks;
 
 pub use bodies::{CommentBodies, MAX_BODIES};
 
@@ -34,7 +35,8 @@ pub use bodies::{CommentBodies, MAX_BODIES};
 /// comment's `lastEditedAt` says whether the body stored is its latest;
 /// the bodies and hunks come from `COMMENT_BODIES_QUERY`, and the
 /// reactions that count from `REACTIONS_QUERY` (see
-/// [`Client::summaries`]).
+/// [`Client::summaries`]). Which of the checks are required comes from
+/// `REQUIRED_CHECKS_QUERY`, since GitHub takes the PR's number to say so.
 macro_rules! summary_fragment {
     () => {
         r"
@@ -348,6 +350,7 @@ pub(crate) const QUERIES: &[(&str, &str)] = &[
     ("PR_BRIEF_QUERY", PR_BRIEF_QUERY),
     ("SUMMARY_QUERY", SUMMARY_QUERY),
     ("REACTIONS_QUERY", REACTIONS_QUERY),
+    ("REQUIRED_CHECKS_QUERY", checks::REQUIRED_CHECKS_QUERY),
     ("COMMENT_BODIES_QUERY", bodies::COMMENT_BODIES_QUERY),
     ("SEARCH_QUERY", SEARCH_QUERY),
     ("VIEWER_QUERY", VIEWER_QUERY),
@@ -939,7 +942,9 @@ impl Client {
     /// comment's body or hunk, each comment with its `lastEditedAt`.
     /// [`PrFetch::Open`] has changed files when its ask's `with_files` is
     /// set, and the reactions that count, [`summary_reactions`], read
-    /// before it's answered, so a summary is never short of them.
+    /// before it's answered, so a summary is never short of them. So are its
+    /// required checks, unless its checks pass and nothing says that one is
+    /// missing, but failing to read those only leaves them out.
     /// [`PrFetch::Closed`] is a merged or closed PR, whose snapshot has no
     /// files or reactions: closed PRs keep their pending review requests,
     /// and notifications about them stay unread, so callers must not
@@ -949,7 +954,7 @@ impl Client {
     /// Each PR stands or fails by itself: one GitHub answers with an
     /// error, other than not found or on its stack, fails alone, as does
     /// one whose files or reactions can't be read afterwards. A rate limit
-    /// or a rejected token met reading one PR's files or reactions fails
+    /// or a rejected token met on one PR's follow-ups fails
     /// it and every PR after it, which then send nothing.
     ///
     /// # Errors
@@ -1023,7 +1028,8 @@ impl Client {
     }
 
     /// An open PR's snapshot, with what the PR query leaves out: its files,
-    /// when asked for, and the reactions it needs.
+    /// when asked for, the reactions it needs, and what its required checks
+    /// say.
     async fn follow_up(&self, raw: RawPr, ask: &PrAsk, me: &str) -> Result<PrSnapshot, ApiError> {
         let files = if ask.with_files {
             Some(self.pr_files(&ask.key).await?)
@@ -1032,6 +1038,7 @@ impl Client {
         };
         let mut snapshot = raw.into_snapshot(ask.key.clone(), me, files);
         self.add_reactions(&mut snapshot, me).await?;
+        self.add_required_checks(&mut snapshot).await?;
         Ok(snapshot)
     }
 
@@ -1979,6 +1986,7 @@ impl RawPr {
                 .and_then(|c| c.nodes.into_iter().next())
                 .and_then(|n| n.commit.status_check_rollup)
                 .map(|r| r.state),
+            required_checks: None,
             in_progress: RawPending::yours(self.pending, me, &key),
             key,
             threads_complete,

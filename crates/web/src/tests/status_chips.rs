@@ -1,7 +1,7 @@
 //! A PR's status chip, wherever it's shown: the index, a group's page, the
 //! PR's own page and Copy for Slack.
 
-use sanic_core::{pr::ClosedAs, run::Revision};
+use sanic_core::{pr::ClosedAs, run::Revision, state::RequiredChecks};
 use sanic_store::LabelKind;
 
 use super::*;
@@ -300,6 +300,173 @@ async fn others_prs_say_whether_you_verified_them() {
     let row = lead_row(&index, "Runs into a wall");
     assert!(
         row.contains(r#"<span class="sig cifail">ci failing</span>"#),
+        "{row}"
+    );
+}
+
+/// Only a PR's required checks pick its status and its emoji. An optional one
+/// that fails is a signal beside it, and an optional one under way nothing.
+#[tokio::test]
+#[allow(clippy::too_many_lines, reason = "a table of every case")]
+async fn optional_checks_dont_hide_where_a_pr_stands() {
+    // Focus opens its popover, not only hover, so a key or a tap does too.
+    let signals = |html: &str, number: u32, word: &str| {
+        let pid = format!("ciopt-org/repo#{number}");
+        let opener =
+            format!(r#"<span class="sig ciopt" tabindex="0" aria-describedby="{pid}">{word}<svg"#);
+        let pop = format!(
+            r#"<span class="pop" role="tooltip" id="{pid}">The required checks passed: only optional ones are failing</span>"#
+        );
+        assert_eq!(html.contains(&opener), html.contains(&pop), "{html}");
+        html.contains(&opener)
+    };
+    let f = fixture(false).await;
+    let name = sanic_core::label::LabelName::parse("Marble zone").unwrap();
+    let label = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
+        .unwrap()
+        .0;
+    let passed = |optional_failing| Some(RequiredChecks::Passed { optional_failing });
+    let approved = Some("APPROVED");
+    let cases = [
+        // Title, decision, merge state, combined checks, required ones; then
+        // its chip, its filter value for CI, and its emoji.
+        (
+            (
+                "Ring one",
+                approved,
+                "BLOCKED",
+                "FAILURE",
+                Some(RequiredChecks::Failing),
+            ),
+            ("CI failing", Some("ci-failing"), ":x:"),
+        ),
+        (
+            (
+                "Ring two",
+                approved,
+                "BLOCKED",
+                "FAILURE",
+                Some(RequiredChecks::Pending),
+            ),
+            ("CI pending", None, ":white_check_mark:"),
+        ),
+        (
+            ("Ring three", approved, "UNSTABLE", "FAILURE", passed(true)),
+            ("Mergeable", Some("optional-ci-failing"), ":rocket:"),
+        ),
+        (
+            ("Ring four", None, "BLOCKED", "FAILURE", passed(true)),
+            (
+                "Needs review",
+                Some("optional-ci-failing"),
+                ":hourglass_flowing_sand:",
+            ),
+        ),
+        (
+            ("Ring five", approved, "UNSTABLE", "PENDING", passed(false)),
+            ("Mergeable", None, ":rocket:"),
+        ),
+        // None is required, or it isn't known which are.
+        (
+            ("Ring six", approved, "UNSTABLE", "FAILURE", None),
+            ("CI failing", Some("ci-failing"), ":x:"),
+        ),
+        (
+            ("Ring seven", approved, "UNSTABLE", "PENDING", None),
+            ("CI pending", None, ":white_check_mark:"),
+        ),
+    ];
+    let snap = |number, author: &str, said: (&str, Option<&str>, &str, &str, _)| PrSnapshot {
+        review_decision: said.1.map(Into::into),
+        merge_state: Some(said.2.into()),
+        checks: Some(said.3.into()),
+        required_checks: said.4,
+        ..snapshot(number, author, said.0)
+    };
+    for (number, (said, _)) in (201..).zip(cases) {
+        f.label_pr(label, &snap(number, "me", said));
+    }
+    let index = f.get("/").await.body;
+    let group = f.get(&format!("/labels/{label}")).await.body;
+    let by_required = f.get("/?state=ci-failing").await.body;
+    let by_optional = f.get("/?state=optional-ci-failing").await.body;
+    for (number, ((title, ..), (chip, filter, emoji))) in (201..).zip(cases) {
+        let optional = filter == Some("optional-ci-failing");
+        for page in [&index, &group] {
+            assert_eq!(lead_of(page, title).1, chip, "{title}");
+            let row = lead_row(page, title);
+            assert_eq!(signals(row, number, "ci failing"), optional, "{row}");
+            // Failing required checks are the chip's to say.
+            assert!(!row.contains("cifail") && !row.contains("cipend"), "{row}");
+        }
+        let link = format!(r#"title="{title}""#);
+        assert_eq!(
+            by_required.contains(&link),
+            filter == Some("ci-failing"),
+            "{title}"
+        );
+        assert_eq!(by_optional.contains(&link), optional, "{title}");
+        assert_eq!(emoji_of(slack_panel(&group), title), emoji, "{title}");
+
+        let page = f.get(&format!("/pr/org/repo/{number}")).await.body;
+        let meta = meta_of(&page);
+        assert_eq!(signals(meta, number, "CI failing"), optional, "{meta}");
+        assert_eq!(
+            meta.contains(r#"<span class="ok">CI passing</span>"#),
+            title == "Ring five",
+            "{meta}"
+        );
+    }
+    // With nothing reported, its header still says what it waits for.
+    let unreported = PrSnapshot {
+        checks: None,
+        ..snap(
+            212,
+            "me",
+            (
+                "Ring nine",
+                None,
+                "BLOCKED",
+                "",
+                Some(RequiredChecks::Pending),
+            ),
+        )
+    };
+    f.store()
+        .record_whole(&unreported, "me", "default", &[])
+        .unwrap();
+    let page = f.get("/pr/org/repo/212").await.body;
+    let meta = meta_of(&page);
+    assert!(meta.contains("CI pending"), "{meta}");
+
+    let ready = f.get("/?status=ready").await.body;
+    let waiting = f.get("/?status=waiting").await.body;
+    assert!(ready.contains(r#"title="Ring three""#), "{ready}");
+    assert!(waiting.contains(r#"title="Ring four""#), "{waiting}");
+    assert_eq!(
+        bar_aria(&group),
+        "0 changes requested, 2 ci failing, 0 drafted, 0 commented, 1 needs review, \
+         0 needs re-review, 2 approved, 2 mergeable, 0 draft, 0 not polled, 0 merged, 0 closed"
+    );
+
+    // Someone else's says it too.
+    let theirs = PrSnapshot {
+        review_requested: true,
+        ..snap(
+            211,
+            "tails",
+            ("Ring eight", None, "BLOCKED", "FAILURE", passed(true)),
+        )
+    };
+    f.store()
+        .record_whole(&theirs, "me", "default", &[])
+        .unwrap();
+    let index = f.get("/").await.body;
+    let row = lead_row(&index, "Ring eight");
+    assert!(
+        signals(row, 211, "ci failing") && !row.contains("cifail"),
         "{row}"
     );
 }

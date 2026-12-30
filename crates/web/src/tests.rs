@@ -463,6 +463,7 @@ fn snapshot(number: u32, author: &str, title: &str) -> PrSnapshot {
         review_decision: None,
         merge_state: None,
         checks: None,
+        required_checks: None,
         in_progress: None,
         last_push: None,
         threads_complete: false,
@@ -16131,8 +16132,8 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         // On a group's page, they act on its actions.
         r#"if (page === "label") return document.getElementById("lb-acts");"#,
         // The bar opens the counts' popover; d focuses it.
-        r#"const OPENERS = ".rb, .pp, .lbb";"#,
-        r#"row.querySelector(e.key === "v" ? ".rb" : ".pp, .lbb")"#,
+        r#"const OPENERS = ".rb, .pp, .lbb, .ciopt";"#,
+        r#"row.querySelectorAll(e.key === "v" ? ".rb, .ciopt" : ".pp, .lbb")"#,
         // A click folds the group but on what's its own there, its name
         // and bar not among them, and is remembered as the button's is.
         r#"const OWN_ON_GROUP = "button, input, summary, .a, .pop";"#,

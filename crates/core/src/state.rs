@@ -20,6 +20,9 @@ pub struct StateFacts<'a> {
     pub merge_state: Option<&'a str>,
     /// The head commit's combined check state.
     pub checks: Option<&'a str>,
+    /// What its required checks say, as
+    /// [`crate::pr::PrSnapshot::required_checks`] has it.
+    pub required_checks: Option<RequiredChecks>,
     pub threads: &'a [Thread],
     /// Submitted reviews, oldest first, bots' left out. Approval is worked
     /// out from them when GitHub gives no `reviewDecision`, as for a repo
@@ -81,13 +84,75 @@ pub enum Approval {
     None,
 }
 
-/// Why an approved PR isn't mergeable, as far as its checks go.
+/// Why an approved PR isn't mergeable, as far as its checks go: its required
+/// ones, or all of them when none is required or it isn't known which are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Checks {
     Failing,
     Pending,
     /// Passing, or not what's holding it up.
     Other,
+}
+
+/// What the checks a PR's base requires say, as
+/// [`crate::pr::PrSnapshot::required_checks`] has it. There's none of these
+/// when no check is required, or when it isn't known which are: then every
+/// check counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequiredChecks {
+    Failing,
+    /// None fails, and at least one hasn't finished or hasn't reported.
+    Pending,
+    /// Every one passed.
+    Passed {
+        /// A check that isn't required fails.
+        optional_failing: bool,
+    },
+}
+
+impl RequiredChecks {
+    /// How the store has it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Failing => "failing",
+            Self::Pending => "pending",
+            Self::Passed {
+                optional_failing: false,
+            } => "passed",
+            Self::Passed {
+                optional_failing: true,
+            } => "optional_failing",
+        }
+    }
+
+    /// From [`Self::as_str`]; `None` for anything else, which counts as not
+    /// known.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        [
+            Self::Failing,
+            Self::Pending,
+            Self::Passed {
+                optional_failing: false,
+            },
+            Self::Passed {
+                optional_failing: true,
+            },
+        ]
+        .into_iter()
+        .find(|checks| checks.as_str() == text)
+    }
+
+    /// Whether the required checks passed and one that isn't required fails.
+    fn only_optional_failing(self) -> bool {
+        matches!(
+            self,
+            Self::Passed {
+                optional_failing: true
+            }
+        )
+    }
 }
 
 /// Why an approved PR can't merge yet, most pressing first.
@@ -119,29 +184,51 @@ impl Block {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Merge {
     pub ci: Checks,
+    /// The required checks passed, and one that isn't required fails.
+    pub optional_failing: bool,
     /// What would hold the PR up once approved, if anything.
     pub block: Option<Block>,
 }
 
 impl Merge {
-    /// From GitHub's `mergeStateStatus` and the head's combined checks.
+    /// From GitHub's `mergeStateStatus`, the head's combined checks and its
+    /// required ones.
     #[must_use]
-    pub fn new(merge_state: Option<&str>, checks: Option<&str>) -> Self {
-        let ci = checks_of(checks);
+    pub fn new(
+        merge_state: Option<&str>,
+        checks: Option<&str>,
+        required: Option<RequiredChecks>,
+    ) -> Self {
+        let ci = checks_of(checks, required);
+        let passed = matches!(required, Some(RequiredChecks::Passed { .. }));
         let block = match (merge_state, ci) {
             (Some("DIRTY"), _) => Some(Block::Conflicts),
             // `UNSTABLE` is any non-passing status, pending ones included.
             (_, Checks::Pending) => Some(Block::CiPending),
-            (_, Checks::Failing) | (Some("UNSTABLE"), _) => Some(Block::CiFailing),
+            (_, Checks::Failing) => Some(Block::CiFailing),
+            // It's GitHub's word for a PR it would merge, so it holds nothing
+            // up once the required checks are known to have passed.
+            (Some("UNSTABLE"), _) if !passed => Some(Block::CiFailing),
             (Some("BEHIND"), _) => Some(Block::Behind),
             (Some("BLOCKED"), _) => Some(Block::Blocked),
             _ => None,
         };
-        Self { ci, block }
+        Self {
+            ci,
+            optional_failing: required.is_some_and(RequiredChecks::only_optional_failing),
+            block,
+        }
     }
 }
 
-fn checks_of(checks: Option<&str>) -> Checks {
+/// What the required checks say, or, with none known, all of them.
+fn checks_of(checks: Option<&str>, required: Option<RequiredChecks>) -> Checks {
+    match required {
+        Some(RequiredChecks::Failing) => return Checks::Failing,
+        Some(RequiredChecks::Pending) => return Checks::Pending,
+        Some(RequiredChecks::Passed { .. }) => return Checks::Other,
+        None => {}
+    }
     match checks {
         Some("FAILURE" | "ERROR") => Checks::Failing,
         Some("PENDING" | "EXPECTED") => Checks::Pending,
@@ -160,6 +247,9 @@ pub struct PrState {
     /// Whose turn others' feedback says it is, on your own PR that isn't
     /// approved.
     pub feedback: Feedback,
+    /// Its required checks passed, and one that isn't required fails,
+    /// approved or not.
+    pub optional_failing: bool,
 }
 
 /// How much a state asks of you, for colour.
@@ -186,6 +276,9 @@ impl PrState {
             unanswered: unanswered(facts),
             mine: facts.mine,
             feedback,
+            optional_failing: facts
+                .required_checks
+                .is_some_and(RequiredChecks::only_optional_failing),
         }
     }
 
@@ -306,7 +399,8 @@ impl fmt::Display for PrState {
 }
 
 fn approval(facts: &StateFacts<'_>) -> Approval {
-    let checks = checks_of(facts.checks);
+    let checks = checks_of(facts.checks, facts.required_checks);
+    let passed = matches!(facts.required_checks, Some(RequiredChecks::Passed { .. }));
     match facts
         .review_decision
         .or_else(|| decision_from(facts.reviews))
@@ -314,14 +408,19 @@ fn approval(facts: &StateFacts<'_>) -> Approval {
         Some("CHANGES_REQUESTED") => Approval::ChangesRequested,
         Some("APPROVED") => {
             // GitHub's own word, when it gave one; else passing checks.
+            // With `UNSTABLE` GitHub would merge it though some checks don't
+            // pass, which is only good news once it's known that none of
+            // those is required.
             // `UNKNOWN` is GitHub not having worked it out yet, so it hasn't
             // said that it would. Checks polled as failing or pending are
             // newer than a word that they passed.
             let mergeable = match facts.merge_state {
-                None => facts.checks == Some("SUCCESS"),
-                Some(state) => matches!(state, "CLEAN" | "HAS_HOOKS") && checks == Checks::Other,
+                None => passed || facts.checks == Some("SUCCESS"),
+                Some("CLEAN" | "HAS_HOOKS") => true,
+                Some("UNSTABLE") => passed,
+                Some(_) => false,
             };
-            if mergeable && !facts.is_draft {
+            if mergeable && checks == Checks::Other && !facts.is_draft {
                 Approval::Mergeable
             } else {
                 Approval::Approved(checks)
@@ -583,6 +682,7 @@ mod tests {
             review_decision: decision,
             merge_state: merge,
             checks,
+            required_checks: None,
             threads: &[],
             reviews: &[],
             me: "me",
@@ -599,6 +699,7 @@ mod tests {
             review_decision: None,
             merge_state: None,
             checks: None,
+            required_checks: None,
             threads,
             reviews: &[],
             me: "Me",
@@ -628,6 +729,7 @@ mod tests {
             review_decision: decision,
             merge_state: None,
             checks,
+            required_checks: None,
             threads: &[],
             reviews: &reviews,
             me: "me",
@@ -702,6 +804,7 @@ mod tests {
             review_decision: Some("APPROVED"),
             merge_state: Some("CLEAN"),
             checks: Some("SUCCESS"),
+            required_checks: None,
             mine: true,
             is_draft: false,
             author: "me",
@@ -727,6 +830,112 @@ mod tests {
             };
             assert_eq!(PrState::new(&facts).status(), expected);
         }
+    }
+
+    /// What an approved PR of yours comes to, a draft or not.
+    fn approved(
+        merge_state: &str,
+        checks: &str,
+        required_checks: Option<RequiredChecks>,
+        is_draft: bool,
+    ) -> (PrState, Merge) {
+        let state = PrState::new(&StateFacts {
+            review_decision: Some("APPROVED"),
+            merge_state: Some(merge_state),
+            checks: Some(checks),
+            required_checks,
+            threads: &[],
+            reviews: &[],
+            me: "me",
+            mine: true,
+            is_draft,
+            author: "me",
+            last_push: None,
+            ignore: &[],
+        });
+        let merge = Merge::new(Some(merge_state), Some(checks), required_checks);
+        (state, merge)
+    }
+
+    #[test]
+    fn once_the_required_checks_pass_optional_ones_hold_nothing_up() {
+        let held = Approval::Approved(Checks::Other);
+        for (merge_state, approval, block) in [
+            // As GitHub has it when only optional checks don't pass, or as it
+            // was before they didn't.
+            ("UNSTABLE", Approval::Mergeable, None),
+            ("CLEAN", Approval::Mergeable, None),
+            // They say nothing of what else holds it up.
+            ("BLOCKED", held, Some(Block::Blocked)),
+            ("BEHIND", held, Some(Block::Behind)),
+            ("DIRTY", held, Some(Block::Conflicts)),
+            ("UNKNOWN", held, None),
+        ] {
+            for (checks, optional_failing) in
+                [("FAILURE", true), ("PENDING", false), ("SUCCESS", false)]
+            {
+                let required = Some(RequiredChecks::Passed { optional_failing });
+                let what = format!("{merge_state}, {checks}");
+                let (state, merge) = approved(merge_state, checks, required, false);
+                assert_eq!(state.approval, approval, "{what}");
+                assert_eq!(state.optional_failing, optional_failing, "{what}");
+                assert_eq!(merge.ci, Checks::Other, "{what}");
+                assert_eq!(merge.block, block, "{what}");
+                assert_eq!(merge.optional_failing, optional_failing, "{what}");
+                // No draft can be merged.
+                let (draft, _) = approved(merge_state, checks, required, true);
+                assert_eq!(draft.approval, held, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn required_checks_that_dont_pass_hold_it_up_and_with_none_known_all_do() {
+        let (failing, pending) = (Checks::Failing, Checks::Pending);
+        for (merge_state, checks, required, ci) in [
+            // Whatever all of them come to.
+            ("BLOCKED", "FAILURE", Some(RequiredChecks::Pending), pending),
+            ("BLOCKED", "PENDING", Some(RequiredChecks::Failing), failing),
+            // They're read after GitHub's word on merging.
+            (
+                "UNSTABLE",
+                "SUCCESS",
+                Some(RequiredChecks::Failing),
+                failing,
+            ),
+            ("CLEAN", "FAILURE", Some(RequiredChecks::Pending), pending),
+            // With none required, or none known to be, each counts.
+            ("UNSTABLE", "FAILURE", None, failing),
+            ("UNSTABLE", "PENDING", None, pending),
+            ("CLEAN", "FAILURE", None, failing),
+        ] {
+            let what = format!("{merge_state}, {checks}, {required:?}");
+            let (state, merge) = approved(merge_state, checks, required, false);
+            assert_eq!(state.approval, Approval::Approved(ci), "{what}");
+            let block = match ci {
+                Checks::Failing => Block::CiFailing,
+                _ => Block::CiPending,
+            };
+            assert_eq!((merge.ci, merge.block), (ci, Some(block)), "{what}");
+            assert!(!state.optional_failing && !merge.optional_failing, "{what}");
+        }
+    }
+
+    #[test]
+    fn required_checks_are_stored_by_a_word_each() {
+        for checks in [
+            RequiredChecks::Failing,
+            RequiredChecks::Pending,
+            RequiredChecks::Passed {
+                optional_failing: false,
+            },
+            RequiredChecks::Passed {
+                optional_failing: true,
+            },
+        ] {
+            assert_eq!(RequiredChecks::parse(checks.as_str()), Some(checks));
+        }
+        assert_eq!(RequiredChecks::parse("a later build's"), None);
     }
 
     #[test]
@@ -815,6 +1024,7 @@ mod tests {
             unanswered: 2,
             mine: false,
             feedback: Feedback::None,
+            optional_failing: false,
         };
         assert_eq!(both.status(), "approved · ci failing · 2 unanswered");
         assert_eq!(both.urgency(), Urgency::Act);
@@ -826,6 +1036,7 @@ mod tests {
             unanswered: 1,
             mine: false,
             feedback: Feedback::None,
+            optional_failing: false,
         };
         assert_eq!(changes.status(), "changes requested · 1 unanswered");
         assert_eq!(changes.fitted(15), "changes · 1 new");
@@ -834,6 +1045,7 @@ mod tests {
             unanswered: 0,
             mine: false,
             feedback: Feedback::None,
+            optional_failing: false,
         };
         assert_eq!(quiet.fitted(10), "—");
         assert!(quiet.is_blank());
@@ -851,6 +1063,7 @@ mod tests {
                 unanswered: 0,
                 mine: false,
                 feedback: Feedback::None,
+                optional_failing: false,
             }
             .urgency(),
             Urgency::Good
@@ -859,7 +1072,7 @@ mod tests {
 
     #[test]
     fn merge_says_why_an_approval_would_wait() {
-        let block = |merge, checks| Merge::new(merge, checks).block;
+        let block = |merge, checks| Merge::new(merge, checks, None).block;
         assert_eq!(block(Some("CLEAN"), Some("SUCCESS")), None);
         assert_eq!(
             block(Some("DIRTY"), Some("FAILURE")),
@@ -887,7 +1100,7 @@ mod tests {
             Some(Block::Blocked)
         );
         // CI is said whether or not anyone approved.
-        assert_eq!(Merge::new(None, Some("ERROR")).ci, Checks::Failing);
+        assert_eq!(Merge::new(None, Some("ERROR"), None).ci, Checks::Failing);
     }
 
     fn reaction(login: &str, at: &str) -> Reaction {
@@ -981,6 +1194,7 @@ mod tests {
             unanswered,
             mine,
             feedback: Feedback::None,
+            optional_failing: false,
         };
         assert_eq!(changes(true, 0).urgency(), Urgency::Act);
         assert_eq!(changes(false, 0).urgency(), Urgency::Quiet);
@@ -997,6 +1211,7 @@ mod tests {
                 review_decision: decision,
                 merge_state: None,
                 checks: None,
+                required_checks: None,
                 threads: &[],
                 reviews: &reviews,
                 me: "me",
@@ -1073,6 +1288,7 @@ mod tests {
                 review_decision: self.decision,
                 merge_state: None,
                 checks: None,
+                required_checks: None,
                 threads: &[conversation],
                 reviews: &reviews,
                 me: "me",

@@ -645,7 +645,7 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # waiting = ":hourglass_flowing_sand:"  # open, no approval, change request or feedback standing
 # commented_on = ":speech_balloon:"     # feedback you haven't pushed since, or a comment to answer, and no decision
 # changes_requested = ":warning:"
-# ci_failing = ":x:"                    # approved, with failing checks
+# ci_failing = ":x:"                    # approved, with failing required checks
 # mergeable = ":rocket:"                # approved, and GitHub would merge it now
 
 # What says how your local copies of your own PRs compare with what's pushed;
@@ -1267,8 +1267,40 @@ against stored state, never from notification payloads.
   since a summary can't tell a reaction you removed and added again. A
   review-thread comment you reacted to takes its own time for yours, as
   before. A PR whose
-  follow-ups fail is written not at all, so its stored reactions stand;
+  files or reactions can't be read is written not at all, so its stored reactions stand;
   it's tried again.
+- **Required checks.** A PR's CI is its required checks', since some repos
+  have optional ones that nearly always fail. A summary has only the checks
+  combined, as GitHub takes a PR's number to say which are required, which
+  a fragment shared by several PRs can't give. So an open PR whose checks
+  don't all pass, or that GitHub calls `UNSTABLE` or `BLOCKED`, since a
+  required check that hasn't reported may be why, has one more follow-up
+  (`REQUIRED_CHECKS_QUERY`), on every refresh, which reads every page of its
+  checks and what its base requires. It comes to one of
+  `sanic_core::state::RequiredChecks`: failing, else pending, else passed,
+  with or without an optional one failing.
+  - Only the latest run of a check counts, by the run's id, since GitHub
+    lists those of earlier check suites too. Runs are the same check when
+    their app, their workflow, the event it ran for and their name all are.
+    Others by the same name, and two jobs by one name in the same suite, are
+    checks of their own, and all of them have to pass. The latest suite is
+    the one with the newest run, picked once every page is read.
+  - A required check that hasn't reported isn't listed. Those that the base's
+    branch protection and rulesets name are pending until they are, a PR
+    with no checks at all included. Where a rule names the app a check has to
+    come from, only that app's counts as it. GitHub doesn't say which app set
+    a status, so one that would have to be a missing app's leaves it unknown
+    whether that app has reported. A rule can also require a workflow without
+    naming its checks, and a token may not be able to read the rules. In each
+    of these cases the required checks have passed only if GitHub's
+    `mergeStateStatus` says that it would merge the PR.
+  - Every check counts, required or not, when none is required and whenever it
+    isn't known which are: a PR stored before this and not refreshed since,
+    one with more pages of checks than are read, one whose head moved
+    between the two requests, and one where the request failed or GitHub
+    answered with an error on the checks, which is logged. The PR is written
+    all the same: unlike the other follow-ups, this one fails it only on a
+    rate limit or a rejected token.
 - **Your pending review.** A review you've begun on GitHub and not
   submitted is visible only to you, and GitHub takes one per person per
   PR. The PR snapshot fetches yours, if any, with its newest comments
@@ -1325,7 +1357,8 @@ against stored state, never from notification payloads.
   (`summary_batch_query`); a PR fetched alone, by URL or by Add, is a
   batch of one. A test bounds a full batch of summaries, and of briefs,
   under GitHub's node limit, counting each connection's `first` or `last`
-  times those it's under. The follow-ups (changed files, reactions)
+  times those it's under. The follow-ups (changed files, reactions,
+  required checks)
   are still per PR, after the batch. Each PR stands or fails alone: an
   error GitHub puts on one PR's alias fails that PR, logged with its URL
   as before, and the rest are refreshed; not found is gone, and a
@@ -2943,7 +2976,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | Table | Contents |
 |-------|----------|
 | `repos` | owner, name, mirror path |
-| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made (`asked_at`; see Request history), when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next summary), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
+| `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made (`asked_at`; see Request history), when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, what its required checks say (`required_checks`, empty when every check counts; see GitHub ingestion), when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next summary), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, its lines in the commit it was left on, its diff hunk, when a fetch of the hunk alone was last answered (`hunk_at`) and how many such fetches have failed since and when the next may go (`hunk_tries`, `hunk_retry_at`), and when it was found deleted on GitHub (`deleted_at`; see Deleted comments) |
 | `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
@@ -3303,8 +3336,11 @@ fonttools (run through `uv`, which only this task needs) to
        checks say;
     8. `Draft`, with no feedback yet; else `Needs review`.
 
-    Failing CI on a PR nobody has approved isn't the chip, since some repos
-    have jobs that always fail; it's in the status cell.
+    CI here is the required checks (see Required checks under GitHub
+    ingestion): optional ones that fail or are under way leave the chip to
+    where the PR stands. In a repo that requires none, all of them count.
+    Failing CI on a PR nobody has approved isn't the chip; it's in the
+    status cell.
 
     On reviews you owe, whether you've verified it or need to:
     1. `Merged`, `Closed` or `Not visible`;
@@ -3422,7 +3458,11 @@ fonttools (run through `uv`, which only this task needs) to
     `N to answer`, `N to post`, `submit review`, `N awaiting @author`
     (your comments the PR's author hasn't answered with a comment, or a
     reaction to yours; on your PRs, `N awaiting @reviewer`, whoever you
-    last answered), `ci failing`, on either list, and on your PRs what else
+    last answered), `ci failing`, on either list, outlined and with an info
+    icon when the required checks passed and only optional ones fail, which
+    its popover says, on hover, with a tap, or with `v` once the reviewers'
+    popover is open or when there's none
+    (`index::optional_failing`), and on your PRs what else
     an approval waits for (`ci pending`, `behind`) while the lead says
     something more pressing. A merged or closed PR has none of these, in a
     group, where such rows are.
@@ -3612,7 +3652,8 @@ fonttools (run through `uv`, which only this task needs) to
   words in the title or in `owner/name#N` (a search box), and by
   **Author**, **Reviewed by** (the people the status cell counts),
   **Repo** and **State** (approved, changes requested, mergeable, ci
-  failing, conflicts, draft PR, a review you haven't looked at), each
+  failing, optional ci failing, which is when only checks that aren't
+  required fail, conflicts, draft PR, a review you haven't looked at), each
   with a count badge while it has picks. The column is about 16rem wide
   and a rule separates it from the tabs, the hidden-PRs banners and the
   lists on its right. Top to bottom it holds the status segments, the
@@ -4184,8 +4225,9 @@ fonttools (run through `uv`, which only this task needs) to
   none, over the same popover), and
   `Archived` if the chip doesn't say it; `by <author>`,
   `<head> → <base>`, its commit count, and its checks (`CI passing`,
-  `CI pending`, or `CI failing` in red), unless the chip says those or
-  nothing polls the PR. The answer to a decision on a
+  `CI pending`, or `CI failing` in red, by the required ones, or `CI
+  failing` as its row has it when only optional ones fail), unless the chip
+  says those or nothing polls the PR. The answer to a decision on a
   draft brings the chip with the card, since it counts the drafts. The branch
   names, count and checks are as last polled (see Storage), and a piece
   GitHub hasn't sent is left out, not guessed; branch names are text,
@@ -5688,7 +5730,8 @@ fonttools (run through `uv`, which only this task needs) to
   index it focuses the filter's text box), `s` the
   files changed between unified and split, `a` opens the selected draft's
   Revise box, and
-  on the index `v` and `d` open the selected row's reviewers and lead
+  on the index `v` and `d` open the selected row's reviewers (`v` again,
+  what its failing optional checks mean) and lead
   popovers, which `Esc` closes (with `d` on a `.claude` hold's chip,
   `Enter` opens or folds its warning; see The `.claude` hold), `+` opens
   the selected row's "group" menu (see Groups on rows), and on a group row
@@ -5852,9 +5895,13 @@ fonttools (run through `uv`, which only this task needs) to
   - `mergeable`: approved, not a draft, and GitHub's `mergeStateStatus` is
     `CLEAN` or `HAS_HOOKS` with no check failing or pending (without one at
     all, approved with passing checks; `UNKNOWN` is GitHub not having said,
-    so it isn't);
+    so it isn't). Where the required checks are known, only they count, and
+    `UNSTABLE` is mergeable too once they've passed: it's GitHub's word for a
+    PR it would merge with other checks not passing;
   - `approved`, when approved but not mergeable yet, with `ci failing` or
     `ci pending` when that's why;
+  - `[optional ci failing]`, before the title rather than among these, when
+    the required checks passed and only optional ones fail, approved or not;
   - `changes requested`;
   - on your own PR that isn't approved, whose turn others' feedback says
     it is. Feedback is a submitted review that wasn't dismissed and isn't

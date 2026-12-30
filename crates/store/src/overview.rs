@@ -25,6 +25,7 @@ use sanic_core::{
 use crate::{
     Store,
     labels::{Member, PINNED, in_open_label},
+    required_checks,
 };
 
 /// The run whose drafts the lists and counts count, and you're deciding on:
@@ -992,13 +993,18 @@ impl Store {
     /// What the index shows of `key` beyond its list entry, for `me`.
     pub fn row_facts(&self, key: &PrKey, me: &str) -> Result<RowFacts> {
         let repo = key.repo.to_string();
-        let (author, head, merge_state, checks): (String, String, Option<String>, Option<String>) =
-            self.conn.query_row(
-                "SELECT author, head_sha, merge_state, checks FROM prs
-                 WHERE repo = ?1 AND number = ?2",
-                params![repo, key.number],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?;
+        let (author, head, merge): (String, String, Merge) = self.conn.query_row(
+            "SELECT author, head_sha, merge_state, checks, required_checks FROM prs
+             WHERE repo = ?1 AND number = ?2",
+            params![repo, key.number],
+            |row| {
+                let merge_state: Option<String> = row.get(2)?;
+                let checks: Option<String> = row.get(3)?;
+                let required = required_checks(row, 4)?;
+                let merge = Merge::new(merge_state.as_deref(), checks.as_deref(), required);
+                Ok((row.get(0)?, row.get(1)?, merge))
+            },
+        )?;
         let inputs = self.reviewer_inputs(key)?;
         let mine = is_login(&author, me);
         let latest_run = self
@@ -1038,7 +1044,7 @@ impl Store {
                 .find(|(sha, _)| *sha == head)
                 .map(|(_, at)| at.clone()),
             awaiting: awaiting(&threads, me, (!mine).then_some(author.as_str())),
-            merge: Merge::new(merge_state.as_deref(), checks.as_deref()),
+            merge,
             latest_run,
             decided,
             head_sha: head,
@@ -1286,6 +1292,7 @@ mod tests {
             review_decision: None,
             merge_state: None,
             checks: None,
+            required_checks: None,
             in_progress: None,
             last_push: None,
             threads_complete: false,
@@ -1920,6 +1927,7 @@ mod tests {
                 unanswered: 1,
                 mine: true,
                 feedback: Feedback::None,
+                optional_failing: false,
             }
         );
         assert_eq!(

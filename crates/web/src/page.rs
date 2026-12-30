@@ -171,7 +171,10 @@ const SELECTED: Group = Group {
         ("x", "archive or unarchive"),
         ("i", "skip PRs with titles like it"),
         ("c", "chat with the agent that reviewed it"),
-        ("v", "who reviewed it; Esc closes"),
+        (
+            "v",
+            "who reviewed it, then what an outlined ci failing means; Esc closes",
+        ),
         (
             "d",
             "its review run and drafts; Enter opens or folds a .claude hold's warning; Esc closes",
@@ -218,7 +221,10 @@ const SELECTED_IN_GROUP: Group = Group {
     keys: &[
         ("r", "review now (asks first)"),
         ("x", "archive or unarchive"),
-        ("v", "who reviewed it; Esc closes"),
+        (
+            "v",
+            "who reviewed it, then what an outlined ci failing means; Esc closes",
+        ),
         ("d", "its review run and drafts; Esc closes"),
     ],
 };

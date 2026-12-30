@@ -32,7 +32,7 @@ pub fn since(now: SystemTime, at: &str) -> Markup {
 
 /// An element id for `what` about `key`, as `owner/name#N`: names with
 /// hyphens in them can't run together.
-fn id(what: &str, key: &PrKey) -> String {
+pub(crate) fn id(what: &str, key: &PrKey) -> String {
     format!("{what}-{key}")
 }
 

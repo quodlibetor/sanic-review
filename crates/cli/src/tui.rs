@@ -1800,6 +1800,7 @@ fn owed_row<'a>(pr: &'a OwedReview, overview: &Overview) -> ListItem<'a> {
         drafts(pr.pending_drafts),
         Span::raw(pr.key.url()),
         Span::raw("  "),
+        optional_failing(pr.state),
         Span::raw(clean_title(&pr.title)),
         Span::raw(format!(" ({})", pr.author)).dim(),
     ])];
@@ -1870,6 +1871,7 @@ fn my_row(pr: &MyPr) -> ListItem<'_> {
     if pr.is_draft {
         spans.push("[draft] ".dim());
     }
+    spans.push(optional_failing(pr.state));
     spans.push(Span::raw(clean_title(&pr.title)));
     dim_if_archived(ListItem::new(Line::from(spans)), pr.archived)
 }
@@ -1880,6 +1882,17 @@ fn dim_if_archived(item: ListItem<'_>, archived: bool) -> ListItem<'_> {
     } else {
         item
     }
+}
+
+/// Before the title, since the state's column has no room for it: that only
+/// checks that aren't required fail.
+fn optional_failing(state: PrState) -> Span<'static> {
+    let words = if state.optional_failing {
+        "[optional ci failing] "
+    } else {
+        ""
+    };
+    words.dim()
 }
 
 /// A fixed-width pending draft count; blank when there are none.
@@ -2487,6 +2500,7 @@ mod tests {
                         unanswered: 1,
                         mine: true,
                         feedback: Feedback::Commented,
+                        ..PrState::default()
                     },
                     ..my("org/api", 470, "Speed up search")
                 },
@@ -2494,9 +2508,8 @@ mod tests {
                     is_draft: true,
                     state: PrState {
                         approval: Approval::Mergeable,
-                        unanswered: 0,
                         mine: true,
-                        feedback: Feedback::None,
+                        ..PrState::default()
                     },
                     ..my("org/web", 80, "New settings page")
                 },
@@ -2877,6 +2890,7 @@ mod tests {
                 review_decision: None,
                 merge_state: None,
                 checks: None,
+                required_checks: None,
                 in_progress: None,
                 last_push: None,
                 threads_complete: false,
@@ -2942,6 +2956,7 @@ mod tests {
                 review_decision: None,
                 merge_state: None,
                 checks: None,
+                required_checks: None,
                 in_progress: None,
                 last_push: None,
                 threads_complete: false,
@@ -4289,6 +4304,39 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn rows_say_when_only_optional_checks_fail() {
+        let failing = |approval| PrState {
+            approval,
+            optional_failing: true,
+            ..PrState::default()
+        };
+        let mut overview = overview();
+        overview.owed = vec![
+            OwedReview {
+                state: failing(Approval::None),
+                ..owed("o/r", 1, "Spin dash", "tails")
+            },
+            owed("o/r", 2, "Drop dash", "tails"),
+        ];
+        overview.mine = vec![MyPr {
+            state: failing(Approval::Mergeable),
+            ..my("o/r", 3, "Homing attack")
+        }];
+        let mut app = App::new();
+        app.set_overview(overview);
+        let shown = rows(&draw(&mut app, 120, 34));
+        let row = |title: &str| shown.iter().find(|row| row.contains(title)).unwrap();
+        assert!(row("Spin dash").contains("[optional ci failing] Spin dash"));
+        assert!(!row("Drop dash").contains("optional"));
+        let mine = row("Homing attack");
+        assert!(mine.contains("mergeable"), "{mine}");
+        assert!(
+            mine.contains("[optional ci failing] Homing attack"),
+            "{mine}"
+        );
     }
 
     /// The row a pane's title is on.

@@ -458,6 +458,7 @@ mod tests {
 
     const MERGE: Merge = Merge {
         ci: Checks::Other,
+        optional_failing: false,
         block: None,
     };
 
@@ -545,12 +546,14 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "a table of every case")]
     fn an_approved_prs_status_is_what_it_waits_for() {
         let state = |merge_state, checks, is_draft| {
             let state = PrState::new(&StateFacts {
                 review_decision: Some("APPROVED"),
                 merge_state,
                 checks,
+                required_checks: None,
                 mine: true,
                 is_draft,
                 author: "me",
@@ -563,7 +566,7 @@ mod tests {
             MineFacts {
                 is_draft,
                 state,
-                merge: Some(Merge::new(merge_state, checks)),
+                merge: Some(Merge::new(merge_state, checks, None)),
                 ..mine()
             }
             .standing()

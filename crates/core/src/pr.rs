@@ -4,7 +4,7 @@ use std::fmt;
 
 use color_eyre::eyre::{Result, eyre};
 
-use crate::{repo::RepoName, run::Side, stack::GitHubStack};
+use crate::{repo::RepoName, run::Side, stack::GitHubStack, state::RequiredChecks};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PrKey {
@@ -209,6 +209,11 @@ pub struct PrSnapshot {
     pub merge_state: Option<String>,
     /// The head commit's combined checks: `SUCCESS`, `PENDING`, `FAILURE`…
     pub checks: Option<String>,
+    /// What its required checks say, those that haven't reported included.
+    /// `None` when none is required, when it isn't known which are, or when
+    /// it wasn't asked, as `checks` pass and `merge_state` doesn't say that
+    /// one may be missing.
+    pub required_checks: Option<RequiredChecks>,
     /// The head branch's name, and the base branch's. `None` if GitHub
     /// didn't say.
     pub head_ref: Option<String>,
@@ -679,6 +684,7 @@ mod tests {
             review_decision: None,
             merge_state: None,
             checks: None,
+            required_checks: None,
             updated_at: None,
             in_progress: None,
             last_push: None,

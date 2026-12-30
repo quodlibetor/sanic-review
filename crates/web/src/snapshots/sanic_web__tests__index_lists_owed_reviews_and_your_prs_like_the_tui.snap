@@ -848,7 +848,7 @@ and more detail</pre>
 <th>
 <kbd>v</kbd>
 </th>
-<td>who reviewed it; Esc closes</td>
+<td>who reviewed it, then what an outlined ci failing means; Esc closes</td>
 </tr>
 <tr>
 <th>

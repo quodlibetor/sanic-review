@@ -9,9 +9,10 @@ use sanic_core::{
     config::Effort,
     pr::PrKey,
     run::{ProcedureCheck, RunKind},
+    state::RequiredChecks,
 };
 
-use crate::{NOW, Store, overview::key_columns};
+use crate::{NOW, Store, overview::key_columns, required_checks};
 
 const REVIEW: &str = RunKind::Review.as_str();
 const REGENERATE: &str = RunKind::Regenerate.as_str();
@@ -48,6 +49,9 @@ pub struct PrPage {
     pub commits: Option<u32>,
     /// The head commit's combined checks: `SUCCESS`, `PENDING`, `FAILURE`…
     pub checks: Option<String>,
+    /// What its required checks say; see
+    /// [`sanic_core::pr::PrSnapshot::required_checks`].
+    pub required_checks: Option<RequiredChecks>,
     /// Review is requested from you, as last polled.
     pub review_requested: bool,
 }
@@ -333,7 +337,8 @@ impl Store {
             .conn
             .query_row(
                 "SELECT title, body, url, author, head_sha, is_draft, archived, open, profile,
-                        effort, head_ref, base_ref, commits, checks, review_requested, base_sha
+                        effort, head_ref, base_ref, commits, checks, review_requested, base_sha,
+                        required_checks
                  FROM prs WHERE repo = ?1 AND number = ?2",
                 params![key.repo.to_string(), key.number],
                 |row| {
@@ -357,6 +362,7 @@ impl Store {
                         checks: row.get(13)?,
                         review_requested: row.get(14)?,
                         base_sha: row.get(15)?,
+                        required_checks: required_checks(row, 16)?,
                     })
                 },
             )
@@ -897,6 +903,7 @@ mod tests {
             review_decision: None,
             merge_state: None,
             checks: None,
+            required_checks: None,
             in_progress: None,
             last_push: None,
             threads_complete: false,

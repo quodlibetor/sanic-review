@@ -35,7 +35,7 @@ use tracing::info;
 
 use crate::{
     App, Error, Shared,
-    cells::{LeadPop, ReviewedBy, plural},
+    cells::{self, LeadPop, ReviewedBy, plural},
     filter::{self, IndexQuery, RowValues, Side, count},
     groups,
     groups::GroupRows,
@@ -43,6 +43,7 @@ use crate::{
     labels::{Group, loose_copy},
     local, output,
     page::{self, Kind, countdown, csrf_field, drafts, keycap, pr_ref, row_key},
+    pr::icon,
     pr_href,
     row_groups::{self, RowGroups},
     status::{Shape, Tag, Tone},
@@ -581,7 +582,8 @@ impl<'a> Listed<'a> {
     }
 }
 
-/// What the State facet says of a row: its approval, failing CI,
+/// What the State facet says of a row: its approval, failing CI, required
+/// or only optional,
 /// conflicts, whether it's a draft, and a review you haven't looked at.
 fn row_states(
     state: PrState,
@@ -596,10 +598,12 @@ fn row_states(
         Approval::None => None,
     };
     let ci = merge.is_some_and(|m| m.ci == Checks::Failing);
+    let optional_ci = merge.is_some_and(|m| m.optional_failing);
     let conflicts = merge.is_some_and(|m| m.block == Some(Block::Conflicts));
     approval
         .into_iter()
         .chain(ci.then_some("ci-failing"))
+        .chain(optional_ci.then_some("optional-ci-failing"))
         .chain(conflicts.then_some("conflicts"))
         .chain(is_draft.then_some("draft-pr"))
         .chain(unseen.then_some("unseen"))
@@ -843,6 +847,23 @@ pub(crate) fn modifier_tags(standing: &Standing) -> Markup {
                 Modifier::Blocked => ("Blocked".into(), Tone::Wait, None),
             };
             span.stag.mod.(tone.class()) title=[tip] { (word) }
+        }
+    }
+}
+
+/// What [`optional_failing`] means.
+const OPTIONAL_FAILING: &str = "The required checks passed: only optional ones are failing";
+
+/// `word`, for failing CI that keeps nothing from merging, apart from the
+/// signal of failing CI that does, over a popover that says which it is, for
+/// the PR `key`.
+pub(crate) fn optional_failing(key: &PrKey, word: &str) -> Markup {
+    let pid = cells::id("ciopt", key);
+    html! {
+        span.sig.ciopt tabindex="0" aria-describedby=(pid) {
+            (word)
+            (icon("info", &html! { circle cx="8" cy="8" r="6.5" {} path d="M8 7.4v3.6M8 5h.01" {} }))
+            span.pop role="tooltip" id=(pid) { (OPTIONAL_FAILING) }
         }
     }
 }
@@ -1989,6 +2010,9 @@ impl Row<'_> {
                 if shows {
                     out.push(html! { span.sig.(class) { (word) } });
                 }
+            }
+            if merge.optional_failing {
+                out.push(optional_failing(self.key, "ci failing"));
             }
         }
         out

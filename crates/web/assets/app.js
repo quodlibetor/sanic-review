@@ -1085,11 +1085,14 @@
       }
       case "v":
       case "d": {
-        // The selected row's reviewers, or its lead's run and drafts: focus
-        // opens the popover, and Esc closes it.
+        // The selected row's reviewers, then with v again what its failing
+        // optional checks mean, or its lead's run and drafts: focus opens the
+        // popover, and Esc closes it.
         const listed = page === "index" || page === "label" || (page === "groups" && e.key === "d");
         const row = listed && currentRow();
-        const opener = row && row.querySelector(e.key === "v" ? ".rb" : ".pp, .lbb");
+        const openers = row ? Array.from(row.querySelectorAll(e.key === "v" ? ".rb, .ciopt" : ".pp, .lbb")) : [];
+        const at = e.key === "v" ? openers.indexOf(document.activeElement) + 1 : 0;
+        const opener = openers[at % openers.length];
         if (opener) opener.focus();
         else if (page === "groups" && listed) say("d shows the counts of an open group with PRs");
         else if (listed) say(e.key + " shows the selected row's " + (e.key === "v" ? "reviewers" : "run and drafts"));
@@ -1682,11 +1685,12 @@
   }
 
   // The index's popovers: who reviewed a PR (.rb), what's behind its
-  // lead (.pp), and a group's counts, from its bar (.lbb). CSS shows them
-  // on hover and focus; while one is shown it's pinned to the window beside
+  // lead (.pp), a group's counts, from its bar (.lbb), and what failing
+  // optional checks mean (.ciopt), here and in a PR page's header. CSS shows
+  // them on hover and focus; while one is shown it's pinned to the window beside
   // its opener, so a row can't clip it.
-  const OPENERS = ".rb, .pp, .lbb";
-  const HOVERED = ".rb:hover, .pp:hover, .lbb:hover";
+  const OPENERS = ".rb, .pp, .lbb, .ciopt";
+  const HOVERED = ".rb:hover, .pp:hover, .lbb:hover, .ciopt:hover";
   function popover(el) {
     return el && el.matches && el.matches(OPENERS) ? el : null;
   }
@@ -3221,7 +3225,7 @@
   });
 
   // What in a row is its own target, so a click there isn't the row's.
-  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .lbb, .a";
+  const OWN_TARGET = "a, button, textarea, input, select, label, summary, .rb, .pp, .lbb, .ciopt, .a";
   // On an index group's row only its actions, its box and its fold button
   // are: the name and the bar fold the group, as the rest of the row does.
   const OWN_ON_GROUP = "button, input, summary, .a, .pop";

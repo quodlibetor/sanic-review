@@ -212,6 +212,7 @@ mod tests {
             review_decision: None,
             merge_state: None,
             checks: None,
+            required_checks: None,
             in_progress: None,
             last_push: None,
             threads_complete: false,

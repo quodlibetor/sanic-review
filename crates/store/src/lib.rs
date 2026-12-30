@@ -28,7 +28,7 @@ use sanic_core::{
     pr::{CONVERSATION_THREAD, ClosedAs, Comment, PrKey, PrSnapshot, TeamRef, is_login},
     run::Side,
     stack::StackPlace,
-    state::{PrState, ReviewFact, StateFacts},
+    state::{PrState, RequiredChecks, ReviewFact, StateFacts},
     trigger::{Known, Trigger},
 };
 
@@ -99,6 +99,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0062_run_downloads_crate.sql"),
     include_str!("migrations/0063_run_packages.sql"),
     include_str!("migrations/0064_data_tools.sql"),
+    include_str!("migrations/0065_required_checks.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -617,22 +618,27 @@ impl Store {
             String,
             Option<String>,
             bool,
+            Option<RequiredChecks>,
         );
-        let (decision, merge, checks, author, last_push, is_draft): Row = self.conn.query_row(
-            "SELECT review_decision, merge_state, checks, author, last_push, is_draft FROM prs
-             WHERE repo = ?1 AND number = ?2",
-            params![key.repo.to_string(), key.number],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            },
-        )?;
+        let (decision, merge, checks, author, last_push, is_draft, required_checks): Row =
+            self.conn.query_row(
+                "SELECT review_decision, merge_state, checks, author, last_push, is_draft,
+                        required_checks
+                 FROM prs
+                 WHERE repo = ?1 AND number = ?2",
+                params![key.repo.to_string(), key.number],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        required_checks(row, 6)?,
+                    ))
+                },
+            )?;
         let threads = self.threads(key)?;
         let mut stmt = self.conn.prepare_cached(
             "SELECT author, state, submitted_at FROM reviews
@@ -660,6 +666,7 @@ impl Store {
             review_decision: decision.as_deref(),
             merge_state: merge.as_deref(),
             checks: checks.as_deref(),
+            required_checks,
             threads: &threads,
             reviews: &reviews,
             me,
@@ -893,6 +900,15 @@ pub(crate) enum Fetched {
     Summary,
 }
 
+/// The `required_checks` in `row`'s column `at`.
+pub(crate) fn required_checks(
+    row: &rusqlite::Row<'_>,
+    at: usize,
+) -> rusqlite::Result<Option<RequiredChecks>> {
+    let text: Option<String> = row.get(at)?;
+    Ok(text.as_deref().and_then(RequiredChecks::parse))
+}
+
 fn write_snapshot(
     tx: &Transaction<'_>,
     snap: &PrSnapshot,
@@ -910,9 +926,9 @@ fn write_snapshot(
                               github_updated_at, review_decision, merge_state, checks,
                               asked_at, head_ref, base_ref, commits,
                               stack_number, stack_position, stack_size, last_push,
-                              first_seen_at, updated_at)
+                              required_checks, first_seen_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, {NOW}, {NOW})
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, {NOW}, {NOW})
              ON CONFLICT (repo, number) DO UPDATE SET
                  title = excluded.title, body = excluded.body, url = excluded.url,
                  author = excluded.author,
@@ -922,6 +938,7 @@ fn write_snapshot(
                  closed_as = NULL, github_updated_at = excluded.github_updated_at,
                  review_decision = excluded.review_decision,
                  merge_state = excluded.merge_state, checks = excluded.checks,
+                 required_checks = excluded.required_checks,
                  asked_at = excluded.asked_at, head_ref = excluded.head_ref,
                  base_ref = excluded.base_ref, commits = excluded.commits,
                  stack_number = excluded.stack_number,
@@ -955,6 +972,7 @@ fn write_snapshot(
             snap.stack.as_ref().map(|s| s.place.position),
             snap.stack.as_ref().map(|s| s.place.size),
             snap.last_push,
+            snap.required_checks.map(RequiredChecks::as_str),
         ],
     )?;
     tx.execute(
@@ -1173,6 +1191,7 @@ mod tests {
         pr::{CONVERSATION_THREAD, Comment, Placement, Review, ReviewState, Thread},
         repo::RepoName,
         stack::GitHubStack,
+        state::{Approval, Checks},
     };
 
     use super::*;
@@ -1234,6 +1253,7 @@ mod tests {
             review_decision: None,
             merge_state: None,
             checks: None,
+            required_checks: None,
             in_progress: None,
             last_push: None,
             threads_complete: false,
@@ -1512,6 +1532,40 @@ mod tests {
             ["carol", "Bob"]
         );
         assert!(store.head_reviewers(&snap.key, "h2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_the_required_checks_say_is_as_last_polled() {
+        let mut store = Store::open_in_memory().unwrap();
+        let optional = RequiredChecks::Passed {
+            optional_failing: true,
+        };
+        let mut snap = snapshot();
+        snap.author = "me".into();
+        snap.review_decision = Some("APPROVED".into());
+        snap.merge_state = Some("UNSTABLE".into());
+        snap.checks = Some("FAILURE".into());
+        // As before the PR's next poll after the migration, `None` counts
+        // every check.
+        for (required, failing) in [(None, true), (Some(optional), false), (None, true)] {
+            snap.required_checks = required;
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
+            let page = store.pr_page(&snap.key).unwrap().unwrap();
+            assert_eq!(page.required_checks, required);
+            let state = store.pr_state(&snap.key, "me", true, &[]).unwrap();
+            assert_eq!(state.approval == Approval::Mergeable, !failing);
+            assert_eq!(state.optional_failing, !failing);
+            let merge = store.row_facts(&snap.key, "me").unwrap().merge;
+            assert_eq!(merge.ci == Checks::Failing, failing);
+            assert_eq!(merge.optional_failing, !failing);
+        }
+        // A word this build doesn't know is as good as none.
+        store
+            .conn
+            .execute("UPDATE prs SET required_checks = 'later'", [])
+            .unwrap();
+        let page = store.pr_page(&snap.key).unwrap().unwrap();
+        assert_eq!(page.required_checks, None);
     }
 
     #[test]

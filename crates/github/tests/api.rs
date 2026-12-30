@@ -15,7 +15,7 @@ use sanic_core::{
         PrKey, PrSnapshot, Reaction, ReviewState, TeamRef,
     },
     repo::{RepoName, Visibility},
-    state::{awaiting, is_unanswered},
+    state::{RequiredChecks, awaiting, is_unanswered},
 };
 use sanic_github::{
     ApiError, CODE_SEARCH, Client, CodeHit, CodePage, CodeScope, CodeText, MAX_BODIES, NewComment,
@@ -331,8 +331,10 @@ async fn pr_server_answering(pr: Value) -> MockServer {
 }
 
 /// What `pr.json`'s PR is asked for after the PR query, once each: its
-/// reactions and its files.
+/// reactions, its files and its required checks.
 async fn mount_follow_ups(server: &MockServer) {
+    let build = check_run(1, "build", Some("SUCCESS"), true);
+    mount_checks(server, None, checks_answer(&[build], &["build"], None)).await;
     // Only your comment still waiting on Alice wants its reactions: in the
     // other thread she replied, and in the conversation only a bot spoke
     // after the comments you reacted to. A comment deleted since comes
@@ -367,6 +369,353 @@ async fn mount_follow_ups(server: &MockServer) {
         ])))
         .mount(server)
         .await;
+}
+
+/// Has `found`, a PR as `pr.json` has it, pass its checks and be one that
+/// GitHub would merge, so nothing asks which are required.
+fn pass_checks(found: &mut Value) {
+    found["mergeStateStatus"] = json!("CLEAN");
+    found["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = json!("SUCCESS");
+}
+
+/// A run of the check `name`, as the required checks query has it, still
+/// under way with no `conclusion`.
+fn check_run(id: u64, name: &str, conclusion: Option<&str>, required: bool) -> Value {
+    json!({
+        "__typename": "CheckRun",
+        // Past what a 32-bit integer holds, as GitHub's are.
+        "databaseId": 160_000_000_000_u64 + id,
+        "name": name,
+        "status": if conclusion.is_some() { "COMPLETED" } else { "IN_PROGRESS" },
+        "conclusion": conclusion,
+        "isRequired": required,
+        "checkSuite": {
+            "id": format!("CS_{id}"),
+            "app": { "databaseId": 15368 },
+            "workflowRun": { "event": "pull_request", "workflow": { "id": "W_1" } },
+        },
+    })
+}
+
+/// A page of `checks` of `pr.json`'s PR, whose base asks for those `named`,
+/// with the cursor of the page after it if there's one.
+fn checks_answer(checks: &[Value], named: &[&str], next: Option<&str>) -> Value {
+    json!({ "data": { "repository": { "pullRequest": {
+        "headRefOid": "aaa111",
+        "mergeStateStatus": "BLOCKED",
+        "baseRef": {
+            "refUpdateRule": { "requiredStatusCheckContexts": named },
+            "rules": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
+        },
+        "statusCheckRollup": { "contexts": {
+            "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+            "nodes": checks,
+        } },
+    } } } })
+}
+
+/// Answers the page of required checks after `after`, once.
+async fn mount_checks(server: &MockServer, after: Option<&str>, answer: Value) {
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("isRequired("))
+        .and(body_partial_json(
+            json!({ "variables": { "after": after } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+/// What's read of `pr.json`'s PR with its checks combined and its merge state
+/// `checks` and `merge`, each of `pages` answering for its required ones in
+/// turn.
+async fn required_checks(
+    checks: impl Into<Option<&str>>,
+    merge: &str,
+    pages: &[Value],
+) -> PrSnapshot {
+    let mut pr = fixture("pr.json");
+    let found = &mut pr["data"]["repository"]["pullRequest"];
+    found["mergeStateStatus"] = json!(merge);
+    let rollup = checks.into().map(|state| json!({ "state": state }));
+    found["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = json!(rollup);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("fragment summary on"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(as_batch(pr)))
+        .mount(&server)
+        .await;
+    let mut after: Option<String> = None;
+    for page in pages {
+        mount_checks(&server, after.as_deref(), page.clone()).await;
+        let contexts = &page["data"]["repository"]["pullRequest"]["statusCheckRollup"]["contexts"];
+        after = contexts["pageInfo"]["endCursor"].as_str().map(Into::into);
+    }
+    // Whatever else is asked for has nothing to say.
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("nodes(ids:"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "nodes": [] } })))
+        .mount(&server)
+        .await;
+    let fetched = client(&server)
+        .summary(&key("org/repo", 7), "me", false)
+        .await
+        .unwrap();
+    open(fetched)
+}
+
+const PASSED: Option<RequiredChecks> = Some(RequiredChecks::Passed {
+    optional_failing: false,
+});
+const ONLY_OPTIONAL_FAILING: Option<RequiredChecks> = Some(RequiredChecks::Passed {
+    optional_failing: true,
+});
+
+#[tokio::test]
+async fn checks_that_dont_all_pass_say_which_are_required() {
+    let build = |conclusion| check_run(1, "build", conclusion, true);
+    let flaky = |conclusion| check_run(2, "flaky", conclusion, false);
+    let status = json!({
+        "__typename": "StatusContext", "context": "cla", "state": "PENDING", "isRequired": true,
+    });
+    let failed = Some("FAILURE");
+    let passed = Some("SUCCESS");
+    for (checks, expected) in [
+        (vec![build(passed), flaky(failed)], ONLY_OPTIONAL_FAILING),
+        (vec![build(passed), flaky(None)], PASSED),
+        (
+            vec![build(failed), flaky(passed)],
+            Some(RequiredChecks::Failing),
+        ),
+        (
+            vec![build(None), flaky(failed)],
+            Some(RequiredChecks::Pending),
+        ),
+        (vec![build(passed), status], Some(RequiredChecks::Pending)),
+    ] {
+        let page = checks_answer(&checks, &["build"], None);
+        let snap = required_checks("FAILURE", "BLOCKED", &[page]).await;
+        assert_eq!(snap.required_checks, expected, "{checks:?}");
+        assert_eq!(snap.checks.as_deref(), Some("FAILURE"));
+    }
+    // None is required.
+    let page = checks_answer(&[flaky(failed)], &[], None);
+    let snap = required_checks("FAILURE", "UNSTABLE", &[page]).await;
+    assert_eq!(snap.required_checks, None);
+}
+
+#[tokio::test]
+async fn required_checks_are_only_asked_for_while_they_may_not_have_passed() {
+    // Nothing answers a request for them here.
+    let snap = required_checks("SUCCESS", "CLEAN", &[]).await;
+    assert_eq!(snap.required_checks, None);
+    // GitHub says some don't pass, whatever they say combined.
+    let passed = check_run(1, "build", Some("SUCCESS"), true);
+    let page = |named: &[&str]| checks_answer(std::slice::from_ref(&passed), named, None);
+    let snap = required_checks("SUCCESS", "UNSTABLE", &[page(&["build"])]).await;
+    assert_eq!(snap.required_checks, PASSED);
+    // One that hasn't reported may be what blocks it, or a review.
+    for (named, expected) in [
+        (&["build"][..], PASSED),
+        (&["build", "test"], Some(RequiredChecks::Pending)),
+    ] {
+        let snap = required_checks("SUCCESS", "BLOCKED", &[page(named)]).await;
+        assert_eq!(snap.required_checks, expected, "{named:?}");
+    }
+}
+
+/// With nothing reported there are no checks combined, and what blocks the PR
+/// may be one its base requires.
+#[tokio::test]
+async fn a_blocked_pr_with_no_checks_yet_waits_for_its_required_ones() {
+    for (named, expected) in [(&["build"][..], Some(RequiredChecks::Pending)), (&[], None)] {
+        let mut page = checks_answer(&[], named, None);
+        page["data"]["repository"]["pullRequest"]["statusCheckRollup"] = json!(null);
+        let snap = required_checks(None, "BLOCKED", &[page]).await;
+        assert_eq!(snap.checks, None);
+        assert_eq!(snap.required_checks, expected, "{named:?}");
+    }
+    let snap = required_checks(None, "CLEAN", &[]).await;
+    assert_eq!(snap.required_checks, None);
+}
+
+#[tokio::test]
+async fn every_page_of_checks_is_read_before_the_required_ones_have_passed() {
+    let first: Vec<Value> = (0..100)
+        .map(|id| check_run(id, &format!("build {id}"), Some("SUCCESS"), true))
+        .collect();
+    let names: Vec<String> = (0..100).map(|id| format!("build {id}")).collect();
+    let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+    names.push("last");
+    for (conclusion, expected) in [
+        ("SUCCESS", PASSED),
+        ("FAILURE", Some(RequiredChecks::Failing)),
+    ] {
+        let last = check_run(200, "last", Some(conclusion), true);
+        let pages = [
+            checks_answer(&first, &names, Some("c1")),
+            checks_answer(&[last], &names, None),
+        ];
+        let snap = required_checks("FAILURE", "BLOCKED", &pages).await;
+        assert_eq!(snap.required_checks, expected);
+    }
+    // An older suite's later run on another page than its first one, which
+    // fails, with a newer suite's between them.
+    let in_suite = |id, suite: &str, conclusion| {
+        let mut run = check_run(id, "build", Some(conclusion), true);
+        run["checkSuite"]["id"] = json!(suite);
+        run
+    };
+    let pages = [
+        checks_answer(&[in_suite(3, "b", "SUCCESS")], &["build"], Some("c1")),
+        checks_answer(&[in_suite(1, "a", "FAILURE")], &["build"], Some("c2")),
+        checks_answer(&[in_suite(5, "a", "SUCCESS")], &["build"], None),
+    ];
+    let snap = required_checks("FAILURE", "BLOCKED", &pages).await;
+    assert_eq!(snap.required_checks, Some(RequiredChecks::Failing));
+    // More pages than are read, each passing.
+    let pages: Vec<Value> = (0..10)
+        .map(|page| {
+            let run = check_run(page, "build", Some("SUCCESS"), true);
+            checks_answer(&[run], &["build"], Some(&format!("c{page}")))
+        })
+        .collect();
+    let snap = required_checks("FAILURE", "CLEAN", &pages).await;
+    assert_eq!(snap.required_checks, None);
+}
+
+#[tokio::test]
+async fn required_checks_that_cant_be_told_are_left_unknown() {
+    let good = checks_answer(
+        &[
+            check_run(1, "build", Some("SUCCESS"), true),
+            check_run(2, "flaky", Some("FAILURE"), false),
+        ],
+        &["build"],
+        None,
+    );
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut answer = good.clone();
+        change(&mut answer);
+        answer
+    };
+    let error = |path: Value| json!([{ "type": "FORBIDDEN", "message": "no", "path": path }]);
+    let pull = |answer: &mut Value, field: &str, value: Value| {
+        answer["data"]["repository"]["pullRequest"][field] = value;
+    };
+    let moved = with(&|answer| pull(answer, "headRefOid", json!("ccc333")));
+    let failed = with(&|answer| {
+        answer["errors"] = error(json!(["repository", "pullRequest", "statusCheckRollup"]));
+    });
+    let missing = with(&|answer| {
+        answer["data"]["repository"]["pullRequest"]["statusCheckRollup"]["contexts"]["nodes"][0] =
+            json!(null);
+    });
+    let unlisted = with(&|answer| {
+        answer["data"]["repository"]["pullRequest"]["statusCheckRollup"]["contexts"]["nodes"] =
+            json!(null);
+    });
+    // As `unread`, with the rules there and only their list left out.
+    let rules_unlisted = with(&|answer| {
+        let pull = &mut answer["data"]["repository"]["pullRequest"];
+        pull["baseRef"]["rules"]["nodes"] = json!(null);
+        pull["mergeStateStatus"] = json!("UNSTABLE");
+        let path = json!(["repository", "pullRequest", "baseRef", "rules", "nodes"]);
+        answer["errors"] = error(path);
+    });
+    // The base's rules can't be read, so one that hasn't reported may be
+    // missing.
+    let unread = |answer: &mut Value| {
+        pull(answer, "baseRef", json!(null));
+        answer["errors"] = error(json!(["repository", "pullRequest", "baseRef", "rules"]));
+    };
+    for (what, answer, expected) in [
+        ("as it is", good.clone(), ONLY_OPTIONAL_FAILING),
+        ("the head moved", moved, None),
+        ("an error", failed, None),
+        ("a check left out", missing, None),
+        ("every check left out", unlisted, None),
+        (
+            "the rules left out, and GitHub would merge it",
+            rules_unlisted,
+            ONLY_OPTIONAL_FAILING,
+        ),
+        ("rules not read", with(&unread), None),
+        (
+            "rules not read, and GitHub would merge it",
+            with(&|answer| {
+                unread(answer);
+                pull(answer, "mergeStateStatus", json!("UNSTABLE"));
+            }),
+            ONLY_OPTIONAL_FAILING,
+        ),
+    ] {
+        let snap = required_checks("FAILURE", "BLOCKED", &[answer]).await;
+        assert_eq!(snap.required_checks, expected, "{what}");
+    }
+}
+
+/// A PR whose required checks can't be read is still read, without them. Only
+/// a rate limit or a rejected token fails it, and the PRs after it, as on any
+/// follow-up.
+#[tokio::test]
+async fn a_failed_request_for_required_checks_leaves_only_them_out() {
+    let answered = |body: &str| ResponseTemplate::new(200).set_body_string(body);
+    let status = ResponseTemplate::new;
+    for (what, answer, halts) in [
+        ("a server error", status(500), false),
+        ("not JSON", answered("<html>"), false),
+        (
+            "another shape",
+            answered(r#"{ "data": { "repository": 1 } }"#),
+            false,
+        ),
+        (
+            "limited",
+            status(403).insert_header("retry-after", "30"),
+            true,
+        ),
+        (
+            "limited, in an answer",
+            answered(r#"{ "errors": [{ "type": "RATE_LIMITED", "message": "slow down" }] }"#),
+            true,
+        ),
+        ("a rejected token", status(401), true),
+    ] {
+        let server = MockServer::start().await;
+        let mut failing = brief(1, "OPEN");
+        failing["pullRequest"]["commits"] =
+            json!({ "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE" } } }] });
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .and(body_string_contains("fragment summary on"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": { "p0": failing, "p1": brief(2, "OPEN") }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .and(body_string_contains("isRequired("))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let asks = [ask(1, false), ask(2, false)];
+        let fetched = client(&server).summaries(&asks, "me").await.unwrap();
+        for pr in &fetched {
+            let halted = pr.as_ref().is_err_and(|err| err.halt().is_some());
+            assert_eq!(halted, halts, "{what}: {pr:?}");
+        }
+        if !halts {
+            let snap = open(fetched.into_iter().next().unwrap().unwrap());
+            assert_eq!(snap.checks.as_deref(), Some("FAILURE"), "{what}");
+            assert_eq!(snap.required_checks, None, "{what}");
+        }
+    }
 }
 
 /// A summary says whether you reacted to a comment, timed by the
@@ -419,6 +768,7 @@ async fn a_summary_says_whether_you_reacted_and_who_answered_you() {
 fn summary_of_pr(answered: bool) -> Value {
     let mut pr = fixture("pr.json");
     let found = &mut pr["data"]["repository"]["pullRequest"];
+    pass_checks(found);
     let conversation = found["comments"]["nodes"].as_array_mut().unwrap();
     if answered {
         conversation.push(json!({
@@ -625,6 +975,7 @@ async fn summary_of(
 ) -> (PrSnapshot, Vec<String>) {
     let mut pr = fixture("pr.json");
     let found = &mut pr["data"]["repository"]["pullRequest"];
+    pass_checks(found);
     found["author"] = json!({ "login": author });
     found["comments"] = json!({
         "pageInfo": { "hasPreviousPage": false },

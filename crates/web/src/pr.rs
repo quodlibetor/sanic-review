@@ -18,6 +18,7 @@ use sanic_core::{
     label::{clean_title, visible_text},
     pr::{PrKey, Thread, is_login},
     run::ProcedureCheck,
+    state::RequiredChecks,
     status::{Standing, Status},
 };
 use sanic_runner::diff::DiffIndex;
@@ -361,7 +362,7 @@ struct Header<'a> {
 }
 
 /// An icon's inline stroke SVG: 16px grid, drawn in the text's colour.
-fn icon(class: &str, paths: &Markup) -> Markup {
+pub(crate) fn icon(class: &str, paths: &Markup) -> Markup {
     html! {
         svg class=(class) width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
             fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
@@ -401,13 +402,25 @@ fn shape(shape: Shape) -> Markup {
     )
 }
 
-/// The PR's checks in words, with the class that colours them; `None` for
-/// a state this page has no word for.
-fn ci_words(checks: &str) -> Option<(&'static str, &'static str)> {
-    match checks {
-        "SUCCESS" => Some(("CI passing", "ok")),
-        "PENDING" | "EXPECTED" => Some(("CI pending", "dim")),
-        "FAILURE" | "ERROR" => Some(("CI failing", "bad")),
+/// The PR's checks in words: its required ones, where it's known which those
+/// are. `None` for a state this page has no word for, and with no checks.
+fn ci_words(key: &PrKey, checks: Option<&str>, required: Option<RequiredChecks>) -> Option<Markup> {
+    match (required, checks) {
+        (
+            Some(RequiredChecks::Passed {
+                optional_failing: true,
+            }),
+            _,
+        ) => Some(index::optional_failing(key, "CI failing")),
+        (Some(RequiredChecks::Passed { .. }), _) | (None, Some("SUCCESS")) => {
+            Some(html! { span.ok { "CI passing" } })
+        }
+        (Some(RequiredChecks::Pending), _) | (None, Some("PENDING" | "EXPECTED")) => {
+            Some(html! { span.dim { "CI pending" } })
+        }
+        (Some(RequiredChecks::Failing), _) | (None, Some("FAILURE" | "ERROR")) => {
+            Some(html! { span.bad { "CI failing" } })
+        }
         _ => None,
     }
 }
@@ -447,12 +460,8 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
     // The checks of a PR that's finished or isn't polled are as they last
     // were, and an approval's chip can say them already.
     let said = matches!(h.standing.status, Status::CiFailing | Status::CiPending);
-    let checks = pr
-        .checks
-        .as_deref()
-        .filter(|_| pr.open && !h.not_polled && !said);
-    if let Some((words, class)) = checks.and_then(ci_words) {
-        cells.push(html! { span.(class) { (words) } });
+    if pr.open && !h.not_polled && !said {
+        cells.extend(ci_words(&pr.key, pr.checks.as_deref(), pr.required_checks));
     }
     let status_line = run_status(h, run_wait(app, h.runs.first()));
     html! {

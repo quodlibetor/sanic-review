@@ -119,6 +119,7 @@ pub const STATES: &[(&str, &str)] = &[
     ("changes-requested", "changes requested"),
     ("mergeable", "mergeable"),
     ("ci-failing", "ci failing"),
+    ("optional-ci-failing", "optional ci failing"),
     ("conflicts", "conflicts"),
     ("draft-pr", "draft PR"),
     ("unseen", "unseen review"),
