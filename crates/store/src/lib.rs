@@ -23,6 +23,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use sanic_core::{
+    authors::TeamMembers,
     clock::WindowChoice,
     config::Effort,
     pr::{CONVERSATION_THREAD, ClosedAs, Comment, PrKey, PrSnapshot, TeamRef, is_login},
@@ -765,6 +766,37 @@ impl Store {
         ))
     }
 
+    /// Records the members of the teams `preferred_authors` names, as last
+    /// fetched, for [`Store::preferred_members`].
+    pub fn set_preferred_members(&self, members: &TeamMembers) -> Result<()> {
+        let mut teams: Vec<(&str, &str, Vec<&str>)> = members
+            .iter()
+            .map(|(team, logins)| {
+                let mut logins: Vec<&str> = logins.iter().map(String::as_str).collect();
+                logins.sort_unstable();
+                (team.org.as_str(), team.slug.as_str(), logins)
+            })
+            .collect();
+        teams.sort_unstable();
+        self.set_poll_state(PREFERRED_MEMBERS_KEY, &serde_json::to_string(&teams)?)
+    }
+
+    /// The members of the teams `preferred_authors` names, as last recorded,
+    /// by any run of `serve`. They may have changed since, so they're only
+    /// for showing: never let them decide what is listed, queued, held or
+    /// started.
+    pub fn preferred_members(&self) -> Result<TeamMembers> {
+        let Some(text) = self.poll_state(PREFERRED_MEMBERS_KEY)? else {
+            return Ok(TeamMembers::new());
+        };
+        let teams: Vec<(String, String, HashSet<String>)> = serde_json::from_str(&text)
+            .wrap_err("reading the preferred teams' recorded members")?;
+        Ok(teams
+            .into_iter()
+            .map(|(org, slug, logins)| (TeamRef::new(&org, &slug), logins))
+            .collect())
+    }
+
     /// `key`'s `PrSnapshot::asked_at`, as last polled. `None` too if it
     /// isn't tracked.
     pub fn asked_at(&self, key: &PrKey) -> Result<Option<String>> {
@@ -833,6 +865,10 @@ const WINDOW_CHOICE_KEY: &str = "window.choice";
 /// Your teams as last listed, as JSON: the login they're of, then pairs of org
 /// and slug.
 const TEAMS_KEY: &str = "teams";
+
+/// The preferred teams' members as last fetched, as JSON: each team's org,
+/// slug and logins.
+const PREFERRED_MEMBERS_KEY: &str = "preferred_authors.members";
 const HIDE_APPROVED_KEY: &str = "mine.hide_approved";
 
 /// One of the index's lists.
@@ -1753,6 +1789,22 @@ mod tests {
         assert_eq!(store.hidden(List::Owed, Some(14)).unwrap(), Some(9));
         store.set_hidden(List::Owed, 14, 8).unwrap();
         assert_eq!(store.hidden(List::Owed, Some(14)).unwrap(), Some(8));
+    }
+
+    #[test]
+    fn preferred_members_are_kept_for_the_next_start() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.preferred_members().unwrap(), TeamMembers::new());
+        let logins = ["tails", "sonic"].map(str::to_owned);
+        let members = TeamMembers::from([
+            (TeamRef::new("org", "rings"), HashSet::from(logins)),
+            (TeamRef::new("org", "gone"), HashSet::new()),
+        ]);
+        store.set_preferred_members(&members).unwrap();
+        assert_eq!(store.preferred_members().unwrap(), members);
+        // A team left out is forgotten, rather than kept from before.
+        store.set_preferred_members(&TeamMembers::new()).unwrap();
+        assert_eq!(store.preferred_members().unwrap(), TeamMembers::new());
     }
 
     #[test]

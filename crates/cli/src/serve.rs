@@ -235,7 +235,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let (due_tx, due) = watch::channel(DueTimes::new());
     let config = Arc::new(config);
     warn_of_exposed(&config);
-    let mut live = Live::new(&config, store.window_choice()?);
+    let mut live = Live::from_store(&config, &store)?;
     // Clones of the client share its record of the rate limits.
     live.syncs = Syncs::new(&config, github.budget().clone(), Arc::new(SystemClock));
     let live = Arc::new(live);
@@ -329,7 +329,8 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         said: live.local.clone(),
     };
     worker.prepare_references();
-    let mut poller = Poller::new(github, store, config, me);
+    let preferred = Arc::clone(&live.preferred_authors.borrow().members);
+    let mut poller = Poller::new(github, store, config, me).with_preferred_members(preferred);
     // Kept past the `select!`, so running reviews can wind down cleanly
     // rather than be dropped midway.
     let reviews = run_reviews(
@@ -547,7 +548,8 @@ struct Live {
     /// your PRs. Sent only when it changes.
     ignore_authors: watch::Sender<Vec<String>>,
     /// `review_requests.preferred_authors`, with its teams' members as last
-    /// fetched, which only the dashboard reads. Sent only when it changes.
+    /// fetched, by this process or one before it, which only the dashboard
+    /// reads. Sent only when it changes.
     preferred_authors: watch::Sender<PreferredAuthors>,
     /// The recency window in force, in days, for the TUI.
     window: watch::Sender<Option<u32>>,
@@ -578,6 +580,21 @@ struct Live {
 }
 
 impl Live {
+    /// As `serve` starts: with the window picked on the dashboard, if one
+    /// is, and the preferred teams' members as last fetched, so the first
+    /// page shows them.
+    fn from_store(config: &Arc<Config>, store: &Store) -> Result<Self> {
+        let live = Self::new(config, store.window_choice()?);
+        match store.preferred_members() {
+            Ok(members) => live.set_preferred_members(&Arc::new(members)),
+            Err(err) => warn!(
+                "reading the preferred teams' members as last fetched failed; they show once \
+                 they're fetched again: {err:?}"
+            ),
+        }
+        Ok(live)
+    }
+
     /// With the window picked on the dashboard, if one is.
     fn new(config: &Arc<Config>, choice: Option<WindowChoice>) -> Self {
         let recency = RecencyWindow {
@@ -944,6 +961,9 @@ impl DashboardControl {
 
 /// How long adding a PR by URL waits for its fetch and head check.
 const TRACK_LIMIT: Duration = Duration::from_secs(90);
+/// How long the lookup of the preferred teams' members can hold up the poll
+/// loop, all teams together: the GitHub client itself never gives up.
+const PREFERRED_LIMIT: Duration = Duration::from_secs(20);
 
 impl DashboardControl {
     /// Has the poller fetch and pin `key`, then checks its head for
@@ -2143,8 +2163,7 @@ async fn poll_forever<G: GithubApi>(
     // The background drain has more to send, so the loop wakes again at
     // once; it sends one request a cycle.
     let mut drain_more = false;
-    // The members of the teams `preferred_authors` names are to be fetched.
-    let mut preferred_due = false;
+    let mut preferred_due = PreferredDue::No;
 
     loop {
         // An asked detail's retry wakes the loop, but not during a pause.
@@ -2153,7 +2172,7 @@ async fn poll_forever<G: GithubApi>(
             .details
             .next_due()
             .map_or(next_extras, |due| due.max(paused_until));
-        let drain_due = if drain_more || preferred_due {
+        let drain_due = if drain_more || preferred_due != PreferredDue::No {
             Instant::now().max(paused_until)
         } else {
             next_extras
@@ -2278,7 +2297,9 @@ async fn poll_forever<G: GithubApi>(
         let sync = (now >= paused_until).then(|| syncs.take(now)).flatten();
         if now >= next_extras || sync.is_some_and(Cause::forced) {
             next_extras = now + reconcile_every;
-            preferred_due = true;
+            if preferred_due == PreferredDue::No {
+                preferred_due = PreferredDue::BeforeQueued;
+            }
             match poller.extras().instrument(info_span!("extras")).await {
                 Ok(()) => {
                     live.set_teams(poller.teams());
@@ -2364,6 +2385,14 @@ async fn poll_forever<G: GithubApi>(
             }
         }
 
+        // Only for display, so after the sync's search, but before the PRs it
+        // queued, which can take long.
+        if preferred_due == PreferredDue::BeforeQueued && backoff.is_none() && now >= paused_until {
+            backoff = refresh_preferred(poller, live, &mut preferred_due).await?;
+        }
+
+        // A rate limit already hit leaves the whole queue for after its pause.
+        let queue_skipped = backoff.is_some() && !pending.is_empty();
         let triggered = if backoff.is_none() {
             let queued = refresh_queued(
                 poller,
@@ -2382,24 +2411,15 @@ async fn poll_forever<G: GithubApi>(
             drain_more = false;
             0
         };
-        if syncing {
+        if syncing && queue_skipped {
+            syncs.stop();
+        } else if syncing {
             // Whole only if nothing stopped the summaries it queued.
             let stopped = backoff.is_some() || window.has_changed().unwrap_or(false);
             syncs.finish(Instant::now(), !stopped && pending.is_empty());
         }
-        // Only for display, so after the sync, which they'd delay, and
-        // whose cost they'd count towards.
-        if preferred_due && backoff.is_none() && now >= paused_until {
-            match poller
-                .refresh_preferred()
-                .instrument(info_span!("preferred authors"))
-                .await
-            {
-                Ok(()) => live.set_preferred_members(&poller.preferred_members()),
-                Err(err) => backoff = handle(err)?,
-            }
-            // Cut short by a rate limit, they alone run again after it.
-            preferred_due = backoff.is_some();
+        if preferred_due == PreferredDue::AfterQueued && backoff.is_none() && now >= paused_until {
+            backoff = refresh_preferred(poller, live, &mut preferred_due).await?;
         }
         if let Some(wait) = backoff {
             pause(
@@ -2418,6 +2438,55 @@ async fn poll_forever<G: GithubApi>(
             );
         }
     }
+}
+
+/// When in a poll cycle to fetch the members of the teams
+/// `preferred_authors` names, which are only for display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreferredDue {
+    No,
+    /// Before the queued PRs are refreshed, so they show early.
+    BeforeQueued,
+    /// After them, since a rate limit cut the last try short: another that
+    /// did so each time would otherwise keep the PRs from being refreshed.
+    AfterQueued,
+}
+
+/// Fetches and publishes the members of the teams `preferred_authors`
+/// names, which `due` then says are fetched, or due again if a rate limit
+/// cut them short. Returns how long it pauses polling for, if one did. A
+/// lookup that takes longer than [`PREFERRED_LIMIT`] is dropped: the last
+/// known members stand until the next extras bring another.
+async fn refresh_preferred<G: GithubApi>(
+    poller: &mut Poller<G>,
+    live: &Live,
+    due: &mut PreferredDue,
+) -> Result<Option<Duration>> {
+    let fetched = live
+        .syncs
+        .uncounted(tokio::time::timeout(
+            PREFERRED_LIMIT,
+            poller.refresh_preferred(),
+        ))
+        .instrument(info_span!("preferred authors"))
+        .await;
+    let backoff = match fetched {
+        Ok(Ok(())) => {
+            live.set_preferred_members(&poller.preferred_members());
+            None
+        }
+        Ok(Err(err)) => handle(err)?,
+        Err(_) => {
+            warn!("listing the preferred teams' members took too long; using the last known");
+            None
+        }
+    };
+    *due = if backoff.is_some() {
+        PreferredDue::AfterQueued
+    } else {
+        PreferredDue::No
+    };
+    Ok(backoff)
 }
 
 /// Pauses polling for `wait`: none of `next` is due before it's over.
@@ -4237,9 +4306,10 @@ pub(crate) mod tests {
         assert_eq!(owed.request_cleared, Some(ClearedBy::Teammate));
     }
 
-    /// The preferred teams come after the first sync, so a rate limit on
-    /// them delays neither it nor the reviews that `auto_review_authors` lets
-    /// through, and only they run again once it's over.
+    /// The preferred teams come after the first sync's search, so a rate
+    /// limit on them delays neither it nor the reviews that
+    /// `auto_review_authors` lets through, and only they run again once it's
+    /// over.
     #[tokio::test(start_paused = true)]
     async fn rate_limited_preferred_teams_hold_back_nothing_else() {
         use crate::poll::tests::{FakeGithub, config_with, poller};
@@ -4303,6 +4373,249 @@ pub(crate) mod tests {
         let all_at_first = |at: &[Instant]| !at.is_empty() && at.iter().all(|at| *at == start);
         assert!(all_at_first(searches), "the sync: {searches:?}");
         assert!(all_at_first(counts), "the extras: {counts:?}");
+    }
+
+    /// Runs `poll_forever` on `poller` for `secs`, with refreshes of `prs`
+    /// asked for as it starts, and `watch` beside it.
+    async fn poll_for<T>(
+        poller: &mut Poller<crate::poll::tests::FakeGithub>,
+        polling: &mut Polling,
+        secs: u64,
+        prs: &[PrKey],
+        watch: impl AsyncFnOnce(&Live) -> T,
+    ) -> T {
+        let (updates, _updates) = mpsc::unbounded_channel();
+        let (refreshes, mut asked) = mpsc::unbounded_channel();
+        let (_tracks, mut tracked) = mpsc::unbounded_channel();
+        let (_intakes, mut intakes) = mpsc::unbounded_channel();
+        let (_limits, mut limits) = mpsc::unbounded_channel();
+        for pr in prs {
+            refreshes.send(pr.clone()).unwrap();
+        }
+        let config_path = polling.dir.path().join("config.toml");
+        let polling_forever = tokio::time::timeout(
+            Duration::from_secs(secs),
+            poll_forever(
+                poller,
+                &mut polling.watcher,
+                &config_path,
+                &updates,
+                Asks {
+                    refreshes: &mut asked,
+                    tracks: &mut tracked,
+                    intakes: &mut intakes,
+                    previews: &mut limits,
+                    summaries: mpsc::unbounded_channel().1,
+                    details: mpsc::unbounded_channel().1,
+                    gating: Gating::default(),
+                },
+                &polling.worker,
+                &polling.live,
+            ),
+        );
+        let (stopped, watched) = tokio::join!(polling_forever, watch(&polling.live));
+        assert!(stopped.is_err(), "poll_forever never returns");
+        watched
+    }
+
+    /// The preferred teams' members show before the queued PRs, which can
+    /// take long, are refreshed.
+    #[tokio::test(start_paused = true)]
+    async fn preferred_teams_are_fetched_before_the_queued_prs() {
+        use crate::poll::tests::{FakeGithub, config_with, key, poller, snapshot};
+
+        let pr = key("org/loops", 1);
+        let github = FakeGithub::default();
+        github.pr_delay.set(Some(Duration::from_secs(20)));
+        let logins = vec!["tails".to_owned()];
+        let rings = TeamRef::new("org", "rings");
+        github.members.borrow_mut().insert(rings, logins);
+        let asked = snapshot(&pr, "tails", &[]);
+        github.prs.borrow_mut().insert(pr.clone(), asked);
+        let mut poller = poller(github);
+        poller.set_config(config_with(
+            "[review_requests]\npreferred_authors = [\"org/rings\"]\n",
+        ));
+        let mut polling = Polling::new(&poller);
+        let start = Instant::now();
+        let prs = std::slice::from_ref(&pr);
+        let early = poll_for(&mut poller, &mut polling, 30, prs, async |live| {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            live.preferred_authors.borrow().contains("tails")
+        })
+        .await;
+        assert!(early, "not until the PR was refreshed");
+        let fetched = poller.github().fetched_at.borrow()[0] - start;
+        assert_eq!(fetched.as_secs(), 20);
+    }
+
+    /// A preferred team that's rate limited at every try leaves the queued
+    /// PRs to be refreshed as the first pause ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_preferred_team_always_rate_limited_does_not_starve_the_queue() {
+        use crate::poll::tests::{FakeGithub, config_with, key, poller, snapshot};
+
+        let pr = key("org/loops", 1);
+        let github = FakeGithub::default();
+        let rings = TeamRef::new("org", "rings");
+        *github.members_rate_limit.borrow_mut() = Some((rings, u32::MAX));
+        let asked = snapshot(&pr, "tails", &[]);
+        github.prs.borrow_mut().insert(pr.clone(), asked);
+        let mut poller = poller(github);
+        poller.set_config(config_with(
+            "[review_requests]\npreferred_authors = [\"org/rings\"]\n",
+        ));
+        let mut polling = Polling::new(&poller);
+        let start = Instant::now();
+        poll_for(&mut poller, &mut polling, 150, &[pr], async |_| ()).await;
+        let github = poller.github();
+        let fetched = github.fetched_at.borrow().first().map(|at| *at - start);
+        assert_eq!(fetched, Some(Duration::from_mins(1)));
+    }
+
+    /// A lookup of a preferred team that never answers doesn't keep the
+    /// queued PRs from being refreshed, and leaves the known members.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_preferred_team_does_not_hold_up_the_queue() {
+        use crate::poll::tests::{FakeGithub, config_with, key, poller, snapshot};
+
+        let pr = key("org/loops", 1);
+        let github = FakeGithub::default();
+        github.members_delay.set(Some(Duration::from_hours(1)));
+        let asked = snapshot(&pr, "tails", &[]);
+        github.prs.borrow_mut().insert(pr.clone(), asked);
+        let rings = TeamRef::new("org", "rings");
+        let known = HashMap::from([(rings, HashSet::from(["tails".to_owned()]))]);
+        let known = Arc::new(known);
+        let mut poller = poller(github).with_preferred_members(Arc::clone(&known));
+        poller.set_config(config_with(
+            "[review_requests]\npreferred_authors = [\"org/rings\"]\n",
+        ));
+        let mut polling = Polling::new(&poller);
+        polling.live.set_preferred_members(&known);
+        let start = Instant::now();
+        poll_for(&mut poller, &mut polling, 60, &[pr], async |_| ()).await;
+        let fetched = poller.github().fetched_at.borrow();
+        let fetched = fetched.first().map(|at| *at - start);
+        assert_eq!(fetched, Some(PREFERRED_LIMIT));
+        assert!(polling.live.preferred_authors.borrow().contains("tails"));
+    }
+
+    /// A sync whose queued PRs wait for the pause of a rate limit that a
+    /// preferred team hit isn't a finished one.
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_a_preferred_teams_rate_limit_stops_is_not_done() {
+        use crate::poll::tests::{FakeGithub, config_with, key, poller, snapshot};
+
+        // With no PR for the limit to hold up, the sync is done.
+        for (queued, done) in [(true, false), (false, true)] {
+            let pr = key("org/loops", 1);
+            let github = FakeGithub::default();
+            let rings = TeamRef::new("org", "rings");
+            *github.members_rate_limit.borrow_mut() = Some((rings, 1));
+            let pinned = snapshot(&pr, "tails", &[]);
+            github.prs.borrow_mut().insert(pr.clone(), pinned.clone());
+            let mut poller = poller(github);
+            poller.set_config(config_with(
+                "[review_requests]\npreferred_authors = [\"org/rings\"]\n",
+            ));
+            if queued {
+                poller
+                    .store_mut()
+                    .record_pinned_summary(&pinned, "me", "default", &[], "2026-01-01T00:00:00Z")
+                    .unwrap();
+            }
+            let mut polling = Polling::new(&poller);
+            let status = poll_for(&mut poller, &mut polling, 70, &[], async |live| {
+                tokio::time::sleep(Duration::from_secs(65)).await;
+                live.syncs.status()
+            })
+            .await;
+            assert_eq!(matches!(status, SyncStatus::Synced(_)), done, "{status:?}");
+            assert_eq!(
+                poller.github().fetched_at.borrow().len(),
+                usize::from(queued)
+            );
+        }
+    }
+
+    /// What the preferred teams' lookup spends isn't in the cost of the sync
+    /// it runs in.
+    #[tokio::test(start_paused = true)]
+    async fn preferred_teams_are_left_out_of_a_syncs_cost() {
+        use crate::poll::tests::{FakeGithub, config_with, poller};
+
+        let github = FakeGithub::default();
+        let quota = sanic_github::Quota {
+            limit: 5000,
+            remaining: 4000,
+            used: 1000,
+            reset: 4_000_000_000,
+        };
+        github.budget.note("core", quota);
+        let budget = github.budget.clone();
+        let mut poller = poller(github);
+        poller.set_config(config_with(
+            "[review_requests]\npreferred_authors = [\"org/rings\"]\n",
+        ));
+        let mut polling = Polling::new(&poller);
+        polling.live.syncs = Syncs::new(poller.config(), budget.clone(), Arc::new(SystemClock));
+        poll_for(&mut poller, &mut polling, 5, &[], async |_| ()).await;
+        assert!(budget.quota("core").unwrap().used > quota.used);
+        assert_eq!(polling.live.syncs.cost("core"), Some(0));
+    }
+
+    /// The members an earlier `serve` fetched show from the start, stay
+    /// through a failed lookup, and go once GitHub hides the team. They let
+    /// nobody's PR through, even in a team `auto_review_authors` names too.
+    #[tokio::test(start_paused = true)]
+    async fn stored_preferred_members_show_at_once_and_let_nobody_through() {
+        use crate::poll::tests::{FakeGithub, config_with, poller_over};
+
+        let rings = TeamRef::new("org", "rings");
+        let store = Store::open_in_memory().unwrap();
+        let members = HashMap::from([(rings.clone(), HashSet::from(["tails".to_owned()]))]);
+        store.set_preferred_members(&members).unwrap();
+        let config = config_with(
+            "[review_requests]\npreferred_authors = [\"org/rings\"]\n\
+             [runner]\nauto_review_authors = [\"org/rings\"]\n",
+        );
+        // Both settings' lookups fail.
+        let github = FakeGithub::default();
+        github.members_down.set(true);
+        let poller = poller_over(github, store, config);
+        let live = Live::from_store(&poller.config_arc(), poller.store()).unwrap();
+        assert!(live.preferred_authors.borrow().contains("tails"));
+        assert!(live.manual_reviews.borrow().members.is_empty());
+
+        let preferred = Arc::clone(&live.preferred_authors.borrow().members);
+        let mut poller = poller.with_preferred_members(preferred);
+        assert!(poller.members().is_empty());
+        let mut polling = Polling::new(&poller);
+        polling.live = live;
+        poll_for(&mut poller, &mut polling, 5, &[], async |_| ()).await;
+        let live = &polling.live;
+        assert!(live.preferred_authors.borrow().contains("tails"));
+        assert!(live.manual_reviews.borrow().members.is_empty());
+        assert!(poller.members().is_empty());
+        assert_eq!(poller.store().preferred_members().unwrap(), members);
+
+        poller.github().members_down.set(false);
+        poll_for(&mut poller, &mut polling, 5, &[], async |_| ()).await;
+        assert!(!polling.live.preferred_authors.borrow().contains("tails"));
+        let hidden = HashMap::from([(rings, HashSet::new())]);
+        assert_eq!(poller.store().preferred_members().unwrap(), hidden);
+    }
+
+    #[test]
+    fn unreadable_stored_preferred_members_do_not_keep_serve_from_starting() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .set_poll_state("preferred_authors.members", "{")
+            .unwrap();
+        assert!(store.preferred_members().is_err());
+        let live = Live::from_store(&Arc::new(test_config()), &store).unwrap();
+        assert!(live.preferred_authors.borrow().members.is_empty());
     }
 
     /// While a rate limit pauses polling, adding a PR is refused at once,

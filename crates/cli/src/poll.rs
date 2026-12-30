@@ -469,8 +469,9 @@ pub struct Poller<G> {
     /// each reconcile while manual reviews hold anything.
     members: Arc<TeamMembers>,
     /// The members of the teams `preferred_authors` names, refreshed on
-    /// each reconcile, whatever manual reviews hold. Apart from `members`,
-    /// so they can't let anybody through.
+    /// each reconcile, whatever manual reviews hold, and kept in the store
+    /// for the next start. Apart from `members`, which never are, so they
+    /// can't let anybody through.
     preferred_members: Arc<TeamMembers>,
     /// Teams last found missing or invisible, with the setting that names
     /// them, so that's said once.
@@ -509,6 +510,14 @@ impl<G: GithubApi> Poller<G> {
         self
     }
 
+    /// With the preferred teams' members as an earlier `serve` last fetched
+    /// them, which stand until a lookup answers.
+    #[must_use]
+    pub fn with_preferred_members(mut self, members: Arc<TeamMembers>) -> Self {
+        self.preferred_members = members;
+        self
+    }
+
     /// The recency window in days: the one picked on the dashboard, else
     /// `poll.updated_within_days`. `None` for no limit.
     pub fn window(&self) -> color_eyre::eyre::Result<Option<u32>> {
@@ -537,7 +546,8 @@ impl<G: GithubApi> Poller<G> {
         Arc::clone(&self.members)
     }
 
-    /// The members of the teams `preferred_authors` names, as last fetched.
+    /// The members of the teams `preferred_authors` names, as last fetched,
+    /// by this process or one before it.
     pub fn preferred_members(&self) -> Arc<TeamMembers> {
         Arc::clone(&self.preferred_members)
     }
@@ -589,8 +599,9 @@ impl<G: GithubApi> Poller<G> {
     }
 
     /// Fetches the members of the teams `preferred_authors` names, but those
-    /// that the last [`Self::extras`] fetched for `auto_review_authors`. Not
-    /// among the extras, which a sync waits for: these are only for display.
+    /// that the last [`Self::extras`] fetched for `auto_review_authors`, and
+    /// records them unless the store has them already. Not among the extras,
+    /// which a sync waits for: these are only for display.
     pub async fn refresh_preferred(&mut self) -> Result<(), ApiError> {
         let mut teams = self.config.review_requests.preferred_authors.teams.clone();
         teams.sort();
@@ -604,6 +615,17 @@ impl<G: GithubApi> Poller<G> {
             if let Some(logins) = self.members.get(&team) {
                 members.insert(team, logins.clone());
             }
+        }
+        // Against the store rather than the last known, so a write that
+        // failed is tried again though nothing has changed since.
+        let recorded = self
+            .store
+            .preferred_members()
+            .is_ok_and(|recorded| recorded == members);
+        if !recorded && let Err(err) = self.store.set_preferred_members(&members) {
+            tracing::warn!(
+                "recording the preferred teams' members for the next start failed: {err:?}"
+            );
         }
         if *self.preferred_members != members {
             self.preferred_members = Arc::new(members);
@@ -1286,7 +1308,7 @@ pub(crate) mod tests {
         repo::RepoName,
         reviewers::ClearedBy,
     };
-    use sanic_github::{Notification, summary_reactions};
+    use sanic_github::{Budget, Notification, Quota, summary_reactions};
 
     use super::*;
 
@@ -1343,6 +1365,14 @@ pub(crate) mod tests {
         pub(crate) members: RefCell<HashMap<TeamRef, Vec<String>>>,
         /// Listing this team's members is rate limited, this many times.
         pub(crate) members_rate_limit: RefCell<Option<(TeamRef, u32)>>,
+        /// How long each listing of a team's members takes, on the (paused)
+        /// test clock.
+        pub(crate) members_delay: Cell<Option<Duration>>,
+        /// Each listing of a team's members spends one of its `core`
+        /// requests, once a test has noted a quota for it.
+        pub(crate) budget: Budget,
+        /// Listing any team's members fails.
+        pub(crate) members_down: Cell<bool>,
         /// The next search is rate limited for this long.
         pub(crate) rate_limit: Cell<Option<Duration>>,
         /// `summaries` is rate limited for this long once it has been
@@ -1450,6 +1480,20 @@ pub(crate) mod tests {
                 *left = after;
                 let retry_after = Duration::from_secs(60);
                 return Err(ApiError::RateLimited { retry_after });
+            }
+            if let Some(delay) = self.members_delay.get() {
+                tokio::time::sleep(delay).await;
+            }
+            if let Some(quota) = self.budget.quota("core") {
+                let spent = Quota {
+                    remaining: quota.remaining - 1,
+                    used: quota.used + 1,
+                    ..quota
+                };
+                self.budget.note("core", spent);
+            }
+            if self.members_down.get() {
+                return Err(eyre!("502 Bad Gateway").into());
             }
             Ok(self.members.borrow().get(team).cloned())
         }
@@ -1884,9 +1928,20 @@ pub(crate) mod tests {
         poller.github().members.borrow_mut().clear();
         poller.reconcile().await.unwrap();
         assert!(poller.preferred_members().values().all(HashSet::is_empty));
+        let hidden = poller.store().preferred_members().unwrap();
+        assert_eq!(hidden, *poller.preferred_members());
+
+        // As a failed write leaves it: recorded at the next lookup, though
+        // the members are the same as at the last.
+        let old = TeamMembers::from([(backend, HashSet::from(["alice".to_owned()]))]);
+        poller.store().set_preferred_members(&old).unwrap();
+        poller.reconcile().await.unwrap();
+        assert_eq!(poller.store().preferred_members().unwrap(), hidden);
+
         poller.set_config(config_with("[runner]\nmanual_reviews = true\n"));
         poller.reconcile().await.unwrap();
         assert!(poller.preferred_members().is_empty());
+        assert!(poller.store().preferred_members().unwrap().is_empty());
     }
 
     /// A rate limit on a preferred team keeps nobody from being let through.

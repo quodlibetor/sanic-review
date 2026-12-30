@@ -93,10 +93,13 @@ no profile key. Its entries are written, checked and matched as
 `auto_review_authors`' are, by the same code (`AuthorList`), and its teams'
 members are looked up the same way, but whether or not anything is held.
 They're kept apart from the ones that let authors through, and fetched
-after the sync that follows those (see Extras under GitHub ingestion), so
-neither a preferred team's members nor a failed lookup of them can release
-a review or keep one held. A team not fetched yet, or gone, makes nobody
-preferred. The Settings page lists the entries as it does
+after those, once the sync due with them has searched (see Extras under
+GitHub ingestion), so neither a preferred team's members nor a failed lookup
+of them can release a review or keep one held. As last fetched they're kept in
+`poll_state`, so after a restart they show from the first page; the ones that
+let authors through never are, since someone may have left a team meanwhile. A
+team never fetched, or gone, makes nobody preferred, and a failed lookup
+leaves the members as they were. The Settings page lists the entries as it does
 `auto_review_authors`'. It's for display alone: it never changes what's listed, queued,
 held, started or skipped, and the TUI's lists don't show it.
 
@@ -1051,18 +1054,24 @@ against stored state, never from notification payloads.
   whose pause says so itself) isn't done: where syncing stands reads
   "sync failed", with the gist of the error and how long ago the last
   good sync was, through the syncs that retry it, until one is done.
-  Nor is one a rate limit stops: its pause says so, and once that's
-  over where syncing stands reads as it did before the sync, a failure
-  included.
+  Nor is one a rate limit stops before the first of its summaries is asked
+  for: its pause says so, and once that's over where syncing stands reads
+  as it did before the sync, a failure included. One that a rate limit
+  stops among its summaries counts as done, though its cost isn't kept; the
+  rest are fetched after the pause.
 - **Extras.** Your teams, the members of the teams `auto_review_authors`
   names and the hidden counts run every `poll.reconcile_secs` on a
   deadline of their own, which syncs don't restart, so syncs in front
   never put them off. What they fetched takes effect once they're done:
   members that arrive can start held reviews. The members of the teams
   `preferred_authors` names are only for display, so they're fetched each
-  time the extras are, but after the sync due with them: they don't delay
-  it or count towards its cost, and when a rate limit cuts them short, only
-  they run again as its pause ends. Extras a rate limit cuts short run again as its
+  time the extras are, but after the search of the sync due with them and
+  before the PRs it queued are refreshed, which can take long: they don't
+  delay the search or count towards the sync's cost. A lookup that doesn't
+  answer in time is given up until the next extras, so it can't hold up those
+  PRs for long. When a rate limit cuts it short, the queued PRs wait for its
+  pause to end and then go first, so that sync isn't done, and of the lookups
+  only this one runs again. Extras a rate limit cuts short run again as its
   pause ends, before the sync it put off. A picked window and a config reload make both a
   sync and the extras due at once, and Refresh now runs both.
 - **Budget back-off.** The client records the rate-limit headers of every
@@ -3035,7 +3044,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `group_requests` | PRs `sanic-review labels add` asked the running `serve` to add to a group by name: when `serve` took each, and its answer (whether the PR joined, in words), which the command reads and deletes |
 | `views` | last time you looked at each PR in the dashboard. Drives "unseen" |
 | `reactions` | everyone's latest reaction to each comment, as last polled |
-| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, whether approved PRs are hidden from Your PRs, each list's hidden count, and your login as `serve` resolved it, for the commands that write the store without asking GitHub, and `github.ignore_authors` and `poll.updated_within_days` as `serve` last loaded them, for `sanic-review labels list` |
+| `poll_state` | the poller's values carried between runs, the recency window picked on the dashboard, whether approved PRs are hidden from Your PRs, each list's hidden count, the members of the teams `preferred_authors` names as last fetched, and your login as `serve` resolved it, for the commands that write the store without asking GitHub, and `github.ignore_authors` and `poll.updated_within_days` as `serve` last loaded them, for `sanic-review labels list` |
 
 **Comment bodies.** A comment's body is current when the version held
 (`body_at`, GitHub's `lastEditedAt` for it, else its `created_at`) is at

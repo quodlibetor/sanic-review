@@ -328,6 +328,25 @@ impl Syncs {
             .collect();
     }
 
+    /// Does `work` while a sync runs without counting what it spends towards
+    /// the sync's cost.
+    pub(crate) async fn uncounted<T>(&self, work: impl Future<Output = T>) -> T {
+        let quota = |resource| self.0.budget.quota(resource);
+        let before = RESOURCES.map(quota);
+        let done = work.await;
+        let mut state = self.state();
+        for (resource, before) in RESOURCES.into_iter().zip(before) {
+            // Across a reset, `finish` leaves the sync's cost out anyway.
+            if let (Some(before), Some(after)) = (before, quota(resource))
+                && before.reset == after.reset
+                && let Some(started) = state.measuring.get_mut(resource)
+            {
+                started.used += after.used.saturating_sub(before.used);
+            }
+        }
+        done
+    }
+
     /// The running sync is over: `whole` if every summary it queued was
     /// fetched, so what it spent is its cost. One stopped early, or whose
     /// window crossed a reset, under-reads and is left out. A Refresh now
@@ -605,6 +624,12 @@ impl Syncs {
         self.state().focused(Instant::now())
     }
 
+    /// What a sync spends of `resource`, if one has been measured.
+    #[cfg(test)]
+    pub(crate) fn cost(&self, resource: &str) -> Option<u64> {
+        self.state().cost(resource)
+    }
+
     /// Where syncing stands, for the dashboard's top bar.
     pub(crate) fn status(&self) -> SyncStatus {
         let now = Instant::now();
@@ -720,6 +745,21 @@ mod tests {
         };
         budget.note("graphql", after);
         syncs.finish(Instant::now(), true);
+    }
+
+    /// What's spent on something else while a sync runs isn't in its cost.
+    #[tokio::test(start_paused = true)]
+    async fn uncounted_work_is_left_out_of_a_syncs_cost() {
+        let (syncs, budget) = syncs();
+        graphql(&budget, 4000, 1000);
+        syncs.start(Instant::now(), Cause::Timed);
+        graphql(&budget, 3990, 1010);
+        syncs
+            .uncounted(async { graphql(&budget, 3690, 1310) })
+            .await;
+        graphql(&budget, 3685, 1315);
+        syncs.finish(Instant::now(), true);
+        assert_eq!(syncs.cost("graphql"), Some(15));
     }
 
     /// A failed sync doesn't count as finished: the status says it failed,
