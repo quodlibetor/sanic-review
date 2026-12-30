@@ -2683,7 +2683,7 @@ fieldset label {
 }
 
 #notice[hidden],
-#notify-toggle[hidden] {
+#notify-modes[hidden] {
   display: none;
 }
 

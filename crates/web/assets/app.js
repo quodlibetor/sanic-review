@@ -762,6 +762,10 @@
       e.preventDefault();
       return;
     }
+    // The notifications' choices, on the settings page, move by the arrows,
+    // which select nothing else there. Radios elsewhere don't: on a PR's page
+    // a pick is saved as it changes, and the arrows go on to the next draft.
+    if (/^Arrow/.test(e.key) && e.target.closest && e.target.closest("#notify-modes")) return;
     if (page === "confirm") {
       const confirm = document.getElementById("confirm");
       const cancel = document.getElementById("cancel");
@@ -4900,7 +4904,8 @@
   // chose them in settings. One tab, the Web Locks holder, polls
   // /runs/ended and shows what the server built; the rest wait their
   // turn. The server's answer is shown as notification text, never as
-  // markup.
+  // markup. Every tab, whatever it chose, tells the others when it comes to
+  // the front, which closes the notifications they have open.
   const NOTIFY_KEY = "sanic-review.notify";
   const NOTIFY_AT_KEY = "sanic-review.notify-at";
   const NOTIFY_EVERY = 5000;
@@ -4914,44 +4919,66 @@
   const NOTIFY_HANDOFF = 15000;
   // Before every run that has ended, for a store where none has.
   const NOTIFY_ORIGIN = "0~0";
+  // How long a notification stays up while you're on the dashboard already,
+  // when no tab will come to the front to close it.
+  const NOTIFY_GLANCE_MS = 6000;
 
-  // The choice lives in this page alone when storage refuses it.
-  let notifyHeld = false;
+  // The choice: "off", "ephemeral" or "persistent". It lives in this page
+  // alone when storage refuses it.
+  let notifyHeld = "off";
   let notifyKept = true;
-  function notifyWanted() {
-    return notifyKept ? remembered(NOTIFY_KEY) === "on" : notifyHeld;
+  function notifyChoice() {
+    if (!notifyKept) return notifyHeld;
+    const kept = remembered(NOTIFY_KEY);
+    // What it was called before there were two ways of being on.
+    if (kept === "on") return "ephemeral";
+    return kept === "ephemeral" || kept === "persistent" ? kept : "off";
   }
-  function notifyWant(on) {
-    notifyHeld = on;
-    remember(NOTIFY_KEY, on ? "on" : "off");
-    notifyKept = remembered(NOTIFY_KEY) === (on ? "on" : "off");
-    // A turned-off, or newly turned-on, tab starts from now.
-    remember(NOTIFY_AT_KEY, "");
+  function notifyChoose(choice) {
+    const wasOff = notifyChoice() === "off";
+    notifyHeld = choice;
+    remember(NOTIFY_KEY, choice);
+    notifyKept = remembered(NOTIFY_KEY) === choice;
+    // A turned-off, or newly turned-on, tab starts from now; one kind of
+    // notification for the other carries on.
+    if (wasOff || choice === "off") remember(NOTIFY_AT_KEY, "");
   }
 
   function notifyState() {
     if (!("Notification" in window)) return "unsupported";
     if (Notification.permission === "denied") return "blocked";
-    return notifyWanted() && Notification.permission === "granted" ? "on" : "off";
+    return Notification.permission === "granted" ? notifyChoice() : "off";
+  }
+  function notifyOn() {
+    const state = notifyState();
+    return state === "ephemeral" || state === "persistent";
   }
 
   const NOTIFY_WORDS = {
-    on: "on",
     off: "off",
+    ephemeral: "ephemeral",
+    persistent: "persistent",
     blocked: "blocked by the browser: allow notifications for this site in its settings",
     unsupported: "not supported by this browser",
   };
   const notifyText = document.getElementById("notify-state");
-  const notifyToggle = document.getElementById("notify-toggle");
+  const notifyModes = document.getElementById("notify-modes");
+  // What you picked while the browser's prompt is up, null when it isn't.
+  let notifyAsking = null;
   function notifyDraw() {
-    if (!notifyText || !notifyToggle) return;
+    if (!notifyText || !notifyModes) return;
     const state = notifyState();
     document.getElementById("notify-nojs").hidden = true;
     document.getElementById("notify-line").hidden = false;
+    const waiting = state === "off" && notifyAsking !== null && notifyAsking !== "off";
     notifyText.textContent =
-      NOTIFY_WORDS[state] + (notifyKept ? "" : " (won't be remembered in this browser)");
-    notifyToggle.hidden = state === "blocked" || state === "unsupported";
-    notifyToggle.textContent = state === "on" ? "Turn off" : "Turn on";
+      NOTIFY_WORDS[state] +
+      (waiting ? " until you allow them in the browser's prompt" : "") +
+      (notifyKept ? "" : " (won't be remembered in this browser)");
+    notifyModes.hidden = state === "blocked" || state === "unsupported";
+    notifyModes.querySelectorAll("input").forEach(function (input) {
+      input.checked = input.value === (waiting ? notifyAsking : state);
+    });
   }
 
   // "<finished_at>~<id>" in the order runs end.
@@ -4979,14 +5006,67 @@
     return saved && Math.abs(Date.now() - saved.at) < NOTIFY_HANDOFF ? saved.cursor : null;
   }
 
+  // The notifications this tab opened that haven't closed.
+  const notifyOpen = new Set();
+  function notifyClose() {
+    notifyOpen.forEach(function (n) {
+      n.close();
+    });
+    notifyOpen.clear();
+  }
+  // Closes the ones open now after a glance's time.
+  function notifyFade() {
+    notifyOpen.forEach(function (n) {
+      setTimeout(function () {
+        n.close();
+        notifyOpen.delete(n);
+      }, NOTIFY_GLANCE_MS);
+    });
+  }
+
+  // Only the tab that opened a notification can close it, and it may not be
+  // the one you go to, so tabs say: "focused", as one comes to the front;
+  // "shown", as one opens notifications; and "here", the answer from a tab
+  // that has the focus already. Without BroadcastChannel, or where the browser
+  // refuses one, each tab knows only of itself.
+  let notifyChannel = null;
+  function notifyListen() {
+    if (notifyChannel || !("BroadcastChannel" in window)) return;
+    try {
+      notifyChannel = new BroadcastChannel("sanic-review.notify");
+    } catch (err) {
+      // Firefox throws where the site's data is blocked.
+      return;
+    }
+    notifyChannel.onmessage = function (e) {
+      if (e.data === "focused") notifyClose();
+      else if (e.data === "shown" && document.hasFocus()) notifyTell("here");
+      else if (e.data === "here") notifyFade();
+    };
+  }
+  function notifyTell(what) {
+    if (notifyChannel) notifyChannel.postMessage(what);
+  }
+  function notifyFocused() {
+    notifyClose();
+    notifyTell("focused");
+  }
+
   function notifyShow(runs) {
-    if (Notification.permission !== "granted") return;
+    const state = notifyState();
+    if (!notifyOn() || !runs.length) return;
     runs.forEach(function (run) {
       try {
         const n = new Notification(String(run.title), {
           body: String(run.body),
           tag: String(run.tag),
+          // Not every browser and OS heeds it, and none says so.
+          requireInteraction: state === "persistent",
         });
+        notifyOpen.add(n);
+        n.onclose = function () {
+          notifyOpen.delete(n);
+        };
         n.onclick = function (e) {
           e.preventDefault();
           window.focus();
@@ -5000,6 +5080,8 @@
         // Some browsers refuse a page's notifications without a worker.
       }
     });
+    if (document.hasFocus()) notifyFade();
+    else notifyTell("shown");
   }
 
   // One poll from `cursor`; resolves to the cursor to ask from next,
@@ -5055,10 +5137,13 @@
   }
 
   let notifyWatch = null;
+  function notifyStop() {
+    if (notifyWatch) notifyWatch.abort();
+    notifyWatch = null;
+  }
   function notifySync() {
-    if (notifyState() !== "on") {
-      if (notifyWatch) notifyWatch.abort();
-      notifyWatch = null;
+    if (!notifyOn()) {
+      notifyStop();
     } else if (!notifyWatch) {
       const ctl = new AbortController();
       notifyWatch = ctl;
@@ -5080,20 +5165,29 @@
     notifySync();
   }
 
-  if (notifyToggle) {
-    notifyToggle.addEventListener("click", function () {
-      const state = notifyState();
-      if (state === "on") {
-        notifyWant(false);
+  if (notifyModes) {
+    notifyModes.addEventListener("change", function (e) {
+      const choice = e.target.value;
+      const unanswered = Notification.permission === "default";
+      if (unanswered && notifyAsking !== null) {
+        // The prompt is still up: its answer goes to the latest pick.
+        notifyAsking = choice;
+        notifyDraw();
+      } else if (choice === "off" || !unanswered) {
+        // Another tab's prompt may have been answered while this one's is up.
+        notifyAsking = null;
+        notifyChoose(choice);
         notifyChanged();
-      } else if (state === "off" && Notification.permission === "granted") {
-        notifyWant(true);
-        notifyChanged();
-      } else if (state === "off") {
+      } else {
         // The one place the browser's permission prompt is asked for, and
-        // only from this click.
+        // only from this pick.
+        notifyAsking = choice;
+        notifyDraw();
         const done = function () {
-          if (Notification.permission === "granted") notifyWant(true);
+          const picked = notifyAsking;
+          notifyAsking = null;
+          // None if a later choice, here or in another tab, took its place.
+          if (picked === "off" || (picked && Notification.permission === "granted")) notifyChoose(picked);
           notifyChanged();
         };
         Promise.resolve(Notification.requestPermission()).then(done, done);
@@ -5101,9 +5195,31 @@
     });
   }
   window.addEventListener("storage", function (e) {
+    if (e.key === NOTIFY_KEY) notifyAsking = null;
     if (e.key === NOTIFY_KEY || e.key === null) notifyChanged();
   });
-  notifyChanged();
+  window.addEventListener("focus", notifyFocused);
+  // A page that's gone can't answer a click on its notifications or close
+  // them. It gives up its turn at polling too: one kept whole to go back to
+  // would otherwise go on from its old cursor, however long it was away. Its
+  // prompt goes with it, and may never be answered.
+  window.addEventListener("pagehide", function () {
+    notifyAsking = null;
+    notifyStop();
+    notifyClose();
+    if (notifyChannel) notifyChannel.close();
+    notifyChannel = null;
+  });
+  function notifyArrive() {
+    notifyListen();
+    // A page that opens in front may get no focus event.
+    if (document.hasFocus()) notifyFocused();
+    notifyChanged();
+  }
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted) notifyArrive();
+  });
+  notifyArrive();
 
   // Whether this tab is in view, and how long ago it was last used, which
   // tell the server how often to sync with GitHub: a visible tab counts

@@ -4,8 +4,15 @@ expression: "readable(&f, &page[start..end])"
 ---
 <h2 id="notifications">Notifications (this browser)</h2>
 <p>A desktop notification, from this browser, when a review or a revision finishes: its PR's title, and whether it's ready or failed. It needs a dashboard tab open, and runs that finish while none is open don't notify later. Nothing leaves this machine. It's kept in this browser, not the config file, and each browser has its own.</p>
+<p>An ephemeral one goes away by itself. A persistent one asks to stay until you click or dismiss it, but whether it does depends on your browser and OS. Going to any dashboard tab closes both kinds, and one that comes while you're on the dashboard closes after a few seconds.</p>
 <p class="dim" id="notify-nojs">This needs the page's script, which isn't running.</p>
 <p id="notify-line" hidden>Notifications are <strong id="notify-state">
-</strong>. <button class="btn" id="notify-toggle" type="button" hidden>
-</button>
+</strong>. <span class="seg" id="notify-modes" role="radiogroup" aria-label="Notifications" hidden>
+<label>
+<input type="radio" name="notify-mode" value="off" autocomplete="off">Off</label>
+<label>
+<input type="radio" name="notify-mode" value="ephemeral" autocomplete="off">Ephemeral</label>
+<label>
+<input type="radio" name="notify-mode" value="persistent" autocomplete="off">Persistent</label>
+</span>
 </p>

@@ -13725,16 +13725,75 @@ async fn ended_runs_settings_section_is_per_browser() {
     let f = fixture(false).await;
     let page = f.get("/settings").await.body;
     assert!(page.contains(r#"<h2 id="notifications">"#), "{page}");
+    // Hidden, with nothing picked, until the script says what's chosen.
     assert!(
-        page.contains(r#"<button class="btn" id="notify-toggle" type="button" hidden></button>"#),
+        page.contains(
+            r#"<span class="seg" id="notify-modes" role="radiogroup" aria-label="Notifications" hidden>"#
+        ),
         "{page}"
     );
+    for mode in ["off", "ephemeral", "persistent"] {
+        let input =
+            format!(r#"<input type="radio" name="notify-mode" value="{mode}" autocomplete="off">"#);
+        assert!(page.contains(&input), "{page}");
+    }
     assert!(page.contains("It's kept in this browser, not the config file"));
-    // The prompt is the script's to ask for, from the button's click.
+    // The prompt is the script's to ask for, from your pick.
     assert!(!page.contains("requestPermission"));
     let start = page.find(r#"<h2 id="notifications">"#).unwrap();
     let end = page.find("</main>").unwrap();
     insta::assert_snapshot!(readable(&f, &page[start..end]));
+}
+
+#[tokio::test]
+async fn the_script_asks_to_notify_only_from_your_pick() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    assert_eq!(script.matches("requestPermission").count(), 1);
+    let (_, pick) = script
+        .split_once(r#"notifyModes.addEventListener("change", function (e) {"#)
+        .unwrap();
+    let (pick, _) = pick.split_once("\n    });\n").unwrap();
+    for part in [
+        r#"const unanswered = Notification.permission === "default";"#,
+        "if (unanswered && notifyAsking !== null) {",
+        r#"} else if (choice === "off" || !unanswered) {"#,
+        "Notification.requestPermission()",
+        r#"if (picked === "off" || (picked && Notification.permission === "granted")) notifyChoose(picked);"#,
+    ] {
+        assert!(pick.contains(part), "{part}");
+    }
+    // The arrows pick, too, rather than being taken as the lists' keys.
+    assert!(script.contains(r##"e.target.closest("#notify-modes")) return;"##));
+}
+
+#[tokio::test]
+async fn the_script_closes_notifications_from_any_tab() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    for part in [
+        // The choice stored before there were two kinds.
+        r#"if (kept === "on") return "ephemeral";"#,
+        r#"requireInteraction: state === "persistent","#,
+        r#"window.addEventListener("focus", notifyFocused);"#,
+        r#"if (e.data === "focused") notifyClose();"#,
+        // A tab in front already gets no focus event, so it says so.
+        r#"else if (e.data === "shown" && document.hasFocus()) notifyTell("here");"#,
+        r#"else if (e.data === "here") notifyFade();"#,
+        // A browser that refuses the channel mustn't stop the script.
+        r#"try {
+      notifyChannel = new BroadcastChannel("sanic-review.notify");
+    } catch (err) {"#,
+    ] {
+        assert!(script.contains(part), "{part}");
+    }
+    // Leaving the page takes its notifications, and its turn, with it.
+    assert!(script.contains(
+        r#"window.addEventListener("pagehide", function () {
+    notifyAsking = null;
+    notifyStop();
+    notifyClose();"#
+    ));
 }
 
 #[tokio::test]

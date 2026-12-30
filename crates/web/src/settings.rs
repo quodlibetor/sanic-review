@@ -159,8 +159,8 @@ fn confirmations(app: &App) -> Markup {
 }
 
 /// The browser's own setting, kept in `localStorage` and not the config:
-/// the script fills in the state and the button, and asks for permission
-/// only when the button is clicked.
+/// the script fills in the state and the choice, and asks for permission
+/// only when you pick a kind of notification.
 fn notifications() -> Markup {
     html! {
         h2 #notifications { "Notifications (this browser)" }
@@ -171,10 +171,27 @@ fn notifications() -> Markup {
             "later. Nothing leaves this machine. It's kept in this browser, not the "
             "config file, and each browser has its own."
         }
+        p {
+            "An ephemeral one goes away by itself. A persistent one asks to stay until you "
+            "click or dismiss it, but whether it does depends on your browser and OS. Going to "
+            "any dashboard tab closes both kinds, and one that comes while you're on the "
+            "dashboard closes after a few seconds."
+        }
         p #notify-nojs.dim { "This needs the page's script, which isn't running." }
         p #notify-line hidden {
             "Notifications are " strong #notify-state {} ". "
-            button #notify-toggle.btn type="button" hidden {}
+            span.seg #notify-modes role="radiogroup" aria-label="Notifications" hidden {
+                @for (value, label) in
+                    [("off", "Off"), ("ephemeral", "Ephemeral"), ("persistent", "Persistent")]
+                {
+                    // The script says which is picked, not what the browser
+                    // restores on a reload.
+                    label {
+                        input type="radio" name="notify-mode" value=(value) autocomplete="off";
+                        (label)
+                    }
+                }
+            }
         }
     }
 }

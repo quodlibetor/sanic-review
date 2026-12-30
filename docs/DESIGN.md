@@ -4719,16 +4719,49 @@ fonttools (run through `uv`, which only this task needs) to
   **Turning it on** is a section of the Settings page, "Notifications
   (this browser)", apart from the settings kept in the config file: the
   choice is the browser's, kept in `localStorage` (`sanic-review.notify`),
-  and each browser has its own. The server renders the section's text, a
-  state and a button, both hidden until `app.js` runs, which shows the
-  state (`on`, `off`, `blocked by the browser`, or `not supported`) and a
-  Turn on or Turn off button. The browser's permission prompt is asked for
-  in exactly one place, the button's click handler, and only when the
-  permission is still `default`; nothing on page load asks. Turning off
-  only clears the choice, since a page can't revoke a permission. When
-  `localStorage` throws, the choice is held in the page and the section
-  says it won't be remembered. A `storage` event carries the choice to
-  the other tabs.
+  and each browser has its own. It's `off` (the default, and what anything
+  unknown reads as), `ephemeral` or `persistent`; a stored `on`, from
+  before there were two kinds, reads as `ephemeral`. The server renders the
+  section's text, a state and the three choices, both hidden until `app.js`
+  runs, which shows the state (one of the three, `blocked by the browser`,
+  or `not supported`) and, unless it's one of the last two, the choices.
+  The browser's permission prompt is asked for in exactly one place, the
+  handler of your pick, and only when the permission is still `default`;
+  nothing on page load asks. While the prompt is up, the state is `off`,
+  and says it's waiting; the answer goes to your latest pick, unless you've
+  chosen in another tab since, and the choices then show what came of it. Picking `off` only clears the choice,
+  since a page can't revoke a permission. When `localStorage` throws, the
+  choice is held in the page and the section says it won't be remembered. A
+  `storage` event carries the choice to the other tabs. Going between
+  `ephemeral` and `persistent` keeps the poller and its cursor, and the next
+  notification is of the new kind.
+
+  **How long one stays.** An `ephemeral` notification goes when the browser
+  or OS takes it away. A `persistent` one sets `requireInteraction`, which
+  asks for it to stay until you click or dismiss it. Some browsers and OSes
+  ignore that, and a page can't tell, so the settings text says it depends
+  on them. Of either kind:
+
+  - Any dashboard tab closes them all when it gets the focus, or opens with
+    it. Only the tab that opened a notification can close it, so tabs tell
+    each other over a `BroadcastChannel`, `sanic-review.notify`, that every
+    dashboard page listens on, whatever its state.
+  - One that comes while a dashboard tab has the focus closes after a few
+    seconds, since no focus event will come. The tab that opens it looks at
+    its own focus, and otherwise asks the others over the channel; one that
+    has the focus answers. Nothing remembers which tab has it, so nothing
+    goes stale when a tab dies.
+  - A tab closes those it opened on `pagehide`, since their click handlers go
+    with the page. It also stops polling, which releases the lock, and closes
+    its channel. A page that comes back from the back/forward cache starts
+    over as a new one does, by the handoff rule below: from the stored cursor
+    if that's still fresh, so runs that ended meanwhile notify, and otherwise
+    from now, so they don't.
+
+  Without `BroadcastChannel`, or where the browser refuses one, as Firefox
+  does when the site's data is blocked, a tab knows only its own focus: the one that
+  opened a notification closes it when you go to that tab, and going to
+  another leaves it.
 
   **One signal, one tab.** `GET /runs/ended[?after=<cursor>]` answers
   `{"cursor", "runs": [{"tag", "title", "body", "href"}]}`. The cursor is
@@ -4787,7 +4820,9 @@ fonttools (run through `uv`, which only this task needs) to
   about once a minute, so a notification can be that late there, and a
   throttled leader's cursor can be older than the 15s handoff when its tab
   closes; a browser whose `Notification` constructor needs a service worker
-  (Android Chrome) may show "on" and nothing; and a wall clock that steps
+  (Android Chrome) may show that they're on and nothing else; a browser that
+  crashes, or drops a tab without a `pagehide`, may leave a notification
+  behind that no tab can close, for you to dismiss; and a wall clock that steps
   backwards between two run ends can make the later one sort before the
   cursor and be missed (never repeated), as there is no monotonic end
   sequence in the store.
@@ -7103,11 +7138,15 @@ downcast.
   change. The notifications' signal is tested at the store (`ended_runs`
   paging, filtering and requeues) and the handler (cursor parsing, the
   text and link built, the guard); the browser side is checked by hand:
-  loading pages never prompts; Settings shows `off`; Turn on prompts once
-  and Allow shows `on`; with two tabs open and a run finishing there's one
+  loading pages never prompts; Settings shows `off`; picking Ephemeral or
+  Persistent prompts once, Allow shows what you picked and dismissing the
+  prompt shows `off` again; with two tabs open and a run finishing there's one
   notification, titled with the PR's title, whose click focuses a tab on the
   PR page (the output page for a failure); closing the polling tab hands
-  over to the other; turning off in one tab turns it off in the other;
+  over to the other and closes the notifications it opened; going to either
+  tab closes them all; one that comes while either has the focus closes by
+  itself; a persistent one otherwise stays, where the browser and OS let it;
+  turning off in one tab turns it off in the other;
   blocking it in the site's settings shows `blocked by the browser`; and
   finishing a run with every tab closed, then reopening, notifies nothing.
 - `insta` snapshots cover prompt assembly, GitHub payload previews,
