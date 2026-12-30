@@ -96,7 +96,7 @@ expression: "readable(&f, table)"
 </tr>
 <tr class="inl">
 <td colspan="4">
-<div class="thread waiting">
+<div class="thread waiting" data-thread="t1" data-github="https://github.com/org/repo/pull/7#discussion_t1">
 <div class="th">
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R2" title="On GitHub, at the reviewed commit" target="_blank" rel="noopener noreferrer">src/lib.rs:2</a>
 <span class="chip dim" title="You started it on GitHub.">yours</span>
@@ -105,7 +105,7 @@ expression: "readable(&f, table)"
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t1" target="_blank" rel="noopener noreferrer">on GitHub ↗</a>
 </div>
 <ol class="tl">
-<li class="cm">
+<li class="cm" data-comment="c1" data-github="https://github.com/org/repo/pull/7#discussion_t1">
 <span class="av av-5" aria-hidden="true">ME</span>
 <div class="cmb">
 <div class="cmh">
@@ -118,7 +118,7 @@ expression: "readable(&f, table)"
 </div>
 </div>
 </li>
-<li class="cm">
+<li class="cm" data-comment="c2">
 <span class="av av-5" aria-hidden="true">AL</span>
 <div class="cmb">
 <div class="cmh">
@@ -155,7 +155,7 @@ expression: "readable(&f, table)"
 </tr>
 <tr class="inl">
 <td colspan="4">
-<div class="thread resolved">
+<div class="thread resolved" data-thread="t-resolved" data-github="https://github.com/org/repo/pull/7#discussion_t-resolved">
 <div class="th">
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit" target="_blank" rel="noopener noreferrer">src/lib.rs:3</a>
 <span class="chip dim">resolved</span>
@@ -163,7 +163,7 @@ expression: "readable(&f, table)"
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-resolved" target="_blank" rel="noopener noreferrer">on GitHub ↗</a>
 </div>
 <ol class="tl">
-<li class="cm">
+<li class="cm" data-comment="t-resolved-c1" data-github="https://github.com/org/repo/pull/7#discussion_t-resolved">
 <span class="av av-2" aria-hidden="true">CA</span>
 <div class="cmb">
 <div class="cmh">
@@ -178,7 +178,7 @@ expression: "readable(&f, table)"
 </li>
 </ol>
 </div>
-<div class="thread">
+<div class="thread" data-thread="t-outdated" data-github="https://github.com/org/repo/pull/7#discussion_t-outdated">
 <div class="th">
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit" target="_blank" rel="noopener noreferrer">src/lib.rs:3</a>
 <span class="chip dim">outdated</span>
@@ -186,7 +186,7 @@ expression: "readable(&f, table)"
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-outdated" target="_blank" rel="noopener noreferrer">on GitHub ↗</a>
 </div>
 <ol class="tl">
-<li class="cm">
+<li class="cm" data-comment="t-outdated-c1" data-github="https://github.com/org/repo/pull/7#discussion_t-outdated">
 <span class="av av-1" aria-hidden="true">DA</span>
 <div class="cmb">
 <div class="cmh">
@@ -276,7 +276,7 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 </table>
 <div class="overlaps" id="draft-2-threads">
 <div class="dim">Already said on these lines:</div>
-<div class="thread">
+<div class="thread" data-thread="t-outdated" data-github="https://github.com/org/repo/pull/7#discussion_t-outdated">
 <div class="th">
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit" target="_blank" rel="noopener noreferrer">src/lib.rs:3</a>
 <span class="chip dim">outdated</span>
@@ -284,7 +284,7 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-outdated" target="_blank" rel="noopener noreferrer">on GitHub ↗</a>
 </div>
 <ol class="tl">
-<li class="cm">
+<li class="cm" data-comment="t-outdated-c1" data-github="https://github.com/org/repo/pull/7#discussion_t-outdated">
 <span class="av av-1" aria-hidden="true">DA</span>
 <div class="cmb">
 <div class="cmh">
@@ -304,14 +304,14 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <button class="btn" name="choice" value="reply" title="Post the draft as a reply in this thread">Reply in this thread instead</button>
 </form>
 </div>
-<div class="thread">
+<div class="thread" data-thread="t-range" data-github="https://github.com/org/repo/pull/7#discussion_t-range">
 <div class="th">
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3-R4" title="On GitHub, at the reviewed commit" target="_blank" rel="noopener noreferrer">src/lib.rs:3-4</a>
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-range" target="_blank" rel="noopener noreferrer">on GitHub ↗</a>
 </div>
 <ol class="tl">
-<li class="cm">
+<li class="cm" data-comment="t-range-c1" data-github="https://github.com/org/repo/pull/7#discussion_t-range">
 <span class="av av-2" aria-hidden="true">BO</span>
 <div class="cmb">
 <div class="cmh">
@@ -467,14 +467,14 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 </tr>
 <tr class="inl">
 <td colspan="4">
-<div class="thread">
+<div class="thread" data-thread="t-range" data-github="https://github.com/org/repo/pull/7#discussion_t-range">
 <div class="th">
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3-R4" title="On GitHub, at the reviewed commit" target="_blank" rel="noopener noreferrer">src/lib.rs:3-4</a>
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-range" target="_blank" rel="noopener noreferrer">on GitHub ↗</a>
 </div>
 <ol class="tl">
-<li class="cm">
+<li class="cm" data-comment="t-range-c1" data-github="https://github.com/org/repo/pull/7#discussion_t-range">
 <span class="av av-2" aria-hidden="true">BO</span>
 <div class="cmb">
 <div class="cmh">

@@ -90,7 +90,7 @@ expression: "readable(&f, &page.body)"
 </a>
 </p>
 <ol class="queue">
-<li class="qrow running" id="run-3" data-row data-key="3" data-href="/pr/org/repo/9" data-cancel="/queue/3/cancel">
+<li class="qrow running" id="run-3" data-row data-key="3" data-href="/pr/org/repo/9" data-github="https://github.com/org/repo/pull/9" data-cancel="/queue/3/cancel">
 <span class="qpos">▶</span>
 <span class="qtag">
 <span class="stag t-run s-spinner">Running</span>
@@ -123,7 +123,7 @@ expression: "readable(&f, &page.body)"
 </a>
 </span>
 </li>
-<li class="qrow" id="run-4" data-row data-key="4" data-href="/pr/org/repo/10" data-cancel="/queue/4/cancel" data-movable>
+<li class="qrow" id="run-4" data-row data-key="4" data-href="/pr/org/repo/10" data-github="https://github.com/org/repo/pull/10" data-cancel="/queue/4/cancel" data-movable>
 <span class="qpos">1</span>
 <span class="qtag">
 <span class="stag t-run s-ring">Queued</span>
@@ -229,6 +229,12 @@ expression: "readable(&f, &page.body)"
 <kbd>Enter</kbd>
 </th>
 <td>open the selected PR</td>
+</tr>
+<tr>
+<th>
+<kbd>o</kbd>
+</th>
+<td>open the selected PR on GitHub</td>
 </tr>
 </table>
 </section>

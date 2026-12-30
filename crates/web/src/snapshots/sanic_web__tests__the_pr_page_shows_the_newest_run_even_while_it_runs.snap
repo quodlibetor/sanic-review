@@ -38,7 +38,7 @@ expression: "readable(&f, main)"
 <section id="threads">
 <h2>Review threads · <span class="hot">1 waiting on you</span>
 </h2>
-<div class="thread waiting">
+<div class="thread waiting" data-thread="t1">
 <div class="th">
 <span class="anc">src/lib.rs:2</span>
 <span class="dim" title="Lines of another commit than the one reviewed, so they aren't compared with the drafts'.">on another commit</span>
@@ -47,7 +47,7 @@ expression: "readable(&f, main)"
 <span class="dim">2 comments</span>
 </div>
 <ol class="tl">
-<li class="cm">
+<li class="cm" data-comment="c1">
 <span class="av av-5" aria-hidden="true">ME</span>
 <div class="cmb">
 <div class="cmh">
@@ -60,7 +60,7 @@ expression: "readable(&f, main)"
 </div>
 </div>
 </li>
-<li class="cm">
+<li class="cm" data-comment="c2">
 <span class="av av-5" aria-hidden="true">AL</span>
 <div class="cmb">
 <div class="cmh">

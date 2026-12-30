@@ -127,6 +127,7 @@ fn row(
     html! {
         li.qrow.running[running] id={ "run-" (entry.run_id) }
            data-row data-key=(entry.run_id) data-href=(pr_href(&entry.key))
+           data-github=(entry.key.url())
            data-cancel=(cancel) data-movable[movable] {
             span.qpos { @if running { "▶" } @else { (place) } }
             span.qtag { (tag.render_tag()) }

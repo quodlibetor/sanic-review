@@ -16,7 +16,7 @@ use sanic_core::{
     state::is_unanswered,
 };
 use sanic_runner::diff::DiffIndex;
-use sanic_store::{DraftRow, Posted, Store, ThreadChoice, draft_span};
+use sanic_store::{DraftRow, Posted, Store, ThreadChoice, draft_span, matches_body};
 
 use crate::{App, cells, links::At, markdown, page, pr_href};
 
@@ -119,6 +119,40 @@ impl<'a> Existing<'a> {
     pub fn posted_as(self, id: i64) -> Option<&'a Thread> {
         let thread = self.posted.thread_of(id)?;
         self.with_comments().find(|t| t.id == thread)
+    }
+
+    /// The page on GitHub of the comment `draft` was posted as: the first of
+    /// its thread, or, for a reply, the only one of yours in the thread that
+    /// can be it: word for word the draft, or with a body that isn't fetched
+    /// yet, and not what another draft was posted as. `None` if it isn't
+    /// posted, the PR hasn't been polled since, or that doesn't settle it.
+    pub fn posted_link(self, draft: &DraftRow) -> Option<&'a str> {
+        if draft.status != "posted" {
+            return None;
+        }
+        if let Some(thread) = self.posted_as(draft.id) {
+            return link(thread);
+        }
+        let Some(ThreadChoice::Reply { thread }) = &draft.choice else {
+            return None;
+        };
+        if !draft.polled_since {
+            return None;
+        }
+        let thread = self.with_comments().find(|t| t.id == *thread)?;
+        let started = self
+            .posted
+            .draft_of(thread)
+            .and_then(|_| thread.first_comment_id());
+        let mut candidates = thread.comments.iter().filter(|c| {
+            is_login(&c.author, self.me)
+                && Some(c.id.as_str()) != started
+                && (c.body_state != BodyState::Current || matches_body(c, draft.body()))
+        });
+        let only = candidates.next().filter(|_| candidates.next().is_none())?;
+        matches_body(only, draft.body())
+            .then(|| comment_link(only))
+            .flatten()
     }
 
     /// Whether `thread` was started by you, and if so, whether from here.
@@ -393,7 +427,7 @@ pub fn section(
         let waiting = existing.waiting(thread);
         if above.contains(thread.id.as_str()) {
             return html! {
-                div.thread.waiting[waiting] {
+                div.thread.waiting[waiting] data-thread=(thread.id) data-github=[link(thread)] {
                     (thread_head_with(existing.at(), thread, existing.mine(thread), waiting))
                     p.dim { "Shown with your drafts above." }
                 }
@@ -426,7 +460,7 @@ pub fn section(
             }
             @for thread in waiting.iter().chain(&open) { (box_of(thread)) }
             @if !resolved.is_empty() {
-                details.threads-resolved {
+                details.threads-resolved #threads-resolved {
                     summary {
                         (resolved.len())
                         @if resolved.len() == 1 { " resolved thread" } @else { " resolved threads" }
@@ -510,12 +544,13 @@ pub fn thread_box_failing(
 ) -> Markup {
     let cx = markdown::Context::thread(diff, thread, at.reviewed);
     html! {
-        div.thread.resolved[thread.resolved].chosen[marks.chosen].waiting[marks.waiting] {
+        div.thread.resolved[thread.resolved].chosen[marks.chosen].waiting[marks.waiting]
+            data-thread=(thread.id) data-github=[link(thread)] {
             (thread_head_with(at, thread, mine, marks.waiting))
             (around.above)
             ol.tl {
                 @for (i, comment) in thread.comments.iter().enumerate() {
-                    li.cm {
+                    li.cm data-comment=(comment.id) data-github=[comment_link(comment)] {
                         (avatar(&comment.author))
                         div.cmb {
                             div.cmh {
@@ -751,11 +786,15 @@ pub fn answer_prompt(thread: &Thread) -> String {
 
 /// A thread's page on GitHub: its first comment's, if GitHub gave one.
 pub fn link(thread: &Thread) -> Option<&str> {
-    thread
-        .comments
-        .first()
-        .and_then(|c| c.url.as_deref())
-        .filter(|url| url.starts_with("https://"))
+    thread.comments.first().and_then(comment_link)
+}
+
+/// A comment's page on GitHub, if GitHub gave one there.
+pub fn comment_link(comment: &Comment) -> Option<&str> {
+    comment
+        .url
+        .as_deref()
+        .filter(|url| url.starts_with("https://github.com/"))
 }
 
 /// `body` on one line, cut at `max` characters.

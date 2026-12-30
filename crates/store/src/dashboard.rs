@@ -170,6 +170,9 @@ pub struct DraftRow {
     /// until you restore it, or, accepted or edited, flagged until you
     /// clear it.
     pub obsolete: Option<String>,
+    /// The PR was polled after this last changed: for a posted draft, after
+    /// it was marked posted, so what it became is among the stored comments.
+    pub polled_since: bool,
 }
 
 /// What an accepted draft that overlaps an existing review thread posts,
@@ -300,7 +303,9 @@ const DECIDABLE: &str = "('pending', 'accepted', 'rejected')";
 const DRAFT_COLUMNS: &str = "r.repo, r.number, d.id, d.run_id, d.kind, d.path, d.line,
     d.start_line, d.side, d.severity, d.confidence, d.original_body, d.edited_body,
     d.status, d.unanchored, d.based_on, d.thread_choice, d.thread_id, d.react_to, d.note,
-    d.drop_reason, d.obsolete";
+    d.drop_reason, d.obsolete,
+    EXISTS (SELECT 1 FROM prs p WHERE p.repo = r.repo AND p.number = r.number
+                                  AND p.updated_at > d.updated_at)";
 
 fn draft_row(row: &Row<'_>) -> rusqlite::Result<DraftRow> {
     Ok(DraftRow {
@@ -327,6 +332,7 @@ fn draft_row(row: &Row<'_>) -> rusqlite::Result<DraftRow> {
         note: row.get(19)?,
         drop_reason: row.get(20)?,
         obsolete: row.get(21)?,
+        polled_since: row.get(22)?,
     })
 }
 

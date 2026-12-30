@@ -1705,7 +1705,8 @@ impl Side<'_> {
         }
     }
 
-    /// What the keys `r`, `x`, `i` and `c` act on, which is this element,
+    /// What the keys `r`, `x`, `i` and `c` act on, which is this element, and
+    /// what `o` opens when nothing selected has a page of its own on GitHub,
     /// and the buttons for the rest: revising, ignoring, effort, archiving.
     fn actions(&self) -> Markup {
         let h = self.header;
@@ -1715,7 +1716,7 @@ impl Side<'_> {
             .owed
             .filter(|o| !h.not_polled && h.overview.is_listed(&o.key));
         html! {
-            div.pract #pr-actions
+            div.pract #pr-actions data-github=(pr.key.url())
                 data-review-now={ (href) "/review-now" }
                 data-ignore=[ignorable.map(|_| format!("{href}/ignore"))]
                 data-chat=[h.chat.then_some("#chat")] {
@@ -1985,7 +1986,8 @@ pub fn draft_card(
         .as_deref()
         .filter(|_| draft.status == "rejected");
     html! {
-        article.draft.dc.(draft.status).summary[draft.kind == "summary"] #{ "draft-" (draft.id) } {
+        article.draft.dc.(draft.status).summary[draft.kind == "summary"] #{ "draft-" (draft.id) }
+            data-github=[existing.posted_link(draft)] {
             div.h {
                 @if draft.kind == "summary" {
                     span.anc { "Review body" } span.tag-sum { "from you, as the top of the review" }

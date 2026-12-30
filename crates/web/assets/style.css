@@ -3503,14 +3503,14 @@ details.prmore summary {
 
   /* So a draft picked by key, a section a link goes to and a control the
      focus reaches stop under it. */
-  .prmain :is(.dc, [id], a, button, input, select, textarea, summary) {
+  .prmain :is(.dc, .thread, [id], a, button, input, select, textarea, summary) {
     scroll-margin-top: 7.5rem;
   }
 }
 
 /* Your review takes a few lines on a phone. */
 @media (max-width: 640px) {
-  .prmain :is(.dc, [id], a, button, input, select, textarea, summary) {
+  .prmain :is(.dc, .thread, [id], a, button, input, select, textarea, summary) {
     scroll-margin-top: 11rem;
   }
 }
@@ -4628,6 +4628,24 @@ table.diff tr.thread-row.resolved td {
 .thread.waiting {
   border-color: var(--line-strong);
   box-shadow: inset 3px 0 var(--fg);
+}
+
+.thread.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* It keeps the bar that says it waits on you. */
+.thread.waiting.selected {
+  box-shadow:
+    0 0 0 1px var(--accent),
+    inset 3px 0 var(--fg);
+}
+
+/* The comment you clicked, which `o` opens. */
+.tl li.cm.selected {
+  background: var(--select);
+  box-shadow: 0 0 0 1px var(--select-line);
 }
 
 .thread .chip.hot {

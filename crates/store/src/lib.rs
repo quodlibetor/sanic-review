@@ -129,7 +129,7 @@ pub use overview::{
     RowFacts, RunTimes, Unqueued,
 };
 pub use pinned::{MAX_PINNED, Pinned};
-pub use posted::{Posted, draft_span};
+pub use posted::{Posted, draft_span, matches_body};
 pub use references::{
     Asked, CallOnRecord, DataCall, PackageAsked, RunContext, SearchAsked, SessionCheckout,
 };

@@ -1039,6 +1039,96 @@ async fn an_index_row_opens_the_page_its_title_links_to() {
     }
 }
 
+/// The value of `name` on the element whose tag has `mark`.
+fn attr_beside<'a>(page: &'a str, mark: &str, name: &str) -> Option<&'a str> {
+    let at = position(page, mark);
+    let from = page[..at].rfind('<').unwrap();
+    let tag = &page[from..from + page[from..].find('>').unwrap()];
+    let (_, rest) = tag.split_once(&format!(r#" {name}=""#))?;
+    rest.split('"').next()
+}
+
+#[tokio::test]
+async fn rows_carry_their_prs_page_on_github_for_o() {
+    let f = fixture(false).await;
+    f.with_queue();
+    let label = f.group();
+    for uri in ["/".to_owned(), format!("/groups/{label}"), "/queue".into()] {
+        let page = f.get(&uri).await.body;
+        let mut prs = 0;
+        for row in page.split(" data-row ").skip(1) {
+            let row = &row[..row.find('>').unwrap()];
+            let github = row.split_once(r#"data-github=""#).map(|(_, rest)| rest);
+            // A group's row, or the ungrouped PRs', is no PR.
+            let Some((_, href)) = row.split_once(r#"data-href="/pr/"#) else {
+                assert_eq!(github, None, "{uri}: {row}");
+                continue;
+            };
+            let (repo, number) = href[..href.find('"').unwrap()].rsplit_once('/').unwrap();
+            let url = format!(r#"https://github.com/{repo}/pull/{number}""#);
+            assert!(github.unwrap().starts_with(&url), "{uri}: {row}");
+            prs += 1;
+        }
+        assert!(prs > 0, "{uri}: {page}");
+    }
+}
+
+#[tokio::test]
+async fn threads_and_comments_carry_only_their_own_github_pages() {
+    let f = fixture(false).await;
+    let mut snapshot = threads_snapshot();
+    let thread = snapshot.threads.iter_mut().find(|t| t.id == "t-other");
+    let thread = thread.unwrap();
+    let mut reply = thread.comments[0].clone();
+    let first = "https://github.com/org/repo/pull/7#discussion_r1";
+    thread.comments[0].url = Some(first.into());
+    reply.id = "elsewhere".into();
+    reply.url = Some("https://github.com.evil.example/org/repo/pull/7".into());
+    thread.comments.push(reply);
+    let started = thread.comments[0].id.clone();
+    f.dashboard
+        .app
+        .store()
+        .record_whole(&snapshot, "me", "default", &[])
+        .unwrap();
+    for uri in ["/pr/org/repo/7", "/pr/org/repo/7?view=files"] {
+        let page = f.get(uri).await.body;
+        assert_eq!(
+            attr_beside(&page, r#"id="pr-actions""#, "data-github"),
+            Some("https://github.com/org/repo/pull/7")
+        );
+        let github = |mark: &str| attr_beside(&page, mark, "data-github");
+        assert_eq!(github(r#"data-thread="t-other""#), Some(first), "{page}");
+        assert_eq!(github(&format!(r#"data-comment="{started}""#)), Some(first));
+        assert_eq!(github(r#"data-comment="elsewhere""#), None);
+        assert!(!page.contains("evil.example"), "{page}");
+        // A draft that isn't posted has none, so `o` opens the PR.
+        assert_eq!(github(&format!(r#"id="draft-{}""#, f.drafts[1])), None);
+    }
+}
+
+#[tokio::test]
+async fn the_script_selects_threads_after_the_drafts_and_opens_only_github() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    assert!(script.contains(r##""#drafts .draft, #threads .thread, #drafts .thread""##));
+    // The preview's threads, and those in a draft's card, are no rows.
+    assert!(script.contains(r#"el.closest(".draft, #pv") ? null"#));
+    let open = script_fn(&script, "function openOnGitHub()");
+    assert!(open.contains("currentComment() || currentRow()"), "{open}");
+    assert!(
+        open.contains(r#"if (url.startsWith("https://github.com/")) window.open(url, "_blank", "noopener,noreferrer");"#),
+        "{open}"
+    );
+    // The next to decide is a draft, never a thread.
+    let next = script_fn(&script, "function toNextUndecided()");
+    assert!(next.contains(r#"row.matches(".draft.pending")"#), "{next}");
+    // While the preview has the drafts' place, its own keys are all it takes.
+    let keys = script_fn(&script, "function onKey(e)");
+    let preview = position(keys, "if (previewPart()) {\n      if (e.key");
+    assert!(preview < position(keys, r#"case "o":"#), "{keys}");
+}
+
 #[tokio::test]
 async fn index_counts_down_waiting_reviews_and_marks_held_ones() {
     let f = fixture(true).await;
@@ -6027,7 +6117,7 @@ async fn an_overlapping_draft_sits_in_its_thread_as_a_draft_reply() {
     assert_eq!(card.matches(text).count(), 1, "{card}");
     assert_eq!(card.matches("Draft reply").count(), 1, "{card}");
     let thread = card.find(r#"<div class="thread"#).unwrap();
-    let last_comment = card.rfind(r#"<li class="cm">"#).unwrap();
+    let last_comment = card.rfind(r#"<li class="cm" "#).unwrap();
     let nested = card.find(r#"<li class="cm draft-reply">"#).unwrap();
     let body = card.find(text).unwrap();
     assert!(
@@ -6075,7 +6165,7 @@ async fn a_thread_reads_as_a_timeline_of_its_comments() {
     let section = threads_section(&page);
     let section = &section[section.find("src/other.rs").unwrap()..];
     assert_eq!(
-        section.matches(r#"<li class="cm">"#).count(),
+        section.matches(r#"<li class="cm" "#).count(),
         3,
         "{section}"
     );
@@ -7783,6 +7873,9 @@ async fn a_posted_comments_thread_is_its_draft_and_not_an_existing_thread() {
     let card = card_of_draft(&page.body, f.drafts[1]);
     assert!(card.contains("Posted from here ↗"), "{card}");
     assert!(card.contains("#discussion_t-mine"), "{card}");
+    let draft = format!(r#"id="draft-{}""#, f.drafts[1]);
+    let github = attr_beside(&page.body, &draft, "data-github").unwrap();
+    assert!(github.ends_with("#discussion_t-mine"), "{github}");
     // Answered, so the thread's under it.
     assert!(card.contains("used below."), "{card}");
     assert!(!card.contains("overlaps an existing thread"), "{card}");
@@ -7945,6 +8038,104 @@ async fn a_thread_a_posted_reply_went_in_is_with_its_draft() {
     let card = card_of_draft(&page.body, f.drafts[1]);
     assert!(card.contains("Posted in this thread:"), "{card}");
     assert!(card.contains("#discussion_t-bob"), "{card}");
+    // `o` opens the reply itself once a poll has brought it, not the thread.
+    let draft = format!(r#"id="draft-{}""#, f.drafts[1]);
+    assert_eq!(attr_beside(&page.body, &draft, "data-github"), None);
+    poll_bobs_thread(&f, &["t-reply"]);
+    let page = f.get("/pr/org/repo/7").await;
+    let github = attr_beside(&page.body, &draft, "data-github").unwrap();
+    assert!(github.ends_with("#discussion_t-reply"), "{github}");
+}
+
+/// Polls PR 7 with bob's thread and a reply of yours in it for each of
+/// `replies`, all with the inline draft's text.
+fn poll_bobs_thread(f: &Fixture, replies: &[&str]) {
+    let mut bob = review_thread("t-bob", "src/lib.rs", Some(3), "bob", "Is `m` used?");
+    for id in replies {
+        let reply = review_thread(id, "src/lib.rs", Some(3), "me", "Why `m`?");
+        bob.comments.extend(reply.comments);
+    }
+    // The store tells a poll from what came before it by the millisecond.
+    std::thread::sleep(Duration::from_millis(2));
+    record_pr7_threads(f, vec![bob]);
+    std::thread::sleep(Duration::from_millis(2));
+}
+
+/// Where `o` on the fixture's inline draft goes, if not to the PR.
+async fn inline_drafts_github(f: &Fixture) -> Option<String> {
+    let page = f.get("/pr/org/repo/7").await.body;
+    let draft = format!(r#"id="draft-{}""#, f.drafts[1]);
+    attr_beside(&page, &draft, "data-github").map(str::to_owned)
+}
+
+#[tokio::test]
+async fn a_posted_reply_has_no_page_while_two_comments_could_be_it() {
+    let f = fixture(false).await;
+    poll_bobs_thread(&f, &[]);
+    choose(&f, 1, "reply", "t-bob", "").await;
+    f.dashboard.app.store().mark_posted(&[f.drafts[1]]).unwrap();
+    // Another draft with its text went in the thread too.
+    poll_bobs_thread(&f, &["t-one", "t-two"]);
+    assert_eq!(inline_drafts_github(&f).await, None);
+}
+
+#[tokio::test]
+async fn an_older_comment_with_a_posted_replys_text_isnt_taken_for_it() {
+    let f = fixture(false).await;
+    poll_bobs_thread(&f, &["t-old"]);
+    choose(&f, 1, "reply", "t-bob", "").await;
+    f.dashboard.app.store().mark_posted(&[f.drafts[1]]).unwrap();
+    // The reply itself hasn't been polled yet.
+    assert_eq!(inline_drafts_github(&f).await, None);
+    // A poll brings it without its body, as polls do.
+    let mut bob = review_thread("t-bob", "src/lib.rs", Some(3), "bob", "Is `m` used?");
+    for id in ["t-old", "t-new"] {
+        let reply = review_thread(id, "src/lib.rs", Some(3), "me", "");
+        bob.comments.extend(reply.comments);
+    }
+    let snap = PrSnapshot {
+        threads: vec![bob],
+        ..snapshot(7, "alice", "Add the thing")
+    };
+    std::thread::sleep(Duration::from_millis(2));
+    f.dashboard
+        .app
+        .store()
+        .record_summary(&snap, "me", "default", &[])
+        .unwrap();
+    assert_eq!(inline_drafts_github(&f).await, None);
+}
+
+#[tokio::test]
+async fn a_comment_another_draft_became_isnt_taken_for_a_posted_reply() {
+    let f = fixture(false).await;
+    let mine = || {
+        let mut mine = review_thread("t-mine", "src/lib.rs", Some(3), "me", "Why `m`?");
+        mine.comments[0].id = "PRRC_9".into();
+        mine
+    };
+    record_pr7_threads(&f, vec![mine()]);
+    choose(&f, 1, "reply", "t-mine", "").await;
+    f.dashboard.app.store().mark_posted(&[f.drafts[1]]).unwrap();
+    // Another draft, with the same text, started the thread.
+    rusqlite::Connection::open(f.data.path().join("state.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO drafts (run_id, kind, path, line, side, original_body, status,
+                                 unanchored, posted_comment, created_at, updated_at)
+             SELECT run_id, kind, path, line, side, original_body, 'posted', 0, 'PRRC_9',
+                    created_at, updated_at
+             FROM drafts WHERE id = ?1",
+            [f.drafts[1]],
+        )
+        .unwrap();
+    let mut polled = mine();
+    let reply = review_thread("t-reply", "src/lib.rs", Some(3), "me", "Why `m`?");
+    polled.comments.extend(reply.comments);
+    std::thread::sleep(Duration::from_millis(2));
+    record_pr7_threads(&f, vec![polled]);
+    let github = inline_drafts_github(&f).await.unwrap();
+    assert!(github.ends_with("#discussion_t-reply"), "{github}");
 }
 
 #[tokio::test]
@@ -9853,6 +10044,11 @@ async fn help_lists_each_pages_own_keys_and_not_the_others() {
     for key in ["t", "s", "Enter, e", "y/n/u", "Y", "a", "p"] {
         assert!(has(&pr, key), "{key}: {pr}");
     }
+    for page in [&index, &group, &pr, &queue] {
+        assert!(has(page, "o"), "{page}");
+    }
+    // The table of groups has no PRs to open.
+    assert!(!has(&f.get("/groups").await.body, "o"));
     assert!(!has(&pr, "z") && !has(&pr, "v"), "{pr}");
     assert!(has(&queue, "K/J") && has(&queue, "S"), "{queue}");
     assert!(!has(&queue, "x") && !has(&queue, "R"), "{queue}");
@@ -16663,7 +16859,7 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         // closes any popover.
         r#"reopen = popover(active) ? active.getAttribute("aria-describedby") : null;"#,
         "const opener = pop && pop.closest(OPENERS);",
-        r#"active.matches("button[data-copy], button[data-hold-toggle]") || popover(active)"#,
+        r#"active.matches("button[data-copy], button[data-hold-toggle], #threads-resolved > summary") || popover(active)"#,
     ] {
         assert!(script.contains(needle), "{needle}");
     }

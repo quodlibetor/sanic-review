@@ -2166,6 +2166,7 @@ mod tests {
             note: None,
             drop_reason: None,
             obsolete: None,
+            polled_since: false,
         }
     }
 

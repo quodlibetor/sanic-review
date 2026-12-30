@@ -750,7 +750,9 @@ async fn leaving_a_group_motion_opened_folds_it_again() {
     // Every move draws, and drawing folds before it marks the selection.
     let draw = between(&script, "function draw(scroll)", "\n  }\n");
     assert!(
-        draw.starts_with("function draw(scroll) {\n    if (page === \"index\") refold();"),
+        draw.starts_with(
+            "function draw(scroll) {\n    if (page === \"index\" || page === \"pr\") refold();"
+        ),
         "{draw}"
     );
     let move_to = between(&script, "function moveTo(target)", "\n  }\n");

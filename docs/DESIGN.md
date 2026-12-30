@@ -5932,6 +5932,30 @@ fonttools (run through `uv`, which only this task needs) to
   says so), `X` and `b` act on the group, and `q` goes back to the
   index. Landing on a group page also makes it the list a posted review
   goes back to.
+  `Enter` opens things in sanic-review and `o` opens them on GitHub, in a new
+  tab with no opener or referrer, as a link out does (`openOnGitHub` in
+  `app.js`). `o` takes the address from the element's `data-github`: a PR's is
+  built from its `PrKey`, and a comment's is the one GitHub gave for it, used
+  only if it's on `https://github.com/` (`threads::comment_link`; the script
+  checks again). On the index, a group page and the queue it opens the selected
+  row's PR, and on a group's row, or with nothing selected, it says that it
+  needs a PR. On a PR's page it opens what's selected: the comment you clicked,
+  else a thread's first, or the comment a posted draft became, where that's
+  known (`Existing::posted_link`): for a reply, once a poll since it was posted
+  has brought one comment of yours in the thread that can be it, and only one.
+  With nothing selected, a draft that isn't posted, or a comment with no
+  address, it opens the PR. The preview, a dialog, the help and text boxes keep
+  it as they do other keys.
+  On a PR's page `j`/`k`/`g`/`G` go on from the drafts into the Review threads
+  section, a stop at each thread; `G` goes to the last one shown, and `j` from
+  there opens the folded resolved ones, which fold again once the selection
+  leaves. In the files view a thread in the diff is selected only by a click, as it's in that section too,
+  and the keys go on from where it is. A thread shown in a draft's card is part of
+  the card: clicking a comment there selects the draft, whose keys still act on
+  it, and marks the comment for `o`. The draft keys do nothing on a selected
+  thread, and going on to the next undecided draft passes threads by. The
+  selection, the comment and an opened resolved list outlast the page's rereads,
+  and come back as the preview closes.
   `Enter` opens a selected PR, `j`/`k` move into a folded part of a box,
   opening it until the selection leaves, and `z` folds or unfolds the
   selected row's group. On the index and a group page, `Esc` with
@@ -5945,7 +5969,8 @@ fonttools (run through `uv`, which only this task needs) to
   is on something of its own (a link, a button or other control, an
   action, or a popover or its opener) or ends a text selection; with Ctrl,
   Cmd or Shift, or a middle click, it opens in a new tab. The title stays a
-  link. Clicking a draft selects it. `Ctrl/Cmd-Enter` sends what you're
+  link. Clicking a draft or a review thread selects it, and the comment clicked
+  with it, by the same rule. `Ctrl/Cmd-Enter` sends what you're
   in. In a text box that's its text: a draft's is saved and accepted (see
   Pages), a note to the agent sent, a line of text taken as `Enter` takes it,
   and in the paste box and its preview it previews and adds. On a confirm

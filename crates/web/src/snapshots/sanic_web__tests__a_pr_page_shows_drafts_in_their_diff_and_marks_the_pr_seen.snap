@@ -434,7 +434,7 @@ expression: "readable(&f, &page.body)"
 <section id="threads">
 <h2>Review threads · <span class="hot">1 waiting on you</span>
 </h2>
-<div class="thread waiting">
+<div class="thread waiting" data-thread="t1">
 <div class="th">
 <span class="anc">src/lib.rs:2</span>
 <span class="dim" title="Lines of another commit than the one reviewed, so they aren't compared with the drafts'.">on another commit</span>
@@ -443,7 +443,7 @@ expression: "readable(&f, &page.body)"
 <span class="dim">2 comments</span>
 </div>
 <ol class="tl">
-<li class="cm">
+<li class="cm" data-comment="c1">
 <span class="av av-5" aria-hidden="true">ME</span>
 <div class="cmb">
 <div class="cmh">
@@ -456,7 +456,7 @@ expression: "readable(&f, &page.body)"
 </div>
 </div>
 </li>
-<li class="cm">
+<li class="cm" data-comment="c2">
 <span class="av av-5" aria-hidden="true">AL</span>
 <div class="cmb">
 <div class="cmh">
@@ -645,7 +645,7 @@ expression: "readable(&f, &page.body)"
 </div>
 </section>
 <section class="sidesec">
-<div class="pract" id="pr-actions" data-review-now="/pr/org/repo/7/review-now" data-ignore="/pr/org/repo/7/ignore" data-chat="#chat">
+<div class="pract" id="pr-actions" data-github="https://github.com/org/repo/pull/7" data-review-now="/pr/org/repo/7/review-now" data-ignore="/pr/org/repo/7/ignore" data-chat="#chat">
 <a class="btn sm" href="/pr/org/repo/7/runs/1/regenerate" data-dialog title="Revise this review with the agent, from your instruction">Agent…</a>
 <a class="btn sm" href="/pr/org/repo/7/ignore">Ignore by title<span class="k">i</span>
 </a>
@@ -732,13 +732,19 @@ expression: "readable(&f, &page.body)"
 <th>
 <kbd>j/k, Down/Up</kbd>
 </th>
-<td>next, previous draft</td>
+<td>next, previous draft, then review thread; j from the last opens the resolved ones</td>
 </tr>
 <tr>
 <th>
 <kbd>g/G, Home/End</kbd>
 </th>
-<td>first, last draft</td>
+<td>first draft, last thread shown</td>
+</tr>
+<tr>
+<th>
+<kbd>o</kbd>
+</th>
+<td>on GitHub: the selected comment or thread, or the comment a posted draft became, else the PR</td>
 </tr>
 <tr>
 <th>

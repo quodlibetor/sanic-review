@@ -14,15 +14,20 @@
   const notice = document.getElementById("notice");
   const RERUN_HINT = "r reviews the selected PR now";
 
-  // Lists you move in: the index's two lists, or a PR page's drafts.
+  // Lists you move in: the index's two lists, or a PR page's drafts and the
+  // review threads under them.
   let focus = 0;
-  // The selected row in each list, by what it's about (a PR's key or a
-  // draft's id), so a refresh that reorders the rows keeps it; none until
-  // you move.
+  // The selected row in each list, by what it's about (a PR's key, a
+  // draft's id or a thread's), so a refresh that reorders the rows keeps
+  // it; none until you move.
   const selected = [];
-  // The index's groups that j/k opened by moving into them folded, by
-  // id. Each folds again once the selection leaves it; neither the opening
-  // nor the folding is a choice, so neither is remembered.
+  // The comment you clicked in the selected thread, or in one shown in the
+  // selected draft: the row it's in, by `idOf`, and its id. `o` opens it.
+  let comment = null;
+  // The index's groups, or a PR page's resolved threads, that j/k opened by
+  // moving into them folded, by id. Each folds again once the selection
+  // leaves it; neither the opening nor the folding is a choice, so neither is
+  // remembered.
   const peeked = new Set();
 
   function lists() {
@@ -39,21 +44,30 @@
       const groups = document.getElementById("groups");
       return groups ? [groups] : [];
     }
-    const drafts = document.getElementById("drafts");
-    return drafts ? [drafts] : [];
+    return page === "pr" ? [document.querySelector("main")] : [];
   }
+
+  // The threads that are rows of a PR's page: those under the drafts, and, in
+  // the files view, those in the diff. One shown in a draft's card is part of
+  // it, and the preview's aren't to select.
+  const threadAt = (el) => (el.closest(".draft, #pv") ? null : el.closest("#threads .thread, #drafts .thread"));
 
   // The rows you can move to: a folded part of a box's are skipped (j/k open
   // one to move into it; see moveBy), and so are a folded box's, whose own
-  // row stays.
+  // row stays. A thread in the diff is under the drafts too, so it's a row only
+  // while a click has it selected: the keys stop once at each.
   function rows(list) {
     const rowsOf =
-      page === "index" || page === "queue" || page === "label" || page === "groups" ? "[data-row]" : ".draft";
+      page === "index" || page === "queue" || page === "label" || page === "groups"
+        ? "[data-row]"
+        : "#drafts .draft, #threads .thread, #drafts .thread";
     const all = list.querySelectorAll(rowsOf);
     return Array.from(all).filter(function (row) {
       // The other tab's rows are hidden, but still its list to come back to.
       if (page === "index") return !row.closest("details:not([open]), .lgroup.folded > .lmembers");
-      return row.offsetParent !== null;
+      if (row.matches("#drafts .thread") && !(threadAt(row) && idOf(row) === selected[0])) return false;
+      // One in a closed <details> still has an offsetParent in some browsers.
+      return row.offsetParent !== null && !row.closest("details:not([open])");
     });
   }
 
@@ -85,7 +99,17 @@
   const copyRows = () => Array.from(document.querySelectorAll("#panes [data-copy]"));
 
   function idOf(row) {
+    // The diff and the list under the drafts may both have a thread.
+    if (row.dataset.thread) return (row.closest("#threads") ? "thread:" : "inline:") + row.dataset.thread;
     return row.dataset.key || row.id;
+  }
+
+  // The element of the comment you clicked, while its row is selected and
+  // still has it.
+  function currentComment() {
+    const row = comment && currentRow();
+    if (!row || idOf(row) !== comment.row) return null;
+    return row.querySelector('[data-comment="' + CSS.escape(comment.id) + '"]');
   }
 
   // Where list i's selected row is among its rows, or -1.
@@ -110,6 +134,8 @@
   // tabs leaves the other list's alone, so its selection is there to come
   // back to.
   function refold() {
+    // The preview hides the selection, which comes back as it closes.
+    if (page === "pr" && previewPart()) return;
     const list = lists()[focus];
     const row = currentRow();
     peeked.forEach(function (id) {
@@ -118,6 +144,7 @@
       if (group && row && group.contains(row)) return;
       if (group) setOpen(group, false);
       peeked.delete(id);
+      unfolded.delete(id);
     });
   }
 
@@ -126,7 +153,7 @@
   let clicked = null;
 
   function draw(scroll) {
-    if (page === "index") refold();
+    if (page === "index" || page === "pr") refold();
     lists().forEach(function (list, i) {
       list.classList.toggle("focused", i === focus && page === "index");
       const all = rows(list);
@@ -144,7 +171,10 @@
     // Once the selection has left it, keys that bring it back show them.
     if (!selected.includes(clicked)) clicked = null;
     const row = currentRow();
-    if (page === "pr") markInOutline(row);
+    if (comment && comment.row !== selected[focus]) comment = null;
+    const at = currentComment();
+    if (at) at.classList.add("selected");
+    if (page === "pr") markInOutline(row && row.matches(".draft") ? row : null);
     if (row && scroll) row.scrollIntoView({ block: "nearest" });
   }
 
@@ -172,10 +202,12 @@
     if (all.length === 0) return;
     selected[focus] = idOf(all[Math.max(0, Math.min(target, all.length - 1))]);
     clicked = null;
-    // Moving on leaves a Copy that c focused, or a `.claude` hold's chip
-    // a click focused, so Enter opens the row rather than pressing it again.
+    comment = null;
+    // Moving on leaves a Copy that c focused, or a `.claude` hold's chip or
+    // the resolved threads' summary that a click focused, so Enter acts on
+    // the row rather than pressing it again.
     const active = document.activeElement;
-    if (active && (active.matches("button[data-copy], button[data-hold-toggle]") || popover(active))) active.blur();
+    if (active && (active.matches("button[data-copy], button[data-hold-toggle], #threads-resolved > summary") || popover(active))) active.blur();
     draw(true);
   }
 
@@ -190,7 +222,7 @@
     const list = lists()[focus];
     if (!list) return;
     const all = rows(list);
-    const left = (row) => row.classList.contains("pending") && !deciding(row.id);
+    const left = (row) => row.matches(".draft.pending") && !deciding(row.id);
     const next = all.slice(position(list, focus) + 1).find(left) || all.find(left);
     if (next) moveTo(all.indexOf(next));
   }
@@ -214,7 +246,33 @@
         return;
       }
     }
+    if (page === "pr" && delta === 1 && at === rows(list).length - 1) openResolved();
     moveTo(at < 0 ? 0 : at + delta);
+  }
+
+  // A PR page's resolved threads, last on it and folded. Going down from the
+  // last row opens them, for as long as the selection is among them.
+  const RESOLVED = "threads-resolved";
+  function openResolved() {
+    const resolved = document.getElementById(RESOLVED);
+    if (!resolved || resolved.open) return;
+    resolved.open = true;
+    peeked.add(RESOLVED);
+    // Before its toggle event says so, for a reread that comes first.
+    unfolded.add(RESOLVED);
+  }
+  if (page === "pr") {
+    // One you fold or unfold yourself stays as you left it.
+    document.addEventListener("click", function (e) {
+      if (e.target.closest("#" + RESOLVED + " > summary")) peeked.delete(RESOLVED);
+    });
+    document.addEventListener(
+      "toggle",
+      function (e) {
+        if (e.target.id === RESOLVED) draw(false);
+      },
+      true,
+    );
   }
 
   // A sticky notice stays until the next key or click, rather than 4s: it
@@ -247,6 +305,18 @@
 
   function go(href) {
     if (href) window.location.href = href;
+  }
+
+  // Opens on GitHub what's selected: a list's PR, or on a PR's page the
+  // comment you clicked, the thread's first or the one a draft was posted
+  // as, else the PR. The address is the server's, made from the PR's key or
+  // given by GitHub for the comment, and opens as a link out does.
+  function openOnGitHub() {
+    const at = currentComment() || currentRow();
+    const whole = page === "pr" && document.getElementById("pr-actions");
+    const url = (at && at.dataset.github) || (whole && whole.dataset.github) || "";
+    if (url.startsWith("https://github.com/")) window.open(url, "_blank", "noopener,noreferrer");
+    else say("Select a PR first; o opens it on GitHub");
   }
 
   // Whether `target` is a field you type in or pick from, whose keys are its
@@ -978,6 +1048,10 @@
         else go(row.dataset.href);
         break;
       }
+      case "o":
+        if (lists().length === 0) return;
+        openOnGitHub();
+        break;
       case "z": {
         if (page !== "index") return;
         const row = currentRow();
@@ -3392,12 +3466,13 @@
     setOpen(group, open);
     recordGroup(group, open);
   }
-  // Clicking a row, not one of its own targets, selects it; on the index it
+  // Clicking a row, not one of its own targets, selects it, and on a PR's
+  // page the comment under the pointer with it; on the index it
   // also opens the PR, as its title does, or folds or unfolds the group, and
   // a middle click or one with Ctrl, Cmd or Shift opens it in a new tab.
   // Dragging to select text does nothing.
   function rowClick(e) {
-    const row = e.target.closest("[data-row], .draft");
+    const row = e.target.closest("[data-row], .draft") || (page === "pr" ? threadAt(e.target) : null);
     const folds = groupHeader(row);
     if (!row || e.target.closest(folds ? OWN_ON_GROUP : OWN_TARGET)) return;
     if (folds && e.detail > 0) {
@@ -3436,6 +3511,8 @@
     });
     // Enter on a name is no pointer, and a tap has no hover to show the
     // actions.
+    const said = page === "pr" && e.target.closest("[data-comment]");
+    comment = said ? { row: idOf(row), id: said.dataset.comment } : null;
     clicked = e.detail > 0 && e.pointerType !== "touch" ? idOf(row) : null;
     if (folds) {
       if (!e.altKey && dismissed !== e) toggleGroup(row);
@@ -3825,7 +3902,7 @@
     "toggle",
     function (e) {
       const group = e.target;
-      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.fmore[id], details.fdd[id], details#fwindow, details.wmenu[id], details.runctx[id]")) return;
+      if (!(group instanceof HTMLDetailsElement) || !group.matches("details.fmore[id], details.fdd[id], details#fwindow, details.wmenu[id], details.runctx[id], #threads-resolved")) return;
       if (wide.matches && group.matches("details.fdd")) return;
       if (group.open) unfolded.add(group.id);
       else unfolded.delete(group.id);
@@ -4163,7 +4240,10 @@
   // the focused or hovered one is placed again, and the `.hov` marks put
   // back on rows with an id.
   // A PR page's draft card comes back alone, so its tally is recounted.
+  // A PR page's resolved threads (with an id) come back folded as well.
   document.body.addEventListener("htmx:afterSettle", function () {
+    const resolved = unfolded.has(RESOLVED) && document.getElementById(RESOLVED);
+    if (resolved) resolved.open = true;
     applyGroups();
     draw(false);
     applyHovered();
@@ -5062,7 +5142,7 @@
         closePreview();
         return;
       }
-      preview.from = { y: window.scrollY, selected: selected[focus] };
+      preview.from = { y: window.scrollY, selected: selected[focus], comment: comment };
       part = document.createElement("div");
       part.id = "pv";
       const drafts = main.querySelector(".prmain");
@@ -5097,6 +5177,7 @@
       part.remove();
       document.querySelector("main").classList.remove("previewing");
       selected[focus] = preview.from.selected;
+      comment = preview.from.comment;
       draw(false);
       window.scrollTo(window.scrollX, preview.from.y);
       preview.at = shown = Date.now();

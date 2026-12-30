@@ -90,6 +90,7 @@ const MOVE_IN_LIST: Group = Group {
         ("j/k, Down/Up", "next, previous row"),
         ("g/G, Home/End", "first, last row"),
         ("Enter", "open the selected PR"),
+        ("o", "open the selected PR on GitHub"),
     ],
 };
 
@@ -99,6 +100,7 @@ const MOVE_ON_INDEX: Group = Group {
         ("j/k, Down/Up", "next, previous row"),
         ("g/G, Home/End", "first, last row"),
         ("Enter", "open the selected PR"),
+        ("o", "open the selected PR on GitHub"),
         ("Tab, Shift-Tab", "next, previous tab"),
         ("Esc", "clear the selection, when nothing else is open"),
     ],
@@ -111,6 +113,7 @@ const MOVE_ON_GROUP: Group = Group {
         ("j/k, Down/Up", "next, previous row"),
         ("g/G, Home/End", "first, last row"),
         ("Enter", "open the selected PR"),
+        ("o", "open the selected PR on GitHub"),
         ("Esc", "clear the selection, when nothing else is open"),
     ],
 };
@@ -129,8 +132,15 @@ const MOVE_ON_GROUPS: Group = Group {
 const MOVE_ON_PR: Group = Group {
     name: "Move",
     keys: &[
-        ("j/k, Down/Up", "next, previous draft"),
-        ("g/G, Home/End", "first, last draft"),
+        (
+            "j/k, Down/Up",
+            "next, previous draft, then review thread; j from the last opens the resolved ones",
+        ),
+        ("g/G, Home/End", "first draft, last thread shown"),
+        (
+            "o",
+            "on GitHub: the selected comment or thread, or the comment a posted draft became, else the PR",
+        ),
         ("t", "the PR's review threads"),
         ("Esc", "back to the list, when nothing else is open"),
     ],

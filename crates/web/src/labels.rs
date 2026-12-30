@@ -1160,6 +1160,7 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
     let base = base.filter(|base| !base.is_empty());
     html! {
         div.ib.gm.archived[member.archived] data-row data-key=(key) data-href=(pr_page)
+            data-github=(key.url())
             data-review-now=[starts.then(|| format!("{pr_page}/review-now"))] {
             span.n.rail.(rail.class()) { span.dot {} }
             (cells)

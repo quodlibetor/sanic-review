@@ -1738,6 +1738,7 @@ fn owed_row(
     html! {
         // Selection follows the PR across refreshes, not the row's place.
         div.ib.archived[pr.archived] data-row data-key=(pr.key) data-href=(href)
+            data-github=(pr.key.url())
             data-status=(group.status())
             data-review-now={ (href) "/review-now" }
             data-ignore={ (href) "/ignore" }
@@ -1881,6 +1882,7 @@ fn my_row(
     let href = pr_href(&pr.key);
     html! {
         div.ib.archived[pr.archived] data-row data-key=(pr.key) data-href=(href)
+            data-github=(pr.key.url())
             data-status=(my_status(group))
             data-review-now={ (href) "/review-now" }
             data-chat=[pr.chat_run.map(|_| format!("{href}#chat"))] {
@@ -1925,7 +1927,7 @@ fn finished_row(
     };
     query.filter.matches(&values).then(|| {
         html! {
-            div.ib data-row data-key=(key) data-href=(pr_href(key)) {
+            div.ib data-row data-key=(key) data-href=(pr_href(key)) data-github=(key.url()) {
                 (mark(false, overview, key))
                 (closed_cells(app, &member.member, overview, how))
                 span.a { (rows.group_menu(app, key, LabelKind::Mine, &query.href())) }

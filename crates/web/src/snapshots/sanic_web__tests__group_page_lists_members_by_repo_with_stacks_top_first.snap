@@ -192,7 +192,7 @@ org/other
 <h2 class="group-h">org/repo <span class="dim">— one stack of 3, top first, and 4 loose PRs</span>
 </h2>
 <div class="lb-stack">
-<div class="ib gm" data-row data-key="org/repo#23" data-href="/pr/org/repo/23" data-review-now="/pr/org/repo/23/review-now">
+<div class="ib gm" data-row data-key="org/repo#23" data-href="/pr/org/repo/23" data-github="https://github.com/org/repo/pull/23" data-review-now="/pr/org/repo/23/review-now">
 <span class="n rail rail-top">
 <span class="dot">
 </span>
@@ -242,7 +242,7 @@ org/other
 </form>
 </span>
 </div>
-<div class="ib gm" data-row data-key="org/repo#22" data-href="/pr/org/repo/22" data-review-now="/pr/org/repo/22/review-now">
+<div class="ib gm" data-row data-key="org/repo#22" data-href="/pr/org/repo/22" data-github="https://github.com/org/repo/pull/22" data-review-now="/pr/org/repo/22/review-now">
 <span class="n rail rail-mid">
 <span class="dot">
 </span>
@@ -292,7 +292,7 @@ org/other
 </form>
 </span>
 </div>
-<div class="ib gm" data-row data-key="org/repo#21" data-href="/pr/org/repo/21" data-review-now="/pr/org/repo/21/review-now">
+<div class="ib gm" data-row data-key="org/repo#21" data-href="/pr/org/repo/21" data-github="https://github.com/org/repo/pull/21" data-review-now="/pr/org/repo/21/review-now">
 <span class="n rail rail-bottom">
 <span class="dot">
 </span>
@@ -343,7 +343,7 @@ org/other
 </span>
 </div>
 </div>
-<div class="ib gm" data-row data-key="org/repo#7" data-href="/pr/org/repo/7">
+<div class="ib gm" data-row data-key="org/repo#7" data-href="/pr/org/repo/7" data-github="https://github.com/org/repo/pull/7">
 <span class="n rail rail-none">
 <span class="dot">
 </span>
@@ -397,7 +397,7 @@ org/other
 </form>
 </span>
 </div>
-<div class="ib gm" data-row data-key="org/repo#8" data-href="/pr/org/repo/8" data-review-now="/pr/org/repo/8/review-now">
+<div class="ib gm" data-row data-key="org/repo#8" data-href="/pr/org/repo/8" data-github="https://github.com/org/repo/pull/8" data-review-now="/pr/org/repo/8/review-now">
 <span class="n rail rail-none">
 <span class="dot">
 </span>
@@ -449,7 +449,7 @@ and more detail</pre>
 </form>
 </span>
 </div>
-<div class="ib gm" data-row data-key="org/repo#9" data-href="/pr/org/repo/9">
+<div class="ib gm" data-row data-key="org/repo#9" data-href="/pr/org/repo/9" data-github="https://github.com/org/repo/pull/9">
 <span class="n rail rail-none">
 <span class="dot">
 </span>
@@ -496,7 +496,7 @@ and more detail</pre>
 </form>
 </span>
 </div>
-<div class="ib gm" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-review-now="/pr/org/repo/10/review-now">
+<div class="ib gm" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-github="https://github.com/org/repo/pull/10" data-review-now="/pr/org/repo/10/review-now">
 <span class="n rail rail-none">
 <span class="dot">
 </span>
@@ -554,7 +554,7 @@ and more detail</pre>
 <section class="lb-repo">
 <h2 class="group-h">org/other <span class="dim">— 1 PR</span>
 </h2>
-<div class="ib gm" data-row data-key="org/other#5" data-href="/pr/org/other/5" data-review-now="/pr/org/other/5/review-now">
+<div class="ib gm" data-row data-key="org/other#5" data-href="/pr/org/other/5" data-github="https://github.com/org/other/pull/5" data-review-now="/pr/org/other/5/review-now">
 <span class="n rail rail-none">
 <span class="dot">
 </span>
@@ -676,6 +676,12 @@ and more detail</pre>
 <kbd>Enter</kbd>
 </th>
 <td>open the selected PR</td>
+</tr>
+<tr>
+<th>
+<kbd>o</kbd>
+</th>
+<td>open the selected PR on GitHub</td>
 </tr>
 <tr>
 <th>

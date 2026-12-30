@@ -67,14 +67,14 @@ expression: "readable(&f, card)"
 </table>
 <div class="overlaps" id="draft-2-threads">
 <div class="dim">Already said on these lines:</div>
-<div class="thread">
+<div class="thread" data-thread="t-md" data-github="https://github.com/org/repo/pull/7#discussion_t-md">
 <div class="th">
 <a class="anc" href="https://github.com/org/repo/pull/7/files#diff-b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759R3" title="On GitHub, at the reviewed commit" target="_blank" rel="noopener noreferrer">src/lib.rs:3</a>
 <span class="dim">1 comment</span>
 <a class="gh" href="https://github.com/org/repo/pull/7#discussion_t-md" target="_blank" rel="noopener noreferrer">on GitHub ↗</a>
 </div>
 <ol class="tl">
-<li class="cm">
+<li class="cm" data-comment="t-md-c1" data-github="https://github.com/org/repo/pull/7#discussion_t-md">
 <span class="av av-1" aria-hidden="true">MA</span>
 <div class="cmb">
 <div class="cmh">
