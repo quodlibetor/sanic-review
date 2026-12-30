@@ -2361,6 +2361,19 @@ form.gremove .gname {
   height: 12px;
 }
 
+/* In a row it's among the tags beside the status, so it's their size
+   (`.stag.mod`); its popover isn't. */
+.ib > .x > .ciopt {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
+
+.ib > .x > .ciopt > .pop {
+  font-family: var(--font-sans);
+  line-height: 1.5;
+}
+
 .sig.cipend {
   color: var(--dim);
 }

@@ -3415,8 +3415,9 @@ fonttools (run through `uv`, which only this task needs) to
     One posted from here counts from then on, as a comment on the commit it
     was of, until GitHub's own list has one of the head, a dismissed one
     included. A posted draft that a push review carried over from an older
-    head's isn't posted on the new one. Failing CI on someone else's PR
-    is only ever in the status cell.
+    head's isn't posted on the new one. Failing CI that holds up someone
+    else's PR is only ever in the status cell; optional checks that fail are
+    a tag beside the lead (below).
 
     A PR nothing polls, with no known ending, says `Not polled`, in the done
     tone, in place of all that GitHub said of it, which may no longer hold: it
@@ -3443,6 +3444,13 @@ fonttools (run through `uv`, which only this task needs) to
     that's neither its checks nor conflicts, such as another review. An
     unapproved PR is blocked for want of the approval, so it doesn't say so.
     They wrap under the status when the column has no room beside it.
+
+    With them, on either list, is `ci failing`, their size but outlined and
+    with an info icon, when the required checks passed and only optional ones
+    fail (`index::optional_failing`). Its popover says so, on hover, with a
+    tap, or with `v` once the reviewers' popover is open or when there's none.
+    It isn't a modifier: it holds nothing up. A PR that's finished or
+    not polled doesn't have it.
 
     After them, on your own open PRs, come tags for what your local copy has
     that the PR doesn't (see Local state under Configuration), as quiet as
@@ -3489,11 +3497,8 @@ fonttools (run through `uv`, which only this task needs) to
     `N to answer`, `N to post`, `submit review`, `N awaiting @author`
     (your comments the PR's author hasn't answered with a comment, or a
     reaction to yours; on your PRs, `N awaiting @reviewer`, whoever you
-    last answered), `ci failing`, on either list, outlined and with an info
-    icon when the required checks passed and only optional ones fail, which
-    its popover says, on hover, with a tap, or with `v` once the reviewers'
-    popover is open or when there's none
-    (`index::optional_failing`), and on your PRs what else
+    last answered), `ci failing` in red, on either list, when checks that
+    hold it up fail and the lead doesn't say so, and on your PRs what else
     an approval waits for (`ci pending`, `behind`) while the lead says
     something more pressing. A merged or closed PR has none of these, in a
     group, where such rows are.

@@ -305,8 +305,14 @@ async fn others_prs_say_whether_you_verified_them() {
     );
 }
 
+/// A row's status and the tags with it, and the cells after them.
+fn status_cell(row: &str) -> (&str, &str) {
+    let cells = &row[row.find(r#"<span class="x">"#).unwrap()..];
+    cells.split_at(cells.find(r#"<span class="t"#).unwrap())
+}
+
 /// Only a PR's required checks pick its status. An optional one that fails is
-/// a signal beside it, and an optional one under way nothing. Copy for Slack
+/// a tag beside it, and an optional one under way nothing. Copy for Slack
 /// says nothing of either kind.
 #[tokio::test]
 #[allow(clippy::too_many_lines, reason = "a table of every case")]
@@ -399,7 +405,9 @@ async fn optional_checks_dont_hide_where_a_pr_stands() {
         for page in [&index, &group] {
             assert_eq!(lead_of(page, title).1, chip, "{title}");
             let row = lead_row(page, title);
-            assert_eq!(signals(row, number, "ci failing"), optional, "{row}");
+            let (status, rest) = status_cell(row);
+            assert_eq!(signals(status, number, "ci failing"), optional, "{row}");
+            assert!(!rest.contains("ciopt"), "{row}");
             // Failing required checks are the chip's to say.
             assert!(!row.contains("cifail") && !row.contains("cipend"), "{row}");
         }
@@ -467,10 +475,48 @@ async fn optional_checks_dont_hide_where_a_pr_stands() {
         .unwrap();
     let index = f.get("/").await.body;
     let row = lead_row(&index, "Ring eight");
+    let (status, rest) = status_cell(row);
     assert!(
-        signals(row, 211, "ci failing") && !row.contains("cifail"),
+        signals(status, 211, "ci failing") && !rest.contains("ciopt") && !row.contains("cifail"),
         "{row}"
     );
+}
+
+/// What's stored of a finished or unpolled PR's checks may be out of date.
+#[tokio::test]
+async fn optional_checks_show_only_while_polled_and_open() {
+    let f = fixture(false).await;
+    let name = sanic_core::label::LabelName::parse("Marble zone").unwrap();
+    let label = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
+        .unwrap()
+        .0;
+    let failing = |number, title: &str| PrSnapshot {
+        review_decision: Some("APPROVED".into()),
+        merge_state: Some("UNSTABLE".into()),
+        checks: Some("FAILURE".into()),
+        required_checks: Some(RequiredChecks::Passed {
+            optional_failing: true,
+        }),
+        updated_at: Some("2026-01-01T00:00:00Z".into()),
+        ..snapshot(number, "me", title)
+    };
+    let titles = ["Still open", "Gone quiet", "Landed"];
+    let snaps: Vec<PrSnapshot> = (221..).zip(titles).map(|(n, t)| failing(n, t)).collect();
+    for snap in &snaps {
+        f.label_pr(label, snap);
+    }
+    let shown = async || {
+        let page = f.get(&format!("/labels/{label}")).await.body;
+        titles.map(|title| lead_row(&page, title).contains("ciopt"))
+    };
+    assert_eq!(shown().await, [true, true, true]);
+    f.store().unpin(&snaps[1].key).unwrap();
+    f.store()
+        .mark_closed(&snaps[2].key, sanic_core::pr::ClosedAs::Merged, "me")
+        .unwrap();
+    assert_eq!(shown().await, [true, false, false]);
 }
 
 #[tokio::test]

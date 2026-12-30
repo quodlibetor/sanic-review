@@ -1096,7 +1096,9 @@
         // popover, and Esc closes it.
         const listed = page === "index" || page === "label" || (page === "groups" && e.key === "d");
         const row = listed && currentRow();
-        const openers = row ? Array.from(row.querySelectorAll(e.key === "v" ? ".rb, .ciopt" : ".pp, .lbb")) : [];
+        // In this order, not the row's, which has the checks' first.
+        const kinds = e.key === "v" ? [".rb", ".ciopt"] : [".pp, .lbb"];
+        const openers = row ? kinds.flatMap((kind) => Array.from(row.querySelectorAll(kind))) : [];
         const at = e.key === "v" ? openers.indexOf(document.activeElement) + 1 : 0;
         const opener = openers[at % openers.length];
         if (opener) opener.focus();

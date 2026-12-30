@@ -1977,7 +1977,12 @@ impl Row<'_> {
             settled: self.finished() || self.not_polled,
         };
         html! {
-            span.x { (self.lead.render()) (modifier_tags(self.standing)) (self.local) }
+            span.x {
+                (self.lead.render())
+                (modifier_tags(self.standing))
+                @if self.optional_ci_failing() { (optional_failing(self.key, "ci failing")) }
+                (self.local)
+            }
             span.t.wants[self.needs_you] { a href=(href) title=(title) { (title) } }
             span.m {
                 (pr_ref(self.key))
@@ -1997,7 +2002,12 @@ impl Row<'_> {
         matches!(self.standing.status, Status::Ended(_))
     }
 
-    /// What the PR asks of you, or waits on, that the chip and its modifiers
+    /// Whether only optional checks fail, as far as GitHub still says.
+    fn optional_ci_failing(&self) -> bool {
+        !self.finished() && !self.not_polled && self.facts.is_some_and(|f| f.merge.optional_failing)
+    }
+
+    /// What the PR asks of you, or waits on, that the tags beside its status
     /// don't say.
     fn needs(&self) -> Vec<Markup> {
         if self.finished() {
@@ -2066,9 +2076,6 @@ impl Row<'_> {
                 if shows {
                     out.push(html! { span.sig.(class) { (word) } });
                 }
-            }
-            if merge.optional_failing {
-                out.push(optional_failing(self.key, "ci failing"));
             }
         }
         out

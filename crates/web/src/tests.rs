@@ -16270,7 +16270,7 @@ async fn the_script_folds_group_rows_and_acts_on_the_selected_one() {
         r#"if (page === "label") return document.getElementById("lb-acts");"#,
         // The bar opens the counts' popover; d focuses it.
         r#"const OPENERS = ".rb, .pp, .lbb, .ciopt";"#,
-        r#"row.querySelectorAll(e.key === "v" ? ".rb, .ciopt" : ".pp, .lbb")"#,
+        r#"const kinds = e.key === "v" ? [".rb", ".ciopt"] : [".pp, .lbb"];"#,
         // A click folds the group but on what's its own there, its name
         // and bar not among them, and is remembered as the button's is.
         r#"const OWN_ON_GROUP = "button, input, summary, .a, .pop";"#,
