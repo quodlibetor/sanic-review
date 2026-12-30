@@ -15848,10 +15848,14 @@ async fn a_review_groups_bar_counts_what_others_made_ready_to_merge_apart() {
     // Only the bar tells them apart: the copy still has them in review and
     // left, and Review all left still offers them.
     let panel = slack_panel(&page);
-    assert!(
-        panel.contains("Chaos control: 1 posted, 1 in review, 5 left"),
-        "{panel}"
-    );
+    let plain = &panel[..position(panel, "</pre>")];
+    for (line, count) in [
+        ("\n:white_check_mark: You approved it too ", 1),
+        ("\n:eyes: Held ", 1),
+        ("\n:hourglass: ", 5),
+    ] {
+        assert_eq!(plain.matches(line).count(), count, "{line}: {plain}");
+    }
     let card = f.get(&format!("/labels/{label}/review-left")).await.body;
     for key in [&left.key, &held.key] {
         assert!(card.contains(&key.to_string()), "{key}: {card}");
@@ -16514,6 +16518,76 @@ async fn slack_group_page_leaves_out_a_group_of_only_your_prs() {
     assert!(panel.contains(">Mine\n</pre>"), "{panel}");
     assert!(!panel.contains("org/repo"), "{panel}");
     assert!(!panel.contains("My change"), "{panel}");
+}
+
+/// Leaving your PRs out of a review group's copy leaves no trace of them: no
+/// repo or stack with nothing in it, and a stack cut to one PR reads as a
+/// lone one.
+#[tokio::test]
+async fn slack_copy_of_a_review_group_closes_up_where_your_prs_were() {
+    let f = fixture(false).await;
+    let label = f.new_label("Star light", None);
+    let pr = |repo, number, author, title| snapshot_in(repo, number, author, title);
+    for snap in [
+        stacked(pr("sanic/zone", 1, "alice", "Act one"), "a", "main"),
+        stacked(pr("sanic/zone", 2, "me", "My act two"), "b", "a"),
+        pr("sanic/zone", 3, "me", "My loose act"),
+        pr("sanic/mine", 4, "me", "My zone"),
+        pr("sanic/rings", 5, "alice", "Collect rings"),
+    ] {
+        f.label_pr(label, &snap);
+    }
+    let copied = |body: &str| {
+        let text = |name: &str| {
+            let open = format!(r#"<pre class="slack-{name}" hidden>"#);
+            let from = position(body, &open) + open.len();
+            body[from..from + position(&body[from..], "</pre>")].to_owned()
+        };
+        [text("plain"), text("html").replace("&quot;", "\"")]
+    };
+    let page = f.get(&format!("/labels/{label}")).await.body;
+    let [plain, html] = copied(&page);
+    assert_eq!(
+        plain,
+        "Star light\n\
+         sanic/zone\n\
+         :hourglass: Act one https://github.com/sanic/zone/pull/1\n\
+         \n\
+         sanic/rings\n\
+         :hourglass: Collect rings https://github.com/sanic/rings/pull/5\n"
+    );
+    assert_eq!(
+        html.replace("&lt;", "<").replace("&gt;", ">"),
+        concat!(
+            "<p><b>Star light</b></p><p><i>sanic/zone</i></p>",
+            r#"<ul><li>:hourglass: <a href="https://github.com/sanic/zone/pull/1">Act one</a></li></ul>"#,
+            "<p><i>sanic/rings</i></p>",
+            r#"<ul><li>:hourglass: <a href="https://github.com/sanic/rings/pull/5">Collect rings</a></li></ul>"#,
+        )
+    );
+    let index = f.get("/").await.body;
+    assert_eq!(
+        copied(group_row(list_of(&index, "owed"), label)),
+        [plain, html]
+    );
+
+    // One in the middle of a stack leaves the rest a stack.
+    let top = stacked(pr("sanic/zone", 6, "alice", "Act three"), "c", "b");
+    f.label_pr(label, &top);
+    let [plain, html] = copied(&f.get(&format!("/labels/{label}")).await.body);
+    assert!(
+        plain.starts_with(
+            "Star light\n\
+             sanic/zone\n\
+             :hourglass: Act three https://github.com/sanic/zone/pull/6\n\
+             :hourglass: Act one https://github.com/sanic/zone/pull/1\n\
+             \n\
+             sanic/rings\n"
+        ),
+        "{plain}"
+    );
+    assert_eq!(html.matches("blockquote&gt;").count(), 2, "{html}");
+    assert!(!html.contains("My "), "{html}");
 }
 
 #[tokio::test]

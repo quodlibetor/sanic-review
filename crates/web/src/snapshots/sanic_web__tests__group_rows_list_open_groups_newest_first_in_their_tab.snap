@@ -57,14 +57,14 @@ expression: "readable(&f, &shown)"
 <a class="linkbtn" href="/labels/<newer>/delete" data-dialog>Delete</a>
 </div>
 </details>
-<pre class="slack-plain" hidden>Newer: 2 left
+<pre class="slack-plain" hidden>Newer
 org/repo
 :hourglass: New one https://github.com/org/repo/pull/52
 
 :hourglass: Another https://github.com/org/repo/pull/53
 </pre>
-<pre class="slack-html" hidden>&lt;p&gt;&lt;b&gt;Newer&lt;/b&gt;: 2 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/52&quot;&gt;New one&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/53&quot;&gt;Another&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
-<pre class="slack-typed" hidden>&lt;p&gt;&lt;b&gt;Newer&lt;/b&gt;: 2 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/52&quot;&gt;New one&lt;/a&gt;&lt;/p&gt;&lt;p&gt;• :hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/53&quot;&gt;Another&lt;/a&gt;&lt;/p&gt;</pre>
+<pre class="slack-html" hidden>&lt;p&gt;&lt;b&gt;Newer&lt;/b&gt;&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/52&quot;&gt;New one&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/53&quot;&gt;Another&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+<pre class="slack-typed" hidden>&lt;p&gt;&lt;b&gt;Newer&lt;/b&gt;&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/52&quot;&gt;New one&lt;/a&gt;&lt;/p&gt;&lt;p&gt;• :hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/53&quot;&gt;Another&lt;/a&gt;&lt;/p&gt;</pre>
 </span>
 </div>
 <div class="lmembers">
@@ -251,12 +251,12 @@ org/repo
 <a class="linkbtn" href="/labels/<older>/delete" data-dialog>Delete</a>
 </div>
 </details>
-<pre class="slack-plain" hidden>Older: 1 left
+<pre class="slack-plain" hidden>Older
 org/repo
 :hourglass: Old one https://github.com/org/repo/pull/51
 </pre>
-<pre class="slack-html" hidden>&lt;p&gt;&lt;b&gt;Older&lt;/b&gt;: 1 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/51&quot;&gt;Old one&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
-<pre class="slack-typed" hidden>&lt;p&gt;&lt;b&gt;Older&lt;/b&gt;: 1 left&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/51&quot;&gt;Old one&lt;/a&gt;&lt;/p&gt;</pre>
+<pre class="slack-html" hidden>&lt;p&gt;&lt;b&gt;Older&lt;/b&gt;&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;:hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/51&quot;&gt;Old one&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+<pre class="slack-typed" hidden>&lt;p&gt;&lt;b&gt;Older&lt;/b&gt;&lt;/p&gt;&lt;p&gt;&lt;i&gt;org/repo&lt;/i&gt;&lt;/p&gt;&lt;p&gt;• :hourglass: &lt;a href=&quot;https://github.com/org/repo/pull/51&quot;&gt;Old one&lt;/a&gt;&lt;/p&gt;</pre>
 </span>
 </div>
 <div class="lmembers">

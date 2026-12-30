@@ -11,7 +11,6 @@ use sanic_core::{
     repo::RepoName,
     status::{Modifier, Status},
 };
-use sanic_store::LabelKind;
 
 /// Where a PR in the copy stands, each with its own emoji.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,9 +26,6 @@ pub(crate) enum CopyState {
     Left,
     Merged,
     Closed,
-    /// Your own PR in a review group: the copy is a report on others', so
-    /// it's left out.
-    Yours,
     /// Your own PR, in a group of yours, open with no decision or
     /// feedback standing.
     Waiting,
@@ -54,7 +50,7 @@ pub(crate) enum CopyState {
     /// Beside another state.
     Blocked,
     /// Nothing polls it, so what GitHub said of it may no longer hold. It has
-    /// no emoji, and the heading counts it.
+    /// no emoji.
     NotPolled,
 }
 
@@ -99,7 +95,7 @@ impl CopyState {
             Self::Left => &emoji.left,
             Self::Merged => &emoji.merged,
             Self::Closed => &emoji.closed,
-            Self::Yours | Self::NotPolled => "",
+            Self::NotPolled => "",
             Self::Waiting => &emoji.waiting,
             Self::CommentedOn => &emoji.commented_on,
             Self::NeedsRereview => &emoji.needs_rereview,
@@ -120,9 +116,7 @@ pub(crate) struct Line {
     pub key: PrKey,
     /// As stored: untrusted.
     pub title: String,
-    /// What the heading counts it as.
-    pub state: CopyState,
-    /// What its emoji say, in order: `state`, and whatever else holds.
+    /// What its emoji say, in order: where it stands, then what modifies it.
     pub marks: Vec<CopyState>,
 }
 
@@ -138,16 +132,11 @@ impl Line {
 }
 
 /// A repo's PRs: each stack top first, then every loose PR as a stack of one.
+/// It has a stack at least, and each stack a PR.
 #[derive(Debug, Clone)]
 pub(crate) struct Block {
     pub repo: RepoName,
     pub stacks: Vec<Vec<Line>>,
-}
-
-/// A repo's block as rendered: no PR of yours, no empty stack.
-struct Shown<'a> {
-    repo: &'a RepoName,
-    stacks: Vec<Vec<&'a Line>>,
 }
 
 /// The copy of one group.
@@ -178,19 +167,12 @@ const OTHER: &str = "Other";
 /// What the heading says of a group whose name is nothing once made safe.
 const NAMELESS: &str = "Group";
 
-/// `name` and `blocks`, a group of `kind`, as Slack text. Your own PRs in
-/// a review group, and stacks and repos left with none, are left out.
-pub(crate) fn render(
-    name: &str,
-    kind: LabelKind,
-    blocks: &[Block],
-    emoji: &SlackEmoji,
-) -> SlackCopy {
+/// A group of `name` and `blocks` as Slack text, headed by its name alone.
+pub(crate) fn render(name: &str, blocks: &[Block], emoji: &SlackEmoji) -> SlackCopy {
     let name = safe(name);
     let name = if name.is_empty() { NAMELESS } else { &name };
-    let blocks = shown(blocks);
-    let (plain, html) = head(name, heading(&blocks, kind).as_deref());
-    let body = body(&blocks, emoji);
+    let (plain, html) = head(name);
+    let body = body(blocks, emoji);
     SlackCopy {
         plain: plain + &body.plain,
         typed: body.typed.map(|typed| format!("{html}{typed}")),
@@ -200,49 +182,22 @@ pub(crate) fn render(
 
 /// `blocks`, your PRs in no group, as Slack text.
 pub(crate) fn render_loose(blocks: &[Block], emoji: &SlackEmoji) -> LooseCopy {
-    let blocks = shown(blocks);
-    let (head_plain, head_html) = head(OTHER, heading(&blocks, LabelKind::Mine).as_deref());
+    let (head_plain, head_html) = head(OTHER);
     LooseCopy {
         head_plain,
         head_html,
-        copy: body(&blocks, emoji),
+        copy: body(blocks, emoji),
     }
 }
 
-/// The heading in both flavours: `name`, made safe already, and its counts.
-fn head(name: &str, counts: Option<&str>) -> (String, String) {
-    let counts = counts.map_or_else(String::new, |counts| format!(": {counts}"));
-    let html = html! { p { b { (name) } (counts) } };
-    (format!("{name}{counts}\n"), html.into_string())
-}
-
-/// `blocks` less your own PRs in a review group, and the stacks and repos
-/// left with none.
-fn shown(blocks: &[Block]) -> Vec<Shown<'_>> {
-    blocks
-        .iter()
-        .filter_map(|block| {
-            let stacks: Vec<Vec<&Line>> = block
-                .stacks
-                .iter()
-                .map(|stack| {
-                    stack
-                        .iter()
-                        .filter(|l| l.state != CopyState::Yours)
-                        .collect()
-                })
-                .filter(|stack: &Vec<&Line>| !stack.is_empty())
-                .collect();
-            (!stacks.is_empty()).then_some(Shown {
-                repo: &block.repo,
-                stacks,
-            })
-        })
-        .collect()
+/// The heading in both flavours: `name`, made safe already.
+fn head(name: &str) -> (String, String) {
+    let html = html! { p { b { (name) } } };
+    (format!("{name}\n"), html.into_string())
 }
 
 /// What goes under the heading: each repo and its stacks.
-fn body(blocks: &[Shown], emoji: &SlackEmoji) -> SlackCopy {
+fn body(blocks: &[Block], emoji: &SlackEmoji) -> SlackCopy {
     let mut plain = String::new();
     let (mut listed, mut typed) = (String::new(), String::new());
     for (n, block) in blocks.iter().enumerate() {
@@ -363,50 +318,6 @@ impl Bullets {
     }
 }
 
-/// "3 posted, 1 drafted, 3 in review, 2 left" over every line, leaving out
-/// zero counts; `None` when all are zero. A group of your PRs says
-/// "2 waiting, 1 changes requested, 1 ci failing, 1 approved" instead.
-/// Each PR is counted once, by its main status, a merged or closed one too.
-fn heading(blocks: &[Shown], kind: LabelKind) -> Option<String> {
-    let lines = || blocks.iter().flat_map(|b| &b.stacks).flatten();
-    let count = |want: &[CopyState]| lines().filter(|l| want.contains(&l.state)).count();
-    let counts: &[(usize, &str)] = match kind {
-        LabelKind::Review => &[
-            (
-                count(&[CopyState::Approved, CopyState::Commented]),
-                "posted",
-            ),
-            (count(&[CopyState::Drafted]), "drafted"),
-            (count(&[CopyState::InReview]), "in review"),
-            (count(&[CopyState::NeedsRereview]), "needs re-review"),
-            (count(&[CopyState::ApprovedByOthers]), "approved by others"),
-            (count(&[CopyState::Left]), "left"),
-            (count(&[CopyState::NotPolled]), "not polled"),
-            (count(&[CopyState::Merged]), "merged"),
-            (count(&[CopyState::Closed]), "closed"),
-        ],
-        LabelKind::Mine => &[
-            (count(&[CopyState::Waiting]), "waiting"),
-            (count(&[CopyState::NeedsRereview]), "needs re-review"),
-            (count(&[CopyState::CommentedOn]), "commented"),
-            (count(&[CopyState::ChangesRequested]), "changes requested"),
-            (count(&[CopyState::CiFailing]), "ci failing"),
-            (count(&[CopyState::Approved]), "approved"),
-            (count(&[CopyState::Mergeable]), "mergeable"),
-            (count(&[CopyState::Draft]), "draft"),
-            (count(&[CopyState::NotPolled]), "not polled"),
-            (count(&[CopyState::Merged]), "merged"),
-            (count(&[CopyState::Closed]), "closed"),
-        ],
-    };
-    let parts: Vec<String> = counts
-        .iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, word)| format!("{n} {word}"))
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(", "))
-}
-
 /// `text` made safe to paste: line breaks
 /// and tabs made spaces, other control and bidi characters stripped,
 /// whitespace collapsed, and Slack's broadcast mentions defanged.
@@ -500,7 +411,6 @@ mod tests {
         Line {
             key: key(repo, number),
             title: title.into(),
-            state,
             marks: vec![state],
         }
     }
@@ -510,15 +420,15 @@ mod tests {
             repo: repo("o/r"),
             stacks: vec![vec![line("o/r", 1, title, CopyState::Left)]],
         }];
-        render("g", LabelKind::Review, &blocks, &SlackEmoji::default())
+        render("g", &blocks, &SlackEmoji::default())
     }
 
     const UTILS: &str = "sanic-hq/ring-utils";
     const PLATFORM: &str = "sanic-hq/ring-platform";
 
-    /// The design's mockup group, less your own PRs, which never get here.
+    /// The design's mockup group, with none of your own PRs.
     fn sanic_3368() -> Vec<Block> {
-        use CopyState::{Approved, Commented, Drafted, InReview, Left, Merged, Yours};
+        use CopyState::{Approved, Commented, Drafted, InReview, Left, Merged};
         vec![
             Block {
                 repo: repo(UTILS),
@@ -535,7 +445,6 @@ mod tests {
                         "feat(SANIC-3368): run the ring count and emerald copies for 6 new zones",
                         InReview,
                     ),
-                    line(UTILS, 2540, "my own stacked change", Yours),
                     line(
                         UTILS,
                         2510,
@@ -567,11 +476,6 @@ mod tests {
                     )],
                 ],
             },
-            // Yours: never in the copy, and a repo of only yours isn't either.
-            Block {
-                repo: repo("sanic-hq/mine"),
-                stacks: vec![vec![line("sanic-hq/mine", 7, "my own change", Yours)]],
-            },
             Block {
                 repo: repo("sanic-hq/ring-api"),
                 stacks: vec![
@@ -593,7 +497,6 @@ mod tests {
                         "feat(SANIC-3368): document it",
                         Left,
                     )],
-                    vec![line("sanic-hq/ring-api", 314, "my own api change", Yours)],
                     vec![line(
                         "sanic-hq/ring-api",
                         313,
@@ -607,14 +510,9 @@ mod tests {
 
     #[test]
     fn slack_copy_of_the_mockup_group_is_exact() {
-        let copy = render(
-            "SANIC-3368",
-            LabelKind::Review,
-            &sanic_3368(),
-            &SlackEmoji::default(),
-        );
+        let copy = render("SANIC-3368", &sanic_3368(), &SlackEmoji::default());
         let plain = "\
-SANIC-3368: 3 posted, 1 drafted, 3 in review, 2 left, 1 merged
+SANIC-3368
 sanic-hq/ring-utils
 :eyes: feat(SANIC-3368): wait for the ring count and emerald copies on 6 new zones https://github.com/sanic-hq/ring-utils/pull/2512
 :eyes: feat(SANIC-3368): run the ring count and emerald copies for 6 new zones https://github.com/sanic-hq/ring-utils/pull/2511
@@ -638,7 +536,7 @@ sanic-hq/ring-api
         assert_eq!(copy.plain, plain);
 
         let html = concat!(
-            "<p><b>SANIC-3368</b>: 3 posted, 1 drafted, 3 in review, 2 left, 1 merged</p>",
+            "<p><b>SANIC-3368</b></p>",
             "<p><i>sanic-hq/ring-utils</i></p>",
             "<blockquote>",
             r#"• :eyes: <a href="https://github.com/sanic-hq/ring-utils/pull/2512">feat(SANIC-3368): wait for the ring count and emerald copies on 6 new zones</a><br>"#,
@@ -656,10 +554,6 @@ sanic-hq/ring-api
             r#"<p>• :hourglass: <a href="https://github.com/sanic-hq/ring-api/pull/313">feat(SANIC-3368): drop the old route</a></p>"#,
         );
         assert_eq!(copy.html, html);
-        for mine in ["my own", "/mine", "2540", "api/pull/314", "mine/pull"] {
-            assert!(!copy.plain.contains(mine), "{mine}");
-            assert!(!copy.html.contains(mine), "{mine}");
-        }
     }
 
     #[test]
@@ -673,20 +567,15 @@ sanic-hq/ring-api
                     vec![line("o/a", 9, "nine", Left)],
                 ],
             },
-            // Empty after dropping your own: no heading, no blank line.
-            Block {
-                repo: repo("o/empty"),
-                stacks: vec![vec![]],
-            },
             Block {
                 repo: repo("o/b"),
                 stacks: vec![vec![line("o/b", 5, "five", Left)]],
             },
         ];
-        let copy = render("g", LabelKind::Review, &blocks, &SlackEmoji::default());
+        let copy = render("g", &blocks, &SlackEmoji::default());
         assert_eq!(
             copy.plain,
-            "g: 1 drafted, 3 left\n\
+            "g\n\
              o/a\n\
              :hourglass: two https://github.com/o/a/pull/2\n\
              :memo: one https://github.com/o/a/pull/1\n\
@@ -696,7 +585,6 @@ sanic-hq/ring-api
              o/b\n\
              :hourglass: five https://github.com/o/b/pull/5\n"
         );
-        assert!(!copy.html.contains("o/empty"));
         // One quote, and typed bullets on every line.
         assert_eq!(copy.html.matches("<blockquote>").count(), 1);
         assert_eq!(copy.html.matches("• ").count(), 4, "{}", copy.html);
@@ -717,7 +605,7 @@ sanic-hq/ring-api
                 pair(6, 7),
             ],
         }];
-        let html = render("g", LabelKind::Review, &blocks, &SlackEmoji::default()).html;
+        let html = render("g", &blocks, &SlackEmoji::default()).html;
         assert_eq!(
             html.matches("</blockquote><br><blockquote>").count(),
             1,
@@ -764,7 +652,7 @@ sanic-hq/ring-api
         };
         for blocks in [&stacked[..], &loose[..]] {
             for emoji in [&SlackEmoji::default(), &unicode] {
-                let copy = render("spin dash", LabelKind::Review, blocks, emoji);
+                let copy = render("spin dash", blocks, emoji);
                 let want: Vec<(PrKey, String)> = blocks
                     .iter()
                     .flat_map(|b| b.stacks.iter().flatten())
@@ -784,14 +672,14 @@ sanic-hq/ring-api
                     assert_eq!(got, want, "{text}{html:?}");
                     assert_eq!(paste.unread, 0);
                     let heading = paste.heading.unwrap();
-                    assert!(heading.starts_with("spin dash"), "{heading}");
+                    assert_eq!(heading, "spin dash");
                 }
             }
         }
     }
 
     #[test]
-    fn slack_copy_heading_counts_merged_and_closed_and_leaves_out_zeroes() {
+    fn slack_copy_heading_is_the_name_alone() {
         use CopyState::{Closed, Merged};
         let blocks = [Block {
             repo: repo("o/a"),
@@ -800,39 +688,22 @@ sanic-hq/ring-api
                 vec![line("o/a", 2, "c", Closed)],
             ],
         }];
-        let copy = render("Done", LabelKind::Review, &blocks, &SlackEmoji::default());
+        let copy = render("Done", &blocks, &SlackEmoji::default());
         assert!(
-            copy.plain
-                .starts_with("Done: 1 merged, 1 closed\no/a\n:merged: m "),
+            copy.plain.starts_with("Done\no/a\n:merged: m "),
             "{}",
             copy.plain
         );
         assert!(copy.plain.contains(":no_entry_sign: c "), "{}", copy.plain);
         assert!(
-            copy.html
-                .starts_with("<p><b>Done</b>: 1 merged, 1 closed</p>"),
+            copy.html.starts_with("<p><b>Done</b></p><p><i>o/a</i></p>"),
             "{}",
             copy.html
         );
 
-        let empty = render("Nothing", LabelKind::Review, &[], &SlackEmoji::default());
+        let empty = render("Nothing", &[], &SlackEmoji::default());
         assert_eq!(empty.plain, "Nothing\n");
         assert_eq!(empty.html, "<p><b>Nothing</b></p>");
-
-        let only_yours = [Block {
-            repo: repo("o/a"),
-            stacks: vec![],
-        }];
-        assert_eq!(
-            render(
-                "Nothing",
-                LabelKind::Review,
-                &only_yours,
-                &SlackEmoji::default()
-            )
-            .plain,
-            "Nothing\n"
-        );
     }
 
     #[test]
@@ -840,7 +711,7 @@ sanic-hq/ring-api
         let copy = one(" \u{200b}\n ");
         assert_eq!(
             copy.plain,
-            "g: 1 left\no/r\n:hourglass: https://github.com/o/r/pull/1\n"
+            "g\no/r\n:hourglass: https://github.com/o/r/pull/1\n"
         );
         assert!(
             copy.html.contains(
@@ -891,7 +762,7 @@ sanic-hq/ring-api
             "{}",
             copy.html
         );
-        let named = render("Two\nwords", LabelKind::Review, &[], &SlackEmoji::default());
+        let named = render("Two\nwords", &[], &SlackEmoji::default());
         assert_eq!(named.plain, "Two words\n");
     }
 
@@ -919,28 +790,19 @@ sanic-hq/ring-api
     #[test]
     fn slack_copy_names_a_group_with_nothing_left_of_its_name() {
         for name in ["<!>", " \u{200b} ", "\n"] {
-            let copy = render(
-                name,
-                LabelKind::Review,
-                &sanic_3368(),
-                &SlackEmoji::default(),
-            );
+            let copy = render(name, &sanic_3368(), &SlackEmoji::default());
             assert!(
-                copy.plain
-                    .starts_with("Group: 3 posted, 1 drafted, 3 in review, 2 left, 1 merged\n"),
+                copy.plain.starts_with("Group\nsanic-hq/ring-utils\n"),
                 "{name:?}: {}",
                 copy.plain
             );
             assert!(
-                copy.html.starts_with("<p><b>Group</b>: 3 posted"),
+                copy.html.starts_with("<p><b>Group</b></p><p><i>"),
                 "{}",
                 copy.html
             );
         }
-        assert_eq!(
-            render("<!>", LabelKind::Review, &[], &SlackEmoji::default()).plain,
-            "Group\n"
-        );
+        assert_eq!(render("<!>", &[], &SlackEmoji::default()).plain, "Group\n");
     }
 
     #[test]
@@ -1001,12 +863,7 @@ sanic-hq/ring-api
 
     #[test]
     fn slack_copy_defangs_the_groups_name() {
-        let copy = render(
-            "@here SANIC",
-            LabelKind::Review,
-            &[],
-            &SlackEmoji::default(),
-        );
+        let copy = render("@here SANIC", &[], &SlackEmoji::default());
         assert_eq!(copy.plain, "here SANIC\n");
         assert_eq!(copy.html, "<p><b>here SANIC</b></p>");
     }
@@ -1018,7 +875,7 @@ sanic-hq/ring-api
             in_review: ":+1:".into(),
             ..SlackEmoji::default()
         };
-        let copy = render("SANIC-3368", LabelKind::Review, &sanic_3368(), &emoji);
+        let copy = render("SANIC-3368", &sanic_3368(), &emoji);
         assert!(copy.plain.contains(":tada: feat(SANIC-3617)"));
         assert!(copy.plain.contains(":+1: feat(SANIC-3368): page spin-dash"));
         assert!(!copy.plain.contains(":merged:"));
@@ -1027,10 +884,10 @@ sanic-hq/ring-api
     }
 
     #[test]
-    fn slack_copy_shows_every_mark_and_counts_each_pr_once() {
-        let marked = |number, marks: &[CopyState], state| Line {
+    fn slack_copy_shows_every_mark() {
+        let marked = |number, marks: &[CopyState]| Line {
             marks: marks.to_vec(),
-            ..line("sanic/zone", number, "Spin dash", state)
+            ..line("sanic/zone", number, "Spin dash", CopyState::Left)
         };
         let blocks = [Block {
             repo: repo("sanic/zone"),
@@ -1038,19 +895,17 @@ sanic-hq/ring-api
                 vec![marked(
                     1,
                     &[CopyState::Approved, CopyState::Draft, CopyState::Blocked],
-                    CopyState::Approved,
                 )],
                 vec![marked(
                     2,
                     &[CopyState::ChangesRequested, CopyState::NeedsRereview],
-                    CopyState::NeedsRereview,
                 )],
             ],
         }];
-        let copy = render("g", LabelKind::Mine, &blocks, &SlackEmoji::default());
+        let copy = render("g", &blocks, &SlackEmoji::default());
         assert_eq!(
             copy.plain,
-            "g: 1 needs re-review, 1 approved\n\
+            "g\n\
              sanic/zone\n\
              :white_check_mark: :construction: :octagonal_sign: Spin dash https://github.com/sanic/zone/pull/1\n\
              \n\
@@ -1064,8 +919,8 @@ sanic-hq/ring-api
         );
     }
 
-    /// A group of your PRs reads by each PR's review state, under its own
-    /// heading, with every PR in it.
+    /// A group of your PRs reads by each PR's review state, under its name
+    /// alone, with every PR in it.
     #[test]
     fn slack_copy_of_your_prs_is_exact() {
         let blocks = vec![
@@ -1103,14 +958,9 @@ sanic-hq/ring-api
                 ],
             },
         ];
-        let copy = render(
-            "spin dash",
-            LabelKind::Mine,
-            &blocks,
-            &SlackEmoji::default(),
-        );
+        let copy = render("spin dash", &blocks, &SlackEmoji::default());
         let plain = "\
-spin dash: 1 waiting, 1 changes requested, 1 approved, 1 draft, 1 merged, 1 closed
+spin dash
 sanic/zone
 :construction: Spin dash, part 3 https://github.com/sanic/zone/pull/3
 :warning: Spin dash, part 2 https://github.com/sanic/zone/pull/2
@@ -1125,9 +975,8 @@ sanic/emerald-hill
 ";
         assert_eq!(copy.plain, plain);
         assert!(
-            copy.html.starts_with(
-                "<p><b>spin dash</b>: 1 waiting, 1 changes requested, 1 approved, 1 draft, 1 merged, 1 closed</p>"
-            ),
+            copy.html
+                .starts_with("<p><b>spin dash</b></p><p><i>sanic/zone</i></p>"),
             "{}",
             copy.html
         );
@@ -1148,14 +997,13 @@ sanic/emerald-hill
         let pr = |n, title| line("sanic/zone", n, title, CopyState::Waiting);
         let stacked = render(
             "spin dash",
-            LabelKind::Mine,
             &[zone(vec![vec![pr(2, "Part 2"), pr(1, "Part 1")]])],
             &emoji,
         );
         assert_eq!(stacked.typed, None);
         let loose = render_loose(&[zone(vec![vec![pr(3, "Rings")]])], &emoji);
-        assert_eq!(loose.head_plain, "Other: 1 waiting\n");
-        assert_eq!(loose.head_html, "<p><b>Other</b>: 1 waiting</p>");
+        assert_eq!(loose.head_plain, "Other\n");
+        assert_eq!(loose.head_html, "<p><b>Other</b></p>");
         assert!(loose.copy.plain.starts_with("sanic/zone\n"), "{loose:?}");
         assert!(loose.copy.html.contains("<ul><li>"), "{loose:?}");
         let typed = loose.copy.typed.unwrap();

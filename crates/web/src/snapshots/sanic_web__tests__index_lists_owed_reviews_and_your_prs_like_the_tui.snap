@@ -625,9 +625,9 @@ and more detail</pre>
 <button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
 </span>
 </button>
-<pre class="slack-head-plain" hidden>Other: 1 mergeable
+<pre class="slack-head-plain" hidden>Other
 </pre>
-<pre class="slack-head-html" hidden>&lt;p&gt;&lt;b&gt;Other&lt;/b&gt;: 1 mergeable&lt;/p&gt;</pre>
+<pre class="slack-head-html" hidden>&lt;p&gt;&lt;b&gt;Other&lt;/b&gt;&lt;/p&gt;</pre>
 <pre class="slack-plain" hidden>org/repo
 :rocket: My change https://github.com/org/repo/pull/9
 </pre>

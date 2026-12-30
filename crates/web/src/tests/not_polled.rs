@@ -170,7 +170,7 @@ async fn a_bar_counts_unpolled_members_apart_and_none_as_approved() {
 }
 
 #[tokio::test]
-async fn an_unpolled_member_is_copied_with_no_emoji_and_counted() {
+async fn an_unpolled_member_is_copied_with_no_emoji() {
     for (kind, author) in KINDS {
         for way in WAYS {
             let f = fixture(false).await;
@@ -179,7 +179,7 @@ async fn an_unpolled_member_is_copied_with_no_emoji_and_counted() {
             f.store().set_hide_approved(true).unwrap();
             let page = f.get(&format!("/labels/{label}")).await.body;
             let panel = slack_panel(&page);
-            assert!(panel.contains(">hygiene: 3 not polled\n"), "{panel}");
+            assert!(panel.contains(">hygiene\n"), "{panel}");
             for snap in &snaps {
                 let line = format!("\n{} {}\n", snap.title, snap.url);
                 assert!(panel.contains(&line), "{panel}");
@@ -206,7 +206,7 @@ async fn a_copy_that_hides_approved_prs_has_the_unpolled_ones() {
     f.store().set_hide_approved(true).unwrap();
     let page = f.get(&format!("/labels/{label}")).await.body;
     let panel = slack_panel(&page);
-    assert!(panel.contains(">hygiene: 1 not polled\n"), "{panel}");
+    assert!(panel.contains(">hygiene\n"), "{panel}");
     assert!(panel.contains("\nGone quiet https"), "{panel}");
     assert!(!panel.contains("Still polled"), "{panel}");
     assert!(
@@ -430,10 +430,17 @@ async fn drafts_and_runs_lead_an_unpolled_member() {
         "{row}"
     );
     let panel = slack_panel(&page);
-    assert!(
-        panel.contains(">hygiene: 1 drafted, 3 in review, 1 left, 1 not polled\n"),
-        "{panel}"
-    );
+    assert!(panel.contains(">hygiene\n"), "{panel}");
+    for line in [
+        ":memo: Has drafts",
+        ":eyes: Is held",
+        ":eyes: Is running",
+        ":hourglass: Has failed",
+        ":eyes: Reaches claude",
+        "Has nothing",
+    ] {
+        assert!(panel.contains(&format!("\n{line} http")), "{line}: {panel}");
+    }
 }
 
 #[tokio::test]

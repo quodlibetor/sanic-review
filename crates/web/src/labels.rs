@@ -1171,42 +1171,34 @@ fn row(app: &App, group: &Group, member: &MemberRow, rail: Rail, base: Option<St
 
 // Copy for Slack.
 
-/// What a member's emoji say in the copy, the first of `marks` but for a
-/// change request's its `state`, which the heading counts it as.
-struct Copied {
-    state: CopyState,
-    marks: Vec<CopyState>,
-}
-
-/// How a member reads in the copy: yours, in a group of your PRs, by its
-/// status; someone else's by how far your review of it is.
-fn copied(app: &App, group: &Group, member: &MemberRow) -> Copied {
+/// What a member's emoji say in the copy, in order: yours, in a group of your
+/// PRs, by its status; someone else's by how far your review of it is.
+/// `None` for one of yours in a review group: that copy is a report on
+/// others', so it's left out.
+fn marks(app: &App, group: &Group, member: &MemberRow) -> Option<Vec<CopyState>> {
     match &member.member {
-        Member::Mine(_) if !group.is_mine() => Copied {
-            state: CopyState::Yours,
-            marks: vec![CopyState::Yours],
-        },
-        Member::Mine(pr) => copied_mine(group.overview.mine_facts(pr, member.closed_as)),
+        Member::Mine(pr) if group.is_mine() => {
+            Some(marks_mine(group.overview.mine_facts(pr, member.closed_as)))
+        }
+        Member::Mine(_) => None,
         Member::Owed(pr) => {
-            let state = owed_copy_state(app, group, member);
+            let state = owed_copy_state(app, group, member)?;
             let standing = group.overview.owed_facts(pr, member.closed_as).standing();
-            Copied {
-                state,
-                marks: with_modifiers(vec![state], &standing),
-            }
+            Some(with_modifiers(vec![state], &standing))
         }
     }
 }
 
-fn owed_copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
+/// `None` for one of yours.
+fn owed_copy_state(app: &App, group: &Group, member: &MemberRow) -> Option<CopyState> {
     let progress = match reported(group, member) {
-        Reported::ApprovedByOthers => return CopyState::ApprovedByOthers,
-        Reported::NeedsRereview => return CopyState::NeedsRereview,
-        Reported::NotPolled => return CopyState::NotPolled,
+        Reported::ApprovedByOthers => return Some(CopyState::ApprovedByOthers),
+        Reported::NeedsRereview => return Some(CopyState::NeedsRereview),
+        Reported::NotPolled => return Some(CopyState::NotPolled),
         Reported::Progress(progress) => progress,
     };
-    match progress {
-        Progress::Yours => CopyState::Yours,
+    Some(match progress {
+        Progress::Yours => return None,
         Progress::Posted => {
             let approved = matches!(&member.member, Member::Owed(pr) if pr.approved_by_me)
                 || my_stance(app, group, member) == Some(Stance::Approved);
@@ -1221,14 +1213,14 @@ fn owed_copy_state(app: &App, group: &Group, member: &MemberRow) -> CopyState {
         Progress::Left => CopyState::Left,
         Progress::Merged => CopyState::Merged,
         Progress::Closed => CopyState::Closed,
-    }
+    })
 }
 
 /// How one of your PRs reads in the copy: where its reviewers stand (see
 /// [`MineFacts::reported`]), less what's yours alone. One
 /// pushed since changes were requested says both, as that verdict stands
 /// until its reviewer looks again.
-fn copied_mine(facts: MineFacts) -> Copied {
+fn marks_mine(facts: MineFacts) -> Vec<CopyState> {
     let standing = facts.public().reported();
     let state = standing.status.into();
     let refused = matches!(standing.status, Status::NeedsRereview { .. })
@@ -1238,10 +1230,7 @@ fn copied_mine(facts: MineFacts) -> Copied {
     } else {
         vec![state]
     };
-    Copied {
-        state,
-        marks: with_modifiers(marks, &standing),
-    }
+    with_modifiers(marks, &standing)
 }
 
 fn with_modifiers(mut marks: Vec<CopyState>, standing: &Standing) -> Vec<CopyState> {
@@ -1251,23 +1240,23 @@ fn with_modifiers(mut marks: Vec<CopyState>, standing: &Standing) -> Vec<CopySta
 }
 
 /// The group as Copy for Slack writes it, with the emoji as configured,
-/// less the approved PRs while Your PRs hides them. `None` when that leaves
-/// out every PR it has, which would copy as a bare heading.
+/// less your own PRs in a review group, and the approved ones while Your PRs
+/// hides them. `None` when hiding those leaves out every PR it has, which
+/// would copy as a bare heading.
 pub(crate) fn slack_copy(app: &App, group: &Group) -> Option<slack::SlackCopy> {
     if !group.members.is_empty() && group.members.iter().all(|m| group.left_out(m)) {
         return None;
     }
     let line = |member: &MemberRow| {
-        let Copied { state, marks } = copied(app, group, member);
-        Line {
+        let marks = marks(app, group, member)?;
+        Some(Line {
             key: member.member.key().clone(),
             title: match &member.member {
                 Member::Owed(pr) => pr.title.clone(),
                 Member::Mine(pr) => pr.title.clone(),
             },
-            state,
             marks,
-        }
+        })
     };
     let blocks: Vec<Block> = group
         .arranged()
@@ -1278,7 +1267,7 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> Option<slack::SlackCopy> {
                 .iter()
                 .map(|stack| {
                     let copied = stack.members.iter().filter(|m| !group.left_out(m));
-                    copied.map(line).collect::<Vec<_>>()
+                    copied.filter_map(line).collect::<Vec<_>>()
                 })
                 .filter(|stack| !stack.is_empty())
                 .collect(),
@@ -1287,7 +1276,6 @@ pub(crate) fn slack_copy(app: &App, group: &Group) -> Option<slack::SlackCopy> {
         .collect();
     Some(slack::render(
         &group.label.name,
-        group.label.kind,
         &blocks,
         &app.slack_emoji(),
     ))
@@ -1337,14 +1325,10 @@ pub(crate) fn loose_copy(
             }
         }
     }
-    let line = |loose: &Loose| {
-        let Copied { state, marks } = copied_mine(overview.mine_facts(loose.pr, None));
-        Line {
-            key: loose.pr.key.clone(),
-            title: loose.pr.title.clone(),
-            state,
-            marks,
-        }
+    let line = |loose: &Loose| Line {
+        key: loose.pr.key.clone(),
+        title: loose.pr.title.clone(),
+        marks: marks_mine(overview.mine_facts(loose.pr, None)),
     };
     let blocks: Vec<Block> = arrange(loose)
         .into_iter()

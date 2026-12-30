@@ -3858,9 +3858,8 @@ fonttools (run through `uv`, which only this task needs) to
       no group, and ticks like a group's. It takes those the tab lists
       before the filter, so within the recency window and not archived,
       whatever the filter hides, in the order of a group of your PRs. Alone
-      they're copied with no heading; with groups, under "Other" and their
-      counts. It has no page, and shows only while there are some and with
-      the script.
+      they're copied with no heading; with groups, under "Other". It has no
+      page, and shows only while there are some and with the script.
     - The rows are inside `#panes`, so the lists' refresh and the
       filter's submits bring them, with no out-of-band swap of their own.
       A More menu open as the lists refresh opens again. Under
@@ -5548,10 +5547,8 @@ fonttools (run through `uv`, which only this task needs) to
     · starts after`.
   - **Copy for Slack.** The actions' Copy for Slack (and `C`) puts the group on the
     clipboard as a status post, in two flavours the server renders into the
-    page: `text/plain` and `text/html`. The heading is the name and the
-    counts, "SANIC-3368: 3 posted, 1 drafted, 3 in review, 2 left" (zero
-    counts left out; needs re-review, approved by others, merged and closed
-    are counted too, as in "hygiene: 9 merged"). Then each repo as
+    page: `text/plain` and `text/html`. The heading is the group's name
+    alone. Then each repo as
     `owner/name`, with its stacks top first and then its loose PRs; a line
     is `<emoji> <title> <url>`, with several emoji separated by spaces. Within a repo each stack's lines are
     adjacent and stacks (a loose PR is a stack of one) are separated by one
@@ -5561,13 +5558,12 @@ fonttools (run through `uv`, which only this task needs) to
     left, merged, closed; or, from the chip's status, `needs_rereview` and
     `approved_by_others`. After it come those of the chip's modifiers,
     `conflicts`, `draft` and `blocked`; `N to answer` is yours alone, and has
-    none. The heading counts a PR once, by the
-    first. A PR that isn't polled has no emoji, and the heading counts it,
-    "1 not polled", unless a review of yours says more; in a group of your
-    PRs it's copied though Your PRs hides approved ones, as it may not be
-    approved any more.
-    Your own PRs are left out, as are the drafts,
-    notes and run output: a line says `:memo:`, never what the drafts say.
+    none. A PR that isn't polled has no emoji, and nothing else in the
+    copy says so; in a review group, one whose drafts or run lead its chip
+    has their emoji. In a group of your PRs it's copied though Your PRs hides
+    approved ones, as it may not be approved any more.
+    Your own PRs are left out of a review group's copy. No copy has the
+    drafts, notes or run output: a line says `:memo:`, never what the drafts say.
     The plain text has no Slack markup, which would make Slack paste it in
     place of the HTML and lose the links; the HTML has the name in `<b>`,
     repos in `<i>` and the titles as links. A stack of several PRs is a
@@ -5628,15 +5624,13 @@ fonttools (run through `uv`, which only this task needs) to
     of the index's Your PRs, with no chips yet; "not polled" names the cap
     of groups of your PRs. Copy for Slack lists every member, by the same
     statuses, less what's yours alone: drafts and accepted comments aren't
-    said, so such a PR has the status it'd have without them. The heading
-    counts "2 waiting, 1 needs re-review, 1 changes requested, 1 ci
-    failing, 3 approved, 1 mergeable, 4 merged", and each line's
+    said, so such a PR has the status it'd have without them. Each line's
     emoji is `dashboard.slack_emoji`'s: `waiting` for `Needs review`,
     `commented_on` for `Commented`, `approved` for `CI
     pending` and `Behind base` too, and otherwise the status's own. After it
     come those of its modifiers. One pushed since changes were requested has
     `changes_requested` and then `needs_rereview`, since that verdict
-    stands until the reviewer reviews again, though it's counted once.
+    stands until the reviewer reviews again.
     Your own PR's commented is `commented_on`, apart from
     `commented`, your stance on someone else's. The help's actions have `X` for `R`.
 - **Error pages.** When a request a browser is about to show fails, it

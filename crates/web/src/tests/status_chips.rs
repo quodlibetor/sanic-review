@@ -591,10 +591,14 @@ async fn a_bare_thread_reply_isnt_your_review_but_inline_comments_are() {
         assert!(aria.contains(count), "{count}: {aria}");
     }
     let panel = slack_panel(&page);
-    assert!(
-        panel.contains(">Marble garden: 1 posted, 1 needs re-review, 1 left\n"),
-        "{panel}"
-    );
+    assert!(panel.contains(">Marble garden\n"), "{panel}");
+    for (title, emoji) in [
+        ("Replied since", ":large_blue_circle:"),
+        ("Only replied", ":hourglass:"),
+        ("Inline alone", ":speech_balloon:"),
+    ] {
+        assert_eq!(emoji_of(panel, title), emoji, "{title}");
+    }
 }
 
 #[tokio::test]
@@ -707,7 +711,7 @@ async fn a_pr_a_teammate_cleared_isnt_approved_before_and_after_a_push() {
                 assert!(aria.contains(count), "{count}: {aria}");
             }
             let panel = slack_panel(&group);
-            assert!(panel.contains(">Oil ocean: 1 left\n"), "{panel}");
+            assert!(panel.contains(">Oil ocean\n"), "{panel}");
             assert_eq!(emoji_of(panel, "In a group"), ":hourglass:");
         }
     }
@@ -841,7 +845,8 @@ async fn a_posted_draft_carried_to_a_new_head_isnt_a_review_of_it() {
         "{aria}"
     );
     let panel = slack_panel(&page);
-    assert!(panel.contains(">Launch base: 1 drafted\n"), "{panel}");
+    assert!(panel.contains(">Launch base\n"), "{panel}");
+    assert_eq!(emoji_of(panel, "Said before"), ":memo:");
 }
 
 /// What revises run `of`, whose summary draft `summary` it repeats.
@@ -928,13 +933,7 @@ async fn a_group_of_yours_reports_a_decision_over_an_unanswered_comment() {
     ] {
         assert_eq!(emoji_of(panel, title), emoji, "{title}");
     }
-    assert!(
-        panel.contains(
-            ">sky sanctuary: 1 needs re-review, 2 commented, 1 changes requested, 1 ci failing, \
-             1 approved, 1 mergeable\n"
-        ),
-        "{panel}"
-    );
+    assert!(panel.contains(">sky sanctuary\n"), "{panel}");
 }
 
 /// PRs of yours with a comment to answer: the title, what GitHub last said,
@@ -1101,13 +1100,7 @@ async fn your_prs_are_copied_by_their_status_and_what_modifies_it() {
     }
     assert_eq!(emoji_of(panel, "Lap nine"), ":warning: :large_blue_circle:");
     assert_eq!(emoji_of(panel, "Lap ten"), ":hourglass_flowing_sand:");
-    assert!(
-        panel.contains(
-            ">ring race: 2 waiting, 1 needs re-review, 1 changes requested, 1 ci failing, \
-             3 approved, 1 mergeable, 1 draft\n"
-        ),
-        "{panel}"
-    );
+    assert!(panel.contains(">ring race\n"), "{panel}");
 }
 
 #[tokio::test]
@@ -1156,10 +1149,5 @@ async fn others_prs_are_copied_by_your_review_and_what_modifies_it() {
     ] {
         assert_eq!(emoji_of(panel, title), emoji, "{title}");
     }
-    assert!(
-        panel.contains(
-            ">Chemical plant: 1 posted, 1 needs re-review, 1 approved by others, 1 left\n"
-        ),
-        "{panel}"
-    );
+    assert!(panel.contains(">Chemical plant\n"), "{panel}");
 }

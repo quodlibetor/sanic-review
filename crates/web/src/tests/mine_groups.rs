@@ -133,7 +133,10 @@ async fn a_group_of_your_prs_counts_mergeable_ones_apart_and_as_approved() {
     assert_eq!(sentence, "3 of 6 open PRs approved");
     // As in the copy.
     let panel = slack_panel(&body);
-    assert!(panel.contains("2 approved, 1 mergeable"), "{panel}");
+    assert!(
+        panel.contains(":white_check_mark: :construction: Still tuning"),
+        "{panel}"
+    );
     assert!(panel.contains(":rocket: Good to go"), "{panel}");
 }
 
@@ -201,10 +204,7 @@ async fn a_group_of_your_prs_counts_feedback_by_whose_turn_it_is() {
     }
     assert!(!body.contains("</b> changes requested</td>"), "{body}");
     let panel = slack_panel(&body);
-    assert!(
-        panel.contains(">ring race: 1 waiting, 2 needs re-review, 1 commented\n"),
-        "{panel}"
-    );
+    assert!(panel.contains(">ring race\n"), "{panel}");
     for line in [
         ":speech_balloon: Feedback to answer",
         ":large_blue_circle: Pushed since a comment",
@@ -949,7 +949,7 @@ async fn ungrouped_prs_have_a_row_to_copy_them_from() {
         assert!(!copied.contains("Shelved"), "{uri}: {copied}");
         assert!(!copied.contains("Spin dash"), "{uri}: {copied}");
         assert!(
-            row.contains(r#"<pre class="slack-head-plain" hidden>Other: "#),
+            row.contains("<pre class=\"slack-head-plain\" hidden>Other\n</pre>"),
             "{uri}: {row}"
         );
     }
