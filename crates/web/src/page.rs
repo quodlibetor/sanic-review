@@ -11,16 +11,10 @@ use crate::{
     guard::{TOKEN_FIELD, TOKEN_HEADER},
 };
 
-/// Which page it is, for the keyboard script and the top bar's counts.
+/// Which page it is, for the keyboard script and the help.
 #[derive(Debug, Clone, Copy)]
 pub enum Kind {
-    /// The index, and whether it shows archived PRs: only then does the top
-    /// bar count their pending drafts. `pending` is those of the rows a
-    /// filter leaves, while one is in use.
-    Index {
-        archived: bool,
-        pending: Option<u32>,
-    },
+    Index,
     Pr,
     Queue,
     /// A group's page, and whether it's a group of your own PRs, which
@@ -37,7 +31,7 @@ pub enum Kind {
 impl Kind {
     fn as_str(self) -> &'static str {
         match self {
-            Self::Index { .. } => "index",
+            Self::Index => "index",
             Self::Pr => "pr",
             Self::Queue => "queue",
             Self::Label { .. } => "label",
@@ -298,7 +292,7 @@ const IN_DIALOG: Group = Group {
 /// The groups of keys that work on a `kind` of page.
 fn columns(kind: Kind) -> Columns {
     let (around, doing): (&[&Group], &[&Group]) = match kind {
-        Kind::Index { .. } => (
+        Kind::Index => (
             &[&EVERYWHERE, &MOVE_ON_INDEX, &VIEW_INDEX],
             &[&SELECTED, &SELECTED_GROUP, &IN_DIALOG],
         ),
@@ -365,11 +359,7 @@ pub fn layout_in(
                     (review_any(app))
                     (paste_button())
                     (crate::sync::refresh_now(app))
-                    @if let Kind::Index { archived, pending } = kind {
-                        (counts(app, archived, pending))
-                    } @else {
-                        (counts(app, false, None))
-                    }
+                    (counts(app))
                 }
                 main { (content) }
                 (help(app, kind))
@@ -442,46 +432,29 @@ pub fn icon_and_style() -> Markup {
 }
 
 /// The top bar's counts, as the TUI's status line has them, and the keys
-/// hint: `ai: R←Q`, runs moving from the queue to running, then the
-/// pending drafts in words. Only queued runs that start by themselves
-/// count; held ones
+/// hint: `ai: R←Q`, runs moving from the queue to running. Only queued
+/// runs that start by themselves count; held ones
 /// ([`sanic_store::Store::run_counts`]) aren't shown. Hovering or
 /// focusing the runs opens their details: where syncing stands, the manual
 /// reviews badge, the counts in words and the queue. A sync status that's
 /// trouble also shows beside the counts.
 ///
-/// The pending drafts are those of the PRs the index lists, archived ones
-/// only `with_archived`, as the index shows them; with `filtered`, the
-/// filter's share of them is shown as `N of M`. The index refreshes it
-/// with its lists. When the store can't read the counts, the runs show as
-/// `ai: ?` and the drafts are left out, and it's logged, rather than
-/// failing the page they head.
-pub fn counts(app: &App, with_archived: bool, filtered: Option<u32>) -> Markup {
-    let since = crate::index::since(app);
-    let skips = app.skips.borrow().clone();
+/// The index refreshes them with its lists. Counts the store can't read
+/// show as `ai: ?`, and are logged, rather than failing the page they
+/// head.
+fn counts(app: &App) -> Markup {
     let manual = app.manual_reviews();
-    let counts = {
-        let store = app.store();
-        store
-            .run_counts(|profile, author| manual.holds(profile, author))
-            .and_then(|runs| {
-                let pending = store.listed_pending_drafts(
-                    &app.me,
-                    since.as_deref(),
-                    with_archived,
-                    &skips,
-                )?;
-                Ok((runs, pending))
-            })
-    }
-    .inspect_err(|err| tracing::warn!("reading the run counts failed: {err:?}"))
-    .ok();
+    let counts = app
+        .store()
+        .run_counts(|profile, author| manual.holds(profile, author))
+        .inspect_err(|err| tracing::warn!("reading the run counts failed: {err:?}"))
+        .ok();
     html! {
         span.counts #counts {
             span.aip #ai-status {
                 a.ai #ai-link href="/queue" aria-describedby="ai-pop" {
                     "ai: "
-                    @if let Some((c, _)) = counts {
+                    @if let Some(c) = counts {
                         b { (c.running) } "←" b { (c.queued) }
                     } @else {
                         "?"
@@ -493,7 +466,7 @@ pub fn counts(app: &App, with_archived: bool, filtered: Option<u32>) -> Markup {
                     @if let Some(badge) = manual.badge() {
                         span.line { a.held #ai-manual href="/settings" { (badge) } }
                     }
-                    @if let Some((c, _)) = counts {
+                    @if let Some(c) = counts {
                         span.line {
                             b { (c.queued) } " queued · " b { (c.running) } " running"
                         }
@@ -502,15 +475,6 @@ pub fn counts(app: &App, with_archived: bool, filtered: Option<u32>) -> Markup {
                 }
             }
             (crate::sync::trouble(app))
-            @if let Some((_, pending)) = counts {
-                " · "
-                @if let Some(shown) = filtered {
-                    b.cnt { (shown) } " of " b { (pending) }
-                } @else {
-                    b.cnt { (pending) }
-                }
-                " " (if filtered.is_none() && pending == 1 { "draft" } else { "drafts" }) " to decide"
-            }
             " " span.muted-sep { "|" } " "
             a href="/settings" { "settings" } " · "
             (keycap("?")) " keys"

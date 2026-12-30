@@ -2368,21 +2368,23 @@ async fn a_pages_title_of_a_pr_cant_turn_what_follows_it_around() {
     }
 }
 
-/// The top bar's pending draft count on the page at `uri`.
-async fn pending_in_top_bar(f: &Fixture, uri: &str) -> String {
+/// The pending drafts PR 7's row counts on the index at `uri`, `None` if
+/// it isn't listed.
+async fn pending_on_row(f: &Fixture, uri: &str) -> Option<String> {
     let page = f.get(uri).await.body;
-    let at = page.find(r#"<b class="cnt">"#).expect(&page) + r#"<b class="cnt">"#.len();
-    page[at..at + page[at..].find('<').unwrap()].to_owned()
+    let row = &page[page.find(r#"data-key="org/repo#7""#)?..];
+    let cnt = r#"<span class="cnt">"#;
+    let at = row.find(cnt).expect(row) + cnt.len();
+    Some(row[at..at + row[at..].find('<').unwrap()].to_owned())
 }
 
 #[tokio::test]
-async fn the_top_bar_counts_the_pending_drafts_the_lists_show() {
+async fn rows_count_their_pending_drafts_while_they_are_listed() {
     let f = fixture(false).await;
     // PR 7's review: its summary and both comments.
-    assert_eq!(pending_in_top_bar(&f, "/").await, "3");
-    assert_eq!(pending_in_top_bar(&f, "/pr/org/repo/8").await, "3");
-    // Older than the recency window, it's off the lists, and out of the
-    // count until a window wide enough is picked.
+    assert_eq!(pending_on_row(&f, "/").await.as_deref(), Some("3 pending"));
+    // Older than the recency window, it's off the lists until a
+    // window wide enough is picked.
     let old = PrSnapshot {
         updated_at: Some("2026-08-01T00:00:00Z".into()),
         ..fixture_prs().remove(0)
@@ -2392,30 +2394,32 @@ async fn the_top_bar_counts_the_pending_drafts_the_lists_show() {
         .store()
         .record_whole(&old, "me", "default", &[])
         .unwrap();
-    assert_eq!(pending_in_top_bar(&f, "/").await, "0");
+    assert_eq!(pending_on_row(&f, "/").await, None);
     f.post("/window", &[("window", "all")]).await;
-    assert_eq!(pending_in_top_bar(&f, "/").await, "3");
-    // Archived, it's counted only where archived PRs are shown.
+    assert_eq!(pending_on_row(&f, "/").await.as_deref(), Some("3 pending"));
+    // Archived, it's listed only where archived PRs are shown.
     f.dashboard
         .app
         .store()
         .set_archived(&key(7), true, "me")
         .unwrap();
-    assert_eq!(pending_in_top_bar(&f, "/").await, "0");
-    assert_eq!(pending_in_top_bar(&f, "/?archived=true").await, "3");
-    assert_eq!(pending_in_top_bar(&f, "/pr/org/repo/8").await, "0");
+    assert_eq!(pending_on_row(&f, "/").await, None);
+    assert_eq!(
+        pending_on_row(&f, "/?archived=true").await.as_deref(),
+        Some("3 pending")
+    );
     f.dashboard
         .app
         .store()
         .set_archived(&key(7), false, "me")
         .unwrap();
-    // Closed, it's off the lists, and out of the count.
+    // Closed, it's off the lists.
     f.dashboard
         .app
         .store()
         .mark_closed(&key(7), sanic_core::pr::ClosedAs::Closed, "me")
         .unwrap();
-    assert_eq!(pending_in_top_bar(&f, "/?archived=true").await, "0");
+    assert_eq!(pending_on_row(&f, "/?archived=true").await, None);
 }
 
 /// Each group heading's text, without what its `<span>` adds.
@@ -2518,15 +2522,16 @@ async fn the_toolbar_filters_the_lists_from_the_query() {
     })
     .into();
     assert!(at.is_sorted(), "{chips}");
-    // PR 7's pending drafts are all of them.
-    assert!(index.contains(r#"<b class="cnt">3</b> of <b>3</b> drafts to decide"#));
+    // The top bar has the runs, and nothing of the drafts.
+    let bar = &index[index.find(r#"id="counts""#).unwrap()..index.find("<main").unwrap()];
+    assert!(bar.contains(r#"id="ai-link""#), "{bar}");
+    assert!(!bar.contains("draft"), "{bar}");
 
     let index = f.get("/?state=mergeable").await.body;
     assert!(index.contains(r#"<span class="ttl">Reviews you owe <span class="dim">0 of 3</span>"#));
     assert!(index.contains(r#"Reviews you owe <span class="dim">0 of 3</span></button>"#));
     assert!(index.contains("<strong>3 PRs are hidden</strong> by these filters"));
     assert_eq!(headings(&index), ["Ready · 1"]);
-    assert!(index.contains(r#"<b class="cnt">0</b> of <b>3</b> drafts to decide"#));
     // Each author's count is of what the rest of the filter leaves.
     let alice = &index[index.find(r#"value="alice""#).unwrap()..];
     let alice = &alice[..alice.find("</label>").unwrap()];
@@ -3020,24 +3025,19 @@ async fn ignore_preview(f: &Fixture, pattern: &str, profile: &str) -> String {
 #[tokio::test]
 async fn prs_by_skipped_authors_are_unlisted_but_their_pages_work() {
     let f = fixture(false).await;
-    let text = "[profile.default]\nrepos = [{ github = \"org\" }]\nauthors = [\"!Alice\"]\n\
+    let text = "[profile.default]\nrepos = [{ github = \"org\" }]\nauthors = [\"!Alice\", \"!me\"]\n\
                 [profile.ring]\nrepos = [{ github = \"sec\" }]\n";
     let config = Config::parse(text, std::path::Path::new("/"), &NoCheckouts).unwrap();
     let row = r#"data-key="org/repo#7""#;
     let index = f.get("/").await.body;
     assert!(index.contains(row), "{index}");
-    assert!(
-        index.contains(r#"<b class="cnt">3</b> drafts to decide <span"#),
-        "{index}"
-    );
+    assert_eq!(pending_on_row(&f, "/").await.as_deref(), Some("3 pending"));
 
     f.skips.send_replace(config.skip_rules());
     let index = f.get("/").await.body;
     assert!(!index.contains(row), "{index}");
-    assert!(
-        index.contains(r#"<b class="cnt">0</b> drafts to decide <span"#),
-        "{index}"
-    );
+    // Yours are listed even when `authors` excludes you.
+    assert!(index.contains(r#"data-key="org/repo#9""#), "{index}");
     let page = f.get("/pr/org/repo/7").await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("skipped: author"), "{}", page.body);

@@ -178,7 +178,6 @@ pub struct RowValues<'a> {
     pub title: &'a str,
     /// `owner/name#N`.
     pub reference: String,
-    pub pending: u32,
 }
 
 impl RowValues<'_> {
@@ -813,7 +812,6 @@ mod tests {
             states: vec!["approved"],
             title: "Add the retry budget",
             reference: "org/repo#7".into(),
-            pending: 0,
         }
     }
 

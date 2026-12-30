@@ -3613,8 +3613,8 @@ fonttools (run through `uv`, which only this task needs) to
   leaves some out says so. A group that has only such PRs isn't copied: copied with
   others it's left out, and the notice counts the rest and says which was
   skipped and why; with none left to copy, the clipboard keeps what it had. An approved PR with something to answer is
-  hidden with the rest. Reviews you owe, the TUI, its counts and the top bar's drafts
-  don't change with it.
+  hidden with the rest. Reviews you owe, the TUI and its counts don't
+  change with it.
 
   The recency window's part is a small note at the right end of the tab
   line: `N older PRs are hidden`, from a count-only search per list each
@@ -3959,11 +3959,11 @@ fonttools (run through `uv`, which only this task needs) to
       plain pages.
     - The group page's crumb "Groups" links to `/labels`, and deleting a
       group lands there.
-- **Top bar.** Every page's: home, where the page is, the counts as
-  `ai: R←Q · N drafts to decide`, and a link to Settings. `R` is the running
+- **Top bar.** Every page's: home, where the page is, the runs as
+  `ai: R←Q`, and a link to Settings. `R` is the running
   runs and `Q` the queued ones that start by themselves, in their turn; the
   arrow is runs moving from the queue to running. When the counts can't be
-  read, it's `ai: ?` alone. A queued run that waits
+  read, it's `ai: ?`. A queued run that waits
   for you isn't counted, nor shown anywhere in the bar: an automatic
   review manual reviews hold, by the profile and author it was queued
   under, or one the `.claude` hold keeps because its changes reach
@@ -3979,15 +3979,15 @@ fonttools (run through `uv`, which only this task needs) to
   reviews" while they're on, or "manual reviews: <profiles>" while only
   some profiles' own hold theirs (see Manual reviews), linking to
   Settings, the queued and running counts in words, and a link to the
-  queue. Clicking them opens the queue. Pending drafts are counted, here, in
+  queue. Clicking them opens the queue. The bar leaves pending drafts out: the
+  rows' chips say which PRs have any to decide. Pending drafts are counted, in
   the lists and in the TUI, only from each PR's current run: its latest
   review or regeneration that succeeded, the one whose drafts you're
   deciding on; the page shows it unless a newer run hasn't succeeded. A
   regeneration copies the drafts it keeps, and a review with no update
-  those it carries, so counting every run's would count them again. The total, here and in the TUI's status bar, is of the
-  PRs the lists show: open, within the recency window, archived only
-  while archived PRs are shown, and on a filtered index only those the
-  filter leaves, as `N of M drafts to decide`. Its Refresh now button (`F`) asks
+  those it carries, so counting every run's would count them again. The total in the TUI's status bar is of the
+  PRs its lists show: open, within the recency window, and archived only
+  while archived PRs are shown. The bar's Refresh now button (`F`) asks
   for a sync now and
   says the answer as a notice (see Refresh now under GitHub ingestion).
   From the click until that sync is over the button reads "Refreshing…"
@@ -5956,9 +5956,10 @@ fonttools (run through `uv`, which only this task needs) to
   Enter or `y`, and any other key stays. A second Ctrl-C quits without
   asking. Tab and Shift-Tab switch pane, passing collapsed ones by, `j`/`k`
   or the arrows move, `g`/`G` jump to the first or last row, `?` shows help.
-  The status bar's right end reads `ai R←Q · drafts N`, counted as the
-  dashboard's top bar counts them, held reviews left out (see Top bar
-  under Dashboard), after where syncing stands while it's held back or
+  The status bar's right end reads `ai R←Q · drafts N`, the runs
+  counted as the dashboard's top bar counts them, held reviews left out, and
+  the pending drafts of the PRs the panes show (see Top bar under Dashboard
+  for both), after where syncing stands while it's held back or
   failing, as the top bar says it beside its counts ("sync failed" in
   red). The help spells out what the bar leaves out, on a line under the
   keys: manual reviews while they hold anything, where syncing stands

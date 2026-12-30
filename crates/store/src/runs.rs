@@ -1864,8 +1864,7 @@ impl Store {
         Ok(drafts)
     }
 
-    /// Runs queued and running. The pending drafts to go with them are
-    /// [`Store::listed_pending_drafts`]. A queued run is `held` rather
+    /// Runs queued and running. A queued run is `held` rather
     /// than `queued` when it won't start by itself: an automatic review
     /// that `manual` holds, by the profile and author it was queued under,
     /// or one the `.claude` hold keeps. One whose head isn't checked for
@@ -2783,7 +2782,6 @@ mod tests {
     use sanic_core::{
         pr::{BodyState, PrSnapshot, Review, ReviewState},
         run::{Confidence, DraftComment, InlineComment, Severity, Side, Verdict},
-        skip::SkipRules,
     };
 
     use super::*;
@@ -3126,12 +3124,7 @@ mod tests {
             store.run_counts(|_, _| false).unwrap(),
             RunCounts::default()
         );
-        assert_eq!(
-            store
-                .listed_pending_drafts("me", None, false, &SkipRules::default())
-                .unwrap(),
-            2
-        );
+        assert_eq!(store.owed_reviews("me", None).unwrap()[0].pending_drafts, 2);
     }
 
     #[test]

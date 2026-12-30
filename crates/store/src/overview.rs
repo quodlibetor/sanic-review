@@ -16,7 +16,7 @@ use sanic_core::{
         approval_stands, approved_by_others, request_cleared, reviewers, your_review,
     },
     run::RunKind,
-    skip::{Skip, SkipRules},
+    skip::Skip,
     start::{Holding, Owed, ReviewNow},
     state::{Awaiting, Merge, PrState, awaiting},
     status::MineFacts,
@@ -901,44 +901,6 @@ impl Store {
             .collect()
     }
 
-    /// The pending drafts of the PRs [`Store::owed_reviews`] and
-    /// [`Store::my_prs`] list with `since`, each counted as they count it,
-    /// leaving out archived ones unless `with_archived`, and owed ones
-    /// `skips` leaves unlisted: what the lists show adds up to this.
-    pub fn listed_pending_drafts(
-        &self,
-        me: &str,
-        since: Option<&str>,
-        with_archived: bool,
-        skips: &SkipRules,
-    ) -> Result<u32> {
-        // Every page's top bar reads it, so it's cached as the lists are.
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT profile, author, n FROM (
-                 SELECT p.profile, p.author, {pending} AS n FROM prs p
-                 WHERE (({owed}) OR ({mine})) AND (?3 OR NOT p.archived))
-             WHERE n > 0",
-            pending = pending_drafts(),
-            owed = owed_terms(),
-            mine = mine_terms()
-        ))?;
-        let rows = stmt.query_map(params![me, since, with_archived], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, u32>(2)?,
-            ))
-        })?;
-        let mut total = 0;
-        for row in rows {
-            let (profile, author, n) = row?;
-            if is_login(&author, me) || !skips.unlisted(&profile, &author) {
-                total += n;
-            }
-        }
-        Ok(total)
-    }
-
     /// Your open PRs, whatever the recency window, to find your local copies
     /// of.
     pub fn my_open_heads(&self, me: &str) -> Result<Vec<OpenHead>> {
@@ -1514,10 +1476,7 @@ mod tests {
         let counts = |store: &Store| {
             let owed = store.owed_reviews("me", None).unwrap()[0].pending_drafts;
             let mine = store.my_prs("me", &[], None).unwrap()[0].pending_drafts;
-            let total = store
-                .listed_pending_drafts("me", None, false, &SkipRules::default())
-                .unwrap();
-            (owed, mine, total)
+            (owed, mine)
         };
 
         let review = store.queue_review(&request(&owed)).unwrap().unwrap();
@@ -1529,7 +1488,7 @@ mod tests {
         store.claim_run(yours.id).unwrap();
         store.finish_review(yours.id, &result()).unwrap();
         // The summary and both comments; your PR's summary.
-        assert_eq!(counts(&store), (3, 1, 4));
+        assert_eq!(counts(&store), (3, 1));
 
         // Revising one draft copies the rest into a new run, which is now
         // the current one: nothing is counted twice.
@@ -1547,7 +1506,7 @@ mod tests {
         };
         store.claim_run(one.id).unwrap();
         // While it runs, the review is still the current run.
-        assert_eq!(counts(&store), (3, 1, 4));
+        assert_eq!(counts(&store), (3, 1));
         store
             .finish_draft_revision(
                 one.id,
@@ -1560,7 +1519,7 @@ mod tests {
             )
             .unwrap();
         // B dropped, so rejected: the summary and A are left.
-        assert_eq!(counts(&store), (2, 1, 3));
+        assert_eq!(counts(&store), (2, 1));
 
         // A whole regeneration keeps them, and is current in its turn.
         let Regeneration::Queued(whole) = store
@@ -1583,32 +1542,32 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(counts(&store), (3, 1, 4));
+        assert_eq!(counts(&store), (3, 1));
         // Deciding on the current run's drafts is what counts; the older
         // runs' are left as they were.
         let current = store.drafts(whole.id).unwrap()[1].id;
         store
             .set_draft_status(current, DraftStatus::Accepted)
             .unwrap();
-        assert_eq!(counts(&store), (2, 1, 3));
+        assert_eq!(counts(&store), (2, 1));
         store
             .set_draft_status(ids[1], DraftStatus::Rejected)
             .unwrap();
-        assert_eq!(counts(&store), (2, 1, 3));
+        assert_eq!(counts(&store), (2, 1));
 
         // A newer review that hasn't finished doesn't take over.
         let mut pushed = request(&owed);
         pushed.head_sha = "h2".into();
         let newer = store.queue_review(&pushed).unwrap().unwrap();
         store.claim_run(newer.id).unwrap();
-        assert_eq!(counts(&store), (2, 1, 3));
+        assert_eq!(counts(&store), (2, 1));
         // Once it succeeds it does, and the older head's drafts drop out.
         store.finish_review(newer.id, &result()).unwrap();
-        assert_eq!(counts(&store), (1, 1, 2));
+        assert_eq!(counts(&store), (1, 1));
     }
 
     #[test]
-    fn the_total_is_of_the_prs_the_lists_show() {
+    fn the_lists_count_the_drafts_of_open_prs_in_the_window() {
         let mut store = Store::open_in_memory().unwrap();
         let mut owed = snapshot(2, "alice");
         owed.review_requested = true;
@@ -1623,86 +1582,35 @@ mod tests {
             store.claim_run(run.id).unwrap();
             store.finish_review(run.id, &commented(&["A"])).unwrap();
         }
-        let total = |store: &Store, since: Option<&str>, archived: bool| {
-            store
-                .listed_pending_drafts("me", since, archived, &SkipRules::default())
+        let listed = |store: &Store, since: Option<&str>| {
+            let mut listed: Vec<_> = store
+                .owed_reviews("me", since)
                 .unwrap()
+                .iter()
+                .map(|pr| (pr.key.number, pr.pending_drafts, pr.archived))
+                .collect();
+            let mine = store.my_prs("me", &[], since).unwrap();
+            listed.extend(
+                mine.iter()
+                    .map(|pr| (pr.key.number, pr.pending_drafts, pr.archived)),
+            );
+            listed
         };
-        assert_eq!(total(&store, None, false), 4);
+        assert_eq!(listed(&store, None), [(2, 2, false), (3, 2, false)]);
         // What the recency window leaves out of the lists.
-        assert_eq!(total(&store, Some("2026-09-10T00:00:00Z"), false), 2);
-        // Archived ones only when they're shown.
+        assert_eq!(
+            listed(&store, Some("2026-09-10T00:00:00Z")),
+            [(3, 2, false)]
+        );
+        // An archived one keeps its count, and says it's archived.
         store.set_archived(&mine.key, true, "me").unwrap();
-        assert_eq!(total(&store, None, false), 2);
-        assert_eq!(total(&store, None, true), 4);
+        assert_eq!(listed(&store, None), [(2, 2, false), (3, 2, true)]);
         store.set_archived(&mine.key, false, "me").unwrap();
-        // A closed PR drops out of the lists, and of the total.
+        // A closed PR drops out of the lists.
         store
             .mark_closed(&owed.key, sanic_core::pr::ClosedAs::Closed, "me")
             .unwrap();
-        assert!(store.owed_reviews("me", None).unwrap().is_empty());
-        assert_eq!(total(&store, None, false), 2);
-    }
-
-    struct NoCheckouts;
-
-    impl sanic_core::config::CheckoutResolver for NoCheckouts {
-        fn resolve(
-            &self,
-            path: &std::path::Path,
-            _: Option<&str>,
-        ) -> Result<(sanic_core::config::Vcs, RepoName)> {
-            color_eyre::eyre::bail!("unexpected checkout {}", path.display())
-        }
-    }
-
-    #[test]
-    fn the_total_leaves_out_prs_by_skipped_authors() {
-        let mut store = Store::open_in_memory().unwrap();
-        let prs = [
-            (2, "dependabot", "default"),
-            (3, "me", "default"),
-            (4, "renovate", "bots"),
-            (5, "renovate", "default"),
-        ];
-        for (number, author, profile) in prs {
-            let mut snap = snapshot(number, author);
-            snap.review_requested = true;
-            store.record_whole(&snap, "me", profile, &[]).unwrap();
-            let run = store.queue_review(&request(&snap)).unwrap().unwrap();
-            store.claim_run(run.id).unwrap();
-            store.finish_review(run.id, &commented(&["A"])).unwrap();
-        }
-        let config = sanic_core::config::Config::parse(
-            r#"
-            [review_requests]
-            authors = ["*", "!dependabot", "!Me"]
-            [profile.default]
-            repos = [{ github = "org" }]
-            [profile.bots]
-            authors = ["!renovate"]
-            repos = [{ github = "bots" }]
-            "#,
-            std::path::Path::new("/"),
-            &NoCheckouts,
-        )
-        .unwrap();
-        let total = |skips: &SkipRules| {
-            store
-                .listed_pending_drafts("me", None, false, skips)
-                .unwrap()
-        };
-        assert_eq!(total(&SkipRules::default()), 8);
-        // Your own PR is counted even when `authors` excludes you.
-        assert_eq!(total(&config.skip_rules()), 4);
-        // The owed list itself still has them, for their pages.
-        let owed: Vec<u32> = store
-            .owed_reviews("me", None)
-            .unwrap()
-            .iter()
-            .map(|pr| pr.key.number)
-            .collect();
-        assert_eq!(owed, [2, 4, 5]);
+        assert_eq!(listed(&store, None), [(3, 2, false)]);
     }
 
     #[test]

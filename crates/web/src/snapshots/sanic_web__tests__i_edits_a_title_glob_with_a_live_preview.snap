@@ -78,7 +78,7 @@ expression: "readable(&f, &page.body)"
 </span>
 </span>
 <span class="sync-trouble" id="sync-trouble">
-</span> · <b class="cnt">3</b> drafts to decide <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
+</span> <span class="muted-sep">|</span> <a href="/settings">settings</a> · <span class="k">?</span> keys</span>
 </header>
 <main>
 <h1>Ignore by title</h1>

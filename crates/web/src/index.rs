@@ -445,14 +445,6 @@ pub async fn index(
         .map(|l| l.values.clone())
         .chain(listed.mine.iter().map(|l| l.values.clone()))
         .collect();
-    // The top bar counts the pending drafts of the rows the filter leaves.
-    let pending = query.filter.is_active().then(|| {
-        values
-            .iter()
-            .filter(|v| query.filter.matches(v))
-            .map(|v| v.pending)
-            .sum()
-    });
     let rows = RowGroups::load(&app)?;
     let mut groups = GroupRows::load(&app, query.href())?;
     // Whatever the filter leaves: the copy is of what the tab lists.
@@ -473,15 +465,7 @@ pub async fn index(
         (lists(&app, &overview, &rows, &groups, &listed, &query))
         (groups::ticks_bar())
     };
-    let page = page::layout(
-        &app,
-        Kind::Index {
-            archived: query.archived,
-            pending,
-        },
-        "Dashboard",
-        &content,
-    );
+    let page = page::layout(&app, Kind::Index, "Dashboard", &content);
     Ok(([(HX_REPLACE_URL, query.href())], page))
 }
 
@@ -537,7 +521,6 @@ impl<'a> Listed<'a> {
                     states: states(&pr.key, pr.state, pr.is_draft),
                     title: &pr.title,
                     reference: pr.key.to_string(),
-                    pending: pr.pending_drafts,
                 };
                 Listing { pr, group, values }
             })
@@ -560,7 +543,6 @@ impl<'a> Listed<'a> {
                     states: states(&pr.key, pr.state, pr.is_draft),
                     title: &pr.title,
                     reference: pr.key.to_string(),
-                    pending: pr.pending_drafts,
                 };
                 Listing { pr, group, values }
             })
@@ -1871,7 +1853,6 @@ fn finished_row(
         states: Vec::new(),
         title: member.member.title(),
         reference: key.to_string(),
-        pending: 0,
     };
     query.filter.matches(&values).then(|| {
         html! {
