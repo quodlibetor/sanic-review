@@ -15,7 +15,7 @@ use sanic_core::{
         PrKey, PrSnapshot, Reaction, ReviewState, TeamRef,
     },
     repo::{RepoName, Visibility},
-    state::{RequiredChecks, awaiting, is_unanswered},
+    state::{RequiredChecks, ReviewFact, approved_at, awaiting, is_unanswered},
 };
 use sanic_github::{
     ApiError, CODE_SEARCH, Client, CodeHit, CodePage, CodeScope, CodeText, MAX_BODIES, NewComment,
@@ -1035,10 +1035,20 @@ fn waits(pr: &PrSnapshot) -> (Vec<String>, Vec<bool>) {
         .into_iter()
         .map(|a| a.login)
         .collect();
+    let reviews: Vec<ReviewFact<'_>> = pr
+        .reviews
+        .iter()
+        .map(|r| ReviewFact {
+            author: &r.author,
+            state: r.state.as_str(),
+            submitted_at: &r.submitted_at,
+        })
+        .collect();
+    let approved_at = approved_at(&reviews, "me");
     let unanswered = pr
         .threads
         .iter()
-        .map(|t| is_unanswered(t, "me", mine))
+        .map(|t| is_unanswered(t, "me", mine, approved_at))
         .collect();
     (awaiting, unanswered)
 }

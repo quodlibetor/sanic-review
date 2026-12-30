@@ -28,7 +28,7 @@ use sanic_core::{
     pr::{CONVERSATION_THREAD, ClosedAs, Comment, PrKey, PrSnapshot, TeamRef, is_login},
     run::Side,
     stack::StackPlace,
-    state::{PrState, RequiredChecks, ReviewFact, StateFacts},
+    state::{PrState, RequiredChecks, ReviewFact, StateFacts, approved_at},
     trigger::{Known, Trigger},
 };
 
@@ -143,6 +143,23 @@ pub use runs::{
 /// own, so file databases use WAL and a busy timeout.
 pub struct Store {
     conn: Connection,
+}
+
+/// One review, as [`Store::stored_reviews`] reads it.
+struct StoredReview {
+    author: String,
+    state: String,
+    submitted_at: String,
+}
+
+impl StoredReview {
+    fn fact(&self) -> ReviewFact<'_> {
+        ReviewFact {
+            author: &self.author,
+            state: &self.state,
+            submitted_at: &self.submitted_at,
+        }
+    }
 }
 
 /// A tracked PR's fields that decide whether it's reviewed automatically.
@@ -641,28 +658,8 @@ impl Store {
                 },
             )?;
         let threads = self.threads(key)?;
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT author, state, submitted_at FROM reviews
-             WHERE repo = ?1 AND number = ?2 AND NOT by_bot
-             ORDER BY submitted_at, rowid",
-        )?;
-        let reviews = stmt
-            .query_map(params![key.repo.to_string(), key.number], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let reviews: Vec<ReviewFact<'_>> = reviews
-            .iter()
-            .map(|(author, state, submitted_at)| ReviewFact {
-                author,
-                state,
-                submitted_at,
-            })
-            .collect();
+        let reviews = self.stored_reviews(key)?;
+        let reviews: Vec<ReviewFact<'_>> = reviews.iter().map(StoredReview::fact).collect();
         Ok(PrState::new(&StateFacts {
             review_decision: decision.as_deref(),
             merge_state: merge.as_deref(),
@@ -677,6 +674,34 @@ impl Store {
             last_push: last_push.as_deref(),
             ignore,
         }))
+    }
+
+    /// When `me` last approved `key`, as last polled: what [`Self::pr_state`]
+    /// counts unanswered threads with, for telling which they are with
+    /// [`sanic_core::state::is_unanswered`].
+    pub fn approved_at(&self, key: &PrKey, me: &str) -> Result<Option<String>> {
+        let reviews = self.stored_reviews(key)?;
+        let reviews: Vec<ReviewFact<'_>> = reviews.iter().map(StoredReview::fact).collect();
+        Ok(approved_at(&reviews, me).map(str::to_owned))
+    }
+
+    /// `key`'s reviews, oldest first, bots' left out.
+    fn stored_reviews(&self, key: &PrKey) -> Result<Vec<StoredReview>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT author, state, submitted_at FROM reviews
+             WHERE repo = ?1 AND number = ?2 AND NOT by_bot
+             ORDER BY submitted_at, rowid",
+        )?;
+        let reviews = stmt
+            .query_map(params![key.repo.to_string(), key.number], |row| {
+                Ok(StoredReview {
+                    author: row.get(0)?,
+                    state: row.get(1)?,
+                    submitted_at: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(reviews)
     }
 
     pub fn tracked_prs(&self) -> Result<u32> {
@@ -1066,8 +1091,10 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot, fetched: Fetched) -> R
             "INSERT INTO reviews (id, repo, number, author, state, body, submitted_at,
                                   commit_sha, by_bot)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             -- A pending review keeps its id once submitted, and has no time before.
              ON CONFLICT (id) DO UPDATE SET state = excluded.state, body = excluded.body,
-                 commit_sha = excluded.commit_sha, by_bot = excluded.by_bot",
+                 submitted_at = excluded.submitted_at, commit_sha = excluded.commit_sha,
+                 by_bot = excluded.by_bot",
             params![
                 r.id,
                 repo,
@@ -1967,7 +1994,7 @@ mod tests {
             let threads = store.threads(&key).unwrap();
             let unanswered: Vec<String> = threads
                 .iter()
-                .filter(|t| is_unanswered(t, "me", false))
+                .filter(|t| is_unanswered(t, "me", false, None))
                 .map(|t| t.id.clone())
                 .collect();
             let awaiting: Vec<(String, u32)> = awaiting(&threads, "me", Some("alice"))
@@ -1986,6 +2013,75 @@ mod tests {
         snap.threads[3].comments.remove(1);
         store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(stands(&store), (vec![], vec![("alice".into(), 2)]));
+    }
+
+    /// The PR page marks threads with [`Store::approved_at`] and the list
+    /// counts them with [`Store::pr_state`].
+    #[test]
+    fn your_approval_answers_threads_in_the_count_and_one_by_one() {
+        use sanic_core::state::is_unanswered;
+
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = PrSnapshot {
+            threads: vec![
+                conversation(vec![], true),
+                inline(
+                    "t1",
+                    vec![said("c1", "me", 1), said("c2", "alice", 2)],
+                    true,
+                ),
+                inline(
+                    "t2",
+                    vec![said("d1", "me", 1), said("d2", "alice", 5)],
+                    true,
+                ),
+            ],
+            threads_complete: true,
+            reviews: vec![],
+            ..snapshot()
+        };
+        let key = snap.key.clone();
+        let mut polled = |snap: &PrSnapshot| {
+            store.record_whole(snap, "me", "default", &[]).unwrap();
+            let approved_at = store.approved_at(&key, "me").unwrap();
+            let marked: Vec<String> = store
+                .threads(&key)
+                .unwrap()
+                .into_iter()
+                .filter(|t| is_unanswered(t, "me", false, approved_at.as_deref()))
+                .map(|t| t.id)
+                .collect();
+            let counted = store.pr_state(&key, "me", false, &[]).unwrap().unanswered;
+            assert_eq!(usize::try_from(counted).unwrap(), marked.len());
+            marked
+        };
+        assert_eq!(polled(&snap), ["t1", "t2"]);
+
+        // Begun on GitHub and not submitted, it has no time.
+        snap.reviews = vec![Review {
+            id: "yours".into(),
+            author: "Me".into(),
+            state: ReviewState::Pending,
+            body: String::new(),
+            submitted_at: String::new(),
+            commit: Some("h1".into()),
+            by_bot: false,
+        }];
+        assert_eq!(polled(&snap), ["t1", "t2"]);
+        // Submitted, it's the same review, with one.
+        snap.reviews[0].state = ReviewState::Approved;
+        snap.reviews[0].submitted_at = "2026-01-01T00:00:03Z".into();
+        assert_eq!(polled(&snap), ["t2"]);
+        // Alice drafted a reply before it, and submits that after.
+        let mut drafted = said("c3", "alice", 2);
+        drafted.published_at = Some("2026-01-01T00:00:04Z".into());
+        snap.threads[1].comments.push(drafted);
+        assert_eq!(polled(&snap), ["t1", "t2"]);
+        snap.threads[1].comments.pop();
+        assert_eq!(polled(&snap), ["t2"]);
+        // Dismissed, it's no approval any more.
+        snap.reviews[0].state = ReviewState::Dismissed;
+        assert_eq!(polled(&snap), ["t1", "t2"]);
     }
 
     #[test]
@@ -2017,7 +2113,7 @@ mod tests {
                 .unwrap();
                 let thread = store.threads(&key).unwrap().remove(1);
                 let at = thread.comments[0].published_at.clone();
-                (at, is_unanswered(&thread, "me", false))
+                (at, is_unanswered(&thread, "me", false, None))
             };
             // Not known, as in a row from before it was asked for.
             snap.threads[1].comments[0].published_at = None;
@@ -2048,7 +2144,7 @@ mod tests {
         let key = snap.key.clone();
         store.record_whole(&snap, "me", "default", &[]).unwrap();
         let unanswered =
-            |store: &Store| is_unanswered(&store.threads(&key).unwrap()[0], "me", true);
+            |store: &Store| is_unanswered(&store.threads(&key).unwrap()[0], "me", true, None);
         assert!(!unanswered(&store));
 
         // Bob's comment deleted: Carol's waits on you again.

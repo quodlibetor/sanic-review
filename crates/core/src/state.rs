@@ -240,7 +240,7 @@ fn checks_of(checks: Option<&str>, required: Option<RequiredChecks>) -> Checks {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PrState {
     pub approval: Approval,
-    /// Threads with a comment newer than your latest answer in them.
+    /// Threads that wait on your answer; see [`is_unanswered`].
     pub unanswered: u32,
     /// Your own PR, where changes requested are yours to make.
     pub mine: bool,
@@ -495,14 +495,15 @@ fn feedback(facts: &StateFacts<'_>) -> Feedback {
 /// else's comment (not a bot's) is newer than your latest answer, your own
 /// comment or your reaction to any comment in it. `mine` is your own PR,
 /// where every thread can need you; on someone else's only the threads
-/// you've commented in can, as for reply triggers.
+/// you've commented in can, as for reply triggers, and approving it, last
+/// at `approved_at` (see [`approved_at`]), answers them all.
 ///
 /// Someone else's comment counts from when you could see it, and yours from
 /// when you wrote it: a reply you drafted before theirs came doesn't answer
 /// it, whenever you submitted yours. Your reaction to a comment is never
 /// from before you could see that, whatever time stands in for it.
 #[must_use]
-pub fn is_unanswered(thread: &Thread, me: &str, mine: bool) -> bool {
+pub fn is_unanswered(thread: &Thread, me: &str, mine: bool, approved_at: Option<&str>) -> bool {
     let is_me = |login: &str| is_login(login, me);
     if thread.resolved {
         return false;
@@ -521,6 +522,7 @@ pub fn is_unanswered(thread: &Thread, me: &str, mine: bool) -> bool {
                 .iter()
                 .filter_map(|c| c.reacted_at.as_deref().map(|at| at.max(c.published()))),
         )
+        .chain(approved_at.filter(|_| !mine))
         .max();
     match answered {
         Some(at) => others_spoke_after(&thread.comments, me, at),
@@ -529,6 +531,17 @@ pub fn is_unanswered(thread: &Thread, me: &str, mine: bool) -> bool {
             .iter()
             .any(|c| !is_me(&c.author) && !c.by_bot),
     }
+}
+
+/// When you last approved the PR, for [`is_unanswered`]: your latest review
+/// that still counts as an approval, which a dismissed one doesn't.
+#[must_use]
+pub fn approved_at<'a>(reviews: &[ReviewFact<'a>], me: &str) -> Option<&'a str> {
+    reviews
+        .iter()
+        .filter(|r| r.state == "APPROVED" && is_login(r.author, me))
+        .map(|r| r.submitted_at)
+        .max()
 }
 
 /// Whether a comment in `comments` by someone else (not a bot) was
@@ -549,10 +562,11 @@ pub fn others_spoke_after<'a>(
 
 /// How many of `facts`' threads wait on your answer.
 fn unanswered(facts: &StateFacts<'_>) -> u32 {
+    let approved_at = approved_at(facts.reviews, facts.me);
     let count = facts
         .threads
         .iter()
-        .filter(|thread| is_unanswered(thread, facts.me, facts.mine))
+        .filter(|thread| is_unanswered(thread, facts.me, facts.mine, approved_at))
         .count();
     // A poll fetches far fewer threads than that.
     u32::try_from(count).unwrap_or(u32::MAX)
@@ -701,13 +715,17 @@ mod tests {
     }
 
     fn count(threads: &[Thread], mine: bool) -> u32 {
+        count_with(threads, &[], mine)
+    }
+
+    fn count_with(threads: &[Thread], reviews: &[ReviewFact<'_>], mine: bool) -> u32 {
         PrState::new(&StateFacts {
             review_decision: None,
             merge_state: None,
             checks: None,
             required_checks: None,
             threads,
-            reviews: &[],
+            reviews,
             me: "Me",
             mine,
             is_draft: false,
@@ -1029,18 +1047,111 @@ mod tests {
             thread(vec![comment("me", "01"), comment("bob", "02")]),
             thread(vec![comment("bob", "01"), comment("me", "02")]),
             thread(vec![comment("bob", "01")]),
+            thread(vec![comment("me", "01"), comment("bob", "04")]),
             resolved,
         ];
-        for mine in [true, false] {
+        let approval = [review("me", "APPROVED", "03")];
+        for (mine, reviews, expected) in [
+            (true, &[][..], 3),
+            (true, &approval, 3),
+            (false, &[], 2),
+            (false, &approval, 1),
+        ] {
+            let at = approved_at(reviews, "Me");
             let picked = threads
                 .iter()
-                .filter(|t| is_unanswered(t, "Me", mine))
+                .filter(|t| is_unanswered(t, "Me", mine, at))
                 .count();
+            assert_eq!(picked, expected, "{mine}, {reviews:?}");
             assert_eq!(
                 u32::try_from(picked).unwrap(),
-                count(&threads, mine),
-                "{mine}"
+                count_with(&threads, reviews, mine),
+                "{mine}, {reviews:?}"
             );
+        }
+    }
+
+    /// `author`'s review, left at the second `at` as [`comment`] has it.
+    fn review<'a>(author: &'a str, state: &'a str, at: &str) -> ReviewFact<'a> {
+        let submitted_at = match at {
+            "01" => "2026-01-01T00:00:01Z",
+            "03" => "2026-01-01T00:00:03Z",
+            "05" => "2026-01-01T00:00:05Z",
+            _ => panic!("no time for {at}"),
+        };
+        ReviewFact {
+            author,
+            state,
+            submitted_at,
+        }
+    }
+
+    #[test]
+    fn your_approval_of_someones_pr_answers_what_came_before_it() {
+        // Bob replied to you at :02, in a thread and in the conversation.
+        let replied = thread(vec![comment("me", "01"), comment("bob", "02")]);
+        let mut conversation = replied.clone();
+        conversation.id = CONVERSATION_THREAD.into();
+        let threads = [replied.clone(), conversation];
+        let waits = |reviews: &[ReviewFact<'_>]| count_with(&threads, reviews, false);
+        assert_eq!(waits(&[]), 2);
+        assert_eq!(waits(&[review("ME", "APPROVED", "03")]), 0);
+        // One before his reply says nothing of it, unless you approved again.
+        let before = review("me", "APPROVED", "01");
+        assert_eq!(waits(&[before]), 2);
+        assert_eq!(waits(&[before, review("me", "APPROVED", "03")]), 0);
+
+        // No other review of yours answers, nor someone else's approval.
+        for (author, state) in [
+            ("me", "COMMENTED"),
+            ("me", "CHANGES_REQUESTED"),
+            ("me", "DISMISSED"),
+            ("me", "PENDING"),
+            ("carol", "APPROVED"),
+        ] {
+            let other = review(author, state, "03");
+            assert_eq!(waits(&[other]), 2, "{author} {state}");
+        }
+        // Nor does a later one take the approval's answer back.
+        for state in ["COMMENTED", "CHANGES_REQUESTED"] {
+            let then = [review("me", "APPROVED", "03"), review("me", state, "05")];
+            assert_eq!(waits(&then), 0, "{state}");
+        }
+    }
+
+    #[test]
+    fn a_comment_after_your_approval_waits_on_you_unless_a_bots() {
+        let approval = [review("me", "APPROVED", "03")];
+        let mut later = thread(vec![
+            comment("me", "01"),
+            comment("bob", "02"),
+            comment("bob", "04"),
+        ]);
+        assert_eq!(
+            count_with(std::slice::from_ref(&later), &approval, false),
+            1
+        );
+        later.comments[2].by_bot = true;
+        assert_eq!(count_with(&[later], &approval, false), 0);
+        // Threads you never joined still don't need you.
+        let theirs = thread(vec![comment("bob", "04")]);
+        assert_eq!(count_with(&[theirs], &approval, false), 0);
+    }
+
+    #[test]
+    fn a_reply_drafted_before_your_approval_and_submitted_after_waits_on_you() {
+        let approval = [review("me", "APPROVED", "03")];
+        let submitted = |at: &str| thread(vec![comment("me", "01"), drafted("bob", "02", at)]);
+        assert_eq!(count_with(&[submitted("04")], &approval, false), 1);
+        assert_eq!(count_with(&[submitted("02")], &approval, false), 0);
+    }
+
+    #[test]
+    fn on_your_own_pr_an_approval_answers_nothing() {
+        let threads = [thread(vec![comment("me", "01"), comment("bob", "02")])];
+        for author in ["me", "carol"] {
+            let approval = [review(author, "APPROVED", "03")];
+            assert_eq!(count_with(&threads, &approval, true), 1, "{author}");
         }
     }
 

@@ -20,7 +20,7 @@ use sanic_core::{
     run::Side,
 };
 use sanic_runner::diff::{CONTEXT, Change, DiffFile, DiffIndex, DiffLine, Hunk};
-use sanic_store::{DraftRow, Posted, ReviewRun};
+use sanic_store::{DraftRow, ReviewRun};
 use serde::Deserialize;
 
 use crate::{
@@ -1132,8 +1132,7 @@ struct Loaded {
     /// Who opened the PR.
     pr_author: String,
     drafts: Vec<DraftRow>,
-    threads: Vec<Thread>,
-    posted: Posted,
+    polled: threads::Polled,
     diff: DiffIndex,
     revise: pr::Revise,
 }
@@ -1143,14 +1142,15 @@ impl Loaded {
     fn existing<'a>(&'a self, key: &'a PrKey, me: &'a str, now: SystemTime) -> Existing<'a> {
         Existing {
             key,
-            threads: &self.threads,
+            threads: &self.polled.threads,
             head: &self.head,
             run: self.run.as_ref().map(|run| run.id),
             pr_head: &self.pr_head,
             diff: Some(&self.diff),
             me,
             own_pr: self.own_pr,
-            posted: &self.posted,
+            approved_at: self.polled.approved_at.as_deref(),
+            posted: &self.polled.posted,
             pr_author: &self.pr_author,
             now,
         }
@@ -1173,7 +1173,7 @@ impl Loaded {
 
     fn load(app: &App, key: &PrKey, run_id: i64) -> Result<Self, Error> {
         let missing = || Error::NotFound(format!("{} has no run {run_id}", key.url()));
-        let (run, pr, drafts, threads, posted, revise) = {
+        let (run, pr, drafts, polled, revise) = {
             let store = app.store();
             let load = || -> color_eyre::Result<_> {
                 let Some(pr) = store.pr_page(key)? else {
@@ -1184,8 +1184,8 @@ impl Loaded {
                 };
                 let drafts = store.draft_rows(run.id)?;
                 let revise = pr::Revise::load(&store, key, &run)?;
-                let (threads, posted) = threads::load(&store, key, &app.me)?;
-                Ok(Some((run, pr, drafts, threads, posted, revise)))
+                let polled = threads::load(&store, key, &app.me)?;
+                Ok(Some((run, pr, drafts, polled, revise)))
             };
             load().map_err(Error::pr(key))?.ok_or_else(missing)?
         };
@@ -1199,8 +1199,7 @@ impl Loaded {
             own_pr: sanic_core::pr::is_login(&pr.author, &app.me),
             pr_author: pr.author,
             drafts,
-            threads,
-            posted,
+            polled,
             diff,
             revise,
         })
@@ -1208,14 +1207,14 @@ impl Loaded {
 
     /// The PR's diff at `head` on `base`, as the PR page kept it.
     fn load_head(app: &App, key: &PrKey, head: &str, base: &str) -> Result<Self, Error> {
-        let (pr, threads, posted) = {
+        let (pr, polled) = {
             let store = app.store();
             let load = || -> color_eyre::Result<_> {
                 let Some(pr) = store.pr_page(key)? else {
                     return Ok(None);
                 };
-                let (threads, posted) = threads::load(&store, key, &app.me)?;
-                Ok(Some((pr, threads, posted)))
+                let polled = threads::load(&store, key, &app.me)?;
+                Ok(Some((pr, polled)))
             };
             load()
                 .map_err(Error::pr(key))?
@@ -1235,8 +1234,7 @@ impl Loaded {
             own_pr: sanic_core::pr::is_login(&pr.author, &app.me),
             pr_author: pr.author,
             drafts: Vec::new(),
-            threads,
-            posted,
+            polled,
             diff,
             revise: pr::Revise::default(),
         })

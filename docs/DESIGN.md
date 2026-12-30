@@ -5994,10 +5994,12 @@ fonttools (run through `uv`, which only this task needs) to
     after. `N awaiting` goes by when both were written.
     Your own comment answers, and so does your emoji reaction to any comment
     in the thread, as of the reaction's time; review threads only say
-    whether you reacted, not when, so the comment's time stands in. Bots'
-    comments never need an answer. On your own PRs every thread counts; on
-    reviews you owe, only threads you've commented in. Comments deleted on
-    GitHub count nowhere (see Deleted comments).
+    whether you reacted, not when, so the comment's time stands in.
+    Approving someone else's PR answers every thread on it, as of your latest
+    approval that isn't dismissed; no other review of yours does, nor
+    anyone else's. Bots' comments never need an answer. On your own PRs
+    every thread counts; on reviews you owe, only threads you've commented
+    in. Comments deleted on GitHub count nowhere (see Deleted comments).
 
   e.g. `approved · 2 unanswered`, or `—` when there's nothing to say.
   Unanswered comments are highlighted: you need to act. So are changes

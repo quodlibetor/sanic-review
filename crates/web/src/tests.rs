@@ -8457,6 +8457,55 @@ async fn the_conversation_is_in_the_section_the_status_line_counts() {
     assert!(meta_of(&page.body).contains("1 to answer"), "{}", page.body);
 }
 
+/// Approving someone's PR answers what they said before, on the list and
+/// on every page that marks threads.
+#[tokio::test]
+async fn your_approval_answers_threads_on_the_list_and_the_pr_page() {
+    let f = fixture(false).await;
+    let title = "Tune the spin dash";
+    let mut thread = review_thread("t-9", "src/lib.rs", Some(2), "me", "how fast?");
+    let mut reply = thread.comments[0].clone();
+    thread.comments[0].created_at = "2026-09-20T00:00:00Z".into();
+    reply.id = "t-9-c2".into();
+    reply.author = "quodlibetor".into();
+    reply.body = "gotta go fast".into();
+    reply.created_at = "2026-09-21T00:00:00Z".into();
+    thread.comments.push(reply);
+    let review = |state, at: &str| Review {
+        id: "r-9".into(),
+        author: "me".into(),
+        state,
+        body: String::new(),
+        submitted_at: at.into(),
+        commit: Some("head9".into()),
+        by_bot: false,
+    };
+    for (state, at, waits) in [
+        (ReviewState::Commented, "2026-09-22T00:00:00Z", true),
+        (ReviewState::Approved, "2026-09-20T12:00:00Z", true),
+        (ReviewState::Approved, "2026-09-22T00:00:00Z", false),
+    ] {
+        let snap = PrSnapshot {
+            threads: vec![thread.clone()],
+            reviews: vec![review(state, at)],
+            ..snapshot(9, "quodlibetor", title)
+        };
+        f.store().record_whole(&snap, "me", "default", &[]).unwrap();
+        let what = format!("{state:?} at {at}");
+        let index = f.get("/").await.body;
+        assert_eq!(
+            lead_row(&index, title).contains("1 to answer"),
+            waits,
+            "{what}"
+        );
+        let page = f.get("/pr/org/repo/9").await.body;
+        assert_eq!(page.contains("1 to answer"), waits, "{what}");
+        let section = threads_section(&page);
+        assert!(section.contains("gotta go fast"), "{what}: {section}");
+        assert_eq!(section.contains("waiting on you"), waits, "{what}");
+    }
+}
+
 /// A PR nothing here has reviewed has no diff and no mirror, so the code
 /// comes from the hunk GitHub shows the thread against.
 #[tokio::test]

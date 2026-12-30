@@ -42,6 +42,8 @@ pub struct Existing<'a> {
     /// Your own PR, where any thread can wait on you; see
     /// [`sanic_core::state::is_unanswered`].
     pub own_pr: bool,
+    /// When you last approved the PR, which answers the threads before it.
+    pub approved_at: Option<&'a str>,
     pub posted: &'a Posted,
     /// Who opened the PR, whose comments are badged; empty if unknown.
     pub pr_author: &'a str,
@@ -49,12 +51,26 @@ pub struct Existing<'a> {
     pub now: SystemTime,
 }
 
-/// `key`'s threads as last polled, and which of them its drafts were
-/// posted as.
-pub fn load(store: &Store, key: &PrKey, me: &str) -> color_eyre::Result<(Vec<Thread>, Posted)> {
+/// A PR's threads as last polled, and what [`Existing`] says of them from
+/// the store.
+#[derive(Debug)]
+pub struct Polled {
+    pub threads: Vec<Thread>,
+    /// Which of them its drafts were posted as.
+    pub posted: Posted,
+    /// See [`Existing::approved_at`].
+    pub approved_at: Option<String>,
+}
+
+/// `key`'s threads, for `me`.
+pub fn load(store: &Store, key: &PrKey, me: &str) -> color_eyre::Result<Polled> {
     let threads = store.threads(key)?;
     let posted = Posted::of(&threads, &store.posted_drafts(key)?, me);
-    Ok((threads, posted))
+    Ok(Polled {
+        threads,
+        posted,
+        approved_at: store.approved_at(key, me)?,
+    })
 }
 
 impl<'a> Existing<'a> {
@@ -123,7 +139,7 @@ impl<'a> Existing<'a> {
     /// Whether `thread` waits on your answer, by the same rule as the
     /// status line's count.
     pub fn waiting(self, thread: &Thread) -> bool {
-        is_unanswered(thread, self.me, self.own_pr)
+        is_unanswered(thread, self.me, self.own_pr, self.approved_at)
     }
 
     /// `thread` in full, labelled if it's yours; see [`thread_box_with`].

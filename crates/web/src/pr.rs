@@ -23,7 +23,7 @@ use sanic_core::{
 };
 use sanic_runner::diff::DiffIndex;
 use sanic_store::{
-    BodyWait, DraftRow, DraftStatus, OwedReview, Posted, PrPage, ReviewRun, Reviewer, ThreadChoice,
+    BodyWait, DraftRow, DraftStatus, OwedReview, PrPage, ReviewRun, Reviewer, ThreadChoice,
 };
 use serde::Deserialize;
 use tracing::{info, warn};
@@ -80,7 +80,7 @@ pub async fn page(
     Query(query): Query<PageQuery>,
 ) -> Result<Markup, Error> {
     let key = path.key()?;
-    let (pr, runs, shown, drafts, threads, posted, reviewers) = load(&app, &key, &query)
+    let (pr, runs, shown, drafts, polled, reviewers) = load(&app, &key, &query)
         .map_err(Error::pr(&key))?
         .ok_or_else(|| Error::Untracked(key.clone()))?;
     let diff = shown.as_ref().and_then(|run| read_diff(&app, run.id));
@@ -119,13 +119,7 @@ pub async fn page(
         starts,
         refresh: refresh.as_deref(),
     };
-    let existing = whole_pr(
-        &app,
-        &pr,
-        shown.as_ref(),
-        (&threads, &posted),
-        diff.as_ref(),
-    );
+    let existing = whole_pr(&app, &pr, shown.as_ref(), &polled, diff.as_ref());
     let ask = |thread: &Thread| ask_the_agent(&pr.key, shown.as_ref(), thread);
     // Under whichever tab is shown, after the drafts: threads are for once
     // you've read them, and so is the chat.
@@ -168,7 +162,7 @@ pub async fn page(
                 shown: shown.as_ref(),
                 other: other.as_ref(),
                 at_head: at_head.as_ref(),
-                threads: (&threads, &posted),
+                polled: &polled,
                 views: &views,
                 drift: drift.as_ref(),
             }, &side, &after))
@@ -254,8 +248,7 @@ type Loaded = (
     Vec<ReviewRun>,
     Option<ReviewRun>,
     Vec<DraftRow>,
-    Vec<Thread>,
-    Posted,
+    threads::Polled,
     Vec<Reviewer>,
 );
 
@@ -274,10 +267,10 @@ fn load(app: &App, key: &PrKey, query: &PageQuery) -> color_eyre::Result<Option<
         Some(run) => store.draft_rows(run.id)?,
         None => Vec::new(),
     };
-    let (threads, posted) = threads::load(&store, key, &app.me)?;
+    let polled = threads::load(&store, key, &app.me)?;
     let reviewers = store.pr_reviewers(key)?;
     store.record_view(key)?;
-    Ok(Some((pr, runs, shown, drafts, threads, posted, reviewers)))
+    Ok(Some((pr, runs, shown, drafts, polled, reviewers)))
 }
 
 /// What the page offers to start, decided from this PR alone, whatever
@@ -991,19 +984,20 @@ fn whole_pr<'a>(
     app: &'a App,
     pr: &'a PrPage,
     shown: Option<&'a ReviewRun>,
-    (threads, posted): (&'a [Thread], &'a Posted),
+    polled: &'a threads::Polled,
     diff: Option<&'a DiffIndex>,
 ) -> Existing<'a> {
     Existing {
         key: &pr.key,
-        threads,
+        threads: &polled.threads,
         head: shown.map_or(&pr.head_sha, |run| &run.head_sha),
         run: shown.map(|run| run.id),
         pr_head: &pr.head_sha,
         diff,
         me: &app.me,
         own_pr: is_login(&pr.author, &app.me),
-        posted,
+        approved_at: polled.approved_at.as_deref(),
+        posted: &polled.posted,
         pr_author: &pr.author,
         now: app.clock.now(),
     }
@@ -1093,7 +1087,7 @@ fn head_files(u: &Unfinished<'_>, at_head: &HeadDiff, files: Option<usize>) -> M
             (u.views.tabs(key, None, files))
             @match at_head {
                 HeadDiff::Ready(diff) => {
-                    @let existing = whole_pr(u.app, u.pr, None, u.threads, Some(diff));
+                    @let existing = whole_pr(u.app, u.pr, None, u.polled, Some(diff));
                     (strip::strip(None, threads::Summary::of(existing, &[]).as_ref().map(threads::Summary::line), tool_outputs::segment(u.app, key)))
                     (files::section(&files::Files {
                         app: u.app,
@@ -1180,12 +1174,12 @@ impl OtherDiff {
         app: &App,
         pr: &PrPage,
         runs: &[ReviewRun],
-        threads: (&[Thread], &Posted),
+        polled: &threads::Polled,
         views: &Views,
         drift: Option<&Drift<'_>>,
     ) -> Markup {
         let key = &pr.key;
-        let existing = whole_pr(app, pr, Some(&self.run), threads, Some(&self.diff));
+        let existing = whole_pr(app, pr, Some(&self.run), polled, Some(&self.diff));
         let n = run_number(runs, self.run.id);
         let run = html! { a href={ (pr_href(key)) "?run=" (self.run.id) } { "run " (n) } };
         let label = if self.own {
@@ -1220,7 +1214,7 @@ struct Unfinished<'a> {
     other: Option<&'a OtherDiff>,
     /// The PR's diff at its head, when no run has one.
     at_head: Option<&'a HeadDiff>,
-    threads: (&'a [Thread], &'a Posted),
+    polled: &'a threads::Polled,
     views: &'a Views,
     drift: Option<&'a Drift<'a>>,
 }
@@ -1251,7 +1245,7 @@ fn unfinished(u: &Unfinished<'_>, side: &Side<'_>, after: &Markup) -> Markup {
                 // that writes its own diff meanwhile replaces it.
                 div #prdiff {
                     @if let Some(files) = files { (u.views.tabs(key, None, files)) }
-                    (other.files(u.app, u.pr, u.runs, u.threads, u.views, u.drift))
+                    (other.files(u.app, u.pr, u.runs, u.polled, u.views, u.drift))
                 }
                 (actions)
                 (after)
@@ -2841,7 +2835,7 @@ fn decided(
     headers: &HeaderMap,
     change: impl FnOnce(&sanic_store::Store) -> color_eyre::Result<bool>,
 ) -> Result<Response, Error> {
-    let (draft, threads, posted, head, pr_head, pr_author, revise) = {
+    let (draft, polled, head, pr_head, pr_author, revise) = {
         let store = app.store();
         let Some(draft) = store.draft_row(id)? else {
             return Err(Error::NotFound(format!("there's no draft {id}")));
@@ -2866,8 +2860,8 @@ fn decided(
             let page = store.pr_page(&key)?;
             let pr_author = page.as_ref().map_or_default(|pr| pr.author.clone());
             let pr_head = page.map_or_default(|pr| pr.head_sha);
-            let (threads, posted) = threads::load(&store, &key, &app.me)?;
-            Ok((draft, threads, posted, head, pr_head, pr_author, revise))
+            let polled = threads::load(&store, &key, &app.me)?;
+            Ok((draft, polled, head, pr_head, pr_author, revise))
         };
         load().map_err(Error::pr(&key))?
     };
@@ -2875,14 +2869,15 @@ fn decided(
         let diff = read_diff(app, draft.run_id);
         let existing = Existing {
             key: &draft.key,
-            threads: &threads,
+            threads: &polled.threads,
             head: &head,
             run: Some(draft.run_id),
             pr_head: &pr_head,
             diff: diff.as_ref(),
             me: &app.me,
             own_pr: !pr_author.is_empty() && is_login(&pr_author, &app.me),
-            posted: &posted,
+            approved_at: polled.approved_at.as_deref(),
+            posted: &polled.posted,
             pr_author: &pr_author,
             now: app.clock.now(),
         };
