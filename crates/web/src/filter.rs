@@ -222,6 +222,29 @@ impl Filter {
         !self.picked.is_empty() || !self.text.trim().is_empty()
     }
 
+    /// The same text for every filter that asks the same, in whatever order
+    /// or case its picks and words are, and `None` for one that isn't on.
+    /// Only to compare: [`IndexQuery::href`] is the filter's URL.
+    pub fn key(&self) -> Option<String> {
+        let picks = self.picked.iter().map(|(facet, value)| {
+            let value = match facet {
+                Facet::Author | Facet::Reviewer | Facet::Repo => value.to_ascii_lowercase(),
+                Facet::Status | Facet::State => value.clone(),
+            };
+            (facet.key(), value)
+        });
+        let words = self.text.split_whitespace();
+        let mut pairs: Vec<(&str, String)> = picks
+            .chain(words.map(|word| ("q", word.to_lowercase())))
+            .collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        if pairs.is_empty() {
+            return None;
+        }
+        serde_urlencoded::to_string(&pairs).ok()
+    }
+
     pub fn picked(&self, facet: Facet) -> impl Iterator<Item = &str> {
         self.picked
             .iter()
@@ -886,6 +909,31 @@ mod tests {
         assert_eq!(IndexQuery::from_href(Some(&q.href())), q);
         assert_eq!(query("author=&q=+&archived=false").href(), "/");
         assert!(IndexQuery::parse(Some("archived=yes")).is_err());
+    }
+
+    #[test]
+    fn a_filters_key_is_the_same_however_its_spelled() {
+        let key = |q: &str| query(q).filter.key();
+        let one = key("author=bob&author=Alice&status=held&q=Retry+budget");
+        assert_eq!(
+            one.as_deref(),
+            Some("author=alice&author=bob&q=budget&q=retry&status=held")
+        );
+        for same in [
+            "q=budget++retry&status=held&author=alice&author=bob",
+            "archived=true&author=BOB&author=alice&status=held&q=retry&q=budget+retry",
+        ] {
+            assert_eq!(key(same), one, "{same}");
+        }
+        for other in [
+            "author=bob&status=held&q=retry+budget",
+            "reviewer=bob&reviewer=alice&status=held&q=retry+budget",
+            "author=bob&author=alice&status=held&q=retrybudget",
+            "author=bob&author=alice&status=held",
+        ] {
+            assert_ne!(key(other), one, "{other}");
+        }
+        assert_eq!(key("archived=true&q=+&author="), None);
     }
 
     #[test]

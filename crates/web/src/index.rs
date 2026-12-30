@@ -877,7 +877,8 @@ fn lists(
     html! {
         div #panes hx-get=(query.href()) hx-trigger=(crate::live::TRIGGER) hx-select="#panes"
             hx-select-oob=(filter::REFRESHED) hx-swap="outerHTML" data-archived-href=(toggled)
-            data-filtered[query.filter.is_active()] {
+            // By which the script tells a change of filter from a refresh.
+            data-filtered=[query.filter.key()] {
             (owed_list(app, overview, rows, groups, listed, query))
             (my_list(app, overview, rows, groups, listed, query))
             (rows.names())
@@ -1353,8 +1354,8 @@ fn clear_finished(app: &App, groups: &GroupRows, back: &str) -> Markup {
 /// PRs" counts against the members the tab lists before the filter, and in a
 /// group of your PRs the merged and closed ones too: `finished` is such a member's row, or `None` while the filter hides
 /// it. `needs` is whether a member is one of those the tab counts as needing
-/// you. A group with none starts folded, unless you filter: what you asked
-/// for isn't to be looked for.
+/// you. A group with none starts folded. While you filter, it's instead one
+/// with no rows left that does: what you asked for isn't to be looked for.
 #[expect(
     clippy::too_many_arguments,
     reason = "one caller a list, and each part is its own"
@@ -1391,10 +1392,15 @@ fn group_blocks<'l, 'a, P: Keyed, G>(
             .iter()
             .filter(|m| ended(m) || listed_keys.contains(m.member.key()))
             .count();
+        let folded = if query.filter.is_active() {
+            members.is_empty()
+        } else {
+            !for_you
+        };
         let in_tab = groups::InTab {
             rows: &members,
             listed: all,
-            folded: !for_you && !query.filter.is_active(),
+            folded,
         };
         blocks.push(groups::block(app, group, c, &in_tab, groups.back()));
     }

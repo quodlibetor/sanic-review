@@ -706,6 +706,27 @@ async fn moving_onto_a_folded_group_opens_it() {
     );
 }
 
+/// The script opens each box the filter leaves a row of, over the folds it
+/// remembers, and keeps those made under a filter only as long as it's on.
+#[tokio::test]
+async fn the_script_opens_what_a_filter_finds_and_forgets_its_folds() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let apply = between(&script, "function applyGroups()", "\n  }\n");
+    let order = [
+        "if (filter !== foldsUnder) {",
+        "filterFolds.clear();",
+        "if (filterFolds.has(group.id)) setOpen(group, filterFolds.get(group.id));",
+        "else if (filter !== undefined && hasRows(group)) setOpen(group, true);",
+        "else if (typeof groupState[group.id] === \"boolean\")",
+    ]
+    .map(|needle| position(apply, needle));
+    assert!(order.is_sorted(), "{apply}");
+    let record = between(&script, "function recordGroup(group, open)", "\n  }\n");
+    let kept = position(record, "filterFolds.set(group.id, open);\n      return;");
+    assert!(kept < position(record, "remember("), "{record}");
+}
+
 /// A group motion opened folds again once the selection leaves it, up out
 /// of its top or down out of its bottom alike, and folding it isn't stored.
 #[tokio::test]

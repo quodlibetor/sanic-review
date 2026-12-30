@@ -10755,7 +10755,8 @@ async fn a_title_is_bold_for_the_prs_the_tab_counts_as_needing_you() {
     }
 }
 
-/// A group with nothing for you starts folded unless you filter, and the tab
+/// A group with nothing for you starts folded, or while you filter, one the
+/// filter leaves nothing of, and the tab
 /// counts the rows with a ring.
 #[tokio::test]
 async fn groups_with_nothing_for_you_start_folded() {
@@ -10783,7 +10784,7 @@ async fn groups_with_nothing_for_you_start_folded() {
 
     // While you filter, no group hides what you asked for.
     let page = f.get("/?q=alone").await.body;
-    assert!(!folds(&page, quiet), "{page}");
+    assert!(!folds(&page, quiet) && folds(&page, wants), "{page}");
     assert!(page.contains("Left alone"), "{page}");
 
     // The table of groups, and the group's page, say the same.
@@ -10806,15 +10807,86 @@ async fn the_script_folds_a_group_with_nothing_for_you_unless_you_unfolded_it() 
         "else if (group.matches(\".lgroup\")) setOpen(group, opensItself(group));",
         "keptOpen.has(group.id) || holdsSelected(group);",
         // Open for a filter isn't open for good.
-        "if (open && !group.closest(\"[data-filtered]\")) keptOpen.add(group.id);",
+        "if (filterOn() !== undefined) return starts;",
         // A post has the groups in the page's order.
         "return copyRows().filter((r) => r === row || ticks.has(idOf(r)));",
     ] {
         assert!(script.contains(needle), "{needle}");
     }
-    assert!(!f.get("/").await.body.contains("data-filtered"));
-    let filtered = f.get("/?status=held").await.body;
-    assert!(filtered.contains(" data-filtered>"), "{filtered}");
+}
+
+/// The lists say which filter they're under, whatever facet it's of, so the
+/// script knows a change of filter from a refresh. Every group a filter leaves
+/// a PR of is open, and the others fold.
+#[tokio::test]
+async fn any_facet_marks_the_lists_filtered_and_opens_the_groups_it_finds() {
+    let f = fixture(false).await;
+    // Neither needs you, so without a filter both start folded.
+    let review = |snap: &PrSnapshot, author: &str| Review {
+        id: format!("{}-{author}", snap.key.number),
+        author: author.into(),
+        state: ReviewState::Commented,
+        body: String::new(),
+        submitted_at: "2026-09-20T00:00:00Z".into(),
+        commit: Some(snap.head_sha.clone()),
+        by_bot: false,
+    };
+    let [tails, amy] =
+        [(61, "tails", "knuckles"), (62, "amy", "shadow")].map(|(number, author, reviewer)| {
+            let group = f.new_label(author, None);
+            let mut snap = PrSnapshot {
+                author: author.into(),
+                ..quiet_snapshot(number, &format!("By {author}"))
+            };
+            snap.reviews = vec![review(&snap, reviewer)];
+            f.label_pr(group, &snap);
+            group
+        });
+    let folds =
+        |page: &str, id: i64| page.contains(&format!(r#"id="label-{id}" data-starts-folded>"#));
+    let page = f.get("/").await.body;
+    assert!(!page.contains("data-filtered"), "{page}");
+    assert!(folds(&page, tails) && folds(&page, amy), "{page}");
+
+    for (query, found) in [
+        ("author=tails", [true, false]),
+        ("author=tails&author=amy", [true, true]),
+        ("reviewer=shadow", [false, true]),
+        ("reviewer=knuckles&reviewer=shadow", [true, true]),
+        ("status=nothing-to-do&author=amy", [false, true]),
+        ("status=nothing-to-do&reviewer=knuckles", [true, false]),
+        ("author=tails&reviewer=shadow", [false, false]),
+        ("repo=org/repo", [true, true]),
+        ("q=tails", [true, false]),
+    ] {
+        let page = f.get(&format!("/?{query}")).await.body;
+        let open = [tails, amy].map(|group| !folds(&page, group));
+        assert_eq!(open, found, "{query}");
+        let rows = titles(list_of(&page, "owed"));
+        let listed = ["By tails", "By amy"].map(|title| rows.contains(&title));
+        assert_eq!(listed, found, "{query}: {rows:?}");
+        // The key has the pairs sorted.
+        let mut pairs: Vec<_> = query.split('&').collect();
+        pairs.sort_unstable();
+        let marked = format!(
+            r#" data-filtered="{}">"#,
+            pairs.join("&amp;").replace("org/", "org%2F")
+        );
+        assert!(page.contains(&marked), "{query}: {page}");
+    }
+
+    // The same filter sent in another order isn't a change of it.
+    let marked = r#" data-filtered="author=amy&amp;author=tails">"#;
+    for query in ["author=amy&author=tails", "author=Tails&author=amy"] {
+        let page = f.get(&format!("/?{query}")).await.body;
+        assert!(page.contains(marked), "{query}: {page}");
+    }
+    // What you type is text, in the attribute too.
+    let page = f.get("/?q=%22%3E%3Cb%3E").await.body;
+    assert!(
+        page.contains(r#" data-filtered="q=%22%3E%3Cb%3E">"#),
+        "{page}"
+    );
 }
 
 #[tokio::test]

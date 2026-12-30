@@ -3258,13 +3258,26 @@ fonttools (run through `uv`, which only this task needs) to
     The defaults are what the server renders, with or without the script,
     and never vary with the request.
 
+    While a filter is on, the script opens every box and part that has a row
+    it leaves: each group, Ungrouped, and Ungrouped's parts, even one you
+    folded before, so what you asked for is in view. Any filter does, however
+    it was set: the words, or a pick in any facet, Author and Reviewed by as
+    much as Status, by its box, its `all`, the gold chip, `n` or a link. A
+    fold of your own still works then, and a refresh keeps it, but it's only
+    for that filter: it isn't remembered, and it's gone once the filter
+    changes or the page loads again. Clearing the filter puts back the folds as they were remembered,
+    and the defaults. The lists say which filter they are under
+    (`data-filtered`, its picks and words, alike in any order or case), so
+    neither a refresh nor the same filter sent again is taken for a change of
+    filter, and one still being fetched changes nothing yet.
+
     The browser remembers each fold's last state by its fixed id
     (`owed-ungrouped`, `mine-ungrouped`, `owed-quiet`, `owed-skipped`,
     `mine-archived`, and each group's `label-<id>`) in `localStorage` (`sanic-review.groups`, a
     JSON map of id to open, like the tab), and the page keeps the map in
     memory too, so the live refresh, which swaps the lists in with the
     defaults, puts each back as you left it before it paints, even where
-    storage refuses writes. Only your own fold is a choice: the script's
+    storage refuses writes. Only your own fold, with no filter on, is a choice: the script's
     opening and closing, motion's included, aren't, and a refresh keeps a
     part motion opened open while the selection is in it. What is stored is
     read as booleans keyed by ids the page rendered, and never reaches HTML,
@@ -3952,15 +3965,16 @@ fonttools (run through `uv`, which only this task needs) to
       button; `h` or `z` on a member folds the group and selects its row. A
       folded group keeps its row, and `j`/`k` skip its members. The fold is
       remembered for this browser (the `sanic-review.groups` map, by the
-      group's `label-<id>`), and wins from then on. One you've never folded or unfolded starts folded when none
+      group's `label-<id>`), and wins from then on, except that a filter opens
+      each group it leaves a PR of, for as long as it's on (see Ungrouped's
+      parts above). One it leaves nothing of stays as you left it, or else
+      folded. With no filter, one you've never folded or unfolded starts folded when none
       of its shown PRs need you, as its row already says what there is, and
-      unfolded when some do, while a filter is on, so what it finds is in
-      view, and while the PR you've selected is in it. The server says which
+      unfolded when some do, and while the PR you've selected is in it. The server says which
       (`data-starts-folded`) and the script folds it, as the page loads: a
       group that's open stays open through the live refreshes until the next
       load, even once nothing in it needs you, since you may be reading it,
-      while one that starts to need you opens. Those only a filter opened
-      fold again without it. Without the script every group is open, since
+      while one that starts to need you opens. Without the script every group is open, since
       nothing there could unfold one.
     - **Ticks.** Each group row has a box to tick (`t`), and Copy for Slack
       from any row, by its button or `C`, takes that row and every ticked
