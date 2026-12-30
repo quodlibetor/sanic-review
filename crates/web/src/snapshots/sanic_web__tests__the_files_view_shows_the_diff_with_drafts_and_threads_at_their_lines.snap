@@ -28,25 +28,43 @@ expression: "readable(&f, view)"
 <fieldset class="verdict">
 <legend class="vh">Review verdict</legend>
 <label class="vcard" title="Feedback without approval.">
-<input type="radio" name="event" value="COMMENT">
-<span>
+<input type="radio" name="event" value="COMMENT" data-post="Post comments">
+<span class="vl">
 <b>Comment</b>
+</span>
+<span class="vk" aria-hidden="true">
+<span class="k">1</span>
 </span>
 </label>
 <label class="vcard" title="Feedback and approve merging.">
-<input type="radio" name="event" value="APPROVE">
-<span>
+<input type="radio" name="event" value="APPROVE" data-post="Approve this PR">
+<span class="vl">
 <b>Approve</b>
+</span>
+<span class="vk" aria-hidden="true">
+<span class="k">2</span>
 </span>
 </label>
 <label class="vcard" title="Feedback that must be addressed.">
-<input type="radio" name="event" value="REQUEST_CHANGES" checked>
-<span>
+<input type="radio" name="event" value="REQUEST_CHANGES" checked data-post="Post, requesting changes">
+<span class="vl">
 <b>Request changes</b> <span class="sugg" title="The agent's suggestion.">Agent suggests</span>
+</span>
+<span class="vk" aria-hidden="true">
+<span class="k">3</span>
 </span>
 </label>
 </fieldset>
-<button class="btn primary" id="preview" type="submit">Preview and submit<span class="k">p</span>
+<button class="btn primary" id="preview" type="submit" name="accept" value="all">
+<span class="w">Accept 3 and preview</span>
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span>
+</button>
+<button class="btn gone" id="preview-only" type="submit">
+<span class="w">Preview only the 0 accepted</span>
+<span class="k">p</span>
 </button>
 </form>
 <form id="accept-all-form" method="post" action="/pr/org/repo/7/runs/1/accept-all" hidden hx-post="/pr/org/repo/7/runs/1/accept-all" hx-target="main" hx-select="main" hx-swap="outerHTML">
@@ -96,6 +114,11 @@ expression: "readable(&f, view)"
 <button class="btn" type="button" data-clash="theirs">Discard my text</button>
 </div>
 <textarea name="body" rows="4">Mostly fine.</textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> save and accept · <span class="k">Esc</span> save</p>
 <button class="btn save" type="submit">Save</button>
 </form>
 <div class="acts">
@@ -124,6 +147,11 @@ expression: "readable(&f, view)"
 <input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> send to the agent · <span class="k">Esc</span> leave</p>
 <div class="go">
 <button class="btn go" type="submit">Revise with the agent</button>
 <span class="dim">Spends tokens. The result is a new run: this draft revised or dropped, the others as they stand.</span>
@@ -160,6 +188,11 @@ expression: "readable(&f, view)"
 <button class="btn" type="button" data-clash="theirs">Discard my text</button>
 </div>
 <textarea name="body" rows="4">This file isn't in the diff.</textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> save and accept · <span class="k">Esc</span> save</p>
 <button class="btn save" type="submit">Save</button>
 </form>
 <div class="acts">
@@ -188,6 +221,11 @@ expression: "readable(&f, view)"
 <input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> send to the agent · <span class="k">Esc</span> leave</p>
 <div class="go">
 <button class="btn go" type="submit">Revise with the agent</button>
 <span class="dim">Spends tokens. The result is a new run: this draft revised or dropped, the others as they stand.</span>
@@ -564,6 +602,11 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <button class="btn" type="button" data-clash="theirs">Discard my text</button>
 </div>
 <textarea name="body" rows="4">Why `m`?</textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> save and accept · <span class="k">Esc</span> save</p>
 <button class="btn save" type="submit">Save</button>
 </form>
 <form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-trigger="change" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
@@ -612,6 +655,11 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> send to the agent · <span class="k">Esc</span> leave</p>
 <div class="go">
 <button class="btn go" type="submit">Revise with the agent</button>
 <span class="dim">Spends tokens. The result is a new run: this draft revised or dropped, the others as they stand.</span>

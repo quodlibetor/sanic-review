@@ -2218,7 +2218,7 @@ async fn the_preview_warns_of_an_inline_path_that_hides_something() {
     assert!(!page.contains(checked), "{page}");
     set_path(&f, f.drafts[1], ODD_PATH);
     let page = f.get(&f.preview_uri("COMMENT")).await.body;
-    let (read, sent) = page.split_once(r#"<div class="wirecol">"#).unwrap();
+    let (read, sent) = page.split_once(r#"<details class="sent">"#).unwrap();
     assert!(read.contains("src/a\u{fffd}b\u{fffd}.rs"), "{read}");
     assert!(!read.contains(['\u{3164}', '\u{202e}']), "{read}");
     assert!(read.contains(checked), "{read}");
@@ -6149,9 +6149,9 @@ async fn replies_go_in_the_review_and_the_preview_shows_every_request() {
     let preview = f.get(&f.preview_uri("COMMENT")).await;
     assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
     let body = &preview.body;
-    let cols = &body
-        [body.find(r#"<div class="cols">"#).unwrap()..body.find("<form class=\"foot\"").unwrap()];
-    insta::assert_snapshot!(readable(&f, cols));
+    let shown = &body
+        [body.find(r#"<div class="check">"#).unwrap()..body.find("<form class=\"foot\"").unwrap()];
+    insta::assert_snapshot!(readable(&f, shown));
     let payload = hidden_value(body, "payload");
 
     let pending = json!({ "commit_id": "head7", "body": "Mostly fine.", "comments": [] });
@@ -6296,6 +6296,7 @@ async fn after_a_failed_thumbs_up_a_retry_sends_only_what_github_lacks() {
     let partly = confirm(payload.clone()).await;
     assert_eq!(partly.status, StatusCode::BAD_GATEWAY, "{}", partly.body);
     assert!(partly.body.contains("Partly posted"), "{}", partly.body);
+    assert!(!partly.body.contains(r#"id="posted""#), "{}", partly.body);
     // The way on is a Comment preview: an approval would be a second review.
     assert!(
         partly
@@ -7137,6 +7138,8 @@ async fn a_posted_review_lists_the_copies_it_marks_posted_in_other_runs() {
         );
     }
     assert!(card.contains("are word for word what was posted"), "{card}");
+    // There are drafts to look at, so the script stays on the card.
+    assert!(!card.contains(r#"id="posted""#), "{card}");
     // The revised one isn't a copy, so it isn't listed.
     assert!(!card.contains(&format!("draft {}<", ids[2])), "{card}");
     let status = |id: i64| {
@@ -11687,13 +11690,17 @@ async fn accept_all_is_hidden_without_pending_drafts() {
     );
     assert!(page.contains(r#"id="accept-all""#), "{page}");
 
-    // Rejecting every draft leaves nothing to accept.
+    // Rejecting every draft leaves nothing to accept. Its button keeps its
+    // room, so the ones under it stay where they are.
+    let hidden = r#"<button class="btn gone" id="accept-all""#;
+    let shown = r#"<button class="btn" id="accept-all""#;
+    assert!(page.contains(shown), "{page}");
     for id in f.drafts {
         f.post(&format!("/drafts/{id}/status"), &[("status", "rejected")])
             .await;
     }
     let page = f.get(&uri).await.body;
-    assert!(!page.contains("accept-all"), "{page}");
+    assert!(page.contains(hidden), "{page}");
     // One put back to pending brings it back.
     f.post(
         &format!("/drafts/{}/status", f.drafts[1]),
@@ -11713,8 +11720,260 @@ async fn accept_all_is_hidden_without_pending_drafts() {
     f.post(&accept_all_uri(m.run), &[]).await;
     assert_eq!(f.draft_status(m.flagged), "pending");
     let page = f.get(&uri).await.body;
-    assert!(!page.contains("accept-all"), "{page}");
+    assert!(page.contains(hidden), "{page}");
     assert!(page.contains("probably obsolete"), "{page}");
+}
+
+/// Your review's first button as the page has it without the script: it
+/// accepts what Accept all would, then previews.
+#[tokio::test]
+async fn accept_and_preview_accepts_what_accept_all_would() {
+    let f = fixture(false).await;
+    let guard = f.expecting_no_github().await;
+    let m = mixed(&f);
+    let page = f.get(&format!("/pr/org/repo/7?run={}", m.run)).await.body;
+    assert!(
+        page.contains(
+            r#"<button class="btn primary" id="preview" type="submit" name="accept" value="all"><span class="w">Accept 2 and preview</span>"#
+        ),
+        "{page}"
+    );
+    let form = format!("/pr/org/repo/7/runs/{}/preview", m.run);
+    // The other button leaves the undecided as they are.
+    let accepted = || {
+        let store = f.dashboard.app.store();
+        let rows = store.draft_rows(m.run).unwrap();
+        rows.iter().filter(|d| d.status == "accepted").count()
+    };
+    let before = accepted();
+    f.post(&form, &[("event", "COMMENT")]).await;
+    assert_eq!(accepted(), before);
+
+    let reply = f
+        .post(&form, &[("event", "COMMENT"), ("accept", "all")])
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(location(&reply), format!("{form}?event=COMMENT"));
+    assert_eq!(accepted(), before + 2);
+    assert_eq!(f.draft_status(m.flagged), "pending");
+    let page = f.get(&format!("/pr/org/repo/7?run={}", m.run)).await.body;
+    assert!(page.contains(r#"<span class="w">Preview</span>"#), "{page}");
+
+    // Another PR's run isn't this one's to accept.
+    let elsewhere = format!("/pr/org/repo/8/runs/{}/preview", f.run);
+    let reply = f
+        .post(&elsewhere, &[("event", "COMMENT"), ("accept", "all")])
+        .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    assert_eq!(f.status(0), "pending");
+    drop(guard);
+}
+
+/// Accepting on the way to the preview is no pick of a verdict: the form's
+/// own is the one that's previewed, and Approve still needs its pick.
+#[tokio::test]
+async fn accept_and_preview_keeps_the_forms_verdict() {
+    let f = fixture(false).await;
+    let form = format!("/pr/org/repo/7/runs/{}/preview", f.run);
+    let reply = f
+        .post(&form, &[("event", "APPROVE"), ("accept", "all")])
+        .await;
+    let to = location(&reply).to_owned();
+    assert!(to.contains("event=APPROVE&pick="), "{to}");
+    let preview = f.get(&to).await.body;
+    assert!(preview.contains(">Approve this PR<"), "{preview}");
+    let unpicked = f.get(&f.preview_uri("APPROVE")).await;
+    assert_eq!(unpicked.status, StatusCode::CONFLICT, "{}", unpicked.body);
+}
+
+/// Each verdict's button says what it does, in the preview and, for the
+/// script, on the PR's page.
+#[tokio::test]
+async fn the_post_button_says_the_verdict() {
+    let f = fixture(false).await;
+    accept_all(&f).await;
+    let page = f.get("/pr/org/repo/7").await.body;
+    for (event, says) in [
+        ("COMMENT", "Post comments"),
+        ("APPROVE", "Approve this PR"),
+        ("REQUEST_CHANGES", "Post, requesting changes"),
+    ] {
+        let preview = f.get(&f.picked_preview_uri(event).await).await.body;
+        assert!(
+            preview.contains(&format!(
+                r#"<button class="btn go" type="submit">{says}<span class="k">y</span>"#
+            )),
+            "{event}: {preview}"
+        );
+        assert!(
+            page.contains(&format!(r#"data-post="{says}""#)),
+            "{event}: {page}"
+        );
+    }
+}
+
+/// The part of the script from `from` to the end of the function there.
+fn script_fn<'a>(script: &'a str, from: &str) -> &'a str {
+    let rest = &script[position(script, from)..];
+    &rest[..position(rest, "\n  }\n")]
+}
+
+/// Whatever presses for it, a review is sent by one handler: once, never
+/// while its preview loads or waits, nor as it lands under a double press.
+#[tokio::test]
+async fn the_script_posts_only_a_preview_that_has_settled() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let send = script_fn(&script, "function sendReview(e)");
+    for check in [
+        r##"if (!form.matches("#submitpreview #confirm")) return;"##,
+        "preview.loading ||",
+        "waits ||",
+        "Date.now() - preview.at < SETTLE_MS ||",
+        "picked.value !== form.elements.event.value",
+        "spend(form)",
+        "e.preventDefault();",
+    ] {
+        assert!(send.contains(check), "{check}: {send}");
+    }
+    assert!(script.contains(r#"document.addEventListener("submit", sendReview);"#));
+    // Another verdict's preview takes the last one's form away at once, and
+    // only the last asked for shows.
+    let ask = script_fn(&script, "function askPreview(url, data)");
+    assert!(ask.contains("if (form) form.remove();"), "{ask}");
+    assert!(
+        ask.contains("if (ask !== preview.ask || otherRun(run)) return;"),
+        "{ask}"
+    );
+    // Each new job of the button starts the wait over.
+    for name in [
+        "function showPreview(fresh)",
+        "function closePreview(anyway)",
+    ] {
+        let part = script_fn(&script, name);
+        assert!(part.contains("preview.at = shown = Date.now();"), "{part}");
+    }
+    // So does a card whose comments have loaded, as it's swapped in and not
+    // once it settles, on its own page as on the PR's.
+    let loaded = &script[position(&script, "// A card that waited for the comments")..];
+    let loaded = &loaded[..position(loaded, "\n  });\n")];
+    for part in [
+        r#"addEventListener("htmx:afterSwap""#,
+        r##"matches("#submitpreview, #revisecard")"##,
+        "if (button && !button.disabled) preview.at = shown = Date.now();",
+    ] {
+        assert!(loaded.contains(part), "{part}: {loaded}");
+    }
+    // A press held down, or as the page opens, does nothing.
+    let keys = &script[position(&script, "// Ctrl/Cmd-Enter sends whatever you're in")..];
+    let keys = &keys[..position(keys, "// Keys typed into a box act on nothing")];
+    assert!(
+        keys.contains("if (e.repeat || Date.now() - shown < SETTLE_MS) return;"),
+        "{keys}"
+    );
+    // A box never posts one, and a review has no box.
+    let boxes = script_fn(&script, "function sendBox(box)");
+    assert!(
+        boxes.contains(r##"form.closest("#submitpreview")"##),
+        "{boxes}"
+    );
+}
+
+/// What you do to the drafts while a preview loads counts: it opens only
+/// once that's saved, of the text, the verdict and the run then on the page.
+#[tokio::test]
+async fn the_script_opens_no_preview_older_than_the_page() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let ask = script_fn(&script, "function askPreview(url, data)");
+    let shows = position(ask, "showPreview(fresh);");
+    for check in [
+        "whenAnswered(() => done(text))",
+        "otherRun(run)",
+        "if (textLeft()) {",
+        ".value !== event) {",
+        "if (asks !== asked) {",
+    ] {
+        assert!(position(ask, check) < shows, "{check}: {ask}");
+    }
+    // Accept all isn't sent for a run that's come up meanwhile either.
+    let start = script_fn(&script, "function startPreview(accept)");
+    assert_eq!(start.matches("|| otherRun(run)) return;").count(), 2);
+    // Nor is the page redrawn under a preview, or one coming.
+    let busy = script_fn(&script, "function midEdit(main)");
+    assert!(
+        busy.contains("return preview.loading || Boolean(previewPart()) ||"),
+        "{busy}"
+    );
+}
+
+/// A notice that stays until the next key outlasts those that get to its
+/// link and press it.
+#[tokio::test]
+async fn the_keys_to_a_notices_link_keep_the_notice() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let dismiss = script_fn(&script, "function dismissSticky(e)");
+    let hides = position(dismiss, "notice.hidden = true;");
+    for keep in [
+        "if (/^(Shift|Control|Alt|Meta)$/.test(e.key)) return;",
+        r#"if (link && e.key === (notice.contains(e.target) ? "Enter" : "Tab")) return;"#,
+    ] {
+        assert!(position(dismiss, keep) < hides, "{keep}: {dismiss}");
+    }
+    // Tab goes to it before it goes to the index's other list.
+    let tab = &script[position(&script, r#"case "Tab": {"#)..];
+    assert!(position(tab, "link.focus();") < position(tab, "setTab("));
+}
+
+/// The script's first step is Accept all's own form, so it accepts what that
+/// does, with its Undo, and stops at text of yours that isn't saved.
+#[tokio::test]
+async fn the_scripts_first_step_is_accept_all() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let start = script_fn(&script, "function startPreview(accept)");
+    assert!(
+        start.contains(r#"document.getElementById("accept-all-form").requestSubmit();"#),
+        "{start}"
+    );
+    assert!(start.contains("forEach(saveFirst)"), "{start}");
+    assert!(
+        start.contains("if (textLeft() || (accept && acceptable().length > 0)) closePreview();"),
+        "{start}"
+    );
+    // The form is there though nothing's left, for a draft you undo.
+    for id in f.drafts {
+        f.post(&format!("/drafts/{id}/status"), &[("status", "rejected")])
+            .await;
+    }
+    let page = f.get("/pr/org/repo/7").await.body;
+    assert!(page.contains(r#"<form id="accept-all-form""#), "{page}");
+    // In a draft's box it accepts by the button, which waits for the save.
+    let save = script_fn(&script, "function saveAndAccept(box)");
+    assert!(position(save, "box.blur();") < position(save, "button.click();"));
+    assert!(save.contains(r#"if (card.matches(".clash")) {"#), "{save}");
+}
+
+/// Only a post with nothing left to see goes on to the list, whose link to
+/// the review is GitHub's.
+#[tokio::test]
+async fn the_script_leaves_a_whole_post_for_the_list() {
+    let f = fixture(false).await;
+    let script = f.get("/assets/app.js").await.body;
+    let leave = script_fn(&script, "function leavePosted()");
+    assert!(
+        leave.contains(r#"const posted = document.getElementById("posted");"#),
+        "{leave}"
+    );
+    assert!(
+        leave.contains("window.location.replace(listLink().href);"),
+        "{leave}"
+    );
+    let say = script_fn(&script, "function sayPosted()");
+    assert!(say.contains(r"/^https:\/\//.test(posted.review)"), "{say}");
+    assert!(say.contains("link.textContent ="), "{say}");
+    assert!(!say.contains("innerHTML"), "{say}");
 }
 
 #[tokio::test]

@@ -21,6 +21,7 @@ use sanic_core::{
     state::RequiredChecks,
     status::{Standing, Status},
 };
+use sanic_github::ReviewEvent;
 use sanic_runner::diff::DiffIndex;
 use sanic_store::{
     BodyWait, DraftRow, DraftStatus, OwedReview, PrPage, ReviewRun, Reviewer, ThreadChoice,
@@ -1549,6 +1550,11 @@ fn outline(drafts: &[DraftRow]) -> Markup {
 /// something only this page can do (see `submit::pick`), and nothing is
 /// posted until the preview is confirmed. `compact` is the one-line bar
 /// the files view keeps above its diff.
+///
+/// The script shows the preview in the drafts' place, where the same button
+/// posts it, so everything over the button keeps its room when it has
+/// nothing to offer (`gone`), and the script finds each verdict's words for
+/// the button in its `data-post`.
 fn review_form(r: &Review<'_>, compact: bool) -> Markup {
     let (suggested, preselect) = verdicts(r.run, r.existing.own_pr, r.accepted_all);
     let preview = format!("{}/runs/{}/preview", pr_href(&r.pr.key), r.run.id);
@@ -1596,25 +1602,39 @@ fn review_form(r: &Review<'_>, compact: bool) -> Markup {
             (accept_all_button(acceptable))
             fieldset.verdict {
                 legend.vh { "Review verdict" }
-                @for (value, label, about) in [
-                    ("COMMENT", "Comment", "Feedback without approval."),
-                    ("APPROVE", "Approve", "Feedback and approve merging."),
-                    ("REQUEST_CHANGES", "Request changes", "Feedback that must be addressed."),
+                @for (event, about, k) in [
+                    (ReviewEvent::Comment, "Feedback without approval.", "1"),
+                    (ReviewEvent::Approve, "Feedback and approve merging.", "2"),
+                    (ReviewEvent::RequestChanges, "Feedback that must be addressed.", "3"),
                 ] {
+                    @let value = event.as_str();
                     label.vcard title=(about) {
-                        input type="radio" name="event" value=(value) checked[value == preselect];
-                        span {
-                            b { (label) }
+                        input type="radio" name="event" value=(value) checked[value == preselect]
+                            data-post=(submit::post_label(event));
+                        span.vl {
+                            b { (submit::verdict_label(event)) }
                             @if suggested == Some(value) {
                                 " " span.sugg title="The agent's suggestion." { "Agent suggests" }
                             }
                         }
+                        span.vk aria-hidden="true" { (keycap(k)) }
                     }
                 }
             }
-            button.btn.primary #preview type="submit" { "Preview and submit" (keycap("p")) }
+            button.btn.primary #preview type="submit" name="accept" value="all" {
+                span.w {
+                    @if acceptable > 0 { "Accept " (acceptable) " and preview" } @else { "Preview" }
+                }
+                (page::send_key())
+            }
+            button.btn.gone[acceptable == 0 || accepted == 0] #preview-only type="submit" {
+                span.w { "Preview only the " (accepted) " accepted" }
+                (keycap("p"))
+            }
             @if !compact {
-                p.nopost.dim { "Nothing is posted until you confirm the preview." }
+                p.nopost.dim data-sent-once=(submit::SENT_ONCE) {
+                    "Nothing is posted until you confirm the preview."
+                }
             }
         }
     }
@@ -1765,22 +1785,20 @@ fn acceptable(draft: &DraftRow) -> bool {
     draft.status == "pending" && draft.obsolete.is_none()
 }
 
-/// Accept all's button, for the review bar; none if `n`, how many it
-/// would accept, is 0. Its form is [`accept_all_after_bar`]'s: forms don't
-/// nest, and the bar is one.
+/// Accept all's button, for the review bar, keeping its room but unseen if
+/// `n`, how many it would accept, is 0. Its form is
+/// [`accept_all_after_bar`]'s: forms don't nest, and the bar is one.
 fn accept_all_button(n: usize) -> Markup {
     html! {
-        @if n > 0 {
-            button.btn #accept-all type="submit" form="accept-all-form"
-                title="Accept every pending draft; nothing is posted until you submit. Undo follows." {
-                "Accept all (" span data-accept-count { (n) } ")" (keycap("Y"))
-            }
+        button.btn.gone[n == 0] #accept-all type="submit" form="accept-all-form"
+            title="Accept every pending draft; nothing is posted until you submit. Undo follows." {
+            "Accept all (" span data-accept-count { (n) } ")" (keycap("Y"))
         }
     }
 }
 
-/// What follows the review bar: the form Accept all's button submits, if
-/// there's one, and the line about an Accept all just done. The form is
+/// What follows the review bar: the form Accept all's button submits,
+/// and the line about an Accept all just done. The form is
 /// posted with htmx when the script is here, redrawing the page's `main`
 /// so every card and the tally change at once, and as a plain form
 /// otherwise.
@@ -1793,12 +1811,10 @@ fn accept_all_after_bar(
 ) -> Markup {
     let action = format!("{}/runs/{}/accept-all", pr_href(key), run.id);
     html! {
-        @if drafts.iter().any(acceptable) {
-            form #accept-all-form method="post" action=(action) hidden
-                hx-post=(action) hx-target="main" hx-select="main" hx-swap="outerHTML" {
-                (csrf_field(app))
-                (view_fields(views))
-            }
+        form #accept-all-form method="post" action=(action) hidden
+            hx-post=(action) hx-target="main" hx-select="main" hx-swap="outerHTML" {
+            (csrf_field(app))
+            (view_fields(views))
         }
         @if let Some(note) = &views.accept {
             (note.line(app, key, run, drafts, views))
@@ -2238,6 +2254,7 @@ fn revise_form(app: &App, draft: &DraftRow, revise: &Revise) -> Markup {
                 @if let Some(since) = revise.since { input type="hidden" name="since" value=(since); }
                 textarea name="instruction" rows="2" required
                     placeholder="e.g. not true because …; focus on the fix; reword" {}
+                p.boxhint { (page::send_key()) " send to the agent · " (keycap("Esc")) " leave" }
                 div.go {
                     button.btn.go type="submit" { "Revise with the agent" }
                     span.dim {
@@ -2342,6 +2359,7 @@ fn draft_body(app: &App, draft: &DraftRow, diff: Option<&DiffIndex>, editable: b
                     button.btn type="button" data-clash="theirs" { "Discard my text" }
                 }
                 textarea name="body" rows="4" { (draft.body()) }
+                p.boxhint { (page::send_key()) " save and accept · " (keycap("Esc")) " save" }
                 // Without the script there's no click-to-edit: the box
                 // shows, with this.
                 button.btn.save type="submit" { "Save" }
@@ -2764,14 +2782,13 @@ fn drafted_run_of(app: &App, path: &submit::RunPath) -> Result<PrKey, Error> {
 }
 
 /// Accepts every pending draft of the run that the agent doesn't flag
-/// obsolete, then goes back to the page, which says how many. It only
-/// writes the store: posting stays Submit's, behind its preview.
-pub async fn accept_all(
-    State(app): State<Shared>,
-    Path(path): Path<submit::RunPath>,
-    Form(form): Form<AcceptAllForm>,
-) -> Result<Response, Error> {
-    let key = drafted_run_of(&app, &path)?;
+/// obsolete, returning the PR and their ids. It only writes the store:
+/// posting stays Submit's, behind its preview.
+pub(crate) async fn accept_pending(
+    app: &App,
+    path: &submit::RunPath,
+) -> Result<(PrKey, Vec<i64>), Error> {
+    let key = drafted_run_of(app, path)?;
     // As a status change is: not while a submit is reading the drafts.
     let _posting = app.posting.lock().await;
     let ids = app
@@ -2779,6 +2796,16 @@ pub async fn accept_all(
         .accept_pending(path.run)
         .map_err(Error::pr(&key))?;
     info!(url = %key.url(), run = path.run, accepted = ids.len(), "all pending drafts accepted from the dashboard");
+    Ok((key, ids))
+}
+
+/// Accept all, then back to the page, which says how many.
+pub async fn accept_all(
+    State(app): State<Shared>,
+    Path(path): Path<submit::RunPath>,
+    Form(form): Form<AcceptAllForm>,
+) -> Result<Response, Error> {
+    let (key, ids) = accept_pending(&app, &path).await?;
     Ok(back_to(
         &key,
         path.run,

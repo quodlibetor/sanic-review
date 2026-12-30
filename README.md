@@ -244,8 +244,10 @@ older ones are hidden and lets you widen the window.
 **Drafts.** A PR page shows the latest review's summary and comments, each
 with the diff lines around it. Click a draft (or press `e`) to edit it; `y`
 accepts, `n` rejects, `u` undoes, and `Y` accepts every pending draft at once
-(Undo puts them back; nothing is posted). Pick a verdict, preview exactly what will
-be sent, and confirm. Drafts on lines that aren't in the diff go into the
+(Undo puts them back; nothing is posted). Pick a verdict (`1`, `2`, `3`), then
+press Ctrl/Cmd-Enter twice, or click the same button twice: the first accepts
+what's left and previews exactly what will be sent, the second posts it and goes
+back to your list. Drafts on lines that aren't in the diff go into the
 review body instead of being dropped.
 
 ![A PR page: the review's Markdown summary with a code block and a private reviewer note, then drafts on their diff lines, one with a suggested change, and one that overlaps an existing review thread, offering to post it separately, react in the thread or reply there. Beside them, Your review lists every draft and whether it's decided, over the verdict and the button that previews the review.](docs/images/drafts.png)

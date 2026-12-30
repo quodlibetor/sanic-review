@@ -1,9 +1,7 @@
 ---
 source: crates/web/src/tests.rs
-expression: "readable(&f, cols)"
+expression: "readable(&f, shown)"
 ---
-<div class="cols">
-<div>
 <div class="check">
 <h2>Check before posting</h2>
 <ul>
@@ -65,38 +63,37 @@ expression: "readable(&f, cols)"
 </div>
 <div class="dim">in place of draft 3</div>
 </div>
-</div>
-<div class="wirecol">
-<h2>Exactly what's sent, 1 of 5 · <code>POST /repos/org/repo/pulls/7/reviews</code>
-</h2>
+<details class="sent">
+<summary>Exactly what's sent: 5 requests</summary>
+<p class="dim">1 of 5 · <code>POST /repos/org/repo/pulls/7/reviews</code>
+</p>
 <pre class="wire">{
   &quot;commit_id&quot;: &quot;head7&quot;,
   &quot;body&quot;: &quot;Mostly fine.&quot;,
   &quot;comments&quot;: []
 }</pre>
-<h2>Exactly what's sent, 2 of 5 · <code>GraphQL addPullRequestReviewThreadReply, with</code>
-</h2>
+<p class="dim">2 of 5 · <code>GraphQL addPullRequestReviewThreadReply, with</code>
+</p>
 <pre class="wire">{
   &quot;body&quot;: &quot;Why `m`?&quot;,
   &quot;review&quot;: &quot;&lt;the id of the review created above&gt;&quot;,
   &quot;thread&quot;: &quot;t-range&quot;
 }</pre>
-<h2>Exactly what's sent, 3 of 5 · <code>GraphQL submitPullRequestReview, with</code>
-</h2>
+<p class="dim">3 of 5 · <code>GraphQL submitPullRequestReview, with</code>
+</p>
 <pre class="wire">{
   &quot;body&quot;: &quot;Mostly fine.&quot;,
   &quot;event&quot;: &quot;COMMENT&quot;,
   &quot;review&quot;: &quot;&lt;the id of the review created above&gt;&quot;
 }</pre>
-<h2>Exactly what's sent, 4 of 5 · <code>GraphQL node (whether you've given it a 👍), with</code>
-</h2>
+<p class="dim">4 of 5 · <code>GraphQL node (whether you've given it a 👍), with</code>
+</p>
 <pre class="wire">{
   &quot;subject&quot;: &quot;t-outdated-c1&quot;
 }</pre>
-<h2>Exactly what's sent, 5 of 5 · <code>GraphQL addReaction (THUMBS_UP), unless you have, with</code>
-</h2>
+<p class="dim">5 of 5 · <code>GraphQL addReaction (THUMBS_UP), unless you have, with</code>
+</p>
 <pre class="wire">{
   &quot;subject&quot;: &quot;t-outdated-c1&quot;
 }</pre>
-</div>
-</div>
+</details>

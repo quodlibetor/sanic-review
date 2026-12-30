@@ -664,6 +664,16 @@ header.top a:hover {
   margin-left: var(--space-6);
 }
 
+/* The key that sends, as this keyboard has it. */
+.k.mod {
+  white-space: nowrap;
+}
+
+html:not(.mac) .k.mod .mac,
+.mac .k.mod .pc {
+  display: none;
+}
+
 /* A PR as owner/name#N, linking to GitHub. */
 .ref {
   font-family: var(--font-mono);
@@ -740,6 +750,11 @@ header.top a:hover {
 .button:hover,
 button:not([class]):hover {
   background: var(--raise);
+}
+
+/* With nothing to do, but keeping its room, so what's by it stays put. */
+.btn.gone {
+  visibility: hidden;
 }
 
 /* .btn's display would otherwise win over the attribute. */
@@ -2703,6 +2718,11 @@ fieldset label {
   border-radius: var(--radius-md);
 }
 
+#notice a {
+  color: inherit;
+  font-weight: 600;
+}
+
 #notice[hidden],
 #notify-modes[hidden] {
   display: none;
@@ -2859,11 +2879,8 @@ main:has(> .cf) {
   border: 0;
 }
 
-/* The submit preview: the review as it'll read, beside exactly what's
-   sent, and the confirm in a footer that stays in view. */
-main:has(> .cols) {
-  max-width: 90rem;
-}
+/* The submit preview: the review as it'll read, exactly what's sent folded
+   under it, and the confirm in a footer that stays in view. */
 
 /* A long name or path breaks rather than widen the page. */
 #submitpreview {
@@ -2974,26 +2991,17 @@ main:has(> .cols) {
   font-size: var(--text-md);
 }
 
-.cols {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 1.5rem;
-  align-items: start;
+.sent {
+  margin: 1.2rem 0;
+  font-size: var(--text-lg);
 }
 
-.wirecol {
-  position: sticky;
-  top: 0.75rem;
+.sent summary {
+  color: var(--accent);
+  cursor: pointer;
 }
 
-.wirecol h2 {
-  font-size: var(--text-md);
-  color: var(--dim);
-  margin: 1.2rem 0 var(--space-5);
-  font-weight: 600;
-}
-
-.wirecol pre {
+.sent pre {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: var(--space-10);
@@ -3025,14 +3033,46 @@ form.foot .dim {
   font-size: var(--text-md);
 }
 
-@media (max-width: 1100px) {
-  .cols {
-    grid-template-columns: minmax(0, 1fr);
-  }
+/* In the drafts' place, on the PR's page: your review stays, with its button
+   to post, so the preview's own buttons go. It's never shorter than the
+   window, so the page needn't scroll back to show it. */
+.previewing .prmain:not(#pv),
+.previewing > #prdiff > :not(#views, .yourreview, #pv),
+.previewing > #prdiff ~ * {
+  display: none;
+}
 
-  .wirecol {
-    position: static;
-  }
+#pv {
+  min-height: calc(100vh + 2rem);
+}
+
+#prdiff > #pv {
+  padding-top: var(--space-8);
+}
+
+#pv.stale {
+  opacity: 0.5;
+}
+
+#pv #submitpreview > h1 {
+  font-size: var(--text-4xl);
+  margin: 0 0 var(--space-5);
+}
+
+/* Its header has the title. */
+#pv .sumline .what {
+  display: none;
+}
+
+#pv form.foot {
+  position: static;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+#pv form.foot > :not(.note) {
+  display: none;
 }
 
 /* Chat with the reviewer: a compact card at the end of the PR page. */
@@ -3329,6 +3369,19 @@ main:has(> .prh) {
   max-height: calc(100vh - 1.5rem);
   overflow-y: auto;
   min-width: 0;
+}
+
+/* The page ends where the drafts do: with room under them, the sidebar,
+   which stays within their box, would be pushed up at the page's end, and
+   your review's button with it. */
+@media (width > 1000px) {
+  main:has(> .prcols) {
+    padding-bottom: 0;
+  }
+
+  .prmain {
+    padding-bottom: 4rem;
+  }
 }
 
 .sidesec {
@@ -3662,14 +3715,19 @@ details.prmore summary {
 .vcard {
   display: flex;
   margin-right: 0;
-  gap: var(--space-9);
-  align-items: flex-start;
+  gap: var(--space-7);
+  align-items: center;
   padding: var(--space-5) var(--space-9);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--card);
   font-size: var(--text-lg);
   cursor: pointer;
+}
+
+.vcard .vl {
+  flex: 1;
+  white-space: nowrap;
 }
 
 .vcard:has(input:checked) {
@@ -3683,13 +3741,17 @@ details.prmore summary {
 }
 
 .vcard input {
-  margin: 3px 0 0;
+  margin: 0;
+}
+
+.vcard .k {
+  margin-left: 0;
 }
 
 /* The agent's pick, in the tag's reversed ink. */
 .sugg {
   display: inline-block;
-  padding: 0 6px;
+  padding: 0 4px;
   border-radius: var(--radius-xs);
   background: var(--fg);
   color: var(--bg);
@@ -3699,12 +3761,25 @@ details.prmore summary {
   line-height: 16px;
 }
 
-.yourreview #preview {
+.yourreview :is(#preview, #preview-only) {
+  box-sizing: border-box;
   width: 100%;
   justify-content: center;
   align-items: center;
-  min-height: 36px;
   margin-top: var(--space-10);
+}
+
+.yourreview #preview {
+  min-height: 36px;
+}
+
+.yourreview #preview-only {
+  margin-top: var(--space-8);
+}
+
+.yourreview .btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .yourreview .nopost {
@@ -3726,10 +3801,10 @@ details.prmore summary {
   margin-top: var(--space-8);
 }
 
-.yourreview.compact .decided {
-  justify-content: flex-start;
-  margin: 0;
-  font-size: var(--text-md);
+/* On one line, the tally says how many are decided, and the help which key
+   picks which verdict. */
+.yourreview.compact :is(.decided, .vk) {
+  display: none;
 }
 
 .yourreview.compact .tally,
@@ -3748,9 +3823,15 @@ details.prmore summary {
   font-size: var(--text-md);
 }
 
+/* As wide as their longest words, so neither moves as they change. */
 .yourreview.compact #preview {
-  width: auto;
+  width: 16rem;
   min-height: 0;
+  margin: 0;
+}
+
+.yourreview.compact #preview-only {
+  width: 14rem;
   margin: 0;
 }
 
@@ -3764,7 +3845,7 @@ details.prmore summary {
     gap: var(--space-5) var(--space-10);
   }
 
-  .sidesec > .yourreview > :is(h3, .decided, .progress, .outline, .nopost) {
+  .sidesec > .yourreview :is(h3, .decided, .progress, .outline, .nopost, .vk) {
     display: none;
   }
 
@@ -3793,17 +3874,14 @@ details.prmore summary {
   }
 
   .sidesec > .yourreview #preview {
-    width: auto;
+    width: 16rem;
     min-height: 30px;
     margin: 0;
   }
-}
 
-/* The tally beside it says as much, and the line stays short enough for the
-   scroll margin above. */
-@media (max-width: 640px) {
-  .yourreview.compact .decided {
-    display: none;
+  .sidesec > .yourreview #preview-only {
+    width: 14rem;
+    margin: 0;
   }
 }
 
@@ -4248,6 +4326,22 @@ p.seen {
 
 .js .dc .save {
   display: none;
+}
+
+/* Its keys, which only the script takes. */
+.boxhint {
+  display: none;
+  margin: var(--space-4) 0 0;
+  color: var(--dim);
+  font-size: var(--text-sm);
+}
+
+.boxhint .k {
+  margin-left: 0;
+}
+
+.js .boxhint {
+  display: block;
 }
 
 /* Your unsaved text and the draft as it's become, both in view to choose. */
@@ -4950,6 +5044,14 @@ details.tree .legend {
 details.tree .legend .stag {
   line-height: 16px;
   padding: 0 6px;
+}
+
+/* Your review's bar takes two lines over it. */
+@media (width < 1430px) {
+  details.tree {
+    top: 5.4rem;
+    max-height: calc(100vh - 6.2rem);
+  }
 }
 
 @media (max-width: 1000px) {

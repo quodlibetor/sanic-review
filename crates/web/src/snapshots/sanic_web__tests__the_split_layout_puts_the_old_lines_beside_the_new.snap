@@ -347,6 +347,11 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <button class="btn" type="button" data-clash="theirs">Discard my text</button>
 </div>
 <textarea name="body" rows="4">Why `m`?</textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> save and accept · <span class="k">Esc</span> save</p>
 <button class="btn save" type="submit">Save</button>
 </form>
 <form class="choose" method="post" action="/drafts/2/thread" hx-post="/drafts/2/thread" hx-trigger="change" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:queue all">
@@ -395,6 +400,11 @@ It looks dead.">Is `m` used anywhere? It looks dead.</span>
 <input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> send to the agent · <span class="k">Esc</span> leave</p>
 <div class="go">
 <button class="btn go" type="submit">Revise with the agent</button>
 <span class="dim">Spends tokens. The result is a new run: this draft revised or dropped, the others as they stand.</span>

@@ -145,7 +145,7 @@ expression: "readable(&f, &waiting.body)"
 <th>
 <kbd>Ctrl/Cmd-Enter</kbd>
 </th>
-<td>paste box: preview; preview: add the PRs and queue their reviews</td>
+<td>paste box: preview; preview: add the PRs and queue their reviews; elsewhere: confirm, from a text box too</td>
 </tr>
 <tr>
 <th>

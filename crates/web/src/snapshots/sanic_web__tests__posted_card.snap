@@ -16,3 +16,5 @@ expression: "readable(&f, card_of(&posted.body))"
 </a>
 </div>
 </div>
+<span id="posted" hidden data-key="org/repo#7" data-says="Posted to repo#7 · Request changes" data-review="https://github.com/org/repo/pull/7#pullrequestreview-5">
+</span>

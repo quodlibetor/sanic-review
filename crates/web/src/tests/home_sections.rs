@@ -652,7 +652,7 @@ async fn leaving_a_group_motion_opened_folds_it_again() {
         refold.contains("if (group && list && !list.contains(group)) return;"),
         "{refold}"
     );
-    assert!(refold.contains("group.open = false;"), "{refold}");
+    assert!(refold.contains("setOpen(group, false);"), "{refold}");
     assert!(refold.contains("peeked.delete(id);"), "{refold}");
     assert!(!refold.contains("recordGroup"), "{refold}");
     assert!(!refold.contains("remember("), "{refold}");

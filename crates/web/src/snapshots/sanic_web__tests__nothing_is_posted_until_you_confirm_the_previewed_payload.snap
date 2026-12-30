@@ -88,14 +88,12 @@ expression: "readable(&f, &preview.body)"
 <h1>Post this review?</h1>
 <div class="sumline">
 <span class="verdict-chip rc">REQUEST CHANGES</span>
-<span>Add the thing <a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">org/repo#7 ↗</a>
+<span class="what">Add the thing <a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">org/repo#7 ↗</a>
 </span>
 <span>body + 1 inline comment</span>
 <span>at <code>head7</code>
 </span>
 </div>
-<div class="cols">
-<div>
 <div class="check">
 <h2>Check before posting</h2>
 <ul>
@@ -126,10 +124,11 @@ expression: "readable(&f, &preview.body)"
 <p>Why <code>m</code>?</p>
 </div>
 </div>
-</div>
-<div class="wirecol">
-<h2>Exactly what's sent · <code>POST /repos/org/repo/pulls/7/reviews</code>
-</h2>
+<details class="sent">
+<summary>Exactly what's sent: 1 request</summary>
+<p class="dim">
+<code>POST /repos/org/repo/pulls/7/reviews</code>
+</p>
 <pre class="wire">{
   &quot;commit_id&quot;: &quot;head7&quot;,
   &quot;body&quot;: &quot;Mostly fine; see inline.\n\n**[src/gone.rs:40](https://github.com/org/repo/blob/head7/src/gone.rs?plain=1#L40)**\n\nThis file isn't in the diff.&quot;,
@@ -143,14 +142,13 @@ expression: "readable(&f, &preview.body)"
     }
   ]
 }</pre>
-</div>
-</div>
+</details>
 <form class="foot" id="confirm" method="post" action="/pr/org/repo/7/runs/1/submit">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="event" value="REQUEST_CHANGES">
 <input type="hidden" name="payload" value="{&quot;left&quot;:null,&quot;review&quot;:{&quot;commit_id&quot;:&quot;head7&quot;,&quot;body&quot;:&quot;Mostly fine; see inline.\n\n**[src/gone.rs:40](https://github.com/org/repo/blob/head7/src/gone.rs?plain=1#L40)**\n\nThis file isn't in the diff.&quot;,&quot;event&quot;:&quot;REQUEST_CHANGES&quot;,&quot;comments&quot;:[{&quot;path&quot;:&quot;src/lib.rs&quot;,&quot;body&quot;:&quot;Why `m`?&quot;,&quot;line&quot;:3,&quot;side&quot;:&quot;RIGHT&quot;}]},&quot;replies&quot;:[],&quot;reactions&quot;:[]}">
 <input type="hidden" name="since" value="0">
-<button class="btn go" type="submit">Confirm and post to GitHub<span class="k">y</span>
+<button class="btn go" type="submit">Post, requesting changes<span class="k">y</span>
 </button>
 <a class="btn" id="cancel" href="/pr/org/repo/7?run=1">Back to the drafts<span class="k">Esc</span>
 </a>
@@ -200,7 +198,7 @@ expression: "readable(&f, &preview.body)"
 <th>
 <kbd>Ctrl/Cmd-Enter</kbd>
 </th>
-<td>paste box: preview; preview: add the PRs and queue their reviews</td>
+<td>paste box: preview; preview: add the PRs and queue their reviews; elsewhere: confirm, from a text box too</td>
 </tr>
 <tr>
 <th>

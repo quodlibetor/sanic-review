@@ -630,16 +630,24 @@ const PICK_AGAIN: &str =
 #[derive(Debug, Deserialize)]
 pub struct VerdictForm {
     event: ReviewEvent,
+    /// `all` from "Accept N and preview": first accepts what Accept all
+    /// would.
+    accept: Option<String>,
 }
 
 /// The PR page's verdict form: on to the preview, with a new pick for an
-/// approval.
+/// approval. The verdict is the one the form had, even if it accepts drafts
+/// first: this page can't tell a verdict you left from one you picked, so it
+/// doesn't take up the agent's Approve as Accept all's page does.
 pub async fn pick(
     State(app): State<Shared>,
     Path(path): Path<RunPath>,
     Form(form): Form<VerdictForm>,
 ) -> Result<Response, Error> {
     let key = path.pr().key()?;
+    if form.accept.as_deref() == Some("all") {
+        pr::accept_pending(&app, &path).await?;
+    }
     let preview = format!(
         "{}/runs/{}/preview?event={}",
         pr_href(&key),
@@ -757,31 +765,25 @@ pub async fn preview(
             pick.shown = Some(payload.clone());
         }
     }
-    let bare = built
-        .review
-        .as_ref()
-        .is_some_and(|r| r.body.is_empty() && r.comments.is_empty())
-        && built.replies.is_empty();
     let waits = Waits::of(&app, &pr.key, &built, Some(since))?;
     // Rereads itself until the comments it answers are there.
     let reread = waits.loading.then(|| query.href(&pr.key, path.run));
     let content = html! {
         h1 { "Post this review?" }
         (sumline(&pr, &built))
-        div.cols {
-            div {
-                (checklist(&built, &pr, &back))
-                (readable_review(&app, &pr, path.run, &built, &waits.failed))
+        (checklist(&built, &pr, &back))
+        (readable_review(&app, &pr, path.run, &built, &waits.failed))
+        details.sent {
+            summary {
+                "Exactly what's sent: " (steps.len())
+                @if steps.len() == 1 { " request" } @else { " requests" }
             }
-            div.wirecol {
-                @for (i, step) in steps.iter().enumerate() {
-                    h2 {
-                        "Exactly what's sent"
-                        @if steps.len() > 1 { ", " (i + 1) " of " (steps.len()) }
-                        " · " code { (step.endpoint) }
-                    }
-                    pre.wire { (step.body) }
+            @for (i, step) in steps.iter().enumerate() {
+                p.dim {
+                    @if steps.len() > 1 { (i + 1) " of " (steps.len()) " · " }
+                    code { (step.endpoint) }
                 }
+                pre.wire { (step.body) }
             }
         }
         form.foot #confirm method="post" action=(action) {
@@ -794,17 +796,10 @@ pub async fn preview(
             input type="hidden" name="since" value=(since);
             @if waits.loading { p.note.dim { (LOADING) } }
             button.btn.go type="submit" disabled[waits.loading] {
-                @if approve && bare {
-                    "Approve this PR"
-                } @else if approve {
-                    "Approve this PR with the above comments"
-                } @else {
-                    "Confirm and post to GitHub"
-                }
-                (keycap("y"))
+                (post_label(event)) (keycap("y"))
             }
             a.btn #cancel href=(back) { "Back to the drafts" (keycap("Esc")) }
-            span.dim { "Sent once, only if the drafts still match this preview." }
+            span.dim { (SENT_ONCE) }
         }
     };
     let content = page::rereading("submitpreview", reread.as_deref(), None, &content);
@@ -817,6 +812,28 @@ pub async fn preview(
     )
     .into_response())
 }
+
+/// A verdict's name, on its card in Your review.
+pub(crate) fn verdict_label(event: ReviewEvent) -> &'static str {
+    match event {
+        ReviewEvent::Comment => "Comment",
+        ReviewEvent::Approve => "Approve",
+        ReviewEvent::RequestChanges => "Request changes",
+    }
+}
+
+/// What the button that posts a review with verdict `event` says, here and
+/// in Your review once the preview has taken the drafts' place.
+pub(crate) fn post_label(event: ReviewEvent) -> &'static str {
+    match event {
+        ReviewEvent::Comment => "Post comments",
+        ReviewEvent::Approve => "Approve this PR",
+        ReviewEvent::RequestChanges => "Post, requesting changes",
+    }
+}
+
+/// What the preview says of its button.
+pub(crate) const SENT_ONCE: &str = "Sent once, only if the drafts still match this preview.";
 
 /// The soft lock on a run the PR has moved past: while a review of the
 /// PR's head is on its way, a confirm page asking whether to post against
@@ -906,7 +923,7 @@ fn sumline(pr: &PrPage, built: &Built) -> Markup {
     html! {
         div.sumline {
             span.verdict-chip.(verdict_class) { (chip) }
-            span { (clean_title(&pr.title)) " " (pr_ref(&pr.key)) }
+            span.what { (clean_title(&pr.title)) " " (pr_ref(&pr.key)) }
             span {
                 @if let Some(review) = review {
                     @if review.body.is_empty() { "no body" } @else { "body" }
@@ -1289,7 +1306,10 @@ pub async fn submit(
     } else {
         StatusCode::OK
     };
-    let content = posted_card(&pr, &built, &outcome, path.run);
+    let content = html! {
+        (posted_card(&pr, &built, &outcome, path.run))
+        @if outcome.nothing_left() { (posted_mark(&pr, &built, &outcome)) }
+    };
     let page = result_page(&app, key, outcome.heading(), &content);
     Ok((status, page).into_response())
 }
@@ -1943,6 +1963,14 @@ impl Outcome<'_> {
             (Some(_), ..) => "Partly posted",
         }
     }
+
+    /// Whether everything went, and its card has nothing for you to check.
+    fn nothing_left(&self) -> bool {
+        self.failed.is_none()
+            && self.copies.is_empty()
+            && self.copies_marked
+            && self.marking.is_empty()
+    }
 }
 
 /// The drafts that are word for word `copies` of posted ones, each linked
@@ -2048,6 +2076,24 @@ fn posted_card(pr: &PrPage, built: &Built, outcome: &Outcome<'_>, run: i64) -> M
     })
 }
 
+/// Marks the page of a post with nothing left to read or do, for the script
+/// to go on to the list, saying the same there. Any other outcome's page has
+/// no mark, so its card stays until you leave it.
+fn posted_mark(pr: &PrPage, built: &Built, outcome: &Outcome<'_>) -> Markup {
+    let key = &pr.key;
+    let to = format!("{}#{}", key.repo.name, key.number);
+    let says = match built.event() {
+        Some(event) => format!("Posted to {to} · {}", verdict_label(event)),
+        None => format!("Added {} 👍 on {to}", outcome.reacted),
+    };
+    // It's GitHub's to say, but only a web link is a link.
+    let review = outcome.posted.filter(|url| url.starts_with("https://"));
+    html! {
+        span #posted hidden data-key=(key) data-says=(says)
+            data-review=(review.unwrap_or(&key.url())) {}
+    }
+}
+
 /// A submit's outcome, in the card confirm pages use.
 fn result_card(
     pr: &PrPage,
@@ -2121,6 +2167,34 @@ mod tests {
             drop_reason: None,
             obsolete: None,
         }
+    }
+
+    #[test]
+    fn a_post_has_nothing_left_only_if_all_of_it_went_and_was_marked() {
+        let whole = || Outcome {
+            posted: Some("https://github.com/org/repo/pull/7#pullrequestreview-5"),
+            reacted: 0,
+            failed: None,
+            copies: Vec::new(),
+            copies_marked: true,
+            marking: Vec::new(),
+        };
+        assert!(whole().nothing_left());
+        let copies = Outcome {
+            copies: vec![(2, 9)],
+            ..whole()
+        };
+        assert!(!copies.nothing_left());
+        let unmarked_copies = Outcome {
+            copies_marked: false,
+            ..whole()
+        };
+        assert!(!unmarked_copies.nothing_left());
+        let unmarked = Outcome {
+            marking: vec![color_eyre::eyre::eyre!("the disk is full")],
+            ..whole()
+        };
+        assert!(!unmarked.nothing_left());
     }
 
     #[test]

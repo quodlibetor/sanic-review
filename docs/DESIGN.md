@@ -2941,7 +2941,8 @@ included (see Prompt assembly).
 The agent may suggest `approve`. The dashboard labels Approve as its
 suggestion, except on your own PR, which GitHub won't let you approve,
 but never preselects it on an ordinary load: picking Approve stays your
-own act (see Security). Clicking Accept all is such an act, so the page it
+own act (see Security). Accept all, or accepting on the way to the preview, is such
+an act, so the page it
 returns to checks the suggestion, Approve included, when it accepted drafts
 of that run.
 
@@ -4349,15 +4350,17 @@ fonttools (run through `uv`, which only this task needs) to
   and a sidebar, which stays in view while it fits the window. On a
   narrow window the sidebar's sections go under the drafts, except Your
   review, which is one line over them that stays in view, as it is over
-  the files: the tally, Accept all, the verdict and Preview and submit.
+  the files: the tally, Accept all, the verdict and its two buttons.
   Under everything else, the verdict would be out of reach while you
   decide. The sidebar
   has, in order: Your review (how many drafts are decided, "D of T
   decided" and how many are left, a bar of accepted and rejected, a list
   of every draft, Accept all, the verdict as three cards (Comment, Approve,
   Request changes, each explained on hover) with "Agent suggests" on the
-  suggested one, Preview and submit,
-  and "Nothing is posted until you confirm the preview."); Reviewers (each
+  suggested one and its key, 1, 2 or 3, then two buttons, "Accept N and
+  preview" ("Preview" with none to accept) and "Preview only the N
+  accepted", and "Nothing is posted until you confirm the preview."; see
+  Submit); Reviewers (each
   person's latest submitted review, newest first, bots left out, and
   you as Requested while a request to you stands; none, no section);
   Run details (which run is shown, "2 of 3" and when it finished, if there
@@ -4448,7 +4451,7 @@ fonttools (run through `uv`, which only this task needs) to
   "What will be posted", with no line under it to explain: what isn't
   posted says so on its own strip ("Private note · not posted", in words, as
   colour alone wouldn't say it in both themes), and that nothing is until
-  you confirm the preview is under Preview and submit. Under it is the summary, as the "Review body" card
+  you confirm the preview is under Your review's buttons. Under it is the summary, as the "Review body" card
   ("from you, as the top of the review", with its private-note strip),
   then "Comments on the code" with how many of the comments are pending, accepted and
   rejected (and posted or dismissed, when some are; the summary is in
@@ -4508,7 +4511,7 @@ fonttools (run through `uv`, which only this task needs) to
   which head the diff is at; the status strip over both views says when
   the PR has moved on since. It has no sidebar, so the diff has the width:
   Your review is one line above it instead (progress, tally, Accept all,
-  the verdict and Preview, the same form and rules), which stays in view,
+  the verdict and its two buttons, the same form and rules), which stays in view,
   and the actions and Run details are in a folded "PR actions and run
   details" under the files. The
   Review body card and the drafts that aren't on a line of the diff come
@@ -5027,10 +5030,15 @@ fonttools (run through `uv`, which only this task needs) to
   until you pick "Replace it with my text" or "Discard my text". Accept all
   waits for that too, on every draft, since it redraws the page. Text kept
   for you when you go back to the page is held the same way. Also accept (`y`),
-  reject (`n`), and undo back to pending (`u`).
+  reject (`n`), and undo back to pending (`u`). The keys `y` and `n` then select
+  the next draft you haven't decided, or the first when none is further on; `u`
+  stays put, and so does a click. `Ctrl/Cmd-Enter` in a draft's box saves the
+  text, accepts the draft and selects the next undecided one: the accept is sent
+  only once the save is in, so text that isn't saved, or that clashes with a
+  change made elsewhere, is never accepted.
   **Accept all** (`Y`) is in the review bar beside the tally, "Accept all
   (N)", and shows only while the shown run has a pending draft it would
-  take. It accepts every pending draft of that run, summary, inline
+  take, though it keeps its room, so what's under it stays where it is. It accepts every pending draft of that run, summary, inline
   comments and replies alike, as each one's own Accept does, in one
   statement (`Store::accept_pending`). It leaves every other draft as it
   is: rejected, posted, dismissed, already accepted, and a pending draft
@@ -5067,9 +5075,7 @@ fonttools (run through `uv`, which only this task needs) to
   then. With the script, the form swaps the page's `main`, so each card
   and the tally change together and the selected draft is kept; `retally`
   keeps N current as you decide drafts one by one, hiding the button at
-  0. It's drawn only if something is pending when the page loads, so a
-  draft put back to pending while none was waits for a reload to bring it
-  back. The PR's own actions are
+  0. A verdict you picked yourself outlasts the redraw. The PR's own actions are
   the TUI's: a review now, with a confirm, ignore by title, chat, and
   archive or unarchive, which writes the store as `sanic-review archive`
   does. Beside them, an effort select sets the PR's effort (see Effort
@@ -5113,6 +5119,15 @@ fonttools (run through `uv`, which only this task needs) to
   page and in a dialog's card. Only a stored `/labels/<id>` becomes the
   target; a missing, unreadable or odd value, a new tab, and storage off
   or no script all give the bare `/`, so a dead group can't trap the tab.
+  A review that went whole, with every draft marked and no copies of them
+  to look at, doesn't stay on its card while the script runs: the tab goes
+  on to that list, where a notice says what was posted and links to it on
+  GitHub, staying until a click or the next key (`Tab` goes to the link first, even on
+  the index, and `Enter` there opens it), and the next PR that needs you is selected, the one after it as
+  the list was when you left it, or else the first, so `Enter` opens it.
+  With none, nothing is selected. A post that failed or went in part, drafts
+  that couldn't be marked, and copies to check all stay on their card. The
+  server decides which it is, by a mark in the page (`#posted`).
   Each is its own page, and from
   the index or a PR page, `r`, the Review now link or Agent… opens that
   page's card as a dialog over the page instead, so you keep your place;
@@ -5421,14 +5436,42 @@ fonttools (run through `uv`, which only this task needs) to
 - **Submit.** You pick the verdict: comment, request changes or approve.
   The agent's suggestion is preselected, except approve, which is only
   labelled on an ordinary load and is checked on the page Accept all
-  returns to. An approval has to be picked on the PR page's verdict form
-  (see Security), so Approve in a URL alone is refused; the preview's
-  button then reads "Approve this PR", or "Approve this PR with the above
-  comments" when there are any. The preview shows the review as it'll read, rendered as
+  returns to. A verdict you pick wins over it. `1`, `2` and `3` pick
+  one, where one is offered. An approval has to be picked on the PR page's verdict form
+  (see Security), so Approve in a URL alone is refused. The button that
+  posts says what it does: "Post comments", "Approve this PR" or "Post,
+  requesting changes".
+
+  Posting takes two steps on one button, the first of Your review, or two
+  presses of `Ctrl/Cmd-Enter`. The first accepts every draft Accept all
+  would, by Accept all's own post, and shows the preview; when it accepted
+  some, the agent's suggestion is checked, Approve included, as after Accept
+  all. "Preview only the N accepted" (`p`) leaves the undecided drafts as
+  they are. The preview takes the drafts' place in the main column, under
+  the same header and beside the same sidebar, or under the bar in the files
+  view and a narrow window. The button, which is then the one that posts,
+  keeps its place in the window, wherever the page was scrolled to, and the
+  second step posts what the preview shows. Under it is "Back to the drafts" (`Esc`), which leaves them
+  accepted and where they were. Picking another verdict there asks for its
+  preview, and until that's shown there is nothing to post. The preview is
+  the server's page of it, asked for as the form would ask, and its form is
+  the one that's sent. Drafts whose text isn't saved, or clashes with a
+  change made elsewhere, stop the first step, also when you edit one while the
+  preview loads: it opens only once what you asked of the drafts is answered,
+  and is asked for again if that, or the verdict, changed. If the page has come
+  to show another run by then, nothing opens and a notice says so; the page
+  isn't redrawn by itself while a preview is open or loading. A refusal is a notice and a
+  question is a card, both over the drafts. Without the script, the first
+  button accepts and goes on to the preview's own page, with the verdict as
+  the form has it: the page never showed you Approve checked, so it isn't
+  taken up.
+
+  The preview shows the review as it'll read, rendered as
   Markdown (body, then each inline comment, then the replies in existing
-  threads and the 👍s), beside every request that will be sent, in order, each with its
-  exact JSON body or mutation variables, with the confirm in a footer
-  that stays in view; on a narrow window they stack. Above them, "Check
+  threads and the 👍s), and under it, folded, "Exactly what's sent": every request that
+  will be sent, in order, each with its
+  exact JSON body or mutation variables. On its own page the confirm is in a footer
+  that stays in view. Above them, "Check
   before posting" lists what to look at. First, when the PR had a review
   of yours pending on GitHub at the last poll (other than one an earlier
   submit here left, which is settled as below), "You have a pending
@@ -5849,7 +5892,8 @@ fonttools (run through `uv`, which only this task needs) to
   `f` switches a PR page between its drafts and the files changed (on the
   index it focuses the filter's text box), `s` the
   files changed between unified and split, `a` opens the selected draft's
-  Revise box, and
+  Revise box, `1`, `2` and `3` pick the verdict, `p` previews what's
+  accepted (see Submit), and
   on the index `v` and `d` open the selected row's reviewers (`v` again,
   what its failing optional checks mean) and lead
   popovers, which `Esc` closes (with `d` on a `.claude` hold's chip,
@@ -5880,9 +5924,20 @@ fonttools (run through `uv`, which only this task needs) to
   is on something of its own (a link, a button or other control, an
   action, or a popover or its opener) or ends a text selection; with Ctrl,
   Cmd or Shift, or a middle click, it opens in a new tab. The title stays a
-  link. Clicking a draft selects it. In the paste box and the preview,
-  `Ctrl/Cmd-Enter` previews and adds, and `Esc` in the paste box closes the
-  dialog, dropping the text; `y` sends neither. `q` closes the help, or else goes back to
+  link. Clicking a draft selects it. `Ctrl/Cmd-Enter` sends what you're
+  in. In a text box that's its text: a draft's is saved and accepted (see
+  Pages), a note to the agent sent, a line of text taken as `Enter` takes it,
+  and in the paste box and its preview it previews and adds. On a confirm
+  card it's `y`. On a PR's page, outside a box, it's the review's next step:
+  accept and preview, then post (see Submit). In a text box it never posts to
+  GitHub, and on a list's page, outside a box, it does nothing. Hints on the
+  buttons and under the boxes show it as `⌘⏎` on a Mac and `Ctrl ⏎` elsewhere.
+  `Esc` in the paste box closes the
+  dialog, dropping the text; `y` sends neither. On a PR's page, `Esc` with
+  nothing else to take it stops a preview that's loading, or else goes back to
+  the index as `q` does. While the preview is in the drafts' place it takes the
+  keys: `y` posts, `Esc`, `q` or `n` goes back to the drafts, `1`, `2` and `3`
+  pick the verdict, and none reaches the drafts behind it. `q` closes the help, or else goes back to
   the index. A confirm, page or dialog, takes `y`, and `Esc` or `q`
   cancels; on a result page `Esc` takes its way back. Keys are
   ignored while the focus is in a text field, and only then: text left unsaved
@@ -6711,10 +6766,24 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
     in a notice. A failure to reach the server leaves it spent, since the
     post may have landed.
 
-  Posts that go forward to another page stay plain: the review bar's to
-  the preview, the settings page's own switch, and submitting a review,
+  The review bar's post, to the preview, is sent by the script too, which
+  shows the answer in the drafts' place. Posts that go forward to another
+  page stay plain: the settings page's own switch, and submitting a review,
   whose pick and payload checks keep it from posting twice. Without the
   script, every form is a plain post.
+- One button accepts and then posts, so a press meant for the first step
+  must not be taken for the second. The review's form is only ever the one in
+  the server's preview, with its payload, its pick and its loading-comments
+  wait, and the server's checks on it are the same whichever page showed it.
+  Every way to send it, a key, a click on either button or `Enter` on one,
+  goes through one handler in the script, which refuses while a preview is
+  loading or waits for comments, while the page has only just shown it or the
+  button has only just come to post, the comments it waited for having loaded
+  included, when the verdict picked isn't the
+  preview's, and once it's been sent. Asking for another verdict's preview
+  removes the last one's form first. So a double click or double press, or a
+  key held down, gets as far as the preview. `Ctrl/Cmd-Enter` in a text box
+  never sends a review.
 - With `dashboard.confirm_local_actions` off, the cards of some actions
   that change only sanic-review's own state (see Confirms) are marked
   `data-direct`, and the page's script posts their form itself, in place
@@ -6749,18 +6818,22 @@ checkout's `.workspaces/`, never in your working copy. If the checkout has
   uses the pick up, posting only that payload from that run. So a preview
   URL from history, or a second `y`, can't post an approval again: an
   unknown, used or expired pick is refused, before anything is loaded,
-  with a note to pick Approve again on the PR page.
+  with a note to pick Approve again on the PR page. Each preview shown in
+  the drafts' place has its own pick, a fresh one when you change the verdict
+  and back.
 - Accept all and its Undo are POSTs behind the same token and origin
-  checks. They write only the store: neither reaches the GitHub client, so
-  neither posts anything, and Submit's preview, confirm and approval pick
+  checks. So is the review bar's with `accept=all`, which accepts as Accept
+  all does before it redirects to the preview, for a page without the script.
+  They write only the store: none reaches the GitHub client, so
+  none posts anything, and Submit's preview, confirm and approval pick
   are unchanged. The `accepted=` and `unaccepted=` parameters of the page
   they redirect to only change the words it shows, whether it offers Undo,
   and, when `accepted=` names drafts of the shown run, that the verdict
   form's default is the suggestion, Approve included. A link with such ids
   (in text the dashboard renders, or a reloaded redirect) therefore checks
   Approve without a click on Accept all. The risk is accepted: only the
-  default radio moves, and Approve still takes the form post, the preview's
-  "Approve this PR" button and the confirm, under a pick.
+  default radio changes, and Approve still takes the form post and the preview's
+  "Approve this PR" button, under a pick.
 - Responses forbid framing, so another page can't trick you into clicking
   Confirm, and the CSP allows only the dashboard's own scripts, styles and
   font. It lets

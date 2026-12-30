@@ -166,6 +166,11 @@ expression: "readable(&f, &page.body)"
 <button class="btn" type="button" data-clash="theirs">Discard my text</button>
 </div>
 <textarea name="body" rows="4">Mostly fine.</textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> save and accept · <span class="k">Esc</span> save</p>
 <button class="btn save" type="submit">Save</button>
 </form>
 <div class="acts">
@@ -194,6 +199,11 @@ expression: "readable(&f, &page.body)"
 <input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> send to the agent · <span class="k">Esc</span> leave</p>
 <div class="go">
 <button class="btn go" type="submit">Revise with the agent</button>
 <span class="dim">Spends tokens. The result is a new run: this draft revised or dropped, the others as they stand.</span>
@@ -280,6 +290,11 @@ expression: "readable(&f, &page.body)"
 <button class="btn" type="button" data-clash="theirs">Discard my text</button>
 </div>
 <textarea name="body" rows="4">Why `m`?</textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> save and accept · <span class="k">Esc</span> save</p>
 <button class="btn save" type="submit">Save</button>
 </form>
 <div class="acts">
@@ -308,6 +323,11 @@ expression: "readable(&f, &page.body)"
 <input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> send to the agent · <span class="k">Esc</span> leave</p>
 <div class="go">
 <button class="btn go" type="submit">Revise with the agent</button>
 <span class="dim">Spends tokens. The result is a new run: this draft revised or dropped, the others as they stand.</span>
@@ -344,6 +364,11 @@ expression: "readable(&f, &page.body)"
 <button class="btn" type="button" data-clash="theirs">Discard my text</button>
 </div>
 <textarea name="body" rows="4">This file isn't in the diff.</textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> save and accept · <span class="k">Esc</span> save</p>
 <button class="btn save" type="submit">Save</button>
 </form>
 <div class="acts">
@@ -372,6 +397,11 @@ expression: "readable(&f, &page.body)"
 <input type="hidden" name="since" value="0">
 <textarea name="instruction" rows="2" required placeholder="e.g. not true because …; focus on the fix; reword">
 </textarea>
+<p class="boxhint">
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span> send to the agent · <span class="k">Esc</span> leave</p>
 <div class="go">
 <button class="btn go" type="submit">Revise with the agent</button>
 <span class="dim">Spends tokens. The result is a new run: this draft revised or dropped, the others as they stand.</span>
@@ -533,27 +563,45 @@ expression: "readable(&f, &page.body)"
 <fieldset class="verdict">
 <legend class="vh">Review verdict</legend>
 <label class="vcard" title="Feedback without approval.">
-<input type="radio" name="event" value="COMMENT">
-<span>
+<input type="radio" name="event" value="COMMENT" data-post="Post comments">
+<span class="vl">
 <b>Comment</b>
+</span>
+<span class="vk" aria-hidden="true">
+<span class="k">1</span>
 </span>
 </label>
 <label class="vcard" title="Feedback and approve merging.">
-<input type="radio" name="event" value="APPROVE">
-<span>
+<input type="radio" name="event" value="APPROVE" data-post="Approve this PR">
+<span class="vl">
 <b>Approve</b>
+</span>
+<span class="vk" aria-hidden="true">
+<span class="k">2</span>
 </span>
 </label>
 <label class="vcard" title="Feedback that must be addressed.">
-<input type="radio" name="event" value="REQUEST_CHANGES" checked>
-<span>
+<input type="radio" name="event" value="REQUEST_CHANGES" checked data-post="Post, requesting changes">
+<span class="vl">
 <b>Request changes</b> <span class="sugg" title="The agent's suggestion.">Agent suggests</span>
+</span>
+<span class="vk" aria-hidden="true">
+<span class="k">3</span>
 </span>
 </label>
 </fieldset>
-<button class="btn primary" id="preview" type="submit">Preview and submit<span class="k">p</span>
+<button class="btn primary" id="preview" type="submit" name="accept" value="all">
+<span class="w">Accept 3 and preview</span>
+<span class="k mod">
+<span class="pc">Ctrl ⏎</span>
+<span class="mac">⌘⏎</span>
+</span>
 </button>
-<p class="nopost dim">Nothing is posted until you confirm the preview.</p>
+<button class="btn gone" id="preview-only" type="submit">
+<span class="w">Preview only the 0 accepted</span>
+<span class="k">p</span>
+</button>
+<p class="nopost dim" data-sent-once="Sent once, only if the drafts still match this preview.">Nothing is posted until you confirm the preview.</p>
 </form>
 </section>
 <section class="sidesec">
@@ -697,6 +745,12 @@ expression: "readable(&f, &page.body)"
 </th>
 <td>the PR's review threads</td>
 </tr>
+<tr>
+<th>
+<kbd>Esc</kbd>
+</th>
+<td>back to the list, when nothing else is open</td>
+</tr>
 </table>
 </section>
 <section class="keys">
@@ -753,15 +807,33 @@ expression: "readable(&f, &page.body)"
 <table>
 <tr>
 <th>
+<kbd>Ctrl/Cmd-Enter</kbd>
+</th>
+<td>accept every pending draft and preview; on the preview, post it</td>
+</tr>
+<tr>
+<th>
+<kbd>p</kbd>
+</th>
+<td>preview only what's accepted</td>
+</tr>
+<tr>
+<th>
+<kbd>1/2/3</kbd>
+</th>
+<td>comment, approve, request changes; on the preview too</td>
+</tr>
+<tr>
+<th>
 <kbd>Enter, e</kbd>
 </th>
-<td>edit the selected draft; Esc leaves it</td>
+<td>edit the selected draft; Esc saves it, Ctrl/Cmd-Enter saves and accepts it</td>
 </tr>
 <tr>
 <th>
 <kbd>y/n/u</kbd>
 </th>
-<td>accept, reject, undo the selected draft</td>
+<td>accept or reject the selected draft and go to the next undecided, or undo it</td>
 </tr>
 <tr>
 <th>
@@ -773,13 +845,13 @@ expression: "readable(&f, &page.body)"
 <th>
 <kbd>a</kbd>
 </th>
-<td>revise the selected draft with the agent</td>
+<td>revise the selected draft with the agent; Ctrl/Cmd-Enter sends your note</td>
 </tr>
 <tr>
 <th>
-<kbd>p</kbd>
+<kbd>y, Esc</kbd>
 </th>
-<td>preview and submit</td>
+<td>on the preview: post it, back to the drafts</td>
 </tr>
 </table>
 </section>
@@ -790,7 +862,7 @@ expression: "readable(&f, &page.body)"
 <th>
 <kbd>Ctrl/Cmd-Enter</kbd>
 </th>
-<td>paste box: preview; preview: add the PRs and queue their reviews</td>
+<td>paste box: preview; preview: add the PRs and queue their reviews; elsewhere: confirm, from a text box too</td>
 </tr>
 <tr>
 <th>

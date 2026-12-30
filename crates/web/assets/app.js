@@ -6,6 +6,8 @@
   // Pages style themselves for the script being here: a draft's body shows
   // as text to click, not as a box to type in.
   document.documentElement.classList.add("js");
+  // And for the key that sends: Cmd-Enter on a Mac, Ctrl-Enter elsewhere.
+  if (/Mac|iP/.test(navigator.platform)) document.documentElement.classList.add("mac");
 
   const page = document.body.dataset.page;
   const help = document.getElementById("help");
@@ -114,7 +116,7 @@
       const group = document.getElementById(id);
       if (group && list && !list.contains(group)) return;
       if (group && row && group.contains(row)) return;
-      if (group) group.open = false;
+      if (group) setOpen(group, false);
       peeked.delete(id);
     });
   }
@@ -177,6 +179,22 @@
     draw(true);
   }
 
+  // Whether a decision on draft `id` is on its way to the server, or waits
+  // to be.
+  function deciding(id) {
+    return [asking].concat(waiting).some((ask) => ask && ask.id === id && !isEdit(ask.path));
+  }
+  // Selects the next draft you haven't decided, or the first, once there's
+  // none further on; the selection stays where it is when none is left.
+  function toNextUndecided() {
+    const list = lists()[focus];
+    if (!list) return;
+    const all = rows(list);
+    const left = (row) => row.classList.contains("pending") && !deciding(row.id);
+    const next = all.slice(position(list, focus) + 1).find(left) || all.find(left);
+    if (next) moveTo(all.indexOf(next));
+  }
+
   function moveBy(delta) {
     const list = lists()[focus];
     if (!list) return;
@@ -215,6 +233,10 @@
   function dismissSticky(e) {
     // onKey ignores these keys, so they mustn't hide a notice unread.
     if (e.type === "keydown" && (e.repeat || Date.now() - shown < SETTLE_MS)) return;
+    // Nor may the keys that get to a link in it, and press it.
+    const link = notice.querySelector("a");
+    if (/^(Shift|Control|Alt|Meta)$/.test(e.key)) return;
+    if (link && e.key === (notice.contains(e.target) ? "Enter" : "Tab")) return;
     if (say.sticky) {
       say.sticky = false;
       notice.hidden = true;
@@ -516,6 +538,15 @@
 
   function sendFromDialog(e) {
     const form = e.target;
+    // Asked whether to post against the older commit, over the drafts: the
+    // preview it goes on to takes their place, as any does.
+    if (!e.defaultPrevented && form.method === "get" && /\/preview$/.test(form.action) && reviewBar()) {
+      e.preventDefault();
+      const to = form.action + "?" + new URLSearchParams(new FormData(form));
+      closeDialog();
+      askPreview(to);
+      return;
+    }
     if (e.defaultPrevented || form.method !== "post") return;
     e.preventDefault();
     // The paste cards say what they're waiting for. Whatever goes wrong, they
@@ -713,6 +744,20 @@
         return;
       }
     }
+    // Ctrl/Cmd-Enter sends whatever you're in: a box's text, an open card,
+    // or your review, a step at a time. On a list's page it's the browser's.
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+      const box = inTextField(e.target);
+      const card = dialogOpen() ? dialog : page === "confirm" && document;
+      if (!box && !card && !reviewBar()) return;
+      e.preventDefault();
+      if (e.repeat || Date.now() - shown < SETTLE_MS) return;
+      if (box) sendBox(e.target);
+      else if (card) confirmIn(card);
+      else if (previewPart()) postPreview();
+      else startPreview(true);
+      return;
+    }
     // Keys typed into a box act on nothing, so they needn't settle: the
     // Agent card's box, focused as it opens, keeps its first letters.
     if (inTextField(e.target)) {
@@ -747,8 +792,7 @@
     // An open dialog takes every key but the ones that move between and
     // press its buttons.
     if (dialogOpen()) {
-      const confirm = dialog.querySelector("#confirm");
-      if (e.key === "y" && confirm) confirm.requestSubmit();
+      if (e.key === "y") confirmIn(dialog);
       else if (e.key === "Escape" || e.key === "q" || e.key === "n") {
         if (!keepsTyped(dialogPopup())) closeDialog();
       }
@@ -767,9 +811,8 @@
     // a pick is saved as it changes, and the arrows go on to the next draft.
     if (/^Arrow/.test(e.key) && e.target.closest && e.target.closest("#notify-modes")) return;
     if (page === "confirm") {
-      const confirm = document.getElementById("confirm");
       const cancel = document.getElementById("cancel");
-      if (e.key === "y" && confirm) confirm.requestSubmit();
+      if (e.key === "y" && document.getElementById("confirm")) confirmIn(document);
       else if (e.key === "Escape" || e.key === "q" || e.key === "n") {
         if (!keepsTyped(document.querySelector("main"))) go(cancel && cancel.href);
       } else if (e.key === "?") openHelp();
@@ -788,9 +831,33 @@
       e.preventDefault();
       return;
     }
+    // Enter on a verdict would press the bar's first button.
+    if (e.key === "Enter" && e.target.matches('#review-bar input[name="event"]')) {
+      e.preventDefault();
+      return;
+    }
+    // The preview, in the drafts' place, takes the keys its own page does,
+    // and the verdict's: none may reach the drafts behind it.
+    if (previewPart()) {
+      if (e.key === "y") postPreview();
+      else if (e.key === "Escape" || e.key === "q" || e.key === "n") closePreview();
+      else if (/^[123]$/.test(e.key)) pickVerdict(Number(e.key));
+      else if (e.key === "?") openHelp();
+      else if (e.key === "/" && reviewAny) {
+        reviewAny.focus();
+        reviewAny.select();
+      } else return;
+      e.preventDefault();
+      return;
+    }
     switch (e.key) {
       case "?":
         openHelp();
+        break;
+      case "1":
+      case "2":
+      case "3":
+        if (!pickVerdict(Number(e.key))) return;
         break;
       case "F": {
         // Refresh now, from the top bar's button.
@@ -844,6 +911,12 @@
           draw(false);
           break;
         }
+        // On a PR's page it stops a preview on its way, or goes back as q does.
+        if (page === "pr") {
+          if (preview.loading) closePreview();
+          else go(indexHref());
+          break;
+        }
         return;
       }
       case "q":
@@ -851,6 +924,13 @@
         else go(indexHref());
         break;
       case "Tab": {
+        // To a notice's link first, which is last on the page, and out of
+        // reach where Tab goes between the lists.
+        const link = !notice.hidden && notice.querySelector("a");
+        if (link && e.target === document.body) {
+          link.focus();
+          break;
+        }
         const n = lists().length;
         if (page !== "index" || n === 0) return;
         // From the box's buttons it goes on to the next, as it does from
@@ -933,13 +1013,16 @@
         const button = row && row.querySelector('button[name="status"][value="' + status + '"]');
         if (!button) return;
         button.click();
+        // Decided, it's done with; one that wasn't sent, as for a draft whose
+        // text you're to choose first, keeps the selection.
+        if (e.key !== "u" && deciding(row.id)) toNextUndecided();
         break;
       }
       case "Y": {
         // Accepts every pending draft, as the bar's button does.
         if (page !== "pr") return;
         const all = document.getElementById("accept-all");
-        if (!all || all.hidden) {
+        if (!all || all.matches(".gone")) {
           say("Y accepts every pending draft, when there are some");
           return;
         }
@@ -959,9 +1042,9 @@
         break;
       }
       case "p": {
-        const preview = page === "pr" && document.getElementById("preview");
-        if (!preview) return;
-        preview.click();
+        // Previews what's accepted, leaving the rest undecided.
+        if (!reviewBar()) return;
+        startPreview(false);
         break;
       }
       case "r": {
@@ -1183,6 +1266,56 @@
     fit(box);
     if (!unfocused) box.focus();
     return true;
+  }
+
+  // Presses the button of the confirm card in `root`, unless it waits.
+  function confirmIn(root) {
+    const form = root.querySelector("#confirm");
+    const button = form && form.querySelector("button[type=submit], button:not([type])");
+    if (form && !(button && button.disabled)) form.requestSubmit();
+  }
+
+  // Ctrl/Cmd-Enter in a box: a draft's is saved and accepted, a line is taken
+  // as by Enter, and any other sends its form. Never a review: its form has
+  // no box, and isn't sent from one.
+  function sendBox(box) {
+    shown = Date.now();
+    if (box.matches(".dc .edit textarea")) {
+      saveAndAccept(box);
+      return;
+    }
+    const form = box.form;
+    if (box.tagName === "INPUT") {
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      if (!box.dispatchEvent(enter)) return;
+    } else if (box.tagName !== "TEXTAREA") return;
+    if (!form || form.closest("#submitpreview")) return;
+    const button = Array.from(form.elements).find((b) => b.type === "submit");
+    if (!button) form.requestSubmit();
+    else if (!button.disabled) form.requestSubmit(button);
+  }
+  // Leaving the box saves it, as ever, and the Accept waits its turn behind
+  // that: `editFailed` drops it if the text isn't saved.
+  function saveAndAccept(box) {
+    const card = box.closest(".dc");
+    if (card.matches(".clash")) {
+      say("First choose which text this draft keeps");
+      return;
+    }
+    selected[focus] = card.id;
+    box.blur();
+    const button =
+      card.querySelector('.decide button[value="accepted"]') ||
+      (card.matches(".rejected") && card.querySelector(".decide button.undo"));
+    if (button) {
+      // A rejected draft has only Undo, whose form takes any decision.
+      const was = button.value;
+      button.value = "accepted";
+      button.click();
+      button.value = was;
+    }
+    draw(false);
+    if (!button || deciding(card.id)) toNextUndecided();
   }
 
   // Sizes a text box to its content, however long, so it never scrolls,
@@ -1514,6 +1647,8 @@
   // null for Accept all and its Undo.
   let asking = null;
   let waiting = [];
+  // How many have been sent.
+  let asks = 0;
   const isEdit = (path) => path.endsWith("/edit");
   const asksMain = (detail) => detail.target.matches("main") && detail.verb === "post";
   document.body.addEventListener("htmx:confirm", function (e) {
@@ -1547,6 +1682,7 @@
     const xhr = e.detail.xhr;
     const ask = { id: target.id || null, path: sent.path, data: sent.formData };
     asking = ask;
+    asks += 1;
     // Unlike htmx's own events, this comes after the swap, and however the
     // request ends.
     xhr.addEventListener("loadend", function () {
@@ -1582,6 +1718,16 @@
       if (!next.id) how.select = "main";
       htmx.ajax("POST", next.path, how);
     }
+    if (asking) return;
+    const run = afterAnswers;
+    afterAnswers = [];
+    run.forEach((f) => f());
+  }
+  // Runs `f` once the server has answered all you asked of the drafts.
+  let afterAnswers = [];
+  function whenAnswered(f) {
+    if (asking || waiting.length > 0) afterAnswers.push(f);
+    else f();
   }
   // Leaving the page sends what still waits, as nothing will once it's gone:
   // each draft's last decision, unless an edit of it isn't saved yet. These
@@ -3592,7 +3738,8 @@
   // A confirm is sent once: a second click or `y` would replace the result
   // page with "Not posted", or post a second empty approval.
   function sendOnce(form) {
-    if (!form) return;
+    // A review's is sent by `sendReview`, below.
+    if (!form || form.closest("#submitpreview")) return;
     form.addEventListener("submit", function (e) {
       if (spend(form)) e.preventDefault();
     });
@@ -4295,6 +4442,81 @@
     if (page === "index") keepFilter(shownFilter());
     else homeLinks(document);
   }
+  // A review that went whole leaves its result's page for the list, which
+  // says so instead, and selects the next PR that needs you. Its page has no
+  // mark if there's anything else to it, and stays.
+  const POSTED_KEY = "sanic-review.posted";
+  function leavePosted() {
+    const posted = document.getElementById("posted");
+    if (!posted) return;
+    const { key, says, review } = posted.dataset;
+    try {
+      window.sessionStorage.setItem(POSTED_KEY, JSON.stringify({ key, says, review, at: Date.now() }));
+    } catch (err) {
+      // The list couldn't say it, so this page does.
+      return;
+    }
+    window.location.replace(listLink().href);
+  }
+  function takePosted() {
+    try {
+      const posted = JSON.parse(window.sessionStorage.getItem(POSTED_KEY));
+      window.sessionStorage.removeItem(POSTED_KEY);
+      // One the list never came up to say is old news later.
+      return posted && Date.now() - posted.at < 60000 ? posted : null;
+    } catch (err) {
+      return null;
+    }
+  }
+  // The list's rows as you left them: a PR you've posted to since may have
+  // left it, or be further down, and the next is the one that was after it.
+  const ORDER_KEY = "sanic-review.order";
+  const allRows = () => Array.from(lists()[focus] ? lists()[focus].querySelectorAll("[data-row]") : []);
+  function keepOrder() {
+    try {
+      window.sessionStorage.setItem(ORDER_KEY, JSON.stringify(allRows().map(idOf)));
+    } catch (err) {
+      // Then the next is the list's first.
+    }
+  }
+  function orderWas() {
+    try {
+      return JSON.parse(window.sessionStorage.getItem(ORDER_KEY)) || [];
+    } catch (err) {
+      return [];
+    }
+  }
+  function selectAfter(key) {
+    const needs = allRows().filter(function (row) {
+      return !row.matches("[data-group]") && idOf(row) !== key && row.querySelector(".goldring");
+    });
+    const was = orderWas();
+    const order = was.includes(key) ? was : allRows().map(idOf);
+    const after = order.slice(order.indexOf(key) + 1).find((id) => needs.some((row) => idOf(row) === id));
+    const next = needs.find((row) => idOf(row) === after) || needs[0];
+    if (!next) return;
+    // Folded away, it couldn't be selected.
+    for (let fold = next.closest("details, .lgroup"); fold; fold = fold.parentElement.closest("details, .lgroup")) {
+      if (isOpen(fold)) continue;
+      setOpen(fold, true);
+      if (fold.id) peeked.add(fold.id);
+    }
+    selected[focus] = idOf(next);
+    draw(true);
+  }
+  function sayPosted() {
+    const posted = takePosted();
+    if (!posted) return;
+    selectAfter(posted.key);
+    say(posted.says, true);
+    if (!/^https:\/\//.test(posted.review)) return;
+    const link = document.createElement("a");
+    link.href = posted.review;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Open on GitHub ↗";
+    notice.append(" · ", link);
+  }
   // A bare `/` reached from another page shows the last filter again; Back,
   // reload and moves within the index don't, or they'd undo a clear.
   function restoreFilter() {
@@ -4319,6 +4541,7 @@
   }
   if (page === "index" && !window.location.search && restoreFilter()) return;
   recall();
+  leavePosted();
   // The toolbar, its clear links and the refresh all put the filter in
   // the URL this way, as the server spells it. The panes aren't swapped
   // in yet.
@@ -4540,6 +4763,8 @@
   document.addEventListener("click", function (e) {
     const link = e.button === 0 && e.target.closest("[data-outline] > a");
     if (!link || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    // From the preview, back to the drafts, at that one.
+    closePreview();
     selected[focus] = "draft-" + link.parentElement.dataset.outline;
     draw(false);
   });
@@ -4554,15 +4779,7 @@
         "#drafts .draft:not(.summary)." + b.dataset.ccount,
       ).length;
     });
-    // Accept all leaves a draft the agent flags obsolete, so the count does.
-    const all = document.getElementById("accept-all");
-    if (all) {
-      const n = Array.from(document.querySelectorAll("#drafts .draft.pending")).filter(function (d) {
-        return !d.querySelector(".obsolete.flagged");
-      }).length;
-      all.querySelector("[data-accept-count]").textContent = n;
-      all.hidden = n === 0;
-    }
+    drawReview();
     // How far through the drafts you are: decided is all but the pending.
     const bar = document.getElementById("review-bar");
     if (!bar) return;
@@ -4604,6 +4821,319 @@
         (dismissed ? ", " + dismissed + " dismissed" : ""),
     );
   }
+
+  // Posting a review is two steps on one button of Your review, which stays
+  // where it is: the first accepts what's left and shows the preview in the
+  // drafts' place, the second posts what that preview shows. The preview is
+  // the server's own page, asked for as the form would ask, and its form is
+  // what's sent, so this decides nothing about what a post may do.
+  //
+  // `ask` counts the previews asked for, so only the last one's answer
+  // shows; `loading` is while one is on its way; `at` is when the button last
+  // took on another job, before which a press was meant for the one it had;
+  // `from` is where to go back to in the drafts.
+  const preview = { ask: 0, loading: false, at: page === "confirm" ? Date.now() : 0, from: null };
+  function reviewBar() {
+    return page === "pr" ? document.getElementById("review-bar") : null;
+  }
+  function previewPart() {
+    return document.getElementById("pv");
+  }
+  // What Accept all would accept: not a draft the agent flags obsolete.
+  function acceptable() {
+    return Array.from(document.querySelectorAll("#drafts .draft.pending")).filter(function (draft) {
+      return !draft.querySelector(".obsolete.flagged");
+    });
+  }
+  // The preview's form, while it may be sent.
+  function readyToPost() {
+    const form = document.querySelector("#pv #confirm");
+    const button = form && form.querySelector("button[type=submit]");
+    return !preview.loading && button && !button.disabled ? form : null;
+  }
+  function drawReview() {
+    const bar = reviewBar();
+    if (!bar) return;
+    const open = Boolean(previewPart());
+    const sent = Boolean(document.querySelector("#pv #confirm[data-sent]"));
+    const n = acceptable().length;
+    const accepted = document.querySelectorAll("#drafts .draft.accepted").length;
+    const all = document.getElementById("accept-all");
+    all.querySelector("[data-accept-count]").textContent = n;
+    all.classList.toggle("gone", n === 0 || open);
+    const go = document.getElementById("preview");
+    const picked = bar.querySelector('input[name="event"]:checked');
+    go.querySelector(".w").textContent = open
+      ? picked.dataset.post
+      : n > 0
+        ? "Accept " + n + " and preview"
+        : "Preview";
+    go.disabled = open ? !readyToPost() : preview.loading;
+    const other = document.getElementById("preview-only");
+    other.querySelector(".w").textContent = open ? "Back to the drafts" : "Preview only the " + accepted + " accepted";
+    other.querySelector(".k").textContent = open ? "Esc" : "p";
+    other.classList.toggle("gone", !open && (n === 0 || accepted === 0));
+    other.disabled = sent;
+    bar.querySelector("fieldset.verdict").disabled = sent;
+    const fine = bar.querySelector(".nopost");
+    if (!fine) return;
+    if (!fine.dataset.first) fine.dataset.first = fine.textContent;
+    fine.textContent = open ? fine.dataset.sentOnce : fine.dataset.first;
+  }
+
+  // A card that waited for the comments it's about can be sent once they've
+  // loaded: a new job for its button, on its own page too. One that still
+  // waits holds up no key.
+  document.body.addEventListener("htmx:afterSwap", function (e) {
+    if (!e.detail.target.matches("#submitpreview, #revisecard")) return;
+    const button = document.querySelector("#" + e.detail.target.id + " #confirm button[type=submit]");
+    if (button && !button.disabled) preview.at = shown = Date.now();
+    drawReview();
+  });
+
+  // The verdict you picked yourself, and the run it's for. Accept all brings
+  // the page back with the agent's picked, which yours outlasts.
+  let ownVerdict = null;
+  function keepVerdict(radio) {
+    ownVerdict = { action: radio.form.getAttribute("action"), value: radio.value };
+  }
+  function pickVerdict(n) {
+    const bar = reviewBar();
+    const radio = bar && bar.querySelectorAll('input[name="event"]')[n - 1];
+    if (radio) radio.click();
+    return Boolean(radio);
+  }
+  // A click, not a change: picking the one that's already on is a pick too.
+  document.addEventListener("click", function (e) {
+    if (e.target.matches('#review-bar input[name="event"]')) keepVerdict(e.target);
+  });
+  document.addEventListener("change", function (e) {
+    if (!e.target.matches('#review-bar input[name="event"]')) return;
+    // One still loading is asked for again as it comes, if it has to be.
+    if (previewPart()) previewAgain();
+  });
+  // One the browser put back, going back to the page, was yours.
+  window.addEventListener("pageshow", function (e) {
+    const bar = reviewBar();
+    const radio = bar && bar.querySelector('input[name="event"]:checked');
+    if (radio && !radio.defaultChecked) keepVerdict(radio);
+    if (e.persisted && bar) closePreview(true);
+  });
+  document.body.addEventListener("htmx:afterSwap", function () {
+    const bar = ownVerdict && reviewBar();
+    if (!bar || bar.getAttribute("action") !== ownVerdict.action) return;
+    bar.querySelector('input[name="event"][value="' + ownVerdict.value + '"]').checked = true;
+  });
+
+  // Whether text of yours isn't saved, so nothing may be previewed over it.
+  function textLeft() {
+    const clash = document.querySelector("#drafts .dc.clash");
+    if (clash) {
+      clash.scrollIntoView({ block: "nearest" });
+      say("First choose which text the draft changed elsewhere keeps");
+      return true;
+    }
+    // A save that failed has said so.
+    return Array.from(document.querySelectorAll("#drafts .edit textarea")).some(unsaved);
+  }
+  // The first step. With `accept`, by Accept all's own form, so that it takes
+  // what that would, and keeps its Undo for when you go back.
+  function startPreview(accept) {
+    if (preview.loading || previewPart()) return;
+    const ask = ++preview.ask;
+    const run = runToPost();
+    preview.loading = true;
+    drawReview();
+    const load = function () {
+      if (ask !== preview.ask || otherRun(run)) return;
+      // Whatever kept them from being accepted has been said.
+      if (textLeft() || (accept && acceptable().length > 0)) closePreview();
+      else previewAgain();
+    };
+    document.querySelectorAll("#drafts .dc").forEach(saveFirst);
+    whenAnswered(function () {
+      if (ask !== preview.ask || otherRun(run)) return;
+      if (accept && acceptable().length > 0 && !textLeft()) {
+        document.getElementById("accept-all-form").requestSubmit();
+        whenAnswered(load);
+      } else load();
+    });
+  }
+  // The run Your review is of, as its form says.
+  function runToPost() {
+    const bar = reviewBar();
+    return bar && bar.getAttribute("action");
+  }
+  // Whether the page has come to show another run than `run` since, whose
+  // drafts you haven't seen: then the preview is off, and it says so.
+  function otherRun(run) {
+    if (runToPost() === run) return false;
+    closePreview();
+    say("The page shows other drafts now, so nothing was previewed", true);
+    return true;
+  }
+  // The preview of the verdict as it's picked now.
+  function previewAgain() {
+    const bar = reviewBar();
+    askPreview(bar.getAttribute("action"), new FormData(bar));
+  }
+  // Posts `data` for the preview, or gets it from `url`. Until it's here
+  // there's no form to send: the one for the last verdict goes at once.
+  function askPreview(url, data) {
+    const ask = ++preview.ask;
+    const run = runToPost();
+    const asked = asks;
+    const event = data ? data.get("event") : new URL(url, window.location.href).searchParams.get("event");
+    preview.loading = true;
+    const part = previewPart();
+    if (part) {
+      part.classList.add("stale");
+      const form = part.querySelector("#confirm");
+      if (form) form.remove();
+    }
+    drawReview();
+    fetch(url, { credentials: "same-origin", method: data ? "POST" : "GET", body: data && new URLSearchParams(data) })
+      .then(function (resp) {
+        // An edit or a decision still on its way may not go through.
+        return resp
+          .text()
+          .then((text) => new Promise((done) => whenAnswered(() => done(text))))
+          .then(function (text) {
+            if (ask !== preview.ask || otherRun(run)) return;
+            // You've edited a draft meanwhile, and it isn't saved, which has
+            // been said: the preview is of its old text.
+            if (textLeft()) {
+              closePreview();
+              return;
+            }
+            // Or something was saved or decided, or another verdict picked.
+            if (reviewBar().querySelector('input[name="event"]:checked').value !== event) {
+              previewAgain();
+              return;
+            }
+            if (asks !== asked) {
+              askPreview(url, data);
+              return;
+            }
+            const answer = new DOMParser().parseFromString(text, "text/html");
+            const fresh = resp.ok && answer.getElementById("submitpreview");
+            if (fresh) {
+              preview.loading = false;
+              showPreview(fresh);
+              return;
+            }
+            // Nothing to post, or a question first.
+            closePreview();
+            const card = answer.querySelector(".cf");
+            if (card) showCard(card);
+            else say(trouble(resp, answer), true);
+          });
+      })
+      .catch(function (err) {
+        if (ask !== preview.ask) return;
+        closePreview();
+        say("The preview didn't load (" + err.message + "); try again", true);
+      });
+  }
+  function showPreview(fresh) {
+    const main = document.querySelector("main");
+    const bar = reviewBar();
+    let part = previewPart();
+    const opens = !part;
+    if (opens) {
+      const field = document.activeElement;
+      // You've gone on to write something meanwhile.
+      if (field && main.contains(field) && inTextField(field)) {
+        closePreview();
+        return;
+      }
+      preview.from = { y: window.scrollY, selected: selected[focus] };
+      part = document.createElement("div");
+      part.id = "pv";
+      const drafts = main.querySelector(".prmain");
+      if (drafts) part.className = "prmain";
+      (drafts || bar).after(part);
+      main.classList.add("previewing");
+    }
+    part.classList.remove("stale");
+    part.replaceChildren(document.importNode(fresh, true));
+    htmx.process(part);
+    localTimes(part);
+    if (opens) {
+      // To its start, unless that's further down, and no further than keeps
+      // your review where it's stuck.
+      const beside = wide.matches && part.closest(".prcols");
+      const top = beside
+        ? beside.getBoundingClientRect().top - parseFloat(getComputedStyle(bar.closest(".prside")).top)
+        : part.getBoundingClientRect().top - (bar.closest(".sidesec") || bar).offsetHeight;
+      window.scrollTo(window.scrollX, Math.min(preview.from.y, top + window.scrollY));
+    }
+    drawReview();
+    preview.at = shown = Date.now();
+  }
+  // Back to the drafts, as they were but for what's been accepted; or, on
+  // its way, never mind. Not once it's being posted, unless `anyway`.
+  function closePreview(anyway) {
+    const part = previewPart();
+    if (part && !anyway && part.querySelector("#confirm[data-sent]")) return;
+    preview.ask += 1;
+    preview.loading = false;
+    if (part) {
+      part.remove();
+      document.querySelector("main").classList.remove("previewing");
+      selected[focus] = preview.from.selected;
+      draw(false);
+      window.scrollTo(window.scrollX, preview.from.y);
+      preview.at = shown = Date.now();
+    }
+    drawReview();
+  }
+  // The second step.
+  function postPreview() {
+    const form = readyToPost();
+    if (form) form.requestSubmit();
+  }
+  document.addEventListener("submit", function (e) {
+    if (e.target.id !== "review-bar") return;
+    e.preventDefault();
+    // The second click of a double click was meant for what the button was.
+    if (Date.now() - preview.at < SETTLE_MS) return;
+    const first = !e.submitter || e.submitter.id === "preview";
+    if (!previewPart()) startPreview(first);
+    else if (first) postPreview();
+    else closePreview();
+  });
+  // Every post of a review comes by here, whatever pressed for it: once, on
+  // a preview that's been in view a moment, that's of the verdict picked.
+  function sendReview(e) {
+    const form = e.target;
+    if (!form.matches("#submitpreview #confirm")) return;
+    const picked = reviewBar() && reviewBar().querySelector('input[name="event"]:checked');
+    const waits = form.querySelector("button[type=submit]:disabled");
+    if (
+      preview.loading ||
+      waits ||
+      Date.now() - preview.at < SETTLE_MS ||
+      (picked && picked.value !== form.elements.event.value) ||
+      spend(form)
+    ) {
+      e.preventDefault();
+    }
+    drawReview();
+  }
+  document.addEventListener("submit", sendReview);
+  // The preview's links to the drafts it's of go back to them.
+  document.addEventListener("click", function (e) {
+    const link = e.button === 0 && e.target.closest("#pv a[href]");
+    if (!link || link.pathname !== window.location.pathname || link.host !== window.location.host) return;
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    closePreview();
+    const draft = document.getElementById(link.hash.slice(1));
+    if (!draft || !draft.matches(".draft")) return;
+    selected[focus] = draft.id;
+    draw(true);
+  });
 
   // The run list is folded, over the files in a fold of its own; a page
   // opened at #runs opens it.
@@ -4681,10 +5211,10 @@
     if (flipping) say("The results didn't load: the server didn't answer. Reload the page to see them.");
   });
   // Whether redrawing `main` would interrupt you: you're in one of its fields,
-  // or left text in one that's not saved.
+  // or left text in one that's not saved, or have a preview, or one coming.
   function midEdit(main) {
     const field = document.activeElement;
-    return (field && main.contains(field) && inTextField(field)) || hasUnsavedText(main);
+    return preview.loading || Boolean(previewPart()) || (field && main.contains(field) && inTextField(field)) || hasUnsavedText(main);
   }
 
   // Going back to a PR's page, the browser shows it as it first loaded, or
@@ -4900,6 +5430,11 @@
       });
       ended.append(" · ", button);
     });
+  }
+
+  if (page === "index" || page === "label") {
+    sayPosted();
+    window.addEventListener("pagehide", keepOrder);
   }
 
   // Desktop notifications when a run finishes, on only if this browser

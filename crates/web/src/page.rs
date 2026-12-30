@@ -132,6 +132,7 @@ const MOVE_ON_PR: Group = Group {
         ("j/k, Down/Up", "next, previous draft"),
         ("g/G, Home/End", "first, last draft"),
         ("t", "the PR's review threads"),
+        ("Esc", "back to the list, when nothing else is open"),
     ],
 };
 
@@ -267,11 +268,29 @@ const QUEUE_ACTIONS: Group = Group {
 const DRAFT_ACTIONS: Group = Group {
     name: "This page's actions",
     keys: &[
-        ("Enter, e", "edit the selected draft; Esc leaves it"),
-        ("y/n/u", "accept, reject, undo the selected draft"),
+        (
+            "Ctrl/Cmd-Enter",
+            "accept every pending draft and preview; on the preview, post it",
+        ),
+        ("p", "preview only what's accepted"),
+        (
+            "1/2/3",
+            "comment, approve, request changes; on the preview too",
+        ),
+        (
+            "Enter, e",
+            "edit the selected draft; Esc saves it, Ctrl/Cmd-Enter saves and accepts it",
+        ),
+        (
+            "y/n/u",
+            "accept or reject the selected draft and go to the next undecided, or undo it",
+        ),
         ("Y", "accept every pending draft"),
-        ("a", "revise the selected draft with the agent"),
-        ("p", "preview and submit"),
+        (
+            "a",
+            "revise the selected draft with the agent; Ctrl/Cmd-Enter sends your note",
+        ),
+        ("y, Esc", "on the preview: post it, back to the drafts"),
     ],
 };
 
@@ -282,7 +301,7 @@ const IN_DIALOG: Group = Group {
     keys: &[
         (
             "Ctrl/Cmd-Enter",
-            "paste box: preview; preview: add the PRs and queue their reviews",
+            "paste box: preview; preview: add the PRs and queue their reviews; elsewhere: confirm, from a text box too",
         ),
         ("Esc", "paste box: close, dropping the text"),
         ("y", "confirm"),
@@ -486,6 +505,12 @@ fn counts(app: &App) -> Markup {
 /// A key, as buttons and hints show it.
 pub fn keycap(k: &str) -> Markup {
     html! { span.k { (k) } }
+}
+
+/// Ctrl-Enter's cap, or Cmd-Enter's on a Mac: the script marks the page as
+/// one's, and the stylesheet shows the cap that goes with it.
+pub fn send_key() -> Markup {
+    html! { span.k.mod { span.pc { "Ctrl ⏎" } span.mac { "⌘⏎" } } }
 }
 
 /// A list row action's key, after its word: the space before it goes with
