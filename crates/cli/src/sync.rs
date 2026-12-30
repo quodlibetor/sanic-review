@@ -250,10 +250,11 @@ impl Syncs {
         self.state().paused_until = Some(until);
     }
 
-    /// The timed sync is due now: a picked window or a config reload can
+    /// The timed sync is due at `now`, which [`Syncs::take`] then gives it
+    /// for: a picked window or a config reload can
     /// take in PRs nothing has fetched.
-    pub(crate) fn due_now(&self) {
-        self.state().timed_at = Instant::now();
+    pub(crate) fn due_now(&self, now: Instant) {
+        self.state().timed_at = now;
     }
 
     /// The sync [`Syncs::take`] gave didn't start, for a rate limit: a
@@ -760,6 +761,20 @@ mod tests {
         graphql(&budget, 3685, 1315);
         syncs.finish(Instant::now(), true);
         assert_eq!(syncs.cost("graphql"), Some(15));
+    }
+
+    /// The caller takes the sync for the same instant, however long ago the
+    /// clock says that was.
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_due_now_is_taken_at_that_instant() {
+        let (syncs, _) = syncs();
+        let now = Instant::now();
+        syncs.start(now, Cause::Timed);
+        syncs.finish(now, true);
+        assert_eq!(syncs.take(now), None);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        syncs.due_now(now);
+        assert_eq!(syncs.take(now), Some(Cause::Timed));
     }
 
     /// A failed sync doesn't count as finished: the status says it failed,

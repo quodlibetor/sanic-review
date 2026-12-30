@@ -2160,10 +2160,14 @@ async fn poll_forever<G: GithubApi>(
     let mut window = live.recency.subscribe();
     // Until when a rate limit pauses polling.
     let mut paused_until = Instant::now();
-    // The background drain has more to send, so the loop wakes again at
-    // once; it sends one request a cycle.
-    let mut drain_more = false;
+    // The last cycle left work for the next, so the loop wakes again at
+    // once: the background drain, which sends one request a cycle, or
+    // refreshes stopped for a picked window or a config change.
+    let mut more = false;
     let mut preferred_due = PreferredDue::No;
+    // A sync's summaries are being fetched, and so measured. It lasts into
+    // the next cycle when a config change stopped them.
+    let mut syncing = false;
 
     loop {
         // An asked detail's retry wakes the loop, but not during a pause.
@@ -2172,7 +2176,7 @@ async fn poll_forever<G: GithubApi>(
             .details
             .next_due()
             .map_or(next_extras, |due| due.max(paused_until));
-        let drain_due = if drain_more || preferred_due != PreferredDue::No {
+        let drain_due = if more || preferred_due != PreferredDue::No {
             Instant::now().max(paused_until)
         } else {
             next_extras
@@ -2216,16 +2220,14 @@ async fn poll_forever<G: GithubApi>(
             Ok(()) = window.changed() => {
                 // A wider window takes in PRs nothing has fetched yet,
                 // once any pause is over, and needs its hidden counts.
-                syncs.due_now();
-                next_extras = Instant::now().max(paused_until);
+                resync(Instant::now(), syncs, &mut syncing, &mut next_extras, paused_until);
                 continue;
             }
             () = watcher.changed() => {
                 if reload(poller, config_path, worker, live) {
                     // New entries may cover PRs nothing has fetched yet,
                     // and name a team whose members nobody has listed.
-                    syncs.due_now();
-                    next_extras = Instant::now().max(paused_until);
+                    resync(Instant::now(), syncs, &mut syncing, &mut next_extras, paused_until);
                 }
                 continue;
             }
@@ -2281,17 +2283,23 @@ async fn poll_forever<G: GithubApi>(
                 continue;
             }
         }
+        // A config edit that settled while the last cycle ran, which stopped
+        // its refreshes for it, is reloaded before this one, however overdue
+        // the timer that may have won the race above.
+        let reloaded = watcher.take_settled() && reload(poller, config_path, worker, live);
+        // A window picked meanwhile did too. The channel keeps only the
+        // latest pick, so several are one.
+        let picked = window.has_changed().unwrap_or(false);
+        if picked {
+            window.mark_unchanged();
+        }
         let reconcile_every = poller.config().poll.reconcile_interval;
         let min_notification = poller.config().poll.min_notification_interval;
         let now = Instant::now();
         let mut backoff = None;
-        // A window picked while the last cycle ran, which stopped its
-        // refreshes for it, is synced first, unless a pause holds it.
-        // The channel keeps only the latest pick, so several are one.
-        if window.has_changed().unwrap_or(false) {
-            window.mark_unchanged();
-            syncs.due_now();
-            next_extras = now.max(paused_until);
+        // Either is synced first, unless a pause holds it.
+        if reloaded || picked {
+            resync(now, syncs, &mut syncing, &mut next_extras, paused_until);
         }
 
         let sync = (now >= paused_until).then(|| syncs.take(now)).flatten();
@@ -2300,7 +2308,10 @@ async fn poll_forever<G: GithubApi>(
             if preferred_due == PreferredDue::No {
                 preferred_due = PreferredDue::BeforeQueued;
             }
-            match poller.extras().instrument(info_span!("extras")).await {
+            // Not part of the cost of a sync that a config edit interrupted,
+            // which is still measured.
+            let extras = syncs.uncounted(poller.extras());
+            match extras.instrument(info_span!("extras")).await {
                 Ok(()) => {
                     live.set_teams(poller.teams());
                     let members = poller.members();
@@ -2321,8 +2332,6 @@ async fn poll_forever<G: GithubApi>(
                 }
             }
         }
-        // Whether a sync's summaries are being fetched, and so measured.
-        let mut syncing = false;
         if let Some(cause) = sync.filter(|_| backoff.is_none()) {
             syncs.start(now, cause);
             match poller.sync().instrument(info_span!("sync")).await {
@@ -2386,8 +2395,13 @@ async fn poll_forever<G: GithubApi>(
         }
 
         // Only for display, so after the sync's search, but before the PRs it
-        // queued, which can take long.
-        if preferred_due == PreferredDue::BeforeQueued && backoff.is_none() && now >= paused_until {
+        // queued, which can take long. A config change waiting to be loaded
+        // may name others, so it goes first.
+        if preferred_due == PreferredDue::BeforeQueued
+            && backoff.is_none()
+            && now >= paused_until
+            && !interrupted(&window, watcher)
+        {
             backoff = refresh_preferred(poller, live, &mut preferred_due).await?;
         }
 
@@ -2401,24 +2415,33 @@ async fn poll_forever<G: GithubApi>(
                 &mut seen,
                 updates,
                 live,
-                &window,
+                || interrupted(&window, watcher),
             )
             .await?;
             backoff = queued.backoff;
-            drain_more = queued.drain_more;
+            more = queued.more;
             queued.triggered
         } else {
-            drain_more = false;
+            more = false;
             0
         };
+        // With no rate limit hit, what's still queued was left by a picked
+        // window or a config change.
+        let interrupted_queue = backoff.is_none() && !pending.is_empty();
         if syncing && queue_skipped {
             syncs.stop();
-        } else if syncing {
+            syncing = false;
+        } else if syncing && !interrupted_queue {
             // Whole only if nothing stopped the summaries it queued.
-            let stopped = backoff.is_some() || window.has_changed().unwrap_or(false);
-            syncs.finish(Instant::now(), !stopped && pending.is_empty());
+            syncs.finish(Instant::now(), backoff.is_none());
+            syncing = false;
         }
-        if preferred_due == PreferredDue::AfterQueued && backoff.is_none() && now >= paused_until {
+        if preferred_due == PreferredDue::AfterQueued
+            && backoff.is_none()
+            && now >= paused_until
+            && !interrupted_queue
+            && !interrupted(&window, watcher)
+        {
             backoff = refresh_preferred(poller, live, &mut preferred_due).await?;
         }
         if let Some(wait) = backoff {
@@ -2438,6 +2461,31 @@ async fn poll_forever<G: GithubApi>(
             );
         }
     }
+}
+
+/// Whether a picked window or a config change waits for the poll loop, and
+/// so for the cycle under way to stop.
+fn interrupted(window: &watch::Receiver<RecencyWindow>, watcher: &mut ConfigWatcher) -> bool {
+    window.has_changed().unwrap_or(false) || watcher.is_settled()
+}
+
+/// Makes a sync and the extras due at `now`, or as a pause ends, for a
+/// picked window or a reloaded config. The sync takes the place of one still
+/// `syncing`, which they stopped.
+fn resync(
+    now: Instant,
+    syncs: &Syncs,
+    syncing: &mut bool,
+    next_extras: &mut Instant,
+    paused_until: Instant,
+) {
+    if std::mem::take(syncing) {
+        syncs.finish(now, false);
+    }
+    // The `now` the cycle then gives `Syncs::take`: a later one would leave
+    // the sync not due yet, to wait for the whole queue.
+    syncs.due_now(now);
+    *next_extras = now.max(paused_until);
 }
 
 /// When in a poll cycle to fetch the members of the teams
@@ -2582,9 +2630,10 @@ async fn serve_intake<G: GithubApi>(
 }
 
 /// Refreshes queued PRs, most urgent first, until the queue is empty, a
-/// rate limit says to wait, or a recency window is picked (`window`
-/// changes), which leaves the rest queued for after its reconcile. With
-/// the queue empty, sends one request of the background drain.
+/// rate limit says to wait, or `interrupted`, asked before each request,
+/// says that a recency window was picked or the config changed, which
+/// leaves the rest queued for after that's dealt with. With the queue
+/// empty, sends one request of the background drain.
 /// The queue is read [`MAX_SUMMARIES`] PRs to a request. Refreshes the
 /// dashboard asks for during a long batch join the queue before each
 /// request, so they go next rather than after the batch; PRs it asks to
@@ -2602,16 +2651,18 @@ async fn refresh_queued<G: GithubApi>(
     seen: &mut HashSet<PrKey>,
     updates: &mpsc::UnboundedSender<Update>,
     live: &Live,
-    window: &watch::Receiver<RecencyWindow>,
+    mut interrupted: impl FnMut() -> bool,
 ) -> Result<Queued> {
     let mut triggered = 0;
     let mut backoff = None;
-    let mut drain_more = false;
+    let mut more = false;
     let mut progress = ProgressLog::new(Instant::now());
     while backoff.is_none() {
-        // A window picked on the dashboard stops the batch, its PRs kept
-        // queued, so its reconcile needn't wait for the rest.
-        if window.has_changed().unwrap_or(false) {
+        // A window picked on the dashboard or an edited config stops the
+        // batch, its PRs kept queued, so it needn't wait for the rest. They
+        // go on in the next cycle, even if the config doesn't load.
+        if interrupted() {
+            more = true;
             break;
         }
         // What a preview hit stops the batch, as if the poller had.
@@ -2661,7 +2712,7 @@ async fn refresh_queued<G: GithubApi>(
             match poller.drain().instrument(info_span!("drain")).await {
                 Ok(true) => {
                     live.written.send_modify(|n| *n = n.wrapping_add(1));
-                    drain_more = true;
+                    more = true;
                 }
                 Ok(false) => {}
                 Err(err @ (ApiError::RateLimited { .. } | ApiError::Unauthorized)) => {
@@ -2754,7 +2805,7 @@ async fn refresh_queued<G: GithubApi>(
     Ok(Queued {
         triggered,
         backoff,
-        drain_more,
+        more,
     })
 }
 
@@ -2765,8 +2816,9 @@ struct Queued {
     triggered: usize,
     /// How long a rate limit pauses polling for, if one hit.
     backoff: Option<Duration>,
-    /// The background drain sent a request, and may have more to send.
-    drain_more: bool,
+    /// Work is left for the next cycle: the background drain sent a request
+    /// and may have more to send, or the refreshes were interrupted.
+    more: bool,
 }
 
 /// Fetches each asked detail whose round is due, as
@@ -3907,6 +3959,20 @@ pub(crate) mod tests {
                 watcher,
             }
         }
+
+        /// With the sender of its config watcher's events, and the config
+        /// file's path.
+        fn with_edits(
+            poller: &Poller<crate::poll::tests::FakeGithub>,
+        ) -> (Self, mpsc::UnboundedSender<Instant>, PathBuf) {
+            let (events, watcher) = ConfigWatcher::fake();
+            let polling = Self {
+                watcher,
+                ..Self::new(poller)
+            };
+            let path = polling.dir.path().join("config.toml");
+            (polling, events, path)
+        }
     }
 
     /// A window picked mid-batch is reconciled before the rest of the
@@ -3987,6 +4053,112 @@ pub(crate) mod tests {
         let mut fetched = poller.github().fetched.borrow().clone();
         fetched.sort();
         assert_eq!(fetched, prs);
+    }
+
+    /// A loop whose next cycle is always overdue still reloads an edited
+    /// config, as the cycle the edit came in ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_config_edit_is_reloaded_though_the_next_cycle_is_overdue() {
+        use crate::poll::tests::{FakeGithub, key, poller, snapshot};
+
+        let pr = key("org/other", 1);
+        let snap = snapshot(&pr, "alice", &[]);
+        let github = FakeGithub::default();
+        github.prs.borrow_mut().insert(pr.clone(), snap.clone());
+        let mut poller = poller(github);
+        let every = poller.config().poll.reconcile_interval;
+        // Pinned, so each sync refreshes it, which takes as long as the
+        // time between syncs.
+        poller.github().pr_delay.set(Some(every));
+        poller
+            .store_mut()
+            .record_pinned_summary(&snap, "me", "default", &[], "2026-01-01T00:00:00Z")
+            .unwrap();
+        let start = Instant::now();
+        // Enough that a reload left to chance would miss a cycle.
+        let edits = 12;
+        let secs = every.as_secs() * (edits + 2);
+        let (mut polling, events, path) = Polling::with_edits(&poller);
+        poll_for(&mut poller, &mut polling, secs, &[], async |live| {
+            let mut config = live.config.subscribe();
+            for n in 1..=u32::try_from(edits).unwrap() {
+                tokio::time::sleep_until(start + every * n - every / 2).await;
+                std::fs::write(
+                    &path,
+                    format!(
+                        "[poll]\nupdated_within_days = {n}\n\
+                         [profile.p]\nrepos = [{{ github = \"org\" }}]\n"
+                    ),
+                )
+                .unwrap();
+                events.send(Instant::now()).unwrap();
+                let reloaded = tokio::time::timeout(every, config.changed()).await;
+                assert!(reloaded.is_ok(), "edit {n} isn't reloaded");
+                assert_eq!(config.borrow_and_update().poll.updated_within_days, Some(n));
+                assert_eq!(Instant::now() - start, every * n, "edit {n}");
+            }
+        })
+        .await;
+        // No cycle started between an edit's settling and its reload: each
+        // began with its one sync, of two searches.
+        let (searches, _) = &*poller.github().searched_at.borrow();
+        let cycles: Vec<Instant> = searches.iter().step_by(2).copied().collect();
+        assert!(cycles.is_sorted_by(|a, b| a < b), "{cycles:?}");
+    }
+
+    /// A config edited mid-batch is reloaded before the rest of the batch,
+    /// which then goes on at once with nothing dropped, after a sync if the
+    /// config loaded and without one if it didn't.
+    #[tokio::test(start_paused = true)]
+    async fn a_config_edited_mid_batch_is_reloaded_before_the_rest() {
+        use crate::poll::tests::{Req, key};
+
+        let good = "[profile.p]\nrepos = [{ github = \"org\" }]\n";
+        for (text, want) in [(good, "SSSSPPPSSSSP"), ("not a config", "SSSSPPPP")] {
+            // Four requests' worth, notified rather than asked for on the
+            // dashboard: that would ask for their details too, whose
+            // retries wake the loop.
+            let mut poller = notified(4, "");
+            let prs: Vec<PrKey> = (1..=u32::try_from(4 * MAX_SUMMARIES).unwrap())
+                .map(|n| key("org/repo", n))
+                .collect();
+            let start = Instant::now();
+            let mut reloaded = None;
+            let (mut polling, events, path) = Polling::with_edits(&poller);
+            poll_for(&mut poller, &mut polling, 30, &[], async |live| {
+                tokio::time::sleep(Duration::from_millis(2500)).await;
+                std::fs::write(&path, text).unwrap();
+                events.send(Instant::now()).unwrap();
+                let mut config = live.config.subscribe();
+                let wait = Duration::from_secs(20);
+                if tokio::time::timeout(wait, config.changed()).await.is_ok() {
+                    reloaded = Some(Instant::now() - start);
+                }
+            })
+            .await;
+            let loads = text == good;
+            assert_eq!(reloaded, loads.then_some(Duration::from_secs(3)));
+            // A sync's searches and the extras' counts as `S`, a request
+            // for a batch of PRs as `P`.
+            let github = poller.github();
+            let asked: String = github
+                .requests
+                .borrow()
+                .iter()
+                .map(|req| match req {
+                    Req::Search | Req::Count => 'S',
+                    Req::Summaries(_) => 'P',
+                    _ => '?',
+                })
+                .collect();
+            assert_eq!(asked, want);
+            let mut fetched = github.fetched.borrow().clone();
+            fetched.sort();
+            assert_eq!(fetched, prs);
+            // The rest waited for nothing but the reload.
+            let last = *github.fetched_at.borrow().last().unwrap() - start;
+            assert!(last <= Duration::from_secs(4), "{last:?}");
+        }
     }
 
     /// A long background drain doesn't hold up the reconcile: the poll
@@ -4618,6 +4790,148 @@ pub(crate) mod tests {
         assert!(live.preferred_authors.borrow().members.is_empty());
     }
 
+    const PREFERS_RINGS: &str = "[review_requests]\npreferred_authors = [\"org/rings\"]\n";
+    const PREFERS_LOOPS: &str = "[review_requests]\npreferred_authors = [\"org/loops\"]\n\
+                                 [profile.default]\nrepos = [{ github = \"org\" }]\n";
+
+    /// A poller with `count` requests' worth of PRs notified, each request
+    /// taking a second, two teams and `extra` in its config.
+    fn notified(count: usize, extra: &str) -> Poller<crate::poll::tests::FakeGithub> {
+        use sanic_github::Notification;
+
+        use crate::poll::tests::{FakeGithub, config_with, key, poller, snapshot};
+
+        let mut github = FakeGithub::default();
+        github.pr_delay.set(Some(Duration::from_secs(1)));
+        for n in 1..=u32::try_from(count * MAX_SUMMARIES).unwrap() {
+            let pr = key("org/repo", n);
+            let snap = snapshot(&pr, "alice", &[]);
+            github.prs.borrow_mut().insert(pr.clone(), snap);
+            github.notifications.push(Notification {
+                id: n.to_string(),
+                reason: "comment".into(),
+                updated_at: "2026-09-20T00:00:00Z".into(),
+                pr: Some(pr),
+            });
+        }
+        for (team, login) in [("rings", "tails"), ("loops", "sonic")] {
+            let logins = vec![login.to_owned()];
+            let team = TeamRef::new("org", team);
+            github.members.borrow_mut().insert(team, logins);
+        }
+        let mut poller = poller(github);
+        poller.set_config(config_with(extra));
+        poller
+    }
+
+    /// The names of the teams looked up, and the seconds after `start`.
+    fn lookups(
+        poller: &Poller<crate::poll::tests::FakeGithub>,
+        start: Instant,
+    ) -> Vec<(String, u64)> {
+        let looked_up = poller.github().looked_up.borrow();
+        let since = |at: &Instant| (*at - start).as_secs();
+        looked_up
+            .iter()
+            .map(|(team, at)| (team.to_string(), since(at)))
+            .collect()
+    }
+
+    /// A team an edit names mid-batch is looked up as the config reloads,
+    /// before the rest of the batch.
+    #[tokio::test(start_paused = true)]
+    async fn a_newly_preferred_team_is_fetched_right_after_the_reload() {
+        let mut poller = notified(4, PREFERS_RINGS);
+        let (mut polling, events, path) = Polling::with_edits(&poller);
+        let start = Instant::now();
+        let shown = poll_for(&mut poller, &mut polling, 30, &[], async |live| {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            std::fs::write(&path, PREFERS_LOOPS).unwrap();
+            events.send(Instant::now()).unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            live.preferred_authors.borrow().contains("sonic")
+        })
+        .await;
+        assert!(shown, "not until the batch was over");
+        assert_eq!(
+            lookups(&poller, start),
+            [("org/rings".into(), 0), ("org/loops".into(), 2)]
+        );
+        let last = *poller.github().fetched_at.borrow().last().unwrap() - start;
+        assert!(last > Duration::from_secs(2), "{last:?}");
+    }
+
+    /// An edit that settles while the extras run is loaded before the
+    /// preferred teams are looked up, so the old ones never are.
+    #[tokio::test(start_paused = true)]
+    async fn a_config_edit_before_the_preferred_lookup_leaves_one_lookup() {
+        let auto = "[runner]\nauto_review_authors = [\"org/backend\"]\n";
+        let mut poller = notified(1, &format!("{PREFERS_RINGS}{auto}"));
+        // The extras look up `org/backend`.
+        poller
+            .github()
+            .members_delay
+            .set(Some(Duration::from_secs(5)));
+        let (mut polling, events, path) = Polling::with_edits(&poller);
+        let start = Instant::now();
+        poll_for(&mut poller, &mut polling, 30, &[], async |_| {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            std::fs::write(&path, PREFERS_LOOPS).unwrap();
+            events.send(Instant::now()).unwrap();
+        })
+        .await;
+        assert_eq!(
+            lookups(&poller, start),
+            [("org/backend".into(), 5), ("org/loops".into(), 10)]
+        );
+        assert_eq!(poller.github().fetched.borrow().len(), MAX_SUMMARIES);
+    }
+
+    /// A lookup that a rate limit put after the queued PRs stays after them
+    /// when an edit that doesn't load stops the batch.
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupted_batch_still_goes_before_a_put_off_lookup() {
+        let mut poller = notified(4, PREFERS_RINGS);
+        let rings = TeamRef::new("org", "rings");
+        // Its pause lasts a minute.
+        *poller.github().members_rate_limit.borrow_mut() = Some((rings, 1));
+        let (mut polling, events, path) = Polling::with_edits(&poller);
+        let start = Instant::now();
+        poll_for(&mut poller, &mut polling, 90, &[], async |_| {
+            tokio::time::sleep(Duration::from_millis(61_500)).await;
+            std::fs::write(&path, "not a config").unwrap();
+            events.send(Instant::now()).unwrap();
+        })
+        .await;
+        let last = *poller.github().fetched_at.borrow().last().unwrap() - start;
+        assert_eq!(
+            lookups(&poller, start),
+            [("org/rings".into(), last.as_secs())]
+        );
+    }
+
+    /// A sync whose PRs an edit that doesn't load leaves queued goes on
+    /// until they're refreshed; one that loads begins another.
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_a_config_edit_stops_is_not_done_until_its_prs_are() {
+        for (text, done_at) in [("not a config", 4), (PREFERS_LOOPS, 4)] {
+            let mut poller = notified(4, "");
+            let (mut polling, events, path) = Polling::with_edits(&poller);
+            let start = Instant::now();
+            let done = poll_for(&mut poller, &mut polling, 30, &[], async |live| {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                std::fs::write(&path, text).unwrap();
+                events.send(Instant::now()).unwrap();
+                while !matches!(live.syncs.status(), SyncStatus::Synced(_)) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Instant::now() - start
+            })
+            .await;
+            assert_eq!(done.as_secs(), done_at, "{text}");
+        }
+    }
+
     /// While a rate limit pauses polling, adding a PR is refused at once,
     /// with the wait, rather than held.
     #[tokio::test(start_paused = true)]
@@ -4817,7 +5131,7 @@ pub(crate) mod tests {
             &mut HashSet::new(),
             &updates,
             &live,
-            &live.recency.subscribe(),
+            || false,
         )
         .await
         .unwrap();
@@ -4877,7 +5191,7 @@ pub(crate) mod tests {
             &mut HashSet::new(),
             &updates,
             &live,
-            &live.recency.subscribe(),
+            || false,
         )
         .await
         .unwrap();
@@ -4928,7 +5242,7 @@ pub(crate) mod tests {
                 &mut HashSet::new(),
                 &updates,
                 &live,
-                &live.recency.subscribe(),
+                || false,
             )
             .await
             .unwrap();
@@ -6483,7 +6797,7 @@ pub(crate) mod tests {
             &mut HashSet::new(),
             &updates,
             &live,
-            &live.recency.subscribe(),
+            || false,
         )
         .await
         .unwrap();
@@ -6508,7 +6822,7 @@ pub(crate) mod tests {
             &mut HashSet::new(),
             &updates,
             &live,
-            &live.recency.subscribe(),
+            || false,
         )
         .await;
         assert!(ended.is_err());
@@ -6594,7 +6908,7 @@ pub(crate) mod tests {
             &mut HashSet::new(),
             &updates,
             &live,
-            &live.recency.subscribe(),
+            || false,
         )
         .await
         .unwrap();
@@ -6708,7 +7022,7 @@ pub(crate) mod tests {
                 &mut HashSet::new(),
                 &updates,
                 &live,
-                &live.recency.subscribe(),
+                || false,
             )
             .await
             .unwrap();

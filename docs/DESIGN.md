@@ -1058,7 +1058,9 @@ against stored state, never from notification payloads.
   for: its pause says so, and once that's over where syncing stands reads
   as it did before the sync, a failure included. One that a rate limit
   stops among its summaries counts as done, though its cost isn't kept; the
-  rest are fetched after the pause.
+  rest are fetched after the pause. The exception is one a config edit
+  interrupted (see A config edit first): a rate limit hit before its batch
+  goes on stops it, as one before its first summary does.
 - **Extras.** Your teams, the members of the teams `auto_review_authors`
   names and the hidden counts run every `poll.reconcile_secs` on a
   deadline of their own, which syncs don't restart, so syncs in front
@@ -1412,6 +1414,14 @@ against stored state, never from notification payloads.
   and the sync runs ahead of a notification poll that is also due; then
   the batch goes on. Picks made before that sync starts are one sync,
   under the latest. A rate limit's pause still holds it.
+- **A config edit first.** `serve` reloads an edited config once its last
+  write has settled for a moment (`SETTLE`), counted while a cycle of the
+  poll loop runs too, and always before the next cycle starts, however
+  overdue that is. A batch under way stops for it as for a picked window,
+  and goes on after the reload, or at once if the config doesn't load; the
+  sync that queued it then isn't done until the rest are refreshed. A lookup
+  of the preferred teams still due waits for the reload, which may name
+  others.
 - **Refresh after a post.** Once GitHub takes anything the dashboard
   posts (a review, its replies, a 👍, or a review an earlier submit left
   that GitHub submitted after all), the dashboard asks `serve`, through

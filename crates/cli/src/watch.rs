@@ -8,7 +8,10 @@ use std::{
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use tokio::sync::mpsc;
+use tokio::{
+    sync::mpsc,
+    time::{Instant, sleep_until},
+};
 
 use crate::config_edit;
 
@@ -17,12 +20,14 @@ use crate::config_edit;
 const SETTLE: Duration = Duration::from_millis(250);
 
 pub struct ConfigWatcher {
-    // Dropping the watcher stops the events.
-    _watcher: RecommendedWatcher,
-    events: mpsc::UnboundedReceiver<()>,
-    /// A change was received but `changed` was dropped while it settled;
-    /// the next call reports it instead of waiting for another.
-    unreported: bool,
+    // Dropping the watcher stops the events. A test that sends its own has
+    // none.
+    _watcher: Option<RecommendedWatcher>,
+    /// When each event came.
+    events: mpsc::UnboundedReceiver<Instant>,
+    /// When the last event of a change not yet reported came. Its settle
+    /// runs from here, whether or not anything waits on it.
+    unreported: Option<Instant>,
 }
 
 impl ConfigWatcher {
@@ -63,7 +68,7 @@ impl ConfigWatcher {
                 let touches_config = event.paths.iter().any(|p| files.contains(p));
                 if touches_config && !matches!(event.kind, EventKind::Access(_)) {
                     // A closed receiver means serve is shutting down.
-                    let _ = tx.send(());
+                    let _ = tx.send(Instant::now());
                 }
             })
             .wrap_err("starting the config file watcher")?;
@@ -73,24 +78,61 @@ impl ConfigWatcher {
                 .wrap_err_with(|| format!("watching {}", dir.display()))?;
         }
         Ok(Self {
-            _watcher: watcher,
+            _watcher: Some(watcher),
             events,
-            unreported: false,
+            unreported: None,
         })
+    }
+
+    /// One that watches no file and hears only of the events sent it, so a
+    /// test can run on the paused clock, which real events don't keep to.
+    #[cfg(test)]
+    pub(crate) fn fake() -> (mpsc::UnboundedSender<Instant>, Self) {
+        let (tx, events) = mpsc::unbounded_channel();
+        let watcher = Self {
+            _watcher: None,
+            events,
+            unreported: None,
+        };
+        (tx, watcher)
+    }
+
+    /// When the change not yet reported will have settled, if there is one
+    /// and nothing more is written.
+    fn settles_at(&mut self) -> Option<Instant> {
+        while let Ok(at) = self.events.try_recv() {
+            self.unreported = Some(at);
+        }
+        self.unreported.map(|at| at + SETTLE)
+    }
+
+    /// Whether a change has settled that nothing has reported yet. It stays
+    /// unreported.
+    pub fn is_settled(&mut self) -> bool {
+        self.settles_at().is_some_and(|at| at <= Instant::now())
+    }
+
+    /// Reports a change that has settled, if there is one, without waiting.
+    pub fn take_settled(&mut self) -> bool {
+        let settled = self.is_settled();
+        if settled {
+            self.unreported = None;
+        }
+        settled
     }
 
     /// Resolves after the config file changes and the writes have settled.
     /// Cancel-safe: `serve` races it against its poll timer.
     pub async fn changed(&mut self) {
-        if !self.unreported {
-            if self.events.recv().await.is_none() {
+        while !self.take_settled() {
+            if let Some(at) = self.settles_at() {
+                sleep_until(at).await;
+            } else if let Some(at) = self.events.recv().await {
+                self.unreported = Some(at);
+            } else {
                 std::future::pending::<()>().await;
             }
-            self.unreported = true;
         }
-        tokio::time::sleep(SETTLE).await;
-        while self.events.try_recv().is_ok() {}
-        self.unreported = false;
     }
 }
 
@@ -178,5 +220,47 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), watcher.changed())
             .await
             .unwrap();
+    }
+
+    /// `serve` is away from the watcher for a whole poll cycle at a time.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_settles_while_nothing_waits_on_it() {
+        let (events, mut watcher) = ConfigWatcher::fake();
+        events.send(Instant::now()).unwrap();
+        // Cancelled while it settles.
+        assert!(
+            tokio::time::timeout(SETTLE / 5, watcher.changed())
+                .await
+                .is_err()
+        );
+        tokio::time::sleep(SETTLE).await;
+        let start = Instant::now();
+        watcher.changed().await;
+        assert_eq!(Instant::now(), start);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_of_writes_is_one_change_once_the_last_settles() {
+        let (events, mut watcher) = ConfigWatcher::fake();
+        let start = Instant::now();
+        let burst = async {
+            for _ in 0..4 {
+                events.send(Instant::now()).unwrap();
+                tokio::time::sleep(SETTLE / 2).await;
+            }
+        };
+        let changed = async {
+            watcher.changed().await;
+            Instant::now() - start
+        };
+        let ((), at) = tokio::join!(burst, changed);
+        // The last write came three halves in.
+        assert_eq!(at, SETTLE / 2 * 3 + SETTLE);
+        assert!(
+            tokio::time::timeout(SETTLE * 4, watcher.changed())
+                .await
+                .is_err(),
+            "one burst is one change"
+        );
     }
 }

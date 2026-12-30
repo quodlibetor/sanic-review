@@ -1351,7 +1351,7 @@ pub(crate) mod tests {
         /// PRs answered as merged (`true`) or closed (`false`), ahead of
         /// `prs`; a key in neither map is not visible.
         pub(crate) closed: RefCell<HashMap<PrKey, bool>>,
-        notifications: Vec<Notification>,
+        pub(crate) notifications: Vec<Notification>,
         seen_since: RefCell<Vec<Option<String>>>,
         /// Every PR `summaries` was asked for, in order, and when.
         pub(crate) fetched: RefCell<Vec<PrKey>>,
@@ -1363,6 +1363,8 @@ pub(crate) mod tests {
         pub(crate) teams_rate_limit: Cell<Option<Duration>>,
         /// Each team's members; a team missing here is one GitHub hides.
         pub(crate) members: RefCell<HashMap<TeamRef, Vec<String>>>,
+        /// Each team whose members were answered, and when.
+        pub(crate) looked_up: RefCell<Vec<(TeamRef, tokio::time::Instant)>>,
         /// Listing this team's members is rate limited, this many times.
         pub(crate) members_rate_limit: RefCell<Option<(TeamRef, u32)>>,
         /// How long each listing of a team's members takes, on the (paused)
@@ -1495,6 +1497,8 @@ pub(crate) mod tests {
             if self.members_down.get() {
                 return Err(eyre!("502 Bad Gateway").into());
             }
+            let answered = (team.clone(), tokio::time::Instant::now());
+            self.looked_up.borrow_mut().push(answered);
             Ok(self.members.borrow().get(team).cloned())
         }
 
