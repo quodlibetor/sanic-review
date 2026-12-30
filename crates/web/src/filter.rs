@@ -92,13 +92,14 @@ impl Facet {
 pub const NEEDS_YOU: &str = "needs-you";
 
 /// The statuses of both lists, as the Status facet names them. Needs you is
-/// both lists' first; only the reviews you owe have Held.
+/// both lists' first; only the reviews you owe have Held and Skipped.
 pub const STATUSES: &[(&str, &str)] = &[
     (NEEDS_YOU, "Needs you"),
     ("held", "Held"),
     ("in-flight", "In flight"),
     ("not-queued", "Not queued"),
     ("nothing-to-do", "Nothing to do now"),
+    ("skipped", "Skipped"),
     ("ready", "Ready"),
     ("waiting", "Waiting on reviewers"),
     ("archived", "Archived"),
@@ -112,6 +113,7 @@ pub const OWED_STATUSES: &[&str] = &[
     "in-flight",
     "not-queued",
     "nothing-to-do",
+    "skipped",
     "archived",
 ];
 

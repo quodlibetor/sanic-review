@@ -239,9 +239,9 @@ expression: "readable(&f, &page.body)"
 <span class="fn" data-side="owed">2</span>
 <span class="fn" data-side="mine">0</span>
 </label>
-<label class="fsegv" for="f-status-6e6f7468696e672d746f2d646f" data-on="owed" data-applies="owed" data-zero="">
-<input id="f-status-6e6f7468696e672d746f2d646f" type="checkbox" name="status" value="nothing-to-do">
-<span class="fv">Nothing to do now</span>
+<label class="fsegv" for="f-status-736b6970706564" data-on="owed" data-applies="owed" data-zero="">
+<input id="f-status-736b6970706564" type="checkbox" name="status" value="skipped">
+<span class="fv">Skipped</span>
 <span class="fn" data-side="all">1</span>
 <span class="fn" data-side="owed">1</span>
 <span class="fn" data-side="mine">
@@ -603,11 +603,11 @@ and more detail</pre>
 </details>
 </span>
 </div>
-<details class="grp quiet" id="owed-quiet">
+<details class="grp quiet" id="owed-skipped">
 <summary>
-<span class="group-h">Nothing to do now · 1</span>
+<span class="group-h">Skipped · 1</span>
 </summary>
-<div class="ib" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-status="nothing-to-do" data-review-now="/pr/org/repo/10/review-now" data-ignore="/pr/org/repo/10/ignore">
+<div class="ib" data-row data-key="org/repo#10" data-href="/pr/org/repo/10" data-status="skipped" data-review-now="/pr/org/repo/10/review-now" data-ignore="/pr/org/repo/10/ignore">
 <span class="n">
 </span>
 <span class="x">

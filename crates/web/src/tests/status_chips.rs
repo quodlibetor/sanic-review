@@ -188,7 +188,7 @@ async fn a_merged_pr_is_copied_as_merged_alone_whatever_was_last_polled() {
 }
 
 /// A review by `author` of `commit`.
-fn review(author: &str, state: ReviewState, commit: &str) -> Review {
+pub(super) fn review(author: &str, state: ReviewState, commit: &str) -> Review {
     Review {
         id: format!("{author}-{commit}"),
         author: author.into(),

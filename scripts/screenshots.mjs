@@ -26,7 +26,7 @@ const SHOWCASE = "/pr/quodlibetor/frobnicator/42";
 // index's filter sidebar, shows whole. `fit`, instead, is the element
 // the shot is cropped to. `scale` is device pixels per CSS pixel, 1
 // unless given.
-const openQuiet = `document.querySelector("#owed-quiet").open = true`;
+const openQuiet = `document.querySelectorAll("#owed-quiet, #owed-skipped").forEach((part) => (part.open = true))`;
 const yourPrs = `document.querySelector("button[data-tab=mine]").click()`;
 const terminal = `document.querySelector("pre")`;
 const SHOTS = [

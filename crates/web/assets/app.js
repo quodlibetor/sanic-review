@@ -56,7 +56,7 @@
   }
 
   // A box of PRs, a group's or the ungrouped, folds by its class, its row
-  // staying; the end of the ungrouped's is a <details>.
+  // staying; each part at the end of the ungrouped's is a <details>.
   function isOpen(group) {
     return group.matches("details") ? group.open : !group.classList.contains("folded");
   }

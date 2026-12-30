@@ -606,8 +606,12 @@ pub enum OwedGroup {
     /// `other_authors` is `list`, so it's only listed until you start a
     /// review. It asks nothing of you until then.
     NotQueued,
-    /// Nothing to do now: skipped, archived, or reviewed with nothing left.
+    /// Nothing to do now: archived, or reviewed with nothing left.
     Quiet,
+    /// Its status is [`Status::Skipped`]: a rule, its title or its being a
+    /// draft, keeps it from being reviewed, and nothing else is to be said of
+    /// it.
+    Skipped,
 }
 
 impl OwedGroup {
@@ -619,6 +623,7 @@ impl OwedGroup {
             Self::InFlight => "in-flight",
             Self::NotQueued => "not-queued",
             Self::Quiet => "nothing-to-do",
+            Self::Skipped => "skipped",
         }
     }
 
@@ -639,7 +644,13 @@ impl OwedGroup {
         } else if label == "held" && owed_now(pr, overview) == ReviewNow::Start(Why::Held) {
             Self::Held
         } else if overview.skipped.contains_key(&pr.key) {
-            Self::Quiet
+            match overview.owed_facts(pr, None).status() {
+                Status::Skipped => Self::Skipped,
+                // One you started by hand runs all the same.
+                Status::Queued | Status::Running | Status::CheckingClaude => Self::InFlight,
+                // One you reviewed, or somebody approved, says that instead.
+                _ => Self::Quiet,
+            }
         } else if not_queued(pr, overview) {
             Self::NotQueued
         } else if matches!(status, None | Some("queued" | "running"))
@@ -1059,12 +1070,20 @@ fn owed_list(
         &loose,
         &in_no_group(&held_by, listed),
         |l| owed_row(app, l.pr, l.group, overview, rows, &back),
-        &Tail {
-            group: OwedGroup::Quiet,
-            id: "owed-quiet",
-            heading: "Nothing to do now",
-            open: false,
-        },
+        &[
+            Tail {
+                group: OwedGroup::Quiet,
+                id: "owed-quiet",
+                heading: "Nothing to do now",
+                open: false,
+            },
+            Tail {
+                group: OwedGroup::Skipped,
+                id: "owed-skipped",
+                heading: "Skipped",
+                open: false,
+            },
+        ],
     );
     blocks.add(
         ungrouped,
@@ -1110,7 +1129,7 @@ fn in_no_group<'l, 'a: 'l, P: Keyed, G>(
         .collect()
 }
 
-/// The rows at the end of an Ungrouped box that fold by themselves: those of
+/// Rows at the end of an Ungrouped box that fold by themselves: those of
 /// `group`.
 struct Tail<G> {
     group: G,
@@ -1121,7 +1140,7 @@ struct Tail<G> {
 }
 
 /// A tab's Ungrouped box: the `shown` of its `listed` PRs in no group, in
-/// the order given, those of `tail` last. `None` when it lists none: one the
+/// the order given, those of `tails` last, part by part. `None` when it lists none: one the
 /// filter empties keeps its header, as a group does, and so its tick.
 fn ungrouped<'a, P, G: PartialEq>(
     groups: &GroupRows,
@@ -1129,28 +1148,30 @@ fn ungrouped<'a, P, G: PartialEq>(
     shown: &[&Listing<'a, P, G>],
     listed: &[&Listing<'a, P, G>],
     row: impl Fn(&Listing<'a, P, G>) -> Markup,
-    tail: &Tail<G>,
+    tails: &[Tail<G>],
 ) -> Option<Markup> {
     if listed.is_empty() {
         return None;
     }
-    let folds = |l: &&&Listing<P, G>| l.group == tail.group;
-    let last: Vec<_> = shown.iter().filter(folds).collect();
-    let all = listed.iter().filter(folds).count();
+    let folds = |l: &Listing<P, G>| tails.iter().any(|tail| l.group == tail.group);
     let rows = html! {
         @for l in shown.iter().filter(|l| !folds(l)) { (row(l)) }
-        @if !last.is_empty() {
-            (fold_section(
-                tail,
-                &count(last.len(), all),
-                &html! { @for l in &last { (row(l)) } },
-            ))
+        @for tail in tails {
+            @let part: Vec<_> = shown.iter().filter(|l| l.group == tail.group).collect();
+            @if !part.is_empty() {
+                @let all = listed.iter().filter(|l| l.group == tail.group).count();
+                (fold_section(
+                    tail,
+                    &count(part.len(), all),
+                    &html! { @for l in &part { (row(l)) } },
+                ))
+            }
         }
     };
     Some(groups.ungrouped(kind, &rows, shown.len(), listed.len()))
 }
 
-/// The end of an Ungrouped box: its heading is the `<summary>`, so a click
+/// A part at the end of an Ungrouped box: its heading is the `<summary>`, so a click
 /// or the keyboard folds it. One that starts folded is `.quiet`.
 fn fold_section<G>(tail: &Tail<G>, count: &str, rows: &Markup) -> Markup {
     html! {
@@ -1204,12 +1225,12 @@ fn my_list(
         &loose,
         &in_no_group(&held_by, listed),
         |l| my_row(app, l.pr, l.group, overview, rows, &back),
-        &Tail {
+        &[Tail {
             group: None,
             id: "mine-archived",
             heading: "Archived",
             open: true,
-        },
+        }],
     );
     blocks.add(
         ungrouped,
@@ -2165,13 +2186,15 @@ mod tests {
             OwedGroup::InFlight,
             OwedGroup::NotQueued,
             OwedGroup::Quiet,
+            OwedGroup::Skipped,
         ] {
             match group {
                 OwedGroup::NeedsYou
                 | OwedGroup::Held
                 | OwedGroup::InFlight
                 | OwedGroup::NotQueued
-                | OwedGroup::Quiet => {
+                | OwedGroup::Quiet
+                | OwedGroup::Skipped => {
                     assert!(filter::OWED_STATUSES.contains(&group.status()));
                 }
             }

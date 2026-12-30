@@ -213,8 +213,8 @@ you, then in gold how many do; click that to see only those. Reviews you owe are
 comments to answer, a review you haven't looked at, a failed run, or
 a PR nobody has approved whose request was cleared by a comment review, yours or a teammate's,
 which leads with `Not approved`, or `Needs re-review` once commits are pushed since your own review),
-**Held** (waiting for you to start them), **In flight** and **Nothing to do
-now**. Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
+**Held** (waiting for you to start them), **In flight**, **Nothing to do
+now** and **Skipped** (by title, or as a draft). Your PRs are **Needs you**, **Ready** and **Waiting on reviewers**.
 Each row leads with one status: what you have to do, such as `4 drafts` or
 `1 to answer`, or else on your PRs what they wait for, such as
 `Needs review`, `Commented`, `Approved` or `Mergeable`, and on others' where the review

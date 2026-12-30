@@ -3193,21 +3193,26 @@ fonttools (run through `uv`, which only this task needs) to
     that failed or crashed, or a request a commenting review cleared, yours
     or a teammate's, on a PR nobody has approved), **Held**, **In flight**
     (waiting out the quiet period, queued or running), **Not queued**
-    (list-only PRs; see `other_authors` under Process model) and **Nothing
-    to do now** (skipped, archived, posted, or reviewed with nothing
-    left). Not queued sits between In flight and Nothing to do now, and
+    (list-only PRs; see `other_authors` under Process model), **Nothing
+    to do now** (archived, posted, approved, or reviewed with nothing
+    left) and **Skipped** (their status is `Skipped`: a title rule or being
+    a draft keeps them from being reviewed). Not queued sits between In flight and Nothing to do now, and
     isn't Needs you: it asks nothing of you until you want it. Its rows lead with `Not reviewed`, whose popover says
     "Nothing is queued: <author> isn't in `auto_review_authors`. Review
     now starts a review." A listed PR with a Needs-you signal (an unseen
-    review, drafts, unanswered comments) is still Needs you, and a skipped
-    or archived one stays Nothing to do now. Drafts count from the
-    latest review or regeneration that succeeded, the one whose drafts
-    you're deciding on.
+    review, drafts, unanswered comments) is still Needs you, as is a
+    skipped one; without one, a skipped PR is Skipped and an archived one,
+    skipped or not, Nothing to do now. A skipped PR whose review you
+    started by hand is In flight while its status is queued, running or
+    checking `.claude`; a held one's status is still `Skipped`. One with
+    any other status, such as `You approved`, is Nothing to do now too.
+    Drafts count from the latest review or regeneration that succeeded,
+    the one whose drafts you're deciding on.
 
-    Ungrouped's last rows fold by themselves, under a heading with their
-    own count: Nothing to do now on Reviews you owe, which starts folded,
-    and Archived on Your PRs, which starts open, since you asked to see
-    those. Each is a `<details>` whose heading is its `<summary>`, so a
+    Ungrouped's last rows fold by themselves, in parts, each under a
+    heading with its own count: Nothing to do now and then Skipped on
+    Reviews you owe, which start folded, and Archived on Your PRs, which
+    starts open, since you asked to see those. Each is a `<details>` whose heading is its `<summary>`, so a
     click folds and unfolds it, and it folds without the script too. Tab is
     the tab switch, so focus doesn't reach a heading by Tab; `z` is the
     keyboard way: it folds or unfolds the selected row's part or box, and
@@ -3223,8 +3228,8 @@ fonttools (run through `uv`, which only this task needs) to
     and never vary with the request.
 
     The browser remembers each fold's last state by its fixed id
-    (`owed-ungrouped`, `mine-ungrouped`, `owed-quiet`, `mine-archived`, and
-    each group's `label-<id>`) in `localStorage` (`sanic-review.groups`, a
+    (`owed-ungrouped`, `mine-ungrouped`, `owed-quiet`, `owed-skipped`,
+    `mine-archived`, and each group's `label-<id>`) in `localStorage` (`sanic-review.groups`, a
     JSON map of id to open, like the tab), and the page keeps the map in
     memory too, so the live refresh, which swaps the lists in with the
     defaults, puts each back as you left it before it paints, even where
@@ -3711,7 +3716,7 @@ fonttools (run through `uv`, which only this task needs) to
   - A pick filters only the list that can have it: Author only the
     reviews you owe, since your PRs are all yours, and a status only the
     list with that group (Held, In flight, Not queued, which the filter
-    writes `not-queued`, and Nothing to do now are reviews
+    writes `not-queued`, Nothing to do now and Skipped are reviews
     you owe; Ready and Waiting on reviewers are yours; Needs you and
     Archived are both, an archived review you owe being nothing to do
     as well). A list a facet's picks don't apply to isn't filtered by

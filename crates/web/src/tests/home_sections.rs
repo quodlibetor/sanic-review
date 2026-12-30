@@ -1,5 +1,5 @@
 //! The boxes the index's lists are in: a group's or Ungrouped, what each
-//! counts and in what order, the part of Ungrouped that folds by itself, and
+//! counts and in what order, the parts of Ungrouped that fold by themselves, and
 //! the gold ring and chip of what needs you.
 
 use super::*;
@@ -23,7 +23,7 @@ fn folds(page: &str) -> Vec<(String, bool)> {
 
 /// A fixture whose index has a row in every state it can: PR 20 held by
 /// manual reviews, PR 21 running, PR 10 archived, so it has nothing to do,
-/// and PR 22, yours, archived too.
+/// PR 23 skipped, and PR 22, yours, archived too.
 async fn busy() -> Fixture {
     let f = fixture(true).await;
     {
@@ -53,11 +53,22 @@ async fn busy() -> Fixture {
         store
             .record_whole(&snapshot(22, "me", "Shelved"), "me", "default", &[])
             .unwrap();
+        store
+            .record_whole(&draft(23, "Still charging"), "me", "default", &[])
+            .unwrap();
         for number in [10, 22] {
             store.set_archived(&key(number), true, "me").unwrap();
         }
     }
     f
+}
+
+/// PR `number`, a draft, which is skipped.
+fn draft(number: u32, title: &str) -> PrSnapshot {
+    PrSnapshot {
+        is_draft: true,
+        ..snapshot(number, "tails", title)
+    }
 }
 
 /// What the index renders with every row showing.
@@ -105,13 +116,13 @@ async fn every_box_counts_the_rows_it_holds() {
     let page = f.get("/?q=one").await.body;
     assert_eq!(
         named_counts(list_of(&page, "owed")),
-        [("Rings", "1 of 2 PRs"), ("Ungrouped", "1 of 2 PRs")]
+        [("Rings", "1 of 2 PRs"), ("Ungrouped", "1 of 3 PRs")]
             .map(|(name, count)| (name.to_owned(), count.to_owned()))
     );
 }
 
 /// What needs you first, the new ones leading, then by status, what has
-/// nothing to do now folded at the end.
+/// nothing to do now and what's skipped folded at the end.
 #[tokio::test]
 async fn ungrouped_rows_run_from_what_needs_you_to_what_is_done() {
     let f = busy().await;
@@ -124,7 +135,8 @@ async fn ungrouped_rows_run_from_what_needs_you_to_what_is_done() {
             "Fix &lt;script&gt; escaping",
             "Held one",
             "Running one",
-            "WIP: try things"
+            "WIP: try things",
+            "Still charging"
         ]
     );
     assert_eq!(titles(list_of(&page, "mine")), ["My change", "Shelved"]);
@@ -155,6 +167,7 @@ async fn ungrouped_rows_run_from_what_needs_you_to_what_is_done() {
     }
     for (id, heading) in [
         ("owed-quiet", "Nothing to do now · 1"),
+        ("owed-skipped", "Skipped · 1"),
         ("mine-archived", "Archived · 1"),
     ] {
         let fold = &page[position(&page, &format!(r#" id="{id}""#))..];
@@ -392,16 +405,149 @@ async fn the_script_filters_from_the_chip_in_place() {
 }
 
 #[tokio::test]
-async fn only_nothing_to_do_now_starts_folded_and_ids_are_fixed() {
+async fn what_asks_nothing_starts_folded_and_ids_are_fixed() {
     let f = busy().await;
     let page = f.get(ALL).await.body;
     assert_eq!(
         folds(&page),
-        [("owed-quiet".into(), false), ("mine-archived".into(), true)]
+        [
+            ("owed-quiet".into(), false),
+            ("owed-skipped".into(), false),
+            ("mine-archived".into(), true)
+        ]
     );
-    // A filter leaves one out, and the other keeps its id.
-    let narrowed = folds(&f.get("/?archived=true&q=WIP").await.body);
-    assert_eq!(narrowed, [("owed-quiet".into(), false)]);
+    // A filter leaves the others out, and the one it keeps has its id.
+    for (q, id) in [("WIP", "owed-quiet"), ("charging", "owed-skipped")] {
+        let narrowed = folds(&f.get(&format!("/?archived=true&q={q}")).await.body);
+        assert_eq!(narrowed, [(id.into(), false)]);
+    }
+}
+
+/// A PR a rule skips is Skipped while that's all there is to say of it.
+#[tokio::test]
+async fn only_a_pr_whose_status_is_skipped_is_in_skipped() {
+    let f = fixture(true).await;
+    // An answer to you, as the fixture's PR 7 has, under ids of its own.
+    let mut answered = fixture_prs()[0].threads.clone();
+    answered[0].id = "t34".into();
+    for comment in &mut answered[0].comments {
+        comment.id.push_str("-34");
+    }
+    let by_me = |number: u32, title, state| {
+        let snap = draft(number, title);
+        PrSnapshot {
+            reviews: vec![status_chips::review("me", state, &snap.head_sha)],
+            review_requested: false,
+            ..snap
+        }
+    };
+    {
+        let mut store = f.store();
+        for snap in [
+            draft(30, "Only a draft"),
+            draft(31, "Shelved draft"),
+            by_me(32, "Draft you approved", ReviewState::Approved),
+            by_me(33, "Draft you commented on", ReviewState::Commented),
+            PrSnapshot {
+                threads: answered,
+                ..draft(34, "Draft that asks you")
+            },
+        ] {
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
+        }
+        store.set_archived(&key(31), true, "me").unwrap();
+    }
+    let index = f.get(ALL).await.body;
+    for (title, group) in [
+        ("Only a draft", "Skipped"),
+        ("Shelved draft", "Nothing to do now"),
+        ("Draft you approved", "Nothing to do now"),
+        ("Draft you commented on", "Nothing to do now"),
+        ("Draft that asks you", "Needs you"),
+    ] {
+        assert_eq!(group_of(&index, title), group, "{title}");
+    }
+
+    // Each status of the filter leaves its own.
+    let skipped = f.get("/?archived=true&status=skipped").await.body;
+    let owed = list_of(&skipped, "owed");
+    assert_eq!(titles(owed).len(), 2, "{owed}");
+    for title in titles(owed) {
+        assert_eq!(group_of(&skipped, title), "Skipped", "{title}");
+    }
+    assert_eq!(folds(owed), [("owed-skipped".into(), false)]);
+    // Yours have no such status, so it doesn't filter them.
+    assert_eq!(titles(list_of(&skipped, "mine")), ["My change"]);
+    assert!(skipped.contains("not applied here: Skipped"), "{skipped}");
+    let quiet = f.get("/?archived=true&status=nothing-to-do").await.body;
+    let owed = list_of(&quiet, "owed");
+    assert!(!titles(owed).contains(&"Only a draft"), "{owed}");
+    assert_eq!(folds(owed), [("owed-quiet".into(), false)]);
+}
+
+/// A skipped PR whose review you started by hand is In flight until it's
+/// done, unless something in it needs you or holds the review.
+#[tokio::test]
+async fn a_skipped_pr_is_in_flight_while_the_review_you_started_is() {
+    let f = fixture(false).await;
+    let found = [Finding::Path(".claude/skills/x/SKILL.md".into())];
+    let start = |snap: &PrSnapshot, check: Option<&[Finding]>| {
+        let mut store = f.store();
+        store.record_whole(snap, "me", "default", &[]).unwrap();
+        if let Some(found) = check {
+            store
+                .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(found))
+                .unwrap();
+        }
+        let request = ReviewRequest {
+            key: snap.key.clone(),
+            author: "tails".into(),
+            profile: "default".into(),
+            head_sha: snap.head_sha.clone(),
+            base_sha: snap.base_sha.clone(),
+            trigger: ReviewTrigger::Requested,
+        };
+        store
+            .queue_review_by_hand(&request, None)
+            .unwrap()
+            .unwrap()
+            .id
+    };
+    start(&draft(40, "Draft queued"), Some(&[]));
+    let running = start(&draft(41, "Draft running"), Some(&[]));
+    f.store().claim_run(running).unwrap();
+    start(&draft(42, "Draft being checked"), None);
+    start(&draft(43, "Draft held"), Some(&found));
+    // An answer to you, as the fixture's PR 7 has, under ids of its own.
+    let mut answered = fixture_prs()[0].threads.clone();
+    answered[0].id = "t44".into();
+    for comment in &mut answered[0].comments {
+        comment.id.push_str("-44");
+    }
+    let asks = PrSnapshot {
+        threads: answered,
+        ..draft(44, "Draft that asks you")
+    };
+    start(&asks, Some(&[]));
+
+    let index = f.get(ALL).await.body;
+    for (title, word, group) in [
+        ("Draft queued", "Queued", "In flight"),
+        ("Draft running", "Running", "In flight"),
+        ("Draft being checked", "Checking .claude", "In flight"),
+        ("Draft held", "Skipped", "Skipped"),
+        ("Draft that asks you", "1 to answer", "Needs you"),
+    ] {
+        assert_eq!(lead_of(&index, title).1, word, "{title}");
+        assert_eq!(group_of(&index, title), group, "{title}");
+    }
+    let page = f.get("/?archived=true&status=in-flight").await.body;
+    let mut shown = titles(list_of(&page, "owed"));
+    shown.sort_unstable();
+    assert_eq!(
+        shown,
+        ["Draft being checked", "Draft queued", "Draft running"]
+    );
 }
 
 #[tokio::test]
@@ -469,7 +615,7 @@ async fn moving_onto_a_folded_group_opens_it() {
         move_by.contains(r#"next.closest("details.grp[id]")"#),
         "{move_by}"
     );
-    assert!(!move_by.contains("owed-quiet"), "{move_by}");
+    assert!(!move_by.contains("\"owed-"), "{move_by}");
     let open = between(move_by, "if (group && !group.open) {", "}");
     assert!(open.contains("group.open = true;"), "{open}");
     assert!(open.contains("peeked.add(group.id);"), "{open}");

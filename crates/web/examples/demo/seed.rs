@@ -384,7 +384,7 @@ fn owed(store: &mut Store, s: &mut Seeded) -> Result<()> {
     record(store, s, &pr, &[("sundays", 5), ("sundays-2", 1)])?;
     let run = queue(store, &pr)?;
     s.pins.run(run, 0.01, None, None);
-    // Nothing to do now.
+    // Nothing to do now, then skipped by its title.
     done(store, s)?;
     let pr = PrSnapshot {
         body: "Bumps hamster-food from 1.9.9 to 2.0.0. Now with 20% more crunch.".into(),

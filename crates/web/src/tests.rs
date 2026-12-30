@@ -3465,7 +3465,7 @@ async fn the_index_groups_rows_by_what_they_ask_of_you() {
     assert_eq!(group("Fix &lt;script&gt; escaping"), "Needs you");
     assert_eq!(group("Held one"), "Held");
     assert_eq!(group("Waiting one"), "In flight");
-    assert_eq!(group("WIP: try things"), "Nothing to do now");
+    assert_eq!(group("WIP: try things"), "Skipped");
     // The held one says so; the waiting one, that no review is queued.
     assert_eq!(lead_of(&index, "Held one"), owned("t-held s-pause", "Held"));
     assert_eq!(
@@ -3685,7 +3685,7 @@ async fn non_team_author_list_only_is_listed_without_a_run() {
     assert_eq!(rows(&index).0, "Not queued");
     // What's reviewed keeps its group; a skipped draft stays folded.
     assert_eq!(rows(&index).1, "Needs you");
-    assert_eq!(group_of(&index, "Listed, but a draft"), "Nothing to do now");
+    assert_eq!(group_of(&index, "Listed, but a draft"), "Skipped");
     assert!(
         index.contains(&stag("t-wait s-ring", "Not reviewed")),
         "{index}"
@@ -13510,8 +13510,9 @@ async fn status_tag_says_what_is_done_and_what_is_skipped() {
     assert_eq!(tag("Bump &lt;deps&gt;"), owned("t-done s-dash", "Skipped"));
     // Skipped for being a draft.
     assert_eq!(tag("WIP: try things"), owned("t-done s-dash", "Skipped"));
-    for title in ["Archived one", "Bump &lt;deps&gt;", "WIP: try things"] {
-        assert_eq!(group_of(&index, title), "Nothing to do now", "{title}");
+    assert_eq!(group_of(&index, "Archived one"), "Nothing to do now");
+    for title in ["Bump &lt;deps&gt;", "WIP: try things"] {
+        assert_eq!(group_of(&index, title), "Skipped", "{title}");
     }
 }
 
