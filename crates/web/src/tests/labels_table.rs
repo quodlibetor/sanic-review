@@ -1,4 +1,4 @@
-//! Every group at `/labels`, open, empty and past: a table with the same
+//! Every group at `/groups`, open, empty and past: a table with the same
 //! columns for each, whose actions are the group page's own and come back to
 //! it.
 
@@ -87,7 +87,7 @@ async fn every_group_has_the_same_columns_and_an_empty_cell_for_what_it_lacks() 
     let review = f.group();
     let mine = f.one_mine("spin dash");
     let empty = f.empty_mine("chaos emeralds");
-    let page = f.get("/labels").await.body;
+    let page = f.get("/groups").await.body;
     let all_heads = [
         "Group",
         "Kind",
@@ -116,7 +116,7 @@ async fn every_group_has_the_same_columns_and_an_empty_cell_for_what_it_lacks() 
         "{row:?}"
     );
     // The group page's own text.
-    let own = f.get(&format!("/labels/{review}")).await.body;
+    let own = f.get(&format!("/groups/{review}")).await.body;
     assert!(row["Copy for Slack"].contains(slack_panel(&own)), "{row:?}");
     assert!(
         row["Paste into group"].contains(&format!(r#"href="/intake?group={review}""#)),
@@ -129,7 +129,7 @@ async fn every_group_has_the_same_columns_and_an_empty_cell_for_what_it_lacks() 
     ] {
         assert!(
             row[head].contains(&format!(
-                r#"href="/labels/{review}/{what}?back=%2Flabels" data-dialog aria-label="{head} SANIC-3368""#
+                r#"href="/groups/{review}/{what}?back=%2Fgroups" data-dialog aria-label="{head} SANIC-3368""#
             )),
             "{row:?}"
         );
@@ -159,11 +159,13 @@ async fn every_group_has_the_same_columns_and_an_empty_cell_for_what_it_lacks() 
 
     f.store().close_label(review).unwrap();
     f.store().close_label(mine).unwrap();
-    let past = f.get("/labels").await.body;
+    let past = f.get("/groups").await.body;
     assert_eq!(heads(&past), all_heads);
     let at = |label: i64| position(&past, &format!(r#"data-key="group:{label}""#));
     // Open, then empty, then past.
     let past_at = position(&past, r#"<tbody id="past">"#);
+    let heading = "<b>Finished &amp; ungrouped</b> Kept as history, the latest first.";
+    assert!(past[past_at..].contains(heading), "{past}");
     assert!(position(&past, "<b>Empty</b>") < at(empty) && at(empty) < past_at);
     assert!(past_at < at(mine) && past_at < at(review));
     for label in [review, mine] {
@@ -178,15 +180,15 @@ async fn every_group_has_the_same_columns_and_an_empty_cell_for_what_it_lacks() 
         assert!(!copy.contains("<pre"), "{copy}");
         let tr = &past[at(label)..at(label) + position(&past[at(label)..], ">")];
         assert!(
-            tr.contains(&format!(r#"data-copy data-copy-from="/labels/{label}""#)),
+            tr.contains(&format!(r#"data-copy data-copy-from="/groups/{label}""#)),
             "{tr}"
         );
-        let own = f.get(&format!("/labels/{label}")).await.body;
+        let own = f.get(&format!("/groups/{label}")).await.body;
         let acts = div(&own, "lb-acts");
         assert!(acts.contains(slack_panel(&own)), "{acts}");
         for (head, what) in [("Rename", "rename"), ("Delete", "delete")] {
             assert!(
-                row[head].contains(&format!(r#"href="/labels/{label}/{what}?back=%2Flabels""#)),
+                row[head].contains(&format!(r#"href="/groups/{label}/{what}?back=%2Fgroups""#)),
                 "{row:?}"
             );
         }
@@ -205,7 +207,7 @@ async fn a_group_whose_every_pr_the_copy_hides_keeps_its_copy_button_to_say_so()
         .record_whole_labelled(&approved, None, "me", "default", &[], Some(label))
         .unwrap();
     f.store().set_hide_approved(true).unwrap();
-    let page = f.get("/labels").await.body;
+    let page = f.get("/groups").await.body;
     let copy = &cells(&page, label)["Copy for Slack"];
     assert!(copy.contains("data-slack-copy"), "{copy}");
     assert!(
@@ -218,14 +220,14 @@ async fn a_group_whose_every_pr_the_copy_hides_keeps_its_copy_button_to_say_so()
 async fn rename_and_delete_come_back_to_the_table() {
     let f = fixture(false).await;
     f.new_label("Other", None);
-    let (list, link) = ("/labels", "back=%2Flabels");
+    let (list, link) = ("/groups", "back=%2Fgroups");
     for past in [false, true] {
         let label = f.new_label("spin dash", None);
         f.label_pr(label, &quiet_snapshot(91, "Anything"));
         if past {
             f.store().close_label(label).unwrap();
         }
-        let uri = format!("/labels/{label}/rename");
+        let uri = format!("/groups/{label}/rename");
         let cancel = format!(r#"id="cancel" href="{list}""#);
         let field = format!(r#"name="back" value="{list}""#);
         let card = f.get(&format!("{uri}?{link}")).await.body;
@@ -243,7 +245,7 @@ async fn rename_and_delete_come_back_to_the_table() {
         let done = f.post(&uri, &[("name", "ring race"), ("back", list)]).await;
         assert_eq!(location(&done), list);
 
-        let uri = format!("/labels/{label}/delete");
+        let uri = format!("/groups/{label}/delete");
         let card = f.get(&format!("{uri}?{link}")).await.body;
         assert!(card.contains(&cancel) && card.contains(&field), "{card}");
         let done = f.post(&uri, &[("back", list)]).await;
@@ -256,14 +258,14 @@ async fn rename_and_delete_come_back_to_the_table() {
 async fn ungroup_from_the_list_comes_back_to_it_with_its_undo() {
     let f = fixture(false).await;
     let label = f.group();
-    let uri = format!("/labels/{label}/ungroup");
-    let card = f.get(&format!("{uri}?back=%2Flabels")).await.body;
-    assert!(card.contains(r#"id="cancel" href="/labels""#), "{card}");
-    assert!(card.contains(r#"name="back" value="/labels""#), "{card}");
+    let uri = format!("/groups/{label}/ungroup");
+    let card = f.get(&format!("{uri}?back=%2Fgroups")).await.body;
+    assert!(card.contains(r#"id="cancel" href="/groups""#), "{card}");
+    assert!(card.contains(r#"name="back" value="/groups""#), "{card}");
 
-    let done = f.post(&uri, &[("back", "/labels")]).await;
+    let done = f.post(&uri, &[("back", "/groups")]).await;
     let landed = location(&done).to_owned();
-    assert_eq!(landed, format!("/labels?ungrouped={label}"));
+    assert_eq!(landed, format!("/groups?ungrouped={label}"));
     let page = f.get(&landed).await.body;
     assert!(
         page.contains("Ungrouped SANIC-3368: its PRs show as ungrouped rows now."),
@@ -276,14 +278,14 @@ async fn ungroup_from_the_list_comes_back_to_it_with_its_undo() {
     let undo = format!("{uri}/undo");
     let form = &page[position(&page, &format!(r#"action="{undo}""#))..];
     let form = &form[..position(form, "</form>")];
-    assert!(form.contains(r#"name="back" value="/labels""#), "{form}");
+    assert!(form.contains(r#"name="back" value="/groups""#), "{form}");
     // The note is outside what a refresh swaps, which rereads the bare list.
-    assert!(position(&page, &undo) < position(&page, r#"<div id="groups" hx-get="/labels""#));
+    assert!(position(&page, &undo) < position(&page, r#"<div id="groups" hx-get="/groups""#));
 
-    let undone = f.post(&undo, &[("back", "/labels")]).await;
+    let undone = f.post(&undo, &[("back", "/groups")]).await;
     let landed = location(&undone).to_owned();
     assert!(
-        landed.starts_with(&format!("/labels?regrouped={label}&pinned=")),
+        landed.starts_with(&format!("/groups?regrouped={label}&pinned=")),
         "{landed}"
     );
     let page = f.get(&landed).await.body;
@@ -293,7 +295,7 @@ async fn ungroup_from_the_list_comes_back_to_it_with_its_undo() {
     // Spent, so an old link offers it no more; nor does one to a group that
     // no Ungroup just did, or that's gone.
     for id in [label, f.new_label("Other", None), 999] {
-        let page = f.get(&format!("/labels?ungrouped={id}")).await;
+        let page = f.get(&format!("/groups?ungrouped={id}")).await;
         assert_eq!(page.status, StatusCode::OK, "{id}");
         assert!(!page.body.contains("/ungroup/undo"), "{id}");
     }
@@ -306,17 +308,21 @@ async fn a_made_up_back_never_leaves_the_groups() {
     let f = fixture(false).await;
     for bad in [
         "https://example.com/",
-        "//example.com/labels",
-        "/labels/../evil",
+        "//example.com/groups",
+        "/groups/../evil",
+        "/groups?closed=1",
+        "/groups#past",
+        "/groups?closed=0",
+        "/groups ",
         "/labels?closed=1",
-        "/labels#past",
-        "/labels?closed=0",
-        "/labels ",
+        "/labels/1",
+        "/labels/../evil",
+        "//example.com/labels",
         "/",
         "",
     ] {
         let label = f.new_label("spin dash", None);
-        let page = format!("/labels/{label}");
+        let page = format!("/groups/{label}");
         let link = serde_urlencoded::to_string([("back", bad)]).unwrap();
         for what in ["rename", "ungroup", "delete"] {
             let card = f.get(&format!("{page}/{what}?{link}")).await.body;
@@ -339,7 +345,7 @@ async fn a_made_up_back_never_leaves_the_groups() {
             "{bad}"
         );
         let deleted = f.post(&format!("{page}/delete"), &[back]).await;
-        assert_eq!(location(&deleted), "/labels", "{bad}");
+        assert_eq!(location(&deleted), "/groups", "{bad}");
     }
 }
 
@@ -351,12 +357,12 @@ async fn the_table_and_its_notes_escape_names_and_sources() {
         Some("<img src=x onerror=alert(1)>"),
     );
     f.label_pr(label, &quiet_snapshot(91, "Anything"));
-    let ungroup = format!("/labels/{label}/ungroup");
-    let mut pages = vec![f.get("/labels").await.body];
-    let done = f.post(&ungroup, &[("back", "/labels")]).await;
+    let ungroup = format!("/groups/{label}/ungroup");
+    let mut pages = vec![f.get("/groups").await.body];
+    let done = f.post(&ungroup, &[("back", "/groups")]).await;
     pages.push(f.get(location(&done)).await.body);
     let undone = f
-        .post(&format!("{ungroup}/undo"), &[("back", "/labels")])
+        .post(&format!("{ungroup}/undo"), &[("back", "/groups")])
         .await;
     pages.push(f.get(location(&undone)).await.body);
     for page in &pages {
@@ -376,7 +382,7 @@ async fn a_finished_group_says_it_settled() {
     f.store()
         .mark_closed(&key(91), ClosedAs::Merged, "me")
         .unwrap();
-    let page = f.get("/labels").await.body;
+    let page = f.get("/groups").await.body;
     let row = cells(&page, label);
     assert!(row["Ended"].starts_with("finished "), "{row:?}");
     assert!(page.contains("No group is open."), "{page}");
@@ -388,7 +394,7 @@ async fn a_finished_group_says_it_settled() {
 async fn the_script_works_the_tables_rows() {
     let f = fixture(false).await;
     f.group();
-    let page = f.get("/labels").await.body;
+    let page = f.get("/groups").await.body;
     assert!(page.contains(r#"data-page="groups""#), "{page}");
     let script = f.get("/assets/app.js").await.body;
     for needle in [
@@ -418,7 +424,7 @@ async fn the_script_works_the_tables_rows() {
 async fn the_tables_cell_styles_leave_its_popovers_alone() {
     let f = fixture(false).await;
     f.group();
-    let page = f.get("/labels").await.body;
+    let page = f.get("/groups").await.body;
     assert!(page.contains(r#"role="tooltip""#), "{page}");
     let style = f.get("/assets/style.css").await.body;
     assert!(style.contains(".gtable > * > tr > :is(th, td) {"));
@@ -430,4 +436,116 @@ async fn the_tables_cell_styles_leave_its_popovers_alone() {
     ] {
         assert!(!style.contains(loose), "{loose}");
     }
+}
+
+/// Bookmarks of `/labels`, where the groups were, still work.
+#[tokio::test]
+async fn an_old_address_goes_to_the_same_one_under_groups() {
+    let f = fixture(false).await;
+    let label = f.group();
+    for rest in [
+        String::new(),
+        "?closed=1".into(),
+        format!("?ungrouped={label}"),
+        format!("/{label}"),
+        format!("/{label}?removed=org%2Frepo%237&x=//example.com"),
+        format!("/{label}/rename?back=%2Flabels"),
+        format!("/{label}/ungroup"),
+        format!("/{label}/delete"),
+        format!("/{label}/review-left"),
+    ] {
+        let reply = f.get(&format!("/labels{rest}")).await;
+        assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT, "{rest}");
+        assert_eq!(location(&reply), format!("/groups{rest}"));
+        let there = f.get(location(&reply)).await;
+        assert!(!there.status.is_client_error(), "{rest}: {}", there.body);
+    }
+    let past = f.get("/groups?closed=1").await;
+    assert_eq!(location(&past), "/groups#past");
+    // An owner on GitHub may have either name.
+    for owner in ["labels", "groups"] {
+        for repo in ["repo", "undo", "clear-finished"] {
+            let pr = f.get(&format!("/{owner}/{repo}/pull/7")).await;
+            assert_eq!(location(&pr), format!("/pr/{owner}/{repo}/7"));
+        }
+    }
+}
+
+/// Nothing after `/labels` leads anywhere but under `/groups`.
+#[tokio::test]
+async fn an_old_address_never_leads_out_of_the_groups() {
+    let f = fixture(false).await;
+    for uri in [
+        "/labels/..",
+        "/labels/../settings",
+        "/labels/%2e%2e/settings",
+        "/labels/1/%2E%2E",
+        "/labels/1/..",
+        "/labels/%2F%2Fexample.com",
+        "/labels/1/%5Cexample.com",
+        "/labels/1/%0d%0aSet-Cookie:x",
+        "/labels//example.com",
+        "/labels//example.com/undo",
+        "/labelsevil",
+    ] {
+        for reply in [f.get(uri).await, f.post(uri, &[]).await] {
+            assert!(reply.status.is_client_error(), "{uri}: {}", reply.status);
+            assert!(!reply.headers.contains_key(header::LOCATION), "{uri}");
+        }
+    }
+}
+
+/// A form of a page open since before the move is sent again as it was, and
+/// each address refuses it without the token.
+#[tokio::test]
+async fn an_old_forms_post_is_kept_and_still_needs_its_token() {
+    let f = fixture(false).await;
+    let label = f.group();
+    for rest in [
+        format!("/{label}/rename"),
+        format!("/{label}/ungroup"),
+        format!("/{label}/ungroup/undo"),
+        format!("/{label}/delete"),
+        format!("/{label}/review-left"),
+        format!("/{label}/clear-finished"),
+        format!("/{label}/clear-finished/undo"),
+        format!("/{label}/pr/org/repo/7/remove"),
+        format!("/{label}/pr/org/repo/7/restore"),
+        format!("/{label}/pr/org/repo/7/poll-again"),
+    ] {
+        let old = f.post(&format!("/labels{rest}"), &[]).await;
+        assert_eq!(old.status, StatusCode::PERMANENT_REDIRECT, "{rest}");
+        assert_eq!(location(&old), format!("/groups{rest}"));
+        for uri in [format!("/labels{rest}"), location(&old).to_owned()] {
+            let refused = f.send(form(&uri).body(Body::empty()).unwrap()).await;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN, "{uri}");
+            assert!(!refused.headers.contains_key(header::LOCATION), "{uri}");
+        }
+    }
+    // None of them did anything.
+    let kept = f.store().label(label).unwrap().unwrap();
+    assert!(kept.is_open() && kept.name == "SANIC-3368", "{kept:?}");
+
+    let fields = [("name", "ring race"), ("back", "/labels")];
+    let old = f.post(&format!("/labels/{label}/rename"), &fields).await;
+    let done = f.post(location(&old), &fields).await;
+    assert_eq!(location(&done), "/groups");
+    assert_eq!(f.store().label(label).unwrap().unwrap().name, "ring race");
+}
+
+/// The old address of the table, which a page open since before the move
+/// carries, comes back to the new one.
+#[tokio::test]
+async fn an_old_back_comes_back_to_the_groups() {
+    let f = fixture(false).await;
+    let label = f.group();
+    for what in ["rename", "ungroup", "delete"] {
+        let uri = format!("/groups/{label}/{what}?back=%2Flabels");
+        let card = f.get(&uri).await.body;
+        assert!(card.contains(r#"id="cancel" href="/groups""#), "{card}");
+        assert!(card.contains(r#"name="back" value="/groups""#), "{card}");
+    }
+    let uri = format!("/groups/{label}/ungroup");
+    let done = f.post(&uri, &[("back", "/labels")]).await;
+    assert_eq!(location(&done), format!("/groups?ungrouped={label}"));
 }

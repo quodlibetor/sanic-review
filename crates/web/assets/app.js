@@ -4397,7 +4397,7 @@
   function listLink() {
     try {
       const list = window.sessionStorage.getItem(BACK_KEY);
-      if (list !== null && /^\/labels\/[0-9]+$/.test(list)) {
+      if (list !== null && /^\/groups\/[0-9]+$/.test(list)) {
         return { href: list, label: "Back to the group" };
       }
     } catch (err) {

@@ -277,7 +277,7 @@ async fn lists_counts_filters_and_slack_are_as_without_local_copies() {
         .unwrap()
         .0;
     f.label_pr(group, &snapshot(12, "me", "Another change"));
-    let uris = ["/".to_owned(), format!("/labels/{group}"), "/groups".into()];
+    let uris = ["/".to_owned(), format!("/groups/{group}"), "/groups".into()];
     let mut before = Vec::new();
     for uri in &uris {
         before.push(f.get(uri).await.body);

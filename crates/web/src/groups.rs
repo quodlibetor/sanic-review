@@ -1,7 +1,7 @@
 //! The open groups as rows of the index's tabs, review groups in Reviews
 //! you owe and groups of your PRs in Your PRs, each with its member rows
 //! under it, the box of each tab's PRs in no group, and the table of every
-//! group, past ones too, at `/labels`. Nothing here posts: a group row's
+//! group, past ones too, at `/groups`. Nothing here posts: a group row's
 //! actions are the group page's own routes.
 
 use std::collections::HashMap;
@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use axum::{
     Router,
     extract::{Query, State},
+    http::{Method, Uri},
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
@@ -26,16 +27,58 @@ use crate::{
 };
 
 pub(crate) fn routes() -> Router<Shared> {
-    Router::new().route("/labels", get(list))
+    let page_or_form = || get(moved).post(moved);
+    Router::new()
+        .route(LIST, get(list))
+        .route(OLD_LIST, get(moved))
+        .route("/labels/{id}", get(moved))
+        .route("/labels/{id}/{action}", page_or_form())
+        .route("/labels/{id}/{action}/undo", page_or_form())
+        .route(
+            "/labels/{id}/pr/{owner}/{name}/{number}/{action}",
+            page_or_form(),
+        )
+}
+
+/// Goes from an address under `/labels`, where the groups were, to the same
+/// one under `/groups`, for bookmarks and pages open since before the move.
+/// A form keeps its method and body, and is checked for its token there as
+/// here. A page's redirect is temporary, as [`crate::links`]' are, since a
+/// browser would keep a permanent one for whatever serves on this port next.
+async fn moved(method: Method, uri: Uri) -> Result<Redirect, Error> {
+    let to = moved_to(&uri)
+        .ok_or_else(|| Error::NotFound(format!("no group's page is at `{}`", uri.path())))?;
+    Ok(if method == Method::POST {
+        Redirect::permanent(&to)
+    } else {
+        Redirect::temporary(&to)
+    })
+}
+
+/// Where `uri`, under [`OLD_LIST`], is now. Only a path of plain names
+/// passes, so no dot segment, encoded or not, takes it out of [`LIST`].
+fn moved_to(uri: &Uri) -> Option<String> {
+    let rest = uri.path().strip_prefix(OLD_LIST)?;
+    let plain = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if !rest.is_empty() && !rest.strip_prefix('/')?.split('/').all(plain) {
+        return None;
+    }
+    let query = uri
+        .query()
+        .map_or(String::new(), |query| format!("?{query}"));
+    Some(format!("{LIST}{rest}{query}"))
 }
 
 /// The open groups the index shows as rows, by name, each with its
 /// counts: all but the empty groups of your PRs, which stay open for the
-/// next PR to join, and are listed at `/labels`.
+/// next PR to join, and are listed at `/groups`.
 pub(crate) struct GroupRows {
     groups: Vec<(Group, Counts)>,
-    /// How many groups are finished or ungrouped.
-    past: u32,
     /// The index's URL, for the actions that come back to it.
     back: String,
     /// The PRs each tab lists in no group of its kind, if there are any.
@@ -55,13 +98,7 @@ struct Loose {
 
 impl GroupRows {
     pub(crate) fn load(app: &App, back: String) -> Result<Self, Error> {
-        let (mut open, past) = {
-            let store = app.store();
-            (
-                store.labels(false).map_err(Error::internal)?,
-                store.closed_label_count().map_err(Error::internal)?,
-            )
-        };
+        let mut open = app.store().labels(false).map_err(Error::internal)?;
         open.sort_by_cached_key(name_order);
         let mut groups = Vec::with_capacity(open.len());
         for label in open.iter().filter(|label| !is_empty(label)) {
@@ -77,7 +114,6 @@ impl GroupRows {
         }
         Ok(Self {
             groups,
-            past,
             back,
             loose: Vec::new(),
         })
@@ -145,15 +181,6 @@ impl GroupRows {
                     }
                 }
                 div.lmembers { (rows) }
-            }
-        }
-    }
-
-    /// Under the lists, the link to the past groups, while there are some.
-    pub(crate) fn past_link(&self) -> Markup {
-        html! {
-            @if self.past > 0 {
-                p.groups-past { a href=(PAST) { (plural(self.past, "past group", "past groups")) } }
             }
         }
     }
@@ -565,16 +592,20 @@ fn dated(label: &Label) -> Option<String> {
 }
 
 /// The page of every group, where the actions started from it come back to.
-pub(crate) const LIST: &str = "/labels";
+pub(crate) const LIST: &str = "/groups";
+
+/// Where that page was, and the groups' own under it.
+const OLD_LIST: &str = "/labels";
 
 /// Its past groups.
-const PAST: &str = "/labels#past";
+const PAST: &str = "/groups#past";
 
 /// The way back to the page of groups, if the `back` an action's link or
-/// form carried is that. Nothing else is taken, so the redirect it makes
-/// never leaves the page.
+/// form carried is that, or its old address, which a page open since before
+/// the move has. Nothing else is taken, so the redirect it makes never leaves
+/// the page.
 pub(crate) fn back_to_list(back: Option<&str>) -> Option<&'static str> {
-    (back == Some(LIST)).then_some(LIST)
+    matches!(back, Some(LIST | OLD_LIST)).then_some(LIST)
 }
 
 /// `?closed=` as the list takes it, and what the query says just happened.
@@ -717,7 +748,7 @@ fn table(app: &App, open: &[(Label, Option<Loaded>)], past: &[Label]) -> Markup 
                 }
                 @if !past.is_empty() {
                     tbody #past {
-                        (section_head("Past", "Finished or ungrouped, the latest first."))
+                        (section_head("Finished & ungrouped", "Kept as history, the latest first."))
                         @for label in past { (table_row(app, label, None)) }
                     }
                 }

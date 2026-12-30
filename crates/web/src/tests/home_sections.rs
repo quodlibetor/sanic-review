@@ -287,7 +287,7 @@ async fn boxes_are_by_name_whichever_need_you() {
     let needs = [false, true, false, false];
     assert_eq!(order(&page, "mine"), named(mine, needs), "{page}");
 
-    let page = f.get("/labels").await.body;
+    let page = f.get("/groups").await.body;
     let mut rest = &page[position(&page, "<tbody>")..];
     for name in [mine[0], owed[0], mine[1], owed[1], mine[2], owed[2]] {
         rest = &rest[position(rest, &format!(">{name}<"))..];

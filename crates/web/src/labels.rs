@@ -51,27 +51,27 @@ const MOST_KEYS: usize = 200;
 /// The group page's routes.
 pub(crate) fn routes() -> Router<Shared> {
     Router::new()
-        .route("/labels/{id}", get(page))
-        .route("/labels/{id}/rename", get(rename_card_page).post(rename))
-        .route("/labels/{id}/ungroup", get(ungroup_card_page).post(ungroup))
-        .route("/labels/{id}/ungroup/undo", post(undo_ungroup))
-        .route("/labels/{id}/delete", get(delete_card_page).post(delete))
+        .route("/groups/{id}", get(page))
+        .route("/groups/{id}/rename", get(rename_card_page).post(rename))
+        .route("/groups/{id}/ungroup", get(ungroup_card_page).post(ungroup))
+        .route("/groups/{id}/ungroup/undo", post(undo_ungroup))
+        .route("/groups/{id}/delete", get(delete_card_page).post(delete))
         .route(
-            "/labels/{id}/review-left",
+            "/groups/{id}/review-left",
             get(review_left_card).post(start_left),
         )
-        .route("/labels/{id}/clear-finished", post(clear_finished))
-        .route("/labels/{id}/clear-finished/undo", post(unclear_finished))
+        .route("/groups/{id}/clear-finished", post(clear_finished))
+        .route("/groups/{id}/clear-finished/undo", post(unclear_finished))
         .route(
-            "/labels/{id}/pr/{owner}/{name}/{number}/remove",
+            "/groups/{id}/pr/{owner}/{name}/{number}/remove",
             post(remove),
         )
         .route(
-            "/labels/{id}/pr/{owner}/{name}/{number}/restore",
+            "/groups/{id}/pr/{owner}/{name}/{number}/restore",
             post(restore),
         )
         .route(
-            "/labels/{id}/pr/{owner}/{name}/{number}/poll-again",
+            "/groups/{id}/pr/{owner}/{name}/{number}/poll-again",
             post(poll_again),
         )
 }
@@ -79,7 +79,7 @@ pub(crate) fn routes() -> Router<Shared> {
 /// The group page of `label`.
 #[must_use]
 pub fn href(label: LabelId) -> String {
-    format!("/labels/{label}")
+    format!("/groups/{label}")
 }
 
 /// A label's PR as the URLs name it.
@@ -335,7 +335,7 @@ pub async fn page(
         },
         &group.label.name,
         &[
-            html! { a href="/labels" { "Groups" } },
+            html! { a href=(LIST) { "Groups" } },
             html! { (group.label.name) },
         ],
         &content,
@@ -1610,7 +1610,7 @@ fn landing(path: &str, query: &[(&str, String)]) -> Redirect {
     }
 }
 
-// The More menu, whose cards come back to `/labels` when started from there,
+// The More menu, whose cards come back to `/groups` when started from there,
 // by their `back`, or else to the group page.
 
 #[derive(Debug, Deserialize)]
@@ -1766,7 +1766,7 @@ pub async fn ungroup_card_page(
     ungroup_card(&app, &group, false, back_to_list(query.back.as_deref()))
 }
 
-/// `POST /labels/<id>/ungroup`: releases the group's PRs and keeps the
+/// `POST /groups/<id>/ungroup`: releases the group's PRs and keeps the
 /// group as history, remembering it for the Undo.
 pub async fn ungroup(
     State(app): State<Shared>,
@@ -1791,7 +1791,7 @@ pub async fn ungroup(
     })
 }
 
-/// `POST /labels/<id>/ungroup/undo`: groups again what the last Ungroup of
+/// `POST /groups/<id>/ungroup/undo`: groups again what the last Ungroup of
 /// the group released, once: the PRs that haven't joined another group
 /// since, pinned under the cap.
 pub async fn undo_ungroup(
@@ -1937,7 +1937,7 @@ pub async fn restore(
     Ok(redirect(id, &[("restored", key.to_string())]))
 }
 
-/// `POST /labels/<id>/clear-finished`: takes every member a refresh last
+/// `POST /groups/<id>/clear-finished`: takes every member a refresh last
 /// found merged, closed or gone out of a group of your PRs at once, and
 /// keeps them for the Undo. From the group's row on the index, it comes
 /// back there, to a note with the Undo, as the row may be gone.
@@ -1964,7 +1964,7 @@ pub async fn clear_finished(
     Ok(redirect(id, &[("cleared", n.to_string())]))
 }
 
-/// `POST /labels/<id>/clear-finished/undo`: puts back what the latest clear
+/// `POST /groups/<id>/clear-finished/undo`: puts back what the latest clear
 /// of the group took out, once: of every group, when it cleared them all.
 pub async fn unclear_finished(
     State(app): State<Shared>,

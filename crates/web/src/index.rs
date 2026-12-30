@@ -880,7 +880,6 @@ fn lists(
             data-filtered[query.filter.is_active()] {
             (owed_list(app, overview, rows, groups, listed, query))
             (my_list(app, overview, rows, groups, listed, query))
-            (groups.past_link())
             (rows.names())
         }
     }

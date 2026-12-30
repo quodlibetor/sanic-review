@@ -378,6 +378,7 @@ pub fn layout_in(
                     @for crumb in crumbs { span.crumb { "/ " (crumb) } }
                     (review_any(app))
                     (paste_button())
+                    a.groups-link href=(crate::groups::LIST) { "Groups" }
                     (crate::sync::refresh_now(app))
                     (counts(app))
                 }

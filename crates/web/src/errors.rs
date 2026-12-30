@@ -289,7 +289,7 @@ impl Visit {
                 Some(("A run's address", "/pr/owner/repo/123/runs/45/output"))
             }
             [_, _, "pull", ..] if !number(3) => Some(PR),
-            ["labels", ..] if !number(1) => Some(("A group's address", "/labels/12")),
+            ["groups", _, ..] if !number(1) => Some(("A group's address", "/groups/12")),
             ["queue", _, ..] if !number(1) => Some(("A queued run's address", "/queue/45/cancel")),
             _ => None,
         }
@@ -315,7 +315,7 @@ impl Visit {
                     name: draft.key.to_string(),
                 }
             }
-            ["labels", id, ..] => {
+            ["groups" | "labels", id, ..] => {
                 let id = id.parse().ok()?;
                 let label = app.store().label(id).ok().flatten()?;
                 Place {
@@ -437,7 +437,7 @@ fn frame(status: StatusCode, heading: &str, content: &Markup, place: Option<&Pla
                     nav.failure-nav aria-label="Dashboard" {
                         a href="/" { "Index" }
                         a href="/queue" { "Queue" }
-                        a href="/labels" { "Groups" }
+                        a href=(crate::groups::LIST) { "Groups" }
                     }
                 }
             }

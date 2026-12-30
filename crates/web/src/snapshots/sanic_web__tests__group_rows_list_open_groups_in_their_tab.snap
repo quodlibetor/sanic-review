@@ -3,12 +3,12 @@ source: crates/web/src/tests.rs
 expression: "readable(&f, &shown)"
 ---
 <div class="lgroup" id="label-<newer>" data-starts-folded>
-<div class="ib grow" data-row data-key="group:<newer>" data-href="/labels/<newer>" data-group="<newer>" data-copy data-paste="/intake?group=<newer>" data-review-left="/labels/<newer>/review-left">
+<div class="ib grow" data-row data-key="group:<newer>" data-href="/groups/<newer>" data-group="<newer>" data-copy data-paste="/intake?group=<newer>" data-review-left="/groups/<newer>/review-left">
 <button class="gfold" type="button" aria-expanded="true" aria-label="PRs of Newer">
 </button>
 <span class="t">
 <input class="gtick" type="checkbox" hidden autocomplete="off" title="Copy with others (t)" aria-label="Copy Newer with others">
-<a href="/labels/<newer>" title="Newer">Newer</a>
+<a href="/groups/<newer>" title="Newer">Newer</a>
 </span>
 <span class="gbar">
 <span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="gbar-2">
@@ -42,7 +42,7 @@ expression: "readable(&f, &shown)"
 <button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
 </span>
 </button>
-<a class="linkbtn" href="/labels/<newer>/review-left" data-dialog>Review all left 2<span class="rk"> <span class="k">R</span>
+<a class="linkbtn" href="/groups/<newer>/review-left" data-dialog>Review all left 2<span class="rk"> <span class="k">R</span>
 </span>
 </a>
 <a class="linkbtn" href="/intake?group=<newer>" data-dialog>Paste into group<span class="rk"> <span class="k">b</span>
@@ -51,10 +51,10 @@ expression: "readable(&f, &shown)"
 <details class="more">
 <summary class="linkbtn">More</summary>
 <div class="menu">
-<a class="linkbtn" href="/labels/<newer>">Open group</a>
-<a class="linkbtn" href="/labels/<newer>/rename" data-dialog>Rename</a>
-<a class="linkbtn" href="/labels/<newer>/ungroup" data-dialog>Ungroup</a>
-<a class="linkbtn" href="/labels/<newer>/delete" data-dialog>Delete</a>
+<a class="linkbtn" href="/groups/<newer>">Open group</a>
+<a class="linkbtn" href="/groups/<newer>/rename" data-dialog>Rename</a>
+<a class="linkbtn" href="/groups/<newer>/ungroup" data-dialog>Ungroup</a>
+<a class="linkbtn" href="/groups/<newer>/delete" data-dialog>Delete</a>
 </div>
 </details>
 <pre class="slack-plain" hidden>Newer
@@ -115,7 +115,7 @@ org/repo
 </span>
 </summary>
 <div class="menu" tabindex="-1">
-<form class="gremove" method="post" action="/pr/org/repo/52/groups/2/remove" data-in-place data-group-name="Newer">
+<form class="gremove" method="post" action="/pr/org/repo/52/groups/<newer>/remove" data-in-place data-group-name="Newer">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
 <button class="linkbtn" type="submit" title="Remove from Newer">Remove from <span class="gname">Newer</span>
@@ -178,7 +178,7 @@ org/repo
 </span>
 </summary>
 <div class="menu" tabindex="-1">
-<form class="gremove" method="post" action="/pr/org/repo/53/groups/2/remove" data-in-place data-group-name="Newer">
+<form class="gremove" method="post" action="/pr/org/repo/53/groups/<newer>/remove" data-in-place data-group-name="Newer">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
 <button class="linkbtn" type="submit" title="Remove from Newer">Remove from <span class="gname">Newer</span>
@@ -197,12 +197,12 @@ org/repo
 </div>
 </div>
 <div class="lgroup" id="label-<older>" data-starts-folded>
-<div class="ib grow" data-row data-key="group:<older>" data-href="/labels/<older>" data-group="<older>" data-copy data-paste="/intake?group=<older>" data-review-left="/labels/<older>/review-left">
+<div class="ib grow" data-row data-key="group:<older>" data-href="/groups/<older>" data-group="<older>" data-copy data-paste="/intake?group=<older>" data-review-left="/groups/<older>/review-left">
 <button class="gfold" type="button" aria-expanded="true" aria-label="PRs of Older">
 </button>
 <span class="t">
 <input class="gtick" type="checkbox" hidden autocomplete="off" title="Copy with others (t)" aria-label="Copy Older with others">
-<a href="/labels/<older>" title="Older">Older</a>
+<a href="/groups/<older>" title="Older">Older</a>
 </span>
 <span class="gbar">
 <span class="lbb" tabindex="0" role="group" aria-label="What the bar counts" aria-describedby="gbar-1">
@@ -236,7 +236,7 @@ org/repo
 <button class="linkbtn" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
 </span>
 </button>
-<a class="linkbtn" href="/labels/<older>/review-left" data-dialog>Review all left 1<span class="rk"> <span class="k">R</span>
+<a class="linkbtn" href="/groups/<older>/review-left" data-dialog>Review all left 1<span class="rk"> <span class="k">R</span>
 </span>
 </a>
 <a class="linkbtn" href="/intake?group=<older>" data-dialog>Paste into group<span class="rk"> <span class="k">b</span>
@@ -245,10 +245,10 @@ org/repo
 <details class="more">
 <summary class="linkbtn">More</summary>
 <div class="menu">
-<a class="linkbtn" href="/labels/<older>">Open group</a>
-<a class="linkbtn" href="/labels/<older>/rename" data-dialog>Rename</a>
-<a class="linkbtn" href="/labels/<older>/ungroup" data-dialog>Ungroup</a>
-<a class="linkbtn" href="/labels/<older>/delete" data-dialog>Delete</a>
+<a class="linkbtn" href="/groups/<older>">Open group</a>
+<a class="linkbtn" href="/groups/<older>/rename" data-dialog>Rename</a>
+<a class="linkbtn" href="/groups/<older>/ungroup" data-dialog>Ungroup</a>
+<a class="linkbtn" href="/groups/<older>/delete" data-dialog>Delete</a>
 </div>
 </details>
 <pre class="slack-plain" hidden>Older
@@ -307,7 +307,7 @@ org/repo
 </span>
 </summary>
 <div class="menu" tabindex="-1">
-<form class="gremove" method="post" action="/pr/org/repo/51/groups/1/remove" data-in-place data-group-name="Older">
+<form class="gremove" method="post" action="/pr/org/repo/51/groups/<older>/remove" data-in-place data-group-name="Older">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
 <button class="linkbtn" type="submit" title="Remove from Older">Remove from <span class="gname">Older</span>

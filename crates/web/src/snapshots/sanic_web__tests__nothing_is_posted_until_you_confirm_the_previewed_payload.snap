@@ -46,6 +46,7 @@ expression: "readable(&f, &preview.body)"
 </form>
 <a class="btn paste" id="paste-batch" href="/intake" data-dialog>Paste a batch<span class="k">b</span>
 </a>
+<a class="groups-link" href="/groups">Groups</a>
 <form id="refresh-now" method="post" action="/sync?force=1" data-limit-ms="5000">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">

@@ -1134,15 +1134,6 @@ impl Store {
         Ok(labels)
     }
 
-    /// How many labels are closed, for the strip's "N closed" link.
-    pub fn closed_label_count(&self) -> Result<u32> {
-        Ok(self.conn.query_row(
-            "SELECT count(*) FROM labels WHERE closed_at IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Stores `snapshot`, a summary, as [`Store::record_summary`] does,
     /// adds its PR to the open `label`, if given, and pins it by a label if
     /// it's in an open one and qualifies, under [`MAX_LABEL_PINNED`], in one
@@ -3353,20 +3344,6 @@ mod tests {
             .record_whole(&snap(1, "alice"), ME, "default", &[])
             .unwrap();
         assert!(!uncovered(&store, 1));
-    }
-
-    #[test]
-    fn closed_label_count_counts_only_closed_labels() {
-        let mut store = Store::open_in_memory().unwrap();
-        assert_eq!(store.closed_label_count().unwrap(), 0);
-        let (one, two) = (open(&mut store, "one"), open(&mut store, "two"));
-        open(&mut store, "three");
-        assert_eq!(store.closed_label_count().unwrap(), 0);
-        store.close_label(one).unwrap();
-        store.close_label(two).unwrap();
-        assert_eq!(store.closed_label_count().unwrap(), 2);
-        store.reopen_label(one, ME).unwrap();
-        assert_eq!(store.closed_label_count().unwrap(), 1);
     }
 
     #[test]

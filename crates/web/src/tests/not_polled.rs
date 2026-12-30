@@ -118,7 +118,7 @@ async fn an_unpolled_member_says_so_and_nothing_github_last_said() {
         for way in WAYS {
             let f = fixture(false).await;
             let (label, snaps) = f.unpolled_group(kind, author, way);
-            let page = f.get(&format!("/labels/{label}")).await.body;
+            let page = f.get(&format!("/groups/{label}")).await.body;
             for snap in &snaps {
                 assert_eq!(
                     lead_of(&page, &snap.title),
@@ -149,7 +149,7 @@ async fn a_bar_counts_unpolled_members_apart_and_none_as_approved() {
         for way in WAYS {
             let f = fixture(false).await;
             let (label, _) = f.unpolled_group(kind, author, way);
-            let page = f.get(&format!("/labels/{label}")).await.body;
+            let page = f.get(&format!("/groups/{label}")).await.body;
             let (rows, sentence) = pop_counts(&page, "lb-bar-pop");
             assert_eq!(rows, [(3, "not polled".to_owned())], "{kind:?} {way:?}");
             if kind == LabelKind::Mine {
@@ -177,7 +177,7 @@ async fn an_unpolled_member_is_copied_with_no_emoji() {
             let (label, snaps) = f.unpolled_group(kind, author, way);
             // An approval that may be gone doesn't hide it either.
             f.store().set_hide_approved(true).unwrap();
-            let page = f.get(&format!("/labels/{label}")).await.body;
+            let page = f.get(&format!("/groups/{label}")).await.body;
             let panel = slack_panel(&page);
             assert!(panel.contains(">hygiene\n"), "{panel}");
             for snap in &snaps {
@@ -204,7 +204,7 @@ async fn a_copy_that_hides_approved_prs_has_the_unpolled_ones() {
     }
     f.store().unpin(&gone_quiet.key).unwrap();
     f.store().set_hide_approved(true).unwrap();
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     let panel = slack_panel(&page);
     assert!(panel.contains(">hygiene\n"), "{panel}");
     assert!(panel.contains("\nGone quiet https"), "{panel}");
@@ -226,7 +226,7 @@ async fn an_unpolled_pr_doesnt_say_why_github_has_it_skipped() {
     f.label_pr(label, &snap);
     reviewed_pr(&f, &snap, &["rejected"]);
     let read = async || {
-        let group = f.get(&format!("/labels/{label}")).await.body;
+        let group = f.get(&format!("/groups/{label}")).await.body;
         let own = f.get("/pr/org/repo/71").await.body;
         let why = ["it's a draft PR", "skipped: draft"];
         [
@@ -260,7 +260,7 @@ async fn an_unpolled_pr_doesnt_say_whose_review_cleared_its_request() {
     f.label_pr(label, &snap);
     let note = sanic_core::reviewers::ClearedBy::You.note();
     let read = async || {
-        let group = f.get(&format!("/labels/{label}")).await.body;
+        let group = f.get(&format!("/groups/{label}")).await.body;
         let own = f.get("/pr/org/repo/71").await.body;
         [
             lead_row(&group, &snap.title).contains(note),
@@ -297,7 +297,7 @@ async fn a_bar_counts_an_unpolled_member_by_its_run_or_as_not_polled() {
     f.store().claim_run(run).unwrap();
     f.store().fail_run(run, "it broke").unwrap();
     let bar = async || {
-        let page = f.get(&format!("/labels/{label}")).await.body;
+        let page = f.get(&format!("/groups/{label}")).await.body;
         let (rows, _) = pop_counts(&page, "lb-bar-pop");
         rows
     };
@@ -323,11 +323,11 @@ async fn an_ungrouped_groups_page_says_what_isnt_polled() {
         for snap in [&gone_quiet, &active] {
             f.label_pr(label, snap);
         }
-        let before = f.get(&format!("/labels/{label}")).await.body;
+        let before = f.get(&format!("/groups/{label}")).await.body;
         assert_ne!(lead_of(&before, &gone_quiet.title), not_polled());
         // Ungrouped, its pins end; the lists still poll what's active.
         f.store().close_label(label).unwrap();
-        let page = f.get(&format!("/labels/{label}")).await.body;
+        let page = f.get(&format!("/groups/{label}")).await.body;
         assert_eq!(lead_of(&page, &gone_quiet.title), not_polled());
         says_nothing_stale(lead_row(&page, &gone_quiet.title));
         assert_ne!(lead_of(&page, "Still running"), not_polled());
@@ -382,7 +382,7 @@ async fn drafts_and_runs_lead_an_unpolled_member() {
     }
     f.store().keep_open(&[]).unwrap();
 
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     for (snap, chip) in [
         (&drafted, "1 draft"),
         (&held, "Held"),
@@ -454,7 +454,7 @@ async fn a_member_polled_again_says_what_github_says() {
             ..telling(71, author, 1)
         };
         f.label_pr(label, &snap);
-        let href = format!("/labels/{label}");
+        let href = format!("/groups/{label}");
         let polled = tags_of(lead_row(&f.get(&href).await.body, &snap.title))
             .into_iter()
             .map(ToOwned::to_owned)
@@ -497,7 +497,7 @@ async fn an_unpolled_pr_of_yours_has_no_local_tags() {
         failed: None,
     }])));
     let read = async || {
-        let page = f.get(&format!("/labels/{label}")).await.body;
+        let page = f.get(&format!("/groups/{label}")).await.body;
         let own = f.get("/pr/org/repo/71").await.body;
         [
             lead_row(&page, &snap.title).to_owned(),

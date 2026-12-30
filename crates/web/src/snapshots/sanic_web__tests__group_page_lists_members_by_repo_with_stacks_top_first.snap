@@ -20,7 +20,7 @@ expression: "readable(&f, &shown)"
 <body data-page="label" hx-headers="{&quot;x-csrf-token&quot;:&quot;<token>&quot;}" data-change="<change>">
 <header class="topbar">
 <a class="home" href="/">sanic-review</a>
-<span class="crumb">/ <a href="/labels">Groups</a>
+<span class="crumb">/ <a href="/groups">Groups</a>
 </span>
 <span class="crumb">/ SANIC-3368</span>
 <form id="review-any" method="post" action="/review-any" data-in-place data-working="Looking up the PR…">
@@ -46,6 +46,7 @@ expression: "readable(&f, &shown)"
 </form>
 <a class="btn paste" id="paste-batch" href="/intake" data-dialog>Paste a batch<span class="k">b</span>
 </a>
+<a class="groups-link" href="/groups">Groups</a>
 <form id="refresh-now" method="post" action="/sync?force=1" data-limit-ms="5000">
 <input type="hidden" name="csrf" value="<token>">
 <input type="hidden" name="back" value="/">
@@ -89,11 +90,11 @@ expression: "readable(&f, &shown)"
 <h1 id="lb-name">SANIC-3368 <span class="gyou">2 for you</span>
 </h1>
 </div>
-<div class="lb-buttons" id="lb-acts" data-paste="/intake?group=1" data-review-left="/labels/1/review-left">
+<div class="lb-buttons" id="lb-acts" data-paste="/intake?group=1" data-review-left="/groups/1/review-left">
 <button class="btn sm" type="button" data-slack-copy hidden>Copy for Slack<span class="rk"> <span class="k">C</span>
 </span>
 </button>
-<a class="btn sm" href="/labels/1/review-left" data-dialog>Review all left 6<span class="rk"> <span class="k">R</span>
+<a class="btn sm" href="/groups/1/review-left" data-dialog>Review all left 6<span class="rk"> <span class="k">R</span>
 </span>
 </a>
 <a class="btn sm" href="/intake?group=1" data-dialog>Paste into group<span class="rk"> <span class="k">b</span>
@@ -102,9 +103,9 @@ expression: "readable(&f, &shown)"
 <details class="more">
 <summary class="btn sm">More</summary>
 <div class="menu">
-<a class="linkbtn" href="/labels/1/rename" data-dialog>Rename</a>
-<a class="linkbtn" href="/labels/1/ungroup" data-dialog>Ungroup</a>
-<a class="linkbtn" href="/labels/1/delete" data-dialog>Delete</a>
+<a class="linkbtn" href="/groups/1/rename" data-dialog>Rename</a>
+<a class="linkbtn" href="/groups/1/ungroup" data-dialog>Ungroup</a>
+<a class="linkbtn" href="/groups/1/delete" data-dialog>Delete</a>
 </div>
 </details>
 <pre class="slack-plain" hidden>SANIC-3368
@@ -186,7 +187,7 @@ org/other
 </span>
 </span>
 </div>
-<div id="group" hx-get="/labels/1" hx-trigger="sanic-change from:body, sanic-again" hx-select="#group" hx-select-oob="#lb-name,#lb-acts,#lb-state" hx-swap="outerHTML">
+<div id="group" hx-get="/groups/1" hx-trigger="sanic-change from:body, sanic-again" hx-select="#group" hx-select-oob="#lb-name,#lb-acts,#lb-state" hx-swap="outerHTML">
 <section class="lb-repo">
 <h2 class="group-h">org/repo <span class="dim">— one stack of 3, top first, and 4 loose PRs</span>
 </h2>
@@ -235,7 +236,7 @@ org/other
 </span>
 </button>
 </form>
-<form method="post" action="/labels/1/pr/org/repo/23/remove" data-in-place>
+<form method="post" action="/groups/1/pr/org/repo/23/remove" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <button class="linkbtn" type="submit">remove from group</button>
 </form>
@@ -285,7 +286,7 @@ org/other
 </span>
 </button>
 </form>
-<form method="post" action="/labels/1/pr/org/repo/22/remove" data-in-place>
+<form method="post" action="/groups/1/pr/org/repo/22/remove" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <button class="linkbtn" type="submit">remove from group</button>
 </form>
@@ -335,7 +336,7 @@ org/other
 </span>
 </button>
 </form>
-<form method="post" action="/labels/1/pr/org/repo/21/remove" data-in-place>
+<form method="post" action="/groups/1/pr/org/repo/21/remove" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <button class="linkbtn" type="submit">remove from group</button>
 </form>
@@ -390,7 +391,7 @@ org/other
 </span>
 </button>
 </form>
-<form method="post" action="/labels/1/pr/org/repo/7/remove" data-in-place>
+<form method="post" action="/groups/1/pr/org/repo/7/remove" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <button class="linkbtn" type="submit">remove from group</button>
 </form>
@@ -442,7 +443,7 @@ and more detail</pre>
 </span>
 </button>
 </form>
-<form method="post" action="/labels/1/pr/org/repo/8/remove" data-in-place>
+<form method="post" action="/groups/1/pr/org/repo/8/remove" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <button class="linkbtn" type="submit">remove from group</button>
 </form>
@@ -489,7 +490,7 @@ and more detail</pre>
 </span>
 </button>
 </form>
-<form method="post" action="/labels/1/pr/org/repo/9/remove" data-in-place>
+<form method="post" action="/groups/1/pr/org/repo/9/remove" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <button class="linkbtn" type="submit">remove from group</button>
 </form>
@@ -543,7 +544,7 @@ and more detail</pre>
 </span>
 </button>
 </form>
-<form method="post" action="/labels/1/pr/org/repo/10/remove" data-in-place>
+<form method="post" action="/groups/1/pr/org/repo/10/remove" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <button class="linkbtn" type="submit">remove from group</button>
 </form>
@@ -596,7 +597,7 @@ and more detail</pre>
 </span>
 </button>
 </form>
-<form method="post" action="/labels/1/pr/org/other/5/remove" data-in-place>
+<form method="post" action="/groups/1/pr/org/other/5/remove" data-in-place>
 <input type="hidden" name="csrf" value="<token>">
 <button class="linkbtn" type="submit">remove from group</button>
 </form>

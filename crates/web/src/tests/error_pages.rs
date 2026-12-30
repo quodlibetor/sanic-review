@@ -64,7 +64,7 @@ fn is_page(f: &Fixture, reply: &Reply, status: StatusCode, heading: &str) {
         1
     );
     guarded(reply);
-    for href in ["/", "/queue", "/labels"] {
+    for href in ["/", "/queue", "/groups"] {
         assert!(body.contains(&format!(r#"<a href="{href}">"#)), "{body}");
     }
     assert!(!body.contains("<script"), "{body}");
@@ -175,7 +175,7 @@ async fn a_missing_run_draft_or_group_is_named_with_a_way_back() {
     is_page(&f, &reply, StatusCode::NOT_FOUND, "Not found");
     assert!(reply.body.contains("no draft 999"), "{}", reply.body);
 
-    let reply = f.visit("/labels/999").await;
+    let reply = f.visit("/groups/999").await;
     is_page(&f, &reply, StatusCode::NOT_FOUND, "Not found");
     assert!(reply.body.contains("no group 999"), "{}", reply.body);
     assert!(!reply.body.contains("Back to"), "{}", reply.body);
@@ -192,7 +192,8 @@ async fn a_malformed_address_says_what_it_should_look_like() {
             "/pr/org/repo/7/runs/x/output",
             "/pr/owner/repo/123/runs/45/output",
         ),
-        ("/labels/x", "/labels/12"),
+        ("/groups/x", "/groups/12"),
+        ("/groups/undo", "/groups/12"),
         ("/queue/x/cancel", "/queue/45/cancel"),
     ] {
         let reply = f.visit(uri).await;
@@ -269,8 +270,8 @@ async fn a_post_only_address_opened_links_where_its_form_is() {
             )),
         ),
         (
-            format!("/labels/{label}/clear-finished"),
-            Some((format!("/labels/{label}"), "the group chaos-emeralds")),
+            format!("/groups/{label}/clear-finished"),
+            Some((format!("/groups/{label}"), "the group chaos-emeralds")),
         ),
         (
             "/intake/preview".into(),

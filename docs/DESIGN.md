@@ -3841,7 +3841,7 @@ fonttools (run through `uv`, which only this task needs) to
     the PRs in no group of the tab's kind are in Ungrouped. A group of your PRs with none in it,
     every one cleared or removed, has no row: it stays open, so the pickers
     and `labels list` still offer its name, the next PR added brings its row
-    back, and `/labels` lists it. In a group of your PRs its merged and
+    back, and `/groups` lists it. In a group of your PRs its merged and
     closed members have a row too, and one GitHub no longer shows, led by
     how it ended, until cleared or removed: they count in "3 of 5 PRs", not
     in the tab's count or the filter's, and a status or state picked in the
@@ -3935,7 +3935,7 @@ fonttools (run through `uv`, which only this task needs) to
       many of them, and buttons on the group page, as they're what it's for.
       Started from an index row, Review all left (`R`), Rename and Ungroup
       all land on the group page (Ungroup's with its Undo), and Delete on
-      `/labels`; each adds that page to the browser's history, so Back
+      `/groups`; each adds that page to the browser's history, so Back
       returns to the index. (An action's landing elsewhere replaces the page
       it started on.) Copy for Slack copies the text the row carries hidden,
       the group page's.
@@ -3987,18 +3987,16 @@ fonttools (run through `uv`, which only this task needs) to
       heading; with groups, under "Other reviews" or, for your PRs, "Other".
     - The rows are inside `#panes`, so the lists' refresh and the
       filter's submits bring them, with no out-of-band swap of their own.
-      A More menu open as the lists refresh opens again. Under
-      the lists, "2 past groups" links to `/labels#past` while there
-      are some. Nothing here posts or starts anything but through those
+      A More menu open as the lists refresh opens again. Nothing here posts or starts anything but through those
       actions, and every label name and source goes through the page's
       escaping alone.
-  - `/labels` is where groups are managed: one table of the open groups,
+  - `/groups` is where groups are managed: one table of the open groups,
     then the empty ones of your PRs under "Empty", then the past ones under
-    "Past", most recently ended first. The open and the
+    "Finished & ungrouped", most recently ended first. The open and the
     empty ones go by name, as on the index. The open ones say how many of
     their PRs need you, whatever the index's window hides: "2 for you", as
-    the group page does. `/labels?closed=1`, once a page of the
-    past ones, redirects to `/labels#past`; any other `closed` value but 0 is
+    the group page does. `/groups?closed=1`, once a page of the
+    past ones, redirects to `/groups#past`; any other `closed` value but 0 is
     a 400. Every group has the same columns: its name (a link to its page,
     cut short with the whole name as its `title`), whether it's yours or a
     review group, how many PRs, its source, when it was pasted or created,
@@ -4009,14 +4007,14 @@ fonttools (run through `uv`, which only this task needs) to
     past group, the bar and Copy on one with no PRs. Review all left and
     Clear merged & closed stay on the index and the group page.
     - Its column heads are small dim text, and its headings are the lists': "Empty"
-      and "Past", and a past group's name neither
+      and "Finished & ungrouped", and a past group's name neither
       bold nor in full ink, like the title of a finished PR.
     - The actions are the group row's: the same cards and routes, and the
-      same Slack text. The cards' links carry `back=/labels`, and Rename,
+      same Slack text. The cards' links carry `back=/groups`, and Rename,
       Ungroup and Delete, or cancelling them, come back to the table, a
       refused name's card included. No other `back` counts: with one, an
       action lands where the group page's does. Ungroup, which moves the
-      group to Past, leaves a note above the table with its Undo, which
+      group to Finished & ungrouped, leaves a note above the table with its Undo, which
       comes back there too. The note is outside `#groups`, so a refresh
       leaves it.
     - Nothing reopens a past group but the Undo of the Ungroup just done.
@@ -4036,7 +4034,7 @@ fonttools (run through `uv`, which only this task needs) to
       names staying in view, and a refresh leaves it where you scrolled it.
       Without the script the Copy column is hidden, and the other actions are
       plain pages.
-    - The group page's crumb "Groups" links to `/labels`, and deleting a
+    - The group page's crumb "Groups" links to `/groups`, and deleting a
       group lands there.
 - **Top bar.** Every page's: home, where the page is, the runs as
   `ai: R←Q`, and a link to Settings. `R` is the running
@@ -4140,7 +4138,8 @@ fonttools (run through `uv`, which only this task needs) to
   After the Review any PR box, on the same pages, sits a Paste a batch
   button with its `b` keycap: a link to `/intake`, which the script opens
   as a dialog over the page and which is a page of its own without it
-  (see Paste a batch).
+  (see Paste a batch). Beside it is a plain link to `/groups`, there whether
+  or not there are any groups, so finished ones are always in reach.
 - **Live refresh.** No part of a page rereads itself on a timer. The
   presence heartbeat (see Sync cadence under GitHub ingestion), every
   second while the tab is visible, is answered with a change token, which
@@ -5113,10 +5112,10 @@ fonttools (run through `uv`, which only this task needs) to
   page ("Back to the group") if the tab last landed on one, and otherwise
   the index, with its remembered filter ("Back to PR List"). Landing on
   the index or on a group page records it (`sanic-review.back` in the
-  tab's `sessionStorage`; PR pages, `/labels` and a group that 404s record
+  tab's `sessionStorage`; PR pages, `/groups` and a group that 404s record
   nothing), so group, PR, index, PR, post goes back to the index. The link
   is marked `data-list`, and the script sets its target and label, in the
-  page and in a dialog's card. Only a stored `/labels/<id>` becomes the
+  page and in a dialog's card. Only a stored `/groups/<id>` becomes the
   target; a missing, unreadable or odd value, a new tab, and storage off
   or no script all give the bare `/`, so a dead group can't trap the tab.
   A review that went whole, with every draft marked and no copies of them
@@ -5626,7 +5625,7 @@ fonttools (run through `uv`, which only this task needs) to
   (its tabs, the files view's layouts and rereads) and the redirects back
   to it after Accept all, its Undo and Ask the agent to revise: only
   opening the page asks.
-- **Group page.** `/labels/<id>` shows one label (the UI says group), and
+- **Group page.** `/groups/<id>` shows one label (the UI says group), and
   is where Open group in its index row's More goes and where a past group
   is read: a crumb (`Home / Groups / <name>`), the name ("yours" too for a
   group of your PRs), the index group row's actions (see Group rows), and
@@ -5719,9 +5718,9 @@ fonttools (run through `uv`, which only this task needs) to
     sweep then does. Ungroup releases the members (see One group per PR),
     which show as ungrouped rows, and keeps the group as history; its page
     then says "ungrouped by you" and its More menu has Rename and Delete.
-    The group page it lands on, or `/labels` when started from there, says
+    The group page it lands on, or `/groups` when started from there, says
     so with an Undo, as Clear merged & closed's: the dashboard remembers in
-    memory the groups it just ungrouped, and Undo (`/labels/<id>/ungroup/undo`), once, groups again
+    memory the groups it just ungrouped, and Undo (`/groups/<id>/ungroup/undo`), once, groups again
     the members that haven't joined another group since, pins them under
     the cap and says how many it pinned and how many were over it. It's
     refused while an open group has the name, and stays offered until it
@@ -5881,6 +5880,14 @@ fonttools (run through `uv`, which only this task needs) to
   address works with its host swapped for the dashboard's. The redirect is
   temporary, and its target is built from the owner, name and number once
   they're checked, never from the path as sent.
+- **Old group addresses.** The groups were at `/labels`, and each address
+  there goes to the same one under `/groups`, its query kept
+  (`groups::moved`): a page by a temporary redirect, as a GitHub address
+  does, and a form, from a page left open across an upgrade, by a permanent
+  one, which keeps its method and body. The form's CSRF token is checked at
+  the old address and again at the new one. Only a path of plain names is
+  redirected, and always to one under `/groups`, so no address leads
+  elsewhere. A `back` of `/labels` counts as `/groups`.
 - **Keys.** The TUI's, where they make sense in a browser: `?` help, `Tab`
   and Shift-Tab switch tab, `j`/`k` or the arrows move, `g`/`G` jump, `r`
   opens the review-now confirm, `x` archives or unarchives, `X` shows

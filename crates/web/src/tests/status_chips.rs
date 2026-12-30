@@ -131,8 +131,8 @@ async fn a_merged_pr_says_merged_and_who_reviewed_it_whatever_was_last_polled() 
     // A group with nothing but finished PRs is off the index.
     f.label_pr(mine, &snapshot(79, "me", "Still open"));
     let index = f.get("/").await.body;
-    let my_page = f.get(&format!("/labels/{mine}")).await.body;
-    let their_page = f.get(&format!("/labels/{theirs}")).await.body;
+    let my_page = f.get(&format!("/groups/{mine}")).await.body;
+    let their_page = f.get(&format!("/groups/{theirs}")).await.body;
     for (page, name) in [
         (&index, "index"),
         (&my_page, "my group"),
@@ -179,7 +179,7 @@ async fn a_merged_pr_is_copied_as_merged_alone_whatever_was_last_polled() {
         (LabelKind::Review, "alice", 81),
     ] {
         let label = f.merged_group(kind, author, first);
-        let page = f.get(&format!("/labels/{label}")).await.body;
+        let page = f.get(&format!("/groups/{label}")).await.body;
         let panel = slack_panel(&page);
         for (title, _) in STALE {
             assert!(panel.contains(&format!("\n:merged: {title} ")), "{panel}");
@@ -401,7 +401,7 @@ async fn optional_checks_dont_hide_where_a_pr_stands() {
         f.label_pr(label, &snap(number, "me", said));
     }
     let index = f.get("/").await.body;
-    let group = f.get(&format!("/labels/{label}")).await.body;
+    let group = f.get(&format!("/groups/{label}")).await.body;
     let by_required = f.get("/?state=ci-failing").await.body;
     let by_optional = f.get("/?state=optional-ci-failing").await.body;
     for (number, ((title, ..), (chip, filter, emoji))) in (201..).zip(cases) {
@@ -512,7 +512,7 @@ async fn optional_checks_show_only_while_polled_and_open() {
         f.label_pr(label, snap);
     }
     let shown = async || {
-        let page = f.get(&format!("/labels/{label}")).await.body;
+        let page = f.get(&format!("/groups/{label}")).await.body;
         titles.map(|title| lead_row(&page, title).contains("ciopt"))
     };
     assert_eq!(shown().await, [true, true, true]);
@@ -695,7 +695,7 @@ async fn a_review_groups_bar_counts_by_the_chips_status() {
         };
         f.label_pr(label, &snap);
     }
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     let (rows, _) = pop_counts(&page, "lb-bar-pop");
     let counted: Vec<(u32, &str)> = rows.iter().map(|(n, w)| (*n, w.as_str())).collect();
     assert_eq!(
@@ -800,7 +800,7 @@ async fn a_bare_thread_reply_isnt_your_review_but_inline_comments_are() {
     for (snap, _) in &cases {
         f.label_pr(label, snap);
     }
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     for (snap, word) in &cases {
         let tags = tags_of(lead_row(&page, &snap.title));
         assert_eq!(tags.first(), Some(word), "{}", snap.title);
@@ -855,7 +855,7 @@ async fn your_review_and_a_run_count_before_someone_elses_approval() {
     f.label_pr(label, &drafted);
     reviewed_pr(&f, &drafted, &["pending"]);
 
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     let aria = bar_aria(&page);
     for count in [
         "1 drafted",
@@ -907,7 +907,7 @@ async fn a_pr_a_teammate_cleared_isnt_approved_before_and_after_a_push() {
             let index = f.get("/").await.body;
             assert_eq!(group_of(&index, "On its own"), "Needs you");
             assert_eq!(lead_of(&index, "On its own"), ink, "{head}: {body:?}");
-            let group = f.get(&format!("/labels/{label}")).await.body;
+            let group = f.get(&format!("/groups/{label}")).await.body;
             assert_eq!(lead_of(&group, "In a group"), ink, "{head}: {body:?}");
             let page = f.get("/pr/org/repo/201").await.body;
             assert!(
@@ -951,7 +951,7 @@ async fn a_queued_review_of_a_pr_a_teammate_cleared_leads_only_while_held() {
             .record_check(&snap.key, &snap.base_sha, &snap.head_sha, Ok(&[]))
             .unwrap();
         queue(&f, &snap);
-        let page = f.get(&format!("/labels/{label}")).await.body;
+        let page = f.get(&format!("/groups/{label}")).await.body;
         let (word, count) = if manual {
             ("Held", "1 held")
         } else {
@@ -1011,7 +1011,7 @@ async fn a_posted_draft_carried_to_a_new_head_isnt_a_review_of_it() {
         store.mark_posted(&[id]).unwrap();
         id
     };
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     assert_eq!(lead_of(&page, "Said before").1, "You commented");
 
     let pushed = PrSnapshot {
@@ -1029,7 +1029,7 @@ async fn a_posted_draft_carried_to_a_new_head_isnt_a_review_of_it() {
             .unwrap();
         assert_eq!(store.drafts(second).unwrap()[0].status, "posted");
     }
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     assert_eq!(lead_of(&page, "Said before").1, "Needs re-review");
     let aria = bar_aria(&page);
     assert!(
@@ -1056,7 +1056,7 @@ async fn a_posted_draft_carried_to_a_new_head_isnt_a_review_of_it() {
             .finish_revision(third, &more, &revision, &basis)
             .unwrap();
     }
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     assert_eq!(lead_of(&page, "Said before").1, "1 draft");
     let aria = bar_aria(&page);
     assert!(
@@ -1123,7 +1123,7 @@ async fn a_held_review_whose_head_is_unchecked_says_you_start_it() {
 async fn a_group_of_yours_reports_a_decision_over_an_unanswered_comment() {
     let f = fixture(false).await;
     let label = unanswered_group(&f);
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     for (title, tags) in [
         ("Act one", &["1 to answer"][..]),
         ("Act two", &["1 to answer"]),
@@ -1325,7 +1325,7 @@ async fn your_prs_are_copied_by_their_status_and_what_modifies_it() {
     f.label_pr(label, &snapshot(140, "me", "Lap ten"));
     reviewed_pr(&f, &snapshot(140, "me", "Lap ten"), &["accepted"]);
 
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     assert_eq!(lead_of(&page, "Lap nine").1, "1 draft");
     assert_eq!(lead_of(&page, "Lap ten").1, "1 to post");
     let panel = slack_panel(&page);
@@ -1374,7 +1374,7 @@ async fn copies_of_your_prs_say_nothing_of_their_checks() {
             .unwrap();
     }
     let index = f.get("/").await.body;
-    let group = f.get(&format!("/labels/{label}")).await.body;
+    let group = f.get(&format!("/groups/{label}")).await.body;
     let row = |key: &str| &index[position(&index, &format!(r#"data-key="{key}""#))..];
     let in_index = row(&format!("group:{label}"));
     for (page, copied, of) in [
@@ -1428,7 +1428,7 @@ async fn others_prs_are_copied_by_your_review_and_what_modifies_it() {
         };
         f.label_pr(label, &snap);
     }
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     let panel = slack_panel(&page);
     for (title, emoji) in [
         ("Pipes", ":busts_in_silhouette: :crossed_swords:"),

@@ -209,7 +209,8 @@ sanic-review install-skill       # teach your Claude Code agents to group PRs an
 **The index** has two tabs, "Reviews you owe" and "Your PRs", each in boxes:
 one for each group of PRs, and "Ungrouped" for the rest. A gold ring marks each
 PR that needs you, and those lead in Ungrouped. A tab says how many don't need
-you, then in gold how many do; click that to see only those. Reviews you owe are **Needs you** (drafts to decide on,
+you, then in gold how many do; click that to see only those. "Groups" in the top
+bar, on every page, lists every group, finished and ungrouped ones too. Reviews you owe are **Needs you** (drafts to decide on,
 comments to answer, a review you haven't looked at, a failed run, or
 a PR nobody has approved whose request was cleared by a comment review, yours or a teammate's,
 which leads with `Not approved`, or `Needs re-review` once commits are pushed since your own review),

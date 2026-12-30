@@ -581,6 +581,12 @@ header.top a:hover {
   border-color: var(--top-field-line);
 }
 
+/* The top bar's link to the groups. */
+.topbar .groups-link {
+  font-size: var(--text-md);
+  text-decoration: none;
+}
+
 /* The top bar's Refresh now, styled as Paste a batch is. */
 .topbar #refresh-now {
   display: flex;
@@ -6894,12 +6900,7 @@ main:has(> #lb-state) {
   vector-effect: non-scaling-stroke;
 }
 
-.groups-past {
-  margin: var(--space-11) 0 0;
-  font-size: var(--text-sm);
-}
-
-/* The table of groups at `/labels`: every group has the same columns, and
+/* The table of groups at `/groups`: every group has the same columns, and
    the name takes what the others leave. Narrower than they need, the table
    scrolls on its own, with the names staying put. */
 main:has(.gtable) {

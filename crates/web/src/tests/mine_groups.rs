@@ -60,7 +60,7 @@ impl Fixture {
 async fn a_group_of_your_prs_shows_their_review_states_and_no_review_all_left() {
     let f = fixture(false).await;
     let label = f.mine_group();
-    let page = f.get(&format!("/labels/{label}")).await;
+    let page = f.get(&format!("/groups/{label}")).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body = &page.body;
     assert!(
@@ -123,7 +123,7 @@ async fn a_group_of_your_prs_counts_mergeable_ones_apart_and_as_approved() {
             .record_whole_labelled(&snap, None, "me", "default", &[], Some(label))
             .unwrap();
     }
-    let body = f.get(&format!("/labels/{label}")).await.body;
+    let body = f.get(&format!("/groups/{label}")).await.body;
     assert_eq!(
         bar_aria(&body),
         "1 changes requested, 0 ci failing, 0 drafted, 0 commented, 1 needs review, \
@@ -193,7 +193,7 @@ async fn a_group_of_your_prs_counts_feedback_by_whose_turn_it_is() {
             .unwrap();
     }
 
-    let body = f.get(&format!("/labels/{label}")).await.body;
+    let body = f.get(&format!("/groups/{label}")).await.body;
     for words in [
         "<b>1</b> needs review",
         "<b>2</b> needs re-review",
@@ -219,7 +219,7 @@ async fn a_group_of_your_prs_counts_feedback_by_whose_turn_it_is() {
 async fn clear_merged_and_closed_takes_them_out_and_undo_puts_them_back() {
     let f = fixture(false).await;
     let label = f.mine_group();
-    let uri = format!("/labels/{label}/clear-finished");
+    let uri = format!("/groups/{label}/clear-finished");
     let cleared = f.post(&uri, &[]).await;
     assert!(cleared.status.is_redirection(), "{}", cleared.body);
     let target = location(&cleared).to_owned();
@@ -236,7 +236,7 @@ async fn clear_merged_and_closed_takes_them_out_and_undo_puts_them_back() {
         page.contains("Cleared 2 merged or closed PRs from the group."),
         "{page}"
     );
-    let undo = format!("/labels/{label}/clear-finished/undo");
+    let undo = format!("/groups/{label}/clear-finished/undo");
     assert!(page.contains(&undo), "{page}");
     assert!(!page.contains("Collect rings"), "{page}");
     // Nothing left to clear: no Clear merged & closed.
@@ -252,7 +252,7 @@ async fn clear_merged_and_closed_takes_them_out_and_undo_puts_them_back() {
     assert!(page.contains("Collect rings"), "{page}");
     // Once only: the Undo was spent, and a forged link offers none.
     assert_eq!(f.post(&undo, &[]).await.status, StatusCode::CONFLICT);
-    let forged = f.get(&format!("/labels/{label}?cleared=2")).await.body;
+    let forged = f.get(&format!("/groups/{label}?cleared=2")).await.body;
     assert!(!forged.contains(&undo), "{forged}");
 }
 
@@ -260,10 +260,10 @@ async fn clear_merged_and_closed_takes_them_out_and_undo_puts_them_back() {
 async fn clear_merged_and_closed_is_only_for_a_group_of_your_prs() {
     let f = fixture(false).await;
     let label = f.group();
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     assert!(!page.contains("Clear merged"), "{page}");
     let refused = f
-        .post(&format!("/labels/{label}/clear-finished"), &[])
+        .post(&format!("/groups/{label}/clear-finished"), &[])
         .await;
     assert_eq!(refused.status, StatusCode::CONFLICT);
 }
@@ -289,7 +289,7 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
     // X clears; there's no Review all left.
     assert!(
         row.contains(&format!(
-            r#"action="/labels/{mine}/clear-finished" data-in-place"#
+            r#"action="/groups/{mine}/clear-finished" data-in-place"#
         )),
         "{row}"
     );
@@ -319,9 +319,9 @@ async fn a_group_of_your_prs_is_a_row_of_your_prs_with_clear_merged_and_closed()
     // The list of groups and the group page, with no tab to say so, have
     // one, in the same word.
     let kind = r#"<span class="lb-kind" title="A group of your own PRs">yours</span>"#;
-    let list = f.get("/labels").await.body;
+    let list = f.get("/groups").await.body;
     assert!(list.contains(kind), "{list}");
-    let group_page = f.get(&format!("/labels/{mine}")).await.body;
+    let group_page = f.get(&format!("/groups/{mine}")).await.body;
     assert!(group_page.contains(kind), "{group_page}");
 }
 
@@ -359,7 +359,7 @@ async fn a_member_over_the_cap_of_your_groups_names_that_cap() {
     };
     f.label_pr(label, &quiet);
 
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     let mine = format!(
         "not polled: over the {}-PR group cap",
         sanic_store::MAX_MINE_PINNED
@@ -397,7 +397,7 @@ async fn a_group_of_your_prs_lists_its_latest_work_first() {
             )
             .unwrap();
     }
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     let rows = &page[position(&page, r#"id="group""#)..];
     let laps = |text: &str, laps: &[u32]| {
         let at: Vec<usize> = laps
@@ -468,7 +468,7 @@ async fn merged_and_closed_prs_stay_under_their_group_until_taken_out() {
     assert_eq!(gone.status, StatusCode::SEE_OTHER, "{}", gone.body);
     let page = f.get("/").await.body;
     assert!(!has(&page, 5), "{page}");
-    f.post(&format!("/labels/{label}/clear-finished"), &[])
+    f.post(&format!("/groups/{label}/clear-finished"), &[])
         .await;
     let page = f.get("/").await.body;
     assert!(!has(&page, 6), "{page}");
@@ -569,7 +569,7 @@ async fn clearing_every_group_at_once_has_one_undo() {
 }
 
 /// A group of yours with no PRs is off the index but still open: its name
-/// is offered, `/labels` lists it apart, its Undo is in reach, and a PR
+/// is offered, `/groups` lists it apart, its Undo is in reach, and a PR
 /// brings it back.
 #[tokio::test]
 async fn an_empty_group_of_your_prs_leaves_the_index_but_stays_open() {
@@ -594,7 +594,7 @@ async fn an_empty_group_of_your_prs_leaves_the_index_but_stays_open() {
             .unwrap();
     }
     f.new_label("emerald hill", None);
-    let clear = format!("/labels/{label}/clear-finished");
+    let clear = format!("/groups/{label}/clear-finished");
 
     // Cleared from its index row, it comes back to the index with an Undo.
     let cleared = f.post(&clear, &[("back", "/?q=lap")]).await;
@@ -608,26 +608,26 @@ async fn an_empty_group_of_your_prs_leaves_the_index_but_stays_open() {
     assert!(page.contains(&id), "{page}");
 
     // The last PR removed on the group's page empties it.
-    f.post(&format!("/labels/{label}/pr/sanic/zone/1/remove"), &[])
+    f.post(&format!("/groups/{label}/pr/sanic/zone/1/remove"), &[])
         .await;
     assert!(f.store().label(label).unwrap().unwrap().is_open());
     let page = f.get("/").await.body;
     assert!(!page.contains(&id), "{page}");
     assert!(page.contains(r#"<option value="ring race">"#), "{page}");
 
-    let list = f.get("/labels").await.body;
+    let list = f.get("/groups").await.body;
     let empty = position(&list, "<b>Empty</b>");
     assert!(position(&list, ">emerald hill</a>") < empty, "{list}");
     assert!(position(&list, ">ring race</a>") > empty, "{list}");
 
     // Its page, reached from there, still has the Undo.
-    let restore = format!("/labels/{label}/pr/sanic/zone/1/restore");
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let restore = format!("/groups/{label}/pr/sanic/zone/1/restore");
+    let page = f.get(&format!("/groups/{label}")).await.body;
     assert!(page.contains(&restore), "{page}");
     f.post(&restore, &[]).await;
     let page = f.get("/").await.body;
     assert!(page.contains(&id), "{page}");
-    let list = f.get("/labels").await.body;
+    let list = f.get("/groups").await.body;
     assert!(!list.contains("<b>Empty</b>"), "{list}");
 }
 
@@ -664,7 +664,7 @@ async fn an_emptied_groups_page_offers_the_undo_of_what_emptied_it() {
         let at = position(page, "/groups/undo/");
         page[at..].split('"').next().unwrap().to_owned()
     };
-    let page = format!("/labels/{laps}");
+    let page = format!("/groups/{laps}");
     let unclear = format!("{page}/clear-finished/undo");
     let restore = |n: u32| format!("{page}/pr/sanic/zone/{n}/restore");
 
@@ -760,7 +760,7 @@ async fn an_emptied_groups_page_offers_no_undo_that_cant_apply() {
             )
             .unwrap();
     }
-    let page = format!("/labels/{laps}");
+    let page = format!("/groups/{laps}");
     let restore = format!("{page}/pr/sanic/zone/1/restore");
     let unclear = format!("{page}/clear-finished/undo");
     f.post(&format!("{page}/pr/sanic/zone/1/remove"), &[]).await;
@@ -805,7 +805,7 @@ async fn a_group_of_only_hidden_prs_has_nothing_to_copy() {
         f.post("/hide-approved", &[("hide", hide), ("back", "/")])
             .await;
         let index = f.get("/").await.body;
-        let page = f.get(&format!("/labels/{label}")).await.body;
+        let page = f.get(&format!("/groups/{label}")).await.body;
         for body in [group_row(list_of(&index, "mine"), label), &page] {
             assert_eq!(body.contains(none), hide == "true", "{body}");
             assert_eq!(body.contains("slack-plain"), hide == "false", "{body}");
@@ -824,7 +824,7 @@ async fn a_group_of_only_hidden_prs_has_nothing_to_copy() {
             Some(label),
         )
         .unwrap();
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     assert!(slack_panel(&page).contains("Lap two"), "{page}");
 }
 
@@ -895,7 +895,7 @@ async fn approved_prs_can_be_hidden_from_your_prs_and_its_copies() {
     }
 
     // The group's page keeps the row, and says what the copy leaves out.
-    let page = f.get(&format!("/labels/{label}")).await.body;
+    let page = f.get(&format!("/groups/{label}")).await.body;
     assert!(has(&page, 3), "{page}");
     assert!(!slack_panel(&page).contains("part 3"), "{page}");
     assert!(

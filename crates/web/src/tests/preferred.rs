@@ -29,7 +29,7 @@ async fn a_preferred_authors_name_is_gold_in_every_row() {
     let carols = lead_row(&index, "WIP: try things");
     assert!(carols.contains(" · carol</span>"), "{carols}");
 
-    let page = f.get(&format!("/labels/{group}")).await.body;
+    let page = f.get(&format!("/groups/{group}")).await.body;
     assert!(page.contains(&bob), "{page}");
 
     // Everything but the names, and the filter that lists them, is as before.
