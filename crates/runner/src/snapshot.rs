@@ -22,7 +22,8 @@ use sanic_core::repo::RepoName;
 
 use crate::downloads::What;
 use crate::mirror::{
-    FETCH_LIMIT, Mirrors, clear_half_made, git_command, git_within, remove_worktree, repo_url,
+    FETCH_LIMIT, Mirrors, clear_half_made, git_command, git_within, make_dir, remove_worktree,
+    repo_url,
 };
 
 /// How long asking a remote for its default branch may take. Every run asks,
@@ -203,9 +204,7 @@ pub(crate) async fn check_out(
     clear_half_made(&mirror);
     remove_worktree(&mirror, path).await;
     if let Some(dir) = path.parent() {
-        tokio::fs::create_dir_all(dir)
-            .await
-            .wrap_err_with(|| format!("creating {}", dir.display()))?;
+        make_dir(dir)?;
     }
     let dest = path.to_string_lossy();
     let args = ["worktree", "add", "--detach", "--quiet", &dest, commit];

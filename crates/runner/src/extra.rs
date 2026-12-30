@@ -32,7 +32,7 @@ use sanic_core::{
 };
 
 use crate::{
-    mirror::{Mirrors, move_worktree, remove_worktree},
+    mirror::{Mirrors, make_dir, move_worktree, remove_worktree},
     snapshot::{DEFAULT_REF, branch_tip, check_commit, check_name, check_out},
 };
 
@@ -159,9 +159,7 @@ impl Extras {
     pub async fn prepare(&self, owner: Owner) -> Result<PathBuf> {
         self.remove(owner).await;
         let dir = self.dir(owner);
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .wrap_err_with(|| format!("creating {}", dir.display()))?;
+        make_dir(&dir)?;
         Ok(dir)
     }
 
@@ -250,13 +248,10 @@ impl Extras {
             .await?;
         let path = self.diff_path(owner, repo, pull.key.number, &pull.head_sha, &pull.base_sha);
         if let Some(dir) = path.parent() {
-            tokio::fs::create_dir_all(dir)
-                .await
-                .wrap_err_with(|| format!("creating {}", dir.display()))?;
+            make_dir(dir)?;
         }
-        tokio::fs::write(&path, diff)
-            .await
-            .wrap_err_with(|| format!("writing {}", path.display()))?;
+        // Not async, as `make_dir` isn't.
+        std::fs::write(&path, diff).wrap_err_with(|| format!("writing {}", path.display()))?;
         Ok(path)
     }
 

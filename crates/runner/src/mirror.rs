@@ -1153,6 +1153,13 @@ impl<'a> DiffArgs<'a> {
     }
 }
 
+/// Makes `dir`, which whoever gives up on the caller removes. Not async: Tokio
+/// goes on with what it was asked to do to a file when the caller is dropped,
+/// so `dir` could be made again after that.
+pub(crate) fn make_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).wrap_err_with(|| format!("creating {}", dir.display()))
+}
+
 /// Removes the worktree at `path`, whole or not, and `mirror`'s entry for it.
 pub(crate) async fn remove_worktree(mirror: &Path, path: &Path) {
     let path_arg = path.to_string_lossy();
@@ -1175,9 +1182,7 @@ pub(crate) async fn remove_worktree(mirror: &Path, path: &Path) {
 pub(crate) async fn move_worktree(mirror: &Path, from: &Path, to: &Path) -> Result<()> {
     remove_worktree(mirror, to).await;
     if let Some(dir) = to.parent() {
-        tokio::fs::create_dir_all(dir)
-            .await
-            .wrap_err_with(|| format!("creating {}", dir.display()))?;
+        make_dir(dir)?;
     }
     let (from_arg, to_arg) = (from.to_string_lossy(), to.to_string_lossy());
     git(mirror, &["worktree", "move", &from_arg, &to_arg])

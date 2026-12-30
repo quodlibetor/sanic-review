@@ -5,7 +5,11 @@
 
 mod common;
 
-use std::path::Path;
+use std::{
+    path::Path,
+    pin::Pin,
+    task::{Context, Waker},
+};
 
 use common::{commit, git};
 use sanic_core::repo::RepoName;
@@ -201,4 +205,57 @@ async fn no_file_watcher_is_started_for_a_mirrors_worktrees() {
     let path = extras.check_out(owner, &repo, &sha).await.unwrap();
     git(&path, &["status"]);
     assert!(asked.exists());
+}
+
+/// Polls `future`; whether it finished.
+fn poll_once(future: Pin<&mut impl Future>) -> bool {
+    future
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready()
+}
+
+/// Giving up on it at any point leaves nothing still to be made: whoever does
+/// that removes what's there next, and nothing may come after.
+#[test]
+fn a_directory_given_up_on_isnt_made_later() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let owner = Owner::Chat(1);
+    for polls in 1.. {
+        let dir = TempDir::new().unwrap();
+        let extras = Extras::in_data_dir(dir.path());
+        let there = || extras.dir(owner).exists();
+        let finished = runtime.block_on(async {
+            let mut prepare = Some(Box::pin(extras.prepare(owner)));
+            let mut finished = false;
+            for poll in 1..=polls {
+                // What this poll starts waits for this, so none gets further
+                // than that.
+                let (go, gone) = std::sync::mpsc::channel::<()>();
+                let busy = tokio::task::spawn_blocking(move || gone.recv());
+                finished = prepare
+                    .as_mut()
+                    .is_some_and(|prepare| poll_once(prepare.as_mut()));
+                if poll == polls {
+                    prepare = None;
+                }
+                let before = there();
+                drop(go);
+                let _ = busy.await.unwrap();
+                // Whatever the poll started is done.
+                tokio::task::spawn_blocking(|| ()).await.unwrap();
+                if poll == polls {
+                    assert_eq!(there(), before, "given up on after {polls} polls");
+                }
+            }
+            finished
+        });
+        if finished {
+            assert!(there());
+            break;
+        }
+    }
 }

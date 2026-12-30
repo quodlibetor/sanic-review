@@ -36,6 +36,7 @@ pub use unpack::Unpacked;
 
 use crate::{
     downloads::{Again, Download, Downloads, TICK, What},
+    mirror::make_dir,
     progress::{Crawl, Phase, Progress},
 };
 
@@ -230,9 +231,7 @@ impl Packages {
         });
         let (dir, unpacked) = made.await.wrap_err("unpacking stopped")??;
         if let Some(parent) = dest.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .wrap_err_with(|| format!("creating {}", parent.display()))?;
+            make_dir(parent)?;
         }
         // Not async: a caller that gives up can't miss that it's there.
         fs::rename(dir.path().join("in"), dest)
