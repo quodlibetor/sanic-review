@@ -304,8 +304,9 @@ async fn others_prs_say_whether_you_verified_them() {
     );
 }
 
-/// Only a PR's required checks pick its status and its emoji. An optional one
-/// that fails is a signal beside it, and an optional one under way nothing.
+/// Only a PR's required checks pick its status. An optional one that fails is
+/// a signal beside it, and an optional one under way nothing. Copy for Slack
+/// says nothing of either kind.
 #[tokio::test]
 #[allow(clippy::too_many_lines, reason = "a table of every case")]
 async fn optional_checks_dont_hide_where_a_pr_stands() {
@@ -340,7 +341,7 @@ async fn optional_checks_dont_hide_where_a_pr_stands() {
                 "FAILURE",
                 Some(RequiredChecks::Failing),
             ),
-            ("CI failing", Some("ci-failing"), ":x:"),
+            ("CI failing", Some("ci-failing"), ":white_check_mark:"),
         ),
         (
             (
@@ -371,7 +372,7 @@ async fn optional_checks_dont_hide_where_a_pr_stands() {
         // None is required, or it isn't known which are.
         (
             ("Ring six", approved, "UNSTABLE", "FAILURE", None),
-            ("CI failing", Some("ci-failing"), ":x:"),
+            ("CI failing", Some("ci-failing"), ":white_check_mark:"),
         ),
         (
             ("Ring seven", approved, "UNSTABLE", "PENDING", None),
@@ -1093,7 +1094,7 @@ async fn a_group_of_yours_reports_a_decision_over_an_unanswered_comment() {
         ("Act one", ":warning:"),
         ("Act two", ":warning: :large_blue_circle:"),
         ("Act three", ":rocket:"),
-        ("Act four", ":x:"),
+        ("Act four", ":white_check_mark:"),
         ("Act five", ":white_check_mark:"),
         ("Act six", ":speech_balloon:"),
         ("Act seven", ":speech_balloon: :construction:"),
@@ -1170,6 +1171,7 @@ fn emoji_of(panel: &str, title: &str) -> String {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "a table of every case")]
 async fn your_prs_are_copied_by_their_status_and_what_modifies_it() {
     let f = fixture(false).await;
     let name = sanic_core::label::LabelName::parse("ring race").unwrap();
@@ -1182,7 +1184,14 @@ async fn your_prs_are_copied_by_their_status_and_what_modifies_it() {
     let refused = Some("CHANGES_REQUESTED");
     let cases = [
         ("Lap one", approved, "CLEAN", "SUCCESS", false, ":rocket:"),
-        ("Lap two", approved, "BLOCKED", "FAILURE", false, ":x:"),
+        (
+            "Lap two",
+            approved,
+            "BLOCKED",
+            "FAILURE",
+            false,
+            ":white_check_mark:",
+        ),
         (
             "Lap three",
             approved,
@@ -1268,6 +1277,61 @@ async fn your_prs_are_copied_by_their_status_and_what_modifies_it() {
     assert_eq!(emoji_of(panel, "Lap nine"), ":warning: :large_blue_circle:");
     assert_eq!(emoji_of(panel, "Lap ten"), ":hourglass_flowing_sand:");
     assert!(panel.contains(">ring race\n"), "{panel}");
+}
+
+/// Approved PRs of yours with checks that fail, are under way or don't all
+/// pass are copied as any other approved one, in a group or in none, while
+/// their chips say so.
+#[tokio::test]
+async fn copies_of_your_prs_say_nothing_of_their_checks() {
+    let f = fixture(false).await;
+    let name = sanic_core::label::LabelName::parse("ring race").unwrap();
+    let label = f
+        .store()
+        .create_or_reuse_label(&name, None, LabelKind::Mine)
+        .unwrap()
+        .0;
+    let cases = [
+        ("failing", "BLOCKED", "FAILURE", "CI failing", ""),
+        ("pending", "BLOCKED", "PENDING", "CI pending", ""),
+        ("unstable", "UNSTABLE", "SUCCESS", "CI failing", ""),
+        (
+            "in the way",
+            "DIRTY",
+            "FAILURE",
+            "CI failing",
+            " :crossed_swords:",
+        ),
+    ];
+    for (number, (title, merge, checks, ..)) in (151..).zip(cases) {
+        let snap = |number, group: &str| PrSnapshot {
+            review_decision: Some("APPROVED".into()),
+            merge_state: Some(merge.into()),
+            checks: Some(checks.into()),
+            ..snapshot(number, "me", &format!("{group} {title}"))
+        };
+        f.label_pr(label, &snap(number, "Grouped"));
+        f.store()
+            .record_whole(&snap(number + 10, "Loose"), "me", "default", &[])
+            .unwrap();
+    }
+    let index = f.get("/").await.body;
+    let group = f.get(&format!("/labels/{label}")).await.body;
+    let row = |key: &str| &index[position(&index, &format!(r#"data-key="{key}""#))..];
+    let in_index = row(&format!("group:{label}"));
+    for (page, copied, of) in [
+        (&index, in_index, "Grouped"),
+        (&index, row("ungrouped"), "Loose"),
+        (&group, &group, "Grouped"),
+    ] {
+        let panel = slack_panel(copied);
+        for (title, _, _, chip, beside) in cases {
+            let title = format!("{of} {title}");
+            assert_eq!(lead_of(page, &title).1, chip, "{title}");
+            let expected = format!(":white_check_mark:{beside}");
+            assert_eq!(emoji_of(panel, &title), expected, "{title}");
+        }
+    }
 }
 
 #[tokio::test]

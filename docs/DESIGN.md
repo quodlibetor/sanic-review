@@ -624,7 +624,8 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # shortcode (`:` then lowercase letters, digits, `_`, `+` or `-`, then `:`)
 # or one Unicode emoji ("👀"), but not a flag spelled with tag characters, as
 # England's, Scotland's and Wales's are. Anything else, and an unknown key,
-# is refused when the config loads. The config editor shows this table as
+# is refused when the config loads, but for `ci_failing`, which older configs
+# may have and is ignored. The config editor shows this table as
 # set by hand in the file and doesn't edit it.
 # [dashboard.slack_emoji]
 # approved = ":white_check_mark:"      # posted, your stance approved
@@ -645,7 +646,6 @@ skip_titles = ["build(deps)*"]         # never auto-review PRs with these titles
 # waiting = ":hourglass_flowing_sand:"  # open, no approval, change request or feedback standing
 # commented_on = ":speech_balloon:"     # feedback you haven't pushed since, or a comment to answer, and no decision
 # changes_requested = ":warning:"
-# ci_failing = ":x:"                    # approved, with failing required checks
 # mergeable = ":rocket:"                # approved, and GitHub would merge it now
 
 # What says how your local copies of your own PRs compare with what's pushed;
@@ -3313,7 +3313,8 @@ fonttools (run through `uv`, which only this task needs) to
     facts by `MineFacts` for your PRs and `OwedFacts` for others', and
     worded by `index::status_tag` alone. The rows, the PR page's header, a
     group's bar and Copy for Slack all start from them, so they can't
-    disagree. The two lists have their own sets, since they answer
+    disagree, though the copy leaves out what your PRs' checks say. The two
+    lists have their own sets, since they answer
     different questions, but a word they share means the same. The first
     that holds wins.
 
@@ -5674,9 +5675,12 @@ fonttools (run through `uv`, which only this task needs) to
     statuses, less what's yours alone: drafts and accepted comments aren't
     said, so such a PR has the status it'd have without them. Each line's
     emoji is `dashboard.slack_emoji`'s: `waiting` for `Needs review`,
-    `commented_on` for `Commented`, `approved` for `CI
-    pending` and `Behind base` too, and otherwise the status's own. After it
-    come those of its modifiers. One pushed since changes were requested has
+    `commented_on` for `Commented`, `approved` for `CI failing`, `CI
+    pending` and `Behind base` too, and otherwise the status's own. So the
+    copy doesn't say when your PRs' checks fail or are under way, which is
+    yours to see to, while the chips, the bar and the filters do. After it
+    come those of its modifiers. `blocked` is among them when GitHub holds up
+    the PR and no check is known to be why. One pushed since changes were requested has
     `changes_requested` and then `needs_rereview`, since that verdict
     stands until the reviewer reviews again.
     Your own PR's commented is `commented_on`, apart from

@@ -20,7 +20,7 @@ use color_eyre::{
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use icu_properties::{CodePointSetData, props::Emoji};
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 
 use crate::{
     data_tools::{self, DataTool, Exposed, RawDataTool, What},
@@ -345,7 +345,8 @@ fn resolve_tool(value: toml::Value, paths: &PathContext<'_>) -> Result<LocalTool
 
 /// The Slack shortcode or Unicode emoji Copy for Slack writes for each state
 /// of a group's PR; see `dashboard.slack_emoji`. A PR has its main status's,
-/// then those of what modifies it: `conflicts`, `draft` and `blocked`.
+/// then those of what modifies it: `conflicts`, `draft` and `blocked`. None
+/// says anything of its checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackEmoji {
     /// Posted, and your stance is approved; or, your own PR, approved.
@@ -369,8 +370,6 @@ pub struct SlackEmoji {
     pub needs_rereview: String,
     /// Your own PR, with changes requested.
     pub changes_requested: String,
-    /// Your own PR, approved, with checks that fail.
-    pub ci_failing: String,
     /// Your own PR, approved, and GitHub would merge it now.
     pub mergeable: String,
     /// Someone else's PR you're asked to review, which another has approved.
@@ -398,7 +397,6 @@ impl Default for SlackEmoji {
             commented_on: ":speech_balloon:".into(),
             needs_rereview: ":large_blue_circle:".into(),
             changes_requested: ":warning:".into(),
-            ci_failing: ":x:".into(),
             mergeable: ":rocket:".into(),
             approved_by_others: ":busts_in_silhouette:".into(),
             draft: ":construction:".into(),
@@ -432,7 +430,6 @@ impl SlackEmoji {
                 raw.changes_requested,
                 &mut emoji.changes_requested,
             ),
-            ("ci_failing", raw.ci_failing, &mut emoji.ci_failing),
             ("mergeable", raw.mergeable, &mut emoji.mergeable),
             (
                 "approved_by_others",
@@ -1727,7 +1724,10 @@ struct RawSlackEmoji {
     commented_on: Option<String>,
     needs_rereview: Option<String>,
     changes_requested: Option<String>,
-    ci_failing: Option<String>,
+    /// The copy used to say that a PR's checks fail. Taken, whatever it's set
+    /// to, so that a config that still has it loads, and ignored.
+    #[serde(rename = "ci_failing")]
+    _ci_failing: Option<IgnoredAny>,
     mergeable: Option<String>,
     approved_by_others: Option<String>,
     draft: Option<String>,
@@ -2313,10 +2313,9 @@ mod tests {
     #[test]
     fn dashboard_slack_emoji_has_keys_for_each_status_and_modifier() {
         type Read = fn(&SlackEmoji) -> &String;
-        let keys: [(&str, Read); 5] = [
+        let keys: [(&str, Read); 4] = [
             ("conflicts", |e| &e.conflicts),
             ("blocked", |e| &e.blocked),
-            ("ci_failing", |e| &e.ci_failing),
             ("mergeable", |e| &e.mergeable),
             ("approved_by_others", |e| &e.approved_by_others),
         ];
@@ -2346,6 +2345,22 @@ mod tests {
         for (n, emoji) in new.iter().enumerate() {
             assert!(!others.iter().any(|o| o == emoji), "{emoji}");
             assert!(!new[n + 1..].contains(emoji), "{emoji}");
+        }
+    }
+
+    /// The copy no longer says that checks fail.
+    #[test]
+    fn dashboard_slack_emoji_takes_the_old_ci_failing_and_ignores_it() {
+        for value in ["\":x:\"", "\"red\"", "1"] {
+            let text = format!(
+                "[dashboard.slack_emoji]\nci_failing = {value}\nmerged = \":tada:\"\n{EXAMPLE}"
+            );
+            let expected = SlackEmoji {
+                merged: ":tada:".into(),
+                ..SlackEmoji::default()
+            };
+            let emoji = parse(&text).unwrap().dashboard.slack_emoji;
+            assert_eq!(emoji, expected, "{value}");
         }
     }
 
