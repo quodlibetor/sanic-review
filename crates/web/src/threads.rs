@@ -18,7 +18,7 @@ use sanic_core::{
 use sanic_runner::diff::DiffIndex;
 use sanic_store::{DraftRow, Posted, Store, ThreadChoice, draft_span};
 
-use crate::{App, cells, links::At, markdown, pr_href};
+use crate::{App, cells, links::At, markdown, page, pr_href};
 
 /// How much of a comment's body an excerpt shows.
 pub const EXCERPT: usize = 160;
@@ -609,10 +609,9 @@ pub fn thread_head_with(at: At<'_>, thread: &Thread, mine: Mine, waiting: bool) 
                 .filter(|_| thread.path.is_some())
                 .and_then(|(side, first, last)| at.lines(path, side, (first, last)))
             {
-                a.anc href=(url)
-                    title="On GitHub, at the reviewed commit" {
+                (page::outbound(Some("anc"), &url, Some("On GitHub, at the reviewed commit"), &html! {
                     (visible_text(path)) @if let Some(lines) = &lines { (lines) }
-                }
+                }))
             } @else {
                 span.anc { (visible_text(path)) @if let Some(lines) = &lines { (lines) } }
             }
@@ -644,7 +643,7 @@ pub fn thread_head_with(at: At<'_>, thread: &Thread, mine: Mine, waiting: bool) 
                 (count) @if count == 1 { " comment" } @else { " comments" }
             }
             @if let Some(url) = link(thread) {
-                a.gh href=(url) { "on GitHub ↗" }
+                (page::outbound(Some("gh"), url, None, "on GitHub ↗"))
             }
         }
     }

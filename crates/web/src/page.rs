@@ -2,7 +2,7 @@
 //! common.
 
 use axum::http::StatusCode;
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Markup, Render, html};
 use sanic_core::{label::clean_title, pr::PrKey};
 use serde_json::json;
 
@@ -613,17 +613,34 @@ pub fn csrf_field(app: &App) -> Markup {
     html! { input type="hidden" name=(TOKEN_FIELD) value=(app.csrf.token()); }
 }
 
+/// A link that leaves the dashboard, in a new tab so the page you're on
+/// stays, and without an opener or a referrer. Every such link is written
+/// with this, except in Markdown and tool output, whose links say
+/// `nofollow` as well.
+pub fn outbound(
+    class: Option<&str>,
+    href: &str,
+    title: Option<&str>,
+    words: &(impl Render + ?Sized),
+) -> Markup {
+    html! {
+        a class=[class] href=(href) title=[title] target="_blank" rel="noopener noreferrer" {
+            (words)
+        }
+    }
+}
+
 /// A PR's github.com URL, as a link.
 pub fn github_link(key: &PrKey) -> Markup {
     let url = key.url();
-    html! { a.gh href=(url) { (url) } }
+    outbound(Some("gh"), &url, None, &url)
 }
 
 /// A PR as `owner/name#N ↗`, linking to it on github.com; the whole URL is
 /// on hover.
 pub fn pr_ref(key: &PrKey) -> Markup {
     let url = key.url();
-    html! { a.ref href=(url) title=(url) { (key) " ↗" } }
+    outbound(Some("ref"), &url, Some(&url), &html! { (key) " ↗" })
 }
 
 /// A failure's short answer, whose heading and `pre.error` the page's

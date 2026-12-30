@@ -83,7 +83,7 @@ expression: "readable(&f, &page.body)"
 <main>
 <h1>Ignore by title</h1>
 <p class="meta">
-<a class="gh" href="https://github.com/org/repo/pull/8">https://github.com/org/repo/pull/8</a> by bob</p>
+<a class="gh" href="https://github.com/org/repo/pull/8" target="_blank" rel="noopener noreferrer">https://github.com/org/repo/pull/8</a> by bob</p>
 <h2>Title</h2>
 <pre class="title">Fix &lt;script&gt; escaping</pre>
 <details class="description" open>
@@ -103,7 +103,7 @@ expression: "readable(&f, &page.body)"
 <h2>Would skip (1)</h2>
 <ul>
 <li>
-<a class="gh" href="https://github.com/org/repo/pull/8">https://github.com/org/repo/pull/8</a> Fix &lt;script&gt; escaping</li>
+<a class="gh" href="https://github.com/org/repo/pull/8" target="_blank" rel="noopener noreferrer">https://github.com/org/repo/pull/8</a> Fix &lt;script&gt; escaping</li>
 </ul>
 </div>
 <fieldset>

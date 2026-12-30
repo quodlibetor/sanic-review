@@ -9,7 +9,7 @@ use sanic_core::{
     pr::PrKey,
 };
 
-use crate::pr::short;
+use crate::{page, pr::short};
 
 /// The warning for `key`'s `hold`: each finding, the head that first
 /// showed it and the PR whose changes it's in when that's another, and a
@@ -136,7 +136,8 @@ fn warning_box(key: &PrKey, hold: &ClaudeHold, manual: bool, folded: bool) -> Ma
                         span.dim {
                             " · first at " code { (short(&found.head_sha)) }
                             @if &found.source != key {
-                                " of " a href=(found.source.url()) { (found.source.url()) }
+                                @let url = found.source.url();
+                                " of " (page::outbound(None, &url, None, &url))
                             }
                         }
                     }

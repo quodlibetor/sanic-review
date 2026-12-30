@@ -191,7 +191,7 @@ fn found_list(found: &Found) -> Markup {
         ul.pb-prs {
             @for key in prs {
                 li {
-                    a.ref href=(key.url()) target="_blank" rel="noopener noreferrer" { (key) " ↗" }
+                    (page::outbound(Some("ref"), &key.url(), None, &html! { (key) " ↗" }))
                     @if let Found::Prs(paste) = found && let Some(title) = paste.title(key) {
                         span.pb-title { (clean_title(title)) }
                     }

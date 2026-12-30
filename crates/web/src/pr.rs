@@ -460,10 +460,10 @@ fn pr_header(app: &App, h: &Header<'_>) -> Markup {
             div.title {
                 h1 { (clean_title(&pr.title)) " " span.num { "#" (pr.key.number) } }
                 @if status_line.is_quiet() { (run_buttons(h)) }
-                a.btn.ghbtn href=(pr.url) target="_blank" rel="noopener noreferrer" {
+                (page::outbound(Some("btn ghbtn"), &pr.url, None, &html! {
                     "View on GitHub"
                     (icon("ext", &html! { path d="M6 3H3v10h10v-3M9 2h5v5M14 2 7 9" {} }))
-                }
+                }))
             }
             div.meta {
                 span.prtags {
@@ -1973,7 +1973,7 @@ pub fn draft_card(
                 } @else {
                     (icon("fileicon", &html! { path d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3" {} }))
                     @if let Some(url) = line_link(draft, existing.at()) {
-                        a.anc href=(url) title="On GitHub, at the reviewed commit" { (visible_text(&anchor(draft))) }
+                        (page::outbound(Some("anc"), &url, Some("On GitHub, at the reviewed commit"), &visible_text(&anchor(draft))))
                     } @else {
                         span.anc { (visible_text(&anchor(draft))) }
                     }
@@ -2010,7 +2010,7 @@ pub fn draft_card(
                     }
                     (status_tag(draft, &accepted, dropped))
                     @if let Some(url) = existing.posted_as(draft.id).and_then(threads::link) {
-                        a.gh href=(url) title="The thread it started on GitHub" { "Posted from here ↗" }
+                        (page::outbound(Some("gh"), url, Some("The thread it started on GitHub"), "Posted from here ↗"))
                     }
                 }
             }

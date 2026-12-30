@@ -3045,6 +3045,11 @@ server with maud, and htmx handles in-place edits. Every script, style,
 icon and font is embedded in the binary, so nothing is fetched at runtime
 but an image in a comment you click to load.
 
+A link out of the dashboard, such as to GitHub, opens in a new tab with
+`rel="noopener noreferrer"`, so the page you were on stays as it was. A link
+within the dashboard opens in the same tab. The tests check the links of
+every page they ask for.
+
 The dashboard uses the system fonts and bundles only the emoji font below.
 `style.css` keeps its font stacks, type sizes, radii and spacing scale as
 custom properties at the top of `:root`, so the look is restyled through
@@ -5390,8 +5395,9 @@ fonttools (run through `uv`, which only this task needs) to
   scripts, styles, event handlers, forms, frames, `data-` or htmx
   attributes, and links only to `http(s)` and `mailto`, never relative
   ones or ones to a host the dashboard answers to, which could be its
-  own pages. Links open in a new tab with `rel="noopener noreferrer
-  nofollow"`. Task list boxes can't be ticked. A code block naming a
+  own pages. Links open in a new tab, as every link out of the dashboard
+  does, with `rel="noopener noreferrer nofollow"`. Task list boxes can't
+  be ticked. A code block naming a
   language is highlighted as the files view is, except very long ones.
   A ```suggestion on lines shows as the change it suggests: the lines it
   replaces, from the run's diff, removed, and its own added; when the

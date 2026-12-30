@@ -19,7 +19,7 @@ expression: "readable(&f, card)"
 <span class="dim">not visible with your token</span>
 </span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/1" title="https://github.com/org/repo/pull/1">org/repo#1 ↗</a>
+<a class="ref" href="https://github.com/org/repo/pull/1" title="https://github.com/org/repo/pull/1" target="_blank" rel="noopener noreferrer">org/repo#1 ↗</a>
 </span>
 </li>
 <li class="pb-row">
@@ -29,7 +29,7 @@ expression: "readable(&f, card)"
 <span class="pb-more">no profile covers org/repo</span>
 <span class="pb-t">chore: no profile</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/2" title="https://github.com/org/repo/pull/2">org/repo#2 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/2" title="https://github.com/org/repo/pull/2" target="_blank" rel="noopener noreferrer">org/repo#2 ↗</a> · alice</span>
 </li>
 <li class="pb-row">
 <label class="pb-pick">
@@ -39,7 +39,7 @@ expression: "readable(&f, card)"
 <span class="stag t-merged s-dot">Merged</span>
 <span class="pb-t">fix(ABC-1): merged</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/3" title="https://github.com/org/repo/pull/3">org/repo#3 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/3" title="https://github.com/org/repo/pull/3" target="_blank" rel="noopener noreferrer">org/repo#3 ↗</a> · alice</span>
 </li>
 <li class="pb-row">
 <label class="pb-pick">
@@ -49,7 +49,7 @@ expression: "readable(&f, card)"
 <span class="stag t-closed s-dot">Closed</span>
 <span class="pb-t">fix: closed</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/4" title="https://github.com/org/repo/pull/4">org/repo#4 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/4" title="https://github.com/org/repo/pull/4" target="_blank" rel="noopener noreferrer">org/repo#4 ↗</a> · alice</span>
 </li>
 <li class="pb-row">
 <label class="pb-pick">
@@ -60,7 +60,7 @@ expression: "readable(&f, card)"
 <span class="pb-more">joins only a group of your PRs</span>
 <span class="pb-t">feat: mine</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/5" title="https://github.com/org/repo/pull/5">org/repo#5 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/5" title="https://github.com/org/repo/pull/5" target="_blank" rel="noopener noreferrer">org/repo#5 ↗</a> · alice</span>
 </li>
 <li class="pb-row">
 <label class="pb-pick">
@@ -70,7 +70,7 @@ expression: "readable(&f, card)"
 <span class="stag t-done s-dash">Archived</span>
 <span class="pb-t">feat: archived</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/6" title="https://github.com/org/repo/pull/6">org/repo#6 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/6" title="https://github.com/org/repo/pull/6" target="_blank" rel="noopener noreferrer">org/repo#6 ↗</a> · alice</span>
 </li>
 <li class="pb-row">
 <label class="pb-pick">
@@ -81,7 +81,7 @@ expression: "readable(&f, card)"
 <span class="pb-more">not polled: over the 60-PR group cap</span>
 <span class="pb-t">feat(ABC-1): over the cap</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">org/repo#7 ↗</a> · alice</span>
 </li>
 <li class="pb-row">
 <label class="pb-pick">
@@ -92,7 +92,7 @@ expression: "readable(&f, card)"
 <span class="pb-more">running</span>
 <span class="pb-t">fix: running</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8" target="_blank" rel="noopener noreferrer">org/repo#8 ↗</a> · alice</span>
 </li>
 <li class="pb-row">
 <label class="pb-pick">
@@ -102,7 +102,7 @@ expression: "readable(&f, card)"
 <span class="stag t-done s-dash">Already reviewed</span>
 <span class="pb-t">fix: reviewed</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9" target="_blank" rel="noopener noreferrer">org/repo#9 ↗</a> · alice</span>
 </li>
 <li class="pb-row">
 <label class="pb-pick">
@@ -113,7 +113,7 @@ expression: "readable(&f, card)"
 <span class="pb-more">it's a draft</span>
 <span class="pb-t">wip: a draft</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10" target="_blank" rel="noopener noreferrer">org/repo#10 ↗</a> · alice</span>
 </li>
 <li class="pb-row">
 <label class="pb-pick">
@@ -123,7 +123,7 @@ expression: "readable(&f, card)"
 <span class="stag t-run s-dot">Will queue</span>
 <span class="pb-t">feat: new thing</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/repo/pull/11" title="https://github.com/org/repo/pull/11">org/repo#11 ↗</a> · alice · in a stack, position 2</span>
+<a class="ref" href="https://github.com/org/repo/pull/11" title="https://github.com/org/repo/pull/11" target="_blank" rel="noopener noreferrer">org/repo#11 ↗</a> · alice · in a stack, position 2</span>
 </li>
 </ul>
 </section>
@@ -139,7 +139,7 @@ expression: "readable(&f, card)"
 <span class="pb-more">held: manual reviews</span>
 <span class="pb-t">feat(&lt;b&gt;x&lt;/b&gt;): held &amp; escaped</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/other/pull/12" title="https://github.com/org/other/pull/12">org/other#12 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/other/pull/12" title="https://github.com/org/other/pull/12" target="_blank" rel="noopener noreferrer">org/other#12 ↗</a> · alice</span>
 </li>
 <li class="pb-row pb-sibling">
 <label class="pb-pick">
@@ -149,7 +149,7 @@ expression: "readable(&f, card)"
 <span class="stag t-wait s-ring">Not pasted</span>
 <span class="pb-more">in a stack with #12, not pasted</span>
 <span class="pb-m">
-<a class="ref" href="https://github.com/org/other/pull/13" title="https://github.com/org/other/pull/13">org/other#13 ↗</a> · position 1</span>
+<a class="ref" href="https://github.com/org/other/pull/13" title="https://github.com/org/other/pull/13" target="_blank" rel="noopener noreferrer">org/other#13 ↗</a> · position 1</span>
 </li>
 </ul>
 </section>

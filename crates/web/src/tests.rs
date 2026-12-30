@@ -56,6 +56,7 @@ mod labels_table;
 mod local;
 mod mine_groups;
 mod not_polled;
+mod outbound;
 mod row_groups;
 mod status_chips;
 
@@ -828,10 +829,16 @@ impl Fixture {
         let status = resp.status();
         let headers = resp.headers().clone();
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        let html = |v: &header::HeaderValue| v.as_bytes().starts_with(b"text/html");
+        if headers.get(header::CONTENT_TYPE).is_some_and(html) {
+            let same_tab = outbound::same_tab(&body);
+            assert!(same_tab.is_empty(), "no new tab for {same_tab:?}");
+        }
         Reply {
             status,
             headers,
-            body: String::from_utf8(bytes.to_vec()).unwrap(),
+            body,
         }
     }
 

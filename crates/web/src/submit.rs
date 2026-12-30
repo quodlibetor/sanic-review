@@ -963,7 +963,7 @@ fn checklist(built: &Built, pr: &PrPage, back: &str) -> Markup {
         checks.push(html! {
             b.bad { "You have a pending review on GitHub; submit or discard it there first." }
             " GitHub takes one pending review of yours per PR, so it's likely to refuse this "
-            "one while " a href={ (pr.key.url()) "/files" } { "that one" } " is pending ("
+            "one while " (page::outbound(None, &format!("{}/files", pr.key.url()), None, "that one")) " is pending ("
             (comments) @if comments == 1 { " comment" } @else { " comments" }
             " when last polled). Nothing here touches it."
         });
@@ -1763,7 +1763,7 @@ fn submitted_after_all(
                 p.warn {
                     "This run's " (list(&done.copies.revised)) " are revised from drafts it posted, "
                     "and may repeat them: check them against "
-                    a href=(done.html_url) { "the posted review" } " before you submit again."
+                    (page::outbound(None, &done.html_url, None, "the posted review")) " before you submit again."
                 }
             }
             p.note { "Preview again for anything left." }
@@ -1777,7 +1777,7 @@ fn submitted_after_all(
         html! {
             a.btn.primary href=(preview) { "Preview the rest with Comment" }
             @if done.html_url.starts_with("https://") {
-                a.btn href=(done.html_url) { "Open it on GitHub ↗" }
+                (page::outbound(Some("btn"), &done.html_url, None, "Open it on GitHub ↗"))
             }
         },
         (back, "Back to the drafts"),
@@ -1804,7 +1804,7 @@ fn review_failed(pr: &PrPage, built: &Built, failure: &Failure, back: &str) -> M
         Ok(()) => html! { "The pending review was deleted, so nothing was posted." },
         Err(err) => html! {
             "Deleting the pending review failed too: " code { (plain(err)) } ". It's on "
-            a href=(key.url()) { "the PR" } ", visible only to you; "
+            (page::outbound(None, &key.url(), None, "the PR")) ", visible only to you; "
             @if recorded {
                 "the next submit checks it first and deletes it."
             } @else {
@@ -1834,7 +1834,7 @@ fn review_failed(pr: &PrPage, built: &Built, failure: &Failure, back: &str) -> M
             plain(err),
             html! {
                 "Nothing was posted. If GitHub created it anyway, it's pending on "
-                a href=(key.url()) { "the PR" } ", visible only to you: discard it there."
+                (page::outbound(None, &key.url(), None, "the PR")) ", visible only to you: discard it there."
             },
         ),
         Failure::NotRecorded(err) => (
@@ -1909,7 +1909,7 @@ fn yours_in_the_way(key: &PrKey, built: &Built, failure: &Failure) -> Markup {
         @if likely {
             p.warn {
                 "You have a pending review on GitHub, which is most likely why: submit or "
-                "discard " a href={ (key.url()) "/files" } { "it" } " there first, then "
+                "discard " (page::outbound(None, &format!("{}/files", key.url()), None, "it")) " there first, then "
                 "submit this again."
             }
         }
@@ -2022,10 +2022,10 @@ fn posted_card(pr: &PrPage, built: &Built, outcome: &Outcome<'_>, run: i64) -> M
         // It's GitHub's to say, but only a web link is a link.
         @match outcome.posted {
             Some(url) if url.starts_with("https://") => {
-                a.btn.primary href=(url) { "Open it on GitHub ↗" }
+                (page::outbound(Some("btn primary"), url, None, "Open it on GitHub ↗"))
             }
             Some(url) => code { (url) },
-            None => a.btn.primary href=(key.url()) { "Open the PR on GitHub ↗" },
+            None => (page::outbound(Some("btn primary"), &key.url(), None, "Open the PR on GitHub ↗")),
         }
     };
     let tone = if outcome.failed.is_some() {

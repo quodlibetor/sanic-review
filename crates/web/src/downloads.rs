@@ -96,7 +96,7 @@ pub fn block(app: &App, key: &PrKey, run: &ReviewRun, asked: bool) -> Result<Mar
             @for line in &lines {
                 div.dl {
                     div.dl-what {
-                        a href=(line.what.url()) { (line.what) }
+                        (page::outbound(None, &line.what.url(), None, &line.what.to_string()))
                         " " (words(line, left.is_some()))
                     }
                     @if let Some(fetch) = &line.fetch && fetch.can_retry {

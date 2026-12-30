@@ -87,7 +87,7 @@ expression: "readable(&f, &started.body)"
 <div class="who">
 <div class="t">My change</div>
 <div class="m">
-<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a> · me · <code>head9</code>
+<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9" target="_blank" rel="noopener noreferrer">org/repo#9 ↗</a> · me · <code>head9</code>
 </div>
 <p class="extra">Its agent is killed and its worktree removed. The drafts it has written are lost, and the tokens it has spent are spent.</p>
 </div>

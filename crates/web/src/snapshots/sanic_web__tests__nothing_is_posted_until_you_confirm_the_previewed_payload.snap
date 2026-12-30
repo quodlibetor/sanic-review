@@ -88,7 +88,7 @@ expression: "readable(&f, &preview.body)"
 <h1>Post this review?</h1>
 <div class="sumline">
 <span class="verdict-chip rc">REQUEST CHANGES</span>
-<span>Add the thing <a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a>
+<span>Add the thing <a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">org/repo#7 ↗</a>
 </span>
 <span>body + 1 inline comment</span>
 <span>at <code>head7</code>

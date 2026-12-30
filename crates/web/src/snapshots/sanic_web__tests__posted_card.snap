@@ -8,10 +8,10 @@ expression: "readable(&f, card_of(&posted.body))"
 <div class="who">
 <div class="t">Add the thing</div>
 <div class="m">
-<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · request changes · 1 inline comment</div>
+<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">org/repo#7 ↗</a> · request changes · 1 inline comment</div>
 </div>
 <div class="btns">
-<a class="btn primary" href="https://github.com/org/repo/pull/7#pullrequestreview-5">Open it on GitHub ↗</a>
+<a class="btn primary" href="https://github.com/org/repo/pull/7#pullrequestreview-5" target="_blank" rel="noopener noreferrer">Open it on GitHub ↗</a>
 <a class="btn" id="cancel" href="/" data-list>Back to PR List<span class="k">Esc</span>
 </a>
 </div>

@@ -88,7 +88,7 @@ org/repo
 <a href="/pr/org/repo/52" title="New one">New one</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/52" title="https://github.com/org/repo/pull/52">org/repo#52 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/52" title="https://github.com/org/repo/pull/52" target="_blank" rel="noopener noreferrer">org/repo#52 ↗</a> · alice</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -151,7 +151,7 @@ org/repo
 <a href="/pr/org/repo/53" title="Another">Another</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/53" title="https://github.com/org/repo/pull/53">org/repo#53 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/53" title="https://github.com/org/repo/pull/53" target="_blank" rel="noopener noreferrer">org/repo#53 ↗</a> · alice</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -280,7 +280,7 @@ org/repo
 <a href="/pr/org/repo/51" title="Old one">Old one</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/51" title="https://github.com/org/repo/pull/51">org/repo#51 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/51" title="https://github.com/org/repo/pull/51" target="_blank" rel="noopener noreferrer">org/repo#51 ↗</a> · alice</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">

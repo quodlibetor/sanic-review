@@ -87,7 +87,7 @@ expression: "readable(&f, &waiting.body)"
 <div class="who">
 <div class="t">WIP: try things</div>
 <div class="m">
-<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol · <code>head10</code>
+<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10" target="_blank" rel="noopener noreferrer">org/repo#10 ↗</a> · carol · <code>head10</code>
 </div>
 <p class="extra">It never started, so nothing has been spent.</p>
 </div>

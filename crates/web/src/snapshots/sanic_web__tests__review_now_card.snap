@@ -8,7 +8,7 @@ expression: "readable(&f, card_of(&ask.body))"
 <div class="who">
 <div class="t">Fix &lt;script&gt; escaping</div>
 <div class="m">
-<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · bob · head <code>head8</code>
+<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8" target="_blank" rel="noopener noreferrer">org/repo#8 ↗</a> · bob · head <code>head8</code>
 </div>
 <div class="error">failed: claude exited with 1
 and more detail</div>

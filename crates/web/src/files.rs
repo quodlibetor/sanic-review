@@ -27,7 +27,7 @@ use crate::{
     App, Error, Shared, head_diff,
     highlight::{self, Highlighter},
     links,
-    page::keycap,
+    page::{self, keycap},
     pr::{self, short},
     pr_href,
     submit::RunPath,
@@ -440,7 +440,7 @@ fn file_box(f: &Files<'_>, file: &DiffFile, placed: &HashSet<i64>, eager: bool) 
                 span.stats { span.a { "+" (adds) } " " span.d { "−" (dels) } }
                 span.sp {}
                 @if let Some(github) = github {
-                    a.gh href=(github) title="This file on GitHub" { "View on GitHub" }
+                    (page::outbound(Some("gh"), &github, Some("This file on GitHub"), "View on GitHub"))
                 }
                 label.viewed title="Viewed: fold it, here and next time" {
                     input type="checkbox"; " Viewed"

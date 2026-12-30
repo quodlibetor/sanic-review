@@ -23,7 +23,7 @@ use sanic_store::{Asked, DataCall, OpenChat, ReviewRun, RunContext, SearchAsked}
 
 use crate::{
     App, Error, Shared,
-    page::first_line,
+    page::{self, first_line},
     pr::{short, when},
     pr_href,
     submit::RunPath,
@@ -423,7 +423,7 @@ fn github(repo: &RepoName) -> Option<String> {
 fn link(href: Option<String>, words: &Markup) -> Markup {
     html! {
         @match href {
-            Some(href) => a href=(href) target="_blank" rel="noopener noreferrer" { (words) },
+            Some(href) => (page::outbound(None, &href, None, words)),
             None => (words),
         }
     }

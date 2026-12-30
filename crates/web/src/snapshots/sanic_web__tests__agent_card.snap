@@ -8,7 +8,7 @@ expression: "readable(&f, card_of(&ask.body))"
 <div class="who">
 <div class="t">Add the thing</div>
 <div class="m">
-<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice · run 1, reviewed <code>head7</code>
+<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">org/repo#7 ↗</a> · alice · run 1, reviewed <code>head7</code>
 </div>
 <ul class="explain">
 <li>It resumes run 1's agent session, not interactively, with your instruction.</li>

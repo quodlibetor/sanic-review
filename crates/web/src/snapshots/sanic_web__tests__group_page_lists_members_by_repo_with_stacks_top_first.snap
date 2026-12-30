@@ -213,7 +213,7 @@ org/other
 <a href="/pr/org/repo/23" title="Top of stack">Top of stack</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/23" title="https://github.com/org/repo/pull/23">org/repo#23 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/23" title="https://github.com/org/repo/pull/23" target="_blank" rel="noopener noreferrer">org/repo#23 ↗</a> · alice</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -263,7 +263,7 @@ org/other
 <a href="/pr/org/repo/22" title="Middle of stack">Middle of stack</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/22" title="https://github.com/org/repo/pull/22">org/repo#22 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/22" title="https://github.com/org/repo/pull/22" target="_blank" rel="noopener noreferrer">org/repo#22 ↗</a> · alice</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -313,7 +313,7 @@ org/other
 <a href="/pr/org/repo/21" title="Base of stack">Base of stack</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/21" title="https://github.com/org/repo/pull/21">org/repo#21 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/21" title="https://github.com/org/repo/pull/21" target="_blank" rel="noopener noreferrer">org/repo#21 ↗</a> · alice</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -371,7 +371,7 @@ org/other
 <a href="/pr/org/repo/7" title="Add the thing">Add the thing</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7">org/repo#7 ↗</a> · alice</span>
+<a class="ref" href="https://github.com/org/repo/pull/7" title="https://github.com/org/repo/pull/7" target="_blank" rel="noopener noreferrer">org/repo#7 ↗</a> · alice</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -421,7 +421,7 @@ and more detail</pre>
 <a href="/pr/org/repo/8" title="Fix &lt;script&gt; escaping">Fix &lt;script&gt; escaping</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8">org/repo#8 ↗</a> · bob</span>
+<a class="ref" href="https://github.com/org/repo/pull/8" title="https://github.com/org/repo/pull/8" target="_blank" rel="noopener noreferrer">org/repo#8 ↗</a> · bob</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -470,7 +470,7 @@ and more detail</pre>
 <a href="/pr/org/repo/9" title="My change">My change</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9">org/repo#9 ↗</a>
+<a class="ref" href="https://github.com/org/repo/pull/9" title="https://github.com/org/repo/pull/9" target="_blank" rel="noopener noreferrer">org/repo#9 ↗</a>
 </span>
 <span class="y">
 <span class="norev">no reviews</span>
@@ -522,7 +522,7 @@ and more detail</pre>
 <a href="/pr/org/repo/10" title="WIP: try things">WIP: try things</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10">org/repo#10 ↗</a> · carol</span>
+<a class="ref" href="https://github.com/org/repo/pull/10" title="https://github.com/org/repo/pull/10" target="_blank" rel="noopener noreferrer">org/repo#10 ↗</a> · carol</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
@@ -575,7 +575,7 @@ and more detail</pre>
 <a href="/pr/org/other/5" title="Other repo's">Other repo's</a>
 </span>
 <span class="m">
-<a class="ref" href="https://github.com/org/other/pull/5" title="https://github.com/org/other/pull/5">org/other#5 ↗</a> · bob</span>
+<a class="ref" href="https://github.com/org/other/pull/5" title="https://github.com/org/other/pull/5" target="_blank" rel="noopener noreferrer">org/other#5 ↗</a> · bob</span>
 <span class="y">
 <span class="norev">no reviews</span>
 <span class="needs">
