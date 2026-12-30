@@ -117,7 +117,7 @@ fragment requestee on RequestedReviewer {
 }
 
 fragment meta on Comment {
-  id author { __typename login } createdAt lastEditedAt
+  id author { __typename login } createdAt publishedAt lastEditedAt
   ... on IssueComment { url }
   ... on PullRequestReviewComment { url }
   ... on Reactable { reactionGroups { viewerHasReacted } }
@@ -438,7 +438,7 @@ pub fn summary_reactions(snapshot: &PrSnapshot, me: &str) -> Vec<String> {
     let conversation = conversation(snapshot);
     for c in &conversation {
         if c.reacted_at.is_some()
-            && others_spoke_after(conversation.iter().copied(), me, &c.created_at)
+            && others_spoke_after(conversation.iter().copied(), me, c.published())
             && !wanted.contains(&c.id)
         {
             wanted.push(c.id.clone());
@@ -1684,6 +1684,9 @@ struct RawComment {
     id: String,
     author: Option<RawAuthor>,
     created_at: String,
+    /// `None` too for your own comment in a review you haven't submitted.
+    #[serde(default)]
+    published_at: Option<String>,
     // Always asked for; hand-written mocks may omit it.
     #[serde(default)]
     last_edited_at: Option<String>,
@@ -1825,6 +1828,7 @@ impl RawComment {
             // A summary leaves it out: `COMMENT_BODIES_QUERY` reads it.
             body: String::new(),
             created_at,
+            published_at: self.published_at,
             url: self.url,
             by_bot,
             reacted_at,

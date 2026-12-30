@@ -28,6 +28,7 @@ pub(super) fn stale(snap: PrSnapshot, (decision, merge, checks): LastSaid) -> Pr
         url: None,
         by_bot: false,
         reacted_at: None,
+        published_at: None,
         reactions: vec![],
         edited_at: None,
         body_state: BodyState::Current,

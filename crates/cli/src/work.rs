@@ -4587,6 +4587,7 @@ pub(crate) mod tests {
                         url: None,
                         by_bot: false,
                         reacted_at: None,
+                        published_at: None,
                         reactions: vec![],
                         edited_at: None,
                         body_state: sanic_core::pr::BodyState::Current,

@@ -565,6 +565,7 @@ mod tests {
             url: None,
             by_bot: false,
             reacted_at: None,
+            published_at: None,
             reactions: vec![],
             edited_at: edited_at.map(Into::into),
             body_state: BodyState::Current,

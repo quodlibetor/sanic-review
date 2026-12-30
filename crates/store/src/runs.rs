@@ -2110,7 +2110,7 @@ impl Store {
         )?;
         let mut comments_stmt = self.conn.prepare_cached(&format!(
             "SELECT id, author, body, created_at, by_bot, reacted_at, url,
-                    deleted_at IS NOT NULL, edited_at, {BODY_STATE}
+                    deleted_at IS NOT NULL, edited_at, {BODY_STATE}, published_at
              FROM comments c
              WHERE repo = ?1 AND number = ?2 AND thread_id = ?3 ORDER BY created_at, rowid"
         ))?;
@@ -2201,6 +2201,7 @@ fn comment_row(row: &Row<'_>) -> rusqlite::Result<(Comment, bool)> {
             author: row.get(1)?,
             body: row.get(2)?,
             created_at: row.get(3)?,
+            published_at: row.get(10)?,
             by_bot: row.get(4)?,
             reacted_at: row.get(5)?,
             url: row.get(6)?,
@@ -2832,6 +2833,7 @@ mod tests {
                         url: Some("https://github.com/org/repo/pull/7#discussion_r2".into()),
                         by_bot: false,
                         reacted_at: None,
+                        published_at: None,
                         reactions: vec![],
                         edited_at: None,
                         body_state: BodyState::Current,
@@ -2844,6 +2846,7 @@ mod tests {
                         url: None,
                         by_bot: false,
                         reacted_at: None,
+                        published_at: None,
                         reactions: vec![],
                         edited_at: None,
                         body_state: BodyState::Current,
@@ -5249,6 +5252,7 @@ mod tests {
             url: None,
             by_bot: false,
             reacted_at: None,
+            published_at: None,
             reactions: vec![],
             edited_at: None,
             body_state: BodyState::Current,

@@ -2499,6 +2499,7 @@ pub(crate) mod tests {
             url: None,
             by_bot: false,
             reacted_at: None,
+            published_at: None,
             reactions: vec![],
             edited_at: None,
             body_state: BodyState::Current,
@@ -2516,6 +2517,7 @@ pub(crate) mod tests {
             url: None,
             by_bot: false,
             reacted_at: None,
+            published_at: None,
             reactions: vec![],
             edited_at: None,
             body_state: BodyState::Current,
@@ -2535,6 +2537,7 @@ pub(crate) mod tests {
             url: None,
             by_bot: false,
             reacted_at: None,
+            published_at: None,
             reactions: vec![],
             edited_at: None,
             body_state: BodyState::Current,
@@ -3358,6 +3361,7 @@ pub(crate) mod tests {
                     // GitHub says only that you reacted to a review
                     // comment, so it carries the comment's own time.
                     reacted_at: Some("2026-01-03T00:00:00Z".into()),
+                    published_at: None,
                     ..comment("c2", "alice")
                 },
             ],

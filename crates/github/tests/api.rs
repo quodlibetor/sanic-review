@@ -899,6 +899,8 @@ struct Said {
     id: &'static str,
     by: &'static str,
     at: &'static str,
+    /// When its review was submitted, if GitHub says.
+    published: Option<&'static str>,
     reactions: Vec<(String, String)>,
 }
 
@@ -907,6 +909,7 @@ fn said(id: &'static str, by: &'static str, at: &'static str) -> Said {
         id,
         by,
         at,
+        published: None,
         reactions: Vec::new(),
     }
 }
@@ -935,6 +938,7 @@ impl Said {
             "id": self.id,
             "author": { "__typename": "User", "login": self.by },
             "createdAt": self.at,
+            "publishedAt": self.published,
             "reactionGroups": [{ "viewerHasReacted": mine }],
         })
     }
@@ -1151,6 +1155,26 @@ async fn a_summary_says_who_waits_on_whom() {
             asked.sort();
             assert_eq!(asked, asks, "{author}'s PR, {case}: reactions asked");
         }
+    }
+}
+
+/// A comment drafted before your last one and submitted after it waits on
+/// you, until you react, which GitHub answers here without a time.
+#[tokio::test]
+async fn a_comment_counts_from_when_it_was_published() {
+    let published = "2026-01-01T03:00:00Z";
+    for (reacted, unanswered) in [(false, true), (true, false)] {
+        let mut theirs = said("RC_1", "alice", "2026-01-01T01:00:00Z");
+        theirs.published = Some(published);
+        if reacted {
+            theirs = theirs.reacted("me", "2026-01-01T04:00:00Z");
+        }
+        let thread = [theirs, said("RC_2", "me", "2026-01-01T02:00:00Z")];
+        let (summary, _) = summary_of("alice", &[], &thread).await;
+        let comments = &summary.threads[1].comments;
+        assert_eq!(comments[0].published_at.as_deref(), Some(published));
+        assert_eq!(comments[1].published_at, None);
+        assert_eq!(waits(&summary).1, [false, unanswered], "{reacted}");
     }
 }
 

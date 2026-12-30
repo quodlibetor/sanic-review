@@ -1266,7 +1266,8 @@ against stored state, never from notification payloads.
   two times. Carrying a stored exact time forward wouldn't be the same,
   since a summary can't tell a reaction you removed and added again. A
   review-thread comment you reacted to takes its own time for yours, as
-  before. A PR whose
+  before, but never one from before it was published: you can't have reacted
+  to a draft. A PR whose
   files or reactions can't be read is written not at all, so its stored reactions stand;
   it's tried again.
 - **Required checks.** A PR's CI is its required checks', since some repos
@@ -2979,7 +2980,7 @@ skill's findings can be seen in the transcript: for one that runs inline,
 | `prs` | repo, number, title, description, author, is_mine, open, archived, the effort you chose for its reviews, GitHub updated time, when a request to you that wasn't withdrawn was last made (`asked_at`; see Request history), when you added it by URL while it's still pinned (`pinned_at`, which keeps it polled and listed; see Recent PRs only), when a review label pinned it (`label_pinned_at`, which does the same, under its own cap), when a group of your PRs pinned it (`mine_pinned_at`, the same, under a cap of its own), how a refresh last found it not open (`closed_as`: merged, closed or gone), when a refresh last found that no profile covers it (`uncovered_at`, cleared by the next snapshot, so the group page can tell "no profile" from "over the cap"), matched profile, the head and base branch names and the commit count as last polled, what its required checks say (`required_checks`, empty when every check counts; see GitHub ingestion), when its head branch last changed (`last_push`, in UTC; see GitHub ingestion), whether it was stored from a brief only (`partial`, a closed PR added by a paste, cleared by the next summary), and, when GitHub reports one, the PR's stack: its number, the PR's position and the stack's size, as last polled |
 | `revisions` | pr, head_sha, base_sha, seen_at |
 | `threads` | GitHub thread id, path, lines and side on the head it was fetched at, resolved, outdated, its lines in the commit it was left on, its diff hunk, when a fetch of the hunk alone was last answered (`hunk_at`) and how many such fetches have failed since and when the next may go (`hunk_tries`, `hunk_retry_at`), and when it was found deleted on GitHub (`deleted_at`; see Deleted comments) |
-| `comments` | GitHub comment id, thread, author, body, link, created_at, when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
+| `comments` | GitHub comment id, thread, author, body, link, created_at, when others could first see it (`published_at`, GitHub's `publishedAt`; null for one stored before this was recorded, until a poll lists it again, and for yours in a review you haven't submitted), when it was last edited as GitHub last said (`edited_at`), the version of the body held (`body_at`; see Comment bodies below), the version a fetch of the body alone last asked for, how many answered attempts there have been at it and when the next may go (`body_tried`, `body_tries`, `body_retry_at`), and when it was found deleted on GitHub (`deleted_at`) |
 | `body_attempts` | each answered attempt to fetch a comment's body alone since it was last current: the version asked for, GitHub's error if it failed, and whether it was a not found that settles the version (`not_found`), in order of arrival |
 | `events` | raw normalized events from both poll loops |
 | `runs` | pr, kind, trigger, key, status (`queued/running/succeeded/failed/crashed/superseded/cancelled`), its place in the queue while it's queued, whether you started it by hand, whether Review all left asked it to start once its head's `.claude` check finds nothing (`start_after_check`), whether its check is to be made again (`recheck`) and, if you started it, what you were shown then of what holds it for `.claude` (`started_past`), the effort it was started at if not its profile's, suggested verdict, session id, transcript path, timings; for a regeneration, its source run, your instruction and, when it revises one draft, that draft; how many of your pending review's comments its agent was shown; for a run that continued a session, the run it resumed or revises, and for a push review, the run whose worktree path it used; for one that found nothing new, the agent's summary as its no-update note; for a whole review, its procedure check as JSON; the `read_paths` it was given as JSON, null for a run from before they were recorded; the names of the data tools it was given, the same way; whether its reach was narrowed to public repositories; why its agent couldn't use sanic-review's tools, if it was meant to |
@@ -5986,6 +5987,11 @@ fonttools (run through `uv`, which only this task needs) to
     before it was recorded, until its next refresh;
   - `N unanswered`: threads, the conversation counting as one, that aren't
     resolved and have someone's comment newer than your latest answer.
+    Their comment counts from when it was published, since one drafted in a
+    review can't be seen until that's submitted; until a poll has said when,
+    from when it was written. Yours counts from when you wrote it: a draft
+    you began before their reply doesn't answer it, though you submitted it
+    after. `N awaiting` goes by when both were written.
     Your own comment answers, and so does your emoji reaction to any comment
     in the thread, as of the reaction's time; review threads only say
     whether you reacted, not when, so the comment's time stands in. Bots'

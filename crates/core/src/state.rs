@@ -496,6 +496,11 @@ fn feedback(facts: &StateFacts<'_>) -> Feedback {
 /// comment or your reaction to any comment in it. `mine` is your own PR,
 /// where every thread can need you; on someone else's only the threads
 /// you've commented in can, as for reply triggers.
+///
+/// Someone else's comment counts from when you could see it, and yours from
+/// when you wrote it: a reply you drafted before theirs came doesn't answer
+/// it, whenever you submitted yours. Your reaction to a comment is never
+/// from before you could see that, whatever time stands in for it.
 #[must_use]
 pub fn is_unanswered(thread: &Thread, me: &str, mine: bool) -> bool {
     let is_me = |login: &str| is_login(login, me);
@@ -514,7 +519,7 @@ pub fn is_unanswered(thread: &Thread, me: &str, mine: bool) -> bool {
             thread
                 .comments
                 .iter()
-                .filter_map(|c| c.reacted_at.as_deref()),
+                .filter_map(|c| c.reacted_at.as_deref().map(|at| at.max(c.published()))),
         )
         .max();
     match answered {
@@ -526,11 +531,11 @@ pub fn is_unanswered(thread: &Thread, me: &str, mine: bool) -> bool {
     }
 }
 
-/// Whether someone else (not a bot) commented in `comments` after `at`:
-/// what [`is_unanswered`] asks of your latest answer. So the exact time
-/// of your reaction to a comment counts only when this holds from that
-/// comment's own time; otherwise any time from the comment's on gives
-/// [`is_unanswered`] the same answer.
+/// Whether a comment in `comments` by someone else (not a bot) was
+/// published after `at`: what [`is_unanswered`] asks of your latest answer.
+/// So the exact time of your reaction to a comment counts only when this
+/// holds from that comment's publishing; otherwise any time from then on
+/// gives [`is_unanswered`] the same answer.
 #[must_use]
 pub fn others_spoke_after<'a>(
     comments: impl IntoIterator<Item = &'a Comment>,
@@ -539,7 +544,7 @@ pub fn others_spoke_after<'a>(
 ) -> bool {
     comments
         .into_iter()
-        .any(|c| !is_login(&c.author, me) && !c.by_bot && c.created_at.as_str() > at)
+        .any(|c| !is_login(&c.author, me) && !c.by_bot && c.published() > at)
 }
 
 /// How many of `facts`' threads wait on your answer.
@@ -657,6 +662,7 @@ mod tests {
             url: None,
             by_bot: false,
             reacted_at: None,
+            published_at: None,
             reactions: vec![],
             edited_at: None,
             body_state: BodyState::Current,
@@ -964,6 +970,52 @@ mod tests {
         let mut older = thread(vec![comment("bob", "01"), comment("carol", "05")]);
         older.comments[0].reacted_at = Some("2026-01-01T00:00:03Z".into());
         assert_eq!(count(&[older], true), 1);
+    }
+
+    /// `author`'s comment drafted at `at` in a review submitted at
+    /// `published`.
+    fn drafted(author: &str, at: &str, published: &str) -> Comment {
+        Comment {
+            published_at: Some(comment(author, published).created_at),
+            ..comment(author, at)
+        }
+    }
+
+    #[test]
+    fn others_comments_count_from_when_you_could_see_them() {
+        // Bob drafted his before you wrote yours, and submitted it after.
+        let mut thread = thread(vec![drafted("bob", "01", "05"), comment("me", "03")]);
+        for mine in [true, false] {
+            assert_eq!(count(std::slice::from_ref(&thread), mine), 1, "{mine}");
+        }
+        // Submitted before, it was there for you to answer.
+        thread.comments[0] = drafted("bob", "01", "02");
+        assert_eq!(count(std::slice::from_ref(&thread), true), 0);
+
+        // Your reaction to it answers it, though the comment's draft time
+        // stands in for the reaction's.
+        thread.comments[0] = drafted("bob", "01", "05");
+        thread.comments[0].reacted_at = Some(thread.comments[0].created_at.clone());
+        assert_eq!(count(std::slice::from_ref(&thread), true), 0);
+        // It doesn't answer one published later.
+        thread.comments.push(drafted("carol", "02", "06"));
+        assert_eq!(count(&[thread], true), 1);
+    }
+
+    #[test]
+    fn yours_answers_only_what_came_before_you_wrote_it() {
+        // Bob replied while yours was a draft.
+        let crossed = thread(vec![drafted("me", "01", "05"), comment("bob", "03")]);
+        assert_eq!(count(&[crossed], true), 1);
+        let after = thread(vec![comment("bob", "03"), drafted("me", "04", "05")]);
+        assert_eq!(count(&[after], true), 0);
+    }
+
+    /// Who you wait on goes by when comments were written.
+    #[test]
+    fn awaiting_ignores_when_comments_were_published() {
+        let crossed = thread(vec![drafted("bob", "01", "05"), comment("me", "03")]);
+        assert_eq!(awaiting(&[crossed], "me", Some("bob")).len(), 1);
     }
 
     /// The dashboard marks threads with [`is_unanswered`] and the status

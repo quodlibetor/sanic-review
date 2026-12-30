@@ -464,7 +464,12 @@ pub struct Comment {
     pub id: String,
     pub author: String,
     pub body: String,
+    /// When it was written: for one in a review, when it was drafted, which
+    /// can be before anyone else could see it.
     pub created_at: String,
+    /// When others could first see it, as GitHub's `publishedAt` said: for
+    /// one in a review, when that was submitted. See [`Self::published`].
+    pub published_at: Option<String>,
     /// Its page on GitHub, when GitHub gave one.
     pub url: Option<String>,
     /// Left by a bot account, which never needs an answer.
@@ -483,6 +488,15 @@ pub struct Comment {
     /// Whether `body` is its latest version, as the store has it. A
     /// snapshot's are current.
     pub body_state: BodyState,
+}
+
+impl Comment {
+    /// When others could first see it: when it was written, if GitHub
+    /// hasn't said.
+    #[must_use]
+    pub fn published(&self) -> &str {
+        self.published_at.as_deref().unwrap_or(&self.created_at)
+    }
 }
 
 /// What GitHub answered for one comment's body.
@@ -753,6 +767,7 @@ mod tests {
                 url: None,
                 by_bot: false,
                 reacted_at: None,
+                published_at: None,
                 reactions: vec![],
                 edited_at: None,
                 body_state: BodyState::Current,

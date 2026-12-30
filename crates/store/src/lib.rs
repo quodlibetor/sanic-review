@@ -100,6 +100,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0063_run_packages.sql"),
     include_str!("migrations/0064_data_tools.sql"),
     include_str!("migrations/0065_required_checks.sql"),
+    include_str!("migrations/0066_comment_published.sql"),
 ];
 
 /// How long a write waits for another connection's write to finish.
@@ -1086,7 +1087,8 @@ fn write_threads(tx: &Transaction<'_>, snap: &PrSnapshot, fetched: Fetched) -> R
 /// Upserts comment `c` of the thread its repo, number and thread id name.
 /// In full it's stored as the version it is, current; a summary inserts a
 /// new one with no body and never touches a stored body, only its edit
-/// time, which leaves the body old if it's newer.
+/// time, which leaves the body old if it's newer. When it was published is
+/// kept if GitHub doesn't say.
 fn write_comment(
     tx: &Transaction<'_>,
     (repo, number, thread): (&str, u32, &str),
@@ -1096,20 +1098,22 @@ fn write_comment(
     let sql = match fetched {
         Fetched::Full => {
             "INSERT INTO comments (id, repo, number, thread_id, author, body, created_at,
-                                   by_bot, reacted_at, url, edited_at, body_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, coalesce(?11, ?7))
+                                   by_bot, reacted_at, url, edited_at, published_at, body_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, coalesce(?11, ?7))
              ON CONFLICT (id) DO UPDATE SET body = excluded.body,
                  by_bot = excluded.by_bot, reacted_at = excluded.reacted_at,
                  url = excluded.url, edited_at = excluded.edited_at,
+                 published_at = coalesce(excluded.published_at, published_at),
                  body_at = excluded.body_at, deleted_at = NULL"
         }
         Fetched::Summary => {
             "INSERT INTO comments (id, repo, number, thread_id, author, body, created_at,
-                                   by_bot, reacted_at, url, edited_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, '', ?7, ?8, ?9, ?10, ?11)
+                                   by_bot, reacted_at, url, edited_at, published_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, '', ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT (id) DO UPDATE SET
                  by_bot = excluded.by_bot, reacted_at = excluded.reacted_at,
-                 url = excluded.url, deleted_at = NULL, edited_at = excluded.edited_at"
+                 url = excluded.url, deleted_at = NULL, edited_at = excluded.edited_at,
+                 published_at = coalesce(excluded.published_at, published_at)"
         }
     };
     tx.execute(
@@ -1125,7 +1129,8 @@ fn write_comment(
             c.by_bot,
             c.reacted_at,
             c.url,
-            c.edited_at
+            c.edited_at,
+            c.published_at
         ],
     )?;
     if fetched == Fetched::Full {
@@ -1241,6 +1246,7 @@ mod tests {
                     url: None,
                     by_bot: false,
                     reacted_at: None,
+                    published_at: None,
                     reactions: vec![],
                     edited_at: None,
                     body_state: BodyState::Current,
@@ -1741,6 +1747,7 @@ mod tests {
             url: None,
             by_bot: false,
             reacted_at: None,
+            published_at: None,
             reactions: vec![],
             edited_at: None,
             body_state: BodyState::Current,
@@ -1979,6 +1986,48 @@ mod tests {
         snap.threads[3].comments.remove(1);
         store.record_whole(&snap, "me", "default", &[]).unwrap();
         assert_eq!(stands(&store), (vec![], vec![("alice".into(), 2)]));
+    }
+
+    #[test]
+    fn a_comments_publishing_is_stored_once_known_and_kept() {
+        use sanic_core::state::is_unanswered;
+
+        // Alice drafted her reply before your comment and submitted it after.
+        let mut snap = PrSnapshot {
+            threads: vec![
+                conversation(vec![], true),
+                inline(
+                    "t1",
+                    vec![said("c1", "alice", 1), said("c2", "me", 3)],
+                    true,
+                ),
+            ],
+            threads_complete: true,
+            ..snapshot()
+        };
+        let key = snap.key.clone();
+        let published = "2026-01-01T00:00:05Z";
+        for fetched in [Fetched::Full, Fetched::Summary] {
+            let mut store = Store::open_in_memory().unwrap();
+            let mut polled = |snap: &PrSnapshot| {
+                match fetched {
+                    Fetched::Full => store.record_whole(snap, "me", "default", &[]),
+                    Fetched::Summary => store.record_summary(snap, "me", "default", &[]),
+                }
+                .unwrap();
+                let thread = store.threads(&key).unwrap().remove(1);
+                let at = thread.comments[0].published_at.clone();
+                (at, is_unanswered(&thread, "me", false))
+            };
+            // Not known, as in a row from before it was asked for.
+            snap.threads[1].comments[0].published_at = None;
+            assert_eq!(polled(&snap), (None, false));
+            snap.threads[1].comments[0].published_at = Some(published.into());
+            assert_eq!(polled(&snap), (Some(published.into()), true));
+            // An answer without it doesn't take it back.
+            snap.threads[1].comments[0].published_at = None;
+            assert_eq!(polled(&snap), (Some(published.into()), true));
+        }
     }
 
     #[test]
