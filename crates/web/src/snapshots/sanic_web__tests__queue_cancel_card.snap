@@ -62,8 +62,8 @@ expression: "readable(&f, &waiting.body)"
 </form>
 <span class="counts" id="counts">
 <span class="aip" id="ai-status">
-<a class="ai" id="ai-link" href="/queue" aria-describedby="ai-pop">
-<b>1</b> running <b>1</b> queued</a>
+<a class="ai" id="ai-link" href="/queue" aria-describedby="ai-pop">ai: <b>1</b>←<b>1</b>
+</a>
 <span class="pop" role="tooltip" id="ai-pop">
 <span class="ph">AI reviews</span>
 <span class="line">

@@ -7919,10 +7919,10 @@ async fn the_top_bar_links_the_queue() {
     assert!(index.body.contains("href=\"/queue\""), "{}", index.body);
 }
 
-/// The top bar's runs count only queued runs that start by
+/// The top bar's `ai: R←Q` counts only queued runs that start by
 /// themselves: one whose head isn't checked for `.claude` yet does, one
 /// manual reviews or a failed check hold doesn't. Its details are in the
-/// popover, which they open and which links the queue.
+/// popover, which `ai` opens and which links the queue.
 #[tokio::test]
 async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
     let counts = |page: &str| {
@@ -7935,7 +7935,7 @@ async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
     // PR 10's head isn't checked yet: it starts once the check passes.
     assert!(
         bar.contains(
-            r#"<a class="ai" id="ai-link" href="/queue" aria-describedby="ai-pop"><b>1</b> running <b>1</b> queued</a>"#
+            r#"<a class="ai" id="ai-link" href="/queue" aria-describedby="ai-pop">ai: <b>1</b>←<b>1</b></a>"#
         ),
         "{bar}"
     );
@@ -7969,10 +7969,7 @@ async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
         .record_check(&key(10), "base", "head10", Err("no diff"))
         .unwrap();
     let bar = counts(&f.get("/").await.body);
-    assert!(
-        bar.contains("<b>1</b> running <b>0</b> queued</a>"),
-        "{bar}"
-    );
+    assert!(bar.contains("ai: <b>1</b>←<b>0</b></a>"), "{bar}");
     assert!(bar.contains("<b>0</b> queued · <b>1</b> running"), "{bar}");
     assert!(f.queued_ids().contains(&queued), "still queued, only held");
 
@@ -7980,16 +7977,32 @@ async fn the_top_bar_counts_runs_as_ai_leaving_held_ones_out() {
     let f = fixture(true).await;
     f.with_queue();
     let bar = counts(&f.get("/").await.body);
-    assert!(
-        bar.contains("<b>1</b> running <b>0</b> queued</a>"),
-        "{bar}"
-    );
+    assert!(bar.contains("ai: <b>1</b>←<b>0</b></a>"), "{bar}");
     assert!(
         bar.contains(
             r#"<span class="line"><a class="held" id="ai-manual" href="/settings">manual reviews</a></span>"#
         ),
         "{bar}"
     );
+}
+
+/// Counts the store can't read don't fail the page they head.
+#[tokio::test]
+async fn the_top_bar_says_when_it_cant_read_the_counts() {
+    let f = fixture(false).await;
+    rusqlite::Connection::open(f.data.path().join("state.db"))
+        .unwrap()
+        .execute_batch("ALTER TABLE runs RENAME TO unreadable")
+        .unwrap();
+    // Settings reads no runs of its own.
+    let page = f.get("/settings").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        page.body.contains(r#"aria-describedby="ai-pop">ai: ?</a>"#),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains("</b> queued"), "{}", page.body);
 }
 
 /// A failed sync shows beside the counts, marked failed, and its gist and

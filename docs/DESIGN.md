@@ -3959,9 +3959,11 @@ fonttools (run through `uv`, which only this task needs) to
       plain pages.
     - The group page's crumb "Groups" links to `/labels`, and deleting a
       group lands there.
-- **Top bar.** Every page's: home, where the page is, the counts in
-  words, `R running Q queued · N drafts to decide`, and a link to Settings.
-  `Q` is only the queued runs that start by themselves, in their turn. A queued run that waits
+- **Top bar.** Every page's: home, where the page is, the counts as
+  `ai: R←Q · N drafts to decide`, and a link to Settings. `R` is the running
+  runs and `Q` the queued ones that start by themselves, in their turn; the
+  arrow is runs moving from the queue to running. When the counts can't be
+  read, it's `ai: ?` alone. A queued run that waits
   for you isn't counted, nor shown anywhere in the bar: an automatic
   review manual reviews hold, by the profile and author it was queued
   under, or one the `.claude` hold keeps because its changes reach

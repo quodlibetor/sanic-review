@@ -441,9 +441,10 @@ pub fn icon_and_style() -> Markup {
     }
 }
 
-/// The top bar's counts, those of the TUI's status line in words, and the
-/// keys hint: the runs running and queued, then the pending drafts. Only
-/// queued runs that start by themselves count; held ones
+/// The top bar's counts, as the TUI's status line has them, and the keys
+/// hint: `ai: R←Q`, runs moving from the queue to running, then the
+/// pending drafts in words. Only queued runs that start by themselves
+/// count; held ones
 /// ([`sanic_store::Store::run_counts`]) aren't shown. Hovering or
 /// focusing the runs opens their details: where syncing stands, the manual
 /// reviews badge, the counts in words and the queue. A sync status that's
@@ -452,8 +453,9 @@ pub fn icon_and_style() -> Markup {
 /// The pending drafts are those of the PRs the index lists, archived ones
 /// only `with_archived`, as the index shows them; with `filtered`, the
 /// filter's share of them is shown as `N of M`. The index refreshes it
-/// with its lists. Counts the store can't read are left out, and logged,
-/// rather than failing the page they head.
+/// with its lists. When the store can't read the counts, the runs show as
+/// `ai: ?` and the drafts are left out, and it's logged, rather than
+/// failing the page they head.
 pub fn counts(app: &App, with_archived: bool, filtered: Option<u32>) -> Markup {
     let since = crate::index::since(app);
     let skips = app.skips.borrow().clone();
@@ -478,10 +480,11 @@ pub fn counts(app: &App, with_archived: bool, filtered: Option<u32>) -> Markup {
         span.counts #counts {
             span.aip #ai-status {
                 a.ai #ai-link href="/queue" aria-describedby="ai-pop" {
+                    "ai: "
                     @if let Some((c, _)) = counts {
-                        b { (c.running) } " running " b { (c.queued) } " queued"
+                        b { (c.running) } "←" b { (c.queued) }
                     } @else {
-                        "AI reviews"
+                        "?"
                     }
                 }
                 span.pop role="tooltip" id="ai-pop" {
