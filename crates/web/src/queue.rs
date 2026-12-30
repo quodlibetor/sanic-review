@@ -18,7 +18,7 @@ use crate::{
     index::{queued_status, status_tag},
     output,
     page::{self, Kind, csrf_field, first_line, keycap, pr_ref, row_key},
-    pr::short,
+    pr::{crumb, short},
     pr_href,
     status::Tag,
 };
@@ -371,7 +371,7 @@ fn stale_done(app: &App, dropped: &[(sanic_core::pr::PrKey, Stale)]) -> Markup {
             @if !dropped.is_empty() {
                 ul.extra {
                     @for (key, why) in dropped {
-                        li { a href=(pr_href(key)) { (pr_ref(key)) } " · " (why) }
+                        li { (crumb(key)) " · " (why) }
                     }
                 }
             }

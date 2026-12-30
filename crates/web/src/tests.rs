@@ -8192,6 +8192,14 @@ async fn clearing_stale_reviews_asks_with_the_count_and_drops_only_those() {
         "{}",
         done.body
     );
+    // The PR's name is one link, to its page here.
+    let card = card_of(&done.body);
+    let dropped = &card[card.find("<ul").expect(card)..card.find("</ul>").expect(card)];
+    assert!(
+        dropped.contains(r#"<li><a href="/pr/org/repo/10">org/repo#10</a> · "#),
+        "{dropped}"
+    );
+    assert_eq!(dropped.matches("<a ").count(), 1, "{dropped}");
     assert_eq!(f.queued_ids(), [kept]);
     assert_eq!(f.store().run(running).unwrap().unwrap().status, "running");
 
