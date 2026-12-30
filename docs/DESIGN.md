@@ -3212,12 +3212,11 @@ fonttools (run through `uv`, which only this task needs) to
 
   A list is its boxes: its groups of PRs (see Group rows) and one box,
   "Ungrouped", of its PRs in none. Each PR is a row of one box, and a box's
-  header counts the rows it has. Those with a PR that needs you come first,
-  then the rest, each half the groups newest first and then Ungrouped, which
-  is there only while the list has PRs in no group. One test says a PR needs you
-  (`index::needs_you`): it gives its row a gold ring and a bold title, puts
-  its box in the first half, and is what the tab's chip counts and the
-  filter picks, so they can't disagree. A PR's status is the Status facet's
+  header counts the rows it has. The groups come by name, A to Z whatever
+  their case and whichever of them need you, and then Ungrouped, which is there only while the list has
+  PRs in no group. One test says a PR needs you
+  (`index::needs_you`): it gives its row a gold ring and a bold title, and is
+  what the tab's chip counts and the filter picks, so they can't disagree. A PR's status is the Status facet's
   too, and orders the rows of Ungrouped, in this order:
   - reviews you owe: **Needs you** (pending drafts, accepted drafts not
     yet posted, every draft rejected with no review of yours on that
@@ -3833,10 +3832,10 @@ fonttools (run through `uv`, which only this task needs) to
     column.
   - The TUI has no filter.
   - **Group rows.** The open groups are boxes of the tabs: review groups
-    in Reviews you owe, groups of your PRs in Your PRs. Those with a PR that
-    needs you come first and then the rest, both most recently created
-    first: a group pasted lately that asks nothing of you yet doesn't push
-    down one that does. Each group is a group row with the rows of its members the
+    in Reviews you owe, groups of your PRs in Your PRs. They go by name, A
+    to Z whatever their case (`groups::name_order`), and Ungrouped is always
+    last, so a group is where its name says and no box jumps as its PRs
+    start or stop needing you: the gold rings and the folds say which do. Each group is a group row with the rows of its members the
     tab lists under it, in the group page's order (repos in paste order,
     stacks top first, then loose PRs); those PRs show only there, and
     the PRs in no group of the tab's kind are in Ungrouped. A group of your PRs with none in it,
@@ -3966,7 +3965,7 @@ fonttools (run through `uv`, which only this task needs) to
     - **Ticks.** Each group row has a box to tick (`t`), and Copy for Slack
       from any row, by its button or `C`, takes that row and every ticked
       one, as one post: Reviews you owe's, then Your PRs', each its groups
-      newest first and then Ungrouped, whichever of them need you; the buttons then say
+      by name and then Ungrouped, as the page has them; the buttons then say
       how many ("Copy 3 groups"). While any are ticked a bar in the corner
       says how many, copies just those, and unticks them all (`T`), and
       `C` with no group selected copies them too. The script keeps the
@@ -3995,9 +3994,10 @@ fonttools (run through `uv`, which only this task needs) to
       escaping alone.
   - `/labels` is where groups are managed: one table of the open groups,
     then the empty ones of your PRs under "Empty", then the past ones under
-    "Past", most recently ended first. The open ones are ordered as on
-    the index, but by all their PRs, whatever the index's window hides, and
-    say how many need you, "2 for you", as the group page does. `/labels?closed=1`, once a page of the
+    "Past", most recently ended first. The open and the
+    empty ones go by name, as on the index. The open ones say how many of
+    their PRs need you, whatever the index's window hides: "2 for you", as
+    the group page does. `/labels?closed=1`, once a page of the
     past ones, redirects to `/labels#past`; any other `closed` value but 0 is
     a 400. Every group has the same columns: its name (a link to its page,
     cut short with the whole name as its `title`), whether it's yours or a

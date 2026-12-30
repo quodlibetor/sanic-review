@@ -29,7 +29,7 @@ pub(crate) fn routes() -> Router<Shared> {
     Router::new().route("/labels", get(list))
 }
 
-/// The open groups the index shows as rows, newest first, each with its
+/// The open groups the index shows as rows, by name, each with its
 /// counts: all but the empty groups of your PRs, which stay open for the
 /// next PR to join, and are listed at `/labels`.
 pub(crate) struct GroupRows {
@@ -55,13 +55,14 @@ struct Loose {
 
 impl GroupRows {
     pub(crate) fn load(app: &App, back: String) -> Result<Self, Error> {
-        let (open, past) = {
+        let (mut open, past) = {
             let store = app.store();
             (
                 store.labels(false).map_err(Error::internal)?,
                 store.closed_label_count().map_err(Error::internal)?,
             )
         };
+        open.sort_by_cached_key(name_order);
         let mut groups = Vec::with_capacity(open.len());
         for label in open.iter().filter(|label| !is_empty(label)) {
             match Group::load(app, label.id) {
@@ -179,6 +180,12 @@ impl GroupRows {
             })
             .collect()
     }
+}
+
+/// Where an open group comes among others, on the index and in the table of
+/// groups: by name, whatever its case.
+fn name_order(label: &Label) -> (String, String, LabelId) {
+    (label.name.to_lowercase(), label.name.clone(), label.id)
 }
 
 /// Whether `label` is a group of your PRs with none in it.
@@ -584,10 +591,11 @@ struct ListQuery {
     over: Option<u32>,
 }
 
-/// The open groups of `labels`, those with something for you first, each with
+/// The open groups of `labels`, by name, each with
 /// what its bar and copy read of it, unless it has no PRs to read. One deleted
 /// or closed since they were read is left out: the next refresh has it right.
-fn load_open(app: &App, labels: Vec<Label>) -> Result<Vec<(Label, Option<Loaded>)>, Error> {
+fn load_open(app: &App, mut labels: Vec<Label>) -> Result<Vec<(Label, Option<Loaded>)>, Error> {
+    labels.sort_by_cached_key(name_order);
     let mut open = Vec::with_capacity(labels.len());
     for label in labels {
         if label.members == 0 {
@@ -607,11 +615,6 @@ fn load_open(app: &App, labels: Vec<Label>) -> Result<Vec<(Label, Option<Loaded>
             Err(err) => return Err(err),
         }
     }
-    open.sort_by_key(|(_, loaded)| {
-        loaded
-            .as_ref()
-            .is_none_or(|(group, _)| group.needs_you() == 0)
-    });
     Ok(open)
 }
 

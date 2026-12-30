@@ -224,6 +224,76 @@ async fn a_list_with_nothing_for_you_has_no_ring_and_no_chip() {
     assert!(!page.contains(r#"id="needs-mine""#), "{page}");
 }
 
+/// On both tabs the groups are A to Z whatever their case, and Ungrouped is
+/// last, whichever of them need you. The table of groups has the same order.
+#[tokio::test]
+async fn boxes_are_by_name_whichever_need_you() {
+    let f = fixture(false).await;
+    let group = |name: &str, kind, number| {
+        let name = sanic_core::label::LabelName::parse(name).unwrap();
+        let (id, ..) = f.store().create_or_reuse_label(&name, None, kind).unwrap();
+        f.store().add_member(id, &key(number), "me").unwrap();
+    };
+    for number in [61, 62] {
+        f.store()
+            .record_whole(&quiet_snapshot(number, "Left alone"), "me", "default", &[])
+            .unwrap();
+    }
+    // Whether each of your PRs needs you: the last is in no group.
+    let put = |needs: [bool; 4]| {
+        for (number, needs) in (31..).zip(needs) {
+            put_yours(&f, number, &format!("Zone {number}"), needs);
+        }
+    };
+    put([false, true, false, true]);
+    // Neither in the order of their names nor in its reverse.
+    let review = sanic_store::LabelKind::Review;
+    group("Bridge reviews", review, 61);
+    group("chaos reviews", review, 7);
+    group("angel reviews", review, 62);
+    let mine = sanic_store::LabelKind::Mine;
+    group("Bridge loops", mine, 31);
+    group("chaos loops", mine, 32);
+    group("angel loops", mine, 33);
+
+    // Each box's name, and whether a row of it has the ring.
+    let order = |page: &str, list: &str| -> Vec<(String, bool)> {
+        let list = list_of(page, list);
+        let blocks = list.split(r#"<div class="lgroup"#).skip(1);
+        boxes(list)
+            .into_iter()
+            .zip(blocks)
+            .map(|((name, ..), block)| (name, block.contains(r#"class="goldring"#)))
+            .collect()
+    };
+    let named = |names: [&str; 4], needs: [bool; 4]| -> Vec<(String, bool)> {
+        names.map(str::to_owned).into_iter().zip(needs).collect()
+    };
+    let owed = [
+        "angel reviews",
+        "Bridge reviews",
+        "chaos reviews",
+        "Ungrouped",
+    ];
+    let mine = ["angel loops", "Bridge loops", "chaos loops", "Ungrouped"];
+    let needs = [false, false, true, true];
+    let page = f.get("/").await.body;
+    assert_eq!(order(&page, "owed"), named(owed, needs), "{page}");
+    assert_eq!(order(&page, "mine"), named(mine, needs), "{page}");
+
+    // Nothing moves as what needs you changes.
+    put([true, false, false, false]);
+    let page = f.get("/").await.body;
+    let needs = [false, true, false, false];
+    assert_eq!(order(&page, "mine"), named(mine, needs), "{page}");
+
+    let page = f.get("/labels").await.body;
+    let mut rest = &page[position(&page, "<tbody>")..];
+    for name in [mine[0], owed[0], mine[1], owed[1], mine[2], owed[2]] {
+        rest = &rest[position(rest, &format!(">{name}<"))..];
+    }
+}
+
 /// A filter that empties Ungrouped leaves its header, so its tick lives on;
 /// with every PR in a group there's no box.
 #[tokio::test]

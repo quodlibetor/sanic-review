@@ -10755,10 +10755,10 @@ async fn a_title_is_bold_for_the_prs_the_tab_counts_as_needing_you() {
     }
 }
 
-/// The boxes with PRs that need you lead, though others are newer, each
-/// half newest first and Ungrouped last, and the tab counts the rows with a ring.
+/// A group with nothing for you starts folded unless you filter, and the tab
+/// counts the rows with a ring.
 #[tokio::test]
-async fn groups_with_prs_that_need_you_come_first_and_the_rest_start_folded() {
+async fn groups_with_nothing_for_you_start_folded() {
     let f = fixture(false).await;
     let wants = f.new_label("Wants you", None);
     let quiet = f.new_label("Quiet", None);
@@ -10768,11 +10768,6 @@ async fn groups_with_prs_that_need_you_come_first_and_the_rest_start_folded() {
 
     let page = f.get("/").await.body;
     let owed = list_of(&page, "owed");
-    let names = |page: &str| -> Vec<String> {
-        let boxes = boxes(list_of(page, "owed")).into_iter();
-        boxes.map(|(name, ..)| name).collect()
-    };
-    assert_eq!(names(&page), ["Wants you", "Ungrouped", "Quiet"], "{owed}");
     // A group's header says only how many PRs it has.
     assert!(!owed.contains("gyou"), "{owed}");
     let folds =
@@ -10781,11 +10776,9 @@ async fn groups_with_prs_that_need_you_come_first_and_the_rest_start_folded() {
     let rings = owed.matches(r#"<span class="goldring"#).count();
     assert_eq!(owed.matches(r#"<span class="t wants">"#).count(), rings);
     assert_eq!(tab_counts(&page, "owed").1, Some(&*rings.to_string()));
-    // With nothing for you in it, Ungrouped comes after the group with none.
+    // Ungrouped starts open, even with nothing for you in it.
     f.store().set_archived(&key(8), true, "me").unwrap();
     let page = f.get("/").await.body;
-    assert_eq!(names(&page), ["Wants you", "Quiet", "Ungrouped"], "{page}");
-    // It starts open.
     assert!(page.contains(r#"<div class="lgroup gloose" id="owed-ungrouped">"#));
 
     // While you filter, no group hides what you asked for.
@@ -10796,10 +10789,6 @@ async fn groups_with_prs_that_need_you_come_first_and_the_rest_start_folded() {
     // The table of groups, and the group's page, say the same.
     let page = f.get("/labels").await.body;
     assert!(page.contains(badge), "{page}");
-    assert!(
-        position(&page, ">Wants you<") < position(&page, ">Quiet<"),
-        "{page}"
-    );
     let page = f.get(&format!("/labels/{wants}")).await.body;
     assert!(page.contains(badge), "{page}");
     let page = f.get(&format!("/labels/{quiet}")).await.body;
@@ -10818,8 +10807,8 @@ async fn the_script_folds_a_group_with_nothing_for_you_unless_you_unfolded_it() 
         "keptOpen.has(group.id) || holdsSelected(group);",
         // Open for a filter isn't open for good.
         "if (open && !group.closest(\"[data-filtered]\")) keptOpen.add(group.id);",
-        // A post keeps the groups newest first, whichever need you.
-        "-Number(r.dataset.group || 0)",
+        // A post has the groups in the page's order.
+        "return copyRows().filter((r) => r === row || ticks.has(idOf(r)));",
     ] {
         assert!(script.contains(needle), "{needle}");
     }
@@ -15993,7 +15982,7 @@ fn group_row(list: &str, label: i64) -> &str {
 }
 
 #[tokio::test]
-async fn group_rows_list_open_groups_newest_first_in_their_tab() {
+async fn group_rows_list_open_groups_in_their_tab() {
     let f = fixture(false).await;
     let older = f.new_label("Older", Some("Quinn"));
     f.label_pr(older, &quiet_snapshot(51, "Old one"));
@@ -16007,11 +15996,6 @@ async fn group_rows_list_open_groups_newest_first_in_their_tab() {
     assert_eq!(page.status, StatusCode::OK);
     assert!(!page.body.contains(r#"id="groups""#), "{}", page.body);
     let owed = list_of(&page.body, "owed");
-    assert!(
-        position(owed, &format!(r#"id="label-{newer}""#))
-            < position(owed, &format!(r#"id="label-{older}""#)),
-        "{owed}"
-    );
     // Review groups are rows of Reviews you owe only.
     assert!(
         !list_of(&page.body, "mine").contains(r#"id="label-"#),

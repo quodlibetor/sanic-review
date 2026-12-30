@@ -1085,10 +1085,7 @@ fn owed_list(
             },
         ],
     );
-    blocks.add(
-        ungrouped,
-        loose.iter().any(|l| l.group == OwedGroup::NeedsYou),
-    );
+    blocks.extend(ungrouped);
     html! {
         section.list #owed {
             h2 {
@@ -1100,7 +1097,7 @@ fn owed_list(
                 listed.len() - shown.len(),
                 filter::not_applied(&query.filter, Side::Owed, &app.me).as_deref(),
             ))
-            (blocks.render())
+            @for block in &blocks { (block) }
             @if listed.is_empty() { p.dim { "No reviews requested." } }
         }
     }
@@ -1232,10 +1229,7 @@ fn my_list(
             open: true,
         }],
     );
-    blocks.add(
-        ungrouped,
-        loose.iter().any(|l| l.group == Some(MyGroup::NeedsYou)),
-    );
+    blocks.extend(ungrouped);
     let note = filter::not_applied(&query.filter, Side::Mine, &app.me);
     html! {
         section.list #mine {
@@ -1249,7 +1243,7 @@ fn my_list(
             }
             @if let Some(n) = approved_hidden { (approved_banner(app, n.len(), unlisted, &back)) }
             (hidden_banner(query, listed.len() - shown.len(), note.as_deref()))
-            (blocks.render())
+            @for block in &blocks { (block) }
             @if listed.is_empty() {
                 p.dim {
                     @if approved_hidden.is_some_and(|hidden| !hidden.is_empty()) {
@@ -1353,30 +1347,8 @@ fn clear_finished(app: &App, groups: &GroupRows, back: &str) -> Markup {
     }
 }
 
-/// A tab's boxes: those with PRs the tab counts as needing you, which come
-/// first, and the rest.
-struct Blocks {
-    want: Vec<Markup>,
-    rest: Vec<Markup>,
-}
-
-impl Blocks {
-    /// Puts `block`, if any, after those like it.
-    fn add(&mut self, block: Option<Markup>, needs_you: bool) {
-        if needs_you {
-            self.want.extend(block);
-        } else {
-            self.rest.extend(block);
-        }
-    }
-
-    fn render(&self) -> Markup {
-        html! { @for block in self.want.iter().chain(&self.rest) { (block) } }
-    }
-}
-
-/// A tab's open groups of `kind`, those with something for you first and
-/// each half newest first: each group's row, then the rows of its members the
+/// The boxes of a tab's open groups of `kind`, by name, whichever of them
+/// need you: each group's row, then the rows of its members the
 /// filter leaves, in the group page's order. Every open group shows its row,
 /// even with none of its PRs shown, so its actions stay in reach; "N of M
 /// PRs" counts against the members the tab lists before the filter, and in a
@@ -1398,14 +1370,11 @@ fn group_blocks<'l, 'a, P: Keyed, G>(
     needs: impl Fn(&Listing<'a, P, G>) -> bool,
     query: &IndexQuery,
     app: &App,
-) -> Blocks {
+) -> Vec<Markup> {
     let shown_by: HashMap<&PrKey, &Listing<P, G>> =
         shown.iter().map(|l| (l.pr.key(), *l)).collect();
     let listed_keys: HashSet<&PrKey> = listed.iter().map(|l| l.pr.key()).collect();
-    let mut blocks = Blocks {
-        want: Vec::new(),
-        rest: Vec::new(),
-    };
+    let mut blocks = Vec::new();
     for (group, c) in groups.of(kind) {
         let in_order = group.in_order();
         let ended = |m: &MemberRow| group.is_mine() && m.closed_as.is_some();
@@ -1428,8 +1397,7 @@ fn group_blocks<'l, 'a, P: Keyed, G>(
             listed: all,
             folded: !for_you && !query.filter.is_active(),
         };
-        let block = groups::block(app, group, c, &in_tab, groups.back());
-        blocks.add(Some(block), for_you);
+        blocks.push(groups::block(app, group, c, &in_tab, groups.back()));
     }
     blocks
 }

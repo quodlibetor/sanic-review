@@ -3492,20 +3492,10 @@
     }
   }
   // The rows a copy from `row`, or from none, takes: it and, on the index,
-  // the ticked.
+  // the ticked, in the page's order whatever order they were ticked in.
   function chosen(row) {
     if (page !== "index") return row ? [row] : [];
-    // Groups go in a post newest first, not with the ones that need you
-    // leading as the list has them: that's no news to who reads it.
-    const place = function (r) {
-      return [lists().indexOf(r.closest(".list")), -Number(r.dataset.group || 0)];
-    };
-    return copyRows()
-      .filter((r) => r === row || ticks.has(idOf(r)))
-      .sort(function (a, b) {
-        const [p, q] = [place(a), place(b)];
-        return p[0] - q[0] || p[1] - q[1];
-      });
+    return copyRows().filter((r) => r === row || ticks.has(idOf(r)));
   }
   // Whether `row` has PRs to copy. A group of only approved PRs that Your PRs
   // hides carries its name in place of its text.
