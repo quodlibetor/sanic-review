@@ -3069,7 +3069,7 @@ dependencies = [
 
 [[package]]
 name = "sanic-core"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "color-eyre",
  "globset",
@@ -3085,7 +3085,7 @@ dependencies = [
 
 [[package]]
 name = "sanic-github"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "apollo-compiler",
  "color-eyre",
@@ -3101,7 +3101,7 @@ dependencies = [
 
 [[package]]
 name = "sanic-review"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "clap",
  "color-eyre",
@@ -3135,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "sanic-runner"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "color-eyre",
  "flate2",
@@ -3155,7 +3155,7 @@ dependencies = [
 
 [[package]]
 name = "sanic-store"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "color-eyre",
  "rusqlite",
@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "sanic-web"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "ammonia",
  "axum",
