@@ -220,7 +220,8 @@ pub struct Reconciled {
     /// it. See [`Store::unsettled_requests`].
     pub unsettled: Vec<PrKey>,
     /// The rest: open, ready PRs by authors `auto_review_authors` lets
-    /// through, requested or not.
+    /// through, requested or not, and those found before whose author it
+    /// can't say of now, for a refresh to say what became of them.
     pub listed: Vec<PrKey>,
 }
 
@@ -520,6 +521,39 @@ fn listed_author(
     manual.listed_author(profile, author)
 }
 
+/// Unmarks the PRs in `store` whose author `auto_review_authors` no longer
+/// lets through, and supersedes their queued automatic reviews that
+/// nothing else asks for, as a hold is judged live. A team whose members
+/// `manual` doesn't have leaves its PRs as they are.
+pub(crate) fn unlist_authors(
+    store: &mut Store,
+    config: &Config,
+    me: &str,
+    manual: &ManualReviews,
+) -> color_eyre::eyre::Result<()> {
+    let unlisted = store.unlist_authors(me, |profile, author| {
+        listed_author(config, me, manual, profile, author)
+    })?;
+    let mut dropped = 0;
+    for (key, author, superseded) in &unlisted {
+        if *superseded > 0 {
+            dropped += superseded;
+            tracing::info!(
+                url = %key.url(),
+                "queued review superseded: auto_review_authors no longer lets {author} \
+                 through for the profile the PR was last polled under"
+            );
+        }
+    }
+    if dropped > 0 {
+        tracing::info!(
+            "dropped {dropped} queued reviews: auto_review_authors no longer lets their \
+             authors through for the profiles they were last polled under"
+        );
+    }
+    Ok(())
+}
+
 pub struct Poller<G> {
     github: G,
     store: Store,
@@ -762,7 +796,8 @@ impl<G: GithubApi> Poller<G> {
             Err(err) => return Err(err),
         }
         self.refresh_members().await?;
-        self.unlist_authors()?;
+        let manual = self.manual_reviews();
+        unlist_authors(&mut self.store, &self.config, &self.me, &manual)?;
         let window = self.window()?;
         let since = window_start(self.clock.now(), window);
         if let (Some(days), Some(day)) = (window, since.as_deref().and_then(|s| s.get(..10))) {
@@ -774,7 +809,9 @@ impl<G: GithubApi> Poller<G> {
     /// Open PRs that request your review, involve you or are ready and by an
     /// author `auto_review_authors` lets through, and those whose request
     /// went without a search finding them, in watched repos, marking tracked
-    /// PRs missing from the result as no longer open.
+    /// PRs missing from the result as no longer open. One found before for its
+    /// author stays while `auto_review_authors` can't say whether it still
+    /// lets them through, as nothing searched for it.
     pub async fn sync(&mut self) -> Result<Reconciled, ApiError> {
         let since = self.window_start()?;
         let requested = self
@@ -785,7 +822,8 @@ impl<G: GithubApi> Poller<G> {
             .github
             .search_prs(&recent(INVOLVES, since.as_deref()))
             .await?;
-        let listed = self.search_listed(since.as_deref()).await?;
+        let mut listed = self.search_listed(since.as_deref()).await?;
+        listed.extend(self.undecided_listed(since.as_deref())?);
         let watched = |keys: Vec<PrKey>| -> BTreeSet<PrKey> {
             keys.into_iter()
                 .filter(|k| self.config.watches(&k.repo))
@@ -857,30 +895,17 @@ impl<G: GithubApi> Poller<G> {
         Ok(found)
     }
 
-    /// Unmarks the tracked PRs whose author `auto_review_authors` no longer
-    /// lets through, and supersedes their queued automatic reviews that
-    /// nothing else asks for, as a hold is judged live. A team whose members
-    /// aren't known leaves its PRs as they are.
-    fn unlist_authors(&mut self) -> color_eyre::eyre::Result<()> {
+    /// The PRs found before for their author that `auto_review_authors`
+    /// can't say of now, as while a team's members are unknown: no search
+    /// needs find them, though they may well be open.
+    fn undecided_listed(&self, since: Option<&str>) -> color_eyre::eyre::Result<Vec<PrKey>> {
         let manual = self.manual_reviews();
-        let (config, me) = (Arc::clone(&self.config), self.me.clone());
-        let unlisted = self.store.unlist_authors(&me, |profile, author| {
-            listed_author(&config, &me, &manual, profile, author)
-        })?;
-        let mut dropped = 0;
-        for (key, author, superseded) in &unlisted {
-            if *superseded > 0 {
-                dropped += superseded;
-                tracing::info!(
-                    url = %key.url(),
-                    "queued review superseded: {author} is no longer in auto_review_authors"
-                );
-            }
-        }
-        if dropped > 0 {
-            tracing::info!("dropped {dropped} queued reviews: authors left auto_review_authors");
-        }
-        Ok(())
+        let listed = self.store.listed_prs(&self.me, since)?;
+        Ok(listed
+            .into_iter()
+            .filter(|(_, profile, author)| self.listed_author(&manual, profile, author).is_none())
+            .map(|(key, ..)| key)
+            .collect())
     }
 
     /// A sync, the extras and the preferred teams, as the poller's first
@@ -2495,8 +2520,11 @@ pub(crate) mod tests {
         ));
         poller.github().members_down.set(true);
         poller.extras().await.unwrap();
-        // The sync can't search for her, so it closes the PR.
+        // The sync can't search for her, so it leaves the PR open.
         poller.sync().await.unwrap();
+        assert_eq!(poller.store().owed_reviews("me", None).unwrap().len(), 1);
+        // Closed all the same, as by a sync before that.
+        poller.store_mut().keep_open(&[]).unwrap();
         assert!(poller.store().owed_reviews("me", None).unwrap().is_empty());
         let queued = |poller: &Poller<FakeGithub>| poller.store().queued_reviews().unwrap().len();
         assert_eq!(queued(&poller), 1);
@@ -2510,6 +2538,83 @@ pub(crate) mod tests {
             .insert(team, vec!["erin".into()]);
         poller.extras().await.unwrap();
         assert_eq!(queued(&poller), 0);
+    }
+
+    #[tokio::test]
+    async fn listed_author_of_an_unknown_team_stays_open_until_its_known() {
+        let team = TeamRef::new("org", "backend");
+        let (open, merged) = (key("org/a", 1), key("org/a", 2));
+        let github = FakeGithub::default();
+        for pr in [&open, &merged] {
+            let snap = snapshot(pr, "alice", &[]);
+            github.prs.borrow_mut().insert(pr.clone(), snap);
+        }
+        let members = HashMap::from([(team, vec!["alice".to_owned()])]);
+        github.members.replace(members);
+        let config = config_with("[runner]\nauto_review_authors = [\"org/backend\"]\n");
+        let mut poller = poller(github);
+        poller.set_config(config);
+        poller.extras().await.unwrap();
+        for pr in [&open, &merged] {
+            poller.refresh(pr).await.unwrap().unwrap();
+        }
+        let owed = |poller: &Poller<FakeGithub>| -> Vec<u32> {
+            let owed = poller.store().owed_reviews("me", None).unwrap();
+            owed.into_iter().map(|pr| pr.key.number).collect()
+        };
+
+        // As after a restart whose first lookup fails.
+        poller.members = Arc::default();
+        poller.github().members_down.set(true);
+        poller.extras().await.unwrap();
+        let found = poller.sync().await.unwrap();
+        assert_eq!(found.listed, [open.clone(), merged.clone()]);
+        assert_eq!(owed(&poller), [1, 2]);
+
+        // Their refresh closes one that did.
+        poller.github().closed.borrow_mut().insert(merged, true);
+        for pr in &found.listed {
+            poller.refresh(pr).await.unwrap();
+        }
+        assert_eq!(owed(&poller), [1]);
+        assert_eq!(poller.sync().await.unwrap().listed, [open]);
+
+        // Once the members are known, the search says what's open.
+        poller.github().members_down.set(false);
+        poller.extras().await.unwrap();
+        assert!(poller.sync().await.unwrap().listed.is_empty());
+        assert!(owed(&poller).is_empty());
+    }
+
+    #[tokio::test]
+    async fn listed_author_of_a_renamed_profile_is_dropped_and_raised_again() {
+        let pr = key("org/repo", 1);
+        let github = FakeGithub::default();
+        let snap = snapshot(&pr, "alice", &[]);
+        github.prs.borrow_mut().insert(pr.clone(), snap);
+        let named = |name: &str| {
+            let text = format!(
+                "[profile.{name}]\nrepos = [{{ github = \"org\" }}]\n\
+                 auto_review_authors = [\"alice\"]\n"
+            );
+            Config::parse(&text, Path::new("/"), &NoCheckouts).unwrap()
+        };
+        let mut poller = poller(github);
+        poller.set_config(named("old"));
+        poller.refresh(&pr).await.unwrap().unwrap();
+        let request = poller.store().review_request(&pr).unwrap().unwrap();
+        poller.store_mut().queue_review(&request).unwrap();
+
+        poller.set_config(named("new"));
+        poller.extras().await.unwrap();
+        assert!(poller.store().queued_reviews().unwrap().is_empty());
+        let refreshed = poller.refresh(&pr).await.unwrap().unwrap();
+        assert!(matches!(
+            refreshed.triggers.as_slice(),
+            [Trigger::AuthorListed { .. }]
+        ));
+        let request = poller.store().review_request(&pr).unwrap().unwrap();
+        assert_eq!(request.profile, "new");
     }
 
     #[test]

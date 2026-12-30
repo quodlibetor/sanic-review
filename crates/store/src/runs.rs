@@ -1688,6 +1688,38 @@ impl Store {
         Ok(dropped)
     }
 
+    /// The PRs that the search for listed authors found before, as last
+    /// polled: open, ready, by someone else, marked as by a listed author and
+    /// with activity since `since`, if set. Each with its profile and author.
+    pub fn listed_prs(
+        &self,
+        me: &str,
+        since: Option<&str>,
+    ) -> Result<Vec<(PrKey, String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT repo, number, profile, author FROM prs
+             WHERE open AND listed_author AND NOT is_draft AND lower(author) != lower(?1)
+                   AND (?2 IS NULL OR github_updated_at IS NULL OR github_updated_at >= ?2)
+             ORDER BY repo, number",
+        )?;
+        let rows = stmt
+            .query_map(params![me, since], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(repo, number, profile, author)| {
+                let repo = RepoName::parse(&repo)?;
+                Ok((PrKey { repo, number }, profile, author))
+            })
+            .collect()
+    }
+
     /// Re-evaluates each PR of someone else's that's marked as by a listed
     /// author, open or not (a sync that couldn't find it while a team was
     /// unknown closed it, and its queued review still runs), with `still`,

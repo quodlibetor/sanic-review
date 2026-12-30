@@ -599,15 +599,21 @@ don't let through, because a login was removed or a team's members no
 longer include them, is unmarked, and its queued, not started, automatic
 reviews are superseded unless something else asks for it: a request to you,
 one a teammate's review cleared, a URL pin or an open label. Each is logged
-on the PR ("queued review superseded: <author> is no longer in
-auto_review_authors"), then one line with the count. Running reviews finish, and a review you started by hand
+on the PR ("queued review superseded: auto_review_authors no longer lets
+<author> through for the profile the PR was last polled under"), then one line with the count. Running reviews finish, and a review you started by hand
 stays. A team whose members aren't known (never fetched, or its lookup
-failed with no last known members) is no answer, so it drops nothing. A PR
+failed with no last known members) is no answer, so it drops nothing. While
+there's no answer a sync keeps the PR open and refreshes it (see GitHub
+ingestion). An author is judged under the profile the PR was last polled
+under. Renaming a profile whose own list has the author, or moving a repo to
+another profile when the old one no longer lists them, drops these reviews,
+and each PR's next refresh queues them again if its new profile lists the
+author. A PR
 that becomes listed isn't marked by the extras: its next refresh, which the
 next sync's search brings, marks it and raises `author listed`. At `serve`
-startup the stored marks persist, so queued reviews resume; a login removed
-while it was down is dropped by the first extras run, a team member's once
-the members arrive.
+startup the stored marks persist, so queued reviews resume, but for those of
+a login removed while it was down, which are dropped first
+(`resume_queued`); a team member's are once the members arrive.
 
 A large team added to the list queues reviews of all its open, ready PRs
 in the recency window (`poll.updated_within_days`) at once, which spends
@@ -1072,7 +1078,11 @@ polls:
   it with the rest of the sync. The searches ride the sync: one that fails
   fails the sync (or pauses it, for a rate limit), since the open set must
   not shrink from an incomplete union. Results are kept to watched repos and
-  minus the PRs the other two searches found. A PR matching no profile is
+  minus the PRs the other two searches found. A PR found before whose author
+  the lists have no answer for now, as when a team's members couldn't be
+  fetched after a restart, is taken as found while it's in the recency
+  window: nothing searched for it, so not finding it doesn't mean it's
+  closed. Its refresh says if it is. A PR matching no profile is
   skipped when it's refreshed, as any other.
 
 Both loops write normalized rows. Triggers are computed by diffing GitHub state

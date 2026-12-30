@@ -276,6 +276,7 @@ impl World {
         let manual = self.manual.borrow().clone();
         resume_queued(
             &self.store,
+            &self.config,
             &manual,
             &SkipRules::default(),
             "me",

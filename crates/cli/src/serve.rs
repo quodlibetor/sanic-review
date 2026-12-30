@@ -212,6 +212,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let (started, started_rx) = mpsc::unbounded_channel();
     resume_queued(
         &run_store,
+        &config,
         &config.manual_reviews(),
         &config.skip_rules(),
         &me,
@@ -1246,12 +1247,14 @@ impl ProgressLog {
 }
 
 /// Puts the runs a previous process left running back in the queue,
-/// superseding those of PRs `skips` leaves unlisted, that are stale for
-/// `me`, or that `manual` only lists, and sends them to `runs`, which holds those `manual` holds. The
+/// superseding those of PRs `skips` leaves unlisted, whose author `config`
+/// no longer lists, that are stale for `me`, or that `manual` only lists, and
+/// sends them to `runs`, which holds those `manual` holds. The
 /// worker takes them from the store in the queue's order; the send is what
 /// tells it they're there, and what logs each held one.
 fn resume_queued(
     store: &Mutex<Store>,
+    config: &Config,
     manual: &ManualReviews,
     skips: &SkipRules,
     me: &str,
@@ -1261,6 +1264,9 @@ fn resume_queued(
         let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
         store.recover_runs()?;
         work::supersede_unlisted(&mut store, skips, None);
+        // One whose team's members `manual` doesn't have yet is left to the
+        // first extras.
+        crate::poll::unlist_authors(&mut store, config, me, manual)?;
         work::supersede_stale(&mut store, me, None);
         work::supersede_listed(&mut store, manual, None);
         store.queued_reviews()?
@@ -3460,6 +3466,7 @@ pub(crate) mod tests {
 
         resume_queued(
             &store,
+            &config,
             &ManualReviews::default(),
             &config.skip_rules(),
             "me",
@@ -6079,6 +6086,77 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn listed_author_delisted_while_down_is_dropped_before_anything_resumes() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut queued = |number: u32, author: &str| {
+            let mut snap = pr_snapshot(&PrKey { number, ..key() });
+            snap.author = author.into();
+            snap.review_requested = false;
+            snap.listed_author = true;
+            store.record_whole(&snap, "me", "default", &[]).unwrap();
+            queue(&mut store, &snap.key)
+        };
+        let (gone, stays) = (queued(7, "alice"), queued(8, "bob"));
+        // Its agent was up when the last `serve` was killed.
+        let interrupted = queued(9, "alice");
+        store.claim_run(interrupted.id).unwrap();
+        let store = Mutex::new(store);
+        let resumed = |auto: &str| -> Vec<i64> {
+            let text = format!(
+                "[runner]\nmanual_reviews = false\nauto_review_authors = [{auto}]\n\
+                 [profile.default]\nrepos = [{{ github = \"org\" }}]\n"
+            );
+            let config = Config::parse(&text, Path::new("/"), &VcsResolver).unwrap();
+            let (runs, mut sent) = mpsc::unbounded_channel();
+            let (manual, skips) = (config.manual_reviews(), config.skip_rules());
+            resume_queued(&store, &config, &manual, &skips, "me", &runs).unwrap();
+            std::iter::from_fn(|| sent.try_recv().ok())
+                .map(|run| run.id)
+                .collect()
+        };
+        // Whether alice is in the team isn't known yet, which isn't a no.
+        let mut all = resumed("\"bob\", \"org/backend\"");
+        all.sort_unstable();
+        assert_eq!(all, [gone.id, stays.id, interrupted.id]);
+        assert_eq!(resumed("\"bob\""), [stays.id]);
+        for run in [gone, interrupted] {
+            assert_eq!(status(&store, run.id), "superseded");
+        }
+    }
+
+    /// Another profile that covers part of the repo and lists the author says
+    /// nothing for a PR last polled under one that doesn't any more.
+    #[test]
+    fn listed_author_dropped_by_the_prs_profile_doesnt_resume_for_another() {
+        let pr = key();
+        let mut store = Store::open_in_memory().unwrap();
+        let mut snap = pr_snapshot(&pr);
+        snap.author = "alice".into();
+        snap.review_requested = false;
+        snap.listed_author = true;
+        store.record_whole(&snap, "me", "whole", &[]).unwrap();
+        let run = queue(&mut store, &pr);
+        let store = Mutex::new(store);
+        let config = Config::parse(
+            &format!(
+                "[runner]\nmanual_reviews = false\n\
+                 [profile.whole]\nrepos = [{{ github = \"{repo}\" }}]\n\
+                 [profile.ring]\nrepos = [{{ github = \"{repo}\", paths = [\"ring/**\"] }}]\n\
+                 auto_review_authors = [\"alice\"]\n",
+                repo = pr.repo
+            ),
+            Path::new("/"),
+            &VcsResolver,
+        )
+        .unwrap();
+        let (runs, mut sent) = mpsc::unbounded_channel();
+        let (manual, skips) = (config.manual_reviews(), config.skip_rules());
+        resume_queued(&store, &config, &manual, &skips, "me", &runs).unwrap();
+        assert!(sent.try_recv().is_err());
+        assert_eq!(status(&store, run.id), "superseded");
+    }
+
+    #[test]
     fn list_only_startup_drops_held_runs() {
         let mut store = Store::open_in_memory().unwrap();
         let outsider = track(&mut store, 7, "alice");
@@ -6096,7 +6174,15 @@ pub(crate) mod tests {
         // Her team's members aren't known yet, so hers stays held.
         let mut manual = list_only_manual(&["org/backend"]);
         manual.auto.logins.push("carol".into());
-        resume_queued(&store, &manual, &SkipRules::default(), "me", &runs).unwrap();
+        resume_queued(
+            &store,
+            &test_config(),
+            &manual,
+            &SkipRules::default(),
+            "me",
+            &runs,
+        )
+        .unwrap();
         let sent: Vec<i64> = std::iter::from_fn(|| sent.try_recv().ok())
             .map(|run| run.id)
             .collect();
@@ -6107,7 +6193,15 @@ pub(crate) mod tests {
         // With no team to wait for, alice's is dropped.
         let manual = list_only_manual(&["carol"]);
         let (runs, mut sent) = mpsc::unbounded_channel();
-        resume_queued(&store, &manual, &SkipRules::default(), "me", &runs).unwrap();
+        resume_queued(
+            &store,
+            &test_config(),
+            &manual,
+            &SkipRules::default(),
+            "me",
+            &runs,
+        )
+        .unwrap();
         let sent: Vec<i64> = std::iter::from_fn(|| sent.try_recv().ok())
             .map(|run| run.id)
             .collect();
@@ -6136,7 +6230,15 @@ pub(crate) mod tests {
         // So does a restart, which sends it on again rather than
         // superseding it.
         let (manual, skips) = (rig.manual.borrow().clone(), rig.skips.borrow().clone());
-        resume_queued(&rig.run_store, &manual, &skips, "me", &rig.runs).unwrap();
+        resume_queued(
+            &rig.run_store,
+            rig.poller.config(),
+            &manual,
+            &skips,
+            "me",
+            &rig.runs,
+        )
+        .unwrap();
         assert_eq!(status(&rig.run_store, run.id), "queued");
         assert_eq!(runs_rx.try_recv().unwrap().id, run.id);
         assert!(runs_rx.try_recv().is_err());
@@ -6524,7 +6626,15 @@ pub(crate) mod tests {
         );
 
         let (manual, skips) = (rig.manual.borrow().clone(), rig.skips.borrow().clone());
-        resume_queued(&rig.run_store, &manual, &skips, "me", &rig.runs).unwrap();
+        resume_queued(
+            &rig.run_store,
+            rig.poller.config(),
+            &manual,
+            &skips,
+            "me",
+            &rig.runs,
+        )
+        .unwrap();
         let job = holding.jobs.recv().await.unwrap();
         assert_eq!(job.run.id, run.id);
         assert!(!job.automatic);
