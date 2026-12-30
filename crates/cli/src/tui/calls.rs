@@ -9,7 +9,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
-use sanic_core::label::{clean_output, clean_text};
+use sanic_core::{
+    label::{clean_output, clean_text},
+    pr::PrKey,
+};
 use sanic_runner::outputs::{Going, Heard, Outputs, Stage};
 use sanic_store::CallOnRecord;
 use tracing::warn;
@@ -20,7 +23,7 @@ pub const MAX_CALLS: u32 = 50;
 const LIST_ROWS: usize = 8;
 
 /// What the overlay wants done after a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Handled; stay open.
     Open,
@@ -28,6 +31,8 @@ pub enum Outcome {
     Quit,
     /// Open the dashboard's page of them.
     Dashboard,
+    /// Open the selected call's PR on GitHub.
+    GitHub(PrKey),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,7 +95,13 @@ impl CallsView {
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q' | 't') => return Outcome::Close,
-            KeyCode::Char('o') => return Outcome::Dashboard,
+            KeyCode::Enter => return Outcome::Dashboard,
+            // With no calls there's no PR, and the list says so.
+            KeyCode::Char('o') => {
+                if let Some(on) = self.calls.get(self.at()) {
+                    return Outcome::GitHub(on.key.clone());
+                }
+            }
             KeyCode::Char('j') | KeyCode::Down => self.move_to(self.at() + 1),
             KeyCode::Char('k') | KeyCode::Up => self.move_to(self.at().saturating_sub(1)),
             KeyCode::Char('g') | KeyCode::Home => self.move_to(0),
@@ -125,7 +136,7 @@ impl CallsView {
             Constraint::Length(1),
         ])
         .areas(inner);
-        let hint_text = " j/k call · u/d scroll · o dashboard · Esc closes";
+        let hint_text = " j/k call · u/d scroll · Enter dashboard · o GitHub · Esc closes";
         frame.render_widget(Paragraph::new(hint_text.dark_gray()), hint);
         let at = self.at();
         let Some(selected) = self.calls.get(at) else {

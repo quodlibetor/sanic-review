@@ -560,7 +560,7 @@ The web server binds to `127.0.0.1` only. Remote access goes through SSH or
 port forwarding.
 
 `--open` opens the dashboard's index in your default browser once it's
-bound, with the TUI's `o` opener. Bound means listening, so a browser that
+bound, with the opener the TUI's `Enter` uses. Bound means listening, so a browser that
 connects before the server accepts waits rather than being refused. A
 browser that fails to start, say on a headless machine, is logged as a
 warning with the URL, and `serve` carries on.
@@ -6042,8 +6042,8 @@ fonttools (run through `uv`, which only this task needs) to
     opens whatever the panes are doing: the same list the dashboard shows,
     running runs first. `j`/`k` move, `K`/`J` move the selected queued run
     up and down, `c` asks and `y` cancels, `S` asks and `y` drops stale
-    reviews (see Stale reviews), `o` opens the dashboard's queue page, and
-    `Esc` or `q` closes. The TUI's own connection is read-only, so the move,
+    reviews (see Stale reviews), `Enter` opens the dashboard's queue page,
+    `o` opens the selected run's PR on GitHub, and `Esc` or `q` closes. The TUI's own connection is read-only, so the move,
     the cancel and the clear go through `serve`, as `x` and `r` do.
     A move shows at once and gives way to the store's order as soon as the
     store agrees, so the one-second reload doesn't undo it mid-flight; a
@@ -6051,8 +6051,8 @@ fonttools (run through `uv`, which only this task needs) to
     finished leaves the list either way.
   - **Tool outputs.** `t` opens the calls of data tools as an overlay, newest first,
     with what the selected one's command says as it says it (see Tool outputs under
-    Dashboard). `j`/`k` pick a call, `u`/`d` scroll, `o` opens the dashboard's page,
-    and `Esc`, `q` or `t` closes. It stays on the newest call until you pick another, and
+    Dashboard). `j`/`k` pick a call, `u`/`d` scroll, `Enter` opens the dashboard's
+    page, `o` opens the selected call's PR on GitHub, and `Esc`, `q` or `t` closes. It stays on the newest call until you pick another, and
     on the end of what's said until you scroll up. A long line is broken with
     nothing added, so an address can be copied. While a command runs, the status
     line names its tool and PR in place of the key hints, so that a login page that
@@ -6200,14 +6200,16 @@ fonttools (run through `uv`, which only this task needs) to
   meanwhile, leaving Ctrl-C to the chat. `serve` hears those too, so at the
   chat's end the TUI waits until it has dropped them (`front.rs`), or one that
   ended the chat could quit `serve`.
-  `o` opens the dashboard in your default browser: the selected row's PR
+  As in the dashboard, `Enter` opens things in sanic-review and `o` opens them
+  on GitHub, both in your default browser. `Enter` opens the selected row's PR
   page in either PR pane or Activity, else (the log, or an empty pane)
-  the index. `serve` binds the dashboard before the TUI starts and hands
+  the index. `o` opens that row's PR at the URL built from its `PrKey`, and
+  where no PR is selected the status bar says so. `serve` binds the dashboard before the TUI starts and hands
   it the address actually bound on `127.0.0.1`. The browser is launched
   off the UI thread with its output discarded, so it can't stall or draw
   over the TUI; a text browser named by `$BROWSER` still runs in the
   terminal. A failure to launch is logged and shown in the status bar.
-  The status bar's key hint includes `o` where it fits, and gives way to
+  The status bar's key hint includes `Enter` and `o` where they fit, and gives way to
   "refreshing 37/264" while a refresh batch runs, or "fetching comments"
   while a page or a run waits on a PR's comments.
   `i` on a review you owe opens an ignore editor: the PR's title and

@@ -12,6 +12,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use sanic_core::pr::PrKey;
 use sanic_store::QueueEntry;
 
 use crate::tui::render_popup;
@@ -21,7 +22,7 @@ use crate::tui::render_popup;
 const HOLD: Duration = Duration::from_millis(1500);
 
 /// What the overlay wants done after a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Handled; stay open.
     Open,
@@ -36,6 +37,8 @@ pub enum Outcome {
     ClearStale,
     /// Open the dashboard's queue page.
     Dashboard,
+    /// Open the selected run's PR on GitHub.
+    GitHub(PrKey),
 }
 
 /// What a `y` confirms.
@@ -83,6 +86,11 @@ impl QueueView {
 
     fn current(&self) -> Option<&QueueEntry> {
         self.entries.get(self.at()?)
+    }
+
+    /// The selected run's PR.
+    pub fn selected(&self) -> Option<&PrKey> {
+        self.current().map(|entry| &entry.key)
     }
 
     /// Takes the store's queue, unless a move of ours hasn't landed yet.
@@ -165,7 +173,14 @@ impl QueueView {
                 }
                 Outcome::Open
             }
-            KeyCode::Char('o') => Outcome::Dashboard,
+            KeyCode::Enter => Outcome::Dashboard,
+            KeyCode::Char('o') => {
+                if let Some(key) = self.selected() {
+                    return Outcome::GitHub(key.clone());
+                }
+                self.notice = Some("no PR to open on GitHub".into());
+                Outcome::Open
+            }
             _ => Outcome::Open,
         }
     }
@@ -281,7 +296,7 @@ impl QueueView {
                     Style::default().fg(Color::DarkGray),
                 ),
                 Line::styled(
-                    " o dashboard · Esc closes",
+                    " Enter dashboard · o GitHub · Esc closes",
                     Style::default().fg(Color::DarkGray),
                 ),
             ]),

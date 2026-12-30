@@ -311,32 +311,35 @@ pub struct Shared {
     pub runtime: tokio::runtime::Handle,
     /// Told while a chat has the terminal, so `serve` leaves Ctrl-C to it.
     pub front: Front,
-    /// The dashboard index's URL, which `o` opens pages under.
+    /// The dashboard index's URL, which `Enter` opens pages under.
     pub dashboard: String,
-    /// What `o` opens them with.
+    /// What `Enter` and `o` open pages with.
     pub opener: Arc<dyn Opener>,
     /// Told when the terminal gains or loses focus, and asked by `F` for
     /// Refresh now.
     pub syncs: Syncs,
 }
 
-/// A dashboard page `o` opens.
+/// A page to open: `Enter` opens the dashboard's, `o` GitHub's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
     Index,
     Pr(PrKey),
     Queue,
     ToolOutputs,
+    /// The PR on github.com.
+    GitHub(PrKey),
 }
 
 impl Page {
-    /// Its URL, given the index's.
+    /// Its URL, given the dashboard index's.
     fn url(&self, index: &str) -> String {
         match self {
             Self::Index => index.to_owned(),
             Self::Pr(key) => format!("{}{}", index.trim_end_matches('/'), sanic_web::pr_href(key)),
             Self::Queue => format!("{}/queue", index.trim_end_matches('/')),
             Self::ToolOutputs => format!("{}/tool-outputs", index.trim_end_matches('/')),
+            Self::GitHub(key) => key.url(),
         }
     }
 }
@@ -416,6 +419,7 @@ fn open_failed(page: &Page, url: &str, err: &color_eyre::eyre::Report) -> String
         Page::Index | Page::Queue | Page::ToolOutputs => {
             warn!(dashboard = url, "opening the dashboard failed: {err:?}");
         }
+        Page::GitHub(key) => warn!(url = %key.url(), "opening the PR on GitHub failed: {err:?}"),
     }
     format!("couldn't open {url}: {err}")
 }
@@ -898,6 +902,7 @@ fn acts_on_rows(code: KeyCode) -> bool {
             | KeyCode::Up
             | KeyCode::Home
             | KeyCode::End
+            | KeyCode::Enter
     )
 }
 
@@ -1201,7 +1206,8 @@ impl App {
             KeyCode::Char('m') => return Flow::SwitchManualReviews,
             KeyCode::Char('e') => return Flow::EditConfig,
             KeyCode::Char('c') => return self.open_chat(),
-            KeyCode::Char('o') => return Flow::Open(self.selected_page()),
+            KeyCode::Enter => return Flow::Open(self.selected_page()),
+            KeyCode::Char('o') => return self.open_on_github(),
             KeyCode::Char('F') => return Flow::RefreshNow,
             KeyCode::Char('Q') => self.open_queue(),
             KeyCode::Char('t') => self.open_calls(),
@@ -1360,8 +1366,23 @@ impl App {
 
     /// The selected row's PR page, in any pane but the log; else the index.
     fn selected_page(&self) -> Page {
+        self.selected_pr()
+            .map_or(Page::Index, |key| Page::Pr(key.clone()))
+    }
+
+    /// Opens the selected row's PR on GitHub, or says that none is selected.
+    fn open_on_github(&mut self) -> Flow {
+        if let Some(key) = self.selected_pr() {
+            return Flow::Open(Page::GitHub(key.clone()));
+        }
+        self.notice = Some(GITHUB_HINT.into());
+        Flow::Continue
+    }
+
+    /// The PR the selected row is about, in any pane but the log.
+    fn selected_pr(&self) -> Option<&PrKey> {
         let selected = self.lists[self.focus.index()].selected();
-        let key = match self.focus {
+        match self.focus {
             Pane::Owed => selected
                 .and_then(|i| self.overview.owed.get(i))
                 .map(|pr| &pr.key),
@@ -1372,8 +1393,7 @@ impl App {
                 .and_then(|i| self.overview.activity.get(i))
                 .map(|a| &a.key),
             Pane::Log => None,
-        };
-        key.map_or(Page::Index, |key| Page::Pr(key.clone()))
+        }
     }
 
     /// Opens the ignore editor on the selected review you owe.
@@ -1393,6 +1413,7 @@ impl App {
             queue::Outcome::Cancel(run) => Flow::Request(Request::Cancel(run)),
             queue::Outcome::ClearStale => Flow::Request(Request::ClearStale),
             queue::Outcome::Dashboard => Flow::Open(Page::Queue),
+            queue::Outcome::GitHub(key) => Flow::Open(Page::GitHub(key)),
         }
     }
 
@@ -1401,6 +1422,7 @@ impl App {
         match outcome {
             calls::Outcome::Open => Flow::Continue,
             calls::Outcome::Dashboard => Flow::Open(Page::ToolOutputs),
+            calls::Outcome::GitHub(key) => Flow::Open(Page::GitHub(key)),
             calls::Outcome::Close => {
                 self.overlay = None;
                 Flow::Continue
@@ -1732,6 +1754,7 @@ fn deepest_offset(rows: &[ListItem<'_>], height: u16) -> usize {
     offset
 }
 
+const GITHUB_HINT: &str = "no PR is selected for o to open on GitHub";
 const RERUN_HINT: &str = "r reviews the selected PR now, in either PR pane";
 
 /// Width of the status column in both PR panes, including the space that
@@ -1971,8 +1994,8 @@ fn render_status(frame: &mut Frame<'_>, area: Rect, overview: &Overview, notice:
     .areas(area);
     // The key hint makes room while a data tool runs, which may have opened a
     // page to log in on, while the poller works through a batch or fetches
-    // comments something waits on, and leaves `o` out where it would be cut
-    // off.
+    // comments something waits on, and leaves out the keys that open pages where
+    // they would be cut off.
     let left = match overview.refreshing {
         _ if let Some(tool) = running_tool(&overview.going) => {
             Span::styled(tool, Style::new().fg(Color::Cyan))
@@ -1984,11 +2007,15 @@ fn render_status(frame: &mut Frame<'_>, area: Rect, overview: &Overview, notice:
         None if overview.fetching_comments => {
             Span::styled(" fetching comments", Style::new().fg(Color::Cyan))
         }
-        None => [" ? help · o dashboard · q quit", " ? help · q quit"]
-            .into_iter()
-            .find(|hint| hint.chars().count() < usize::from(left_area.width))
-            .unwrap_or(" ? help · q quit")
-            .dim(),
+        None => [
+            " ? help · Enter dashboard · o GitHub · q quit",
+            " ? help · Enter dashboard · q quit",
+            " ? help · q quit",
+        ]
+        .into_iter()
+        .find(|hint| hint.chars().count() < usize::from(left_area.width))
+        .unwrap_or(" ? help · q quit")
+        .dim(),
     };
     frame.render_widget(Paragraph::new(left), left_area);
     frame.render_widget(Paragraph::new(right), right_area);
@@ -2022,7 +2049,8 @@ const HELP: &[(&str, &str)] = &[
     ("m", "turn manual reviews on or off"),
     ("e", "edit the config"),
     ("c", "chat with the agent that reviewed it"),
-    ("o", "open it in the dashboard, or the index"),
+    ("Enter", "open it in the dashboard, or the index"),
+    ("o", "open it on GitHub"),
     ("F", "refresh now: sync with GitHub"),
     ("Q", "the queue: K/J reorder, c cancel, S stale"),
     ("t", "tool outputs: what your data tools say"),
@@ -4230,15 +4258,19 @@ mod tests {
 
     const INDEX: &str = "http://127.0.0.1:4000/";
 
-    /// Presses `o`, and returns what the launcher opened and any failure
+    /// Presses `code`, and returns what the launcher opened and any failure
     /// it handed back.
-    fn press_o(app: &mut App, opener: &Arc<Opened>) -> (Vec<String>, Option<String>) {
-        let Flow::Open(page) = app.handle_key(key(KeyCode::Char('o'))) else {
-            panic!("`o` opens a page");
+    fn press_to_open(
+        app: &mut App,
+        code: KeyCode,
+        opener: &Arc<Opened>,
+    ) -> (Vec<String>, Option<String>) {
+        let Flow::Open(page) = app.handle_key(key(code)) else {
+            panic!("{code} opens a page");
         };
         let launcher = Launcher::new(Arc::clone(opener) as Arc<dyn Opener>);
         let notice = launcher.open(&page, INDEX);
-        assert!(notice.starts_with("opening http://"), "{notice}");
+        assert!(notice.starts_with("opening http"), "{notice}");
         // The browser thread's `failures` sender outlives the launcher's
         // own only while it runs.
         drop(launcher.failures_tx);
@@ -4247,38 +4279,84 @@ mod tests {
     }
 
     #[test]
-    fn o_opens_the_selected_pr_in_the_dashboard() {
+    fn enter_opens_the_selected_pr_in_the_dashboard() {
         let opener = Arc::new(Opened::default());
         let mut app = app(false);
         press(&mut app, KeyCode::End);
         assert_eq!(
-            press_o(&mut app, &opener),
+            press_to_open(&mut app, KeyCode::Enter, &opener),
             (vec![format!("{INDEX}pr/org/web/79")], None)
         );
         // Your PRs, and the PR an activity row is about, too.
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(
-            press_o(&mut app, &opener).0,
+            press_to_open(&mut app, KeyCode::Enter, &opener).0,
             [format!("{INDEX}pr/org/api/470")]
         );
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(
-            press_o(&mut app, &opener).0,
+            press_to_open(&mut app, KeyCode::Enter, &opener).0,
             [format!("{INDEX}pr/org/web/79")]
         );
     }
 
     #[test]
-    fn o_opens_the_index_with_no_pr_selected() {
+    fn enter_opens_the_index_with_no_pr_selected() {
         let opener = Arc::new(Opened::default());
         let mut empty = App::new();
-        assert_eq!(press_o(&mut empty, &opener), (vec![INDEX.to_owned()], None));
+        assert_eq!(
+            press_to_open(&mut empty, KeyCode::Enter, &opener),
+            (vec![INDEX.to_owned()], None)
+        );
         // The log's lines aren't PRs.
         let mut app = app(false);
         press(&mut app, KeyCode::BackTab);
-        assert_eq!(press_o(&mut app, &opener).0, [INDEX]);
+        assert_eq!(press_to_open(&mut app, KeyCode::Enter, &opener).0, [INDEX]);
+    }
+
+    #[test]
+    fn o_opens_the_selected_pr_on_github_or_says_none_is_selected() {
+        let opener = Arc::new(Opened::default());
+        let mut app = app(false);
+        press(&mut app, KeyCode::End);
+        let o = KeyCode::Char('o');
+        assert_eq!(
+            press_to_open(&mut app, o, &opener),
+            (vec!["https://github.com/org/web/pull/79".into()], None)
+        );
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(
+            press_to_open(&mut app, o, &opener).0,
+            ["https://github.com/org/api/pull/470"]
+        );
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(
+            press_to_open(&mut app, o, &opener).0,
+            ["https://github.com/org/web/pull/79"]
+        );
+        // The log's lines aren't PRs, and an empty pane has none.
+        press(&mut app, KeyCode::Tab);
+        for mut app in [app, App::new()] {
+            assert_eq!(app.handle_key(key(o)), Flow::Continue);
+            assert_eq!(app.notice.as_deref(), Some(GITHUB_HINT));
+        }
+    }
+
+    #[test]
+    fn a_collapsed_pane_opens_nothing() {
+        let mut app = app(false);
+        press(&mut app, KeyCode::Char('j'));
+        // Fit, full screen, collapsed.
+        resize(&mut app, KeyCode::Char('z'));
+        resize(&mut app, KeyCode::Char('z'));
+        for code in [KeyCode::Enter, KeyCode::Char('o')] {
+            assert_eq!(app.handle_key(key(code)), Flow::Continue);
+            assert!(app.notice.as_deref().unwrap().contains("is collapsed"));
+        }
     }
 
     #[test]
@@ -4287,7 +4365,7 @@ mod tests {
             fail: true,
             ..Opened::default()
         });
-        let (_, failure) = press_o(&mut App::new(), &opener);
+        let (_, failure) = press_to_open(&mut App::new(), KeyCode::Enter, &opener);
         assert_eq!(
             failure.as_deref(),
             Some("couldn't open http://127.0.0.1:4000/: no browser")
@@ -4730,17 +4808,25 @@ mod tests {
     }
 
     #[test]
-    fn esc_closes_the_queue_and_o_opens_the_dashboards() {
+    fn esc_closes_the_queue_enter_opens_the_dashboards_and_o_the_pr_on_github() {
         let mut app = app_with_queue();
         press(&mut app, KeyCode::Char('Q'));
         press(&mut app, KeyCode::Esc);
         assert!(app.overlay.is_none());
 
         press(&mut app, KeyCode::Char('Q'));
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), Flow::Open(Page::Queue));
+        let Some(Overlay::Queue(view)) = &app.overlay else {
+            panic!("it isn't open");
+        };
+        let selected = view.selected().unwrap().clone();
         assert_eq!(
             app.handle_key(key(KeyCode::Char('o'))),
-            Flow::Open(Page::Queue)
+            Flow::Open(Page::GitHub(selected))
         );
+        // An empty queue has no PR to open.
+        app.set_overview(Overview::default());
+        assert_eq!(app.handle_key(key(KeyCode::Char('o'))), Flow::Continue);
         assert_eq!(
             Page::Queue.url("http://127.0.0.1:7117/"),
             "http://127.0.0.1:7117/queue"
@@ -4830,8 +4916,12 @@ mod tests {
         view.read(&outputs, false);
         assert!(shown(&mut app).contains("It has said nothing"));
         assert_eq!(
-            app.handle_key(key(KeyCode::Char('o'))),
+            app.handle_key(key(KeyCode::Enter)),
             Flow::Open(Page::ToolOutputs)
+        );
+        assert_eq!(
+            app.handle_key(key(KeyCode::Char('o'))),
+            Flow::Open(Page::GitHub(pr("org/api", 470)))
         );
         press(&mut app, KeyCode::Esc);
         assert!(app.overlay.is_none());

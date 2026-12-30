@@ -174,7 +174,7 @@ Later, `e` in the TUI opens the same editor, and `sanic-review setup` opens
 it without starting `serve`, say when `serve` runs under systemd.
 
 `serve` runs in the foreground: it polls GitHub, runs reviews and serves the
-dashboard, logging its URL on startup (`o` in the TUI opens it). Its options:
+dashboard, logging its URL on startup (Enter in the TUI opens it). Its options:
 
 ```
 --ui <logs|tui>        log lines, or a terminal UI (the default in a
@@ -289,7 +289,8 @@ activity and the log, plus a config editor. Its keys:
 |-----|------|
 | `j`/`k`, `g`/`G`, Tab/Shift-Tab | move, jump to first/last, switch pane |
 | `w` `p` `a` `l` | jump to a pane |
-| `o` | open the selected PR (or the index) in the dashboard |
+| Enter | open the selected PR (or the index) in the dashboard |
+| `o` | open the selected PR on GitHub |
 | `r` | review the selected PR now, after confirming |
 | `x` / `X` | archive or unarchive / show archived |
 | `i` | ignore PRs by title |
